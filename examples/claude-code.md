@@ -20,4 +20,4 @@ Or add it to one project's `.mcp.json`:
 }
 ```
 
-Claude then gets `list_agents`, `ask_deepseek`, and `ask_antigravity` once that one is enabled.
+Claude then gets `list_agents`, `ask_deepseek`, `ask_antigravity`, and `ask_codex`.

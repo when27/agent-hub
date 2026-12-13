@@ -37,6 +37,17 @@
       "modelArgs": ["--model", "{model}"],
       "promptVia": "stdin",
       "notes": "Claude Code CLI 2.1.346. Needs a one-time sign-in: run `claude auth login`. Without a model it uses the CLI's default."
+    },
+    "codex": {
+      "enabled": true,
+      "title": "OpenAI Codex",
+      "description": "Ask OpenAI Codex for a review, an explanation, or a proposed change. Runs codex exec with a read-only sandbox and uses the CLI's signed-in account.",
+      "command": "codex",
+      "args": ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "{model}", "{session}", "-"],
+      "sessionArgs": ["resume", "--", "{sessionId}"],
+      "modelArgs": ["--model={model}"],
+      "promptVia": "stdin",
+      "notes": "Run `codex login` once. Uses the CLI's default model unless the caller specifies one."
     }
   }
 }

@@ -3,7 +3,7 @@
 // ask_<agent> tool per other agent, plus list_agents.
 //
 // Each agent registers this server with AGENT_HUB_CALLER set to its own name
-// (claude, antigravity, deepseek) so it is not offered a tool that calls itself.
+// (claude, antigravity, deepseek, codex) so it is not offered a tool that calls itself.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";

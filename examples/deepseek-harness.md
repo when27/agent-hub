@@ -18,7 +18,8 @@ layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `deskt
         toolCallTimeoutMs: 900000
 ```
 
-Restart the app. The tools appear as `mcp__agent-hub__ask_antigravity` and `mcp__agent-hub__list_agents`.
+Restart the app. The tools appear as `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_antigravity`,
+`mcp__agent-hub__ask_claude`, and `mcp__agent-hub__ask_codex`.
 
 Don't add it to the `headless` profile: that's the one the hub itself runs, and keeping it out stops DeepSeek
 helpers from delegating further.

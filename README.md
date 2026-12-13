@@ -1,14 +1,15 @@
 # agent-hub (prototype)
 
 A local MCP server that lets coding agents ask each other for help. Each agent (Claude Code, Google Antigravity,
-DeepSeek Harness) registers the same server and gets one tool per *other* agent:
+DeepSeek Harness, Codex) registers the same server and gets one tool per *other* agent:
 
 | Tool | Runs |
 | --- | --- |
 | `list_agents` | shows who can be called from here, and why not |
 | `ask_deepseek` | `dsh --profile headless -` (prompt on stdin) |
-| `ask_antigravity` | `agy -p "<prompt>"` (disabled until `agy` is installed) |
-| `ask_claude` | `claude -p` (prompt on stdin, disabled until `claude` is on PATH) |
+| `ask_antigravity` | `agy -p "<prompt>"` |
+| `ask_claude` | `claude -p` (prompt on stdin) |
+| `ask_codex` | `codex exec --sandbox read-only --skip-git-repo-check -` (prompt on stdin) |
 
 The hub calls each agent's own CLI, so every call uses **that agent's own subscription or quota**. A call to
 Antigravity counts against your Antigravity 5-hour and weekly limits exactly like using the app.
@@ -16,9 +17,8 @@ Antigravity counts against your Antigravity 5-hour and weekly limits exactly lik
 ```
 Claude Code ──┐                        ┌── dsh --profile headless   (DeepSeek)
 Antigravity ──┼── MCP ── agent-hub ────┼── agy -p                   (Antigravity)
-DeepSeek    ──┘   (one server,         └── claude -p                (Claude Code)
-                   AGENT_HUB_CALLER
-                   says who is asking)
+DeepSeek    ──┤                        ├── claude -p                (Claude Code)
+Codex       ──┘                        └── codex exec -             (Codex)
 ```
 
 ## Status
@@ -32,6 +32,8 @@ DeepSeek    ──┘   (one server,         └── claude -p                
 - **Claude works** (`claude -p`, Claude Code CLI 2.1.346, signed in with a claude.ai account; uses that plan's usage).
   On Windows, `npm install -g @anthropic-ai/claude-code` needs `--allow-scripts=@anthropic-ai/claude-code`, or its
   `claude.exe` stays a placeholder that Windows refuses to run.
+- **Codex** uses the [standalone CLI](examples/codex.md) and its default model. The helper runs with a
+  read-only shell sandbox and accepts questions even when the working folder is outside a Git repository.
 - On Windows the hub adds the PATH saved in the registry to its own, so a CLI installed after an agent started
   is still found.
 
@@ -53,9 +55,10 @@ Each agent starts its own copy of the hub when it starts, so **restart an app af
 
 | Agent | Registration | Sees | Remove with |
 | --- | --- | --- | --- |
-| Antigravity app and `agy` CLI | `~/.gemini/config/mcp_config.json` (written by `agy mcp add`) | `list_agents`, `ask_deepseek`, `ask_claude` | `agy mcp remove agent-hub` |
-| Claude Code (desktop app Code tab and `claude` CLI) | `mcpServers` in `~/.claude.json` (user scope, every project) | `list_agents`, `ask_deepseek`, `ask_antigravity` | delete the `agent-hub` entry, or restore `~/.claude.json.bak-agent-hub` |
-| DeepSeek Harness desktop app | `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_antigravity`, `mcp__agent-hub__ask_claude` | delete that block |
+| Antigravity app and `agy` CLI | `~/.gemini/config/mcp_config.json` (written by `agy mcp add`) | `list_agents`, `ask_deepseek`, `ask_claude`, `ask_codex` | `agy mcp remove agent-hub` |
+| Claude Code (desktop app Code tab and `claude` CLI) | `mcpServers` in `~/.claude.json` (user scope, every project) | `list_agents`, `ask_deepseek`, `ask_antigravity`, `ask_codex` | delete the `agent-hub` entry, or restore `~/.claude.json.bak-agent-hub` |
+| DeepSeek Harness desktop app | `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_antigravity`, `mcp__agent-hub__ask_claude`, `mcp__agent-hub__ask_codex` | delete that block |
+| Codex app and `codex` CLI | [`mcp_servers.agent-hub`](examples/codex.md) in `~/.codex/config.toml` | `list_agents`, `ask_deepseek`, `ask_antigravity`, `ask_claude` | `codex mcp remove agent-hub` |
 
 Helpers the hub *starts* (`dsh --profile headless`, `agy -p`) are not where you chat. The headless dsh profile has no
 hub registration, so a DeepSeek helper can't delegate further. An `agy -p` helper does load the hub, and the loop
@@ -96,7 +99,7 @@ Every call is logged to `logs/calls.jsonl` (caller, agent, depth, duration, exit
   times more quota than one long-lived session. Better: keep one `agy` process open and stream prompts to it.
 - **Sessions.** `session_id` is passed through, but the hub doesn't yet return the session id an agent creates, so the
   caller can't continue a conversation it started. `dsh --json` emits run events that likely include it.
-- **Permissions.** Callees run with their default (headless) permissions. Decide per agent whether helpers may edit
+- **Permissions.** Codex uses a read-only shell sandbox. Other callees use their default headless permissions. Decide per agent whether helpers may edit
   files or only read and answer, and pass the right flags (for dsh: `--permission-mode`, `--approval-policy never`).
 - **Terms.** Check that driving `agy` from another tool is allowed on your Google AI plan before relying on it.
 - **Streaming/progress.** Calls block until the agent finishes; MCP progress notifications would help with long tasks.

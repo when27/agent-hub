@@ -1,7 +1,7 @@
 {
   "name": "agent-hub",
   "version": "0.1.0",
-  "description": "A local MCP server that lets coding agents (Claude Code, Antigravity, DeepSeek Harness) ask each other for help through their CLIs.",
+  "description": "A local MCP server that lets coding agents (Claude Code, Antigravity, DeepSeek Harness, Codex) ask each other for help through their CLIs.",
   "private": true,
   "type": "module",
   "bin": {
