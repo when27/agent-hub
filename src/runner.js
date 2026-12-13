@@ -1,4 +1,5 @@
 // Runs one agent CLI for one prompt, with the loop guards and a call log.
+import { openSession, readReply } from "./sessions.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ export class HubRefusal extends Error {}
  * Ask `agentName` the prompt and resolve with its answer.
  * Throws HubRefusal when a guard says no, and Error when the CLI fails.
  */
-export async function askAgent(config, agentName, { prompt, cwd, sessionId, model, timeoutSec } = {}) {
+export async function askAgent(config, agentName, { prompt, cwd, sessionId, fresh, scope, model, timeoutSec } = {}) {
   const agent = config.agents[agentName];
   const caller = currentCaller();
   const depth = currentDepth();
@@ -45,22 +46,31 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, mode
   const fullPrompt = config.preamble
     ? `${config.preamble.replaceAll("{caller}", caller)}\n\n${prompt}`
     : prompt;
-  const args = buildArgs(agent, fullPrompt, sessionId, model || agent.model);
+  if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
+  const session = openSession({
+    policy: agent.responseFormat && config.sessions, scope, caller, agentName,
+    cwd: cwd || process.cwd(), model: model || agent.model, fresh, sessionId,
+  });
+  const args = buildArgs(agent, fullPrompt, session.id, model || agent.model);
   const timeoutMs = (timeoutSec ?? config.defaultTimeoutSec) * 1000;
   const callId = randomUUID();
   const started = Date.now();
 
-  const releaseSlot = takeSlot(callId, { caller, agent: agentName, depth });
-  let result;
+  let result, reply, releaseSlot;
   try {
+    releaseSlot = takeSlot(callId, { caller, agent: agentName, depth });
     result = await run(agent.command, args, {
       cwd: cwd || process.cwd(),
       stdin: agent.promptVia === "stdin" ? fullPrompt : null,
       timeoutMs,
-      env: hubEnv({ AGENT_HUB_DEPTH: String(depth + 1), AGENT_HUB_PARENT_CALL: callId }),
+      env: hubEnv({ AGENT_HUB_DEPTH: String(depth + 1), AGENT_HUB_PARENT_CALL: callId, AGENT_HUB_SCOPE: session.scope }),
     });
+    if (!result.timedOut && result.exitCode === 0) {
+      reply = readReply(agent.responseFormat, result.stdout);
+    }
   } finally {
-    releaseSlot();
+    releaseSlot?.();
+    session.finish(reply?.id);
   }
 
   logCall({
@@ -74,6 +84,7 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, mode
     exitCode: result.exitCode,
     timedOut: result.timedOut,
     prompt: prompt.slice(0, 500),
+    resumed: Boolean(session.id),
     outputChars: result.stdout.length,
   });
 
@@ -81,7 +92,7 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, mode
   if (result.exitCode !== 0) {
     throw new Error(`${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
   }
-  return truncate(result.stdout.trim(), config.maxOutputChars);
+  return truncate(reply.text.trim(), config.maxOutputChars);
 }
 
 function buildArgs(agent, prompt, sessionId, model) {

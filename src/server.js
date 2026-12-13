@@ -4,6 +4,7 @@
 //
 // Each agent registers this server with AGENT_HUB_CALLER set to its own name
 // (claude, antigravity, deepseek, codex) so it is not offered a tool that calls itself.
+import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -11,6 +12,8 @@ import { callableAgents, commandExists, currentCaller, currentDepth, loadConfig 
 import { HubRefusal, askAgent } from "./runner.js";
 
 const config = loadConfig();
+// Separate MCP clients, but preserve the parent conversation on nested calls.
+const scope = process.env.AGENT_HUB_SCOPE || randomUUID();
 const caller = currentCaller();
 
 const server = new McpServer({ name: "agent-hub", version: "0.1.0" });
@@ -43,7 +46,7 @@ for (const [name, agent] of callableAgents(config, caller)) {
       title: `Ask ${agent.title || name}`,
       description:
         `${agent.description} ` +
-        "Use it for a second opinion, a review, or a self-contained task. Give it everything it needs in the prompt: " +
+        "Can edit workspace files. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: " +
         "it cannot see this conversation and cannot ask you questions. It may take several minutes.",
       inputSchema: {
         prompt: z.string().min(1).describe("The full question or task, with all the context the other agent needs."),
@@ -51,6 +54,7 @@ for (const [name, agent] of callableAgents(config, caller)) {
           .string()
           .optional()
           .describe("Absolute path of the folder the agent should work in. Defaults to the hub's working folder."),
+        fresh: z.boolean().optional().describe("Start a new conversation instead of resuming the recent one."),
         session_id: z
           .string()
           .optional()
@@ -67,11 +71,13 @@ for (const [name, agent] of callableAgents(config, caller)) {
       },
       annotations: { openWorldHint: true },
     },
-    async ({ prompt, cwd, session_id, model, timeout_sec }) => {
+    async ({ prompt, cwd, fresh, session_id, model, timeout_sec }) => {
       try {
         const answer = await askAgent(config, name, {
           prompt,
           cwd,
+          scope,
+          fresh,
           sessionId: session_id,
           model,
           timeoutSec: timeout_sec,

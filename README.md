@@ -6,10 +6,10 @@ DeepSeek Harness, Codex) registers the same server and gets one tool per *other*
 | Tool | Runs |
 | --- | --- |
 | `list_agents` | shows who can be called from here, and why not |
-| `ask_deepseek` | `dsh --profile headless -` (prompt on stdin) |
-| `ask_antigravity` | `agy -p "<prompt>"` |
-| `ask_claude` | `claude -p` (prompt on stdin) |
-| `ask_codex` | `codex exec --sandbox read-only --skip-git-repo-check -` (prompt on stdin) |
+| `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
+| `ask_antigravity` | `agy --mode accept-edits --output-format json -p "<prompt>"` |
+| `ask_claude` | `claude -p --permission-mode acceptEdits --output-format json` (prompt on stdin) |
+| `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
 
 The hub calls each agent's own CLI, so every call uses **that agent's own subscription or quota**. A call to
 Antigravity counts against your Antigravity 5-hour and weekly limits exactly like using the app.
@@ -33,7 +33,7 @@ Codex       ──┘                        └── codex exec -             
   On Windows, `npm install -g @anthropic-ai/claude-code` needs `--allow-scripts=@anthropic-ai/claude-code`, or its
   `claude.exe` stays a placeholder that Windows refuses to run.
 - **Codex** uses the [standalone CLI](examples/codex.md) and its default model. The helper runs with a
-  read-only shell sandbox and accepts questions even when the working folder is outside a Git repository.
+  workspace-write shell sandbox and accepts questions even when the working folder is outside a Git repository.
 - On Windows the hub adds the PATH saved in the registry to its own, so a CLI installed after an agent started
   is still found.
 
@@ -79,6 +79,30 @@ Everything about how an agent is called lives in [agents.config.json](agents.con
 Top-level settings: `maxDepth`, `maxInFlight`, `defaultTimeoutSec`, `maxOutputChars`, and `preamble` (put before
 every prompt, telling the callee who is asking and that it cannot ask follow-up questions).
 
+## Workspace edits and conversations
+
+Delegated agents can edit files in the working folder across all projects. Pass an explicit
+`cwd` for the intended project. Each CLI enforces its own permission rules. The hub does
+not disable sandboxes or grant blanket shell approval.
+
+Calls automatically resume the last successful conversation for the same caller, helper,
+working directory and model within an MCP server instance. Separate MCP clients start
+independently. CLI calls share a CLI scope. Nested helpers inherit the conversation scope
+when the client forwards `AGENT_HUB_SCOPE`. The helper cannot see your original chat.
+
+The `sessions` settings rotate conversations after 20 idle minutes, 90 minutes total or
+12 successful calls, whichever comes first. Use `fresh: true` (CLI `--fresh`) to start
+over sooner. An explicit `session_id` (CLI `--session`) bypasses automatic selection
+and does not replace the automatic chat. Set `maxCalls` to 0 to disable reuse.
+
+Concurrent requests for a busy conversation use independent chats. Failed automatic
+calls clear the saved pointer without retrying work. The hub stores session metadata in
+`logs/sessions/` and logs a `resumed` flag. Rotation does not delete provider histories.
+Each call still launches a CLI process. Session reuse preserves context but cannot
+guarantee prompt-cache hits or reduced billing.
+
+Run `node --test` to check session selection and reply parsing offline.
+
 ## Loop guards
 
 Agents calling agents can loop (A asks B, B asks A, ...) and burn quota. Two guards:
@@ -95,11 +119,5 @@ Every call is logged to `logs/calls.jsonl` (caller, agent, depth, duration, exit
 
 ## Known gaps / next steps
 
-- **Antigravity cold starts.** Each `agy -p` is a new process with a cold prompt cache, which reportedly uses several
-  times more quota than one long-lived session. Better: keep one `agy` process open and stream prompts to it.
-- **Sessions.** `session_id` is passed through, but the hub doesn't yet return the session id an agent creates, so the
-  caller can't continue a conversation it started. `dsh --json` emits run events that likely include it.
-- **Permissions.** Codex uses a read-only shell sandbox. Other callees use their default headless permissions. Decide per agent whether helpers may edit
-  files or only read and answer, and pass the right flags (for dsh: `--permission-mode`, `--approval-policy never`).
 - **Terms.** Check that driving `agy` from another tool is allowed on your Google AI plan before relying on it.
 - **Streaming/progress.** Calls block until the agent finishes; MCP progress notifications would help with long tasks.

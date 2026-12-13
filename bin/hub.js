@@ -35,6 +35,8 @@ if (command === "list") {
   const as = flag("--as");
   if (as) process.env.AGENT_HUB_CALLER = as;
   const cwd = flag("--cwd");
+  const fresh = rest.includes("--fresh");
+  if (fresh) rest.splice(rest.indexOf("--fresh"), 1);
   const sessionId = flag("--session");
   const model = flag("--model");
   const timeout = flag("--timeout");
@@ -48,7 +50,7 @@ if (command === "list") {
     process.exit(2);
   }
   try {
-    console.log(await askAgent(config, agentName, { prompt, cwd, sessionId, model, timeoutSec }));
+    console.log(await askAgent(config, agentName, { prompt, cwd, fresh, sessionId, model, timeoutSec }));
   } catch (err) {
     console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
     process.exit(1);
@@ -59,6 +61,7 @@ if (command === "list") {
   node bin/hub.js list                         show agents and whether they can be called
   node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
       --cwd <dir>       folder the agent works in
+      --fresh           start a new conversation
       --session <id>    continue an earlier session
       --model <name>    use this model instead of the agent's default (agents with modelArgs)
       --as <caller>     who is asking (default: $AGENT_HUB_CALLER or "unknown")

@@ -26,7 +26,7 @@ Use the absolute path to your clone, with forward slashes on Windows.
 command = "node"
 args = ["<path-to-agent-hub>/src/server.js"]
 env = { AGENT_HUB_CALLER = "codex" }
-env_vars = ["AGENT_HUB_DEPTH"]
+env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE"]
 tool_timeout_sec = 900
 ```
 
@@ -41,7 +41,7 @@ Check with `codex mcp get agent-hub`. Restart Codex to see `list_agents`, `ask_d
 Ask another agent to call `ask_codex` once with a unique phrase and relay the reply.
 In `logs/calls.jsonl`, look for the phrase in a record with that agent as `caller`,
 `agent` set to `codex`, exit code 0, and a nonempty response (`outputChars > 0`).
-A callback starts a separate Codex CLI session. The calling agent receives its reply.
+Callbacks use a workspace-write Codex CLI session with bounded reuse. The calling agent receives its reply.
 
 All three helpers completed a round trip with Codex CLI 0.177.4. The tests used these
 one-run options to let the headless helpers call back:
