@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+// Command-line front door to the hub, for testing without an MCP client and for
+// harnesses that can run shell commands but not MCP servers.
+//
+//   node bin/hub.js list
+//   node bin/hub.js ask deepseek "Explain what src/runner.js does" [--cwd <dir>] [--session <id>] [--as claude]
+//   echo "long prompt" | node bin/hub.js ask deepseek -
+import { callableAgents, commandExists, currentCaller, loadConfig } from "../src/config.js";
+import { HubRefusal, askAgent } from "../src/runner.js";
+
+const [command, ...rest] = process.argv.slice(2);
+const config = loadConfig();
+
+function flag(name) {
+  const i = rest.indexOf(name);
+  if (i === -1) return undefined;
+  const [, value] = rest.splice(i, 2);
+  return value;
+}
+
+async function readStdin() {
+  let text = "";
+  for await (const chunk of process.stdin) text += chunk;
+  return text;
+}
+
+if (command === "list") {
+  const callable = new Set(callableAgents(config).map(([name]) => name));
+  for (const [name, agent] of Object.entries(config.agents)) {
+    const onPath = commandExists(agent.command) ? "on PATH" : "NOT on PATH";
+    const state = callable.has(name) ? "callable" : name === currentCaller() ? "self" : "disabled";
+    console.log(`${name.padEnd(12)} ${state.padEnd(9)} ${agent.command} (${onPath})`);
+  }
+} else if (command === "ask") {
+  const as = flag("--as");
+  if (as) process.env.AGENT_HUB_CALLER = as;
+  const cwd = flag("--cwd");
+  const sessionId = flag("--session");
+  const model = flag("--model");
+  const timeout = flag("--timeout");
+  const timeoutSec = timeout ? Number(timeout) : undefined;
+  const [agentName, ...words] = rest;
+  let prompt = words.join(" ");
+  if (prompt === "-" || (!prompt && !process.stdin.isTTY)) prompt = await readStdin();
+
+  if (!agentName || !prompt.trim()) {
+    console.error('Usage: node bin/hub.js ask <agent> "<prompt>" [--cwd <dir>] [--session <id>] [--as <caller>]');
+    process.exit(2);
+  }
+  try {
+    console.log(await askAgent(config, agentName, { prompt, cwd, sessionId, model, timeoutSec }));
+  } catch (err) {
+    console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
+    process.exit(1);
+  }
+} else {
+  console.log(`agent-hub CLI
+
+  node bin/hub.js list                         show agents and whether they can be called
+  node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
+      --cwd <dir>       folder the agent works in
+      --session <id>    continue an earlier session
+      --model <name>    use this model instead of the agent's default (agents with modelArgs)
+      --as <caller>     who is asking (default: $AGENT_HUB_CALLER or "unknown")
+      --timeout <sec>   give up after this many seconds
+  Use "-" as the prompt to read it from stdin.`);
+}

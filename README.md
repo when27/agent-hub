@@ -1,0 +1,99 @@
+# agent-hub (prototype)
+
+A local MCP server that lets coding agents ask each other for help. Each agent (Claude Code, Google Antigravity,
+DeepSeek Harness) registers the same server and gets one tool per *other* agent:
+
+| Tool | Runs |
+| --- | --- |
+| `list_agents` | shows who can be called from here, and why not |
+| `ask_deepseek` | `dsh --profile headless -` (prompt on stdin) |
+| `ask_antigravity` | `agy -p "<prompt>"` (disabled until `agy` is installed) |
+| `ask_claude` | `claude -p` (prompt on stdin, disabled until `claude` is on PATH) |
+
+The hub calls each agent's own CLI, so every call uses **that agent's own subscription or quota**. A call to
+Antigravity counts against your Antigravity 5-hour and weekly limits exactly like using the app.
+
+```
+Claude Code ──┐                        ┌── dsh --profile headless   (DeepSeek)
+Antigravity ──┼── MCP ── agent-hub ────┼── agy -p                   (Antigravity)
+DeepSeek    ──┘   (one server,         └── claude -p                (Claude Code)
+                   AGENT_HUB_CALLER
+                   says who is asking)
+```
+
+## Status
+
+- Server, tools, loop guards, call log and test CLI are written.
+- **Antigravity works** end to end (`agy` 1.5.27, default model `gemini-4-neon-low`).
+- **DeepSeek works** (`dsh --profile headless`, `deepseek-flash` on the DeepSeek API key). dsh's headless profile
+  ships with its local credentials store off, so on its own it only sees `DEEPSEEK_API_KEY` from the environment.
+  The hub passes [dsh/headless.patch.yml](dsh/headless.patch.yml), which turns the store on, so the key saved on the
+  Models page (DeepSeek API) is used. The signed-in DeepSeek Account can't be used from headless; dsh refuses it.
+- **Claude works** (`claude -p`, Claude Code CLI 2.1.346, signed in with a claude.ai account; uses that plan's usage).
+  On Windows, `npm install -g @anthropic-ai/claude-code` needs `--allow-scripts=@anthropic-ai/claude-code`, or its
+  `claude.exe` stays a placeholder that Windows refuses to run.
+- On Windows the hub adds the PATH saved in the registry to its own, so a CLI installed after an agent started
+  is still found.
+
+## Setup
+
+```powershell
+cd C:\Users\yang0\OneDrive\Documents\GitHub\agent-hub
+npm install
+node bin/hub.js list
+node bin/hub.js ask deepseek "Say hello in one sentence."
+```
+
+## Where it's registered (and how to undo it)
+
+Each agent starts its own copy of the hub when it starts, so **restart an app after changing its registration**.
+
+| Agent | Registration | Sees | Remove with |
+| --- | --- | --- | --- |
+| Antigravity app and `agy` CLI | `~/.gemini/config/mcp_config.json` (written by `agy mcp add`) | `list_agents`, `ask_deepseek`, `ask_claude` | `agy mcp remove agent-hub` |
+| Claude Code (desktop app Code tab and `claude` CLI) | `mcpServers` in `~/.claude.json` (user scope, every project) | `list_agents`, `ask_deepseek`, `ask_antigravity` | delete the `agent-hub` entry, or restore `~/.claude.json.bak-agent-hub` |
+| DeepSeek Harness desktop app | `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_antigravity`, `mcp__agent-hub__ask_claude` | delete that block |
+
+Helpers the hub *starts* (`dsh --profile headless`, `agy -p`) are not where you chat. The headless dsh profile has no
+hub registration, so a DeepSeek helper can't delegate further. An `agy -p` helper does load the hub, and the loop
+guards below stop it from going deep.
+
+For another machine or setup, see [examples/](examples/).
+
+## Adding or changing an agent
+
+Everything about how an agent is called lives in [agents.config.json](agents.config.json):
+
+- `command`, `args`: the CLI. `{prompt}` is replaced by the prompt, `{session}` by `sessionArgs` when a
+  `session_id` is given, and `{model}` by `modelArgs` when a model is given or `model` sets a default
+  (each dropped otherwise).
+- `promptVia`: `stdin` (safer for long prompts and quoting) or `arg`.
+- `enabled`: whether the hub offers the tool.
+
+Top-level settings: `maxDepth`, `maxInFlight`, `defaultTimeoutSec`, `maxOutputChars`, and `preamble` (put before
+every prompt, telling the callee who is asking and that it cannot ask follow-up questions).
+
+## Loop guards
+
+Agents calling agents can loop (A asks B, B asks A, ...) and burn quota. Two guards:
+
+1. **Depth.** Every child CLI gets `AGENT_HUB_DEPTH = depth + 1`. A hub started inside that agent refuses once the
+   depth reaches `maxDepth`. This only works if the agent passes its environment on to the MCP servers it starts.
+2. **In-flight cap.** Each running call leaves a file in `run/`. When `maxInFlight` calls are already running on
+   this machine, new ones are refused. A loop is a chain of calls that all run at once, so this stops it even when
+   the depth variable is lost. It also keeps you under per-minute rate limits.
+
+An agent is never offered a tool for itself (`AGENT_HUB_CALLER`).
+
+Every call is logged to `logs/calls.jsonl` (caller, agent, depth, duration, exit code, first 500 characters of the prompt).
+
+## Known gaps / next steps
+
+- **Antigravity cold starts.** Each `agy -p` is a new process with a cold prompt cache, which reportedly uses several
+  times more quota than one long-lived session. Better: keep one `agy` process open and stream prompts to it.
+- **Sessions.** `session_id` is passed through, but the hub doesn't yet return the session id an agent creates, so the
+  caller can't continue a conversation it started. `dsh --json` emits run events that likely include it.
+- **Permissions.** Callees run with their default (headless) permissions. Decide per agent whether helpers may edit
+  files or only read and answer, and pass the right flags (for dsh: `--permission-mode`, `--approval-policy never`).
+- **Terms.** Check that driving `agy` from another tool is allowed on your Google AI plan before relying on it.
+- **Streaming/progress.** Calls block until the agent finishes; MCP progress notifications would help with long tasks.

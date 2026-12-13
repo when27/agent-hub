@@ -1,0 +1,9 @@
+# Extra patch layer agent-hub passes to `dsh --profile headless --patch <this file>`.
+# Your own dsh profiles are left untouched.
+#
+# The headless profile ships with dsh's local credentials store turned off, so it only sees an API key
+# exported as DEEPSEEK_API_KEY. Turning the store on lets it use the key saved on the Models page
+# (DeepSeek API), like the desktop app does.
+- id: credentials
+  name: "@deepseek-ai/dsh-credentials-local"
+  disabled: false

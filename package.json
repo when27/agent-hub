@@ -1,0 +1,22 @@
+{
+  "name": "agent-hub",
+  "version": "0.1.0",
+  "description": "A local MCP server that lets coding agents (Claude Code, Antigravity, DeepSeek Harness) ask each other for help through their CLIs.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agent-hub": "bin/hub.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "hub": "node bin/hub.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "cross-spawn": "^8.0.0",
+    "zod": "^4.6.7"
+  }
+}
