@@ -2,7 +2,7 @@
   "mcpServers": {
     "agent-hub": {
       "command": "node",
-      "args": ["C:/Users/yang0/OneDrive/Documents/GitHub/agent-hub/src/server.js"],
+      "args": ["<path-to-agent-hub>/src/server.js"],
       "env": { "AGENT_HUB_CALLER": "antigravity" }
     }
   }

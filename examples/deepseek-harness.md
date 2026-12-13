@@ -12,7 +12,7 @@ layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `deskt
         serverName: agent-hub
         transport: stdio
         command: node
-        args: ["C:/Users/yang0/OneDrive/Documents/GitHub/agent-hub/src/server.js"]
+        args: ["<path-to-agent-hub>/src/server.js"]
         env:
           AGENT_HUB_CALLER: deepseek
         toolCallTimeoutMs: 900000
@@ -26,7 +26,7 @@ helpers from delegating further.
 **Without MCP:** if a harness can run shell commands, it can call the hub's CLI instead:
 
    ```powershell
-   $env:AGENT_HUB_CALLER = "deepseek"; node C:/Users/yang0/OneDrive/Documents/GitHub/agent-hub/bin/hub.js ask antigravity "your question"
+   $env:AGENT_HUB_CALLER = "deepseek"; node <path-to-agent-hub>/bin/hub.js ask antigravity "your question"
    ```
 
    Tell it about this command in the profile's system prompt or instructions file.

@@ -3,7 +3,7 @@
 Run once in a terminal (user scope, so every project gets it):
 
 ```powershell
-claude mcp add agent-hub --scope user -e AGENT_HUB_CALLER=claude -- node C:/Users/yang0/OneDrive/Documents/GitHub/agent-hub/src/server.js
+claude mcp add agent-hub --scope user -e AGENT_HUB_CALLER=claude -- node <path-to-agent-hub>/src/server.js
 ```
 
 Or add it to one project's `.mcp.json`:
@@ -13,7 +13,7 @@ Or add it to one project's `.mcp.json`:
   "mcpServers": {
     "agent-hub": {
       "command": "node",
-      "args": ["C:/Users/yang0/OneDrive/Documents/GitHub/agent-hub/src/server.js"],
+      "args": ["<path-to-agent-hub>/src/server.js"],
       "env": { "AGENT_HUB_CALLER": "claude" }
     }
   }

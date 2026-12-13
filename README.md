@@ -38,11 +38,14 @@ DeepSeek    ──┘   (one server,         └── claude -p                
 ## Setup
 
 ```powershell
-cd C:\Users\yang0\OneDrive\Documents\GitHub\agent-hub
+git clone https://github.com/when27/agent-hub.git
+cd agent-hub
 npm install
 node bin/hub.js list
 node bin/hub.js ask deepseek "Say hello in one sentence."
 ```
+
+In the files under `examples/`, replace `<path-to-agent-hub>` with the full path to your clone (forward slashes work on Windows).
 
 ## Where it's registered (and how to undo it)
 
