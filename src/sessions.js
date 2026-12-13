@@ -5,32 +5,135 @@ import { HUB_ROOT } from "./config.js";
 
 const directory = join(HUB_ROOT, "logs", "sessions");
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,255}$/.test(id);
+const count = n => Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+
+// Defaults used when agents.config.json leaves a context setting out. 0 disables a limit.
+export const CONTEXT_DEFAULTS = { maxContextTokens: 100000, fallbackTokenBudget: 50000, fallbackTokensPerCall: 2000 };
+const CHARS_PER_TOKEN = 3; // Deliberately low, so the estimate errs towards rotating early.
+
+// Size of the conversation as of the last model request, only from fields that report it directly.
+// Aggregate usage (Claude's result.usage totals, agy's result usage, Codex's turn.completed usage)
+// sums every request of the turn and counts cached prefixes again, so it is never treated as context size.
+function contextSnapshot(event) {
+  const last = event?.info?.last_token_usage ?? event?.last_token_usage;
+  if (last) {
+    // cached_input_tokens is part of input_tokens and reasoning tokens are part of output_tokens.
+    const input = count(last.input_tokens), output = count(last.output_tokens);
+    if (input !== undefined) return input + (output ?? 0);
+  }
+  return count(event?.context_tokens ?? event?.contextTokens);
+}
+
+// Claude reports each API request of the run in usage.iterations. The last one is the current
+// context; its four fields are disjoint, so they are added once.
+function claudeSnapshot(result) {
+  const iterations = result.usage?.iterations;
+  const last = Array.isArray(iterations) ? iterations.at(-1) : undefined;
+  if (!last) return undefined;
+  const parts = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+    .map(key => count(last[key])).filter(n => n !== undefined);
+  return parts.length ? parts.reduce((a, b) => a + b, 0) : undefined;
+}
+
+function jsonLines(stdout) {
+  return stdout.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+}
+
+// total_tokens can leave out cached input on resumed conversations. When cache_read_tokens is
+// larger than input_tokens it cannot be part of the input, so add it once. Otherwise it may already
+// be included, so it is not added.
+function agyStepTokens(usage) {
+  const total = count(usage?.total_tokens);
+  if (total === undefined) return undefined;
+  const input = count(usage.input_tokens), cached = count(usage.cache_read_tokens);
+  return input !== undefined && cached !== undefined && cached > input ? total + cached : total;
+}
+
+// agy prints either one JSON result (--output-format json) or NDJSON events (stream-json).
+function parseAgy(stdout) {
+  let single;
+  try { single = JSON.parse(stdout); } catch { /* NDJSON */ }
+  if (single && typeof single === "object" && !single.event) return { result: single, contextTokens: contextSnapshot(single) };
+  let result, contextTokens;
+  for (const event of single ? [single] : jsonLines(stdout)) {
+    const step = event.step_update;
+    if (event.event === "step_update" && step?.state === "DONE" && step.step_type === "agent_response") {
+      contextTokens = agyStepTokens(step.usage) ?? contextTokens;
+    }
+    if (event.event === "result") result = event.result;
+  }
+  if (!result) throw new Error("Missing final reply from agy.");
+  return { result, contextTokens: contextTokens ?? contextSnapshot(result) };
+}
 
 export function readReply(format, stdout) {
   if (!format) return { text: stdout };
-  let id, text;
+  let id, text, contextTokens, toolChars = 0;
   if (format === "claude" || format === "agy") {
-    const result = JSON.parse(stdout);
-    if (result.is_error || result.status === "error") throw new Error("Helper reported an error.");
+    const parsed = format === "agy" ? parseAgy(stdout) : { result: JSON.parse(stdout) };
+    const { result } = parsed;
+    if (result.is_error || /^(error|fail)/i.test(result.status ?? "")) throw new Error("Helper reported an error.");
     id = result.session_id ?? result.conversation_id;
     text = result.result ?? result.response;
+    contextTokens = format === "claude" ? claudeSnapshot(result) ?? contextSnapshot(result) : parsed.contextTokens;
   } else {
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const event = JSON.parse(line);
-      if (format === "dsh" && event.type === "final") {
-        id = event.sessionId;
-        text = event.text;
+    const seen = new Set();
+    let stepTokens;
+    for (const event of jsonLines(stdout)) {
+      if (format === "dsh") {
+        // Each step_end reports that step's request; the last one before final is the current size.
+        if (event.type === "status" && event.phase === "step_end") stepTokens = count(event.usage?.totalTokens) ?? stepTokens;
+        if (event.type === "final") {
+          id = event.sessionId;
+          text = event.text;
+          contextTokens = stepTokens ?? contextSnapshot(event) ?? contextTokens;
+        }
       }
       if (format === "codex") {
+        const item = event.item;
         if (event.type === "thread.started") id = event.thread_id;
-        if (event.type === "item.completed" && event.item?.type === "agent_message") text = event.item.text;
+        if (event.type === "item.completed" && item?.type === "agent_message") text = item.text;
+        // Visible command output enters the context; count its length once per item for the estimate.
+        if (event.type === "item.completed" && item?.type === "command_execution" &&
+            typeof item.aggregated_output === "string" && !(item.id && seen.has(item.id))) {
+          if (item.id) seen.add(item.id);
+          toolChars += item.aggregated_output.length;
+        }
+        if (event.type === "token_count") contextTokens = contextSnapshot(event) ?? contextTokens;
         if (event.type === "turn.failed") throw new Error("Codex turn failed.");
       }
     }
   }
   if (typeof text !== "string") throw new Error(`Missing final reply from ${format}.`);
-  return { id: validId(id) ? id : undefined, text };
+  const reply = { id: validId(id) ? id : undefined, text };
+  if (contextTokens !== undefined) reply.contextTokens = contextTokens;
+  if (toolChars) reply.toolChars = toolChars;
+  return reply;
+}
+
+function limits(policy) {
+  const pick = key => count(policy[key]) ?? CONTEXT_DEFAULTS[key];
+  return {
+    maxContextTokens: pick("maxContextTokens"),
+    fallbackTokenBudget: pick("fallbackTokenBudget"),
+    fallbackTokensPerCall: pick("fallbackTokensPerCall"),
+  };
+}
+
+// True while the saved conversation is still under the limit that applies to how it was measured.
+function withinContext(saved, policy) {
+  const { maxContextTokens, fallbackTokenBudget } = limits(policy);
+  const limit = saved.measured ? maxContextTokens : fallbackTokenBudget;
+  const tokens = count(saved.tokens) ?? 0;
+  return !limit || tokens < limit;
+}
+
+// A real snapshot replaces the running total. Without one, add a conservative estimate of what this
+// call appended, on top of the last known size, so nothing is counted twice.
+export function nextContext(previous, { contextTokens, chars = 0 } = {}, policy = {}) {
+  if (count(contextTokens) !== undefined) return { tokens: contextTokens, measured: true };
+  const estimate = Math.ceil(chars / CHARS_PER_TOKEN) + limits(policy).fallbackTokensPerCall;
+  return { tokens: (count(previous?.tokens) ?? 0) + estimate, measured: Boolean(previous?.measured) };
 }
 
 // Only one call at a time can borrow a conversation. Parallel calls get
@@ -68,7 +171,8 @@ export function openSession({
   try {
     const saved = JSON.parse(readFileSync(file, "utf8"));
     if (!fresh && validId(saved.id) && saved.calls < policy.maxCalls &&
-        start - saved.updated < policy.idleMinutes * 60000 && start - saved.created < lifetime) {
+        start - saved.updated < policy.idleMinutes * 60000 && start - saved.created < lifetime &&
+        withinContext(saved, policy)) {
       previous = saved;
     }
   } catch { /* Missing or malformed metadata starts a new session. */ }
@@ -76,16 +180,22 @@ export function openSession({
   return {
     id: previous?.id,
     scope: childScope,
-    finish(id) {
+    // Stable across rotation for this client/caller/agent/model/folder; only tracked sessions have one,
+    // so explicit ids and parallel scratch sessions never get a persistent worker.
+    slot: key,
+    // usage: { contextTokens } when the helper reported a snapshot, and { chars } of prompt plus reply.
+    finish(id, usage) {
       try {
         // Never replay a failed task automatically. It may already have edited files.
         if (!validId(id)) {
           try { unlinkSync(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
           return;
         }
+        // A different id means the helper started a new conversation, so its size starts over.
+        const base = previous?.id === id ? previous : undefined;
         writeFileSync(file, JSON.stringify({
           id, scope: childScope, created: previous?.created ?? start, updated: now(),
-          calls: (previous?.calls ?? 0) + 1,
+          calls: (previous?.calls ?? 0) + 1, ...nextContext(base, usage, policy),
         }), { mode: 0o600 });
       } finally {
         unlinkSync(lock);

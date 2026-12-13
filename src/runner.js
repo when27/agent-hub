@@ -1,7 +1,7 @@
 // Runs one agent CLI for one prompt, with the loop guards and a call log.
 import { openSession, readReply } from "./sessions.js";
 import { spawn } from "cross-spawn";
-import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { HUB_ROOT, commandExists, currentCaller, currentDepth, hubEnv } from "./config.js";
@@ -15,7 +15,7 @@ export class HubRefusal extends Error {}
  * Ask `agentName` the prompt and resolve with its answer.
  * Throws HubRefusal when a guard says no, and Error when the CLI fails.
  */
-export async function askAgent(config, agentName, { prompt, cwd, sessionId, fresh, scope, model, timeoutSec } = {}) {
+export async function askAgent(config, agentName, { prompt, cwd, sessionId, fresh, scope, model, timeoutSec, pool } = {}) {
   const agent = config.agents[agentName];
   const caller = currentCaller();
   const depth = currentDepth();
@@ -47,30 +47,51 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, fres
     ? `${config.preamble.replaceAll("{caller}", caller)}\n\n${prompt}`
     : prompt;
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
+  // Use the canonical workspace for permission checks and the session key, including Windows 8.3 aliases.
+  const folder = realpathSync.native(cwd || process.cwd());
+  const chosenModel = model || agent.model;
   const session = openSession({
     policy: agent.responseFormat && config.sessions, scope, caller, agentName,
-    cwd: cwd || process.cwd(), model: model || agent.model, fresh, sessionId,
+    cwd: folder, model: chosenModel, fresh, sessionId,
   });
-  const args = buildArgs(agent, fullPrompt, session.id, model || agent.model);
   const timeoutMs = (timeoutSec ?? config.defaultTimeoutSec) * 1000;
   const callId = randomUUID();
   const started = Date.now();
+  const env = hubEnv({ AGENT_HUB_DEPTH: String(depth + 1), AGENT_HUB_PARENT_CALL: callId, AGENT_HUB_SCOPE: session.scope });
+  // Persistent workers only for tracked conversations in an MCP server that opted in. The standalone
+  // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
+  const pooled = Boolean(pool && session.slot && agent.responseFormat);
 
-  let result, reply, releaseSlot;
+  let result, reply, worker, failure, releaseSlot;
   try {
     releaseSlot = takeSlot(callId, { caller, agent: agentName, depth });
-    result = await run(agent.command, args, {
-      cwd: cwd || process.cwd(),
-      stdin: agent.promptVia === "stdin" ? fullPrompt : null,
-      timeoutMs,
-      env: hubEnv({ AGENT_HUB_DEPTH: String(depth + 1), AGENT_HUB_PARENT_CALL: callId, AGENT_HUB_SCOPE: session.scope }),
-    });
-    if (!result.timedOut && result.exitCode === 0) {
-      reply = readReply(agent.responseFormat, result.stdout);
+    if (pooled) {
+      try {
+        const out = await pool.run({
+          agent: { ...agent, name: agentName }, cwd: folder, model: chosenModel, sessionId: session.id,
+          scope: session.slot, env, prompt: fullPrompt, timeoutMs,
+        });
+        worker = { pid: out.pid, reused: out.reused };
+        reply = { id: out.id, text: out.text };
+      } catch (err) {
+        failure = err;
+        worker = { pid: err?.pid, reused: err?.reused };
+      }
+    } else {
+      result = await run(agent.command, buildArgs(agent, fullPrompt, session.id, chosenModel), {
+        cwd: folder,
+        stdin: agent.promptVia === "stdin" ? fullPrompt : null,
+        timeoutMs,
+        env,
+      });
+      if (!result.timedOut && result.exitCode === 0) {
+        reply = readReply(agent.responseFormat, result.stdout);
+      }
     }
   } finally {
     releaseSlot?.();
-    session.finish(reply?.id);
+    // A failed turn clears the pointer, so the prompt is never replayed automatically.
+    session.finish(reply?.id, reply && { contextTokens: reply.contextTokens, chars: fullPrompt.length + reply.text.length + (reply.toolChars ?? 0) });
   }
 
   logCall({
@@ -79,17 +100,20 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, fres
     caller,
     agent: agentName,
     depth,
-    cwd: cwd || process.cwd(),
+    cwd: folder,
     ms: Date.now() - started,
-    exitCode: result.exitCode,
-    timedOut: result.timedOut,
+    exitCode: result ? result.exitCode : null,
+    timedOut: result ? result.timedOut : Boolean(failure?.timedOut),
     prompt: prompt.slice(0, 500),
     resumed: Boolean(session.id),
-    outputChars: result.stdout.length,
+    outputChars: result ? result.stdout.length : reply?.text.length ?? 0,
+    ...(pooled ? { worker: worker?.pid ?? null, reused: worker?.reused ?? false } : {}),
+    ...(failure ? { failed: true } : {}),
   });
 
-  if (result.timedOut) throw new Error(`${agentName} timed out after ${timeoutMs / 1000}s.\n${tail(result.stderr)}`);
-  if (result.exitCode !== 0) {
+  if (failure) throw new Error(`${agentName} ${failure?.message ?? failure}`);
+  if (result?.timedOut) throw new Error(`${agentName} timed out after ${timeoutMs / 1000}s.\n${tail(result.stderr)}`);
+  if (result && result.exitCode !== 0) {
     throw new Error(`${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
   }
   return truncate(reply.text.trim(), config.maxOutputChars);

@@ -7,7 +7,7 @@ DeepSeek Harness, Codex) registers the same server and gets one tool per *other*
 | --- | --- |
 | `list_agents` | shows who can be called from here, and why not |
 | `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
-| `ask_antigravity` | `agy --mode accept-edits --output-format json -p "<prompt>"` |
+| `ask_antigravity` | `agy --mode accept-edits --output-format stream-json -p "<prompt>"` |
 | `ask_claude` | `claude -p --permission-mode acceptEdits --output-format json` (prompt on stdin) |
 | `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
 
@@ -79,6 +79,25 @@ Everything about how an agent is called lives in [agents.config.json](agents.con
 Top-level settings: `maxDepth`, `maxInFlight`, `defaultTimeoutSec`, `maxOutputChars`, and `preamble` (put before
 every prompt, telling the callee who is asking and that it cannot ask follow-up questions).
 
+## Persistent MCP workers
+
+Each MCP server starts helpers on demand. A second call in the same conversation
+uses the running process and sends only the next prompt. Claude and Antigravity
+use streaming JSON over stdin, Codex uses app-server, and DeepSeek uses ACP.
+The commands in the table above describe the one-shot CLI path.
+
+The server keeps up to four workers. It closes a worker after 10 idle minutes
+and evicts the least recently used idle worker when it needs a slot. A later
+request can resume the saved chat in a new process until the conversation expires.
+Closing the client stops its workers. The first request still pays startup costs,
+and remote inference and provider caching remain separate.
+
+Use `workers.enabled`, `workers.idleMinutes` and `workers.maxWorkers` in
+`agents.config.json` to configure this per MCP server. Restart connected clients
+after changing the hub. The standalone CLI, explicit session IDs and overlapping
+calls on the same conversation use one-shot processes. The hub never retries
+a failed prompt automatically because a partially completed edit may already exist.
+
 ## Workspace edits and conversations
 
 Delegated agents can edit files in the working folder across all projects. Pass an explicit
@@ -95,13 +114,18 @@ The `sessions` settings rotate conversations after 20 idle minutes, 90 minutes t
 over sooner. An explicit `session_id` (CLI `--session`) bypasses automatic selection
 and does not replace the automatic chat. Set `maxCalls` to 0 to disable reuse.
 
+Context-based rotation is disabled. Both `maxContextTokens` and
+`fallbackTokenBudget` are set to 0. Model context windows and provider limits still
+apply. A long implementation can run across the time limits above. The hub checks
+rotation between requests. The separate per-call timeout still applies.
+
 Concurrent requests for a busy conversation use independent chats. Failed automatic
 calls clear the saved pointer without retrying work. The hub stores session metadata in
 `logs/sessions/` and logs a `resumed` flag. Rotation does not delete provider histories.
-Each call still launches a CLI process. Session reuse preserves context but cannot
-guarantee prompt-cache hits or reduced billing.
+The call log includes the worker process ID in `worker` and a `reused` flag for
+pooled calls. A resumed conversation can have a new worker after idle eviction.
 
-Run `node --test` to check session selection and reply parsing offline.
+Run `node --test` to check worker lifecycle, protocols and session handling offline.
 
 ## Loop guards
 

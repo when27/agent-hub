@@ -1,0 +1,247 @@
+// Persistent agent CLI processes owned by one MCP server. Each worker holds one conversation slot
+// (a stable session key) and is reused only while its native conversation id still matches.
+import { spawn } from "cross-spawn";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { createProtocol } from "./protocols.js";
+
+const GRACE_MS = 3000;
+const TAIL = 2000;
+const live = new Set(); // children started by any pool in this process that have not exited yet
+let exitHookInstalled = false;
+
+function installExitHook() {
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  // Last resort: the hub is going away, so take every remaining worker tree with it.
+  process.on("exit", () => { for (const child of live) killTree(child); });
+}
+
+function exited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+// Force-stop a worker and everything it started. On Windows the pid is usually cmd.exe running an
+// npm .cmd shim, so the whole tree has to go; elsewhere workers lead their own process group.
+function killTree(child) {
+  if (!child.pid || exited(child)) return;
+  try {
+    if (process.platform === "win32") {
+      const taskkill = join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "taskkill.exe");
+      spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    } else {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    }
+  } catch { /* already gone */ }
+}
+
+function tail(text, n = TAIL) {
+  const t = (text || "").trim();
+  return t.length > n ? "…" + t.slice(-n) : t;
+}
+
+class Worker {
+  constructor({ agent, cwd, model, sessionId, env, signature, graceMs, onGone }) {
+    this.name = agent.name || agent.command;
+    this.signature = signature;
+    this.id = sessionId;
+    this.graceMs = graceMs;
+    this.onGone = onGone;
+    this.busy = false;
+    this.alive = true;
+    this.retired = false;
+    this.started = false;
+    this.pending = null;
+    this.stderr = "";
+    this.lastUsed = Date.now();
+
+    this.protocol = createProtocol({
+      agent, cwd, model, sessionId,
+      send: obj => this.send(obj),
+      done: reply => this.done(reply),
+      fail: err => this.fail(err),
+    });
+
+    installExitHook();
+    const child = spawn(agent.command, this.protocol.args, {
+      cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
+    });
+    this.child = child;
+    this.pid = child.pid;
+    live.add(child);
+
+    child.stdin.on("error", () => { /* EPIPE after exit is reported through close */ });
+    let buffer = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => {
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) this.line(line);
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", d => { this.stderr = (this.stderr + d).slice(-TAIL * 2); });
+    child.on("exit", () => live.delete(child));
+    child.on("error", err => this.gone(`could not run: ${err.message}`));
+    child.on("close", (code, signal) => this.gone(`exited with code ${code ?? signal}`));
+  }
+
+  line(line) {
+    let event;
+    try { event = JSON.parse(line); } catch { return; } // banners and other non-protocol output
+    if (!event || typeof event !== "object") return;
+    try { this.protocol.receive(event); } catch (err) { this.fail(err); }
+  }
+
+  send(obj) {
+    if (!this.alive || this.child.stdin.destroyed || this.child.stdin.writableEnded) {
+      throw new Error("worker input is closed");
+    }
+    this.child.stdin.write(JSON.stringify(obj) + "\n");
+  }
+
+  turn(text, timeoutMs) {
+    if (!this.alive || this.retired) return Promise.reject(new Error("worker is not running."));
+    this.busy = true;
+    this.lastUsed = Date.now();
+    clearTimeout(this.idleTimer);
+    return new Promise((resolve, reject) => {
+      this.pending = { resolve, reject };
+      this.timer = setTimeout(() => {
+        const err = new Error(`timed out after ${timeoutMs / 1000}s.`);
+        err.timedOut = true;
+        this.fail(err);
+      }, timeoutMs);
+      try {
+        if (!this.started) {
+          this.started = true;
+          this.protocol.start();
+        }
+        this.protocol.prompt(text);
+      } catch (err) {
+        this.fail(err);
+      }
+    });
+  }
+
+  settle() {
+    const pending = this.pending;
+    clearTimeout(this.timer);
+    this.pending = null;
+    this.busy = false;
+    this.lastUsed = Date.now();
+    return pending;
+  }
+
+  done({ id, text } = {}) {
+    if (!this.pending) return;
+    if (typeof text !== "string") return this.fail(new Error("worker finished without a reply."));
+    if (typeof id === "string" && id) this.id = id;
+    this.settle().resolve({ id: this.id, text });
+  }
+
+  // Terminal: the turn (if any) fails and the worker is retired, never retried.
+  fail(err) {
+    const pending = this.pending && this.settle();
+    if (pending) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      const detail = tail(this.stderr);
+      if (detail) error.message += `\n${detail}`;
+      pending.reject(error);
+    }
+    this.retire();
+  }
+
+  gone(reason) {
+    if (!this.alive) return;
+    this.alive = false;
+    live.delete(this.child);
+    clearTimeout(this.forceTimer);
+    clearTimeout(this.idleTimer);
+    const pending = this.pending && this.settle();
+    if (pending) pending.reject(new Error(`worker ${reason}.\n${tail(this.stderr)}`.trim()));
+    this.retired = true;
+    this.onGone(this);
+  }
+
+  armIdle(idleMs) {
+    clearTimeout(this.idleTimer);
+    if (!idleMs) return;
+    this.idleTimer = setTimeout(() => this.retire(), idleMs);
+    this.idleTimer.unref?.();
+  }
+
+  // Ask politely with stdin EOF, then force the whole tree down if it is still running.
+  retire() {
+    if (this.retired) return;
+    this.retired = true;
+    clearTimeout(this.idleTimer);
+    const pending = this.pending && this.settle();
+    if (pending) pending.reject(new Error("worker was stopped."));
+    this.onGone(this);
+    if (!this.alive) return;
+    try { this.child.stdin.end(); } catch { /* already closed */ }
+    this.forceTimer = setTimeout(() => killTree(this.child), this.graceMs);
+  }
+}
+
+export class WorkerPool {
+  constructor({ idleMs = 600000, maxWorkers = 4, graceMs = GRACE_MS } = {}) {
+    this.idleMs = idleMs;
+    this.maxWorkers = Math.max(1, maxWorkers);
+    this.graceMs = graceMs;
+    this.workers = new Map(); // scope -> Worker
+    this.closed = false;
+  }
+
+  async run({ agent, cwd, model, sessionId, scope, env, prompt, timeoutMs }) {
+    if (this.closed) throw new Error("worker pool is closed.");
+    if (!scope) throw new Error("worker needs a session scope.");
+    const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null]);
+    let worker = this.workers.get(scope);
+    if (worker?.busy) throw new Error("worker for this conversation is already busy.");
+    const reused = Boolean(worker && worker.alive && !worker.retired && sessionId &&
+      worker.id === sessionId && worker.signature === signature);
+    if (worker && !reused) {
+      // Fresh request, rotation, or a different conversation: the old process must not linger.
+      worker.retire();
+      worker = undefined;
+    }
+    if (!worker) {
+      this.makeRoom();
+      worker = new Worker({
+        agent, cwd, model, sessionId, env, signature, graceMs: this.graceMs,
+        onGone: w => { if (this.workers.get(scope) === w) this.workers.delete(scope); },
+      });
+      this.workers.set(scope, worker);
+    }
+    const pid = worker.pid;
+    let id, text;
+    try {
+      ({ id, text } = await worker.turn(prompt, timeoutMs));
+    } catch (err) {
+      Object.assign(err, { pid, reused });
+      throw err;
+    }
+    if (this.closed) worker.retire();
+    else worker.armIdle(this.idleMs);
+    return { id, text, reused, pid };
+  }
+
+  // Keep at most maxWorkers processes: drop the least recently used idle one.
+  makeRoom() {
+    while (this.workers.size >= this.maxWorkers) {
+      let oldest;
+      for (const w of this.workers.values()) if (!w.busy && (!oldest || w.lastUsed < oldest.lastUsed)) oldest = w;
+      if (!oldest) throw new Error(`worker pool is full (${this.maxWorkers} busy).`);
+      oldest.retire();
+    }
+  }
+
+  close() {
+    this.closed = true;
+    for (const worker of [...this.workers.values()]) worker.retire();
+    this.workers.clear();
+  }
+}

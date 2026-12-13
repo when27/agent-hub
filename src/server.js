@@ -10,11 +10,31 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { callableAgents, commandExists, currentCaller, currentDepth, loadConfig } from "./config.js";
 import { HubRefusal, askAgent } from "./runner.js";
+import { WorkerPool } from "./workers.js";
 
 const config = loadConfig();
 // Separate MCP clients, but preserve the parent conversation on nested calls.
 const scope = process.env.AGENT_HUB_SCOPE || randomUUID();
 const caller = currentCaller();
+
+// Opt-in persistent helper processes, owned by this server and stopped with it.
+const workers = config.workers || {};
+const pool = workers.enabled
+  ? new WorkerPool({ idleMs: (workers.idleMinutes ?? 10) * 60000, maxWorkers: workers.maxWorkers ?? 4 })
+  : undefined;
+let shuttingDown = false;
+function shutdown() {
+  if (!pool || shuttingDown) return;
+  shuttingDown = true;
+  pool.close(); // stdin EOF now, forced tree kill after a grace period
+  // Exit once the workers are gone; leave anyway if something keeps the loop alive.
+  setTimeout(() => process.exit(0), 10000).unref();
+}
+if (pool) {
+  process.stdin.on("end", shutdown);
+  process.stdin.on("close", shutdown);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
+}
 
 const server = new McpServer({ name: "agent-hub", version: "0.1.0" });
 
@@ -81,6 +101,7 @@ for (const [name, agent] of callableAgents(config, caller)) {
           sessionId: session_id,
           model,
           timeoutSec: timeout_sec,
+          pool,
         });
         return { content: [{ type: "text", text: answer || `(${name} returned no output)` }] };
       } catch (err) {
@@ -91,6 +112,11 @@ for (const [name, agent] of callableAgents(config, caller)) {
   );
 }
 
+const previousOnClose = server.server.onclose;
+server.server.onclose = () => {
+  previousOnClose?.();
+  shutdown();
+};
 await server.connect(new StdioServerTransport());
 // stdout carries the protocol; anything for humans goes to stderr.
-console.error(`[agent-hub] ready as caller=${caller} depth=${currentDepth()}`);
+console.error(`[agent-hub] ready as caller=${caller} depth=${currentDepth()} workers=${pool ? pool.maxWorkers : "off"}`);

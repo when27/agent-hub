@@ -64,6 +64,115 @@ test("rotate after idle timeout, lifetime, failure or fresh request", t => {
   assert.equal(open().id, undefined);
 });
 
+test("rotate on a reported context snapshot, replacing rather than adding it", t => {
+  const { open } = fixture(t);
+  const policy = { maxCalls: 10, idleMinutes: 20, maxMinutes: 30, maxContextTokens: 1000, fallbackTokenBudget: 100 };
+  open({ policy }).finish("one", { contextTokens: 600, chars: 30000 });
+  const second = open({ policy });
+  assert.equal(second.id, "one"); // 600 < 1000; the fallback budget does not apply to measured sessions.
+  second.finish("one", { contextTokens: 900 });
+  const third = open({ policy });
+  assert.equal(third.id, "one"); // 900 replaces 600 instead of summing to 1500.
+  third.finish("one", { contextTokens: 1000 });
+  assert.equal(open({ policy }).id, undefined);
+});
+
+test("conservative fallback budget accumulates estimates when no snapshot exists", t => {
+  const { open } = fixture(t);
+  const policy = { maxCalls: 10, idleMinutes: 20, maxMinutes: 30, fallbackTokenBudget: 1000, fallbackTokensPerCall: 100 };
+  open({ policy }).finish("one", { chars: 900 }); // 300 + 100 = 400
+  const second = open({ policy });
+  assert.equal(second.id, "one");
+  second.finish("one", { chars: 900 }); // 800
+  const third = open({ policy });
+  assert.equal(third.id, "one");
+  third.finish("one", { chars: 900 }); // 1200
+  const rotated = open({ policy });
+  assert.equal(rotated.id, undefined);
+  // A snapshot is preferred over the running estimate once a helper reports one.
+  rotated.finish("two", { contextTokens: 5000, chars: 10 ** 6 });
+  assert.equal(open({ policy }).id, "two"); // Measured against maxContextTokens (default), not the budget.
+});
+
+test("context limits respect 0, explicit IDs, failures and new conversation IDs", t => {
+  const { open } = fixture(t);
+  const off = { maxCalls: 10, idleMinutes: 20, maxMinutes: 30, maxContextTokens: 0, fallbackTokenBudget: 0 };
+  open({ policy: off }).finish("one", { contextTokens: 10 ** 9 });
+  const kept = open({ policy: off });
+  assert.equal(kept.id, "one"); // Limits disabled.
+  kept.finish("one", { contextTokens: 10 ** 9 });
+  const tight = { ...off, fallbackTokenBudget: 10, fallbackTokensPerCall: 5 };
+  const manual = open({ policy: tight, sessionId: "manual" });
+  assert.equal(manual.id, "manual");
+  manual.finish("manual", { chars: 10 ** 6 }); // Explicit sessions never touch automatic metadata.
+  const reused = open({ policy: { ...tight, maxContextTokens: 10 ** 10 } });
+  assert.equal(reused.id, "one");
+  reused.finish("renamed", { chars: 0 }); // New id: size restarts from 5 instead of adding to 10^9.
+  const after = open({ policy: tight });
+  assert.equal(after.id, "renamed");
+  after.finish(); // Failure clears the pointer.
+  assert.equal(open({ policy: tight }).id, undefined);
+});
+
+test("only per-request context fields become snapshots", () => {
+  const aggregate = { input_tokens: 10, cache_read_input_tokens: 90000, cache_creation_input_tokens: 500, output_tokens: 20 };
+  assert.equal(readReply("claude", JSON.stringify({ session_id: "c", result: "x", usage: aggregate })).contextTokens, undefined);
+  assert.equal(readReply("claude", JSON.stringify({
+    session_id: "c", result: "x",
+    usage: { ...aggregate, iterations: [
+      { input_tokens: 5, cache_read_input_tokens: 40000, cache_creation_input_tokens: 300, output_tokens: 10 },
+      { input_tokens: 3, cache_read_input_tokens: 50000, cache_creation_input_tokens: 200, output_tokens: 7 },
+    ] },
+  })).contextTokens, 50210);
+
+  const dsh = [
+    { type: "status", phase: "step_end", usage: { totalTokens: 5000 } },
+    { type: "status", phase: "step_end", usage: { totalTokens: 6999 } },
+    { type: "final", sessionId: "d", text: "x" },
+  ].map(e => JSON.stringify(e)).join("\n");
+  assert.equal(readReply("dsh", dsh).contextTokens, 6999); // Last step, not 11999.
+
+  const agy = [
+    { event: "step_update", step_update: { state: "DONE", step_type: "agent_response", usage: { total_tokens: 9000 } } },
+    { event: "step_update", step_update: { state: "RUNNING", step_type: "agent_response", usage: { total_tokens: 99999 } } },
+    { event: "step_update", step_update: { state: "DONE", step_type: "agent_response", usage: { total_tokens: 10884 } } },
+    { event: "step_update", step_update: { state: "DONE", step_type: "checkpoint", usage: { total_tokens: 77777 } } },
+    { event: "result", result: { conversation_id: "a", status: "SUCCESS", response: "answer", usage: { total_tokens: 30000 } } },
+  ].map(e => JSON.stringify(e)).join("\n");
+  assert.deepEqual(readReply("agy", agy), { id: "a", text: "answer", contextTokens: 10884 });
+  const agyStep = usage => readReply("agy", [
+    { event: "step_update", step_update: { state: "DONE", step_type: "agent_response", usage } },
+    { event: "result", result: { conversation_id: "a", status: "SUCCESS", response: "x" } },
+  ].map(e => JSON.stringify(e)).join("\n")).contextTokens;
+  // Resumed request: the cache read is larger than the input, so it is not part of total_tokens.
+  assert.equal(agyStep({ input_tokens: 2300, output_tokens: 31, cache_read_tokens: 9963, total_tokens: 2331 }), 12294);
+  // Ambiguous: the cache read may be part of the input, so it is not added.
+  assert.equal(agyStep({ input_tokens: 12000, output_tokens: 42, cache_read_tokens: 9000, total_tokens: 12042 }), 12042);
+  assert.deepEqual(readReply("agy", JSON.stringify({ conversation_id: "a", response: "old" }, null, 2)), { id: "a", text: "old" });
+  assert.throws(() => readReply("agy", '{"event":"result","result":{"status":"ERROR","response":"x"}}'));
+  assert.throws(() => readReply("agy", '{"event":"step_update","step_update":{"state":"DONE"}}'));
+  const codex = [
+    { type: "thread.started", thread_id: "t" },
+    { type: "token_count", info: { last_token_usage: { input_tokens: 800, cached_input_tokens: 700, output_tokens: 50, reasoning_output_tokens: 20 },
+      total_token_usage: { input_tokens: 99999 } } },
+    { type: "token_count", info: { last_token_usage: { input_tokens: 900, cached_input_tokens: 800, output_tokens: 40 } } },
+    { type: "item.completed", item: { type: "agent_message", text: "x" } },
+    { type: "turn.completed", usage: { input_tokens: 1700, cached_input_tokens: 1500, output_tokens: 90 } },
+  ].map(e => JSON.stringify(e)).join("\n");
+  assert.equal(readReply("codex", codex).contextTokens, 940);
+  const tools = [
+    { type: "item.started", item: { id: "c1", type: "command_execution", aggregated_output: "" } },
+    { type: "item.completed", item: { id: "c1", type: "command_execution", aggregated_output: "12345" } },
+    { type: "item.completed", item: { id: "c1", type: "command_execution", aggregated_output: "12345" } },
+    { type: "item.completed", item: { id: "c2", type: "command_execution", aggregated_output: "abc" } },
+    { type: "item.completed", item: { type: "agent_message", text: "x" } },
+    { type: "turn.completed", usage: { input_tokens: 1700, cached_input_tokens: 1500, output_tokens: 90 } },
+  ].map(e => JSON.stringify(e)).join("\n");
+  assert.deepEqual(readReply("codex", tools), { id: undefined, text: "x", toolChars: 8 }); // No snapshot from usage.
+  assert.equal(readReply("dsh", '{"type":"final","sessionId":"d","text":"x","contextTokens":1234}').contextTokens, 1234);
+  assert.equal(readReply("agy", '{"conversation_id":"a","response":"x","context_tokens":-5}').contextTokens, undefined);
+});
+
 test("extract only final replies and native conversation IDs", () => {
   const expected = { id: "chat-1", text: "answer" };
   assert.deepEqual(readReply("claude", '{"session_id":"chat-1","result":"answer"}'), expected);

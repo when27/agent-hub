@@ -1,5 +1,9 @@
 {
-  "sessions": { "idleMinutes": 20, "maxCalls": 12, "maxMinutes": 90 },
+  "sessions": {
+    "idleMinutes": 20, "maxCalls": 12, "maxMinutes": 90,
+    "maxContextTokens": 0, "fallbackTokenBudget": 0, "fallbackTokensPerCall": 2000
+  },
+  "workers": { "enabled": true, "idleMinutes": 10, "maxWorkers": 4 },
   "maxDepth": 2,
   "maxInFlight": 3,
   "defaultTimeoutSec": 600,
@@ -23,7 +27,7 @@
       "description": "Ask Google Antigravity (through its agy CLI in print mode) to answer a question or do a task, and get its final answer back. Uses the Antigravity subscription quota.",
       "command": "agy",
       "responseFormat": "agy",
-      "args": ["--mode", "accept-edits", "--output-format", "json", "{session}", "{model}", "-p", "{prompt}"],
+      "args": ["--mode", "accept-edits", "--output-format", "stream-json", "{session}", "{model}", "-p", "{prompt}"],
       "sessionArgs": ["--conversation", "{sessionId}"],
       "modelArgs": ["--model", "{model}"],
       "model": "gemini-4-neon-low",
