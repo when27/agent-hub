@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { GeminiReader } from "./gemini-client.js";
+import { loadConfig } from "./config.js";
+
+test("the API reader preserves context by slot, starts fresh on rotation and never falls back", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "gemini-integration-"));
+  writeFileSync(join(cwd, "demo.js"), "export const answer = 42;");
+  const requests = [];
+  const reader = new GeminiReader({
+    key: () => "fixture-only",
+    dir: join(cwd, "budget"),
+    fetchImpl: async (url, init) => {
+      assert.equal(init.headers["x-goog-api-key"], "fixture-only");
+      assert.equal(init.body.includes("fixture-only"), false);
+      const { contents } = JSON.parse(init.body);
+      requests.push(contents);
+      const part = requests.length === 1
+        ? { functionCall: { name: "read_file", args: { path: "demo.js" } } }
+        : { text: "demo.js:1" };
+      return {
+        ok: true,
+        json: async () => ({
+          candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 200, totalTokenCount: 250, candidatesTokenCount: 40, thoughtsTokenCount: 10 },
+        }),
+      };
+    },
+  });
+  t.after(() => { reader.close(); rmSync(cwd, { recursive: true, force: true }); });
+  const agent = loadConfig().agents.gemini;
+  const base = { cwd, prompt: "Inspect demo.js", model: agent.model, idleMinutes: 20, timeoutMs: 5000, monthlyUsd: 10 };
+  const first = await reader.run({ ...base, session: { slot: "A" } });
+  assert.equal(first.text, "demo.js:1");
+  assert.equal(requests[1].at(-1).parts[0].functionResponse.response.content, "export const answer = 42;");
+  const next = await reader.run({ ...base, session: { slot: "A", id: first.id } });
+  assert.equal(next.id, first.id);
+  assert.equal(requests[2].length, 5);
+  for (const session of [{ slot: "B", id: first.id }, { slot: "A" }]) {
+    const fresh = await reader.run({ ...base, session });
+    assert.notEqual(fresh.id, first.id);
+    assert.equal(requests.at(-1).length, 1);
+  }
+  await assert.rejects(reader.run({ ...base, monthlyUsd: 0, session: {} }), { code: "BUDGET_EXCEEDED" });
+  assert.equal(requests.length, 5);
+});

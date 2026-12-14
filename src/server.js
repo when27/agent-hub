@@ -10,6 +10,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { callableAgents, commandExists, currentCaller, currentDepth, loadConfig } from "./config.js";
 import { HubRefusal, askAgent } from "./runner.js";
+import { ALLOWED_MODELS } from "./gemini.js";
+import { GeminiReader } from "./gemini-client.js";
 import { WorkerPool } from "./workers.js";
 
 const config = loadConfig();
@@ -22,19 +24,19 @@ const workers = config.workers || {};
 const pool = workers.enabled
   ? new WorkerPool({ idleMs: (workers.idleMinutes ?? 10) * 60000, maxWorkers: workers.maxWorkers ?? 4 })
   : undefined;
+const reader = new GeminiReader();
 let shuttingDown = false;
 function shutdown() {
-  if (!pool || shuttingDown) return;
+  if (shuttingDown) return;
   shuttingDown = true;
-  pool.close(); // stdin EOF now, forced tree kill after a grace period
+  reader.close();
+  pool?.close(); // stdin EOF now, forced tree kill after a grace period
   // Exit once the workers are gone; leave anyway if something keeps the loop alive.
   setTimeout(() => process.exit(0), 10000).unref();
 }
-if (pool) {
-  process.stdin.on("end", shutdown);
-  process.stdin.on("close", shutdown);
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
-}
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
 
 const server = new McpServer({ name: "agent-hub", version: "0.1.0" });
 
@@ -50,7 +52,7 @@ server.registerTool(
       const reasons = [];
       if (name === caller) reasons.push("this is you");
       if (!agent.enabled) reasons.push("disabled in config");
-      if (agent.enabled && !commandExists(agent.command)) reasons.push(`"${agent.command}" not on PATH`);
+      if (agent.enabled && agent.provider !== "gemini" && !commandExists(agent.command)) reasons.push(`"${agent.command}" not on PATH`);
       const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
       return `- ${name} (${agent.title || name}): ${status}`;
     });
@@ -60,12 +62,13 @@ server.registerTool(
 );
 
 for (const [name, agent] of callableAgents(config, caller)) {
+  const api = agent.provider === "gemini";
   server.registerTool(
     `ask_${name}`,
     {
       title: `Ask ${agent.title || name}`,
       description:
-        `${agent.description} ` +
+        api ? `${agent.description} Recent calls share history in this MCP connection. Use fresh to start over.` : `${agent.description} ` +
         "Can edit workspace files. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: " +
         "it cannot see this conversation and cannot ask you questions. It may take several minutes.",
       inputSchema: {
@@ -75,12 +78,12 @@ for (const [name, agent] of callableAgents(config, caller)) {
           .optional()
           .describe("Absolute path of the folder the agent should work in. Defaults to the hub's working folder."),
         fresh: z.boolean().optional().describe("Start a new conversation instead of resuming the recent one."),
-        session_id: z
+        ...(!api && { session_id: z
           .string()
           .optional()
-          .describe("Continue an earlier session with this agent, if it supports sessions."),
+          .describe("Continue an earlier session with this agent, if it supports sessions.") }),
         timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up after this many seconds."),
-        ...(agent.modelArgs
+        ...(api ? { model: z.enum(ALLOWED_MODELS).optional().describe(`Default ${agent.model}`) } : agent.modelArgs
           ? {
               model: z
                 .string()
@@ -89,7 +92,7 @@ for (const [name, agent] of callableAgents(config, caller)) {
             }
           : {}),
       },
-      annotations: { openWorldHint: true },
+      annotations: { openWorldHint: true, readOnlyHint: api },
     },
     async ({ prompt, cwd, fresh, session_id, model, timeout_sec }) => {
       try {
@@ -102,6 +105,7 @@ for (const [name, agent] of callableAgents(config, caller)) {
           model,
           timeoutSec: timeout_sec,
           pool,
+          reader,
         });
         return { content: [{ type: "text", text: answer || `(${name} returned no output)` }] };
       } catch (err) {

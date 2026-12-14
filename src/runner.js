@@ -1,4 +1,5 @@
 // Runs one agent CLI for one prompt, with the loop guards and a call log.
+import { GeminiReader } from "./gemini-client.js";
 import { openSession, readReply } from "./sessions.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +16,7 @@ export class HubRefusal extends Error {}
  * Ask `agentName` the prompt and resolve with its answer.
  * Throws HubRefusal when a guard says no, and Error when the CLI fails.
  */
-export async function askAgent(config, agentName, { prompt, cwd, sessionId, fresh, scope, model, timeoutSec, pool } = {}) {
+export async function askAgent(config, agentName, { prompt, cwd, sessionId, fresh, scope, model, timeoutSec, pool, reader } = {}) {
   const agent = config.agents[agentName];
   const caller = currentCaller();
   const depth = currentDepth();
@@ -39,7 +40,9 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, fres
       `Refused: ${inFlight} hub calls are already running (maxInFlight ${config.maxInFlight}). Answer it yourself or try again later.`,
     );
   }
-  if (!commandExists(agent.command)) {
+  const api = agent.provider === "gemini";
+  if (api && sessionId) throw new HubRefusal("Gemini uses automatic in-memory MCP conversations only.");
+  if (!api && !commandExists(agent.command)) {
     throw new HubRefusal(`"${agent.command}" is not on PATH, so ${agent.title || agentName} cannot be called yet.`);
   }
 
@@ -51,13 +54,13 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, fres
   const folder = realpathSync.native(cwd || process.cwd());
   const chosenModel = model || agent.model;
   const session = openSession({
-    policy: agent.responseFormat && config.sessions, scope, caller, agentName,
+    policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller, agentName,
     cwd: folder, model: chosenModel, fresh, sessionId,
   });
   const timeoutMs = (timeoutSec ?? config.defaultTimeoutSec) * 1000;
   const callId = randomUUID();
   const started = Date.now();
-  const env = hubEnv({ AGENT_HUB_DEPTH: String(depth + 1), AGENT_HUB_PARENT_CALL: callId, AGENT_HUB_SCOPE: session.scope });
+  const env = !api && hubEnv({ AGENT_HUB_DEPTH: String(depth + 1), AGENT_HUB_PARENT_CALL: callId, AGENT_HUB_SCOPE: session.scope });
   // Persistent workers only for tracked conversations in an MCP server that opted in. The standalone
   // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
   const pooled = Boolean(pool && session.slot && agent.responseFormat);
@@ -65,7 +68,16 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, fres
   let result, reply, worker, failure, releaseSlot;
   try {
     releaseSlot = takeSlot(callId, { caller, agent: agentName, depth });
-    if (pooled) {
+    if (api) {
+      try {
+        reply = await (reader ?? new GeminiReader()).run({
+          cwd: folder, prompt: fullPrompt, model: chosenModel, session,
+          monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20,
+        });
+      } catch (err) {
+        failure = err;
+      }
+    } else if (pooled) {
       try {
         const out = await pool.run({
           agent: { ...agent, name: agentName }, cwd: folder, model: chosenModel, sessionId: session.id,
@@ -104,7 +116,7 @@ export async function askAgent(config, agentName, { prompt, cwd, sessionId, fres
     ms: Date.now() - started,
     exitCode: result ? result.exitCode : null,
     timedOut: result ? result.timedOut : Boolean(failure?.timedOut),
-    prompt: prompt.slice(0, 500),
+    ...(api ? {} : { prompt: prompt.slice(0, 500) }),
     resumed: Boolean(session.id),
     outputChars: result ? result.stdout.length : reply?.text.length ?? 0,
     ...(pooled ? { worker: worker?.pid ?? null, reused: worker?.reused ?? false } : {}),

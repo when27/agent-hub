@@ -27,9 +27,9 @@ async function readStdin() {
 if (command === "list") {
   const callable = new Set(callableAgents(config).map(([name]) => name));
   for (const [name, agent] of Object.entries(config.agents)) {
-    const onPath = commandExists(agent.command) ? "on PATH" : "NOT on PATH";
+    const onPath = agent.provider === "gemini" ? "API" : commandExists(agent.command) ? "on PATH" : "NOT on PATH";
     const state = callable.has(name) ? "callable" : name === currentCaller() ? "self" : "disabled";
-    console.log(`${name.padEnd(12)} ${state.padEnd(9)} ${agent.command} (${onPath})`);
+    console.log(`${name.padEnd(12)} ${state.padEnd(9)} ${agent.command ?? agent.title} (${onPath})`);
   }
 } else if (command === "ask") {
   const as = flag("--as");

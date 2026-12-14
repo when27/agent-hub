@@ -1,3 +1,10 @@
 node_modules/
 logs/
 run/
+
+# Per-device Gemini setup and local spending ledger
+.env
+.env.*
+!local/.env.example
+/local/*
+!/local/.env.example

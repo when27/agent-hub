@@ -6,12 +6,13 @@ DeepSeek Harness, Codex) registers the same server and gets one tool per *other*
 | Tool | Runs |
 | --- | --- |
 | `list_agents` | shows who can be called from here, and why not |
+| `ask_gemini` | Gemini Developer API for read-only source investigation |
 | `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
 | `ask_antigravity` | `agy --mode accept-edits --output-format stream-json -p "<prompt>"` |
 | `ask_claude` | `claude -p --permission-mode acceptEdits --output-format json` (prompt on stdin) |
 | `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
 
-The hub calls each agent's own CLI, so every call uses **that agent's own subscription or quota**. A call to
+The four CLI agents use their own subscriptions or quotas. Only `ask_gemini` uses the Gemini API key. A call to
 Antigravity counts against your Antigravity 5-hour and weekly limits exactly like using the app.
 
 ```
@@ -48,6 +49,48 @@ node bin/hub.js ask deepseek "Say hello in one sentence."
 ```
 
 In the files under `examples/`, replace `<path-to-agent-hub>` with the full path to your clone (forward slashes work on Windows).
+
+## Gemini API reader
+
+Run `npm run setup:gemini` once on each device. It creates `local/.env` from the
+tracked example without replacing an existing file. Edit that file locally and
+replace the value of `GEMINI_API_KEY`. Use a key for the Google project connected
+to the billing account receiving your credits. Restart MCP clients after upgrading
+the hub. The reader loads the key on demand without exporting it to CLI helpers.
+
+Use `ask_gemini` for reading code. Pass the project folder as `cwd`. For example:
+
+```powershell
+node bin/hub.js ask gemini "Where are sessions rotated? Cite source paths." --cwd .
+```
+
+The default model is `gemini-3.5-flash-lite`. Select `gemini-3.1-flash-lite`
+with the MCP model option or CLI `--model`. The reader can list source files,
+search literal text and read line ranges. It cannot run commands or edit files.
+Queries and selected excerpts go to Google. File filters exclude hidden files,
+known credential names, links and generated directories. They cannot detect
+every secret embedded in source. Only point it at code you can share.
+
+An MCP connection keeps recent chats in memory under the normal project, caller,
+model and time limits. Use `fresh` for an unrelated task. CLI invocations start
+fresh. The reader never switches to a subscription agent on its own.
+
+### Monthly spending
+
+`agents.gemini.monthlyUsd` defaults to 10 in `agents.config.json`. A value of
+0 blocks requests. All processes using this checkout share a local ledger at
+`local/usage/gemini-budget.json`. The budget resets each UTC calendar month.
+The reader reserves an estimated upper bound before each billable request and
+reconciles it with reported usage. Failed requests and missing usage keep their
+reservations. Cached input gets the full input price for conservative accounting.
+Prices are the [standard Gemini text rates](https://ai.google.dev/gemini-api/docs/pricing)
+in `src/gemini-budget.js`. Review these if Google changes its rates.
+
+The local ledger cannot see your credit balance, other checkouts, other devices
+or other API clients. Splitting the budget across devices helps keep their total
+under your allowance. Set a [project spend cap](https://ai.google.dev/gemini-api/docs/billing#project-spend-caps)
+in AI Studio as a second safeguard. Provider enforcement can lag. Deleting the
+ledger resets local accounting. Keep the entire local folder private.
 
 ## Where it's registered (and how to undo it)
 
@@ -100,7 +143,7 @@ a failed prompt automatically because a partially completed edit may already exi
 
 ## Workspace edits and conversations
 
-Delegated agents can edit files in the working folder across all projects. Pass an explicit
+The four CLI agents can edit files in the working folder across all projects. Pass an explicit
 `cwd` for the intended project. Each CLI enforces its own permission rules. The hub does
 not disable sandboxes or grant blanket shell approval.
 
@@ -139,7 +182,7 @@ Agents calling agents can loop (A asks B, B asks A, ...) and burn quota. Two gua
 
 An agent is never offered a tool for itself (`AGENT_HUB_CALLER`).
 
-Every call is logged to `logs/calls.jsonl` (caller, agent, depth, duration, exit code, first 500 characters of the prompt).
+The call log in `logs/calls.jsonl` records caller, agent, depth and duration. CLI calls include the first 500 prompt characters. Gemini API calls omit prompt text.
 
 ## Known gaps / next steps
 

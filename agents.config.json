@@ -10,6 +10,14 @@
   "maxOutputChars": 60000,
   "preamble": "[agent-hub] {caller} is asking you for help through agent-hub. Nobody can answer follow-up questions, so make reasonable assumptions and reply with your complete answer.",
   "agents": {
+    "gemini": {
+      "enabled": true,
+      "title": "Gemini API reader",
+      "description": "Read-only source investigation. Sends the question and selected source text to the paid Gemini API. Can list, search and read source files only. No edits, commands or automatic fallback. Use subscription agents for implementation and review.",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "monthlyUsd": 10
+    },
     "deepseek": {
       "enabled": true,
       "title": "DeepSeek Harness",
