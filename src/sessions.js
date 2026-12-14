@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { HUB_ROOT } from "./config.js";
-import { agyProblem } from "./protocols.js";
+import { agyProblem, agyTurnTracker } from "./protocols.js";
 
 const directory = join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "logs", "sessions");
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,255}$/.test(id);
@@ -36,8 +36,17 @@ function claudeSnapshot(result) {
   return parts.length ? parts.reduce((a, b) => a + b, 0) : undefined;
 }
 
+// One JSON value per line. Lines that are not JSON (a warning a CLI printed to stdout) are skipped;
+// each format still insists on its own final event, so a broken reply is still an error.
 function jsonLines(stdout) {
-  return stdout.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+  const events = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; } // not an event
+    if (event && typeof event === "object" && !Array.isArray(event)) events.push(event);
+  }
+  return events;
 }
 
 // total_tokens can leave out cached input on resumed conversations. When cache_read_tokens is
@@ -56,33 +65,48 @@ function parseAgy(stdout) {
   try { single = JSON.parse(stdout); } catch { /* NDJSON */ }
   if (single && typeof single === "object" && !single.event) return { result: single, contextTokens: contextSnapshot(single) };
   let result, contextTokens;
+  const tracker = agyTurnTracker();
   for (const event of single ? [single] : jsonLines(stdout)) {
     const step = event.step_update;
+    if (event.event === "step_update") tracker.step(step);
     if (event.event === "step_update" && step?.state === "DONE" && step.step_type === "agent_response") {
       contextTokens = agyStepTokens(step.usage) ?? contextTokens;
     }
     if (event.event === "result") result = event.result;
   }
   if (!result) throw new Error("Missing final reply from agy.");
-  return { result, contextTokens: contextTokens ?? contextSnapshot(result) };
+  return { result, incomplete: tracker.problem(), contextTokens: contextTokens ?? contextSnapshot(result) };
+}
+
+// claude prints one JSON result (--output-format json) or NDJSON events ending in a result event
+// (stream-json, which the hub uses so progress can say what it is doing).
+function parseClaude(stdout) {
+  let single;
+  try { single = JSON.parse(stdout); } catch { /* NDJSON */ }
+  if (single && typeof single === "object" && !Array.isArray(single)) return single;
+  const events = Array.isArray(single) ? single : jsonLines(stdout);
+  const result = events.filter((e) => e?.type === "result").pop();
+  if (!result) throw new Error("Missing final reply from claude.");
+  return result;
 }
 
 export function readReply(format, stdout) {
   if (!format) return { text: stdout };
   let id, text, contextTokens, toolChars = 0;
   if (format === "claude" || format === "agy") {
-    const parsed = format === "agy" ? parseAgy(stdout) : { result: JSON.parse(stdout) };
+    const parsed = format === "agy" ? parseAgy(stdout) : { result: parseClaude(stdout) };
     const { result } = parsed;
     // agy's own explanation first, so its status and error text reach the caller.
-    const problem = format === "agy" && agyProblem(result);
+    const problem = format === "agy" && (agyProblem(result) ?? parsed.incomplete);
     if (problem) throw new Error(problem);
     if (result.is_error || /^(error|fail)/i.test(result.status ?? "")) throw new Error("Helper reported an error.");
+    if (format === "claude" && result.subtype && result.subtype !== "success") throw new Error(`claude ended with ${result.subtype}.`);
     id = result.session_id ?? result.conversation_id;
     text = result.result ?? result.response;
     contextTokens = format === "claude" ? claudeSnapshot(result) ?? contextSnapshot(result) : parsed.contextTokens;
   } else {
     const seen = new Set();
-    let stepTokens;
+    let stepTokens, finalText, turnDone = false;
     for (const event of jsonLines(stdout)) {
       if (format === "dsh") {
         // Each step_end reports that step's request; the last one before final is the current size.
@@ -96,7 +120,13 @@ export function readReply(format, stdout) {
       if (format === "codex") {
         const item = event.item;
         if (event.type === "thread.started") id = event.thread_id;
-        if (event.type === "item.completed" && item?.type === "agent_message") text = item.text;
+        // Commentary narrates the next step; the final answer wins when the CLI labels it.
+        if (event.type === "item.completed" && item?.type === "agent_message") {
+          text = item.text;
+          if (item.phase === "final_answer") finalText = item.text;
+        }
+        if (event.type === "turn.completed") turnDone = true;
+        if (event.type === "error") throw new Error(`Codex error: ${String(event.message ?? "unknown").slice(0, 300)}`);
         // Visible command output enters the context; count its length once per item for the estimate.
         if (event.type === "item.completed" && item?.type === "command_execution" &&
             typeof item.aggregated_output === "string" && !(item.id && seen.has(item.id))) {
@@ -106,6 +136,11 @@ export function readReply(format, stdout) {
         if (event.type === "token_count") contextTokens = contextSnapshot(event) ?? contextTokens;
         if (event.type === "turn.failed") throw new Error("Codex turn failed.");
       }
+    }
+    if (format === "codex") {
+      // Without turn.completed the stream was cut short; its last message may be commentary.
+      if (!turnDone) throw new Error("Codex did not finish its turn.");
+      text = finalText ?? text;
     }
   }
   if (typeof text !== "string") throw new Error(`Missing final reply from ${format}.`);

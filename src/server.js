@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // agent-hub MCP server (stdio). Any agent that speaks MCP can start it and get one
-// ask_<agent> tool per other agent, plus list_agents.
+// ask_<agent> tool per other agent, plus list_agents and ask_panel.
 //
 // Each agent registers this server with AGENT_HUB_CALLER set to its own name
 // (claude, antigravity, deepseek, codex) so it is not offered a tool that calls itself.
@@ -13,6 +13,8 @@ import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./run
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
 import { WorkerPool, killAllChildren } from "./workers.js";
+import { askPanel, formatPanel, panelMembers } from "./panel.js";
+import { agentStatus, panelStatus, startProgress } from "./progress.js";
 
 const config = loadConfig();
 // Separate MCP clients, but preserve the parent conversation on nested calls.
@@ -25,10 +27,13 @@ const pool = workers.enabled
   ? new WorkerPool({ idleMs: (workers.idleMinutes ?? 10) * 60000, maxWorkers: workers.maxWorkers ?? 4 })
   : undefined;
 const reader = new GeminiReader();
+// Aborted on shutdown, so panels stop starting members and running calls stop their helpers.
+const stopping = new AbortController();
 let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopping.abort();
   reader.close();
   pool?.close(); // stdin EOF now, forced tree kill after a grace period
   // One-shot helpers may be mid-edit; with the hub gone their folder lock would be cleared while
@@ -42,26 +47,10 @@ process.stdin.on("close", shutdown);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
 
 const server = new McpServer({ name: "agent-hub", version: "0.1.0" });
-const PROGRESS_EVERY_MS = 15000;
 
-// While a helper works, send MCP progress notifications (when the client asked for them with a
-// progressToken). They show the call is alive, say how long ago the helper last printed anything,
-// and keep clients that reset their timeout on progress from giving up on long tasks.
-function startProgress(extra, name, activity, cli) {
-  const token = extra?._meta?.progressToken;
-  if (token == null || typeof extra?.sendNotification !== "function") return () => {};
-  const started = Date.now();
-  const timer = setInterval(() => {
-    const now = Date.now();
-    const elapsed = Math.round((now - started) / 1000);
-    // activity.last only moves for CLI helpers; the Gemini reader reports time alone.
-    const output = !cli ? "" : activity.last ? `, last output ${Math.round((now - activity.last) / 1000)}s ago` : ", no output yet";
-    const message = `${name} is working: ${elapsed}s so far${output}.`;
-    extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: elapsed, message } })
-      .catch(() => { /* the client went away; the call itself reports the outcome */ });
-  }, PROGRESS_EVERY_MS);
-  timer.unref?.();
-  return () => clearInterval(timer);
+// A tool call ends when the client cancels it (notifications/cancelled) or the hub shuts down.
+function callSignal(extra) {
+  return extra?.signal ? AbortSignal.any([stopping.signal, extra.signal]) : stopping.signal;
 }
 
 server.registerTool(
@@ -81,6 +70,7 @@ server.registerTool(
       const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
       return `- ${name} (${agent.title || name}): ${status}`;
     });
+    if (currentDepth() === 0) lines.push("- ask_panel: ask several of these at once, read-only, answers side by side");
     lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${config.maxDepth}.`);
     if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
     return { content: [{ type: "text", text: lines.join("\n") }] };
@@ -136,8 +126,8 @@ for (const [name, agent] of callableAgents(config, caller)) {
       annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
     },
     async ({ prompt, cwd, fresh, session_id, model, timeout_sec, read_only }, extra) => {
-      const activity = {};
-      const stopProgress = startProgress(extra, name, activity, !api);
+      const activity = { started: Date.now() };
+      const stopProgress = startProgress(extra, () => agentStatus(name, activity, { cli: !api }));
       try {
         const answer = await askAgent(config, name, {
           prompt,
@@ -151,10 +141,55 @@ for (const [name, agent] of callableAgents(config, caller)) {
           activity,
           pool,
           reader,
+          signal: callSignal(extra),
         });
         return { content: [{ type: "text", text: answer || `(${name} returned no output)` }] };
       } catch (err) {
         const prefix = err instanceof HubRefusal ? "" : `agent-hub could not get an answer from ${name}: `;
+        return { isError: true, content: [{ type: "text", text: prefix + err.message }] };
+      } finally {
+        stopProgress();
+      }
+    },
+  );
+}
+
+// One question to several agents at once, read-only, answers side by side. Offered only to agents
+// the user runs directly: helpers the hub started cannot fan out into more panels.
+const panelNames = Object.keys(config.agents).filter((name) => name !== caller);
+const defaultPanel = panelMembers(config, caller).map((m) => m.name);
+if (currentDepth() === 0 && panelNames.length) {
+  server.registerTool(
+    "ask_panel",
+    {
+      title: "Ask a panel of agents",
+      description:
+        "Ask several agents the same question at once and get their answers side by side: second opinions, " +
+        "code reviews, comparing approaches. Every member runs read-only, so nobody edits files. " +
+        `Default panel: ${defaultPanel.join(", ") || "none available"} (the paid Gemini API reader joins only when named in agents). ` +
+        `Up to ${config.panel?.concurrency ?? config.maxInFlight} run at a time. Give full context: members cannot see this ` +
+        "conversation or ask you questions. It may take several minutes.",
+      inputSchema: {
+        prompt: z.string().min(1).describe("The full question, with all the context the agents need."),
+        agents: z.array(z.enum(panelNames)).min(1).optional().describe("Who to ask. Defaults to the default panel."),
+        cwd: z.string().optional().describe("Absolute path of the folder the agents should look at. Defaults to the hub's working folder."),
+        fresh: z.boolean().optional().describe("Start new conversations instead of resuming each member's recent read-only one."),
+        timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up on a member after this many seconds."),
+      },
+      annotations: { openWorldHint: true, readOnlyHint: true },
+    },
+    async ({ prompt, agents, cwd, fresh, timeout_sec }, extra) => {
+      const activity = {};
+      const stopProgress = startProgress(extra, () => panelStatus(activity));
+      try {
+        const results = await askPanel(config, {
+          prompt, agents, cwd, scope, fresh, timeoutSec: timeout_sec, pool, reader, caller, activity,
+          signal: callSignal(extra),
+        });
+        const text = formatPanel(results);
+        return { ...(results.every((r) => r.answer === undefined) && { isError: true }), content: [{ type: "text", text }] };
+      } catch (err) {
+        const prefix = err instanceof HubRefusal ? "" : "agent-hub could not run the panel: ";
         return { isError: true, content: [{ type: "text", text: prefix + err.message }] };
       } finally {
         stopProgress();

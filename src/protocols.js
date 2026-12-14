@@ -17,6 +17,15 @@ const DENY_MESSAGE = "agent-hub does not grant permission requests. Stay within 
 
 // readOnly: start the agent in its own no-edit mode (Claude plan, agy plan, Codex read-only sandbox,
 // dsh read-only preset) instead of its workspace-write mode.
+// Workers that can run read-only. dsh's ACP profile has no permission modes and rejects
+// --permission-mode, so read-only DeepSeek calls use the one-shot headless CLI instead.
+const WORKER_READ_ONLY = new Set(["claude", "antigravity", "codex"]);
+
+/** True when a persistent worker for this agent can be started read-only. */
+export function workerSupportsReadOnly(agent) {
+  return WORKER_READ_ONLY.has(protocolKind(agent));
+}
+
 export function createProtocol({ agent, cwd, model, sessionId, readOnly = false, send, done, fail }) {
   const kind = protocolKind(agent);
   // The same mode flags as the one-shot path (agents.config.json modeArgs), when the agent has them.
@@ -37,7 +46,7 @@ export function createProtocol({ agent, cwd, model, sessionId, readOnly = false,
   }
 }
 
-function protocolKind(agent) {
+export function protocolKind(agent) {
   const raw = typeof agent === "string" ? agent : agent?.responseFormat || agent?.name || agent?.command;
   const name = String(raw || "").toLowerCase();
   if (name === "agy") return "antigravity";
@@ -189,9 +198,43 @@ export function agyProblem(result) {
 // deny rule").
 const AGY_READ_ONLY_SETTINGS = join(HUB_ROOT, "agy", "read-only.settings.json");
 
+/**
+ * Follows the step_update events of one agy turn. A finished turn ends with an agent_response step
+ * holding the answer. When agy stops right after tool steps instead (a shell command denied in
+ * read-only mode does this), its result still says SUCCESS but its response is the sentence it wrote
+ * before the tools ran, so that must not pass as the answer.
+ */
+export function agyTurnTracker() {
+  let lastTool = -1;
+  let toolsSinceReply = false;
+  let refused = [];
+  return {
+    step(step) {
+      if (!isObject(step)) return;
+      const index = Number.isInteger(step.step_index) ? step.step_index : Infinity;
+      if (step.step_type === "tool") {
+        lastTool = Math.max(lastTool, Number.isFinite(index) ? index : lastTool);
+        toolsSinceReply = true;
+        if (/^(error|denied|cancel|fail|reject)/i.test(String(step.state ?? ""))) refused.push(String(step.tool_name || "a tool"));
+      } else if (step.step_type === "agent_response" && index > lastTool) {
+        toolsSinceReply = false;
+        refused = [];
+      }
+    },
+    problem() {
+      if (!toolsSinceReply) return null;
+      return refused.length
+        ? `agy stopped after ${[...new Set(refused)].join(", ")} was refused or failed, without writing a final answer. ` +
+          "Shell commands and MCP tools need approval agy cannot get here; ask it to use its file reading tools instead."
+        : "agy stopped after a tool call without writing a final answer.";
+    },
+  };
+}
+
 function agyProtocol({ model, sessionId, readOnly, modeFlags, send, done, fail }) {
   const s = turnState({ done, fail });
   let id = sessionId;
+  let tracker = agyTurnTracker();
 
   const args = [
     "--input-format", "stream-json",
@@ -201,7 +244,10 @@ function agyProtocol({ model, sessionId, readOnly, modeFlags, send, done, fail }
   if (model) args.push("--model", model);
   if (sessionId) args.push("--conversation", sessionId);
 
-  s.startTurn = (text) => send({ event: "user", message: { content: text } });
+  s.startTurn = (text) => {
+    tracker = agyTurnTracker();
+    send({ event: "user", message: { content: text } });
+  };
 
   return {
     args,
@@ -217,11 +263,12 @@ function agyProtocol({ model, sessionId, readOnly, modeFlags, send, done, fail }
         s.fail(new Error(`agy error: ${errorText(event.error ?? event.message)}`));
         return;
       }
+      if (event.event === "step_update" && s.busy) tracker.step(event.step_update);
       if (event.event !== "result" || !s.busy) return;
 
       const result = isObject(event.result) ? event.result : {};
       if (typeof result.conversation_id === "string" && result.conversation_id) id = result.conversation_id;
-      const problem = agyProblem(result);
+      const problem = agyProblem(result) ?? tracker.problem();
       if (problem) return s.fail(new Error(problem));
       if (!id) return s.fail(new Error("agy finished a turn without reporting a conversation id."));
       s.finish(id, result.response);
@@ -402,6 +449,9 @@ function acpProtocol({ cwd, model, sessionId, readOnly, send, done, fail }) {
 
   // After session/new or session/load: pick the permission mode and the model, then accept prompts.
   // Read-only must be confirmed; never fall back to whatever mode the session happens to be in.
+  // dsh 1.x's ACP profile reports no session modes and rejects --permission-mode, so read-only
+  // DeepSeek calls never come here: the runner sends them to the one-shot headless CLI instead
+  // (see WORKER_READ_ONLY). This check stays as the backstop.
   const configure = (result) => {
     const steps = [];
     const modes = result?.modes;

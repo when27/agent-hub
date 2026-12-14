@@ -34,8 +34,8 @@ The caller name keeps Codex from asking itself. Forwarding the depth preserves t
 guard; forwarding `AGENT_HUB_READ_ONLY` and `AGENT_HUB_EDIT_TOKEN` keeps a read-only
 Codex helper from delegating edits and lets an editing one delegate inside its own folder. The timeout gives helpers time to finish within the hub's default 600-second limit.
 
-Check with `codex mcp get agent-hub`. Restart Codex to see `list_agents`, `ask_deepseek`,
-`ask_antigravity`, and `ask_claude`. Remove the registration with `codex mcp remove agent-hub`.
+Check with `codex mcp get agent-hub`. Restart Codex to see `list_agents`, `ask_panel`, `ask_gemini`,
+`ask_deepseek`, `ask_antigravity` and `ask_claude`. Remove the registration with `codex mcp remove agent-hub`.
 
 ## Verify a callback
 

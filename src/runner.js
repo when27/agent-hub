@@ -2,7 +2,9 @@
 import { GeminiReader } from "./gemini-client.js";
 import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
-import { killTree, trackChild } from "./workers.js";
+import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
+import { workerSupportsReadOnly } from "./protocols.js";
+import { noteEvent } from "./progress.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -10,10 +12,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { HUB_ROOT, commandExists, currentCaller, currentDepth, hubEnv } from "./config.js";
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
-const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
-const LOG_DIR = join(STATE_DIR, "logs");
+export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+export const LOG_DIR = join(STATE_DIR, "logs");
 const INFLIGHT_DIR = join(STATE_DIR, "run");
-const LOCK_DIR = join(STATE_DIR, "locks");
+export const LOCK_DIR = join(STATE_DIR, "locks");
 // cmd.exe, which runs npm's .cmd shims, refuses command lines past 8191 characters.
 const WINDOWS_CMD_LIMIT = 8191;
 // After a timeout kill, give the helper this long to close its pipes before giving up on them.
@@ -22,7 +24,13 @@ const CLOSE_GRACE_MS = 3000;
 // reused worker (whose environment was fixed when it started) still matches its own lock.
 const WORKER_TOKEN_SECRET = randomUUID();
 
-export class HubRefusal extends Error {}
+/** A guard said no before anything ran. `code` is "busy" when only the in-flight cap stood in the way. */
+export class HubRefusal extends Error {
+  constructor(message, code) {
+    super(message);
+    if (code) this.code = code;
+  }
+}
 
 /** True when this agent can be started in a no-edit mode. Gemini is always read-only. */
 export function supportsReadOnly(agent) {
@@ -47,7 +55,7 @@ function inheritedTokens() {
  * `activity` ({ last }) is updated whenever the helper prints something, for progress reports.
  */
 export async function askAgent(config, agentName, {
-  prompt, cwd, sessionId, fresh, scope, model, timeoutSec, pool, reader, readOnly, activity = {},
+  prompt, cwd, sessionId, fresh, scope, model, timeoutSec, pool, reader, readOnly, activity = {}, signal,
 } = {}) {
   const agent = config.agents[agentName];
   const caller = currentCaller();
@@ -79,6 +87,7 @@ export async function askAgent(config, agentName, {
   if (!api && !commandExists(agent.command)) {
     throw new HubRefusal(`"${agent.command}" is not on PATH, so ${agent.title || agentName} cannot be called yet.`);
   }
+  if (signal?.aborted) throw new HubRefusal(`The call to ${agentName} was cancelled before it started.`);
 
   // Preamble, then the agent's own note (e.g. agy cannot get approvals), then the read-only note.
   const notes = [
@@ -109,6 +118,7 @@ export async function askAgent(config, agentName, {
   if (!slot.release) {
     throw new HubRefusal(
       `Refused: ${slot.running} hub calls are already running (maxInFlight ${config.maxInFlight}). Answer it yourself or try again later.`,
+      "busy",
     );
   }
 
@@ -120,7 +130,9 @@ export async function askAgent(config, agentName, {
     });
     // Persistent workers only for tracked conversations in an MCP server that opted in. The standalone
     // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
-    pooled = Boolean(!api && pool && session.slot && agent.responseFormat);
+    // A worker that cannot be started read-only (DeepSeek's ACP profile) leaves read-only calls to the
+    // one-shot CLI, whose read-only preset is enforced.
+    pooled = Boolean(!api && pool && session.slot && agent.responseFormat && (!readOnlyCall || workerSupportsReadOnly(agent)));
 
     // Guard 3: one editing helper per folder tree, so two agents never overwrite each other's work.
     if (!readOnlyCall && config.editLocks !== false) {
@@ -150,6 +162,9 @@ export async function askAgent(config, agentName, {
       AGENT_HUB_EDIT_TOKEN: readOnlyCall ? "" : [...inheritedTokens(), editLock?.token].filter(Boolean).join(","),
     });
 
+    // Cancelled while waiting for the locks: stop before anything runs (finally releases them).
+    if (signal?.aborted) throw cancelledError();
+
     let args;
     if (!api && !pooled) {
       args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall);
@@ -166,13 +181,13 @@ export async function askAgent(config, agentName, {
       if (api) {
         reply = await (reader ?? new GeminiReader()).run({
           cwd: folder, prompt: fullPrompt, model: chosenModel, session,
-          monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20,
+          monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
         });
       } else if (pooled) {
         try {
           const out = await pool.run({
             agent: { ...agent, name: agentName }, cwd: folder, model: chosenModel, sessionId: session.id,
-            readOnly: readOnlyCall, scope: session.slot, env, prompt: fullPrompt, timeoutMs, activity,
+            readOnly: readOnlyCall, scope: session.slot, env, prompt: fullPrompt, timeoutMs, activity, signal,
           });
           worker = { pid: out.pid, reused: out.reused };
           reply = { id: out.id, text: out.text };
@@ -182,7 +197,7 @@ export async function askAgent(config, agentName, {
         }
       } else {
         result = await run(agent.command, args, {
-          cwd: folder, stdin: stdinFor(agent, fullPrompt), timeoutMs, env, activity,
+          cwd: folder, stdin: stdinFor(agent, fullPrompt), timeoutMs, env, activity, kind: agent.responseFormat, name: agentName, signal,
         });
         if (!result.timedOut && result.exitCode === 0) {
           reply = readReply(agent.responseFormat, result.stdout);
@@ -211,6 +226,7 @@ export async function askAgent(config, agentName, {
       ms: Date.now() - started,
       exitCode: result ? result.exitCode : null,
       timedOut: result ? result.timedOut : Boolean(failure?.timedOut),
+      ...(failure?.cancelled || (signal?.aborted && failure) ? { cancelled: true } : {}),
       ...(api ? {} : { prompt: prompt.slice(0, 500) }),
       resumed: Boolean(session?.id),
       outputChars: result ? result.stdout.length : reply?.text.length ?? 0,
@@ -261,13 +277,19 @@ export function stdinFor(agent, prompt) {
   return null;
 }
 
-export function run(command, args, { cwd, stdin, timeoutMs, env, activity }) {
+// Progress only needs a status line, so huge events are not parsed twice (readReply parses stdout).
+const MAX_EVENT_PARSE = 256 * 1024;
+const MAX_TRACE_LINE = 4 * 1024 * 1024;
+
+export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind, name = command, signal }) {
   return new Promise((resolvePromise, reject) => {
+    if (signal?.aborted) return reject(cancelledError());
     // Its own process group outside Windows, so a timeout can stop everything it started.
     const child = spawn(command, args, {
       cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
     });
     trackChild(child); // killed with the hub on shutdown or Ctrl+C
+    if (activity) activity.pid = child.pid;
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -278,6 +300,7 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity }) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(closeTimer);
+      signal?.removeEventListener("abort", onAbort);
       if (error) reject(error);
       else resolvePromise(value);
     };
@@ -294,8 +317,28 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity }) {
       }, CLOSE_GRACE_MS);
     }, timeoutMs);
 
+    // Cancelled by the caller: stop the whole tree at once, like a timeout, and report it.
+    function onAbort() {
+      killTree(child);
+      finish(undefined, cancelledError());
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+
     const seen = () => { if (activity) activity.last = Date.now(); };
-    child.stdout.setEncoding("utf8").on("data", (d) => { stdout += d; seen(); });
+    // Each complete stdout line is a JSON event for the agents that stream; describe it for progress.
+    const lines = lineSplitter((line) => {
+      trace(name, line);
+      if (!kind || line[0] !== "{" || line.length > MAX_EVENT_PARSE) return;
+      let event;
+      try { event = JSON.parse(line); } catch { return; }
+      noteEvent(activity, kind, event);
+    }, MAX_TRACE_LINE);
+    child.stdout.setEncoding("utf8").on("data", (d) => {
+      stdout += d;
+      seen();
+      lines(d);
+    });
+    child.stdout.on("end", () => lines.flush());
     child.stderr.setEncoding("utf8").on("data", (d) => { stderr += d; seen(); });
     child.stdin.on("error", () => { /* EPIPE when the helper exits early; reported through close */ });
     child.on("error", (err) => finish(undefined, err));

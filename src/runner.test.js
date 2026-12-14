@@ -24,6 +24,10 @@ process.stdin.on("end", () => {
     return;
   }
   if (input.includes("GARBAGE")) return console.log("not json");
+  if (input.includes("EVENTS")) {
+    console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test --token abc123secret" } }] } }));
+    return process.stdout.write(JSON.stringify({ type: "result", subtype: "success", session_id: "s1", result: "done" })); // no final newline
+  }
   console.log(JSON.stringify({
     argv: process.argv.slice(2), stdin: input,
     readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
@@ -134,4 +138,27 @@ test("a cwd that does not exist is refused and nothing runs", async () => {
     askAgent(config(), "fake", { prompt: "q", cwd: join(root, "missing") }),
     err => err instanceof HubRefusal && /does not exist/.test(err.message),
   );
+});
+
+test.beforeEach(() => rmSync(process.env.HUBFAKE_PIDS, { force: true }));
+
+test("cancelling a call stops the agent's whole tree, releases the folder and logs it", async () => {
+  const controller = new AbortController();
+  const call = ask("HANG", { signal: controller.signal, timeoutSec: 30 });
+  for (let i = 0; i < 100 && !existsSync(process.env.HUBFAKE_PIDS); i++) await delay(50);
+  const pids = JSON.parse(readFileSync(process.env.HUBFAKE_PIDS, "utf8"));
+  controller.abort();
+  await assert.rejects(call, /cancelled by the caller/);
+  for (let i = 0; i < 20 && pids.some(isAlive); i++) await delay(100);
+  assert.deepEqual(pids.filter(isAlive), [], "agent process tree still running");
+  assert.equal(lastLog().cancelled, true);
+  assert.ok(JSON.parse(await ask("after the cancel")).editToken, "edit lock was released");
+  await assert.rejects(ask("never runs", { signal: AbortSignal.abort() }), err => err instanceof HubRefusal && /cancelled before it started/.test(err.message));
+});
+
+test("one-shot output events feed progress descriptions, with credentials masked", async () => {
+  const activity = {};
+  assert.equal(await askAgent(config(fake({ responseFormat: "claude" })), "fake", { prompt: "EVENTS", cwd: work, activity }), "done");
+  assert.ok(activity.last, "output time recorded");
+  assert.equal(activity.doing, "running: npm test --token ***");
 });

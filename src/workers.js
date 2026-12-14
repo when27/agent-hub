@@ -2,8 +2,80 @@
 // (a stable session key) and is reused only while its native conversation id still matches.
 import { spawn } from "cross-spawn";
 import { spawnSync } from "node:child_process";
+import { createWriteStream } from "node:fs";
 import { join } from "node:path";
-import { createProtocol } from "./protocols.js";
+import { createProtocol, protocolKind } from "./protocols.js";
+import { noteEvent } from "./progress.js";
+
+const traceStreams = new Map();
+
+/**
+ * With AGENT_HUB_TRACE set to a file path, every line a helper prints is appended there as
+ * "<agent>\t<line>" (debugging). It holds raw output, file contents included: keep it private.
+ * Helpers the hub starts do not inherit the variable, so one process writes the file.
+ */
+export function trace(name, line) {
+  const file = process.env.AGENT_HUB_TRACE;
+  if (!file) return;
+  try {
+    let stream = traceStreams.get(file);
+    if (!stream) {
+      stream = createWriteStream(file, { flags: "a" });
+      stream.on("error", () => { /* tracing must never break a call */ });
+      traceStreams.set(file, stream);
+    }
+    stream.write(`${name}\t${line}\n`);
+  } catch { /* tracing must never break a call */ }
+}
+
+/**
+ * Split a text stream into trimmed, non-empty lines. Each chunk is scanned once, so a long line
+ * that arrives in many chunks costs linear time. A line longer than maxLine is dropped whole (up to
+ * its newline); pass Infinity when every line matters. flush() hands over a last line with no newline.
+ */
+export function lineSplitter(onLine, maxLine = Infinity) {
+  let pending = [];
+  let pendingLength = 0;
+  let skipping = false;
+  const emit = (line) => {
+    const text = line.trim();
+    if (text) onLine(text);
+  };
+  const push = (chunk) => {
+    let start = 0;
+    let nl;
+    while ((nl = chunk.indexOf("\n", start)) >= 0) {
+      const piece = chunk.slice(start, nl);
+      start = nl + 1;
+      if (skipping) skipping = false;
+      else emit(pending.length ? pending.join("") + piece : piece);
+      pending = [];
+      pendingLength = 0;
+    }
+    if (skipping || start >= chunk.length) return;
+    pending.push(chunk.slice(start));
+    pendingLength += chunk.length - start;
+    if (pendingLength > maxLine) {
+      pending = [];
+      pendingLength = 0;
+      skipping = true;
+    }
+  };
+  push.flush = () => {
+    if (!skipping && pending.length) emit(pending.join(""));
+    pending = [];
+    pendingLength = 0;
+    skipping = false;
+  };
+  return push;
+}
+
+/** The error a cancelled call fails with. */
+export function cancelledError() {
+  const err = new Error("was cancelled by the caller.");
+  err.cancelled = true;
+  return err;
+}
 
 const GRACE_MS = 3000;
 const TAIL = 2000;
@@ -59,6 +131,7 @@ function tail(text, n = TAIL) {
 class Worker {
   constructor({ agent, cwd, model, sessionId, readOnly, env, signature, graceMs, onGone }) {
     this.name = agent.name || agent.command;
+    this.kind = protocolKind(agent);
     this.signature = signature;
     this.id = sessionId;
     this.graceMs = graceMs;
@@ -88,16 +161,8 @@ class Worker {
     live.add(child);
 
     child.stdin.on("error", () => { /* EPIPE after exit is reported through close */ });
-    let buffer = "";
-    child.stdout.setEncoding("utf8").on("data", chunk => {
-      buffer += chunk;
-      let nl;
-      while ((nl = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (line) this.line(line);
-      }
-    });
+    // Protocol events can be large (a whole file in a tool result), so no line is dropped here.
+    child.stdout.setEncoding("utf8").on("data", lineSplitter(line => this.line(line)));
     child.stderr.setEncoding("utf8").on("data", d => { this.stderr = (this.stderr + d).slice(-TAIL * 2); });
     child.on("exit", () => live.delete(child));
     child.on("error", err => this.gone(`could not run: ${err.message}`));
@@ -105,10 +170,12 @@ class Worker {
   }
 
   line(line) {
+    trace(this.name, line);
     if (this.activity) this.activity.last = Date.now();
     let event;
     try { event = JSON.parse(line); } catch { return; } // banners and other non-protocol output
     if (!event || typeof event !== "object") return;
+    noteEvent(this.activity, this.kind, event);
     try { this.protocol.receive(event); } catch (err) { this.fail(err); }
   }
 
@@ -119,10 +186,12 @@ class Worker {
     this.child.stdin.write(JSON.stringify(obj) + "\n");
   }
 
-  turn(text, timeoutMs, activity) {
+  turn(text, timeoutMs, activity, signal) {
     if (!this.alive || this.retired) return Promise.reject(new Error("worker is not running."));
+    if (signal?.aborted) return Promise.reject(cancelledError());
     this.busy = true;
     this.activity = activity ?? null;
+    if (activity) activity.pid = this.pid;
     this.lastUsed = Date.now();
     clearTimeout(this.idleTimer);
     return new Promise((resolve, reject) => {
@@ -132,6 +201,12 @@ class Worker {
         err.timedOut = true;
         this.fail(err);
       }, timeoutMs);
+      // Cancelling stops the worker like a timeout does: it may be mid-edit, so the tree goes.
+      if (signal) {
+        const onAbort = () => this.fail(cancelledError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        this.stopListening = () => signal.removeEventListener("abort", onAbort);
+      }
       try {
         if (!this.started) {
           this.started = true;
@@ -147,6 +222,8 @@ class Worker {
   settle() {
     const pending = this.pending;
     clearTimeout(this.timer);
+    this.stopListening?.();
+    this.stopListening = null;
     this.pending = null;
     this.busy = false;
     this.activity = null;
@@ -218,7 +295,7 @@ export class WorkerPool {
     this.closed = false;
   }
 
-  async run({ agent, cwd, model, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity }) {
+  async run({ agent, cwd, model, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity, signal }) {
     if (this.closed) throw new Error("worker pool is closed.");
     if (!scope) throw new Error("worker needs a session scope.");
     const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null, Boolean(readOnly)]);
@@ -242,7 +319,7 @@ export class WorkerPool {
     const pid = worker.pid;
     let id, text;
     try {
-      ({ id, text } = await worker.turn(prompt, timeoutMs, activity));
+      ({ id, text } = await worker.turn(prompt, timeoutMs, activity, signal));
     } catch (err) {
       Object.assign(err, { pid, reused });
       throw err;

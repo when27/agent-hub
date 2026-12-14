@@ -74,6 +74,7 @@ export function hubEnv(extra = {}) {
   const key = pathKey(env);
   for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
   env[key] = hubPath();
+  delete env.AGENT_HUB_TRACE; // a debugging switch for this hub only, not for the helpers it starts
   return { ...env, ...extra };
 }
 

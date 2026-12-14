@@ -60,7 +60,7 @@
       "description": "Ask Claude (through the Claude Code CLI in print mode) to answer a question or do a task, and get its final answer back. Uses the Claude plan the CLI is signed in to.",
       "command": "claude",
       "responseFormat": "claude",
-      "args": ["-p", "{mode}", "--output-format", "json", "{session}", "{model}"],
+      "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}"],
       "modeArgs": {
         "edit": ["--permission-mode", "acceptEdits"],
         "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config"]

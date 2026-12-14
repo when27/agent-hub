@@ -10,10 +10,13 @@
   "scripts": {
     "setup:gemini": "node bin/setup-gemini.js",
     "start": "node src/server.js",
-    "hub": "node bin/hub.js"
+    "hub": "node bin/hub.js",
+    "test": "node --test",
+    "smoke": "node bin/smoke.js",
+    "dashboard": "node bin/dashboard.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.3"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

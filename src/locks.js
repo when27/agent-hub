@@ -124,7 +124,7 @@ export function takeSlot({ lockDir, slotDir, max, callId, info }) {
     if (running >= max) return { running };
     const file = join(slotDir, `${process.pid}-${callId}.json`);
     writeFileSync(file, JSON.stringify({ ...info, since: new Date().toISOString() }));
-    return { release: () => rmSync(file, { force: true }) };
+    return { release: () => removeSoon(file) };
   });
 }
 
@@ -133,6 +133,17 @@ export function takeSlot({ lockDir, slotDir, max, callId, info }) {
 // The real path, so 8.3 short names, junctions and symlinks cannot hide that two folders are one.
 // A folder that does not exist yet is resolved through its nearest existing parent. Windows
 // long-path prefixes are dropped so \\?\C:\x and C:\x compare equal.
+// Releasing must never throw out of a caller's finally block. On Windows a scanner can hold the file
+// for a moment (EBUSY/EPERM); keep trying in the background, since a lock file left by a live hub
+// would block its folder until the age cap.
+function removeSoon(file, attempt = 0) {
+  try {
+    rmSync(file, { force: true, maxRetries: 3, retryDelay: 50 });
+  } catch {
+    if (attempt < 20) setTimeout(() => removeSoon(file, attempt + 1), 500).unref?.();
+  }
+}
+
 export function canonical(folder) {
   const rest = [];
   let found;
@@ -203,6 +214,6 @@ export function takeEditLock({ lockDir, folder, info, inheritedTokens = [], toke
     }
     const file = join(editDir, `${process.pid}-${randomUUID()}.json`);
     writeFileSync(file, JSON.stringify({ ...info, pid: process.pid, token, folder: canonical(folder), since: new Date().toISOString() }));
-    return { token, release: () => rmSync(file, { force: true }) };
+    return { token, release: () => removeSoon(file) };
   });
 }

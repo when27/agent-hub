@@ -5,9 +5,12 @@
 //   node bin/hub.js list
 //   node bin/hub.js ask deepseek "Explain what src/runner.js does" [--cwd <dir>] [--session <id>] [--as claude] [--read-only]
 //   echo "long prompt" | node bin/hub.js ask deepseek -
+//   node bin/hub.js panel "Review src/locks.js for races" [--agents codex,deepseek] [--cwd <dir>]
 import { callableAgents, commandExists, currentCaller, loadConfig } from "../src/config.js";
 import { HubRefusal, askAgent } from "../src/runner.js";
 import { killAllChildren } from "../src/workers.js";
+import { askPanel, formatPanel } from "../src/panel.js";
+import { agentStatus, panelStatus } from "../src/progress.js";
 
 // Ctrl+C (or a kill) must take the helper with it: its edit lock dies with this process, and a
 // helper left running would keep editing an unlocked folder.
@@ -34,6 +37,20 @@ async function readStdin() {
   return text;
 }
 
+function takeSwitch(name) {
+  const i = rest.indexOf(name);
+  if (i !== -1) rest.splice(i, 1);
+  return i !== -1;
+}
+
+// On a terminal, say what the helpers are doing every 15 s (stderr, so stdout stays the answer).
+function showProgress(describe) {
+  if (!process.stderr.isTTY) return () => {};
+  const timer = setInterval(() => console.error(`[agent-hub] ${describe()}`), 15000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 if (command === "list") {
   const callable = new Set(callableAgents(config).map(([name]) => name));
   for (const [name, agent] of Object.entries(config.agents)) {
@@ -45,10 +62,8 @@ if (command === "list") {
   const as = flag("--as");
   if (as) process.env.AGENT_HUB_CALLER = as;
   const cwd = flag("--cwd");
-  const fresh = rest.includes("--fresh");
-  if (fresh) rest.splice(rest.indexOf("--fresh"), 1);
-  const readOnly = rest.includes("--read-only");
-  if (readOnly) rest.splice(rest.indexOf("--read-only"), 1);
+  const fresh = takeSwitch("--fresh");
+  const readOnly = takeSwitch("--read-only");
   const sessionId = flag("--session");
   const model = flag("--model");
   const timeout = flag("--timeout");
@@ -61,11 +76,44 @@ if (command === "list") {
     console.error('Usage: node bin/hub.js ask <agent> "<prompt>" [--cwd <dir>] [--session <id>] [--as <caller>]');
     process.exit(2);
   }
+  const activity = { started: Date.now() };
+  const stop = showProgress(() => agentStatus(agentName, activity, { cli: config.agents[agentName]?.provider !== "gemini" }));
   try {
-    console.log(await askAgent(config, agentName, { prompt, cwd, fresh, sessionId, model, timeoutSec, readOnly }));
+    console.log(await askAgent(config, agentName, { prompt, cwd, fresh, sessionId, model, timeoutSec, readOnly, activity }));
   } catch (err) {
     console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
     process.exit(1);
+  } finally {
+    stop();
+  }
+} else if (command === "panel") {
+  const as = flag("--as");
+  if (as) process.env.AGENT_HUB_CALLER = as;
+  const cwd = flag("--cwd");
+  const agents = flag("--agents")?.split(",").map((a) => a.trim()).filter(Boolean);
+  const timeout = flag("--timeout");
+  const fresh = takeSwitch("--fresh");
+  let prompt = rest.join(" ");
+  if (prompt === "-" || (!prompt && !process.stdin.isTTY)) prompt = await readStdin();
+  if (!prompt.trim()) {
+    console.error('Usage: node bin/hub.js panel "<question>" [--agents a,b] [--cwd <dir>] [--as <caller>]');
+    process.exit(2);
+  }
+  const activity = {};
+  const stop = showProgress(() => panelStatus(activity));
+  try {
+    const results = await askPanel(config, {
+      prompt, agents, cwd, fresh, caller: currentCaller(), activity,
+      timeoutSec: timeout ? Number(timeout) : undefined,
+      onAnswer: (r) => console.error(`[agent-hub] ${r.name} ${r.answer !== undefined ? "answered" : "could not answer"} (${Math.round(r.ms / 1000)}s)`),
+    });
+    console.log(formatPanel(results));
+    if (results.every((r) => r.answer === undefined)) process.exit(1);
+  } catch (err) {
+    console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
+    process.exit(1);
+  } finally {
+    stop();
   }
 } else {
   console.log(`agent-hub CLI
@@ -79,5 +127,8 @@ if (command === "list") {
       --model <name>    use this model instead of the agent's default (agents with modelArgs)
       --as <caller>     who is asking (default: $AGENT_HUB_CALLER or "unknown")
       --timeout <sec>   give up after this many seconds
+  node bin/hub.js panel "<question>"           ask several agents at once, read-only, answers side by side
+      --agents a,b      who to ask (default: every other agent with a read-only mode, Gemini API excluded)
+      --cwd, --fresh, --as, --timeout as for ask (the timeout applies to each member)
   Use "-" as the prompt to read it from stdin.`);
 }

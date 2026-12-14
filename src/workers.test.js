@@ -77,3 +77,14 @@ test("pool closure rejects an outstanding turn and prevents new work", async t =
   await assert.rejects(pending, /stopped/);
   await assert.rejects(run("later"), /closed/);
 });
+
+test("cancelling a worker turn stops the worker and frees its slot", async t => {
+  const { run } = fixture(t);
+  const controller = new AbortController();
+  const turn = run("hang", { signal: controller.signal });
+  await delay(300);
+  controller.abort();
+  await assert.rejects(turn, err => err.cancelled === true && /cancelled/.test(err.message));
+  assert.equal((await run("after")).text, "after");
+  await assert.rejects(run("never", { signal: AbortSignal.abort() }), err => err.cancelled === true);
+});

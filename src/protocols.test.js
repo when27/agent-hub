@@ -156,3 +156,22 @@ test("an agy turn cancelled by a denied tool is a failure, not an empty answer",
   ok.protocol.receive({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response: "fine" } });
   assert.deepEqual(ok.replies.map(r => r.text), ["fine"]);
 });
+
+test("an agy worker turn that stops after a refused tool fails; each turn is judged on its own", () => {
+  const step = (step_index, step_type, state, tool_name) => ({ event: "step_update", step_update: { step_index, step_type, state, tool_name } });
+  const result = response => ({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response } });
+
+  const denied = harness("antigravity", undefined, true);
+  for (const e of [step(1, "agent_response", "DONE"), step(2, "tool", "ERROR", "run_command"), step(3, "tool", "DONE", "read_file"), result("I'll start by listing.")]) {
+    denied.protocol.receive(e);
+  }
+  assert.equal(denied.replies.length, 0);
+  assert.match(denied.failures[0].message, /run_command was refused/);
+
+  const good = harness("antigravity", undefined, true);
+  for (const e of [step(1, "tool", "DONE", "read_file"), step(2, "agent_response", "DONE"), result("one")]) good.protocol.receive(e);
+  good.protocol.prompt("second"); // tool steps from the first turn do not count against it
+  for (const e of [step(0, "agent_response", "DONE"), result("two")]) good.protocol.receive(e);
+  assert.deepEqual(good.replies.map(r => r.text), ["one", "two"]);
+  assert.equal(good.failures.length, 0);
+});

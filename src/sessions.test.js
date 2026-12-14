@@ -178,9 +178,61 @@ test("extract only final replies and native conversation IDs", () => {
   assert.deepEqual(readReply("claude", '{"session_id":"chat-1","result":"answer"}'), expected);
   assert.deepEqual(readReply("agy", '{"conversation_id":"chat-1","response":"answer"}'), expected);
   assert.deepEqual(readReply("dsh", '{"type":"thinking","text":"skip"}\n{"type":"final","sessionId":"chat-1","text":"answer"}'), expected);
-  assert.deepEqual(readReply("codex", '{"type":"thread.started","thread_id":"chat-1"}\n{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}'), expected);
+  assert.deepEqual(readReply("codex", '{"type":"thread.started","thread_id":"chat-1"}\n{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n{"type":"turn.completed"}'), expected);
   assert.throws(() => readReply("codex", '{"type":"turn.failed"}'));
   assert.throws(() => readReply("claude", '{"is_error":true}'));
+});
+
+test("claude stream-json: the result event is the reply, other events are skipped", () => {
+  const stream = [
+    { type: "system", subtype: "init", session_id: "chat-1" },
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "a.txt" } }] } },
+    { type: "result", subtype: "success", session_id: "chat-1", result: "answer" },
+  ].map(e => JSON.stringify(e)).join("\n");
+  assert.deepEqual(readReply("claude", stream), { id: "chat-1", text: "answer" });
+  assert.deepEqual(readReply("claude", "a warning on stdout\nnull\n" + stream), { id: "chat-1", text: "answer" }, "stray lines are skipped");
+  assert.throws(() => readReply("claude", stream.split("\n").slice(0, 2).join("\n")), /Missing final reply/);
+  assert.throws(() => readReply("claude", '{"type":"result","subtype":"error_max_turns","is_error":false,"result":"half"}'), /error_max_turns/);
+});
+
+test("codex: a cut-short stream or commentary is never the answer", () => {
+  const lines = [
+    { type: "thread.started", thread_id: "t" },
+    { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: "I'll look first." } },
+    { type: "item.completed", item: { type: "agent_message", phase: "final_answer", text: "answer" } },
+    { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: "late note" } },
+    { type: "turn.completed" },
+  ].map(e => JSON.stringify(e));
+  assert.equal(readReply("codex", lines.join("\n")).text, "answer");
+  assert.throws(() => readReply("codex", lines.slice(0, 2).join("\n") + "\n{\"type\":\"item.compl"), /did not finish/);
+  assert.throws(() => readReply("codex", lines.slice(0, 2).join("\n") + '\n{"type":"error","message":"stream broke"}'), /stream broke/);
+});
+
+test("agy: a turn that stops after tool steps fails instead of returning its opening line", () => {
+  const step = (step_index, step_type, state, extra = {}) => ({ event: "step_update", step_update: { step_index, step_type, state, ...extra } });
+  const result = (response) => ({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response } });
+  const ndjson = (events) => events.map(e => JSON.stringify(e)).join("\n");
+  // Captured shape: a denied shell command, then a read, then the turn ends.
+  const denied = ndjson([
+    step(1, "agent_response", "DONE"), step(2, "tool", "ACTIVE", { tool_name: "run_command" }),
+    step(2, "tool", "ERROR", { tool_name: "run_command" }), step(3, "tool", "DONE", { tool_name: "read_file" }),
+    result("I'll start by listing the files."),
+  ]);
+  assert.throws(() => readReply("agy", denied), /run_command was refused/);
+  const cut = ndjson([step(1, "agent_response", "DONE"), step(2, "tool", "DONE", { tool_name: "read_file" }), result("I'll look.")]);
+  assert.throws(() => readReply("agy", cut), /without writing a final answer/);
+  // Captured shape of a good turn: tools, then the answer as the last step.
+  const good = ndjson([
+    step(1, "agent_response", "DONE"), step(2, "tool", "DONE", { tool_name: "read_file" }),
+    step(3, "agent_response", "ACTIVE"), step(3, "agent_response", "DONE"), result("The answer."),
+  ]);
+  assert.equal(readReply("agy", good).text, "The answer.");
+  // A refused tool agy recovered from is fine.
+  const recovered = ndjson([
+    step(1, "tool", "ERROR", { tool_name: "run_command" }), step(2, "tool", "DONE", { tool_name: "read_file" }),
+    step(3, "agent_response", "DONE"), result("Recovered."),
+  ]);
+  assert.equal(readReply("agy", recovered).text, "Recovered.");
 });
 
 test("read-only calls keep a conversation apart from editing calls", t => {
