@@ -26,6 +26,22 @@ test("default panel: other subscription agents with a read-only mode, never the 
   ]);
 });
 
+test("panel skills go only to CLI members and invalid selections fail before dispatch", async () => {
+  const cfg = { ...config, includeSharedSkills: true };
+  const calls = new Map();
+  const options = {
+    caller: "claude", agents: ["codex", "gemini"], prompt: "review",
+    ask: async (_, name, args) => { calls.set(name, args); return "ok"; },
+  };
+  await assert.rejects(askPanel(cfg, { ...options, skills: ["../outside"] }), /unknown skill/);
+  await assert.rejects(askPanel(cfg, { ...options, agents: ["gemini"], skills: ["testing"] }), /Gemini API/);
+  await assert.rejects(askPanel(config, { ...options, skills: ["testing"] }), /disabled/);
+  assert.equal(calls.size, 0);
+  await askPanel(cfg, { ...options, skills: ["programming-principles"] });
+  assert.deepEqual(calls.get("codex").skills, ["programming-principles"]);
+  assert.equal("skills" in calls.get("gemini"), false);
+});
+
 test("members run read-only, in parallel up to the cap, and failures stay per member", async () => {
   let running = 0, peak = 0;
   const calls = [];

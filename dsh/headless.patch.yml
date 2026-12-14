@@ -7,3 +7,17 @@
 - id: credentials
   name: "@deepseek-ai/dsh-credentials-local"
   disabled: false
+
+# Both one-shot headless and persistent ACP helpers use this patch.
+- insert:
+    - id: mcp-agent-hub-skills
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: agent-hub
+        transport: stdio
+        command: node
+        args:
+          - !!js process.env.AGENT_HUB_SKILL_SERVER
+        env:
+          AGENT_HUB_CALLER: deepseek
+          AGENT_HUB_MODE: skills-only

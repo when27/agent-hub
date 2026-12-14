@@ -6,6 +6,16 @@ import { fileURLToPath } from "node:url";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+export function hubArgument(value) {
+  if (value === "{skillsMcp}") {
+    return JSON.stringify({ mcpServers: { "agent-hub": {
+      command: process.execPath, args: [join(HUB_ROOT, "src", "server.js")],
+      env: { AGENT_HUB_MODE: "skills-only", AGENT_HUB_CALLER: "claude" },
+    } } });
+  }
+  return value.replaceAll("{hubRoot}", HUB_ROOT);
+}
+
 export function loadConfig(path = process.env.AGENT_HUB_CONFIG || join(HUB_ROOT, "agents.config.json")) {
   const config = JSON.parse(readFileSync(path, "utf8"));
   config.maxDepth ??= 2;

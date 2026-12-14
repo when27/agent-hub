@@ -30,6 +30,7 @@ process.stdin.on("end", () => {
   }
   console.log(JSON.stringify({
     argv: process.argv.slice(2), stdin: input,
+    mode: process.env.AGENT_HUB_MODE, server: process.env.AGENT_HUB_SKILL_SERVER,
     readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
   }));
 });
@@ -122,6 +123,54 @@ test("read-only calls carry the read-only note and agents their own note", async
   assert.match(edit.stdin, /^PRE \S+ AGENT-NOTE\n\nq$/);
   const read = JSON.parse(await askAgent(cfg, "fake", { prompt: "q", cwd: work, readOnly: true }));
   assert.match(read.stdin, /^PRE \S+ AGENT-NOTE RO-NOTE\n\nq$/);
+});
+
+test("helpers receive required skills inline when enabled", async () => {
+  const cfg = { ...config(), includeSharedSkills: true };
+  const result = JSON.parse(await askAgent(cfg, "fake", { prompt: "question", cwd: work }));
+  assert.match(result.stdin, /programming-principles\/.*End of shared skills.*question$/s);
+  assert.equal(result.mode, "skills-only");
+  assert.ok(result.server.endsWith(join("src", "server.js")));
+  assert.match(result.stdin, /Check the catalog independently/);
+});
+
+test("the Gemini API reader gets required skills only, refuses optional ones, and takes maxSteps from config", async t => {
+  const { GeminiReader } = await import("./gemini-client.js");
+  const { getSkills } = await import("./skills.js");
+  const payloads = [];
+  const reader = new GeminiReader({
+    key: () => "fixture-only",
+    dir: join(root, "gemini-budget"),
+    fetchImpl: async (_url, init) => {
+      payloads.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] }) };
+    },
+  });
+  t.after(() => reader.close());
+  const cfg = {
+    ...config(), includeSharedSkills: true,
+    agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.5-flash-lite", monthlyUsd: 1, maxSteps: 1 } },
+  };
+  const ask = options => askAgent(cfg, "gemini", { prompt: "question", cwd: work, reader, fresh: true, ...options });
+
+  // Optional skills are refused before anything is sent, so nothing is paid for.
+  for (const skills of [["programming-principles"], ["anything"]]) {
+    await assert.rejects(ask({ skills }), err => err instanceof HubRefusal && /does not accept optional skills/.test(err.message));
+  }
+  assert.equal(payloads.length, 0);
+
+  assert.equal(await ask({ skills: [] }), "ok");
+  assert.equal(await ask({}), "ok");
+  assert.equal(payloads.length, 2);
+  for (const payload of payloads) {
+    const sent = payload.contents.at(-1).parts[0].text;
+    // The whole required-only catalog read is inlined, and no skill body other than the required one.
+    assert.ok(sent.includes(getSkills()), "required skills missing from the Gemini prompt");
+    assert.deepEqual(sent.match(/^## [^\n]+\//gm), ["## programming-principles/"]);
+    assert.match(sent, /question$/);
+    // maxSteps 1 from config means the only step is the forced answer.
+    assert.deepEqual(payload.toolConfig, { functionCallingConfig: { mode: "NONE" } });
+  }
 });
 
 test("edit tokens chain down to helpers; read-only helpers get none", async t => {

@@ -105,6 +105,18 @@ test("Codex ignores events from other threads and fails an interrupted turn", ()
   assert.equal(failures.length, 1);
 });
 
+test("CLI worker settings allow skill reads without approving other MCP tools", () => {
+  for (const readOnly of [true, false]) {
+    const claude = harness("claude", undefined, readOnly).protocol.args;
+    const config = JSON.parse(claude[claude.indexOf("--mcp-config") + 1]);
+    assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_MODE, "skills-only");
+    assert.equal(claude[claude.indexOf("--allowedTools") + 1], "mcp__agent-hub__get_skills");
+    const agy = harness("antigravity", undefined, readOnly).protocol.args;
+    const settings = JSON.parse(readFileSync(agy[agy.indexOf("--settings") + 1], "utf8"));
+    assert.deepEqual(settings.permissions.allow, ["mcp(agent-hub/get_skills)"]);
+  }
+});
+
 test("read-only workers start each agent in its no-edit mode", () => {
   const claude = harness("claude", undefined, true).protocol.args;
   assert.equal(claude[claude.indexOf("--permission-mode") + 1], "plan");

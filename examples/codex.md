@@ -30,26 +30,21 @@ env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGEN
 tool_timeout_sec = 900
 ```
 
-The caller name keeps Codex from asking itself. Forwarding the depth preserves the hub's loop
-guard; forwarding `AGENT_HUB_READ_ONLY` and `AGENT_HUB_EDIT_TOKEN` keeps a read-only
-Codex helper from delegating edits and lets an editing one delegate inside its own folder. The timeout gives helpers time to finish within the hub's default 600-second limit.
+The caller name keeps Codex from asking itself. Keep `AGENT_HUB_DEPTH` in the forwarded
+variables so a delegated Codex session selects [skills-only mode](../README.md#mcp-modes).
+For a standalone skills-only client, add `AGENT_HUB_MODE = "skills-only"` inside the
+`env` table. The timeout accommodates the hub's default 600-second limit.
 
-Check with `codex mcp get agent-hub`. Restart Codex to see `list_agents`, `ask_panel`, `ask_gemini`,
+Check with `codex mcp get agent-hub`. Run `npm run setup:skills` in the hub.
+Restart Codex to see `get_skills`, `list_agents`, `ask_panel`, `ask_gemini`,
 `ask_deepseek`, `ask_antigravity` and `ask_claude`. Remove the registration with `codex mcp remove agent-hub`.
 
-## Verify a callback
+Trust the SessionStart hook through `/hooks`. Pass [relevant skills](../README.md#skills-for-delegated-helpers)
+in `skills` for each helper or panel call except `ask_gemini`.
 
-Ask another agent to call `ask_codex` once with a unique phrase and relay the reply.
-In `logs/calls.jsonl`, look for the phrase in a record with that agent as `caller`,
-`agent` set to `codex`, exit code 0, and a nonempty response (`outputChars > 0`).
-Callbacks use a workspace-write Codex CLI session with bounded reuse. The calling agent receives its reply.
+## Verify the modes
 
-All three helpers completed a round trip with Codex CLI 0.177.4. The tests used these
-one-run options to let the headless helpers call back:
-
-- Claude Code used `--allowedTools mcp__agent-hub__ask_codex`.
-- Antigravity used `--settings` with `{"permissions":{"allow":["mcp(agent-hub/ask_codex)"]}}`.
-- DeepSeek Harness used an extra `--patch` with the [desktop MCP registration](deepseek-harness.md)
-  and `AGENT_HUB_DEPTH` set to `"1"` for the return hop.
-
-The default helper configuration leaves these permissions and the extra registration out.
+Run `node --test src/skills.test.js` for offline MCP checks. To verify the installed
+Codex helper with a real model call, run `npm run smoke -- --only nested --agents codex`
+from a terminal outside any helper session. This uses Codex quota. The nested connection
+should expose only `get_skills` even though interactive Codex has the full tool set.

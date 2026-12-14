@@ -4,6 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { callableAgents, currentDepth } from "./config.js";
 import { HubRefusal, askAgent, supportsReadOnly } from "./runner.js";
+import { getSkills } from "./skills.js";
 
 const BUSY_RETRY_MS = 5000;
 
@@ -36,7 +37,7 @@ export function panelMembers(config, caller, requested) {
  * `onAnswer(entry)` fires as each member finishes.
  */
 export async function askPanel(config, {
-  prompt, agents, cwd, scope, fresh, timeoutSec, pool, reader, caller, activity = {}, onAnswer, signal, ask = askAgent,
+  prompt, agents, skills, cwd, scope, fresh, timeoutSec, pool, reader, caller, activity = {}, onAnswer, signal, ask = askAgent,
 } = {}) {
   // A helper the hub started could otherwise fan out into panels of panels, each waiting for slots
   // its parents hold.
@@ -49,6 +50,13 @@ export async function askPanel(config, {
       members.length ? `No panel member can answer: ${results.map((r) => `${r.name} (${r.error})`).join(", ")}.`
         : "No other agent with a read-only mode is available for a panel.",
     );
+  }
+  // Validate before starting any member, especially a paid reader in a mixed panel.
+  const acceptsSkills = name => config.agents[name].provider !== "gemini";
+  if (skills?.length) {
+    if (!config.includeSharedSkills) throw new HubRefusal("Shared skills are disabled in the hub configuration.");
+    if (!queue.some(r => acceptsSkills(r.name))) throw new HubRefusal("The Gemini API reader does not accept optional skills.");
+    getSkills(skills);
   }
   activity.members = {};
   for (const r of queue) activity.members[r.name] = r.activity = {};
@@ -66,6 +74,7 @@ export async function askPanel(config, {
         // Time spent waiting for a slot comes out of the member's budget.
         const leftSec = Math.max(1, Math.ceil((budgetMs - (Date.now() - started)) / 1000));
         r.answer = await ask(config, r.name, {
+          ...(acceptsSkills(r.name) && { skills }),
           prompt, cwd, scope, fresh, timeoutSec: leftSec, pool, reader, readOnly: true, activity: r.activity, signal,
         });
         break;

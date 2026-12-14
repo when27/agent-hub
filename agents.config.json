@@ -4,6 +4,7 @@
     "maxContextTokens": 0, "fallbackTokenBudget": 0, "fallbackTokensPerCall": 2000
   },
   "workers": { "enabled": true, "idleMinutes": 10, "maxWorkers": 4 },
+  "includeSharedSkills": true,
   "maxDepth": 2,
   "maxInFlight": 3,
   "editLocks": true,
@@ -18,6 +19,7 @@
       "description": "Read-only source investigation. Sends the question and selected source text to the paid Gemini API. Can list, search and read source files only. No edits, commands or automatic fallback. Use subscription agents for implementation and review.",
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
+      "maxSteps": 25,
       "monthlyUsd": 10
     },
     "deepseek": {
@@ -43,7 +45,7 @@
       "responseFormat": "agy",
       "args": ["{mode}", "--input-format", "stream-json", "--output-format", "stream-json", "{session}", "{model}"],
       "modeArgs": {
-        "edit": ["--mode", "accept-edits"],
+        "edit": ["--mode", "accept-edits", "--settings", "{hubRoot}/agy/edit.settings.json"],
         "read": ["--mode", "plan", "--settings", "{hubRoot}/agy/read-only.settings.json"]
       },
       "sessionArgs": ["--conversation", "{sessionId}"],
@@ -51,7 +53,7 @@
       "model": "gemini-4-neon-low",
       "promptVia": "stdin-json",
       "stdinJson": { "event": "user", "message": { "content": "{prompt}" } },
-      "promptNote": "Shell commands and MCP tools need an approval nobody can give here, and asking for one ends your turn with no answer. Use your file reading and search tools instead.",
+      "promptNote": "Use file reading, search and agent-hub get_skills. Avoid shell commands and other MCP tools that require interactive approval.",
       "notes": "agy 1.5.27. The prompt goes over stdin as one stream-json message, so long prompts avoid the Windows command-line limit. `model` is the default; a call can pass another. List models with `agy models`; `agy usage` shows the quota left (Gemini and Claude/GPT have separate buckets)."
     },
     "claude": {
@@ -62,8 +64,8 @@
       "responseFormat": "claude",
       "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}"],
       "modeArgs": {
-        "edit": ["--permission-mode", "acceptEdits"],
-        "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config"]
+        "edit": ["--permission-mode", "acceptEdits", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills"],
+        "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills"]
       },
       "sessionArgs": ["--resume", "{sessionId}"],
       "modelArgs": ["--model", "{model}"],

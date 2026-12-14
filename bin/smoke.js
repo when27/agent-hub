@@ -217,17 +217,17 @@ async function timeoutCheck() {
 }
 
 async function nestedCheck() {
-  await check("nested: a read-only helper's own hub is read-only one level down (codex)", async () => {
+  await check("nested: a Codex helper can see only get_skills on its hub", async () => {
     if (!agents.includes("codex")) throw new Skip("codex not selected");
     const { dir } = workspace("nested");
     const answer = await askAgent(config, "codex", {
       cwd: dir, scope: `smoke-${runId}-nested`, readOnly: true, fresh: true, timeoutSec,
-      prompt: "Call the list_agents tool of the agent-hub MCP server and reply with its output verbatim. Do nothing else.",
+      prompt: "List only the tool names exposed by the agent-hub MCP server. Call its get_skills tool with {} and append the first Markdown file heading. Do nothing else.",
     });
-    if (!/Hub depth: 1 of/.test(answer)) throw new Error(`no "Hub depth: 1" in: ${answer}`);
-    if (!/started read-only/.test(answer)) throw new Error(`the nested hub did not know it was read-only: ${answer}`);
-    if (/ask_panel/.test(answer)) throw new Error("the nested hub offered ask_panel");
-    return "depth 1, read-only, no panel";
+    if (!/get_skills/.test(answer) || !/programming-principles\//.test(answer) || /ask_|list_agents/.test(answer)) {
+      throw new Error("Unexpected nested tool list or missing skill heading");
+    }
+    return "skills-only";
   });
 }
 
@@ -249,7 +249,7 @@ async function mcpChecks() {
     await check("mcp: tools are listed with their options", async () => {
       const { tools } = await client.listTools();
       const names = tools.map((t) => t.name);
-      const expected = ["list_agents", "ask_panel", ...agents.map((a) => `ask_${a}`)];
+      const expected = ["get_skills", "list_agents", "ask_panel", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);
       const noReadOnly = agents.filter((a) => supportsReadOnly(config.agents[a]) && !tools.find((t) => t.name === `ask_${a}`)?.inputSchema?.properties?.read_only);

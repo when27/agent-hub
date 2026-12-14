@@ -1,5 +1,7 @@
 // Runs one agent CLI for one prompt, with the loop guards, the folder edit lock and a call log.
 import { GeminiReader } from "./gemini-client.js";
+import { getSkills } from "./skills.js";
+import { discoveryGuide } from "./skill-context.js";
 import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
 import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
@@ -9,7 +11,7 @@ import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { HUB_ROOT, commandExists, currentCaller, currentDepth, hubEnv } from "./config.js";
+import { HUB_ROOT, commandExists, currentCaller, currentDepth, hubEnv, hubArgument } from "./config.js";
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
 export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
@@ -55,7 +57,7 @@ function inheritedTokens() {
  * `activity` ({ last }) is updated whenever the helper prints something, for progress reports.
  */
 export async function askAgent(config, agentName, {
-  prompt, cwd, sessionId, fresh, scope, model, timeoutSec, pool, reader, readOnly, activity = {}, signal,
+  prompt, skills, cwd, sessionId, fresh, scope, model, timeoutSec, pool, reader, readOnly, activity = {}, signal,
 } = {}) {
   const agent = config.agents[agentName];
   const caller = currentCaller();
@@ -68,6 +70,8 @@ export async function askAgent(config, agentName, {
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
 
   const api = agent.provider === "gemini";
+  if (skills?.length && api) throw new HubRefusal("The Gemini API reader does not accept optional skills.");
+  if (skills?.length && !config.includeSharedSkills) throw new HubRefusal("Shared skills are disabled in the hub configuration.");
   // A read-only helper must not get edits done by asking someone else.
   const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
   if (readOnlyCall && !supportsReadOnly(agent)) {
@@ -93,6 +97,11 @@ export async function askAgent(config, agentName, {
   const notes = [
     config.preamble?.replaceAll("{caller}", caller),
     agent.promptNote,
+    config.includeSharedSkills && (
+      "Read the following agent-hub get_skills result before working. Keep it through compaction. " +
+      "If MCP is unavailable, work from this copy. " + (api ? "" : discoveryGuide + " The hub provides skills only for this assignment.") +
+      "\n\n" + getSkills(skills) + "\n\nEnd of shared skills.\n"
+    ),
     readOnlyCall && !api ? config.readOnlyNote : undefined,
   ].filter(Boolean);
   const fullPrompt = notes.length ? `${notes.join(" ")}\n\n${prompt}` : prompt;
@@ -153,6 +162,8 @@ export async function askAgent(config, agentName, {
     }
 
     const env = !api && hubEnv({
+      AGENT_HUB_MODE: "skills-only",
+      AGENT_HUB_SKILL_SERVER: join(HUB_ROOT, "src", "server.js"),
       AGENT_HUB_DEPTH: String(depth + 1),
       AGENT_HUB_PARENT_CALL: callId,
       AGENT_HUB_SCOPE: session.scope,
@@ -181,7 +192,7 @@ export async function askAgent(config, agentName, {
       if (api) {
         reply = await (reader ?? new GeminiReader()).run({
           cwd: folder, prompt: fullPrompt, model: chosenModel, session,
-          monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
+          monthlyUsd: agent.monthlyUsd, maxSteps: agent.maxSteps, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
         });
       } else if (pooled) {
         try {
@@ -246,7 +257,6 @@ export async function askAgent(config, agentName, {
 }
 
 export function buildArgs(agent, prompt, sessionId, model, readOnly = false) {
-  const hub = (a) => a.replaceAll("{hubRoot}", HUB_ROOT);
   const out = [];
   for (const arg of agent.args || []) {
     if (arg === "{session}") {
@@ -254,11 +264,11 @@ export function buildArgs(agent, prompt, sessionId, model, readOnly = false) {
     } else if (arg === "{model}") {
       if (model) out.push(...(agent.modelArgs || []).map((a) => a.replaceAll("{model}", model)));
     } else if (arg === "{mode}") {
-      out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map(hub));
+      out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map(hubArgument));
     } else if (arg === "{prompt}") {
       out.push(prompt);
     } else {
-      out.push(hub(arg));
+      out.push(hubArgument(arg));
     }
   }
   return out;

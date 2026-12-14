@@ -20,5 +20,10 @@ Or add it to one project's `.mcp.json`:
 }
 ```
 
-Restart Claude Code. It then gets `list_agents`, `ask_panel`, `ask_gemini`, `ask_deepseek`, `ask_antigravity` and `ask_codex`.
+Run `npm run setup:skills` in the hub and restart Claude Code. It then gets `get_skills`,
+`list_agents`, `ask_panel`, `ask_gemini`, `ask_deepseek`, `ask_antigravity` and `ask_codex`.
 Remove it with `claude mcp remove agent-hub --scope user`.
+
+Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
+or panel call except `ask_gemini`. Claude helpers also get a [skills-only](../README.md#mcp-modes)
+MCP registration for independent reads, including in read-only mode.

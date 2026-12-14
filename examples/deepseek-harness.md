@@ -18,12 +18,17 @@ layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `deskt
         toolCallTimeoutMs: 900000
 ```
 
-Restart the app. The tools appear as `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_panel`,
+Run `npm run setup:skills` in the hub and restart the app. The tools appear as
+`mcp__agent-hub__get_skills`, `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_panel`,
 `mcp__agent-hub__ask_gemini`, `mcp__agent-hub__ask_antigravity`, `mcp__agent-hub__ask_claude` and
 `mcp__agent-hub__ask_codex`.
 
-Don't add it to the `headless` profile: that's the one the hub itself runs, and keeping it out stops DeepSeek
-helpers from delegating further.
+Keep the full registration out of the headless and ACP profiles. The hub supplies its own
+[skills-only](../README.md#mcp-modes) registration through `dsh/headless.patch.yml` for those calls.
+
+Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
+or panel call except `ask_gemini`. Headless DeepSeek receives selected Markdown in its prompt.
+For the CLI equivalent, use `--skills name1,name2` with installed folder names.
 
 **Without MCP:** if a harness can run shell commands, it can call the hub's CLI instead:
 

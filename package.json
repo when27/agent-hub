@@ -8,6 +8,7 @@
     "agent-hub": "bin/hub.js"
   },
   "scripts": {
+    "setup:skills": "node bin/setup-skills.js",
     "setup:gemini": "node bin/setup-gemini.js",
     "start": "node src/server.js",
     "hub": "node bin/hub.js",

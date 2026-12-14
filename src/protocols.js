@@ -10,7 +10,7 @@
 // Permission policy: no adapter ever approves a request from the agent. Every approval or permission
 // request is declined, and any other request the hub does not implement gets an error reply.
 import { join } from "node:path";
-import { HUB_ROOT } from "./config.js";
+import { HUB_ROOT, hubArgument } from "./config.js";
 
 const CLIENT_INFO = { name: "agent-hub", title: "agent-hub", version: "0.1.0" };
 const DENY_MESSAGE = "agent-hub does not grant permission requests. Stay within the permissions you were started with.";
@@ -31,7 +31,7 @@ export function createProtocol({ agent, cwd, model, sessionId, readOnly = false,
   // The same mode flags as the one-shot path (agents.config.json modeArgs), when the agent has them.
   const modeFlags = (fallback) => {
     const configured = agent?.modeArgs?.[readOnly ? "read" : "edit"];
-    return Array.isArray(configured) && configured.length ? configured.map((a) => a.replaceAll("{hubRoot}", HUB_ROOT)) : fallback;
+    return Array.isArray(configured) && configured.length ? configured.map(hubArgument) : fallback;
   };
   const ctx = {
     cwd: cwd || process.cwd(), model: model || undefined, sessionId: sessionId || undefined,

@@ -32,7 +32,7 @@ export class GeminiReader {
     this.fetchImpl = fetchImpl;
   }
 
-  async run({ cwd, prompt, model, session, monthlyUsd, timeoutMs, idleMinutes, signal: callerSignal }) {
+  async run({ cwd, prompt, model, session, monthlyUsd, maxSteps, timeoutMs, idleMinutes, signal: callerSignal }) {
     const slot = session.slot;
     const old = this.#chats.get(slot);
     const previous = old && old.id === session.id ? old : undefined;
@@ -42,7 +42,7 @@ export class GeminiReader {
     }
     const signal = AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(timeoutMs), ...(callerSignal ? [callerSignal] : [])]);
     const { text, history } = await askGemini({
-      cwd, prompt, model, signal, apiKey: this.key(), history: previous?.history ?? [],
+      cwd, prompt, model, signal, apiKey: this.key(), history: previous?.history ?? [], maxSteps,
       budget: createBudget({ dir: this.dir, monthlyUsd }), fetchImpl: this.fetchImpl,
     });
     signal.throwIfAborted();

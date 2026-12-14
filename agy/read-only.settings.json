@@ -1,5 +1,6 @@
 {
   "permissions": {
+    "allow": ["mcp(agent-hub/get_skills)"],
     "deny": [
       "write_file",
       "write_file(*)",
