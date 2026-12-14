@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createProtocol } from "./protocols.js";
 import { loadConfig } from "./config.js";
 
-function harness(name, sessionId) {
+function harness(name, sessionId, readOnly = false) {
   const sent = [], replies = [], failures = [];
   const protocol = createProtocol({
-    agent: loadConfig().agents[name], cwd: process.cwd(), sessionId,
+    agent: loadConfig().agents[name], cwd: process.cwd(), sessionId, readOnly,
     model: name === "deepseek" ? undefined : "manual-model",
     send: event => sent.push(event), done: reply => replies.push(reply), fail: error => failures.push(error),
   });
@@ -102,4 +103,56 @@ test("Codex ignores events from other threads and fails an interrupted turn", ()
   assert.equal(replies.length, 0);
   protocol.receive({ method: "turn/completed", params: { threadId: "old", turn: { id: "turn", status: "interrupted" } } });
   assert.equal(failures.length, 1);
+});
+
+test("read-only workers start each agent in its no-edit mode", () => {
+  const claude = harness("claude", undefined, true).protocol.args;
+  assert.equal(claude[claude.indexOf("--permission-mode") + 1], "plan");
+  assert.ok(claude.includes("--permission-prompts"));
+  const agy = harness("antigravity", undefined, true).protocol.args;
+  assert.equal(agy[agy.indexOf("--mode") + 1], "plan");
+  assert.ok(!agy.includes("accept-edits"));
+  const settings = agy[agy.indexOf("--settings") + 1];
+  assert.ok(JSON.parse(readFileSync(settings, "utf8")).permissions.deny.includes("write_file"), "deny rules are what stop agy writing");
+  const claudeRead = claude[claude.indexOf("--disallowedTools") + 1];
+  assert.match(claudeRead, /Edit/);
+  assert.ok(claude.includes("--strict-mcp-config"));
+
+  const codex = harness("codex", undefined, true);
+  codex.reply({});
+  const start = codex.sent.at(-1);
+  assert.equal(start.params.sandbox, "read-only");
+  assert.equal(start.params.approvalPolicy, "never");
+  assert.equal(start.params.approvalsReviewer, undefined);
+});
+
+test("read-only DeepSeek switches to read-only or refuses to run", () => {
+  const ok = harness("deepseek", undefined, true);
+  ok.reply({ protocolVersion: 1 });
+  ok.reply({ sessionId: "s", modes: { currentModeId: "workspace-write", availableModes: [{ id: "workspace-write" }, { id: "read-only" }] } });
+  assert.equal(ok.sent.at(-1).method, "session/set_mode");
+  assert.equal(ok.sent.at(-1).params.modeId, "read-only");
+  assert.equal(ok.failures.length, 0);
+
+  const missing = harness("deepseek", undefined, true);
+  missing.reply({ protocolVersion: 1 });
+  missing.reply({ sessionId: "s", modes: { currentModeId: "workspace-write", availableModes: [{ id: "workspace-write" }] } });
+  assert.equal(missing.failures.length, 1);
+  assert.ok(!missing.sent.some(m => m.method === "session/prompt"), "no prompt sent without read-only");
+});
+
+test("an agy turn cancelled by a denied tool is a failure, not an empty answer", () => {
+  for (const result of [
+    { conversation_id: "c", status: "CANCELLED_BY_TOOL_DENIAL", response: "" },
+    { conversation_id: "c", status: "SUCCESS", response: "  " },
+    { conversation_id: "c", status: "SOMETHING_NEW", response: "partial" },
+  ]) {
+    const { protocol, replies, failures } = harness("antigravity");
+    protocol.receive({ event: "result", result });
+    assert.equal(replies.length, 0, JSON.stringify(result));
+    assert.equal(failures.length, 1);
+  }
+  const ok = harness("antigravity");
+  ok.protocol.receive({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response: "fine" } });
+  assert.deepEqual(ok.replies.map(r => r.text), ["fine"]);
 });

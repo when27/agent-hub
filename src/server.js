@@ -9,10 +9,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { callableAgents, commandExists, currentCaller, currentDepth, loadConfig } from "./config.js";
-import { HubRefusal, askAgent } from "./runner.js";
+import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
-import { WorkerPool } from "./workers.js";
+import { WorkerPool, killAllChildren } from "./workers.js";
 
 const config = loadConfig();
 // Separate MCP clients, but preserve the parent conversation on nested calls.
@@ -31,6 +31,9 @@ function shutdown() {
   shuttingDown = true;
   reader.close();
   pool?.close(); // stdin EOF now, forced tree kill after a grace period
+  // One-shot helpers may be mid-edit; with the hub gone their folder lock would be cleared while
+  // they keep writing, so they stop now.
+  killAllChildren();
   // Exit once the workers are gone; leave anyway if something keeps the loop alive.
   setTimeout(() => process.exit(0), 10000).unref();
 }
@@ -39,6 +42,27 @@ process.stdin.on("close", shutdown);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
 
 const server = new McpServer({ name: "agent-hub", version: "0.1.0" });
+const PROGRESS_EVERY_MS = 15000;
+
+// While a helper works, send MCP progress notifications (when the client asked for them with a
+// progressToken). They show the call is alive, say how long ago the helper last printed anything,
+// and keep clients that reset their timeout on progress from giving up on long tasks.
+function startProgress(extra, name, activity, cli) {
+  const token = extra?._meta?.progressToken;
+  if (token == null || typeof extra?.sendNotification !== "function") return () => {};
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const elapsed = Math.round((now - started) / 1000);
+    // activity.last only moves for CLI helpers; the Gemini reader reports time alone.
+    const output = !cli ? "" : activity.last ? `, last output ${Math.round((now - activity.last) / 1000)}s ago` : ", no output yet";
+    const message = `${name} is working: ${elapsed}s so far${output}.`;
+    extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: elapsed, message } })
+      .catch(() => { /* the client went away; the call itself reports the outcome */ });
+  }, PROGRESS_EVERY_MS);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
 
 server.registerTool(
   "list_agents",
@@ -53,23 +77,34 @@ server.registerTool(
       if (name === caller) reasons.push("this is you");
       if (!agent.enabled) reasons.push("disabled in config");
       if (agent.enabled && agent.provider !== "gemini" && !commandExists(agent.command)) reasons.push(`"${agent.command}" not on PATH`);
+      if (inheritedReadOnly() && !supportsReadOnly(agent)) reasons.push("no read-only mode, and you were started read-only");
       const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
       return `- ${name} (${agent.title || name}): ${status}`;
     });
     lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${config.maxDepth}.`);
+    if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
     return { content: [{ type: "text", text: lines.join("\n") }] };
   },
 );
 
 for (const [name, agent] of callableAgents(config, caller)) {
   const api = agent.provider === "gemini";
+  const canReadOnly = !api && supportsReadOnly(agent);
+  // Under a read-only parent only read-only helpers are offered, and they always run read-only.
+  if (inheritedReadOnly() && !api && !canReadOnly) continue;
+  const editNote = inheritedReadOnly()
+    ? "Runs read-only, because you were started read-only. "
+    : canReadOnly
+      ? "Can edit workspace files unless you pass read_only, which you should for questions and reviews. " +
+        "Only one helper may edit a folder at a time; a second editing call on the same folder is refused. "
+      : "Can edit workspace files. Only one helper may edit a folder at a time. ";
   server.registerTool(
     `ask_${name}`,
     {
       title: `Ask ${agent.title || name}`,
       description:
         api ? `${agent.description} Recent calls share history in this MCP connection. Use fresh to start over.` : `${agent.description} ` +
-        "Can edit workspace files. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: " +
+        editNote + "Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: " +
         "it cannot see this conversation and cannot ask you questions. It may take several minutes.",
       inputSchema: {
         prompt: z.string().min(1).describe("The full question or task, with all the context the other agent needs."),
@@ -78,6 +113,12 @@ for (const [name, agent] of callableAgents(config, caller)) {
           .optional()
           .describe("Absolute path of the folder the agent should work in. Defaults to the hub's working folder."),
         fresh: z.boolean().optional().describe("Start a new conversation instead of resuming the recent one."),
+        ...(canReadOnly && !inheritedReadOnly() && {
+          read_only: z
+            .boolean()
+            .optional()
+            .describe("Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock."),
+        }),
         ...(!api && { session_id: z
           .string()
           .optional()
@@ -92,9 +133,11 @@ for (const [name, agent] of callableAgents(config, caller)) {
             }
           : {}),
       },
-      annotations: { openWorldHint: true, readOnlyHint: api },
+      annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
     },
-    async ({ prompt, cwd, fresh, session_id, model, timeout_sec }) => {
+    async ({ prompt, cwd, fresh, session_id, model, timeout_sec, read_only }, extra) => {
+      const activity = {};
+      const stopProgress = startProgress(extra, name, activity, !api);
       try {
         const answer = await askAgent(config, name, {
           prompt,
@@ -104,6 +147,8 @@ for (const [name, agent] of callableAgents(config, caller)) {
           sessionId: session_id,
           model,
           timeoutSec: timeout_sec,
+          readOnly: read_only,
+          activity,
           pool,
           reader,
         });
@@ -111,6 +156,8 @@ for (const [name, agent] of callableAgents(config, caller)) {
       } catch (err) {
         const prefix = err instanceof HubRefusal ? "" : `agent-hub could not get an answer from ${name}: `;
         return { isError: true, content: [{ type: "text", text: prefix + err.message }] };
+      } finally {
+        stopProgress();
       }
     },
   );

@@ -21,18 +21,34 @@ function exited(child) {
   return child.exitCode !== null || child.signalCode !== null;
 }
 
-// Force-stop a worker and everything it started. On Windows the pid is usually cmd.exe running an
-// npm .cmd shim, so the whole tree has to go; elsewhere workers lead their own process group.
-function killTree(child) {
-  if (!child.pid || exited(child)) return;
+// Force-stop a helper and everything it started. On Windows the pid is usually cmd.exe running an
+// npm .cmd shim, so the whole tree has to go (taskkill needs the root alive to find the tree).
+// Elsewhere helpers lead their own process group, which may outlive its leader, so it is always
+// signalled.
+export function killTree(child) {
+  if (!child.pid) return;
   try {
     if (process.platform === "win32") {
+      if (exited(child)) return;
       const taskkill = join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "taskkill.exe");
       spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     } else {
-      try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+      try { process.kill(-child.pid, "SIGKILL"); } catch { if (!exited(child)) child.kill("SIGKILL"); }
     }
   } catch { /* already gone */ }
+}
+
+/** Stop this helper (one-shot or worker) with the hub if it is still running then. */
+export function trackChild(child) {
+  installExitHook();
+  live.add(child);
+  child.on("exit", () => live.delete(child));
+}
+
+/** Kill every helper tree this process started that is still running (hub shutdown, Ctrl+C). */
+export function killAllChildren() {
+  for (const child of live) killTree(child);
+  live.clear();
 }
 
 function tail(text, n = TAIL) {
@@ -41,7 +57,7 @@ function tail(text, n = TAIL) {
 }
 
 class Worker {
-  constructor({ agent, cwd, model, sessionId, env, signature, graceMs, onGone }) {
+  constructor({ agent, cwd, model, sessionId, readOnly, env, signature, graceMs, onGone }) {
     this.name = agent.name || agent.command;
     this.signature = signature;
     this.id = sessionId;
@@ -54,9 +70,10 @@ class Worker {
     this.pending = null;
     this.stderr = "";
     this.lastUsed = Date.now();
+    this.activity = null; // { last } of the current turn, updated on every line the agent prints
 
     this.protocol = createProtocol({
-      agent, cwd, model, sessionId,
+      agent, cwd, model, sessionId, readOnly,
       send: obj => this.send(obj),
       done: reply => this.done(reply),
       fail: err => this.fail(err),
@@ -88,6 +105,7 @@ class Worker {
   }
 
   line(line) {
+    if (this.activity) this.activity.last = Date.now();
     let event;
     try { event = JSON.parse(line); } catch { return; } // banners and other non-protocol output
     if (!event || typeof event !== "object") return;
@@ -101,9 +119,10 @@ class Worker {
     this.child.stdin.write(JSON.stringify(obj) + "\n");
   }
 
-  turn(text, timeoutMs) {
+  turn(text, timeoutMs, activity) {
     if (!this.alive || this.retired) return Promise.reject(new Error("worker is not running."));
     this.busy = true;
+    this.activity = activity ?? null;
     this.lastUsed = Date.now();
     clearTimeout(this.idleTimer);
     return new Promise((resolve, reject) => {
@@ -130,6 +149,7 @@ class Worker {
     clearTimeout(this.timer);
     this.pending = null;
     this.busy = false;
+    this.activity = null;
     this.lastUsed = Date.now();
     return pending;
   }
@@ -141,8 +161,11 @@ class Worker {
     this.settle().resolve({ id: this.id, text });
   }
 
-  // Terminal: the turn (if any) fails and the worker is retired, never retried.
+  // Terminal: the turn (if any) fails and the worker is retired, never retried. A failed agent may
+  // still be editing, so its whole tree is stopped before the caller hears back (and the folder's
+  // edit lock is released).
   fail(err) {
+    if (this.alive) killTree(this.child);
     const pending = this.pending && this.settle();
     if (pending) {
       const error = err instanceof Error ? err : new Error(String(err));
@@ -195,10 +218,10 @@ export class WorkerPool {
     this.closed = false;
   }
 
-  async run({ agent, cwd, model, sessionId, scope, env, prompt, timeoutMs }) {
+  async run({ agent, cwd, model, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity }) {
     if (this.closed) throw new Error("worker pool is closed.");
     if (!scope) throw new Error("worker needs a session scope.");
-    const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null]);
+    const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null, Boolean(readOnly)]);
     let worker = this.workers.get(scope);
     if (worker?.busy) throw new Error("worker for this conversation is already busy.");
     const reused = Boolean(worker && worker.alive && !worker.retired && sessionId &&
@@ -211,7 +234,7 @@ export class WorkerPool {
     if (!worker) {
       this.makeRoom();
       worker = new Worker({
-        agent, cwd, model, sessionId, env, signature, graceMs: this.graceMs,
+        agent, cwd, model, sessionId, readOnly, env, signature, graceMs: this.graceMs,
         onGone: w => { if (this.workers.get(scope) === w) this.workers.delete(scope); },
       });
       this.workers.set(scope, worker);
@@ -219,7 +242,7 @@ export class WorkerPool {
     const pid = worker.pid;
     let id, text;
     try {
-      ({ id, text } = await worker.turn(prompt, timeoutMs));
+      ({ id, text } = await worker.turn(prompt, timeoutMs, activity));
     } catch (err) {
       Object.assign(err, { pid, reused });
       throw err;

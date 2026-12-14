@@ -182,3 +182,20 @@ test("extract only final replies and native conversation IDs", () => {
   assert.throws(() => readReply("codex", '{"type":"turn.failed"}'));
   assert.throws(() => readReply("claude", '{"is_error":true}'));
 });
+
+test("read-only calls keep a conversation apart from editing calls", t => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-ro-session-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const policy = { idleMinutes: 20, maxCalls: 12, maxMinutes: 90 };
+  const base = { policy, caller: "claude", agentName: "codex", cwd: dir, scope: "s", dir };
+  const edit = openSession(base);
+  edit.finish("edit-chat");
+  const read = openSession({ ...base, readOnly: true });
+  assert.notEqual(read.slot, edit.slot);
+  assert.equal(read.id, undefined, "does not resume the editing chat");
+  read.finish(undefined); // a failed read-only call
+  const again = openSession(base);
+  assert.equal(again.id, "edit-chat", "the editing chat survives");
+  again.abandon();
+  assert.equal(openSession(base).id, "edit-chat", "abandon gives the chat back untouched");
+});

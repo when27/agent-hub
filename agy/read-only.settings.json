@@ -1,0 +1,36 @@
+{
+  "permissions": {
+    "deny": [
+      "write_file",
+      "write_file(*)",
+      "write_file(**)",
+      "write_to_file",
+      "write_to_file(*)",
+      "write_to_file(**)",
+      "edit_file",
+      "edit_file(*)",
+      "edit_file(**)",
+      "replace_file_content",
+      "replace_file_content(*)",
+      "replace_file_content(**)",
+      "multi_replace_file_content",
+      "multi_replace_file_content(*)",
+      "multi_replace_file_content(**)",
+      "sed_file",
+      "sed_file(*)",
+      "sed_file(**)",
+      "notebook_edit",
+      "notebook_edit(*)",
+      "notebook_edit(**)",
+      "run_command",
+      "run_command(*)",
+      "run_command(**)",
+      "send_command_input",
+      "send_command_input(*)",
+      "send_command_input(**)",
+      "delete_file",
+      "delete_file(*)",
+      "delete_file(**)"
+    ]
+  }
+}

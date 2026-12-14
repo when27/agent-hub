@@ -8,7 +8,7 @@ DeepSeek Harness, Codex) registers the same server and gets one tool per *other*
 | `list_agents` | shows who can be called from here, and why not |
 | `ask_gemini` | Gemini Developer API for read-only source investigation |
 | `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
-| `ask_antigravity` | `agy --mode accept-edits --output-format stream-json -p "<prompt>"` |
+| `ask_antigravity` | `agy --mode accept-edits --input-format stream-json --output-format stream-json` (prompt on stdin as one JSON line) |
 | `ask_claude` | `claude -p --permission-mode acceptEdits --output-format json` (prompt on stdin) |
 | `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
 
@@ -147,6 +147,83 @@ The four CLI agents can edit files in the working folder across all projects. Pa
 `cwd` for the intended project. Each CLI enforces its own permission rules. The hub does
 not disable sandboxes or grant blanket shell approval.
 
+### Read-only calls
+
+Pass `read_only: true` (CLI `--read-only`) for questions, reviews and explanations. The helper then
+starts in its own no-edit mode:
+
+| Agent | Edit mode | Read-only mode |
+| --- | --- | --- |
+| Claude | `--permission-mode acceptEdits` | `--permission-mode plan --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,Bash --strict-mcp-config` |
+| Antigravity | `--mode accept-edits` | `--mode plan --settings agy/read-only.settings.json` |
+| Codex | `--approve-for-me` (app-server: workspace-write sandbox) | `--sandbox read-only` (app-server: read-only sandbox, approvals `never`) |
+| DeepSeek | `--permission-mode workspace-write` | `--permission-mode read-only` (ACP: `read-only` mode, or the call is refused) |
+
+These come from `modeArgs` in [agents.config.json](agents.config.json) and the `{mode}` placeholder in
+`args`; persistent workers use the same flags. An agent without a non-empty `modeArgs.read` cannot be
+called read-only.
+
+- **Antigravity's plan mode is only a prompt.** On its own it still writes files (tested). The deny
+  rules in [agy/read-only.settings.json](agy/read-only.settings.json) are what stop it: writes and edits
+  fail with "Matches user-configured deny rule".
+- **Claude** loses its edit and shell tools and loads no MCP servers, so project settings that
+  pre-approve `Bash(...)` cannot write, and a read-only Claude cannot delegate.
+- **Read-only is inherited.** A helper started read-only gets `AGENT_HUB_READ_ONLY=1`, and the hub
+  inside it makes every further call read-only and hides tools that have no read-only mode, so a
+  read-only helper cannot get edits made by asking another agent. Tested live for Claude and Codex.
+  Codex only passes allowlisted variables to MCP servers, so its registration must list
+  `AGENT_HUB_READ_ONLY` and `AGENT_HUB_EDIT_TOKEN` in `env_vars` ([examples/codex.md](examples/codex.md)).
+  Antigravity cannot call MCP tools from print mode at all, and the headless DeepSeek profile has no
+  hub registration.
+- **Read-only calls have their own conversation**, so a question never resumes, or by failing clears,
+  the conversation an editing call is using.
+- The prompt also gets `readOnlyNote`, which asks for a direct answer instead of a plan waiting for
+  approval.
+
+Other MCP servers you have configured inside Codex or DeepSeek run outside their sandboxes, so a
+read-only helper could still write through one of those.
+
+### One editor per folder
+
+Two agents editing the same files overwrite each other's work, so the hub allows only one editing
+call per folder tree on the machine. Before an editing call starts, the hub takes a lock in `locks/`
+for the canonical folder (real path, so 8.3 short names and junctions don't hide a match). A second
+editing call on the same folder, a parent or a child is refused with the name of the agent that is
+editing and since when. Wait for it, pass `read_only`, or use a different `cwd`. Read-only calls never
+take the lock.
+
+A helper the lock holder starts may edit inside the held folder, because its parent is waiting on it.
+`AGENT_HUB_EDIT_TOKEN` carries the tokens of every editing call above it, so this works at any depth,
+and a persistent worker keeps one token across turns. Siblings started in parallel still exclude each
+other, and read-only helpers get no token. Locks belong to a hub process. Those left by a hub that
+died, and any older than two hours (longer than any call can run, which covers Windows reusing a dead
+hub's pid), are cleared on the next call. A lock file that exists but cannot be read counts as held.
+Set `editLocks` to `false` in agents.config.json to turn this off.
+
+The lock only covers calls made through the hub. It cannot see:
+
+- the agent you are chatting with editing the same folder while it waits for a helper (or in a parallel tool call);
+- a junction or symlink inside the folder that leads into another locked folder;
+- a helper writing outside its `cwd` by absolute path.
+
+### Timeouts
+
+A call that times out or fails is stopped along with every process it started (`taskkill /T /F` on
+Windows, the process group elsewhere) before the hub reports it and releases the folder lock. On
+Windows, `claude` and `codex` run through npm `.cmd` shims, so stopping only the shim would leave the
+agent running. If a process that escaped the tree keeps the output pipes open, the hub stops waiting
+after three seconds. Helpers are also stopped when the MCP client disconnects, and when you press
+Ctrl+C on `bin/hub.js`. A hard kill of the hub itself (Task Manager) can still leave a helper running.
+Windows job objects would close that gap, but they need native code.
+
+### Progress
+
+MCP clients that send a `progressToken` get a progress notification every 15 seconds while a helper
+works, with the elapsed time and how long ago the helper last printed anything. Clients that reset
+their request timeout on progress then keep long tasks alive.
+
+### Conversations
+
 Calls automatically resume the last successful conversation for the same caller, helper,
 working directory and model within an MCP server instance. Separate MCP clients start
 independently. CLI calls share a CLI scope. Nested helpers inherit the conversation scope
@@ -178,13 +255,27 @@ Agents calling agents can loop (A asks B, B asks A, ...) and burn quota. Two gua
    depth reaches `maxDepth`. This only works if the agent passes its environment on to the MCP servers it starts.
 2. **In-flight cap.** Each running call leaves a file in `run/`. When `maxInFlight` calls are already running on
    this machine, new ones are refused. A loop is a chain of calls that all run at once, so this stops it even when
-   the depth variable is lost. It also keeps you under per-minute rate limits.
+   the depth variable is lost. It also keeps you under per-minute rate limits. Counting and registering happen
+   under one machine-wide lock (`locks/hub.mutex`), so hubs starting calls at the same moment cannot overshoot.
+   The lock is waited for asynchronously, so a busy lock never freezes a hub. Each holder releases only its
+   own lock, and a lock left by a dead or stalled hub is broken after three seconds.
 
 An agent is never offered a tool for itself (`AGENT_HUB_CALLER`).
 
-The call log in `logs/calls.jsonl` records caller, agent, depth and duration. CLI calls include the first 500 prompt characters. Gemini API calls omit prompt text.
+The call log in `logs/calls.jsonl` records caller, agent, depth, read-only and duration for every call that
+starts, including edit-lock refusals (`refused`) and failures such as unparseable replies (`failed`, `error`).
+CLI calls include the first 500 prompt characters. Gemini API calls omit prompt text.
+
+## Antigravity in print mode
+
+`agy` soft-denies any tool that needs approval (a shell command, say), and that cancels the whole
+turn. The hub treats any `agy` result without a known success status and a non-empty reply as a
+failure, and its `promptNote` tells Antigravity to use its file tools instead of the terminal.
 
 ## Known gaps / next steps
 
 - **Terms.** Check that driving `agy` from another tool is allowed on your Google AI plan before relying on it.
-- **Streaming/progress.** Calls block until the agent finishes; MCP progress notifications would help with long tasks.
+- **Your own agent.** The edit lock covers hub calls only, not the agent you chat with editing the same folder.
+- **Hard kills.** Killing the hub process itself can leave a helper running (no Windows job objects).
+- **Foreign MCP servers.** Read-only cannot stop MCP servers configured inside Codex or DeepSeek from writing.
+- **Progress detail.** Progress notifications report time and output activity, not what the helper is doing.

@@ -10,6 +10,7 @@ export function loadConfig(path = process.env.AGENT_HUB_CONFIG || join(HUB_ROOT,
   const config = JSON.parse(readFileSync(path, "utf8"));
   config.maxDepth ??= 2;
   config.maxInFlight ??= 3;
+  config.editLocks ??= true;
   config.defaultTimeoutSec ??= 600;
   config.maxOutputChars ??= 60000;
   config.agents ??= {};

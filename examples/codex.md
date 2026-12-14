@@ -26,12 +26,13 @@ Use the absolute path to your clone, with forward slashes on Windows.
 command = "node"
 args = ["<path-to-agent-hub>/src/server.js"]
 env = { AGENT_HUB_CALLER = "codex" }
-env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE"]
+env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN"]
 tool_timeout_sec = 900
 ```
 
 The caller name keeps Codex from asking itself. Forwarding the depth preserves the hub's loop
-guard, and the timeout gives helpers time to finish within the hub's default 600-second limit.
+guard; forwarding `AGENT_HUB_READ_ONLY` and `AGENT_HUB_EDIT_TOKEN` keeps a read-only
+Codex helper from delegating edits and lets an editing one delegate inside its own folder. The timeout gives helpers time to finish within the hub's default 600-second limit.
 
 Check with `codex mcp get agent-hub`. Restart Codex to see `list_agents`, `ask_deepseek`,
 `ask_antigravity`, and `ask_claude`. Remove the registration with `codex mcp remove agent-hub`.

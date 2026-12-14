@@ -3,10 +3,20 @@
 // harnesses that can run shell commands but not MCP servers.
 //
 //   node bin/hub.js list
-//   node bin/hub.js ask deepseek "Explain what src/runner.js does" [--cwd <dir>] [--session <id>] [--as claude]
+//   node bin/hub.js ask deepseek "Explain what src/runner.js does" [--cwd <dir>] [--session <id>] [--as claude] [--read-only]
 //   echo "long prompt" | node bin/hub.js ask deepseek -
 import { callableAgents, commandExists, currentCaller, loadConfig } from "../src/config.js";
 import { HubRefusal, askAgent } from "../src/runner.js";
+import { killAllChildren } from "../src/workers.js";
+
+// Ctrl+C (or a kill) must take the helper with it: its edit lock dies with this process, and a
+// helper left running would keep editing an unlocked folder.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    killAllChildren();
+    process.exit(130);
+  });
+}
 
 const [command, ...rest] = process.argv.slice(2);
 const config = loadConfig();
@@ -37,6 +47,8 @@ if (command === "list") {
   const cwd = flag("--cwd");
   const fresh = rest.includes("--fresh");
   if (fresh) rest.splice(rest.indexOf("--fresh"), 1);
+  const readOnly = rest.includes("--read-only");
+  if (readOnly) rest.splice(rest.indexOf("--read-only"), 1);
   const sessionId = flag("--session");
   const model = flag("--model");
   const timeout = flag("--timeout");
@@ -50,7 +62,7 @@ if (command === "list") {
     process.exit(2);
   }
   try {
-    console.log(await askAgent(config, agentName, { prompt, cwd, fresh, sessionId, model, timeoutSec }));
+    console.log(await askAgent(config, agentName, { prompt, cwd, fresh, sessionId, model, timeoutSec, readOnly }));
   } catch (err) {
     console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
     process.exit(1);
@@ -62,6 +74,7 @@ if (command === "list") {
   node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
       --cwd <dir>       folder the agent works in
       --fresh           start a new conversation
+      --read-only       run the agent in its no-edit mode (skips the folder edit lock)
       --session <id>    continue an earlier session
       --model <name>    use this model instead of the agent's default (agents with modelArgs)
       --as <caller>     who is asking (default: $AGENT_HUB_CALLER or "unknown")

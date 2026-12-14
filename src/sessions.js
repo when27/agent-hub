@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { HUB_ROOT } from "./config.js";
+import { agyProblem } from "./protocols.js";
 
-const directory = join(HUB_ROOT, "logs", "sessions");
+const directory = join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "logs", "sessions");
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,255}$/.test(id);
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 
@@ -72,6 +73,9 @@ export function readReply(format, stdout) {
   if (format === "claude" || format === "agy") {
     const parsed = format === "agy" ? parseAgy(stdout) : { result: JSON.parse(stdout) };
     const { result } = parsed;
+    // agy's own explanation first, so its status and error text reach the caller.
+    const problem = format === "agy" && agyProblem(result);
+    if (problem) throw new Error(problem);
     if (result.is_error || /^(error|fail)/i.test(result.status ?? "")) throw new Error("Helper reported an error.");
     id = result.session_id ?? result.conversation_id;
     text = result.result ?? result.response;
@@ -138,15 +142,18 @@ export function nextContext(previous, { contextTokens, chars = 0 } = {}, policy 
 
 // Only one call at a time can borrow a conversation. Parallel calls get
 // independent scratch sessions and cannot replace the main conversation.
+// Read-only calls keep their own conversation, so a question never resumes (or, by failing, clears)
+// the conversation an editing call is using, and never swaps out its warm worker.
 export function openSession({
   policy, caller, agentName, model, cwd, scope = process.env.AGENT_HUB_SCOPE || "cli",
-  sessionId, fresh, dir = directory, now = Date.now,
+  sessionId, fresh, readOnly = false, dir = directory, now = Date.now,
 }) {
-  const standalone = { id: sessionId, scope: randomUUID(), finish() {} };
+  const standalone = { id: sessionId, scope: randomUUID(), finish() {}, abandon() {} };
   if (sessionId || !policy || !policy.maxCalls) return standalone;
   const folder = resolve(cwd);
   const key = createHash("sha256").update(JSON.stringify([
     scope, caller, agentName, model, process.platform === "win32" ? folder.toLowerCase() : folder,
+    ...(readOnly ? ["read-only"] : []),
   ])).digest("hex");
   const file = join(dir, key + ".json");
   const lock = join(dir, key + ".lock");
@@ -200,6 +207,10 @@ export function openSession({
       } finally {
         unlinkSync(lock);
       }
+    },
+    // The call never started (a guard refused it): give the conversation back untouched.
+    abandon() {
+      try { unlinkSync(lock); } catch { /* already gone */ }
     },
   };
 }

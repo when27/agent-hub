@@ -27,7 +27,7 @@ input.on("line", line => {
   t.after(async () => {
     pool.close();
     await delay(250);
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }); // Windows frees a dead worker's cwd slowly
   });
   return { pool, run: (prompt, args = {}) => pool.run({
     agent, prompt, scope: "client", cwd, env: process.env, timeoutMs: 5000, ...args,
