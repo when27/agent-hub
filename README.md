@@ -80,6 +80,10 @@ You only need the agents you use. The hub skips any CLI that is not on PATH.
 - **DeepSeek:** the hub runs `dsh --profile headless`, which ships with dsh's credentials store turned off. The
   hub passes [dsh/headless.patch.yml](dsh/headless.patch.yml), which turns it on, so the key saved on the Models
   page is used. The signed-in DeepSeek Account can't be used from headless; dsh refuses it.
+  For parallel calls, the hub answers each MCP request separately, including errors. In both headless and
+  ACP mode, dsh owns the model transcript. Its DeepSeek Messages adapter uses `tool_use_id` (the equivalent
+  of Chat Completions' `tool_call_id`). dsh recovers unanswered calls with error results after interruptions
+  and rejects incomplete or duplicate results before sending the next request.
 - **PATH on Windows:** the hub adds the PATH saved in the registry to its own, so a CLI installed after an app
   started is still found.
 

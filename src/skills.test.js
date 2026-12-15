@@ -162,8 +162,15 @@ for (const env of [
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /not found|unknown tool/i);
   }
-  const call = args => client.callTool({ name: "get_skills", arguments: args });
-  assert.equal((await call({})).content[0].text, getSkills());
-  assert.equal((await call({ names: ["programming-principles"] })).content[0].text, getSkills(["programming-principles"]));
-  assert.equal((await call({ names: ["../outside"] })).isError, true);
+  // dsh can issue several requests concurrently. A rejected call still needs
+  // its own MCP response, and the other IDs must get their respective results.
+  const call = args => client.callTool({ name: "get_skills", arguments: args }, undefined, { timeout: 5000 });
+  const [index, invalid, skill] = await Promise.all([
+    call({}),
+    call({ names: ["../outside"] }),
+    call({ names: ["programming-principles"] }),
+  ]);
+  assert.equal(index.content[0].text, getSkills());
+  assert.equal(invalid.isError, true);
+  assert.equal(skill.content[0].text, getSkills(["programming-principles"]));
 });
