@@ -1,6 +1,7 @@
 // Runs one agent CLI for one prompt, with the loop guards, the folder edit lock and a call log.
 import { GeminiReader } from "./gemini-client.js";
-import { helperSkillsNote } from "./skill-context.js";
+import { helperSkillsNote, workspaceLookupGuide } from "./skill-context.js";
+import { WORKSPACE_ROOT_ENV } from "./file-index.js";
 import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
 import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
@@ -63,11 +64,11 @@ export function helperSkillNames(config, readOnly, selected) {
 }
 
 /** The shared-skills note for a helper's prompt; an unknown or unreadable skill is a refusal. */
-export function helperSkillsPrompt(config, { api, readOnly, skills }) {
+export function helperSkillsPrompt(config, { api, readOnly, skills, findFiles = false }) {
   if (!config.includeSharedSkills) return undefined;
   const names = api ? [] : helperSkillNames(config, readOnly, skills);
   try {
-    return helperSkillsNote(names, { api });
+    return helperSkillsNote(names, { api, findFiles });
   } catch (err) {
     throw new HubRefusal("Shared skills: " + err.message);
   }
@@ -98,6 +99,28 @@ export function promptNoteFor(agent, readOnly) {
   const note = agent.promptNote;
   if (note && typeof note === "object") return note[readOnly ? "read" : "edit"];
   return note;
+}
+
+/** Environment variables for one hub-started helper. The workspace root scopes its find_files tool. */
+export function helperEnvVars({
+  depth, callId, scope, readOnly, sharedSkills, editTokens = [], workspaceRoot,
+}) {
+  return {
+    AGENT_HUB_MODE: "skills-only",
+    AGENT_HUB_SKILL_SERVER: join(HUB_ROOT, "src", "server.js"),
+    AGENT_HUB_DEPTH: String(depth + 1),
+    AGENT_HUB_PARENT_CALL: callId,
+    AGENT_HUB_SCOPE: scope,
+    AGENT_HUB_READ_ONLY: readOnly ? "1" : "",
+    // The helper's own lifecycle hooks read this: its prompt already carries the index, and
+    // with shared skills off it should get none after compaction either.
+    AGENT_HUB_SHARED_SKILLS: sharedSkills ? "1" : "0",
+    [WORKSPACE_ROOT_ENV]: workspaceRoot,
+    ...(process.env.AGENT_HUB_STATE_DIR ? { AGENT_HUB_STATE_DIR: process.env.AGENT_HUB_STATE_DIR } : {}),
+    // Lets helpers this call starts edit inside the folders held by this call and the calls above
+    // it, which are all waiting on them. Read-only calls hold nothing and pass nothing on.
+    AGENT_HUB_EDIT_TOKEN: readOnly ? "" : editTokens.filter(Boolean).join(","),
+  };
 }
 
 /** Edit tokens of the calls above this one, outermost first. */
@@ -153,13 +176,15 @@ export async function askAgent(config, agentName, {
   if (signal?.aborted) throw new HubRefusal(`The call to ${agentName} was cancelled before it started.`);
 
   // Preamble, then the agent's own note (e.g. agy cannot get approvals), then the read-only note.
+  const findFiles = !api;
   const notes = [
     config.preamble?.replaceAll("{caller}", caller),
     promptNoteFor(agent, readOnlyCall),
-    helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills }),
+    helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles }),
+    findFiles ? workspaceLookupGuide({ management: false }) : undefined,
     readOnlyCall && !api ? config.readOnlyNote : undefined,
   ].filter(Boolean);
-  const fullPrompt = notes.length ? `${notes.join(" ")}\n\n${prompt}` : prompt;
+  const fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;
   // Use the canonical workspace for permission checks and locks, including Windows 8.3 aliases.
   let folder;
   try {
@@ -217,27 +242,22 @@ export async function askAgent(config, agentName, {
       }
     }
 
-    const env = !api && hubEnv({
-      AGENT_HUB_MODE: "skills-only",
-      AGENT_HUB_SKILL_SERVER: join(HUB_ROOT, "src", "server.js"),
-      AGENT_HUB_DEPTH: String(depth + 1),
-      AGENT_HUB_PARENT_CALL: callId,
-      AGENT_HUB_SCOPE: session.scope,
-      AGENT_HUB_READ_ONLY: readOnlyCall ? "1" : "",
-      // The helper's own lifecycle hooks read this: its prompt already carries the index, and
-      // with shared skills off it should get none after compaction either.
-      AGENT_HUB_SHARED_SKILLS: config.includeSharedSkills ? "1" : "0",
-      // Lets helpers this call starts edit inside the folders held by this call and the calls above
-      // it, which are all waiting on them. Read-only calls hold nothing and pass nothing on.
-      AGENT_HUB_EDIT_TOKEN: readOnlyCall ? "" : [...inheritedTokens(), editLock?.token].filter(Boolean).join(","),
-    });
+    const env = !api && hubEnv(helperEnvVars({
+      depth,
+      callId,
+      scope: session.scope,
+      readOnly: readOnlyCall,
+      sharedSkills: Boolean(config.includeSharedSkills),
+      editTokens: [...inheritedTokens(), editLock?.token],
+      workspaceRoot: folder,
+    }));
 
     // Cancelled while waiting for the locks: stop before anything runs (finally releases them).
     if (signal?.aborted) throw cancelledError();
 
     let args;
     if (!api && !pooled) {
-      args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall, chosenEffort);
+      args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall, chosenEffort, env);
       const length = [agent.command, ...args].reduce((n, a) => n + a.length * 2 + 3, 0); // worst-case cmd escaping
       if (agent.promptVia === "arg" && process.platform === "win32" && length > WINDOWS_CMD_LIMIT) {
         session.abandon();
@@ -319,7 +339,7 @@ export async function askAgent(config, agentName, {
   return truncate(reply.text.trim(), config.maxOutputChars);
 }
 
-export function buildArgs(agent, prompt, sessionId, model, readOnly = false, effort) {
+export function buildArgs(agent, prompt, sessionId, model, readOnly = false, effort, helperEnv) {
   const out = [];
   for (const arg of agent.args || []) {
     if (arg === "{session}") {
@@ -329,11 +349,11 @@ export function buildArgs(agent, prompt, sessionId, model, readOnly = false, eff
     } else if (arg === "{effort}") {
       if (effort) out.push(...effortArgs(agent, effort));
     } else if (arg === "{mode}") {
-      out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map(hubArgument));
+      out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map((item) => hubArgument(item, { helperEnv })));
     } else if (arg === "{prompt}") {
       out.push(prompt);
     } else {
-      out.push(hubArgument(arg));
+      out.push(hubArgument(arg, { helperEnv }));
     }
   }
   return out;

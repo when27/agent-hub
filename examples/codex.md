@@ -26,7 +26,7 @@ Use the absolute path to your clone, with forward slashes on Windows.
 command = "node"
 args = ["<path-to-agent-hub>/src/server.js"]
 env = { AGENT_HUB_CALLER = "codex" }
-env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN"]
+env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN", "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_STATE_DIR"]
 tool_timeout_sec = 900
 ```
 
@@ -36,8 +36,11 @@ For a standalone skills-only client, add `AGENT_HUB_MODE = "skills-only"` inside
 `env` table. The timeout accommodates the hub's default 600-second limit.
 
 Check with `codex mcp get agent-hub`. Run `npm run setup:skills` in the hub.
-Restart Codex to see `get_skills`, `list_agents`, `ask_panel`, `ask_gemini`,
-`ask_deepseek`, `ask_antigravity` and `ask_claude`. Remove the registration with `codex mcp remove agent-hub`.
+Restart Codex to see `get_skills`, `find_files`, `find_symbol`, `semantic_search`, `keyword_search`,
+`hybrid_search`, `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`,
+`impact_analysis`, `lsp_lookup`, `project_index`, `list_agents`, `ask_panel`, `ask_gemini`,
+`ask_deepseek`, `ask_antigravity` and `ask_claude`.
+Remove the registration with `codex mcp remove agent-hub`.
 
 Trust the SessionStart hook through `/hooks`. Pass [relevant skills](../README.md#skills-for-delegated-helpers)
 in `skills` for each helper or panel call except `ask_gemini`.
@@ -47,4 +50,11 @@ in `skills` for each helper or panel call except `ask_gemini`.
 Run `node --test src/skills.test.js` for offline MCP checks. To verify the installed
 Codex helper with a real model call, run `npm run smoke -- --only nested --agents codex`
 from a terminal outside any helper session. This uses Codex quota. The nested connection
-should expose only `get_skills` even though interactive Codex has the full tool set.
+should expose only `get_skills` and the assigned-workspace lookup tools even though interactive Codex has the full tool set.
+
+## Project search
+
+The [project search reference](../docs/project-search.md) includes the full set of lookup tools and examples.
+Full clients can activate a project using `project_index`. Helpers can use the assigned project's index
+for keyword, hybrid, symbol source, dependency, impact and language-service queries. They cannot
+switch projects or change settings. Standalone skills-only connections keep only `get_skills`.

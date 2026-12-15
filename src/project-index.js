@@ -1,0 +1,2713 @@
+// Central per-project persisted path, symbol and embedding index backed by SQLite.
+// node:sqlite is imported lazily so existing find_files/find_symbol tools remain usable on Node 20.
+// Only metadata, symbols, chunk locations and embedding vectors are stored; never raw source text.
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { HUB_ROOT } from "./config.js";
+import {
+  INDEX_LIMITS,
+  createIgnoreChecker,
+  getFileIndex,
+  isIgnored,
+  matchFilePaths,
+  readGitignore,
+  resolveWorkspaceRoot,
+  validateFindArgs,
+} from "./file-index.js";
+import {
+  isAllowedFileName,
+  isBlockedDirName,
+  isBlockedSegment,
+  isWithinRoot,
+  normalizeForCompare,
+} from "./gemini-files.js";
+import { SYMBOL_LIMITS, extractSymbols, languageForPath } from "./symbols.js";
+
+import { passageTokens, projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
+import { vectorGraph } from "./hnsw.js";
+import { runSearch } from "./advanced-search.js";
+
+const sessions = new WeakMap();
+function resources(db) {
+  if (!sessions.has(db)) sessions.set(db, {});
+  return sessions.get(db);
+}
+
+const SCHEMA_VERSION = "1";
+export const SYMBOL_VERSION = "4";
+export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
+
+export const PROJECT_INDEX_LIMITS = Object.freeze({
+  MAX_FILES: 5000,
+  MAX_ENTRIES: 20000,
+  MAX_DEPTH: 12,
+  MAX_PATH_CHARS: 1000000,
+  MAX_SOURCE_BYTES: 256 * 1024,
+  MAX_DB_FILES: 10000,
+  MAX_SYMBOL_QUERY_ROWS: 20000,
+  DEFAULT_SYMBOL_LIMIT: 20,
+  MAX_SYMBOL_RESULT_LIMIT: 50,
+  MAX_SYMBOL_NAME_CHARS: 200,
+  MAX_SEMANTIC_QUERY_CHARS: 1000,
+  DEFAULT_SEMANTIC_LIMIT: 10,
+  MAX_SEMANTIC_LIMIT: 50,
+  MAX_LOADED_VECTORS: 20000,
+  MAX_VECTOR_DIM: 4096,
+  MAX_FILE_EMBED_CHARS: 8000,
+  MAX_CHUNK_LINES: 60,
+  MAX_CHUNK_CHARS: 4000,
+  MAX_CHUNKS_PER_FILE: 160,
+  MAX_TOTAL_CHUNKS: 2000,
+  MAX_TOTAL_VECTORS: 2500,
+  MAX_EMBED_BATCH: 32,
+  MAX_LIST_PROJECTS: 200,
+  MAX_LIST_INDEX_DIRS: 500,
+  STALE_MS: 2000,
+});
+
+const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+
+function mergeLimits(custom) {
+  const merged = { ...PROJECT_INDEX_LIMITS };
+  if (!custom || typeof custom !== "object") return merged;
+  const aliases = {
+    maxFiles: "MAX_FILES",
+    maxEntries: "MAX_ENTRIES",
+    maxDepth: "MAX_DEPTH",
+    maxPathChars: "MAX_PATH_CHARS",
+    maxSourceBytes: "MAX_SOURCE_BYTES",
+    maxTotalVectors: "MAX_TOTAL_VECTORS",
+    staleMs: "STALE_MS",
+  };
+  for (const [key, value] of Object.entries(custom)) {
+    if (value === undefined) continue;
+    if (!Number.isInteger(value) || value < 0) throw new Error(`limits.${key} must be a non-negative integer.`);
+    const target = aliases[key] ?? key;
+    if (!(target in merged)) throw new Error(`unknown limit: ${key}`);
+    merged[target] = value;
+  }
+  if (merged.MAX_FILES < 1) merged.MAX_FILES = 1;
+  if (merged.MAX_ENTRIES < 1) merged.MAX_ENTRIES = 1;
+  if (merged.MAX_DEPTH < 0) merged.MAX_DEPTH = 0;
+  if (merged.MAX_PATH_CHARS < 1) merged.MAX_PATH_CHARS = 1;
+  if (merged.MAX_SOURCE_BYTES < 1) merged.MAX_SOURCE_BYTES = 1;
+  return merged;
+}
+
+function envOptIn(env) {
+  const raw = env && env[EMBEDDINGS_ENV] !== undefined ? env[EMBEDDINGS_ENV] : process.env[EMBEDDINGS_ENV];
+  return /^(1|true|yes|on)$/i.test(String(raw ?? "").trim());
+}
+
+/** Base directory holding the deterministic per-root SQLite index folders. */
+export function stateIndexBase({ env, stateBase } = {}) {
+  let base = stateBase;
+  if (!base) {
+    const fromEnv = env && typeof env.AGENT_HUB_STATE_DIR === "string" && env.AGENT_HUB_STATE_DIR.trim()
+      ? env.AGENT_HUB_STATE_DIR
+      : process.env.AGENT_HUB_STATE_DIR;
+    base = fromEnv && fromEnv.trim() ? fromEnv : HUB_ROOT;
+  }
+  return path.join(path.resolve(base), "local", "indexes");
+}
+
+/** Stable directory name derived from the canonical project root. */
+export function canonicalRootHash(rootReal) {
+  let canonicalPath = path.resolve(String(rootReal));
+  try {
+    canonicalPath = fs.realpathSync.native(canonicalPath);
+  } catch {
+    // fall back to the resolved path for a missing or invalid root
+  }
+  const canonical = normalizeForCompare(canonicalPath).split(path.sep).join("/");
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
+}
+
+export function indexDirectoryForRoot(rootReal, options = {}) {
+  return path.join(stateIndexBase(options), canonicalRootHash(rootReal));
+}
+
+export function indexDatabasePath(rootReal, options = {}) {
+  return path.join(indexDirectoryForRoot(rootReal, options), "index.sqlite");
+}
+
+function readRootInfo(rootReal) {
+  let stat;
+  try {
+    stat = fs.lstatSync(rootReal, { bigint: true });
+  } catch {
+    throw new Error("project folder is no longer available.");
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("project folder is no longer available.");
+  let real;
+  try {
+    real = fs.realpathSync.native(rootReal);
+  } catch {
+    throw new Error("project folder is no longer available.");
+  }
+  if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(rootReal)) {
+    throw new Error("project folder is no longer available.");
+  }
+  return {
+    dev: stat.dev.toString(),
+    ino: stat.ino.toString(),
+    mtimeNs: stat.mtimeNs.toString(),
+    ctimeNs: stat.ctimeNs.toString(),
+  };
+}
+
+function sameIdentity(info, identity) {
+  return Boolean(info && identity && info.dev === identity.dev && info.ino === identity.ino);
+}
+
+function isSafeRelativeFilePath(relPath) {
+  if (typeof relPath !== "string" || relPath.length === 0 || relPath.length > 2048) return false;
+  if (/[\u0000-\u001f\u007f]/.test(relPath)) return false;
+  if (relPath.includes("\\") || relPath.startsWith("/")) return false;
+  if (path.isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath)) return false;
+  const parts = relPath.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return false;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (isBlockedSegment(parts[i]) || isBlockedDirName(parts[i])) return false;
+  }
+  return isAllowedFileName(parts[parts.length - 1]);
+}
+
+/**
+ * Resolve a project subfolder relative to the trusted startup folder.
+ * Rejects absolute paths, traversal, blocked/private folders, symlinks and junctions.
+ */
+export function resolveProjectSubpath(trustedRoot, rawPath, options = {}) {
+  const rootReal = resolveWorkspaceRoot(trustedRoot, "startup");
+  let raw = rawPath === undefined || rawPath === null ? "." : rawPath;
+  if (typeof raw !== "string") throw new Error("path must be a string.");
+  if (/[\u0000-\u001f\u007f]/.test(raw)) throw new Error("path contains invalid characters.");
+  if (raw === "") raw = ".";
+  if (
+    raw.startsWith("/") || raw.startsWith("\\") || path.isAbsolute(raw) ||
+    path.win32.isAbsolute(raw) || path.posix.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)
+  ) {
+    throw new Error("path must be relative to the startup folder.");
+  }
+  let normalized = raw.replaceAll("\\", "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  normalized = normalized.replace(/\/+$/, "");
+  if (normalized === "" || normalized === ".") {
+    return { root: rootReal, relPath: "." };
+  }
+  const parts = normalized.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) {
+    throw new Error("path must be a relative subfolder without . or .. segments.");
+  }
+  for (const part of parts) {
+    if (isBlockedSegment(part) || isBlockedDirName(part)) {
+      throw new Error(`disallowed project path segment: ${part}`);
+    }
+  }
+  let current = rootReal;
+  for (const part of parts) {
+    current = path.join(current, part);
+    let lst;
+    try {
+      lst = fs.lstatSync(current);
+    } catch {
+      throw new Error(`project folder not found: ${normalized}`);
+    }
+    if (lst.isSymbolicLink()) throw new Error("project folder must not be or contain symlinks or junctions.");
+    let real;
+    try {
+      real = fs.realpathSync.native(current);
+    } catch {
+      throw new Error(`project folder not accessible: ${normalized}`);
+    }
+    if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(current)) {
+      throw new Error("symlinks, junctions and path aliases are not allowed in the project path.");
+    }
+    if (!lst.isDirectory()) throw new Error(`project path is not a directory: ${normalized}`);
+  }
+  if (options.stateIndexBase && isWithinRoot(normalizeForCompare(options.stateIndexBase), current)) {
+    throw new Error("project folder cannot be inside the index cache directory.");
+  }
+  return { root: current, relPath: parts.join("/") };
+}
+
+// A persisted row may predate a nested ignore rule. Recheck only result candidates,
+// sharing each directory's rules for the duration of this query.
+function resultFilter(rootReal) {
+  const rulesByDir = new Map();
+  return relPath => {
+    if (!verifySafeFile(rootReal, relPath)) return false;
+    const parts = relPath.split("/");
+    let dir = "";
+    let rules = [];
+    for (const part of parts) {
+      if (!rulesByDir.has(dir)) {
+        const text = readGitignore(path.join(rootReal, dir), dir);
+        rulesByDir.set(dir, text === null ? rules : rules.concat({ base: dir, checker: createIgnoreChecker(text, dir) }));
+      }
+      rules = rulesByDir.get(dir);
+      dir = dir ? dir + "/" + part : part;
+      if (isIgnored(dir, dir !== relPath, rules)) return false;
+    }
+    return true;
+  };
+}
+
+function verifySafeFile(rootReal, relPath) {
+  if (!isSafeRelativeFilePath(relPath)) return null;
+  const fullPath = path.join(rootReal, ...relPath.split("/"));
+  let stat;
+  try {
+    stat = fs.lstatSync(fullPath);
+  } catch {
+    return null;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) return null;
+  let real;
+  try {
+    real = fs.realpathSync.native(fullPath);
+  } catch {
+    return null;
+  }
+  if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(fullPath)) return null;
+  return { fullPath, stat };
+}
+
+// Rebase parent patterns on the selected folder. Never give a helper access
+// above its assigned root or copy parent .gitignore contents into SQLite.
+function parentScope(trustedRoot, rootReal) {
+  const rules = [];
+  const ancestors = [];
+  const hash = createHash("sha256");
+  const relative = path.relative(trustedRoot, rootReal);
+  if (!relative) return { rules, digest: "" };
+  if (!isWithinRoot(trustedRoot, rootReal)) throw new Error("Project outside startup folder.");
+  const parts = relative.split(path.sep);
+  let dir = trustedRoot;
+  for (let i = 0; i < parts.length; i++) {
+    const text = readGitignore(dir, parts.slice(0, i).join("/"));
+    if (text) {
+      const prefix = parts.slice(i).join("/") + "/";
+      const checker = createIgnoreChecker(text, "");
+      ancestors.push({ base: parts.slice(0, i).join("/"), checker });
+      hash.update(JSON.stringify([prefix, text]));
+      rules.push({ base: "", checker: { test: file => checker.test(prefix + file) } });
+    }
+    dir = path.join(dir, parts[i]);
+    if (isIgnored(parts.slice(0, i + 1).join("/"), true, ancestors)) {
+      throw new Error("Project is ignored by a parent .gitignore.");
+    }
+  }
+  return { rules, digest: rules.length ? hash.digest("hex") : "" };
+}
+
+function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], admitted } = {}) {
+  const maxFiles = limits?.MAX_FILES ?? PROJECT_INDEX_LIMITS.MAX_FILES;
+  const maxEntries = limits?.MAX_ENTRIES ?? PROJECT_INDEX_LIMITS.MAX_ENTRIES;
+  const maxDepth = limits?.MAX_DEPTH ?? PROJECT_INDEX_LIMITS.MAX_DEPTH;
+  const maxPathChars = limits?.MAX_PATH_CHARS ?? PROJECT_INDEX_LIMITS.MAX_PATH_CHARS;
+  const excluded = excludeBase ? normalizeForCompare(excludeBase) : null;
+  const files = [];
+  let visitedEntries = 0;
+  let pathChars = 0;
+  let truncated = false;
+  let stop = false;
+
+  try {
+    const rootStat = fs.lstatSync(rootReal, { bigint: true });
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error("not a directory");
+    const rootRealPath = fs.realpathSync.native(rootReal);
+    if (!isWithinRoot(rootReal, rootRealPath) || normalizeForCompare(rootRealPath) !== normalizeForCompare(rootReal)) {
+      throw new Error("alias");
+    }
+  } catch {
+    throw new Error("workspace folder is no longer available.");
+  }
+
+  const visit = (dirFull, relDir, depth, inheritedRules) => {
+    if (stop) return;
+    const isRoot = !relDir;
+    let dirStat;
+    try {
+      dirStat = fs.lstatSync(dirFull, { bigint: true });
+    } catch {
+      if (isRoot) throw new Error("workspace folder is no longer available.");
+      return;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      if (isRoot) throw new Error("workspace folder is no longer available.");
+      return;
+    }
+    if (!isRoot) {
+      let real;
+      try {
+        real = fs.realpathSync.native(dirFull);
+      } catch {
+        return;
+      }
+      if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(dirFull)) return;
+    }
+
+    const ignoreContent = readGitignore(dirFull, relDir);
+    const checker = ignoreContent === null ? null : createIgnoreChecker(ignoreContent, relDir);
+    const rules = checker ? inheritedRules.concat([{ base: relDir, checker }]) : inheritedRules;
+
+    let dir;
+    try {
+      dir = fs.opendirSync(dirFull);
+    } catch {
+      if (isRoot) throw new Error("workspace folder is not readable.");
+      return;
+    }
+    try {
+      let dirent;
+      for (;;) {
+        try {
+          dirent = dir.readSync();
+        } catch {
+          if (isRoot) throw new Error("workspace folder is not readable.");
+          break;
+        }
+        if (dirent === null) break;
+        if (visitedEntries >= maxEntries) {
+          truncated = true;
+          break;
+        }
+        visitedEntries += 1;
+        const name = dirent.name;
+        if (isBlockedSegment(name)) continue;
+        const entryFull = path.join(dirFull, name);
+        if (excluded && isWithinRoot(excluded, entryFull)) continue;
+        let lst;
+        try {
+          lst = fs.lstatSync(entryFull, { bigint: true });
+        } catch {
+          continue;
+        }
+        if (lst.isSymbolicLink()) continue;
+        let real;
+        try {
+          real = fs.realpathSync.native(entryFull);
+        } catch {
+          continue;
+        }
+        if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(entryFull)) continue;
+        const relPath = relDir ? `${relDir}/${name}` : name;
+        if (lst.isDirectory()) {
+          if (isBlockedDirName(name)) continue;
+          if (isIgnored(relPath, true, rules)) continue;
+          if (depth >= maxDepth) {
+            truncated = true;
+            continue;
+          }
+          visit(entryFull, relPath, depth + 1, rules);
+          if (stop) break;
+        } else if (lst.isFile()) {
+          if (!isAllowedFileName(name)) continue;
+          if (admitted && !admitted.has(relPath)) continue;
+          if (isIgnored(relPath, false, rules)) continue;
+          if (files.length >= maxFiles || pathChars + relPath.length > maxPathChars) {
+            truncated = true;
+            stop = true;
+            break;
+          }
+          files.push({
+            relPath,
+            size: Number(lst.size),
+            mtimeNs: lst.mtimeNs.toString(),
+            ctimeNs: lst.ctimeNs.toString(),
+            dev: lst.dev.toString(),
+            ino: lst.ino.toString(),
+          });
+          pathChars += relPath.length;
+        }
+      }
+    } finally {
+      try {
+        dir.closeSync();
+      } catch {
+        // ignore close errors
+      }
+    }
+  };
+
+  visit(rootReal, "", 0, inherited);
+  files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  return { files, truncated };
+}
+
+function safeReadText(rootReal, relPath, metadata, maxBytes) {
+  if (metadata && metadata.size > maxBytes) return { ok: false, reason: "too large", permanent: true };
+  const verified = verifySafeFile(rootReal, relPath);
+  if (!verified) return { ok: false, reason: "not a regular safe file", permanent: true };
+  let fd;
+  try {
+    fd = fs.openSync(verified.fullPath, OPEN_READ_FLAGS);
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile()) return { ok: false, reason: "not a regular file", permanent: true };
+    if (fst.nlink > 1n) return { ok: false, reason: "hard-linked files are not indexed", permanent: true };
+    const fstSize = Number(fst.size);
+    if (metadata && (fstSize !== metadata.size || fst.mtimeNs.toString() !== metadata.mtimeNs ||
+        fst.ctimeNs.toString() !== metadata.ctimeNs || fst.dev.toString() !== metadata.dev || fst.ino.toString() !== metadata.ino)) {
+      return { ok: false, reason: "file changed during refresh", permanent: false };
+    }
+    if (fstSize > maxBytes) return { ok: false, reason: "too large", permanent: true };
+    const size = fstSize;
+    if (size === 0) return { ok: true, text: "" };
+    const buffer = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const read = fs.readSync(fd, buffer, offset, size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    const slice = buffer.subarray(0, offset);
+    if (slice.includes(0)) return { ok: false, reason: "binary", permanent: true };
+    return { ok: true, text: slice.toString("utf8") };
+  } catch (err) {
+    if (err && (err.code === "ELOOP" || err.code === "EMLINK")) {
+      return { ok: false, reason: "symlinks and junctions are not allowed", permanent: true };
+    }
+    return { ok: false, reason: "unreadable", permanent: false };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
+let sqlitePromise;
+async function loadSqlite() {
+  if (!sqlitePromise) {
+    sqlitePromise = import("node:sqlite").catch((err) => {
+      sqlitePromise = undefined;
+      throw new Error(`Persistent project indexes require Node.js 24+ with node:sqlite (${err?.message || err}).`);
+    });
+    return sqlitePromise;
+  }
+  return sqlitePromise;
+}
+
+// State roots are configured by the host. Their local/indexes subtree must never
+// redirect SQLite or its journal files through a link inside a checkout.
+function checkDatabasePath(dbPath, readOnly) {
+  const projectDir = path.dirname(dbPath);
+  const indexes = path.dirname(projectDir);
+  const local = path.dirname(indexes);
+  const stateBase = path.dirname(local);
+  if (!readOnly) fs.mkdirSync(stateBase, { recursive: true });
+  let parentReal;
+  try {
+    parentReal = fs.realpathSync.native(stateBase);
+  } catch {
+    throw new Error("Unsafe index directory.");
+  }
+  for (const [dir, expectedName] of [
+    [local, "local"],
+    [indexes, "indexes"],
+    [projectDir, path.basename(projectDir)],
+  ]) {
+    if (!readOnly && !fs.existsSync(dir)) {
+      try {
+        fs.mkdirSync(dir, { mode: 0o700 });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+    }
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe index directory.");
+    const expected = path.join(parentReal, expectedName);
+    const real = fs.realpathSync.native(dir);
+    if (normalizeForCompare(real) !== normalizeForCompare(expected)) {
+      throw new Error("Unsafe index directory: project index folder is redirected.");
+    }
+    parentReal = real;
+  }
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+    const stat = fs.lstatSync(dbPath + suffix, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)) {
+      throw new Error("Unsafe index database or journal file.");
+    }
+  }
+}
+
+async function openDatabase(dbPath, { readOnly = false } = {}) {
+  const { DatabaseSync } = await loadSqlite();
+  checkDatabasePath(dbPath, readOnly);
+  if (readOnly) {
+    let stat;
+    try {
+      stat = fs.lstatSync(dbPath);
+    } catch {
+      throw new Error("index database does not exist.");
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("index database is not a regular file.");
+    let db;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    } catch (err) {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+      throw new Error(`cannot open project index database (${err?.message || err}).`);
+    }
+    return db;
+  }
+  let db;
+  try {
+    db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    ensureSchema(db);
+  } catch (err) {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+    throw new Error(`cannot open project index database (${err?.message || err}).`);
+  }
+  return db;
+}
+
+function ensureSchema(db) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS files (
+        rel_path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime_ns TEXT NOT NULL,
+        ctime_ns TEXT NOT NULL,
+        dev TEXT NOT NULL,
+        ino TEXT NOT NULL,
+        symbols_state INTEGER NOT NULL DEFAULT 0,
+        embed_state INTEGER NOT NULL DEFAULT 0,
+        embed_model TEXT,
+        truncated INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS symbols (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rel_path TEXT NOT NULL REFERENCES files(rel_path) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        column INTEGER NOT NULL,
+        end_line INTEGER,
+        container TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+      CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(rel_path);
+      CREATE TABLE IF NOT EXISTS vectors (
+        rel_path TEXT NOT NULL REFERENCES files(rel_path) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL DEFAULT 0,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        symbol_name TEXT,
+        model TEXT NOT NULL,
+        dim INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        PRIMARY KEY (rel_path, kind, chunk_index)
+      );
+      CREATE INDEX IF NOT EXISTS idx_vectors_path ON vectors(rel_path);
+    `);
+    searchSchema(db);
+    const row = db.prepare("SELECT value FROM meta WHERE key = ?").get("schema_version");
+    if (row && String(row.value) !== SCHEMA_VERSION) {
+      throw new Error(`unsupported project index schema version: ${row.value}.`);
+    }
+    if (!row) {
+      db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)").run("schema_version", SCHEMA_VERSION);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function closeDb(db) {
+  const state = sessions.get(db);
+  state?.ast?.close();
+  state?.lsp?.close().catch(() => {});
+  sessions.delete(db);
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // ignore close errors
+  }
+}
+
+function readMeta(db) {
+  const rows = db.prepare("SELECT key, value FROM meta LIMIT 1000").all();
+  const meta = new Map();
+  for (const row of rows) meta.set(String(row.key), String(row.value));
+  return meta;
+}
+
+function metaValue(meta, key, fallback = "") {
+  return meta.has(key) ? meta.get(key) : fallback;
+}
+
+function metaMatchesRoot(meta, rootReal, rootHash) {
+  const current = readRootInfo(rootReal);
+  return metaValue(meta, "schema_version") === SCHEMA_VERSION &&
+    metaValue(meta, "root_dev") === current.dev && metaValue(meta, "root_ino") === current.ino &&
+    metaValue(meta, "root_hash") === rootHash &&
+    metaValue(meta, "root_real") !== "" &&
+    normalizeForCompare(metaValue(meta, "root_real")) === normalizeForCompare(rootReal);
+}
+
+function validateOpenMeta(db, rootReal, rootHash) {
+  const meta = readMeta(db);
+  if (!metaMatchesRoot(meta, rootReal, rootHash)) {
+    throw new Error("project index metadata does not match this project folder; refresh or rebuild the index.");
+  }
+  return meta;
+}
+
+function normalizeEmbeddingVector(vector, maxDim = PROJECT_INDEX_LIMITS.MAX_VECTOR_DIM) {
+  if (!(vector instanceof Float32Array) && !Array.isArray(vector)) {
+    throw new Error("Local embeddings must return Float32Array vectors.");
+  }
+  if (vector.length < 1 || vector.length > maxDim) throw new Error("Local embeddings returned an invalid vector dimension.");
+  const out = new Float32Array(vector.length);
+  let norm = 0;
+  for (let i = 0; i < vector.length; i++) {
+    const value = Number(vector[i]);
+    if (!Number.isFinite(value)) throw new Error("Local embeddings returned a non-finite vector value.");
+    out[i] = value;
+    norm += value * value;
+  }
+  if (!Number.isFinite(norm) || norm <= 0) throw new Error("Local embeddings returned a zero or invalid vector.");
+  const inverse = 1 / Math.sqrt(norm);
+  for (let i = 0; i < out.length; i++) out[i] *= inverse;
+  return out;
+}
+
+function vectorToBlob(vector) {
+  const buffer = Buffer.allocUnsafe(vector.length * 4);
+  for (let i = 0; i < vector.length; i++) buffer.writeFloatLE(vector[i], i * 4);
+  return buffer;
+}
+
+function blobToVector(blob, dim) {
+  if (!blob || !Number.isInteger(dim) || dim < 1 || dim > PROJECT_INDEX_LIMITS.MAX_VECTOR_DIM) return null;
+  let buffer;
+  try {
+    if (Buffer.isBuffer(blob)) buffer = blob;
+    else if (blob instanceof ArrayBuffer) buffer = Buffer.from(blob);
+    else if (ArrayBuffer.isView(blob)) buffer = Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
+    else return null;
+  } catch {
+    return null;
+  }
+  if (buffer.byteLength !== dim * 4) return null;
+  const vector = new Float32Array(dim);
+  for (let i = 0; i < dim; i++) {
+    const value = buffer.readFloatLE(i * 4);
+    if (!Number.isFinite(value)) return null;
+    vector[i] = value;
+  }
+  try {
+    return normalizeEmbeddingVector(vector);
+  } catch {
+    return null;
+  }
+}
+
+function buildEmbeddingInputs(relPath, text, symbols, limits) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  const chunks = [];
+  let startLine = 1;
+  let buffer = [];
+  let chars = 0;
+  const flush = (endLine) => {
+    if (!buffer.length) {
+      startLine = endLine + 1;
+      return;
+    }
+    const body = buffer.join("\n").trim();
+    if (body) {
+      let symbolName = null;
+      if (symbols?.length) {
+        const match = symbols.find((symbol) => symbol.line >= startLine && symbol.line <= endLine);
+        if (match) symbolName = match.name;
+      }
+      chunks.push({
+        startLine,
+        endLine,
+        symbolName,
+        text: `${relPath}:${startLine}-${endLine}\n${body}`,
+      });
+    }
+    buffer = [];
+    chars = 0;
+    startLine = endLine + 1;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (chunks.length >= limits.MAX_CHUNKS_PER_FILE) break;
+    let line = lines[i];
+    if (line.length > limits.MAX_CHUNK_CHARS) line = line.slice(0, limits.MAX_CHUNK_CHARS);
+    const cost = line.length + 1;
+    if (buffer.length && (buffer.length >= limits.MAX_CHUNK_LINES || chars + cost > limits.MAX_CHUNK_CHARS)) {
+      flush(i);
+    }
+    if (chunks.length >= limits.MAX_CHUNKS_PER_FILE) break;
+    buffer.push(line);
+    chars += cost;
+  }
+  if (chunks.length < limits.MAX_CHUNKS_PER_FILE && buffer.length) flush(lines.length);
+  return {
+    fileText: `${relPath}\n${String(text ?? "").slice(0, limits.MAX_FILE_EMBED_CHARS)}`,
+    chunks,
+    lineCount: Math.max(1, lines.length),
+  };
+}
+
+function normalizeSymbolNameQuery(raw) {
+  if (typeof raw !== "string") return { error: "name must be a non-empty string." };
+  if (raw.length > PROJECT_INDEX_LIMITS.MAX_SYMBOL_NAME_CHARS) {
+    return { error: `name exceeds maximum length (${PROJECT_INDEX_LIMITS.MAX_SYMBOL_NAME_CHARS} chars).` };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return { error: "name contains invalid characters." };
+  const name = raw.trim();
+  if (!name) return { error: "name must be a non-empty string." };
+  return { name };
+}
+
+export function validateSymbolArgs(args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) {
+    return { error: "find_symbol arguments must be an object." };
+  }
+  const nameResult = normalizeSymbolNameQuery(args.name ?? args.query);
+  if (nameResult.error) return { error: nameResult.error };
+  let kind = null;
+  if (args.kind !== undefined && args.kind !== null) {
+    if (typeof args.kind !== "string" || !/^[a-z_]{1,40}$/i.test(args.kind.trim())) {
+      return { error: "kind must be a symbol kind such as function, class or method." };
+    }
+    kind = args.kind.trim().toLowerCase();
+  }
+  let limit = PROJECT_INDEX_LIMITS.DEFAULT_SYMBOL_LIMIT;
+  if (args.limit !== undefined && args.limit !== null) {
+    if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > PROJECT_INDEX_LIMITS.MAX_SYMBOL_RESULT_LIMIT) {
+      return { error: `limit must be an integer from 1 to ${PROJECT_INDEX_LIMITS.MAX_SYMBOL_RESULT_LIMIT}.` };
+    }
+    limit = args.limit;
+  }
+  if (args.refresh !== undefined && typeof args.refresh !== "boolean") {
+    return { error: "refresh must be a boolean." };
+  }
+  return { name: nameResult.name, kind, limit, refresh: args.refresh === true };
+}
+
+export function validateSemanticArgs(args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) {
+    return { error: "semantic_search arguments must be an object." };
+  }
+  if (typeof args.query !== "string") return { error: "query must be a non-empty string." };
+  if (args.query.length > PROJECT_INDEX_LIMITS.MAX_SEMANTIC_QUERY_CHARS) {
+    return { error: `query exceeds maximum length (${PROJECT_INDEX_LIMITS.MAX_SEMANTIC_QUERY_CHARS} chars).` };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(args.query)) return { error: "query contains invalid characters." };
+  const query = args.query.trim();
+  if (!query) return { error: "query must be a non-empty string." };
+  let limit = PROJECT_INDEX_LIMITS.DEFAULT_SEMANTIC_LIMIT;
+  if (args.limit !== undefined && args.limit !== null) {
+    if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT) {
+      return { error: `limit must be an integer from 1 to ${PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT}.` };
+    }
+    limit = args.limit;
+  }
+  if (args.refresh !== undefined && typeof args.refresh !== "boolean") {
+    return { error: "refresh must be a boolean." };
+  }
+  return { query, limit, refresh: args.refresh === true };
+}
+
+function fuzzyMatch(text, term) {
+  let from = 0;
+  let first = -1;
+  let last = -1;
+  let gaps = 0;
+  for (const ch of term) {
+    const found = text.indexOf(ch, from);
+    if (found === -1) return null;
+    if (first === -1) first = found;
+    if (last !== -1) gaps += found - last - 1;
+    last = found;
+    from = found + 1;
+  }
+  return { first, gaps, span: last - first + 1 };
+}
+
+function scoreSymbolTerm(displayName, plainName, term) {
+  if (plainName === term || displayName === term) return 0;
+  if (plainName.startsWith(term)) return 1 + (plainName.length - term.length) * 0.01;
+  if (displayName.startsWith(term)) return 1.5 + (displayName.length - term.length) * 0.01;
+  const plainIndex = plainName.indexOf(term);
+  if (plainIndex !== -1) return 2 + plainIndex * 0.05 + (plainName.length - term.length) * 0.01;
+  const displayIndex = displayName.indexOf(term);
+  if (displayIndex !== -1) return 3 + displayIndex * 0.02 + (displayName.length - term.length) * 0.01;
+  const fuzzy = fuzzyMatch(plainName, term) ?? fuzzyMatch(displayName, term);
+  if (fuzzy) {
+    return 10 + fuzzy.first * 0.1 + fuzzy.gaps * 0.3 + (fuzzy.span - term.length) * 0.03;
+  }
+  return null;
+}
+
+function rankSymbolEntries(entries, validated) {
+  const terms = validated.name.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = [];
+  for (const entry of entries) {
+    if (validated.kind && entry.kind !== validated.kind) continue;
+    const plainName = String(entry.name).toLowerCase();
+    const displayName = (entry.container ? `${entry.container}.${entry.name}` : entry.name).toLowerCase();
+    let score = 0;
+    let matched = true;
+    for (const term of terms) {
+      const termScore = scoreSymbolTerm(displayName, plainName, term);
+      if (termScore === null) {
+        matched = false;
+        break;
+      }
+      score += termScore;
+    }
+    if (matched) matches.push({ ...entry, score });
+  }
+  matches.sort((a, b) =>
+    a.score - b.score ||
+    (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0) ||
+    a.line - b.line ||
+    a.column - b.column ||
+    (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return matches;
+}
+
+function symbolRowToEntry(row) {
+  if (!row || !isSafeRelativeFilePath(row.rel_path)) return null;
+  const name = typeof row.name === "string" ? row.name : "";
+  const kind = typeof row.kind === "string" ? row.kind : "";
+  const line = Number(row.line);
+  const column = Number(row.column);
+  const endLine = row.end_line === null || row.end_line === undefined ? undefined : Number(row.end_line);
+  const container = typeof row.container === "string" && row.container.trim() ? row.container.trim() : undefined;
+  if (!name || name.length > PROJECT_INDEX_LIMITS.MAX_SYMBOL_NAME_CHARS || /[\u0000-\u001f\u007f]/.test(name)) return null;
+  if (!/^[a-z_]{1,40}$/.test(kind)) return null;
+  if (!Number.isInteger(line) || line < 1 || line > 1e9 || !Number.isInteger(column) || column < 1 || column > 1e9) return null;
+  if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < line || endLine > 1e9)) return null;
+  if (container && (container.length > PROJECT_INDEX_LIMITS.MAX_SYMBOL_NAME_CHARS || /[\u0000-\u001f\u007f]/.test(container))) return null;
+  return {
+    relPath: String(row.rel_path),
+    name,
+    kind,
+    line,
+    column,
+    ...(endLine !== undefined ? { endLine } : {}),
+    ...(container ? { container } : {}),
+  };
+}
+
+function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed = ranked.length, indexTruncated = false } = {}) {
+  const allowed = resultFilter(rootReal);
+  const selected = [];
+  let chars = 0;
+  for (const entry of ranked) {
+    if (selected.length >= limit) break;
+    if (!allowed(entry.relPath)) continue;
+    const display = `${entry.relPath}:${entry.line}:${entry.column} ${entry.kind} ${entry.container ? entry.container + "." : ""}${entry.name}`;
+    if (chars + display.length + 1 > INDEX_LIMITS.MAX_RESULT_CHARS) break;
+    selected.push({
+      path: entry.relPath,
+      line: entry.line,
+      column: entry.column,
+      kind: entry.kind,
+      name: entry.name,
+      ...(entry.container ? { container: entry.container } : {}),
+      ...(entry.endLine !== undefined ? { endLine: entry.endLine } : {}),
+    });
+    chars += display.length + 1;
+  }
+  return {
+    query: validated.name,
+    ...(validated.kind ? { kind: validated.kind } : {}),
+    matches: selected,
+    total: ranked.length,
+    truncated: selected.length < ranked.length || ranked.length > limit,
+    indexed,
+    indexTruncated,
+  };
+}
+
+export function formatFindSymbolResult(result) {
+  if (!result || typeof result !== "object") return "find_symbol failed.";
+  if (result.error) return result.error;
+  const lines = result.matches.map((match) =>
+    `${match.path}:${match.line}:${match.column} ${match.kind} ${match.container ? match.container + "." : ""}${match.name}`);
+  if (!lines.length) {
+    const message = `No workspace symbols matched "${result.query}".`;
+    return result.indexTruncated ? `${message}\n[agent-hub: symbol index truncated]` : message;
+  }
+  const remaining = result.total - lines.length;
+  const notes = [];
+  if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} symbols`);
+  if (result.indexTruncated) notes.push("symbol index truncated");
+  if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
+  return lines.join("\n");
+}
+
+function formatSemanticResult(result) {
+  if (!result || typeof result !== "object") return "semantic_search failed.";
+  if (result.error) return result.error;
+  const lines = result.matches.map((match) =>
+    `${match.score.toFixed(4)}  ${match.path}:${match.startLine}-${match.endLine}`);
+  if (!lines.length) {
+    const message = `No semantic search matches for "${result.query}".`;
+    return result.indexTruncated ? `${message}\n[agent-hub: vector index truncated]` : message;
+  }
+  const remaining = result.total - lines.length;
+  const notes = [];
+  if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} matches`);
+  if (result.indexTruncated) notes.push("vector index truncated");
+  if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
+  return lines.join("\n");
+}
+
+function loadVectorsFromDb(db, rootReal, meta, limits) {
+  const expectedModel = metaValue(meta, "embedding_model");
+  if (!expectedModel) return { items: [], truncated: false };
+  let rows;
+  try {
+    rows = db.prepare(`
+      SELECT v.rel_path, v.kind, v.chunk_index, v.start_line, v.end_line,
+             v.symbol_name, v.model, v.dim, v.vector, f.size, f.mtime_ns, f.ctime_ns, f.dev, f.ino
+      FROM vectors v JOIN files f ON f.rel_path = v.rel_path
+      ORDER BY v.rel_path, v.kind, v.chunk_index
+      LIMIT ?
+    `).all(limits.MAX_LOADED_VECTORS + 1);
+  } catch {
+    return { items: [], truncated: false };
+  }
+  const truncated = rows.length > limits.MAX_LOADED_VECTORS;
+  if (truncated) rows = rows.slice(0, limits.MAX_LOADED_VECTORS);
+  const items = [];
+  for (const row of rows) {
+    const relPath = String(row.rel_path ?? "");
+    if (!isSafeRelativeFilePath(relPath)) continue;
+    if (String(row.model ?? "") !== expectedModel) continue;
+    const kind = row.kind === "file" || row.kind === "chunk" ? row.kind : null;
+    if (!kind) continue;
+    const chunkIndex = Number(row.chunk_index);
+    const startLine = Number(row.start_line);
+    const endLine = Number(row.end_line);
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0) continue;
+    if (!Number.isInteger(startLine) || startLine < 1 || !Number.isInteger(endLine) || endLine < startLine) continue;
+    const dim = Number(row.dim);
+    const vector = blobToVector(row.vector, dim);
+    if (!vector) continue;
+    const symbolName = typeof row.symbol_name === "string" && row.symbol_name.trim()
+      ? row.symbol_name.trim().slice(0, PROJECT_INDEX_LIMITS.MAX_SYMBOL_NAME_CHARS)
+      : null;
+    items.push({
+      relPath, kind, chunkIndex, startLine, endLine, symbolName,
+      stamp: [row.size, row.mtime_ns, row.ctime_ns, row.dev, row.ino].join(":"),
+      model: expectedModel, dim: vector.length, vector,
+    });
+  }
+  return { items, truncated };
+}
+
+async function scoringSearch({ items, graph, query, embedder, model, expectedModel, rootReal, limit, truncated, validateQueryVector }) {
+  if (!items.length) return null;
+  if (expectedModel !== model) {
+    return { error: `Embeddings were built with model "${expectedModel}" but the local module provides "${model}". Refresh with embeddings: true to rebuild them.` };
+  }
+  const raw = await embedder.embedTexts([query]);
+  if (!Array.isArray(raw) || raw.length !== 1) {
+    throw new Error("Local embeddings returned an unexpected result count.");
+  }
+  const queryVector = validateQueryVector(raw[0]);
+  let dimMismatch = false;
+  const bestByPath = new Map();
+  const candidates = graph?.candidates(queryVector, limit) ?? items;
+  for (const item of candidates) {
+    if (item.dim !== queryVector.length) {
+      dimMismatch = true;
+      continue;
+    }
+    let score = 0;
+    for (let i = 0; i < item.vector.length; i++) score += queryVector[i] * item.vector[i];
+    if (!Number.isFinite(score)) continue;
+    const current = bestByPath.get(item.relPath);
+    if (!current || score > current.score) {
+      bestByPath.set(item.relPath, {
+        path: item.relPath,
+        score,
+        startLine: item.startLine,
+        endLine: item.endLine,
+        kind: item.kind,
+      });
+    }
+  }
+  if (!bestByPath.size && dimMismatch) {
+    return { error: "Embedding dimension does not match the stored index. Refresh with embeddings: true to rebuild it." };
+  }
+  const ranked = [...bestByPath.values()].sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const selected = [];
+  const allowed = resultFilter(rootReal);
+  const stamps = new Map(items.map(item => [item.relPath, item.stamp]));
+  for (const match of ranked) {
+    if (selected.length >= limit) break;
+    if (!allowed(match.path)) continue;
+    const stamp = stamps.get(match.path);
+    if (stamp) {
+      const stat = fs.lstatSync(path.join(rootReal, match.path), { bigint: true, throwIfNoEntry: false });
+      if (!stat || [stat.size, stat.mtimeNs, stat.ctimeNs, stat.dev, stat.ino].join(":") !== stamp) continue;
+    }
+    selected.push(match);
+  }
+  return {
+    query,
+    matches: selected,
+    total: ranked.length,
+    truncated: selected.length < ranked.length || ranked.length > limit,
+    indexed: items.length,
+    indexTruncated: truncated,
+  };
+}
+
+function makeQueryValidator(limits) {
+  return (raw) => normalizeEmbeddingVector(raw, limits.MAX_VECTOR_DIM);
+}
+
+class InMemorySymbolIndex {
+  constructor(root, { limits, staleMs, now, excludeBase }) {
+    this.root = resolveWorkspaceRoot(root, "workspace");
+    this.identity = readRootInfo(this.root);
+    this.limits = limits;
+    this.staleMs = staleMs;
+    this.now = now;
+    this.excludeBase = excludeBase;
+    this.fileCache = new Map();
+    this.entries = [];
+    this.builtAt = null;
+    this.truncated = false;
+    this.scans = 0;
+    this.rootSig = null;
+  }
+
+  ensureFresh(force) {
+    const info = readRootInfo(this.root);
+    if (!sameIdentity(info, this.identity)) {
+      throw new Error("workspace folder changed identity; restart the hub connection.");
+    }
+    const now = this.now();
+    const stale = this.builtAt === null || force || now - this.builtAt >= this.staleMs ||
+      !this.rootSig || this.rootSig.mtimeNs !== info.mtimeNs || this.rootSig.ctimeNs !== info.ctimeNs;
+    if (!stale) return;
+    const scan = scanSafeProjectFiles(this.root, {
+      limits: this.limits, excludeBase: this.excludeBase, admitted: this.admitted,
+    });
+    const nextCache = new Map();
+    const entries = [];
+    for (const file of scan.files) {
+      const prev = this.fileCache.get(file.relPath);
+      const same = Boolean(prev && prev.size === file.size && prev.mtimeNs === file.mtimeNs &&
+        prev.ctimeNs === file.ctimeNs && prev.dev === file.dev && prev.ino === file.ino);
+      let symbols;
+      let state;
+      if (same && prev.state !== 0) {
+        symbols = prev.symbols;
+        state = prev.state;
+      } else {
+        const language = languageForPath(file.relPath);
+        if (!language) {
+          symbols = [];
+          state = 2;
+        } else if (file.size > this.limits.MAX_SOURCE_BYTES) {
+          symbols = [];
+          state = 2;
+        } else {
+          const read = safeReadText(this.root, file.relPath, file, this.limits.MAX_SOURCE_BYTES);
+          if (!read.ok) {
+            symbols = [];
+            state = read.permanent ? 2 : 0;
+          } else {
+            symbols = extractSymbols(file.relPath, read.text);
+            state = 1;
+          }
+        }
+      }
+      nextCache.set(file.relPath, { ...file, symbols, state });
+      for (const symbol of symbols) {
+        entries.push({
+          relPath: file.relPath,
+          name: symbol.name,
+          kind: symbol.kind,
+          line: symbol.line,
+          column: symbol.column,
+          ...(symbol.endLine !== undefined ? { endLine: symbol.endLine } : {}),
+          ...(symbol.container ? { container: symbol.container } : {}),
+        });
+      }
+    }
+    this.fileCache = nextCache;
+    this.entries = entries;
+    this.builtAt = now;
+    this.truncated = scan.truncated;
+    this.rootSig = info;
+    this.scans += 1;
+  }
+
+  find(args) {
+    const validated = validateSymbolArgs(args);
+    if (validated.error) return { error: validated.error };
+    try {
+      this.ensureFresh(validated.refresh);
+    } catch (err) {
+      return { error: err?.message || "symbol index unavailable." };
+    }
+    const ranked = rankSymbolEntries(this.entries, validated);
+    return buildSymbolResult(validated, ranked, this.root, validated.limit, this.limits, {
+      indexed: this.entries.length,
+      indexTruncated: this.truncated,
+    });
+  }
+}
+
+class IndexContextBase {
+  constructor(rootReal, options) {
+    this.rootReal = resolveWorkspaceRoot(rootReal, "workspace");
+    this.rootHash = canonicalRootHash(this.rootReal);
+    this.stateBase = options.stateBase;
+    this.stateIndexBase = options.stateIndexBase;
+    this.limits = options.limits;
+    this.embeddings = options.embeddings;
+    this.embeddingsModule = null;
+  }
+
+  dbPath() {
+    return path.join(this.stateIndexBase, this.rootHash, "index.sqlite");
+  }
+
+  async searchSnapshot(ctx, tool, args, semantic) {
+    const { db, rootReal, rootHash } = ctx;
+    const meta = validateOpenMeta(db, rootReal, rootHash);
+    if (!meta.has("features")) throw new Error("Refresh this project with the upgraded hub first.");
+    const filter = resultFilter(rootReal);
+    const lookup = db.prepare("SELECT size, dev, ino, mtime_ns, ctime_ns FROM files WHERE rel_path=?");
+    const checked = new Map();
+    const allowed = name => {
+      if (checked.has(name)) return Boolean(checked.get(name));
+      if (!filter(name)) return false;
+      const row = lookup.get(name);
+      const stat = fs.lstatSync(path.join(rootReal, name), { bigint: true, throwIfNoEntry: false });
+      const valid = row && stat && stat.nlink === 1n && Number(stat.size) === row.size &&
+        String(stat.dev) === row.dev && String(stat.ino) === row.ino &&
+        String(stat.mtimeNs) === row.mtime_ns && String(stat.ctimeNs) === row.ctime_ns;
+      checked.set(name, valid ? { ...row, mtimeNs: row.mtime_ns, ctimeNs: row.ctime_ns } : null);
+      return Boolean(valid);
+    };
+    const read = name => {
+      if (!allowed(name)) throw new Error("File outside the current snapshot.");
+      const result = safeReadText(rootReal, name, checked.get(name), this.limits.MAX_SOURCE_BYTES);
+      if (!result.ok) throw new Error("Cannot read indexed source: " + result.reason);
+      return result.text;
+    };
+    return runSearch({ db, meta, allowed, read, semantic, session: resources(db) }, tool, args);
+  }
+
+  async getEmbedder() {
+    if (!this.embeddingsModule) {
+      let mod;
+      if (this.embeddings) {
+        mod = this.embeddings;
+      } else {
+        try {
+          mod = await import("./local-embeddings.js");
+        } catch (err) {
+          throw new Error(`Local embeddings are unavailable: ${err?.message || err}`);
+        }
+      }
+      if (!mod || typeof mod.embedTexts !== "function") {
+        throw new Error("Local embeddings module must export embedTexts(texts).");
+      }
+      if (typeof mod.EMBEDDING_MODEL !== "string" || !mod.EMBEDDING_MODEL.trim()) {
+        throw new Error("Local embeddings module must export a non-empty EMBEDDING_MODEL.");
+      }
+      this.embeddingsModule = mod;
+    }
+    return this.embeddingsModule;
+  }
+
+  embeddingModel(mod) {
+    const model = typeof mod?.EMBEDDING_MODEL === "string" ? mod.EMBEDDING_MODEL.trim() : "";
+    if (!model) throw new Error("Local embeddings module must export a non-empty EMBEDDING_MODEL.");
+    return model;
+  }
+
+  async releaseEmbedder() {
+    const mod = this.embeddingsModule;
+    this.embeddingsModule = null;
+    if (mod && typeof mod.releaseEmbeddings === "function") {
+      try {
+        await mod.releaseEmbeddings();
+      } catch {
+        // releasing the model must never break deactivation
+      }
+    }
+  }
+}
+
+class ProjectIndexManager extends IndexContextBase {
+  constructor(options = {}) {
+    const trustedRoot = resolveWorkspaceRoot(options.root, "startup");
+    const stateBase = options.stateBase;
+    const stateIndexBase = stateIndexBaseFor(stateBase, options.env);
+    super(trustedRoot, {
+      stateBase,
+      stateIndexBase,
+      limits: mergeLimits(options.limits),
+      embeddings: options.embeddings,
+    });
+    this.env = options.env ?? process.env;
+    this.trustedRoot = trustedRoot;
+    this.trustedIdentity = readRootInfo(trustedRoot);
+    this.staleMs = options.staleMs ?? this.limits.STALE_MS;
+    if (typeof this.staleMs !== "number" || !Number.isFinite(this.staleMs) || this.staleMs < 0) {
+      throw new Error("staleMs must be a non-negative number.");
+    }
+    this.now = options.now ?? Date.now;
+    this.active = null;
+    this.memorySymbols = null;
+    this.queue = Promise.resolve();
+    this.closing = false;
+    this.closePromise = null;
+  }
+
+  enqueue(task) {
+    if (this.closing) return Promise.resolve({ error: "project index manager is closing." });
+    const wrapped = async () => {
+      if (this.closing) return { error: "project index manager is closing." };
+      return task();
+    };
+    const run = this.queue.then(wrapped, wrapped);
+    this.queue = run.then(() => {}, () => {});
+    return run;
+  }
+
+  assertOpen() {
+    if (this.closing) throw new Error("project index manager is closing.");
+  }
+
+  /** Whether this index's persisted opt-in should apply when activate/refresh omits embeddings. */
+  readStoredOptIn(meta) {
+    if (meta.has("embeddings_enabled")) {
+      return { known: true, value: meta.get("embeddings_enabled") === "1" };
+    }
+    if (metaValue(meta, "embedding_model")) return { known: true, value: true };
+    return { known: false, value: false };
+  }
+
+  effectiveOptIn(requestedOptIn, previousOptIn, summary) {
+    if (!requestedOptIn) return false;
+    if (summary?.embeddingError) return previousOptIn;
+    return true;
+  }
+
+  memorySymbolIndex() {
+    if (!this.memorySymbols) {
+      this.memorySymbols = new InMemorySymbolIndex(this.trustedRoot, {
+        limits: this.limits,
+        staleMs: this.staleMs,
+        now: this.now,
+        excludeBase: this.stateIndexBase,
+      });
+    }
+    return this.memorySymbols;
+  }
+
+  verifyTrustedRoot() {
+    const info = readRootInfo(this.trustedRoot);
+    if (!sameIdentity(info, this.trustedIdentity)) {
+      throw new Error("startup workspace folder changed identity; restart the hub connection.");
+    }
+  }
+
+  async refreshContext(ctx, {
+    embeddingsRequested,
+    rootInfo,
+    embeddingsOptIn = false,
+    features: overrides,
+    embeddingsFallbackOptIn = embeddingsOptIn,
+  } = {}) {
+    this.assertOpen();
+    let embedder = null;
+    let model = "";
+    if (embeddingsRequested) {
+      try {
+        this.assertOpen();
+        embedder = await this.getEmbedder();
+        this.assertOpen();
+        model = this.embeddingModel(embedder);
+      } catch (err) {
+        if (this.closing) throw err;
+        const summary = await this.refreshContext(ctx, {
+          embeddingsRequested: false,
+          features: overrides,
+          rootInfo,
+          embeddingsOptIn: Boolean(embeddingsFallbackOptIn),
+        });
+        return { ...summary, embeddingError: err?.message || String(err) };
+      }
+    }
+    const db = ctx.db;
+    const rootReal = ctx.rootReal;
+    const limits = this.limits;
+
+    const meta = readMeta(db);
+    const features = projectFeatures(meta, overrides);
+    const previous = projectFeatures(meta);
+    const state = resources(db);
+    if (!features.ast && state.ast) {
+      state.ast.close();
+      state.ast = null;
+    }
+    if (!features.lsp && state.lsp) {
+      await state.lsp.close();
+      state.lsp = null;
+    }
+    const rootMismatch = !metaMatchesRoot(meta, rootReal, ctx.rootHash);
+    let prevCount = 0;
+    try {
+      prevCount = Number(db.prepare("SELECT COUNT(*) AS c FROM files").get()?.c ?? 0);
+    } catch (err) {
+      throw new Error(`project index database is unreadable (${err?.message || err}).`);
+    }
+    const tooMany = prevCount > Math.max(limits.MAX_FILES * 2, limits.MAX_DB_FILES);
+    const rebuild = rootMismatch || tooMany;
+    const prevRows = [];
+    const prevFiles = new Map();
+    if (!rebuild) {
+      const rows = db.prepare("SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino, symbols_state, embed_state, embed_model FROM files LIMIT ?")
+        .all(limits.MAX_DB_FILES);
+      for (const row of rows) {
+        const relPath = String(row.rel_path ?? "");
+        prevRows.push(relPath);
+        if (isSafeRelativeFilePath(relPath)) {
+          prevFiles.set(relPath, {
+            relPath,
+            size: Number(row.size),
+            mtimeNs: String(row.mtime_ns ?? ""),
+            ctimeNs: String(row.ctime_ns ?? ""),
+            dev: String(row.dev ?? ""),
+            ino: String(row.ino ?? ""),
+            symbolsState: Number(row.symbols_state ?? 0),
+            embedState: Number(row.embed_state ?? 0),
+            embedModel: typeof row.embed_model === "string" && row.embed_model ? row.embed_model : null,
+          });
+        }
+      }
+    }
+    const vectorCounts = new Map();
+    const totalVectorsByPath = new Map();
+    if (!rebuild && embeddingsRequested) {
+      try {
+        const rows = db.prepare(`
+          SELECT rel_path, model, COUNT(*) AS c FROM vectors
+          GROUP BY rel_path, model LIMIT ?
+        `).all(limits.MAX_DB_FILES * 2);
+        for (const row of rows) {
+          const relPath = String(row.rel_path);
+          const count = Number(row.c ?? 0);
+          vectorCounts.set(`${relPath}\u0000${String(row.model)}`, count);
+          totalVectorsByPath.set(relPath, (totalVectorsByPath.get(relPath) ?? 0) + count);
+        }
+      } catch {
+        // A tampered/missing table will be handled by the rebuild/query paths.
+      }
+    }
+
+    const scope = parentScope(this.trustedRoot, rootReal);
+    const scan = scanSafeProjectFiles(rootReal, {
+      limits, excludeBase: this.stateIndexBase, inherited: scope.rules,
+    });
+    const currentByPath = new Map(scan.files.map((file) => [file.relPath, file]));
+    const symbolVersionOk = !rebuild && meta.has("features") &&
+      metaValue(meta, "symbol_version") === SYMBOL_VERSION &&
+      ["ast", "graph", "fts"].every(key => features[key] === previous[key]);
+    const previousModel = rebuild ? "" : metaValue(meta, "embedding_model");
+    const forceReembed = embeddingsRequested && (previousModel !== model ||
+      meta.get("chunk_version") !== String(features.ast) + ":2");
+
+    const plans = [];
+    const embedJobs = [];
+    let truncated = scan.truncated;
+    let changedCount = 0;
+    let reusedCount = 0;
+    let removedCount = rebuild ? prevCount : 0;
+    let retainedVectorCount = 0;
+    if (embeddingsRequested && !forceReembed) {
+      for (const file of scan.files) {
+        const prev = rebuild ? undefined : prevFiles.get(file.relPath);
+        if (!prev) continue;
+        const sameMeta = prev.size === file.size && prev.mtimeNs === file.mtimeNs &&
+          prev.ctimeNs === file.ctimeNs && prev.dev === file.dev && prev.ino === file.ino;
+        if (!sameMeta) continue;
+        let willRetain = false;
+        if (prev.embedState === 2) {
+          willRetain = true;
+        } else {
+          const hasVectors = prev.embedModel === model &&
+            (vectorCounts.get(`${file.relPath}\u0000${model}`) ?? 0) > 0;
+          if (!forceReembed && prev.embedState === 1 && hasVectors) willRetain = true;
+        }
+        if (willRetain) retainedVectorCount += totalVectorsByPath.get(file.relPath) ?? 0;
+      }
+    }
+    if (embeddingsRequested && retainedVectorCount > limits.MAX_TOTAL_VECTORS) truncated = true;
+    let remainingVectors = Math.max(0, limits.MAX_TOTAL_VECTORS - retainedVectorCount);
+    let postingBytes = 0;
+
+    for (const file of scan.files) {
+      const relPath = file.relPath;
+      const prev = rebuild ? undefined : prevFiles.get(relPath);
+      const sameMeta = Boolean(prev &&
+        prev.size === file.size && prev.mtimeNs === file.mtimeNs &&
+        prev.ctimeNs === file.ctimeNs && prev.dev === file.dev && prev.ino === file.ino);
+      const replace = rebuild || !prev || !sameMeta;
+      if (replace) changedCount += 1;
+      else reusedCount += 1;
+
+      const language = languageForPath(relPath);
+      const needSymbols = replace || !symbolVersionOk || prev.symbolsState === 0;
+      let symbolState = replace ? 0 : prev.symbolsState;
+      let embedState = replace ? 0 : prev.embedState;
+      let embedModel = replace ? null : prev.embedModel;
+      let needEmbed = false;
+
+      if (embeddingsRequested) {
+        if (replace) {
+          needEmbed = true;
+          embedState = 0;
+          embedModel = null;
+        } else if (prev.embedState === 2) {
+          // Permanently skipped file (binary, too large, empty); keep the marker.
+        } else {
+          const hasVectors = prev.embedModel === model &&
+            (vectorCounts.get(`${relPath}\u0000${model}`) ?? 0) > 0;
+          if (!forceReembed && prev.embedState === 1 && hasVectors) {
+            // Reuse persisted vectors for an unchanged file.
+          } else {
+            needEmbed = true;
+            embedState = 0;
+            embedModel = null;
+          }
+        }
+      } else if (replace) {
+        embedState = 0;
+        embedModel = null;
+      }
+
+      let text = null;
+      let textRead = false;
+      let permanentReadFailure = false;
+      const symbolWanted = needSymbols && language !== null;
+      if (needSymbols && language === null) symbolState = 2;
+      const willNeedRead = symbolWanted || needEmbed || (needSymbols && features.fts);
+      if (willNeedRead) {
+        if (file.size > limits.MAX_SOURCE_BYTES) {
+          if (needSymbols) symbolState = 2;
+          if (needEmbed) {
+            embedState = 2;
+            embedModel = model;
+          }
+          permanentReadFailure = true;
+          textRead = true;
+        } else {
+          const read = safeReadText(rootReal, relPath, file, limits.MAX_SOURCE_BYTES);
+          textRead = true;
+          if (!read.ok) {
+            permanentReadFailure = Boolean(read.permanent);
+            if (needSymbols) symbolState = read.permanent ? 2 : 0;
+            if (needEmbed) {
+              embedState = read.permanent ? 2 : 0;
+              embedModel = read.permanent ? model : null;
+            }
+          } else {
+            text = read.text;
+          }
+        }
+      }
+
+      let ast = null;
+      if (text !== null && language && features.ast) {
+        if (!state.ast) {
+          const { AstIndex } = await import("./ast-index.js");
+          state.ast = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+        }
+        ast = await state.ast.analyze(relPath, text);
+      }
+      let symbols = [];
+      let symbolUpdate = false;
+      if (needSymbols) {
+        symbolUpdate = true;
+        if (symbolWanted && text !== null) {
+          symbols = ast?.symbols ?? extractSymbols(relPath, text);
+          symbolState = 1;
+        } else if (symbolState === 1) {
+          symbolState = textRead ? (permanentReadFailure ? 2 : 0) : 0;
+        }
+      }
+
+      let vectors = [];
+      let embedUpdate = false;
+      if (needEmbed) {
+        embedUpdate = true;
+        if (text !== null) {
+          if (!text.trim()) {
+            embedState = 2;
+            embedModel = model;
+          } else {
+            const inputs = buildEmbeddingInputs(relPath, text, symbols.length ? symbols : null, limits);
+            if (ast?.chunks?.length) {
+              inputs.chunks = ast.chunks.slice(0, limits.MAX_CHUNKS_PER_FILE).map(chunk => {
+                const nl = chunk.text.indexOf("\n");
+                const header = nl >= 0 ? chunk.text.slice(0, nl) : `${relPath}:${chunk.startLine}-${chunk.endLine}`;
+                const body = nl >= 0 ? chunk.text.slice(nl + 1) : chunk.text;
+                const text = `${header}${chunk.symbolName ? " " + chunk.symbolName : ""}\n${body}`.slice(0, limits.MAX_CHUNK_CHARS);
+                return { ...chunk, text };
+              });
+              if (inputs.chunks.length < ast.chunks.length) truncated = true;
+            }
+            const needed = 1 + inputs.chunks.length;
+            if (needed > remainingVectors) {
+              truncated = true;
+              embedState = 0;
+              embedModel = null;
+            } else {
+              remainingVectors -= needed;
+              embedState = 1;
+              embedModel = model;
+              embedJobs.push({
+                plan: null,
+                relPath,
+                kind: "file",
+                chunkIndex: 0,
+                startLine: 1,
+                endLine: inputs.lineCount,
+                symbolName: null,
+                inputText: inputs.fileText,
+              });
+              let chunkIndex = 1;
+              for (const chunk of inputs.chunks) {
+                embedJobs.push({
+                  plan: null,
+                  relPath,
+                  kind: "chunk",
+                  chunkIndex,
+                  startLine: chunk.startLine,
+                  endLine: chunk.endLine,
+                  symbolName: chunk.symbolName,
+                  inputText: chunk.text,
+                });
+                chunkIndex += 1;
+              }
+            }
+          }
+        } else if (embedState === 1) {
+          embedState = textRead ? (permanentReadFailure ? 2 : 0) : 0;
+          embedModel = embedState === 2 ? model : null;
+        }
+      }
+
+      const plan = {
+        relPath,
+        file,
+        replace,
+        symbolsState: symbolState,
+        embedState,
+        embedModel,
+        symbolUpdate,
+        parsed: Boolean(ast),
+        relations: features.graph ? ast?.relations ?? [] : [],
+        passages: features.fts && needSymbols && text ? passageTokens(relPath, text, ast?.chunks) : [],
+        symbols,
+        embedUpdate,
+        vectors,
+        pendingEmbed: embedState === 1 && needEmbed,
+      };
+      plan.embedLimited = Boolean(needEmbed && ast?.chunks.length > limits.MAX_CHUNKS_PER_FILE);
+      plan.limited = Boolean(plan.passages.limited || ast?.relations.length >= 8000 ||
+        ast?.chunks.length >= 256 || symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE ||
+        plan.embedLimited);
+      for (const passage of plan.passages) postingBytes += passage.words.length;
+      if (postingBytes > 128 * 1024 * 1024) {
+        throw new Error("FTS staging exceeds 128 MiB. Activate a smaller project or disable features.fts.");
+      }
+      if (plan.pendingEmbed) {
+        for (let i = embedJobs.length - 1; i >= 0 && embedJobs[i].relPath === relPath; i--) {
+          embedJobs[i].plan = plan;
+        }
+      }
+      if (replace || symbolUpdate || embedUpdate) plans.push(plan);
+    }
+
+    if (embedJobs.length) {
+      try {
+        if (!embedder || !model) throw new Error("Local embeddings module is unavailable.");
+        for (let i = 0; i < embedJobs.length; i += limits.MAX_EMBED_BATCH) {
+          this.assertOpen();
+          const batch = embedJobs.slice(i, i + limits.MAX_EMBED_BATCH);
+          const rawVectors = await embedder.embedTexts(batch.map((job) => job.inputText));
+          this.assertOpen();
+          if (!Array.isArray(rawVectors) || rawVectors.length !== batch.length) {
+            throw new Error("Local embeddings returned an unexpected number of vectors.");
+          }
+          for (let j = 0; j < batch.length; j++) {
+            const vector = normalizeEmbeddingVector(rawVectors[j], limits.MAX_VECTOR_DIM);
+            const job = batch[j];
+            job.plan.vectors.push({
+              relPath: job.relPath,
+              kind: job.kind,
+              chunkIndex: job.chunkIndex,
+              startLine: job.startLine,
+              endLine: job.endLine,
+              symbolName: job.symbolName,
+              model,
+              dim: vector.length,
+              vector,
+            });
+          }
+        }
+      } catch (err) {
+        if (this.closing) throw err;
+        const summary = await this.refreshContext(ctx, {
+          embeddingsRequested: false,
+          features: overrides,
+          rootInfo,
+          embeddingsOptIn: Boolean(embeddingsFallbackOptIn),
+        });
+        return { ...summary, embeddingError: err?.message || String(err) };
+      }
+    }
+
+    let vectorCount = 0;
+    let symbolCount = 0;
+    const nowIso = new Date(this.now()).toISOString();
+    const rootInfoNow = readRootInfo(rootReal);
+    if (rootInfo && (rootInfoNow.dev !== rootInfo.dev || rootInfoNow.ino !== rootInfo.ino)) {
+      throw new Error("project folder changed identity during refresh; try again.");
+    }
+
+    this.assertOpen();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const delFile = db.prepare("DELETE FROM files WHERE rel_path = ?");
+      const delSymbols = db.prepare("DELETE FROM symbols WHERE rel_path = ?");
+      const delVectors = db.prepare("DELETE FROM vectors WHERE rel_path = ?");
+      if (rebuild) {
+        db.exec("DELETE FROM symbols; DELETE FROM vectors; DELETE FROM files;");
+      } else {
+        for (const relPath of prevRows) {
+          if (currentByPath.has(relPath)) continue;
+          delFile.run(relPath);
+          delSymbols.run(relPath);
+          delVectors.run(relPath);
+          removedCount += 1;
+        }
+      }
+      const insFile = db.prepare(`
+        INSERT INTO files(rel_path, size, mtime_ns, ctime_ns, dev, ino, symbols_state, embed_state, embed_model, truncated)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const updFile = db.prepare(`
+        UPDATE files SET symbols_state = ?, embed_state = ?, embed_model = ? WHERE rel_path = ?
+      `);
+      const insSymbol = db.prepare(`
+        INSERT INTO symbols(rel_path, name, kind, line, column, end_line, container)
+        VALUES(?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insVector = db.prepare(`
+        INSERT INTO vectors(rel_path, kind, chunk_index, start_line, end_line, symbol_name, model, dim, vector)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      for (const plan of plans) {
+        if (plan.replace) {
+          if (!rebuild) {
+            delFile.run(plan.relPath);
+            delSymbols.run(plan.relPath);
+            delVectors.run(plan.relPath);
+          }
+          insFile.run(
+            plan.relPath, plan.file.size, plan.file.mtimeNs, plan.file.ctimeNs, plan.file.dev, plan.file.ino,
+            plan.symbolsState, plan.embedState, plan.embedModel, 0,
+          );
+          for (const symbol of plan.symbols) {
+            insSymbol.run(
+              plan.relPath, symbol.name, symbol.kind, symbol.line, symbol.column,
+              symbol.endLine ?? null, symbol.container ?? null,
+            );
+          }
+          for (const vector of plan.vectors) {
+            insVector.run(
+              vector.relPath, vector.kind, vector.chunkIndex, vector.startLine, vector.endLine,
+              vector.symbolName ?? null, vector.model, vector.dim, vectorToBlob(vector.vector),
+            );
+          }
+        } else {
+          updFile.run(plan.symbolsState, plan.embedState, plan.embedModel, plan.relPath);
+          if (plan.symbolUpdate) {
+            delSymbols.run(plan.relPath);
+            for (const symbol of plan.symbols) {
+              insSymbol.run(
+                plan.relPath, symbol.name, symbol.kind, symbol.line, symbol.column,
+                symbol.endLine ?? null, symbol.container ?? null,
+              );
+            }
+          }
+          if (plan.embedUpdate) {
+            delVectors.run(plan.relPath);
+            for (const vector of plan.vectors) {
+              insVector.run(
+                vector.relPath, vector.kind, vector.chunkIndex, vector.startLine, vector.endLine,
+                vector.symbolName ?? null, vector.model, vector.dim, vectorToBlob(vector.vector),
+              );
+            }
+          }
+        }
+      }
+      storeAnalysis(db, plans);
+      if (rebuild || removedCount || plans.some(p => p.embedUpdate || p.replace) || features.hnsw === "off") {
+        db.exec("DELETE FROM vector_graph");
+      }
+      vectorCount = Number(db.prepare("SELECT COUNT(*) AS c FROM vectors").get()?.c ?? 0);
+      symbolCount = Number(db.prepare("SELECT COUNT(*) AS c FROM symbols").get()?.c ?? 0);
+      let finalEmbeddingModel = previousModel;
+      if (embeddingsRequested) finalEmbeddingModel = vectorCount > 0 ? model : "";
+      else if (vectorCount === 0) finalEmbeddingModel = "";
+      const setMeta = db.prepare(`
+        INSERT INTO meta(key, value) VALUES(?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `);
+      setMeta.run("schema_version", SCHEMA_VERSION);
+      setMeta.run("root_hash", ctx.rootHash);
+      setMeta.run("root_real", rootReal);
+      setMeta.run("features", JSON.stringify(features));
+      if (embeddingsRequested) setMeta.run("chunk_version", String(features.ast) + ":2");
+      if (db.prepare("SELECT 1 FROM files WHERE truncated = 1 LIMIT 1").get()) truncated = true;
+      setMeta.run("parent_scope", scope.digest);
+      setMeta.run("root_dev", rootInfoNow.dev);
+      setMeta.run("root_ino", rootInfoNow.ino);
+      setMeta.run("root_mtime_ns", rootInfoNow.mtimeNs);
+      setMeta.run("root_ctime_ns", rootInfoNow.ctimeNs);
+      setMeta.run("symbol_version", SYMBOL_VERSION);
+      if (!metaValue(meta, "created_at")) setMeta.run("created_at", nowIso);
+      setMeta.run("refreshed_at", nowIso);
+      setMeta.run("truncated", truncated ? "1" : "0");
+      setMeta.run("embedding_model", finalEmbeddingModel);
+      setMeta.run("embeddings_enabled", embeddingsOptIn ? "1" : "0");
+      this.assertOpen();
+      db.exec("COMMIT");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback errors on a broken database
+      }
+      throw err;
+    }
+
+    return {
+      files: scan.files.length,
+      symbols: symbolCount,
+      vectors: vectorCount,
+      changed: changedCount,
+      reused: reusedCount,
+      removed: removedCount,
+      embeddedFiles: new Set(embedJobs.map((job) => job.relPath)).size,
+      truncated,
+      embeddingModel: embeddingsRequested && vectorCount > 0 ? model : (vectorCount > 0 ? previousModel : ""),
+      embeddingError: null,
+      rootInfo: rootInfoNow,
+    };
+  }
+
+  makeActiveContext(db, rootReal, relPath) {
+    return {
+      db,
+      dbPath: path.join(this.stateIndexBase, canonicalRootHash(rootReal), "index.sqlite"),
+      rootReal,
+      relPath,
+      rootHash: canonicalRootHash(rootReal),
+    };
+  }
+
+  activeContext() {
+    const active = this.active;
+    if (!active) return null;
+    return { db: active.db, vectors: active.vectors, rootReal: active.rootReal, rootHash: active.rootHash, relPath: active.relPath };
+  }
+
+  verifyActiveRoot(active) {
+    let info;
+    try {
+      info = readRootInfo(active.rootReal);
+    } catch (err) {
+      throw new Error(`${err.message} Deactivate and activate the project again.`);
+    }
+    if (!sameIdentity(info, active.identity)) {
+      throw new Error("project folder changed identity; deactivate and activate the project again.");
+    }
+    return info;
+  }
+
+  async maybeAutoRefresh(active, { embeddingsRequested = false, force = false } = {}) {
+    const info = this.verifyActiveRoot(active);
+    const version = active.db.prepare("PRAGMA data_version").get().data_version;
+    if (active.dataVersion !== version) {
+      active.dataVersion = version;
+      active.vectors = null;
+      active.embeddingsEnabled = this.readStoredOptIn(readMeta(active.db)).value;
+      embeddingsRequested = active.embeddingsEnabled;
+    }
+    const now = this.now();
+    const stale = active.refreshedAt === null || now - active.refreshedAt >= this.staleMs;
+    const rootChanged = !active.rootSig || active.rootSig.mtimeNs !== info.mtimeNs ||
+      active.rootSig.ctimeNs !== info.ctimeNs || active.rootSig.dev !== info.dev || active.rootSig.ino !== info.ino;
+    if (!force && !stale && !rootChanged &&
+        parentScope(this.trustedRoot, active.rootReal).digest === metaValue(readMeta(active.db), "parent_scope")) return info;
+    const ctx = this.activeContext();
+    const summary = await this.refreshContext(ctx, {
+      embeddingsRequested,
+      rootInfo: info,
+      embeddingsOptIn: Boolean(embeddingsRequested),
+      embeddingsFallbackOptIn: Boolean(embeddingsRequested && active.embeddingsEnabled),
+    });
+    if (summary.changed || summary.removed || summary.embeddedFiles) active.vectors = null;
+    active.refreshedAt = now;
+    active.rootSig = info;
+    active.summary = summary;
+    active.embeddingError = summary.embeddingError ?? null;
+    return info;
+  }
+
+  async readFilesFromActive() {
+    const active = this.active;
+    const meta = validateOpenMeta(active.db, active.rootReal, active.rootHash);
+    let rows;
+    try {
+      rows = active.db.prepare("SELECT rel_path FROM files LIMIT ?").all(this.limits.MAX_DB_FILES + 1);
+    } catch (err) {
+      throw new Error(`project index database is unreadable (${err?.message || err}).`);
+    }
+    const dbTruncated = rows.length > this.limits.MAX_DB_FILES;
+    if (dbTruncated) rows = rows.slice(0, this.limits.MAX_DB_FILES);
+    const paths = [];
+    const seen = new Set();
+    for (const row of rows) {
+      const relPath = String(row.rel_path ?? "");
+      if (!isSafeRelativeFilePath(relPath) || seen.has(relPath)) continue;
+      seen.add(relPath);
+      paths.push(relPath);
+    }
+    return { paths, meta, dbTruncated };
+  }
+
+  async queryActiveFiles(validated) {
+    const active = this.active;
+    const { paths, meta, dbTruncated } = await this.readFilesFromActive();
+    const allowed = resultFilter(active.rootReal);
+    const matched = matchFilePaths(paths, validated.query, INDEX_LIMITS.MAX_RESULT_LIMIT);
+    const selected = [];
+    for (const candidate of matched.matches) {
+      if (selected.length >= validated.limit) break;
+      if (!allowed(candidate)) continue;
+      selected.push(candidate);
+    }
+    return {
+      query: validated.query,
+      matches: selected,
+      total: matched.total,
+      truncated: selected.length < matched.total,
+      indexed: paths.length,
+      indexTruncated: metaValue(meta, "truncated") === "1" || dbTruncated,
+    };
+  }
+
+  activeSymbolEntries(validated) {
+    const active = this.active;
+    const meta = validateOpenMeta(active.db, active.rootReal, active.rootHash);
+    const metaTruncated = metaValue(meta, "truncated") === "1";
+    const maxRows = this.limits.MAX_SYMBOL_QUERY_ROWS;
+    const select = `
+      SELECT s.rel_path, s.name, s.kind, s.line, s.column, s.end_line, s.container
+      FROM symbols s JOIN files f ON f.rel_path = s.rel_path
+    `;
+    const exactCondition = `(s.name = ? COLLATE NOCASE OR (COALESCE(s.container, '') || '.' || s.name) = ? COLLATE NOCASE)`;
+    let rows = [];
+    let dbTruncated = false;
+    try {
+      const exactRows = active.db.prepare(`
+        ${select} WHERE ${exactCondition}
+        ORDER BY s.rel_path, s.line, s.column LIMIT ?
+      `).all(validated.name, validated.name, maxRows + 1);
+      if (exactRows.length > maxRows) {
+        rows = exactRows.slice(0, maxRows);
+        dbTruncated = true;
+      } else {
+        rows = exactRows;
+        if (rows.length < maxRows) {
+          const rest = active.db.prepare(`
+            ${select} WHERE NOT ${exactCondition}
+            ORDER BY s.rel_path, s.line, s.column LIMIT ?
+          `).all(validated.name, validated.name, maxRows - rows.length + 1);
+          if (rest.length > maxRows - rows.length) dbTruncated = true;
+          rows = rows.concat(rest.slice(0, maxRows - rows.length));
+        } else {
+          const more = active.db.prepare(`
+            ${select} WHERE NOT ${exactCondition} LIMIT 1
+          `).get(validated.name, validated.name);
+          if (more) dbTruncated = true;
+        }
+      }
+    } catch (err) {
+      throw new Error(`project index database is unreadable (${err?.message || err}).`);
+    }
+    const entries = [];
+    for (const row of rows) {
+      const entry = symbolRowToEntry(row);
+      if (entry) entries.push(entry);
+    }
+    return { entries, dbTruncated, metaTruncated };
+  }
+
+  queryActiveSymbols(validated) {
+    const active = this.active;
+    const { entries, dbTruncated, metaTruncated } = this.activeSymbolEntries(validated);
+    const ranked = rankSymbolEntries(entries, validated);
+    const result = buildSymbolResult(validated, ranked, active.rootReal, validated.limit, this.limits, {
+      indexed: entries.length,
+      indexTruncated: dbTruncated || metaTruncated,
+    });
+    if (dbTruncated) result.truncated = true;
+    return result;
+  }
+
+  async querySemantic(ctx, validated, { embeddingsOptIn = false } = {}) {
+    this.assertOpen();
+    const meta = validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash);
+    const expectedModel = metaValue(meta, "embedding_model");
+    if (!expectedModel) {
+      return {
+        error: "No embeddings are stored for this project. Enable opt-in local embeddings with " +
+          'project_index {"action":"refresh","embeddings":true}.',
+      };
+    }
+    let loaded = ctx.vectors;
+    if (!loaded) {
+      loaded = loadVectorsFromDb(ctx.db, ctx.rootReal, meta, this.limits);
+      if (this.active && ctx.db === this.active.db) this.active.vectors = loaded;
+    }
+    if (!loaded.items.length) {
+      return {
+        error: "No embeddings are stored for this project. Enable opt-in local embeddings with " +
+          'project_index {"action":"refresh","embeddings":true}.',
+      };
+    }
+    this.assertOpen();
+    const embedder = await this.getEmbedder();
+    this.assertOpen();
+    const model = this.embeddingModel(embedder);
+    const result = await scoringSearch({
+      graph: loaded.graph ??= vectorGraph(ctx.db, loaded.items, projectFeatures(meta).hnsw, true),
+      items: loaded.items,
+      query: validated.query,
+      embedder,
+      model,
+      expectedModel,
+      rootReal: ctx.rootReal,
+      limit: validated.limit,
+      truncated: loaded.truncated || metaValue(meta, "truncated") === "1",
+      validateQueryVector: makeQueryValidator(this.limits),
+    });
+    this.assertOpen();
+    return result;
+  }
+
+  advanced(tool, args) {
+    return this.enqueue(async () => {
+      if (!this.active) throw new Error("Activate a project with project_index first.");
+      await this.maybeAutoRefresh(this.active, { embeddingsRequested: this.active.embeddingsEnabled });
+      const ctx = this.activeContext();
+      return this.searchSnapshot(ctx, tool, args, query => this.querySemantic(ctx, query));
+    });
+  }
+
+  async projectStatusObject() {
+    this.verifyTrustedRoot();
+    const active = this.active;
+    if (!active) {
+      return { active: false, trustedRoot: this.trustedRoot, stateIndexBase: this.stateIndexBase };
+    }
+    let rootAvailable = true;
+    let rootError = "";
+    try {
+      this.verifyActiveRoot(active);
+    } catch (err) {
+      rootAvailable = false;
+      rootError = err?.message || String(err);
+    }
+    let meta = new Map();
+    let files = 0;
+    let symbols = 0;
+    let vectors = 0;
+    try {
+      meta = readMeta(active.db);
+      files = Number(active.db.prepare("SELECT COUNT(*) AS c FROM files").get()?.c ?? 0);
+      symbols = Number(active.db.prepare("SELECT COUNT(*) AS c FROM symbols").get()?.c ?? 0);
+      vectors = Number(active.db.prepare("SELECT COUNT(*) AS c FROM vectors").get()?.c ?? 0);
+    } catch {
+      // report zero counts for an unreadable database; queries will fail closed
+    }
+    return {
+      active: true,
+      relPath: active.relPath,
+      rootReal: active.rootReal,
+      dbPath: active.dbPath,
+      rootAvailable,
+      rootError,
+      files,
+      symbols,
+      vectors,
+      embeddingModel: metaValue(meta, "embedding_model"),
+      features: projectFeatures(meta),
+      embeddingsEnabled: Boolean(active.embeddingsEnabled),
+      embeddingError: active.embeddingError ?? null,
+      refreshedAt: metaValue(meta, "refreshed_at") || (active.refreshedAt ? new Date(active.refreshedAt).toISOString() : ""),
+      truncated: metaValue(meta, "truncated") === "1",
+      summary: active.summary ?? null,
+    };
+  }
+
+  formatStatus(info) {
+    if (!info.active) {
+      return [
+        "No active project.",
+        `Trusted startup folder: ${info.trustedRoot}`,
+        'Use project_index {"action":"activate","path":"<relative subfolder>"} to select one.',
+      ].join("\n");
+    }
+    const lines = [
+      `Active project: ${info.relPath} (${info.rootReal})`,
+      `Index database: ${info.dbPath}`,
+      `Files: ${info.files}; Symbols: ${info.symbols}; Vectors: ${info.vectors}` +
+        (info.embeddingModel ? ` (model ${info.embeddingModel})` : ""),
+      "Features: " + JSON.stringify(info.features),
+      `Embeddings opt-in: ${info.embeddingsEnabled ? "on" : "off"}`,
+      `Last refreshed: ${info.refreshedAt || "unknown"}`,
+      `Truncated: ${info.truncated ? "yes" : "no"}`,
+    ];
+    if (!info.rootAvailable) lines.push(`Root unavailable: ${info.rootError}`);
+    if (info.embeddingError) lines.push(`Last embedding error: ${info.embeddingError}`);
+    if (info.summary) {
+      lines.push(`Last refresh: ${info.summary.changed} changed, ${info.summary.reused} reused, ${info.summary.removed} removed`);
+    }
+    return lines.join("\n");
+  }
+
+  async readIndexSummary(dbPath, expectedRoot, expectedHash) {
+    let db;
+    try {
+      db = await openDatabase(dbPath, { readOnly: true });
+      const meta = validateOpenMeta(db, expectedRoot, expectedHash);
+      const files = Number(db.prepare("SELECT COUNT(*) AS c FROM files").get()?.c ?? 0);
+      const symbols = Number(db.prepare("SELECT COUNT(*) AS c FROM symbols").get()?.c ?? 0);
+      const vectors = Number(db.prepare("SELECT COUNT(*) AS c FROM vectors").get()?.c ?? 0);
+      return {
+        files,
+        symbols,
+        vectors,
+        embeddingModel: metaValue(meta, "embedding_model"),
+        refreshedAt: metaValue(meta, "refreshed_at"),
+      };
+    } catch {
+      return null;
+    } finally {
+      closeDb(db);
+    }
+  }
+
+  async listProjectsObject() {
+    this.verifyTrustedRoot();
+    const projects = new Map();
+    try {
+      const entries = fs.readdirSync(this.trustedRoot, { withFileTypes: true });
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const entry of entries) {
+        if (projects.size >= this.limits.MAX_LIST_PROJECTS) break;
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        try {
+          const parsed = resolveProjectSubpath(this.trustedRoot, entry.name, { stateIndexBase: this.stateIndexBase });
+          projects.set(parsed.relPath, { relPath: parsed.relPath, rootReal: parsed.root, indexed: false });
+        } catch {
+          // blocked, private or linked folders are not projects
+        }
+      }
+    } catch {
+      // startup root readability is checked separately
+    }
+    let indexDirs = [];
+    try {
+      indexDirs = fs.readdirSync(this.stateIndexBase, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^[a-f0-9]{32}$/.test(entry.name))
+        .slice(0, this.limits.MAX_LIST_INDEX_DIRS);
+    } catch {
+      indexDirs = [];
+    }
+    for (const dir of indexDirs) {
+      if (projects.size >= this.limits.MAX_LIST_PROJECTS + this.limits.MAX_LIST_INDEX_DIRS) break;
+      const dbPath = path.join(this.stateIndexBase, dir.name, "index.sqlite");
+      if (!fs.existsSync(dbPath)) continue;
+      let db;
+      try {
+        db = await openDatabase(dbPath, { readOnly: true });
+        const meta = readMeta(db);
+        const rootReal = metaValue(meta, "root_real");
+        if (!rootReal || !isWithinRoot(this.trustedRoot, rootReal)) continue;
+        if (canonicalRootHash(rootReal) !== dir.name) continue;
+        const rel = path.relative(this.trustedRoot, rootReal);
+        let relPath = rel === "" ? "." : rel.split(path.sep).join("/");
+        if (relPath !== ".") {
+          // Validate the stored root still resolves to this safe subfolder.
+          try {
+            const parsed = resolveProjectSubpath(this.trustedRoot, relPath, { stateIndexBase: this.stateIndexBase });
+            if (normalizeForCompare(parsed.root) !== normalizeForCompare(rootReal)) continue;
+          } catch {
+            continue;
+          }
+        }
+        const existing = projects.get(relPath) ?? { relPath, rootReal, indexed: false };
+        existing.indexed = true;
+        existing.dbPath = dbPath;
+        projects.set(relPath, existing);
+      } catch {
+        // skip corrupt or unrelated index databases
+      } finally {
+        closeDb(db);
+      }
+    }
+    if (this.active && !projects.has(this.active.relPath)) {
+      projects.set(this.active.relPath, {
+        relPath: this.active.relPath,
+        rootReal: this.active.rootReal,
+        indexed: true,
+        dbPath: this.active.dbPath,
+      });
+    }
+    const list = [...projects.values()].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    for (const project of list) {
+      project.active = Boolean(this.active && this.active.relPath === project.relPath &&
+        normalizeForCompare(this.active.rootReal) === normalizeForCompare(project.rootReal));
+      if (project.indexed && project.dbPath) {
+        const summary = await this.readIndexSummary(project.dbPath, project.rootReal, canonicalRootHash(project.rootReal));
+        if (summary) Object.assign(project, summary);
+        else project.unreadable = true;
+      }
+    }
+    return { trustedRoot: this.trustedRoot, projects: list, active: this.active ? this.active.relPath : null };
+  }
+
+  formatList(info) {
+    if (!info.projects.length) return `No project folders found under ${info.trustedRoot}.`;
+    const lines = [`Projects under ${info.trustedRoot}:`];
+    for (const project of info.projects) {
+      const flags = [];
+      if (project.active) flags.push("active");
+      flags.push(project.indexed ? (project.unreadable ? "index unreadable" : "indexed") : "not indexed");
+      const suffix = project.indexed && !project.unreadable
+        ? `: ${project.files ?? 0} files, ${project.symbols ?? 0} symbols, ${project.vectors ?? 0} vectors`
+        : "";
+      lines.push(`- ${project.relPath} (${flags.join(", ")})${suffix}`);
+    }
+    return lines.join("\n");
+  }
+
+  async activate(pathValue, { embeddings, features } = {}) {
+    return this.enqueue(async () => {
+      try {
+        this.verifyTrustedRoot();
+        const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
+        const rootInfo = readRootInfo(parsed.root);
+        const existing = this.active;
+        if (existing && normalizeForCompare(existing.rootReal) === normalizeForCompare(parsed.root) &&
+            sameIdentity(rootInfo, existing.identity)) {
+          const previousOptIn = Boolean(existing.embeddingsEnabled);
+          const requestedOptIn = embeddings === undefined ? previousOptIn : Boolean(embeddings);
+          const summary = await this.refreshContext(this.activeContext(), {
+            embeddingsRequested: requestedOptIn, features,
+            rootInfo,
+            embeddingsOptIn: requestedOptIn,
+            embeddingsFallbackOptIn: previousOptIn,
+          });
+          existing.embeddingsEnabled = this.effectiveOptIn(requestedOptIn, previousOptIn, summary);
+          existing.vectors = null;
+          existing.refreshedAt = this.now();
+          existing.rootSig = rootInfo;
+          existing.summary = summary;
+          existing.embeddingError = summary.embeddingError ?? null;
+          return { text: this.formatStatus(await this.projectStatusObject()) };
+        }
+        const dbPath = path.join(this.stateIndexBase, canonicalRootHash(parsed.root), "index.sqlite");
+        let db;
+        try {
+          db = await openDatabase(dbPath, { readOnly: false });
+          const storedOptIn = this.readStoredOptIn(readMeta(db));
+          const previousOptIn = storedOptIn.known ? storedOptIn.value : false;
+          const requestedOptIn = embeddings === undefined
+            ? (storedOptIn.known ? storedOptIn.value : envOptIn(this.env))
+            : Boolean(embeddings);
+          const ctx = {
+            db,
+            dbPath,
+            rootReal: parsed.root,
+            rootHash: canonicalRootHash(parsed.root),
+            relPath: parsed.relPath,
+          };
+          const summary = await this.refreshContext(ctx, {
+            embeddingsRequested: requestedOptIn, features,
+            rootInfo,
+            embeddingsOptIn: requestedOptIn,
+            embeddingsFallbackOptIn: previousOptIn,
+          });
+          const old = this.active;
+          if (old) {
+            closeDb(old.db);
+            old.vectors = null;
+          }
+          if (old) await this.releaseEmbedder();
+          this.active = {
+            db,
+            dbPath,
+            rootReal: parsed.root,
+            rootHash: ctx.rootHash,
+            relPath: parsed.relPath,
+            identity: { dev: rootInfo.dev, ino: rootInfo.ino },
+            rootSig: rootInfo,
+            embeddingsEnabled: this.effectiveOptIn(requestedOptIn, previousOptIn, summary),
+            vectors: null,
+            refreshedAt: this.now(),
+            summary,
+            embeddingError: summary.embeddingError ?? null,
+          };
+          return { text: this.formatStatus(await this.projectStatusObject()) };
+        } catch (err) {
+          closeDb(db);
+          if (!this.active) await this.releaseEmbedder();
+          throw err;
+        }
+      } catch (err) {
+        return { error: err?.message || "could not activate project." };
+      }
+    });
+  }
+
+  async refresh(pathValue, { embeddings, features } = {}) {
+    return this.enqueue(async () => {
+      try {
+        const active = this.active;
+        if (!active) return { error: "No active project. Use project_index action activate first." };
+        if (pathValue !== undefined && pathValue !== null) {
+          const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
+          if (normalizeForCompare(parsed.root) !== normalizeForCompare(active.rootReal)) {
+            return { error: "path does not match the active project; activate it first." };
+          }
+        }
+        const rootInfo = this.verifyActiveRoot(active);
+        const previousOptIn = Boolean(active.embeddingsEnabled);
+        const requestedOptIn = embeddings === undefined ? previousOptIn : Boolean(embeddings);
+        const summary = await this.refreshContext(this.activeContext(), {
+          embeddingsRequested: requestedOptIn, features,
+          rootInfo,
+          embeddingsOptIn: requestedOptIn,
+          embeddingsFallbackOptIn: previousOptIn,
+        });
+        active.embeddingsEnabled = this.effectiveOptIn(requestedOptIn, previousOptIn, summary);
+        active.vectors = null;
+        active.refreshedAt = this.now();
+        active.rootSig = rootInfo;
+        active.summary = summary;
+        active.embeddingError = summary.embeddingError ?? null;
+        if (summary.embeddingError) {
+          return {
+            error: `Paths and symbols were refreshed, but local embeddings failed: ${summary.embeddingError}`,
+          };
+        }
+        return { text: this.formatStatus(await this.projectStatusObject()) };
+      } catch (err) {
+        return { error: err?.message || "could not refresh project index." };
+      }
+    });
+  }
+
+  async deactivate() {
+    return this.enqueue(async () => {
+      const old = this.active;
+      this.active = null;
+      if (old) {
+        closeDb(old.db);
+        old.vectors = null;
+        await this.releaseEmbedder();
+        return { text: "Project index deactivated. Disk cache kept." };
+      }
+      await this.releaseEmbedder();
+      return { text: "No active project." };
+    });
+  }
+
+  async close() {
+    if (this.closePromise) return this.closePromise;
+    this.closing = true;
+    const cleanup = async () => {
+      const old = this.active;
+      this.active = null;
+      if (old) {
+        closeDb(old.db);
+        old.vectors = null;
+      }
+      this.memorySymbols = null;
+      try {
+        await this.releaseEmbedder();
+      } catch {
+        // ignore release failures on shutdown
+      }
+    };
+    const run = this.queue.then(cleanup, cleanup);
+    this.queue = run.then(() => {}, () => {});
+    this.closePromise = run;
+    await this.closePromise;
+  }
+
+  async status() {
+    return this.enqueue(async () => {
+      try {
+        return { text: this.formatStatus(await this.projectStatusObject()) };
+      } catch (err) {
+        return { error: err?.message || "could not read project status." };
+      }
+    });
+  }
+
+  async list() {
+    return this.enqueue(async () => {
+      try {
+        return { text: this.formatList(await this.listProjectsObject()) };
+      } catch (err) {
+        return { error: err?.message || "could not list projects." };
+      }
+    });
+  }
+
+  async findFiles(args) {
+    return this.enqueue(async () => {
+      try {
+        const validated = validateFindArgs(args);
+        if (validated.error) return { error: validated.error };
+        if (!this.active) {
+          return getFileIndex(this.trustedRoot).find(args);
+        }
+        const active = this.active;
+        await this.maybeAutoRefresh(active, { embeddingsRequested: active.embeddingsEnabled, force: validated.refresh });
+        return await this.queryActiveFiles(validated);
+      } catch (err) {
+        return { error: err?.message || "find_files failed." };
+      }
+    });
+  }
+
+  async findSymbol(args) {
+    return this.enqueue(async () => {
+      try {
+        const validated = validateSymbolArgs(args);
+        if (validated.error) return { error: validated.error };
+        if (!this.active) {
+          return this.memorySymbolIndex().find(args);
+        }
+        const active = this.active;
+        await this.maybeAutoRefresh(active, { embeddingsRequested: active.embeddingsEnabled, force: validated.refresh });
+        return await this.queryActiveSymbols(validated);
+      } catch (err) {
+        return { error: err?.message || "find_symbol failed." };
+      }
+    });
+  }
+
+  async semanticSearch(args) {
+    return this.enqueue(async () => {
+      try {
+        const validated = validateSemanticArgs(args);
+        if (validated.error) return { error: validated.error };
+        const active = this.active;
+        if (!active) {
+          return {
+            error: "Semantic search requires an active project with opt-in embeddings. " +
+              'Use project_index {"action":"activate","path":"..."} then {"action":"refresh","embeddings":true}.',
+          };
+        }
+        await this.maybeAutoRefresh(active, {
+          embeddingsRequested: Boolean(active.embeddingsEnabled),
+          force: validated.refresh,
+        });
+        const result = await this.querySemantic(this.activeContext(), validated);
+        return result ?? { error: "semantic_search failed." };
+      } catch (err) {
+        return { error: err?.message || "semantic_search failed." };
+      }
+    });
+  }
+}
+
+function stateIndexBaseFor(stateBase, env) {
+  return stateIndexBase({ stateBase, env });
+}
+
+export function createProjectIndex(options = {}) {
+  return new ProjectIndexManager(options);
+}
+
+class HelperIndex extends IndexContextBase {
+  advanced(tool, args) {
+    const run = async () => {
+      this.verifyRoot();
+      const { ctx, error } = await this.readOnlyContext();
+      if (!ctx) throw new Error(error || "Activate this workspace on a full hub connection first.");
+      return this.searchSnapshot(ctx, tool, args, query => this.semanticSearch(query));
+    };
+    this.searchQueue = (this.searchQueue ?? Promise.resolve()).then(run, run);
+    return this.searchQueue;
+  }
+
+  constructor(options = {}) {
+    const rootReal = resolveWorkspaceRoot(options.root, "assigned workspace");
+    const stateIndexBase = stateIndexBaseFor(options.stateBase, options.env);
+    super(rootReal, {
+      stateBase: options.stateBase,
+      stateIndexBase,
+      limits: mergeLimits(options.limits),
+      embeddings: options.embeddings,
+    });
+    this.root = rootReal;
+    this.identity = readRootInfo(rootReal);
+    this.env = options.env ?? process.env;
+    this.staleMs = options.staleMs ?? this.limits.STALE_MS;
+    if (typeof this.staleMs !== "number" || !Number.isFinite(this.staleMs) || this.staleMs < 0) {
+      throw new Error("staleMs must be a non-negative number.");
+    }
+    this.now = options.now ?? Date.now;
+    this.memorySymbols = null;
+    this.readOnlyDb = null;
+    this.readOnlyMeta = null;
+    this.vectors = null;
+    this.closed = false;
+  }
+
+  verifyRoot() {
+    const info = readRootInfo(this.root);
+    if (!sameIdentity(info, this.identity)) {
+      throw new Error("workspace folder changed identity; restart the hub connection.");
+    }
+    return info;
+  }
+
+  memorySymbolIndex() {
+    if (!this.memorySymbols) {
+      this.memorySymbols = new InMemorySymbolIndex(this.root, {
+        limits: this.limits,
+        staleMs: this.staleMs,
+        now: this.now,
+        excludeBase: this.stateIndexBase,
+      });
+    }
+    return this.memorySymbols;
+  }
+
+  async readOnlyContext() {
+    if (this.readOnlyDb) {
+      const db = this.readOnlyDb;
+      const version = db.prepare("PRAGMA data_version").get().data_version;
+      if (version !== this.dataVersion) {
+        this.readOnlyMeta = validateOpenMeta(db, this.root, this.rootHash);
+        this.vectors = null;
+        this.dataVersion = version;
+      }
+      return { ctx: { db, meta: this.readOnlyMeta, rootReal: this.root, rootHash: this.rootHash, vectors: this.vectors } };
+    }
+    const dbPath = this.dbPath();
+    if (!fs.existsSync(dbPath)) return { missing: true };
+    let db;
+    try {
+      db = await openDatabase(dbPath, { readOnly: true });
+      this.dataVersion = db.prepare("PRAGMA data_version").get().data_version;
+      const meta = validateOpenMeta(db, this.root, this.rootHash);
+      this.readOnlyDb = db;
+      this.readOnlyMeta = meta;
+      return { ctx: { db, meta, rootReal: this.root, rootHash: this.rootHash, vectors: this.vectors } };
+    } catch (err) {
+      closeDb(db);
+      return { error: err?.message || "project index database is invalid." };
+    }
+  }
+
+  // A worker may not inspect parent folders. If the writer applied ancestor
+  // rules, restrict it to the last approved path set until the writer refreshes.
+  admittedPaths(ctx) {
+    if (!ctx || !metaValue(ctx.meta, "parent_scope")) return undefined;
+    const rows = ctx.db.prepare("SELECT rel_path FROM files LIMIT ?").all(this.limits.MAX_DB_FILES);
+    return new Set(rows.map(row => row.rel_path).filter(isSafeRelativeFilePath));
+  }
+
+  async findFiles(args) {
+    try {
+      this.verifyRoot();
+      const validated = validateFindArgs(args);
+      if (validated.error) return { error: validated.error };
+      const { ctx, error } = await this.readOnlyContext();
+      if (error) return { error };
+      const index = getFileIndex(this.root);
+      index.ensureFresh(validated.refresh);
+      const admitted = this.admittedPaths(ctx);
+      const paths = index.paths().filter(p => !admitted || admitted.has(p));
+      const matched = matchFilePaths(paths, validated.query, INDEX_LIMITS.MAX_RESULT_LIMIT);
+      const matches = matched.matches.filter(resultFilter(this.root)).slice(0, validated.limit);
+      return { ...matched, query: validated.query, matches, truncated: matches.length < matched.total,
+        indexed: paths.length, indexTruncated: index.stats().truncated };
+    } catch (err) {
+      return { error: err?.message || "find_files failed." };
+    }
+  }
+
+  seedSymbols(index, ctx) {
+    if (metaValue(ctx.meta, "symbol_version") !== SYMBOL_VERSION) return;
+    const rows = ctx.db.prepare("SELECT * FROM files WHERE symbols_state = 1 LIMIT ?").all(this.limits.MAX_DB_FILES);
+    const symbols = ctx.db.prepare("SELECT * FROM symbols WHERE rel_path = ? LIMIT ?");
+    let remaining = this.limits.MAX_SYMBOL_QUERY_ROWS;
+    for (const row of rows) {
+      if (remaining <= 0 || !isSafeRelativeFilePath(row.rel_path)) continue;
+      const stored = symbols.all(row.rel_path, remaining + 1);
+      if (stored.length > remaining) break;
+      remaining -= stored.length;
+      index.fileCache.set(row.rel_path, {
+        size: row.size, dev: row.dev, ino: row.ino, mtimeNs: row.mtime_ns, ctimeNs: row.ctime_ns,
+        state: 1, symbols: stored.map(symbolRowToEntry).filter(Boolean),
+      });
+    }
+  }
+
+  async findSymbol(args) {
+    try {
+      this.verifyRoot();
+      const validated = validateSymbolArgs(args);
+      if (validated.error) return { error: validated.error };
+      const { ctx, error } = await this.readOnlyContext();
+      if (error) return { error };
+      const index = this.memorySymbolIndex();
+      if (ctx && index.version !== this.dataVersion) {
+        index.admitted = this.admittedPaths(ctx);
+        this.seedSymbols(index, ctx);
+        index.version = this.dataVersion;
+        index.builtAt = null;
+      }
+      return index.find({ ...args, refresh: true });
+    } catch (err) {
+      return { error: err?.message || "find_symbol failed." };
+    }
+  }
+
+  async semanticSearch(args) {
+    try {
+      this.verifyRoot();
+      const validated = validateSemanticArgs(args);
+      if (validated.error) return { error: validated.error };
+      const opened = await this.readOnlyContext();
+      if (opened.missing) {
+        return { error: "No persisted project index is available for this workspace. Ask a full hub connection to activate and index it." };
+      }
+      if (opened.error) return { error: opened.error };
+      const ctx = opened.ctx;
+      const meta = ctx.meta;
+      const expectedModel = metaValue(meta, "embedding_model");
+      if (!expectedModel) {
+        return { error: "No embeddings are stored for this workspace. Ask a full hub connection to refresh the index with embeddings: true." };
+      }
+      if (validated.refresh) this.vectors = null;
+      const loaded = this.vectors ??= loadVectorsFromDb(ctx.db, this.root, meta, this.limits);
+      if (!loaded.items.length) {
+        return { error: "No embeddings are stored for this workspace. Ask a full hub connection to refresh the index with embeddings: true." };
+      }
+      const embedder = await this.getEmbedder();
+      const model = this.embeddingModel(embedder);
+      const result = await scoringSearch({
+        graph: loaded.graph ??= vectorGraph(ctx.db, loaded.items, projectFeatures(meta).hnsw, false),
+        items: loaded.items,
+        query: validated.query,
+        embedder,
+        model,
+        expectedModel,
+        rootReal: this.root,
+        limit: validated.limit,
+        truncated: loaded.truncated,
+        validateQueryVector: makeQueryValidator(this.limits),
+      });
+      return result ?? { error: "semantic_search failed." };
+    } catch (err) {
+      return { error: err?.message || "semantic_search failed." };
+    }
+  }
+
+  async close() {
+    this.closed = true;
+    closeDb(this.readOnlyDb);
+    this.readOnlyDb = null;
+    this.readOnlyMeta = null;
+    this.vectors = null;
+    this.memorySymbols = null;
+    if (this.embeddingsModule) {
+      try {
+        await this.releaseEmbedder();
+      } catch {
+        // ignore release failures on shutdown
+      }
+    }
+  }
+}
+
+export function createHelperIndex(options = {}) {
+  return new HelperIndex(options);
+}
+
+export { formatSemanticResult, formatStatusText };
+
+function formatStatusText(result) {
+  return result?.text ?? result?.error ?? "";
+}
+
+export { scoringSearch };

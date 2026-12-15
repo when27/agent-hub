@@ -21,3 +21,6 @@
         env:
           AGENT_HUB_CALLER: deepseek
           AGENT_HUB_MODE: skills-only
+          AGENT_HUB_DEPTH: !!js "process.env.AGENT_HUB_DEPTH || ''"
+          AGENT_HUB_WORKSPACE_ROOT: !!js "process.env.AGENT_HUB_WORKSPACE_ROOT || ''"
+          AGENT_HUB_STATE_DIR: !!js "process.env.AGENT_HUB_STATE_DIR || ''"

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -33,6 +33,7 @@ process.stdin.on("end", () => {
     mode: process.env.AGENT_HUB_MODE, server: process.env.AGENT_HUB_SKILL_SERVER,
     readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
     sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
+    workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT,
   }));
 });
 `);
@@ -72,6 +73,41 @@ test("edit calls get edit flags and an edit token; read-only calls get neither",
   assert.deepEqual(read.argv, ["--ro", "--json"]);
   assert.equal(read.readOnly, "1");
   assert.ok(!read.editToken);
+});
+
+test("helper environment scopes find_files to the assigned workspace and keeps isolation flags", async () => {
+  const { buildArgs, helperEnvVars } = await import("./runner.js");
+  const readEnv = helperEnvVars({
+    depth: 1, callId: "call-read", scope: "scope", readOnly: true,
+    sharedSkills: false, editTokens: ["outer"], workspaceRoot: work,
+  });
+  assert.equal(readEnv.AGENT_HUB_MODE, "skills-only");
+  assert.equal(readEnv.AGENT_HUB_DEPTH, "2");
+  assert.equal(readEnv.AGENT_HUB_WORKSPACE_ROOT, work);
+  assert.equal(readEnv.AGENT_HUB_READ_ONLY, "1");
+  assert.equal(readEnv.AGENT_HUB_SHARED_SKILLS, "0");
+  assert.equal(readEnv.AGENT_HUB_EDIT_TOKEN, "");
+  assert.equal(readEnv.AGENT_HUB_PARENT_CALL, "call-read");
+  const editEnv = helperEnvVars({
+    depth: 0, callId: "call-edit", scope: "scope", readOnly: false,
+    sharedSkills: true, editTokens: ["outer", "inner", undefined], workspaceRoot: work,
+  });
+  assert.equal(editEnv.AGENT_HUB_WORKSPACE_ROOT, work);
+  assert.equal(editEnv.AGENT_HUB_READ_ONLY, "");
+  assert.equal(editEnv.AGENT_HUB_SHARED_SKILLS, "1");
+  assert.equal(editEnv.AGENT_HUB_EDIT_TOKEN, "outer,inner");
+
+  // The inline Claude MCP config gets the non-secret context find_files needs, never the edit token.
+  const claude = {
+    args: ["-p", "{mode}"],
+    modeArgs: { edit: ["--mcp-config", "{skillsMcp}"], read: ["--mcp-config", "{skillsMcp}"] },
+  };
+  const args = buildArgs(claude, "q", undefined, undefined, false, undefined,
+    { ...editEnv, AGENT_HUB_EDIT_TOKEN: "must-not-leak" });
+  const mcpConfig = JSON.parse(args[args.indexOf("--mcp-config") + 1]);
+  assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_DEPTH, "1");
+  assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_WORKSPACE_ROOT, work);
+  assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_EDIT_TOKEN, undefined);
 });
 
 test("a second editor on a busy folder is refused, a reader is not", async t => {
@@ -120,10 +156,13 @@ test("over-long command-line prompts are refused on Windows", { skip: process.pl
 
 test("read-only calls carry the read-only note and agents their own note", async () => {
   const cfg = { ...config(fake({ promptNote: "AGENT-NOTE" })), preamble: "PRE {caller}", readOnlyNote: "RO-NOTE" };
+  const helperToolsPattern = /\[agent-hub workspace tools\].*read-only mode.*find_files.*find_symbol.*hybrid_search.*keyword_search.*semantic_search.*get_symbol_source.*find_references.*find_callers.*find_dependencies.*impact_analysis.*lsp_lookup/s;
   const edit = JSON.parse(await askAgent(cfg, "fake", { prompt: "q", cwd: work }));
-  assert.match(edit.stdin, /^PRE \S+ AGENT-NOTE\n\nq$/);
+  assert.match(edit.stdin, new RegExp(`^PRE \\S+\\n\\nAGENT-NOTE\\n\\n${helperToolsPattern.source}.*\\n\\nq$`, "s"));
+  assert.doesNotMatch(edit.stdin, /project_index/);
   const read = JSON.parse(await askAgent(cfg, "fake", { prompt: "q", cwd: work, readOnly: true }));
-  assert.match(read.stdin, /^PRE \S+ AGENT-NOTE RO-NOTE\n\nq$/);
+  assert.match(read.stdin, new RegExp(`^PRE \\S+\\n\\nAGENT-NOTE\\n\\n${helperToolsPattern.source}.*\\n\\nRO-NOTE\\n\\nq$`, "s"));
+  assert.doesNotMatch(read.stdin, /project_index/);
 });
 
 test("helpers get the index, plus text for the mode's floor and the caller's picks only", async () => {
@@ -142,12 +181,16 @@ test("helpers get the index, plus text for the mode's floor and the caller's pic
   assert.ok(edit.server.endsWith(join("src", "server.js")));
   assert.match(edit.stdin, /load every skill whose description matches/);
   assert.match(edit.stdin, /Keep a line naming the agent-hub skills you have loaded/);
+  assert.match(edit.stdin, /Use this hub for skills and the read-only workspace tools only\./);
+  assert.match(edit.stdin, /Use find_files to locate workspace files/);
+  assert.equal(edit.workspaceRoot, realpathSync.native(work));
 
   // A read-only helper gets no edit floor; it can still load the skill itself.
   const read = await send({ readOnly: true });
   assert.ok(read.stdin.includes(getSkills()));
   assert.deepEqual(preloaded(read.stdin), []);
   assert.match(read.stdin, /No skills were preloaded/);
+  assert.equal(read.workspaceRoot, edit.workspaceRoot);
 
   // The read floor is honored on its own.
   const readFloor = await sendWith({ ...cfg, helperSkills: { read: ["programming-principles"] } }, { readOnly: true });
@@ -175,11 +218,25 @@ test("helpers get the index, plus text for the mode's floor and the caller's pic
   }
 });
 
+test("helper skills note mentions path lookup only when find_files is available", async () => {
+  const { helperSkillsPrompt } = await import("./runner.js");
+  const cfg = { includeSharedSkills: true, helperSkills: { edit: [], read: [] } };
+  const withFind = helperSkillsPrompt(cfg, { api: false, readOnly: false, skills: [], findFiles: true });
+  assert.match(withFind, /Use this hub for skills and the read-only workspace tools only\./);
+  const withoutFind = helperSkillsPrompt(cfg, { api: false, readOnly: false, skills: [], findFiles: false });
+  assert.match(withoutFind, /Use this hub for skills only\./);
+  assert.doesNotMatch(withoutFind, /workspace file lookup/);
+  const api = helperSkillsPrompt(cfg, { api: true, readOnly: true, skills: [], findFiles: false });
+  assert.doesNotMatch(api, /find_files|Skill index/);
+});
+
 test("with shared skills off, helpers get no index or skill text and their hooks are told so", async () => {
   const result = JSON.parse(await askAgent({ ...config(), includeSharedSkills: false, helperSkills: { edit: ["no-such-skill"] } },
     "fake", { prompt: "q", cwd: work }));
   assert.doesNotMatch(result.stdin, /agent-hub skills|Skill index|## programming-principles/);
   assert.equal(result.sharedSkills, "0");
+  assert.match(result.stdin, /Use find_files to locate workspace files/, "find_files hint is independent of shared skills");
+  assert.equal(result.workspaceRoot, realpathSync.native(work));
 });
 
 test("the Gemini API reader gets the core rules only, refuses skills, and takes maxSteps from config", async t => {
@@ -215,6 +272,7 @@ test("the Gemini API reader gets the core rules only, refuses skills, and takes 
     // Paid tokens: the core rules only, no index it cannot use, no skill text, even with a floor configured.
     assert.ok(coreRules() && sent.includes(coreRules()), "core rules missing from the Gemini prompt");
     assert.doesNotMatch(sent, /Skill index|get_skills|^## /m);
+    assert.doesNotMatch(sent, /find_files/, "Gemini API reader has no find_files tool and gets no hint");
     assert.match(sent, /question$/);
     // maxSteps 1 from config means the only step is the forced answer.
     assert.deepEqual(payload.toolConfig, { functionCallingConfig: { mode: "NONE" } });

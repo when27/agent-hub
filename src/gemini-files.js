@@ -143,17 +143,17 @@ const INVALID_CHARS = /[\u0000-\u001f\u007f<>:"|?*]/;
 const IS_WIN = process.platform === "win32";
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 
-function normalizeForCompare(p) {
+export function normalizeForCompare(p) {
   const resolved = path.resolve(p);
   return IS_WIN ? resolved.toLowerCase() : resolved;
 }
 
-function isWithinRoot(rootReal, candidate) {
+export function isWithinRoot(rootReal, candidate) {
   const rel = path.relative(normalizeForCompare(rootReal), normalizeForCompare(candidate));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function isBlockedSegment(segment) {
+export function isBlockedSegment(segment) {
   if (!segment || segment === "." || segment === "..") return true;
   if (segment.startsWith(".")) return true;
   if (segment.endsWith(".") || segment.endsWith(" ")) return true;
@@ -163,11 +163,11 @@ function isBlockedSegment(segment) {
   return false;
 }
 
-function isBlockedDirName(name) {
+export function isBlockedDirName(name) {
   return BLOCKED_DIRS.has(name.toLowerCase());
 }
 
-function isSensitiveFileName(name) {
+export function isSensitiveFileName(name) {
   const lower = name.toLowerCase();
   if (BLOCKED_EXACT_FILES.has(lower)) return true;
   for (const re of SENSITIVE_NAME_PATTERNS) {
@@ -176,7 +176,7 @@ function isSensitiveFileName(name) {
   return false;
 }
 
-function isAllowedFileName(name) {
+export function isAllowedFileName(name) {
   if (isBlockedSegment(name)) return false;
   if (isSensitiveFileName(name)) return false;
   const lower = name.toLowerCase();
@@ -292,7 +292,7 @@ function resolveSafePath(rootReal, rawPath, { allowRoot, expectDir = false, expe
     }
     let real;
     try {
-      real = fs.realpathSync(current);
+      real = fs.realpathSync.native(current);
     } catch {
       return { ok: false, error: `path not accessible: ${segments.join("/")}` };
     }
@@ -408,7 +408,7 @@ function walkAllowedFiles(rootReal, startDir, startRel, { maxFiles, onFile }) {
 
       let real;
       try {
-        real = fs.realpathSync(entryPath);
+        real = fs.realpathSync.native(entryPath);
       } catch {
         continue;
       }
@@ -473,7 +473,7 @@ export function createReader(cwd) {
   if (typeof cwd !== "string" || cwd.trim().length === 0) {
     throw new Error("createReader(cwd) requires a non-empty directory path.");
   }
-  const rootReal = fs.realpathSync(path.resolve(cwd));
+  const rootReal = fs.realpathSync.native(path.resolve(cwd));
   const rootStat = fs.statSync(rootReal);
   if (!rootStat.isDirectory()) {
     throw new Error("createReader(cwd) requires an existing directory.");

@@ -1,0 +1,1171 @@
+// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX and Python.
+// Parses files in-process from supplied text only; no filesystem reads of project sources.
+// Returns bounded symbol metadata, AST-aligned chunks and lightweight relations (no raw relation text).
+import path from "node:path";
+import { createRequire } from "node:module";
+import { Language, Parser } from "web-tree-sitter";
+import { SYMBOL_LIMITS } from "./symbols.js";
+
+export const AST_LIMITS = Object.freeze({
+  MAX_CACHED_TREES: 32,
+  MAX_CACHE_CHARS: 4 * 1024 * 1024,
+  MAX_TEXT_CHARS: 512 * 1024,
+  MAX_SYMBOLS_PER_FILE: SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE,
+  MAX_NAME_LENGTH: SYMBOL_LIMITS.MAX_NAME_LENGTH,
+  MAX_CHUNK_LINES: 60,
+  MAX_CHUNK_CHARS: 4000,
+  MAX_CHUNKS_PER_FILE: 40,
+  MAX_RELATIONS_PER_FILE: 2000,
+  MAX_CALLER_LENGTH: 300,
+  MAX_IMPORT_TARGET_LENGTH: 300,
+});
+
+const LANGUAGE_CONFIGS = Object.freeze({
+  javascript: Object.freeze({ wasm: "tree-sitter-javascript.wasm", family: "js" }),
+  typescript: Object.freeze({ wasm: "tree-sitter-typescript.wasm", family: "js" }),
+  tsx: Object.freeze({ wasm: "tree-sitter-tsx.wasm", family: "js" }),
+  python: Object.freeze({ wasm: "tree-sitter-python.wasm", family: "python" }),
+});
+
+const EXTENSION_LANGUAGES = new Map([
+  [".js", "javascript"],
+  [".mjs", "javascript"],
+  [".cjs", "javascript"],
+  [".jsx", "javascript"],
+  [".ts", "typescript"],
+  [".mts", "typescript"],
+  [".cts", "typescript"],
+  [".tsx", "tsx"],
+  [".py", "python"],
+  [".pyi", "python"],
+]);
+
+const JS_FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "generator_function"]);
+const JS_NAME_NODE_TYPES = new Set([
+  "identifier",
+  "type_identifier",
+  "property_identifier",
+  "private_property_identifier",
+]);
+
+const require = createRequire(import.meta.url);
+let wasmDirectory = null;
+let treeSitterInit = null;
+
+function resolveWasmDirectory() {
+  if (wasmDirectory) return wasmDirectory;
+  try {
+    const packagePath = require.resolve("tree-sitter-wasms/package.json");
+    wasmDirectory = path.join(path.dirname(packagePath), "out");
+  } catch {
+    wasmDirectory = path.join(process.cwd(), "node_modules", "tree-sitter-wasms", "out");
+  }
+  return wasmDirectory;
+}
+
+function ensureTreeSitter() {
+  if (!treeSitterInit) {
+    treeSitterInit = Parser.init().catch((error) => {
+      treeSitterInit = null;
+      throw error;
+    });
+  }
+  return treeSitterInit;
+}
+
+/** Tree-sitter language id for a path, or null when this analyzer does not support it. */
+export function astLanguageForPath(relPath) {
+  const extension = path.extname(String(relPath ?? "")).toLowerCase();
+  return EXTENSION_LANGUAGES.get(extension) ?? null;
+}
+
+function positiveInteger(value, fallback, minimum = 1) {
+  return Number.isInteger(value) && value >= minimum ? value : fallback;
+}
+
+function buildLimits(options) {
+  const limits = { ...AST_LIMITS };
+  const overrides = options && typeof options === "object" && options.limits && typeof options.limits === "object"
+    ? options.limits
+    : {};
+  for (const key of Object.keys(AST_LIMITS)) {
+    if (Number.isInteger(overrides[key]) && overrides[key] >= 1) limits[key] = overrides[key];
+  }
+  const aliases = {
+    maxCachedTrees: "MAX_CACHED_TREES",
+    maxCacheChars: "MAX_CACHE_CHARS",
+    maxTextChars: "MAX_TEXT_CHARS",
+    maxChunkLines: "MAX_CHUNK_LINES",
+    maxChunkChars: "MAX_CHUNK_CHARS",
+    maxChunksPerFile: "MAX_CHUNKS_PER_FILE",
+    maxRelationsPerFile: "MAX_RELATIONS_PER_FILE",
+  };
+  if (options && typeof options === "object") {
+    for (const [optionKey, limitKey] of Object.entries(aliases)) {
+      if (Number.isInteger(options[optionKey]) && options[optionKey] >= 1) limits[limitKey] = options[optionKey];
+    }
+  }
+  return limits;
+}
+
+function cleanName(value, maxLength = AST_LIMITS.MAX_NAME_LENGTH) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return "";
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "";
+  return trimmed;
+}
+
+function cleanKind(value) {
+  return typeof value === "string" && value.length <= 40 && /^[a-z_]+$/.test(value) ? value : "symbol";
+}
+
+function cleanRelationTarget(value, maxLength) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return "";
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "";
+  return trimmed;
+}
+
+function nodeEndLine(node) {
+  const end = node.endPosition;
+  const start = node.startPosition;
+  if (node.endIndex <= node.startIndex) return end.row + 1;
+  if (end.column === 0 && end.row > start.row) return end.row;
+  return end.row + 1;
+}
+
+function declarationLines(node, family) {
+  let wrapper = null;
+  if (family === "python") {
+    if (node.parent && node.parent.type === "decorated_definition") wrapper = node.parent;
+  } else {
+    const parent = node.parent;
+    if (parent && parent.type === "export_statement" && parent.childForFieldName("declaration")?.id === node.id) {
+      wrapper = parent;
+    } else if (parent && parent.type === "ambient_declaration") {
+      wrapper = parent;
+    }
+  }
+  let startLine = wrapper ? wrapper.startPosition.row + 1 : node.startPosition.row + 1;
+  const endLine = Math.max(startLine, nodeEndLine(wrapper ?? node));
+  if (!wrapper) {
+    let previous = node.previousNamedSibling;
+    let decoratorStartLine = null;
+    while (previous && previous.type === "decorator") {
+      decoratorStartLine = previous.startPosition.row + 1;
+      previous = previous.previousNamedSibling;
+    }
+    if (decoratorStartLine !== null) startLine = Math.min(startLine, decoratorStartLine);
+  }
+  return { startLine, endLine: Math.max(startLine, endLine) };
+}
+
+function jsNameNode(node) {
+  const name = node.childForFieldName("name");
+  return name && JS_NAME_NODE_TYPES.has(name.type) ? name : null;
+}
+
+function jsFieldNameNode(node) {
+  const name = node.childForFieldName("name") ?? node.childForFieldName("property");
+  return name && JS_NAME_NODE_TYPES.has(name.type) ? name : null;
+}
+
+function describeDeclaration(node, scope, family) {
+  if (!node) return null;
+  if (family === "python") {
+    if (node.type === "class_definition") {
+      const nameNode = node.childForFieldName("name");
+      if (!nameNode || nameNode.type !== "identifier") return null;
+      return { kind: "class", nameNode, isClass: true, functionLike: false, classMember: false, symbol: true };
+    }
+    if (node.type === "function_definition") {
+      const nameNode = node.childForFieldName("name");
+      if (!nameNode || nameNode.type !== "identifier") return null;
+      const isMethod = Boolean(scope && scope.kind === "class");
+      return {
+        kind: isMethod ? "method" : "function",
+        nameNode,
+        isClass: false,
+        functionLike: true,
+        classMember: isMethod,
+        symbol: true,
+      };
+    }
+    return null;
+  }
+
+  const type = node.type;
+  if (type === "class_declaration" || type === "abstract_class_declaration" || type === "class") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode) return null;
+    return { kind: "class", nameNode, isClass: true, functionLike: false, classMember: false, symbol: true };
+  }
+  if (type === "interface_declaration") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode) return null;
+    return { kind: "interface", nameNode, isClass: false, functionLike: false, classMember: false, symbol: true };
+  }
+  if (type === "type_alias_declaration") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode) return null;
+    return { kind: "type", nameNode, isClass: false, functionLike: false, classMember: false, symbol: true };
+  }
+  if (type === "enum_declaration") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode) return null;
+    return { kind: "enum", nameNode, isClass: false, functionLike: false, classMember: false, symbol: true };
+  }
+  if (type === "internal_module" || type === "module") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode || nameNode.type === "string") return null;
+    return { kind: "namespace", nameNode, isClass: false, functionLike: false, classMember: false, symbol: true };
+  }
+  if (type === "function_declaration" || type === "generator_function_declaration" || type === "function_signature") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode) return null;
+    return { kind: "function", nameNode, isClass: false, functionLike: true, classMember: false, symbol: true };
+  }
+  if (type === "method_definition") {
+    const nameNode = jsNameNode(node);
+    if (!nameNode) return null;
+    const classMember = node.parent?.type === "class_body";
+    return {
+      kind: "method",
+      nameNode,
+      isClass: false,
+      functionLike: true,
+      classMember,
+      requiresClass: classMember,
+      symbol: classMember,
+    };
+  }
+  if (type === "field_definition" || type === "public_field_definition") {
+    const nameNode = jsFieldNameNode(node);
+    if (!nameNode) return null;
+    const valueNode = node.childForFieldName("value");
+    if (!valueNode || !JS_FUNCTION_VALUES.has(valueNode.type)) return null;
+    const classMember = node.parent?.type === "class_body";
+    return {
+      kind: "method",
+      nameNode,
+      isClass: false,
+      functionLike: true,
+      classMember,
+      requiresClass: classMember,
+      symbol: classMember,
+    };
+  }
+  if (type === "variable_declarator") {
+    const valueNode = node.childForFieldName("value");
+    if (!valueNode || !JS_FUNCTION_VALUES.has(valueNode.type)) return null;
+    const nameNode = node.childForFieldName("name");
+    if (!nameNode || nameNode.type !== "identifier") return null;
+    return { kind: "function", nameNode, isClass: false, functionLike: true, classMember: false, symbol: true };
+  }
+  return null;
+}
+
+function makeScope(parent, desc, name) {
+  const qualifiedName = parent ? `${parent.qualifiedName}.${name}` : name;
+  let nearestClass = parent?.nearestClass ?? null;
+  if (desc.isClass) nearestClass = { name, qualifiedName };
+  const caller = desc.functionLike ? qualifiedName : (parent?.caller ?? undefined);
+  return {
+    kind: desc.kind,
+    name,
+    qualifiedName,
+    caller,
+    nearestClass,
+    block: null,
+  };
+}
+
+function symbolContainer(desc, scope) {
+  if (desc.kind === "method") return scope?.nearestClass?.name ?? "";
+  return scope?.name ?? "";
+}
+
+function extractSymbolsAndBlocks(root, family, limits) {
+  const rawSymbols = [];
+  const rootBlocks = [];
+  const rawLimit = Math.max(limits.MAX_SYMBOLS_PER_FILE, 1) * 2;
+  let stopped = false;
+
+  const visit = (node, scope) => {
+    if (!node || stopped) return;
+    const desc = describeDeclaration(node, scope, family);
+    let childScope = scope;
+    if (desc) {
+      const name = cleanName(desc.nameNode.text, limits.MAX_NAME_LENGTH);
+      const canEmit = Boolean(
+        desc.symbol &&
+        name &&
+        (!desc.requiresClass || scope?.nearestClass) &&
+        rawSymbols.length < rawLimit,
+      );
+      if (canEmit) {
+        const { startLine: rawStartLine, endLine: rawEndLine } = declarationLines(node, family);
+        const line = desc.nameNode.startPosition.row + 1;
+        const column = desc.nameNode.startPosition.column + 1;
+        const startLine = Math.max(1, Math.min(rawStartLine, line));
+        const endLine = Math.max(line, rawEndLine);
+        const container = cleanName(symbolContainer(desc, scope), limits.MAX_NAME_LENGTH);
+        const symbol = {
+          name,
+          kind: cleanKind(desc.kind),
+          line,
+          column,
+          startLine,
+          endLine,
+          ...(container ? { container } : {}),
+        };
+        rawSymbols.push(symbol);
+        const block = { name, kind: symbol.kind, startLine, endLine, children: [] };
+        if (scope?.block) scope.block.children.push(block);
+        else rootBlocks.push(block);
+        childScope = makeScope(scope, desc, name);
+        childScope.block = block;
+        if (rawSymbols.length >= rawLimit) stopped = true;
+      } else if (desc.functionLike && name) {
+        childScope = makeScope(scope, desc, name);
+        childScope.block = scope?.block ?? null;
+      } else if (desc.isClass && name) {
+        childScope = makeScope(scope, desc, name);
+        childScope.block = scope?.block ?? null;
+      }
+    }
+    for (let i = 0; i < node.namedChildCount; i += 1) {
+      const child = node.namedChild(i);
+      if (child) visit(child, childScope);
+      if (stopped) break;
+    }
+  };
+
+  visit(root, null);
+  const symbols = finalizeSymbols(rawSymbols, limits);
+  return { symbols, rootBlocks };
+}
+
+function finalizeSymbols(rawSymbols, limits) {
+  const byKey = new Map();
+  for (const symbol of rawSymbols) {
+    if (!symbol) continue;
+    const key = `${symbol.line}:${symbol.column}:${symbol.container ?? ""}:${symbol.name}`;
+    if (!byKey.has(key)) byKey.set(key, symbol);
+  }
+  return [...byKey.values()]
+    .sort((a, b) =>
+      a.line - b.line ||
+      a.column - b.column ||
+      a.kind.localeCompare(b.kind) ||
+      a.name.localeCompare(b.name))
+    .slice(0, limits.MAX_SYMBOLS_PER_FILE);
+}
+
+function splitTextLines(text) {
+  if (!text) return [];
+  const lines = text.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "" && /[\r\n]$/.test(text)) lines.pop();
+  return lines;
+}
+
+function buildAstChunks(lines, relPath, rootBlocks, limits) {
+  if (!lines.length) return [];
+  const pathText = String(relPath ?? "");
+  const maxChunks = Math.max(1, limits.MAX_CHUNKS_PER_FILE);
+  const chunks = [];
+  let stopped = false;
+
+  const headerReserveFor = (startLine) => {
+    const startDigits = String(startLine).length;
+    const endDigits = String(lines.length).length;
+    return pathText.length + startDigits + endDigits + 3;
+  };
+
+  const fitsChunk = (startLine, endLine) => {
+    if (endLine < startLine) return false;
+    if (endLine - startLine + 1 > limits.MAX_CHUNK_LINES) return false;
+    let total = `${pathText}:${startLine}-${endLine}\n`.length;
+    for (let line = startLine; line <= endLine; line += 1) {
+      if (line > startLine) total += 1;
+      total += (lines[line - 1] ?? "").length;
+      if (total > limits.MAX_CHUNK_CHARS) return false;
+    }
+    return total <= limits.MAX_CHUNK_CHARS;
+  };
+
+  const emitLines = (startLine, endLine, symbolName) => {
+    if (stopped) return;
+    startLine = Math.max(1, Math.min(lines.length, startLine));
+    endLine = Math.max(startLine, Math.min(lines.length, endLine));
+    if (startLine > endLine) return;
+    let budget = limits.MAX_CHUNK_CHARS - headerReserveFor(startLine);
+    if (budget < 1) budget = 1;
+    let windowStart = startLine;
+    let bodyLines = [];
+    let bodyLength = 0;
+
+    const flush = (windowEnd) => {
+      if (stopped) return;
+      const body = bodyLines.join("\n");
+      if (body.trim()) {
+        let text = `${pathText}:${windowStart}-${windowEnd}\n${body}`;
+        if (text.length > limits.MAX_CHUNK_CHARS) text = text.slice(0, limits.MAX_CHUNK_CHARS);
+        chunks.push({
+          startLine: windowStart,
+          endLine: windowEnd,
+          symbolName: symbolName ? String(symbolName) : null,
+          text,
+        });
+        if (chunks.length >= maxChunks) stopped = true;
+      }
+      bodyLines = [];
+      bodyLength = 0;
+    };
+
+    let lineNumber = startLine;
+    while (lineNumber <= endLine && !stopped) {
+      if (bodyLines.length >= limits.MAX_CHUNK_LINES) {
+        flush(lineNumber - 1);
+        windowStart = lineNumber;
+        if (stopped) break;
+      }
+      let line = lines[lineNumber - 1] ?? "";
+      if (line.includes("\r")) line = line.replace(/\r/g, "");
+      if (line.length > budget) line = line.slice(0, budget);
+      const separator = bodyLines.length ? 1 : 0;
+      if (bodyLines.length && bodyLength + separator + line.length > budget) {
+        flush(lineNumber - 1);
+        windowStart = lineNumber;
+        if (stopped) break;
+        if (line.length > budget) line = line.slice(0, budget);
+      }
+      bodyLines.push(line);
+      bodyLength += (bodyLines.length > 1 ? 1 : 0) + line.length;
+      lineNumber += 1;
+      if (lineNumber > endLine) {
+        flush(endLine);
+        break;
+      }
+    }
+    if (!stopped && bodyLines.length) flush(endLine);
+  };
+
+  const clipBlock = (block) => {
+    if (!block) return null;
+    if (block.endLine < 1 || block.startLine > lines.length) return null;
+    const startLine = Math.max(1, Math.min(lines.length, block.startLine));
+    const endLine = Math.max(startLine, Math.min(lines.length, block.endLine));
+    const children = [];
+    for (const child of block.children ?? []) {
+      const clipped = clipBlock(child);
+      if (!clipped) continue;
+      clipped.startLine = Math.max(startLine, Math.min(endLine, clipped.startLine));
+      clipped.endLine = Math.max(clipped.startLine, Math.min(endLine, clipped.endLine));
+      children.push(clipped);
+    }
+    children.sort((a, b) => a.startLine - b.startLine || b.endLine - a.endLine);
+    return { name: block.name, startLine, endLine, children };
+  };
+
+  const preparedRoots = [];
+  for (const block of rootBlocks) {
+    const clipped = clipBlock(block);
+    if (clipped) preparedRoots.push(clipped);
+  }
+  preparedRoots.sort((a, b) => a.startLine - b.startLine || b.endLine - a.endLine);
+  const mergedRoots = [];
+  for (const block of preparedRoots) {
+    const last = mergedRoots[mergedRoots.length - 1];
+    if (last && block.startLine <= last.endLine) {
+      if (block.endLine > last.endLine) last.endLine = block.endLine;
+      continue;
+    }
+    mergedRoots.push(block);
+  }
+
+  const emitBlock = (block, fallbackName) => {
+    if (stopped) return;
+    if (fitsChunk(block.startLine, block.endLine)) {
+      emitLines(block.startLine, block.endLine, block.name || fallbackName);
+      return;
+    }
+    const children = (block.children ?? []).filter((child) =>
+      child.startLine >= block.startLine && child.endLine <= block.endLine);
+    if (!children.length) {
+      emitLines(block.startLine, block.endLine, block.name || fallbackName);
+      return;
+    }
+    let cursor = block.startLine;
+    for (const child of children) {
+      if (stopped) break;
+      const childStart = Math.max(child.startLine, cursor);
+      const childEnd = Math.min(child.endLine, block.endLine);
+      if (childStart > childEnd) continue;
+      if (childStart > cursor) emitLines(cursor, childStart - 1, block.name || fallbackName);
+      if (stopped) break;
+      if (childStart === child.startLine && childEnd === child.endLine) {
+        emitBlock(child, block.name || fallbackName);
+      } else {
+        emitBlock({ ...child, startLine: childStart, endLine: childEnd, children: [] }, block.name || fallbackName);
+      }
+      cursor = Math.max(cursor, childEnd + 1);
+      if (cursor > block.endLine) break;
+    }
+    if (!stopped && cursor <= block.endLine) emitLines(cursor, block.endLine, block.name || fallbackName);
+  };
+
+  let cursor = 1;
+  for (const root of mergedRoots) {
+    if (stopped) break;
+    const rootStart = Math.max(root.startLine, cursor);
+    const rootEnd = root.endLine;
+    if (rootStart > rootEnd) continue;
+    if (rootStart > cursor) emitLines(cursor, rootStart - 1, null);
+    if (stopped) break;
+    if (rootStart === root.startLine) {
+      emitBlock(root, null);
+    } else {
+      emitBlock({ ...root, startLine: rootStart, children: [] }, null);
+    }
+    cursor = Math.max(cursor, rootEnd + 1);
+  }
+  if (!stopped && cursor <= lines.length) emitLines(cursor, lines.length, null);
+  return chunks;
+}
+
+function stringLiteralContent(node) {
+  if (!node || node.type !== "string") return null;
+  const text = node.text;
+  if (text.length >= 6) {
+    const triple = text.slice(0, 3);
+    if ((triple === '"""' || triple === "'''") && text.slice(-3) === triple) {
+      return text.slice(3, -3);
+    }
+  }
+  if (text.length < 2) return null;
+  const first = text[0];
+  const last = text[text.length - 1];
+  if ((first === '"' && last === '"') || (first === "'" && last === "'") || (first === "`" && last === "`")) {
+    const inner = text.slice(1, -1);
+    if (first === "`" && inner.includes("${")) return null;
+    return inner;
+  }
+  return null;
+}
+
+function firstCallStringArgument(callNode) {
+  if (!callNode) return null;
+  const args = callNode.childForFieldName("arguments") ?? callNode.namedChildren.find((child) => child?.type === "arguments");
+  if (!args) return null;
+  for (const child of args.namedChildren) {
+    if (!child) continue;
+    if (child.type === "string") return child;
+    return null;
+  }
+  return null;
+}
+
+function jsCallTargetNode(callee) {
+  if (!callee) return null;
+  if (callee.type === "identifier" || callee.type === "type_identifier") return callee;
+  if (callee.type === "member_expression") {
+    const property = callee.childForFieldName("property");
+    if (property && (property.type === "property_identifier" || property.type === "private_property_identifier" || property.type === "identifier")) {
+      return property;
+    }
+  }
+  return null;
+}
+
+function pythonCallTargetNode(callee) {
+  if (!callee) return null;
+  if (callee.type === "identifier") return callee;
+  if (callee.type === "attribute") {
+    const attribute = callee.childForFieldName("attribute");
+    if (attribute && attribute.type === "identifier") return attribute;
+  }
+  return null;
+}
+
+function markJsPattern(node, skipIds) {
+  if (!node) return;
+  const type = node.type;
+  if (type === "identifier" || type === "shorthand_property_identifier_pattern" || type === "shorthand_property_identifier") {
+    skipIds.add(node.id);
+    return;
+  }
+  if (type === "assignment_pattern" || type === "object_assignment_pattern") {
+    markJsPattern(node.childForFieldName("left") ?? node.childForFieldName("name"), skipIds);
+    return;
+  }
+  if (type === "pair_pattern") {
+    markJsPattern(node.childForFieldName("value"), skipIds);
+    return;
+  }
+  if (type === "required_parameter" || type === "optional_parameter") {
+    markJsPattern(node.childForFieldName("pattern"), skipIds);
+    return;
+  }
+  if (type === "rest_pattern" || type === "array_pattern" || type === "object_pattern" || type === "parenthesized_pattern") {
+    for (const child of node.namedChildren) {
+      if (child) markJsPattern(child, skipIds);
+    }
+  }
+}
+
+function markJsFormalParameters(parametersNode, skipIds) {
+  for (const child of parametersNode.namedChildren) {
+    if (!child) continue;
+    if (child.type === "required_parameter" || child.type === "optional_parameter") {
+      markJsPattern(child.childForFieldName("pattern"), skipIds);
+    } else {
+      markJsPattern(child, skipIds);
+    }
+  }
+}
+
+function markPythonParameter(node, skipIds) {
+  if (!node) return;
+  const type = node.type;
+  if (type === "identifier") {
+    skipIds.add(node.id);
+    return;
+  }
+  if (type === "default_parameter" || type === "typed_default_parameter") {
+    markPythonParameter(node.childForFieldName("name"), skipIds);
+    return;
+  }
+  if (type === "typed_parameter") {
+    const name = node.childForFieldName("name") ?? node.namedChildren.find((child) => child?.type === "identifier");
+    if (name && name.type === "identifier") skipIds.add(name.id);
+    return;
+  }
+  if (type === "list_splat_pattern" || type === "dictionary_splat_pattern" || type === "tuple_pattern" || type === "list_pattern" || type === "pattern_list") {
+    for (const child of node.namedChildren) {
+      if (child) markPythonParameter(child, skipIds);
+    }
+  }
+}
+
+function isJsReferenceNode(node, skipIds) {
+  if (skipIds.has(node.id)) return false;
+  const type = node.type;
+  if (type === "identifier" || type === "type_identifier") {
+    const parent = node.parent;
+    if (parent?.type === "jsx_closing_element") return false;
+    return true;
+  }
+  if (type === "property_identifier" || type === "private_property_identifier") {
+    const parent = node.parent;
+    return Boolean(
+      parent &&
+      parent.type === "member_expression" &&
+      parent.childForFieldName("property")?.id === node.id,
+    );
+  }
+  if (type === "shorthand_property_identifier") return true;
+  return false;
+}
+
+function isPythonReferenceNode(node, skipIds) {
+  if (skipIds.has(node.id)) return false;
+  if (node.type !== "identifier") return false;
+  const parent = node.parent;
+  if (parent?.type === "keyword_argument" && parent.childForFieldName("name")?.id === node.id) return false;
+  return true;
+}
+
+function extractRelations(root, family, limits) {
+  const imports = [];
+  const usages = [];
+  const importKeys = new Set();
+  const usageKeys = new Set();
+  const skipIds = new Set();
+  const maxRelations = Math.max(1, limits.MAX_RELATIONS_PER_FILE);
+
+  const addImport = (targetText, positionNode, scope) => {
+    if (!positionNode || imports.length >= maxRelations) return;
+    const target = cleanRelationTarget(targetText, limits.MAX_IMPORT_TARGET_LENGTH);
+    if (!target) return;
+    const line = positionNode.startPosition.row + 1;
+    const column = positionNode.startPosition.column + 1;
+    const caller = cleanRelationTarget(scope?.caller, limits.MAX_CALLER_LENGTH) || undefined;
+    const key = `import\0${target}\0${caller ?? ""}\0${line}\0${column}`;
+    if (importKeys.has(key)) return;
+    importKeys.add(key);
+    imports.push({ kind: "import", target, ...(caller ? { caller } : {}), line, column });
+  };
+
+  const addUsage = (kind, targetNode, scope) => {
+    if (!targetNode || usages.length >= maxRelations) return;
+    const target = cleanRelationTarget(targetNode.text, limits.MAX_NAME_LENGTH);
+    if (!target) return;
+    const line = targetNode.startPosition.row + 1;
+    const column = targetNode.startPosition.column + 1;
+    const caller = cleanRelationTarget(scope?.caller, limits.MAX_CALLER_LENGTH) || undefined;
+    const key = `${kind}\0${target}\0${caller ?? ""}\0${line}\0${column}`;
+    if (usageKeys.has(key)) return;
+    usageKeys.add(key);
+    usages.push({ kind, target, ...(caller ? { caller } : {}), line, column });
+  };
+
+  const emitJsImportStatement = (node, scope) => {
+    const sourceNode = node.childForFieldName("source");
+    if (sourceNode) {
+      const content = stringLiteralContent(sourceNode);
+      if (content !== null) addImport(content, sourceNode, scope);
+      return;
+    }
+    const requireClause = node.namedChildren.find((child) => child?.type === "import_require_clause");
+    if (requireClause) {
+      const stringNode = requireClause.namedChildren.find((child) => child?.type === "string");
+      if (stringNode) {
+        const content = stringLiteralContent(stringNode);
+        if (content !== null) addImport(content, stringNode, scope);
+      }
+    }
+  };
+
+  const emitPythonImports = (node, scope) => {
+    if (node.type === "import_statement") {
+      for (const child of node.namedChildren) {
+        if (!child) continue;
+        let moduleNode = null;
+        if (child.type === "dotted_name" || child.type === "identifier") moduleNode = child;
+        else if (child.type === "aliased_import") moduleNode = child.childForFieldName("name");
+        if (moduleNode) addImport(moduleNode.text, moduleNode, scope);
+      }
+      return;
+    }
+    if (node.type === "import_from_statement" || node.type === "future_import_statement") {
+      const moduleNode = node.childForFieldName("module_name");
+      if (moduleNode) addImport(moduleNode.text, moduleNode, scope);
+      else if (node.type === "future_import_statement") {
+        const firstIdentifier = node.namedChildren.find((child) => child?.type === "dotted_name" || child?.type === "identifier");
+        if (firstIdentifier) addImport(firstIdentifier.text, firstIdentifier, scope);
+      }
+    }
+  };
+
+  const visit = (node, scope) => {
+    if (!node) return;
+
+    if (family === "python") {
+      if (node.type === "import_statement" || node.type === "import_from_statement" || node.type === "future_import_statement") {
+        emitPythonImports(node, scope);
+        return;
+      }
+    } else if (node.type === "import_statement") {
+      emitJsImportStatement(node, scope);
+      return;
+    } else if (node.type === "export_statement") {
+      const sourceNode = node.childForFieldName("source");
+      const declaration = node.childForFieldName("declaration");
+      if (sourceNode) {
+        const content = stringLiteralContent(sourceNode);
+        if (content !== null) addImport(content, sourceNode, scope);
+        if (!declaration) return;
+      }
+      for (const child of node.namedChildren) {
+        if (child) visit(child, scope);
+      }
+      return;
+    }
+
+    const desc = describeDeclaration(node, scope, family);
+    let nextScope = scope;
+    if (desc) {
+      const name = cleanRelationTarget(desc.nameNode.text, limits.MAX_NAME_LENGTH);
+      if (name) {
+        skipIds.add(desc.nameNode.id);
+        nextScope = makeScope(scope, desc, name);
+      }
+    }
+
+    if (family === "js") {
+      if (node.type === "formal_parameters") {
+        markJsFormalParameters(node, skipIds);
+      } else if (node.type === "variable_declarator") {
+        const nameNode = node.childForFieldName("name");
+        if (nameNode && !skipIds.has(nameNode.id)) markJsPattern(nameNode, skipIds);
+      } else if (node.type === "field_definition" || node.type === "public_field_definition") {
+        const nameNode = jsFieldNameNode(node);
+        if (nameNode) skipIds.add(nameNode.id);
+      } else if (node.type === "method_definition") {
+        const nameNode = jsNameNode(node);
+        if (nameNode) skipIds.add(nameNode.id);
+      } else if (node.type === "method_signature" || node.type === "abstract_method_signature" || node.type === "property_signature") {
+        const nameNode = jsNameNode(node);
+        if (nameNode) skipIds.add(nameNode.id);
+      } else if (node.type === "catch_clause") {
+        markJsPattern(node.childForFieldName("parameter"), skipIds);
+      } else if (node.type === "type_parameter") {
+        const nameNode = node.childForFieldName("name");
+        if (nameNode) skipIds.add(nameNode.id);
+      }
+    } else if (family === "python") {
+      if (node.type === "parameters") {
+        for (const child of node.namedChildren) {
+          if (child) markPythonParameter(child, skipIds);
+        }
+      } else if (node.type === "type_parameter") {
+        const nameNode = node.childForFieldName("name");
+        if (nameNode) skipIds.add(nameNode.id);
+      }
+    }
+
+    if (family === "js" && (node.type === "call_expression" || node.type === "new_expression")) {
+      const callee = node.childForFieldName(node.type === "new_expression" ? "constructor" : "function") ??
+        node.childForFieldName("function");
+      if (node.type === "call_expression" && callee) {
+        const isRequire = callee.type === "identifier" && callee.text === "require";
+        const isDynamicImport = callee.type === "import";
+        if (isRequire || isDynamicImport) {
+          skipIds.add(callee.id);
+          const stringNode = firstCallStringArgument(node);
+          if (stringNode) {
+            const content = stringLiteralContent(stringNode);
+            if (content !== null) {
+              addImport(content, stringNode, scope);
+              return;
+            }
+          }
+          for (const child of node.namedChildren) {
+            if (child) visit(child, scope);
+          }
+          return;
+        }
+      }
+      if (callee) {
+        const targetNode = jsCallTargetNode(callee);
+        if (targetNode) {
+          skipIds.add(targetNode.id);
+          addUsage("call", targetNode, scope);
+        }
+      }
+      for (const child of node.namedChildren) {
+        if (child) visit(child, scope);
+      }
+      return;
+    }
+
+    if (family === "python" && node.type === "call") {
+      const callee = node.childForFieldName("function");
+      const targetNode = pythonCallTargetNode(callee);
+      if (targetNode) {
+        skipIds.add(targetNode.id);
+        addUsage("call", targetNode, scope);
+      }
+      for (const child of node.namedChildren) {
+        if (child) visit(child, scope);
+      }
+      return;
+    }
+
+    if (family === "js" && isJsReferenceNode(node, skipIds)) {
+      addUsage("reference", node, scope);
+    } else if (family === "python" && isPythonReferenceNode(node, skipIds)) {
+      addUsage("reference", node, scope);
+    }
+
+    for (const child of node.namedChildren) {
+      if (child) visit(child, nextScope);
+    }
+  };
+
+  visit(root, null);
+
+  const selectedImports = imports.slice(0, maxRelations);
+  const remaining = Math.max(0, maxRelations - selectedImports.length);
+  const selectedUsages = usages.slice(0, remaining);
+  const combined = selectedImports.concat(selectedUsages);
+  const kindOrder = { import: 0, call: 1, reference: 2 };
+  combined.sort((a, b) =>
+    a.line - b.line ||
+    a.column - b.column ||
+    (kindOrder[a.kind] ?? 3) - (kindOrder[b.kind] ?? 3) ||
+    a.target.localeCompare(b.target));
+  return combined;
+}
+
+function extractDocument(root, text, relPath, languageId, limits) {
+  const family = LANGUAGE_CONFIGS[languageId].family;
+  const { symbols, rootBlocks } = extractSymbolsAndBlocks(root, family, limits);
+  const lines = splitTextLines(text);
+  const chunks = buildAstChunks(lines, relPath, rootBlocks, limits);
+  const relations = extractRelations(root, family, limits);
+  return { symbols, chunks, relations };
+}
+
+function pointAtText(text, index) {
+  let row = 0;
+  let lineStart = 0;
+  for (let i = 0; i < index; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      row += 1;
+      lineStart = i + 1;
+    }
+  }
+  return { row, column: index - lineStart };
+}
+
+function isHighSurrogate(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function computeTextEdit(oldText, newText) {
+  const minLength = Math.min(oldText.length, newText.length);
+  let prefix = 0;
+  while (prefix < minLength && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) prefix += 1;
+  if (prefix > 0 && isHighSurrogate(oldText.charCodeAt(prefix - 1))) prefix -= 1;
+  let suffix = 0;
+  const maxSuffix = minLength - prefix;
+  while (
+    suffix < maxSuffix &&
+    oldText.charCodeAt(oldText.length - 1 - suffix) === newText.charCodeAt(newText.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  if (suffix > 0 && isLowSurrogate(oldText.charCodeAt(oldText.length - suffix))) suffix -= 1;
+  const startIndex = prefix;
+  const oldEndIndex = oldText.length - suffix;
+  const newEndIndex = newText.length - suffix;
+  return {
+    startIndex,
+    oldEndIndex,
+    newEndIndex,
+    startPosition: pointAtText(oldText, startIndex),
+    oldEndPosition: pointAtText(oldText, oldEndIndex),
+    newEndPosition: pointAtText(newText, newEndIndex),
+  };
+}
+
+function disposeTree(tree) {
+  if (!tree) return;
+  try {
+    tree.delete();
+  } catch {
+    // ignore disposal errors
+  }
+}
+
+export class AstIndex {
+  constructor(options = {}) {
+    this.limits = buildLimits(options);
+    this.limits.MAX_CACHED_TREES = positiveInteger(this.limits.MAX_CACHED_TREES, AST_LIMITS.MAX_CACHED_TREES);
+    this.cache = new Map();
+    this.cachedChars = 0;
+    this.languages = new Map();
+    this.pendingLanguages = new Map();
+    this.parser = null;
+    this.closed = false;
+    this.queue = Promise.resolve();
+    this.counters = {
+      parses: 0,
+      fullParses: 0,
+      incrementalParses: 0,
+      unchangedReuses: 0,
+      edits: 0,
+      evictions: 0,
+      disposals: 0,
+    };
+  }
+
+  stats() {
+    return {
+      closed: this.closed,
+      cachedTrees: this.cache.size,
+      cachedChars: this.cachedChars,
+      languages: this.languages.size,
+      ...this.counters,
+    };
+  }
+
+  analyze(relPath, text) {
+    if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
+    const key = typeof relPath === "string" ? relPath : String(relPath ?? "");
+    const languageId = astLanguageForPath(key);
+    const source = typeof text === "string" ? text : String(text ?? "");
+    const task = () => this.analyzeLocked(key, source, languageId);
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async getLanguage(languageId) {
+    if (this.languages.has(languageId)) return this.languages.get(languageId);
+    const pending = this.pendingLanguages.get(languageId);
+    if (pending) return pending;
+    const config = LANGUAGE_CONFIGS[languageId];
+    if (!config) return null;
+    const promise = (async () => {
+      await ensureTreeSitter();
+      if (this.closed) throw new Error("AstIndex is closed.");
+      const language = await Language.load(path.join(resolveWasmDirectory(), config.wasm));
+      if (this.closed) {
+        if (typeof language.delete === "function") {
+          try {
+            language.delete();
+          } catch {
+            // ignore disposal errors
+          }
+        }
+        throw new Error("AstIndex is closed.");
+      }
+      this.languages.set(languageId, language);
+      return language;
+    })();
+    this.pendingLanguages.set(languageId, promise);
+    promise.then(
+      () => {
+        if (this.pendingLanguages.get(languageId) === promise) this.pendingLanguages.delete(languageId);
+      },
+      () => {
+        if (this.pendingLanguages.get(languageId) === promise) this.pendingLanguages.delete(languageId);
+      },
+    );
+    return promise;
+  }
+
+  removeCachedEntry(key) {
+    const entry = this.cache.get(key);
+    if (!entry) return;
+    this.cache.delete(key);
+    this.cachedChars = Math.max(0, this.cachedChars - entry.text.length);
+    disposeTree(entry.tree);
+    this.counters.disposals += 1;
+  }
+
+  touchEntry(key, entry) {
+    if (!this.cache.has(key)) return;
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+  }
+
+  evictOverflow() {
+    while (
+      this.cache.size > this.limits.MAX_CACHED_TREES ||
+      this.cachedChars > this.limits.MAX_CACHE_CHARS
+    ) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.removeCachedEntry(oldestKey);
+      this.counters.evictions += 1;
+    }
+  }
+
+  async analyzeLocked(key, source, languageId) {
+    if (this.closed) throw new Error("AstIndex is closed.");
+    if (!languageId || source.length > this.limits.MAX_TEXT_CHARS) {
+      this.removeCachedEntry(key);
+      return null;
+    }
+    await ensureTreeSitter();
+    if (this.closed) throw new Error("AstIndex is closed.");
+    if (!this.parser) this.parser = new Parser();
+    const language = await this.getLanguage(languageId);
+    if (this.closed) throw new Error("AstIndex is closed.");
+    if (!language) return null;
+    this.parser.setLanguage(language);
+
+    const previous = this.cache.get(key) ?? null;
+    let entry = previous;
+    if (entry && entry.languageId !== languageId) {
+      this.removeCachedEntry(key);
+      entry = null;
+    }
+
+    if (entry && entry.text === source) {
+      this.counters.unchangedReuses += 1;
+      this.touchEntry(key, entry);
+      return extractDocument(entry.tree.rootNode, source, key, languageId, this.limits);
+    }
+
+    let tree = null;
+    if (entry && entry.tree) {
+      const edit = computeTextEdit(entry.text, source);
+      const oldTree = entry.tree;
+      this.cache.delete(key);
+      this.cachedChars = Math.max(0, this.cachedChars - entry.text.length);
+      try {
+        oldTree.edit(edit);
+        this.counters.edits += 1;
+        tree = this.parser.parse(source, oldTree);
+      } catch {
+        tree = null;
+      }
+      disposeTree(oldTree);
+      this.counters.disposals += 1;
+      if (tree) {
+        this.counters.parses += 1;
+        this.counters.incrementalParses += 1;
+      }
+      entry = null;
+    } else if (entry) {
+      this.removeCachedEntry(key);
+      entry = null;
+    }
+
+    if (!tree) {
+      this.counters.parses += 1;
+      this.counters.fullParses += 1;
+      tree = this.parser.parse(source);
+    }
+    if (!tree) return null;
+
+    let result;
+    try {
+      result = extractDocument(tree.rootNode, source, key, languageId, this.limits);
+    } catch (error) {
+      disposeTree(tree);
+      this.counters.disposals += 1;
+      throw error;
+    }
+
+    if (source.length <= this.limits.MAX_CACHE_CHARS) {
+      const newEntry = { tree, text: source, languageId };
+      this.cache.set(key, newEntry);
+      this.cachedChars += source.length;
+      this.evictOverflow();
+    } else {
+      disposeTree(tree);
+      this.counters.disposals += 1;
+    }
+    return result;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const entry of this.cache.values()) disposeTree(entry.tree);
+    this.counters.disposals += this.cache.size;
+    this.cache.clear();
+    this.cachedChars = 0;
+    for (const language of this.languages.values()) {
+      if (typeof language.delete === "function") {
+        try {
+          language.delete();
+        } catch {
+          // ignore disposal errors
+        }
+      }
+    }
+    this.languages.clear();
+    this.pendingLanguages.clear();
+    if (this.parser) {
+      try {
+        this.parser.delete();
+      } catch {
+        // ignore disposal errors
+      }
+      this.parser = null;
+    }
+  }
+}

@@ -21,9 +21,20 @@ Or add it to one project's `.mcp.json`:
 ```
 
 Run `npm run setup:skills` in the hub and restart Claude Code. It then gets `get_skills`,
-`list_agents`, `ask_panel`, `ask_gemini`, `ask_deepseek`, `ask_antigravity` and `ask_codex`.
+`find_files`, `find_symbol`, `semantic_search`, `keyword_search`, `hybrid_search`,
+`get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis`,
+`lsp_lookup`, `project_index`, `list_agents`, `ask_panel`, `ask_gemini`, `ask_deepseek`,
+`ask_antigravity` and `ask_codex`.
 Remove it with `claude mcp remove agent-hub --scope user`.
 
 Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
 or panel call except `ask_gemini`. Claude helpers also get a [skills-only](../README.md#mcp-modes)
-MCP registration for independent reads, including in read-only mode.
+MCP registration for independent skill reads and the 11 assigned-workspace lookup tools,
+including in read-only mode.
+
+## Project search
+
+The [project search reference](../docs/project-search.md) includes the full set of lookup tools and examples.
+Full clients can activate a project using `project_index`. Helpers can use the assigned project's index
+for keyword, hybrid, symbol source, dependency, impact and language-service queries. They cannot
+switch projects or change settings. Standalone skills-only connections keep only `get_skills`.

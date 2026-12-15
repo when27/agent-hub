@@ -2,6 +2,17 @@
   "permissions": {
     "allow": [
       "mcp(agent-hub/get_skills)",
+      "mcp(agent-hub/find_files)",
+      "mcp(agent-hub/find_symbol)",
+      "mcp(agent-hub/semantic_search)",
+      "mcp(agent-hub/keyword_search)",
+      "mcp(agent-hub/hybrid_search)",
+      "mcp(agent-hub/find_references)",
+      "mcp(agent-hub/find_callers)",
+      "mcp(agent-hub/find_dependencies)",
+      "mcp(agent-hub/impact_analysis)",
+      "mcp(agent-hub/get_symbol_source)",
+      "mcp(agent-hub/lsp_lookup)",
       "read_file({home})"
     ],
     "deny": [

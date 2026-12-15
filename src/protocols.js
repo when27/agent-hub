@@ -27,12 +27,13 @@ export function workerSupportsReadOnly(agent) {
   return WORKER_READ_ONLY.has(protocolKind(agent));
 }
 
-export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly = false, send, done, fail }) {
+export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly = false, helperEnv, send, done, fail }) {
   const kind = protocolKind(agent);
   // The same mode flags as the one-shot path (agents.config.json modeArgs), when the agent has them.
   const modeFlags = (fallback) => {
     const configured = agent?.modeArgs?.[readOnly ? "read" : "edit"];
-    return (Array.isArray(configured) && configured.length ? configured : fallback).map(hubArgument);
+    return (Array.isArray(configured) && configured.length ? configured : fallback)
+      .map((item) => hubArgument(item, { helperEnv }));
   };
   const ctx = {
     cwd: cwd || process.cwd(), model: model || undefined, sessionId: sessionId || undefined,
@@ -196,7 +197,7 @@ export function agyProblem(result) {
     return `agy ended the turn without a reply${status ? ` (status ${result.status})` : ""}. ` +
       (denied ? `agy denied: ${denied}. ` : "") +
       "In print mode agy refuses tools that need approval (shell commands outside its sandbox, MCP tools other than " +
-      "get_skills, files outside the allowed folders), and that cancels the turn.";
+      "get_skills and the workspace lookup tools, files outside the allowed folders), and that cancels the turn.";
   }
   return null;
 }
@@ -257,7 +258,7 @@ export function agyTurnTracker() {
       return refused.length
         ? `agy stopped after ${[...new Set(refused)].slice(0, 3).join("; ")} was refused or failed, without writing a final answer. ` +
           "In read-only mode shell commands are blocked; in edit mode they run in agy's sandbox. MCP tools other than " +
-          "get_skills and files outside the allowed folders need approval agy cannot get here."
+          "get_skills and the workspace lookup tools, and files outside the allowed folders, need approval agy cannot get here."
         : "agy stopped after a tool call without writing a final answer.";
     },
   };

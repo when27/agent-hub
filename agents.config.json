@@ -60,8 +60,8 @@
       "promptVia": "stdin-json",
       "stdinJson": { "event": "user", "message": { "content": "{prompt}" } },
       "promptNote": {
-        "edit": "You can read files anywhere in the user's home folder except credential stores, and edit files in the workspace. Shell commands run without approval in your terminal sandbox, which can write only inside the workspace and temp folders. MCP tools other than agent-hub get_skills need approval you cannot get, so avoid them.",
-        "read": "You can read files anywhere in the user's home folder except credential stores. Shell commands, edits and MCP tools other than agent-hub get_skills are blocked here, and there is no separate search tool, so read the files you need by path."
+        "edit": "You can read files anywhere in the user's home folder except credential stores, and edit files in the workspace. Shell commands run without approval in your terminal sandbox, which can write only inside the workspace and temp folders. MCP tools other than agent-hub get_skills and the workspace lookup tools need approval you cannot get, so avoid them.",
+        "read": "You can read files anywhere in the user's home folder except credential stores. Shell commands, edits and MCP tools other than agent-hub get_skills and the workspace lookup tools are blocked here. Use the workspace lookup tools (find_files, find_symbol, hybrid_search, keyword_search, semantic_search, get_symbol_source, graph and lsp_lookup tools) and read targeted files by path."
       },
       "notes": "agy 1.5.27. The prompt goes over stdin as one stream-json message, so long prompts avoid the Windows command-line limit. `model` is the default; a call can pass another. List models with `agy models`; `agy usage` shows the quota left (Gemini and Claude/GPT have separate buckets)."
     },
@@ -73,8 +73,8 @@
       "responseFormat": "claude",
       "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}", "{effort}"],
       "modeArgs": {
-        "edit": ["--permission-mode", "acceptEdits", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills"],
-        "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills"]
+        "edit": ["--permission-mode", "acceptEdits", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills", "mcp__agent-hub__find_files", "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__lsp_lookup"],
+        "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills", "mcp__agent-hub__find_files", "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__lsp_lookup"]
       },
       "sessionArgs": ["--resume", "{sessionId}"],
       "modelArgs": ["--model", "{model}"],

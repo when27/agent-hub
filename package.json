@@ -8,6 +8,7 @@
     "agent-hub": "bin/hub.js"
   },
   "scripts": {
+    "setup:embeddings": "node bin/setup-embeddings.js",
     "setup:skills": "node bin/setup-skills.js",
     "setup:gemini": "node bin/setup-gemini.js",
     "start": "node src/server.js",
@@ -20,8 +21,15 @@
     "node": ">=20.3"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "^0.1.3",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "cross-spawn": "^8.0.0",
+    "ignore": "^7.0.17",
+    "onnxruntime-node": "^1.22.0",
+    "tree-sitter-wasms": "^0.1.13",
+    "typescript": "^5.9.3",
+    "vscode-jsonrpc": "^8.2.1",
+    "web-tree-sitter": "^0.25.10",
     "zod": "^4.6.7"
   }
 }

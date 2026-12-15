@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { loadConfig } from "./config.js";
+import { WORKSPACE_ROOT_ENV, loadConfig } from "./config.js";
 import { WorkerPool, liveChildCount } from "./workers.js";
 
 function fixture(t, options = {}) {
@@ -109,6 +109,16 @@ test("a new effort restarts the worker, and the old process is gone before the s
   // Two processes on one session could both write its rollout: the old one must be dead first.
   assert.equal(isAlive(first.pid), false, "the old worker was still running when the new one resumed");
   assert.ok(Date.now() - started >= graceMs - 50, "the new worker did not wait for the old one");
+});
+
+test("a changed assigned workspace root in helper env restarts the worker instead of reusing it", async t => {
+  const { run } = fixture(t);
+  const first = await run("one", { env: { ...process.env, [WORKSPACE_ROOT_ENV]: "/workspace/a" } });
+  const same = await run("two", { sessionId: first.id, env: { ...process.env, [WORKSPACE_ROOT_ENV]: "/workspace/a" } });
+  assert.equal(same.reused, true);
+  const changed = await run("three", { sessionId: first.id, env: { ...process.env, [WORKSPACE_ROOT_ENV]: "/workspace/b" } });
+  assert.equal(changed.reused, false);
+  assert.notEqual(changed.pid, first.pid);
 });
 
 function isAlive(pid) {

@@ -6,12 +6,19 @@ import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
 
-export function hubArgument(value) {
+export function hubArgument(value, { helperEnv } = {}) {
   if (value === "{skillsMcp}") {
+    const env = { AGENT_HUB_MODE: "skills-only", AGENT_HUB_CALLER: "claude" };
+    // Keep non-secret helper context explicit in the inline MCP config, since some MCP clients
+    // start servers with only that env; tokens stay in the inherited process environment.
+    if (helperEnv?.AGENT_HUB_DEPTH) env.AGENT_HUB_DEPTH = helperEnv.AGENT_HUB_DEPTH;
+    if (helperEnv?.[WORKSPACE_ROOT_ENV]) env[WORKSPACE_ROOT_ENV] = helperEnv[WORKSPACE_ROOT_ENV];
+    if (helperEnv?.AGENT_HUB_STATE_DIR) env.AGENT_HUB_STATE_DIR = helperEnv.AGENT_HUB_STATE_DIR;
     return JSON.stringify({ mcpServers: { "agent-hub": {
       command: process.execPath, args: [join(HUB_ROOT, "src", "server.js")],
-      env: { AGENT_HUB_MODE: "skills-only", AGENT_HUB_CALLER: "claude" },
+      env,
     } } });
   }
   if (value.includes("{agySettings")) {
@@ -46,8 +53,8 @@ export function currentCaller() {
 }
 
 /** How many hub hops deep this process is. 0 = started directly by an agent the user is talking to. */
-export function currentDepth() {
-  const n = Number.parseInt(process.env.AGENT_HUB_DEPTH || "0", 10);
+export function currentDepth(env = process.env) {
+  const n = Number.parseInt(env?.AGENT_HUB_DEPTH || "0", 10);
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 

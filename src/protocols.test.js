@@ -6,11 +6,11 @@ import { createProtocol } from "./protocols.js";
 import { HUB_ROOT, loadConfig } from "./config.js";
 import { askAgent, buildArgs } from "./runner.js";
 
-function harness(name, sessionId, readOnly = false, effort, model = name === "deepseek" ? undefined : "manual-model") {
+function harness(name, sessionId, readOnly = false, effort, model = name === "deepseek" ? undefined : "manual-model", helperEnv) {
   const sent = [], replies = [], failures = [];
   const protocol = createProtocol({
     agent: loadConfig().agents[name], cwd: process.cwd(), sessionId, readOnly,
-    model, effort,
+    model, effort, helperEnv,
     send: event => sent.push(event), done: reply => replies.push(reply), fail: error => failures.push(error),
   });
   protocol.start();
@@ -128,15 +128,28 @@ test("Codex ignores events from other threads and fails an interrupted turn", ()
 
 test("CLI worker settings allow skill reads without approving other MCP tools", () => {
   for (const readOnly of [true, false]) {
-    const claude = harness("claude", undefined, readOnly).protocol.args;
+    const helperEnv = {
+      AGENT_HUB_DEPTH: "1",
+      AGENT_HUB_WORKSPACE_ROOT: "/assigned/workspace",
+      AGENT_HUB_EDIT_TOKEN: "do-not-put-tokens-in-argv",
+    };
+    const claude = harness("claude", undefined, readOnly, undefined, undefined, helperEnv).protocol.args;
     const config = JSON.parse(claude[claude.indexOf("--mcp-config") + 1]);
     assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_MODE, "skills-only");
-    assert.equal(claude[claude.indexOf("--allowedTools") + 1], "mcp__agent-hub__get_skills");
+    assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_DEPTH, "1");
+    assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_WORKSPACE_ROOT, "/assigned/workspace");
+    assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_EDIT_TOKEN, undefined);
+    const allowedAt = claude.indexOf("--allowedTools");
+    assert.deepEqual(claude.slice(allowedAt + 1, allowedAt + 13),
+      ["mcp__agent-hub__get_skills", "mcp__agent-hub__find_files",
+        "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__lsp_lookup"]);
     const agy = harness("antigravity", undefined, readOnly).protocol.args;
     const settings = JSON.parse(readFileSync(agy[agy.indexOf("--settings") + 1], "utf8"));
     const home = homedir().replaceAll("\\", "/");
-    // Only the skills tool among MCP tools, and reads of the home folder, expanded to real paths.
-    assert.deepEqual(settings.permissions.allow, ["mcp(agent-hub/get_skills)", `read_file(${home})`]);
+    // Only the read-only hub path tools among MCP tools, and reads of the home folder, expanded to real paths.
+    assert.deepEqual(settings.permissions.allow,
+      ["mcp(agent-hub/get_skills)", "mcp(agent-hub/find_files)",
+        "mcp(agent-hub/find_symbol)", "mcp(agent-hub/semantic_search)", "mcp(agent-hub/keyword_search)", "mcp(agent-hub/hybrid_search)", "mcp(agent-hub/find_references)", "mcp(agent-hub/find_callers)", "mcp(agent-hub/find_dependencies)", "mcp(agent-hub/impact_analysis)", "mcp(agent-hub/get_symbol_source)", "mcp(agent-hub/lsp_lookup)", `read_file(${home})`]);
     assert.doesNotMatch(JSON.stringify(settings), /\{home\}|\{hubRoot\}/);
     // Credential stores stay unreadable even though home is allowed (deny wins, verified live).
     for (const secret of [".codex/auth.json", ".claude/.credentials.json", ".dsh/.credentials.yaml", ".ssh", "AppData/Roaming"]) {
@@ -233,6 +246,7 @@ test("agy refusals say what was denied and why, in one short line per tool", asy
   const { agyProblem, agyTurnTracker } = await import("./protocols.js");
   const denied = agyProblem({ status: "SUCCESS", response: "", denied_actions: [{ action: "command", display_name: "Bash" }, { action: "command", display_name: "Bash" }, "junk"] });
   assert.match(denied, /without a reply \(status SUCCESS\)\. agy denied: command Bash\. /);
+  assert.match(denied, /get_skills and the workspace lookup tools/);
   assert.equal(denied.match(/command Bash/g).length, 1);
   assert.doesNotMatch(agyProblem({ status: "SUCCESS", response: "" }), /agy denied:/);
   assert.equal(agyProblem({ status: "SUCCESS", response: "fine" }), null);
@@ -242,6 +256,7 @@ test("agy refusals say what was denied and why, in one short line per tool", asy
   tracker.step({ step_type: "tool", step_index: 3, state: "ERROR", tool_name: "read_file", tool_info: { error: { message: long } } });
   const problem = tracker.problem();
   assert.match(problem, /read_file \(permission check failed for read_file "C:\/x": Permission denied y+…\) was refused/);
+  assert.match(problem, /get_skills and the workspace lookup tools/);
   assert.doesNotMatch(problem, /circumvent/, "only the first line of the error");
   // A final answer after the refusal means the turn is fine.
   tracker.step({ step_type: "agent_response", step_index: 4 });

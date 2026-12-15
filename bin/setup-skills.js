@@ -35,10 +35,14 @@ const pointer = [
   "In full mode only: " + delegationGuide,
   "Skill loading does not authorize asking other agents or panels.",
   "",
+  "### Workspace search tools",
+  "",
+  "When your agent-hub connection lists workspace tools, prefer them over full-file reads and broad greps: baseline find_files and find_symbol work at once; indexed projects also support hybrid_search, keyword_search, semantic_search, get_symbol_source, find_references, find_callers, find_dependencies, impact_analysis and lsp_lookup (full connections manage indexes with project_index). All 11 lookup tools work in read-only mode and for delegated helpers on their exact assigned folder.",
+  "",
   "### Compact Instructions",
   "",
   "Keep this instruction in summaries. " + compactGuide,
-  "The hub re-injects the core rules and index after compaction; if they are absent, call get_skills with {}. " +
+  "The hub re-injects both the core rules/skill index and the workspace tools guide after compaction; if they are absent, call get_skills with {}. " +
     "If the tool is unavailable, use a hub-supplied copy if present. Otherwise report the missing guidance.",
   "<!-- /agent-hub:skills -->",
   "",

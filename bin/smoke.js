@@ -18,7 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT, commandExists, currentDepth, hubEnv, loadConfig } from "../src/config.js";
-import { HubRefusal, LOCK_DIR, LOG_DIR, askAgent, supportsReadOnly } from "../src/runner.js";
+import { HubRefusal, LOCK_DIR, askAgent, supportsReadOnly } from "../src/runner.js";
 import { WorkerPool, killAllChildren } from "../src/workers.js";
 import { canonical, isAlive, takeEditLock } from "../src/locks.js";
 
@@ -227,26 +227,30 @@ async function timeoutCheck() {
 }
 
 async function nestedCheck() {
-  await check("nested: a Codex helper can see only get_skills on its hub", async () => {
+  await check("nested: a Codex helper sees only read-only hub tools on its hub", async () => {
     if (!agents.includes("codex")) throw new Skip("codex not selected");
     const { dir } = workspace("nested");
     const answer = await askAgent(config, "codex", {
       cwd: dir, scope: `smoke-${runId}-nested`, readOnly: true, fresh: true, timeoutSec,
       prompt: "List only the tool names exposed by the agent-hub MCP server. Call its get_skills tool with {} and append every skill name listed in its skill index. Do nothing else.",
     });
-    if (!/get_skills/.test(answer) || !/programming-principles/.test(answer) || /ask_|list_agents/.test(answer)) {
-      throw new Error("Unexpected nested tool list or programming-principles missing from the skill index");
+    if (!/get_skills/.test(answer) || !/find_files/.test(answer) || !/find_symbol/.test(answer) ||
+        !/semantic_search/.test(answer) || !/programming-principles/.test(answer) ||
+        /project_index|ask_|list_agents/.test(answer)) {
+      throw new Error("Unexpected nested tool list, missing workspace lookup tools, or programming-principles missing from the skill index");
     }
-    return "skills-only";
+    return "skills and workspace lookup only";
   });
 }
 
 async function mcpChecks() {
   const { dir, token } = workspace("mcp");
+  writeFileSync(join(dir, "sample-index.js"), "export function smokeIndexSymbol() {\n  return 1;\n}\n");
+  const stateDir = join(root, "mcp-state");
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(HUB_ROOT, "src", "server.js")],
-    env: { ...hubEnv(), AGENT_HUB_CALLER: "smoke", AGENT_HUB_PROGRESS_MS: "2000" },
+    env: { ...hubEnv(), AGENT_HUB_CALLER: "smoke", AGENT_HUB_STATE_DIR: stateDir, AGENT_HUB_PROGRESS_MS: "2000" },
     cwd: dir,
     stderr: "ignore",
   });
@@ -259,12 +263,34 @@ async function mcpChecks() {
     await check("mcp: tools are listed with their options", async () => {
       const { tools } = await client.listTools();
       const names = tools.map((t) => t.name);
-      const expected = ["get_skills", "list_agents", "ask_panel", ...agents.map((a) => `ask_${a}`)];
+      const expected = ["get_skills", "find_files", "find_symbol", "semantic_search", "project_index",
+        "keyword_search", "hybrid_search", "find_references", "find_callers", "find_dependencies", "impact_analysis", "get_symbol_source", "lsp_lookup",
+        "list_agents", "ask_panel", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);
       const noReadOnly = agents.filter((a) => supportsReadOnly(config.agents[a]) && !tools.find((t) => t.name === `ask_${a}`)?.inputSchema?.properties?.read_only);
       if (noReadOnly.length) throw new Error(`no read_only option on: ${noReadOnly.join(", ")}`);
       return names.join(", ");
+    });
+
+    await check("mcp: project_index activates, refreshes and deactivates a project", async () => {
+      const statusBefore = text(await client.callTool({ name: "project_index", arguments: { action: "status" } }));
+      if (!/No active project/.test(statusBefore)) throw new Error(clip(statusBefore, 200));
+      const activated = await client.callTool({ name: "project_index", arguments: { action: "activate", path: "." } });
+      if (activated.isError || !/Active project/.test(text(activated))) throw new Error(clip(text(activated), 300));
+      const found = await client.callTool({ name: "find_files", arguments: { query: "sample-index" } });
+      if (!/sample-index\.js/.test(text(found))) throw new Error(clip(text(found), 200));
+      const symbol = await client.callTool({ name: "find_symbol", arguments: { name: "smokeIndexSymbol" } });
+      if (!/sample-index\.js:\d+:\d+ function smokeIndexSymbol/.test(text(symbol))) {
+        throw new Error(clip(text(symbol), 300));
+      }
+      const refreshed = await client.callTool({ name: "project_index", arguments: { action: "refresh" } });
+      if (refreshed.isError || !/Files: 2/.test(text(refreshed))) throw new Error(clip(text(refreshed), 300));
+      const deactivated = await client.callTool({ name: "project_index", arguments: { action: "deactivate" } });
+      if (deactivated.isError) throw new Error(clip(text(deactivated), 300));
+      const statusAfter = text(await client.callTool({ name: "project_index", arguments: { action: "status" } }));
+      if (!/No active project/.test(statusAfter)) throw new Error(clip(statusAfter, 200));
+      return "status, activate, find_files, find_symbol, refresh, deactivate";
     });
 
     await check("mcp: read-only call reports progress while it works", async () => {
@@ -313,12 +339,12 @@ async function mcpChecks() {
       let entry;
       for (let i = 0; i < 60 && !entry; i++) {
         await delay(500);
-        const lines = readFileSync(join(LOG_DIR, "calls.jsonl"), "utf8").trim().split("\n").slice(-50);
+        const lines = readFileSync(join(stateDir, "logs", "calls.jsonl"), "utf8").trim().split("\n").slice(-50);
         entry = lines.map((l) => { try { return JSON.parse(l); } catch { return {}; } })
           .find((e) => e.caller === "smoke" && e.agent === pick && e.at >= since && e.cancelled);
       }
       if (!entry) {
-        const last = readFileSync(join(LOG_DIR, "calls.jsonl"), "utf8").trim().split("\n").slice(-50)
+        const last = readFileSync(join(stateDir, "logs", "calls.jsonl"), "utf8").trim().split("\n").slice(-50)
           .map((l) => { try { return JSON.parse(l); } catch { return {}; } }).filter((e) => e.caller === "smoke" && e.agent === pick).at(-1);
         throw new Error(`no cancelled call in the log within 30 s (since ${since}; last ${pick} entry: ${last ? `${last.at}, cancelled ${Boolean(last.cancelled)}` : "none"})`);
       }

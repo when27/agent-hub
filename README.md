@@ -19,6 +19,10 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 ## Features
 
 - **Shared skills.** [One folder](skills/) gives every client short core rules and an index of skills; agents load a skill's text through [get_skills](#shared-skills) only when the task calls for it.
+- **[Project search](docs/project-search.md).** Tree-sitter, BM25, HNSW, hybrid ranking, dependency graphs and a local TypeScript language service share one project database. `find_files` searches safe relative source paths, `find_symbol` finds
+  JS/TS, Python and common-language symbols with locations, and opt-in local embeddings power
+  `semantic_search`. Full clients manage persisted per-project indexes with `project_index`; helpers
+  can query the existing index for their assigned workspace. Explicit skills-only connections stay skills-only.
 - **Agent-to-agent tools.** `ask_claude`, `ask_codex`, `ask_antigravity`, `ask_deepseek` and `ask_gemini`, plus
   `list_agents`. An agent is never offered a tool for itself.
 - **Panels.** `ask_panel` asks several agents the same question at once and returns their answers side by side.
@@ -44,6 +48,8 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 | `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
 | `npm test` | Offline tests with fake agents | No |
 | `npm run smoke` | About 20 real calls checking everything end to end | **Yes** |
+| `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
+| `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
 | `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
 
@@ -57,13 +63,15 @@ conversations and locks stay on each machine.
 
 ### 1. Get the hub
 
-Install [Node.js](https://nodejs.org) 20.3 or newer and Git, then:
+Install [Node.js](https://nodejs.org) 24+ (20.3+ works for baseline `find_files`, `find_symbol` and skills; persisted `project_index` databases with Tree-sitter AST, FTS5, code graph, HNSW and local TypeScript LSP require Node 24+) and Git, then:
 
 ```powershell
 git clone https://github.com/when27/agent-hub.git
 cd agent-hub
-npm install
+npm ci
 ```
+
+`npm ci` installs the pinned Tree-sitter parser, WASM grammars, TypeScript language service, JSON-RPC runtime and ONNX/tokenizer dependencies.
 
 ### 2. Install and sign in to the agents
 
@@ -100,7 +108,8 @@ clone (forward slashes work on Windows). Each registration sets `AGENT_HUB_CALLE
 | DeepSeek Harness desktop app | `insert:` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | [deepseek-harness.md](examples/deepseek-harness.md) |
 
 Codex passes only listed variables to MCP servers, so keep the `env_vars` line from
-[codex.md](examples/codex.md). Without it, depth, read-only and the edit lock stop working through Codex.
+[codex.md](examples/codex.md). Without it, depth, read-only, the edit lock and the helper
+workspace lookup root stop working through Codex.
 
 ### 4. Install shared skill instructions
 
@@ -122,7 +131,14 @@ Codex skips untrusted hooks. Review any hook prompts in the other clients too.
 Run `npm run setup:gemini` and replace `GEMINI_API_KEY` in the new `local/.env`. Keys never go in Git.
 See [Gemini API reader](#gemini-api-reader).
 
-### 6. Restart and check
+### 6. Set up local embeddings (optional)
+
+Run `npm run setup:embeddings` once to download and verify the local MiniLM model (`Xenova/all-MiniLM-L6-v2`)
+for `semantic_search` and semantic hybrid ranking. See [local model setup](examples/local-embeddings.md) for
+checksums and offline installation. Without it, baseline lookup, Tree-sitter AST, BM25 keyword search,
+code graph and TypeScript LSP still work offline.
+
+### 7. Restart and check
 
 Restart every app you registered: each one starts its own copy of the hub when it starts, and loads new
 hub code only then. Then:
@@ -136,6 +152,16 @@ npm run smoke -- --quick
 `list` should show every installed agent as callable. `npm test` is free. The quick smoke test makes about 13
 short real calls with all four agents.
 
+### Upgrading
+
+When pulling new updates (such as the project search, AST, graph, FTS5, HNSW and LSP tools):
+
+1. Run `npm ci` in `agent-hub` on Node 24+ to install pinned dependencies (`web-tree-sitter`, `tree-sitter-wasms`, `typescript`, `vscode-jsonrpc`, `onnxruntime-node`).
+2. Run `npm run setup:embeddings` (optional) if you want local neural embeddings.
+3. Run `npm run setup:skills` to refresh the global instruction blocks and hook registrations across installed clients.
+4. For Codex, ensure `AGENT_HUB_WORKSPACE_ROOT` and `AGENT_HUB_STATE_DIR` are in `env_vars` (see [examples/codex.md](examples/codex.md)).
+5. Restart every registered MCP client, then activate a project with `project_index {"action":"activate","path":"."}` (optionally adding `"embeddings":true` or `"features":{"lsp":true}`).
+
 ## Using it
 
 ### MCP modes
@@ -145,13 +171,18 @@ Restart existing clients after upgrading. No second hub registration is needed.
 
 | Mode | When used | Tools |
 | --- | --- | --- |
-| `full` | Default for interactive sessions at depth zero | `get_skills`, `list_agents`, eligible `ask_<agent>` tools and `ask_panel` |
-| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | Only `get_skills` |
+| `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](docs/project-search.md), `project_index`, `list_agents`, eligible `ask_<agent>` tools and `ask_panel` |
+| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](docs/project-search.md) |
 
 To give a standalone client just skill access, add `"AGENT_HUB_MODE": "skills-only"` to
 its MCP server environment. Unknown modes stop startup. A positive `AGENT_HUB_DEPTH` always
 selects skills-only, even if the client explicitly sets `full`. Skills-only skips agent
 configuration, worker pools and the Gemini reader. It cannot call a helper or panel.
+Only a hub-started helper (depth above zero) with `AGENT_HUB_WORKSPACE_ROOT` assigned by the
+hub gets the [workspace lookup tools](docs/project-search.md) alongside `get_skills`, and those tools are
+restricted to the assigned folder. Helpers never get `project_index` management tools. A deliberate
+skills-only registration at depth zero never gets workspace lookup tools, even if a root variable
+happens to be present.
 This restriction applies to the MCP connection. It does not restrict separate shell
 commands or other servers. Clients must preserve the supplied mode or depth.
 
@@ -205,8 +236,9 @@ After compaction the header changes to `[agent-hub skills] Context was compacted
 agent that skill text it loaded is gone and to reload the skills its summary lists.
 
 Inside a helper the hub started (`AGENT_HUB_DEPTH` above zero), the helper's own startup and resume
-hooks stay quiet, because its prompt already carries the index; it still gets the compaction
-notice, unless `includeSharedSkills` is off for that call (`AGENT_HUB_SHARED_SKILLS=0`).
+hooks stay quiet, because its prompt already carries the index; after compaction, it still gets the
+compaction notice (when `includeSharedSkills` is off via `AGENT_HUB_SHARED_SKILLS=0`, it still gets
+the workspace tools compaction guide if an assigned workspace root is present).
 
 Antigravity exposes no dedicated compaction event. The hook scans the last 256 KiB of the local
 transcript for a completed CHECKPOINT and writes an empty deduplication marker under
@@ -269,13 +301,102 @@ panels, only CLI helpers receive skill text. `ask_gemini` has no `skills` parame
 API reader cannot call `get_skills`, so it gets the **core rules only** (no index, no skill text,
 no floor). Avoid pasting skill content into the prompt if it should stay out of the reader's context.
 
-| Helper | Can it load more skills through MCP? |
+| Helper | Can it use the hub's skills and path lookup through MCP? |
 | --- | --- |
-| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH`. |
-| Claude Code | Both modes receive a skills-only registration and allow `get_skills`. Read-only also uses strict MCP configuration. |
-| Antigravity | Uses the installed hub registration. Both print-mode settings allow the skill tool. |
-| DeepSeek | The hub adds a skills-only MCP client to the headless and ACP profiles for the duration of the call. |
+| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH` and `AGENT_HUB_WORKSPACE_ROOT`. |
+| Claude Code | Both modes receive a skills-only registration and allow `get_skills` and the [workspace lookup tools](docs/project-search.md). Read-only also uses strict MCP configuration. |
+| Antigravity | Uses the installed hub registration. Both print-mode settings allow `get_skills` and the [workspace lookup tools](docs/project-search.md). |
+| DeepSeek | The hub adds a skills-only MCP client to the headless and ACP profiles for the duration of the call; workspace lookup tools are scoped to the call's workspace. |
 | Gemini API reader | Its tool set only supports file listing, reading, and search. |
+
+### Workspace lookup and persisted project indexes
+
+See [Project search](docs/project-search.md) for the complete tool reference, examples, feature switches, privacy boundaries and troubleshooting. See [AST and graph indexing](docs/ast-graph.md) for syntax and dependency analysis.
+
+Use Node 24 for persisted indexes. Run `npm run setup:embeddings` once on machines that need semantic
+search. See [local model setup](examples/local-embeddings.md) for checksums and offline installation.
+
+For example, start the hub in the parent of `agent-hub` and make these MCP calls in order. Use
+`"path":"."` when the hub already starts in the repository.
+
+```text
+project_index   {"action":"list"}
+project_index   {"action":"activate","path":"agent-hub","embeddings":true}
+find_symbol     {"name":"embedTexts"}
+semantic_search {"query":"create a vector using a local tokenizer and neural model"}
+project_index   {"action":"status"}
+project_index   {"action":"refresh"}
+project_index   {"action":"deactivate"}
+```
+
+Activation is per connection. Activate a different project to switch, or reactivate the same one
+after a restart to reuse its database. Other connections retain their own selections. A read-only
+worker can query existing vectors for its assigned project. Changed files need a writer refresh
+before new semantic matches appear. Where a parent folder supplies ignore rules, workers only see
+paths admitted by the last full refresh. Run `project_index` with `{"action":"refresh"}` after
+changing those rules or adding files there.
+
+`find_files` searches an in-memory index of safe **relative source file paths**. `find_symbol`
+extracts bounded symbol metadata with 1-based `line:column` locations for JS/TS, Python, Go, Rust,
+Java/Kotlin/Scala, C#, C/C++, Ruby, PHP, Swift, Dart and other common languages. Both return compact
+text and never source contents. They are lazily built and bounded (5000 files, 20000 directory entries,
+depth 12, an output character cap, and a symbol-per-file cap).
+
+On a full MCP connection, `project_index` manages a central persisted SQLite cache per canonical
+project root under `local/indexes/<hash>/index.sqlite` (or under `AGENT_HUB_STATE_DIR` when set). Only
+file metadata, symbols, AST relationships (`analysis`), contentless FTS5 token digests (`passages`/`terms`),
+chunk line ranges, embedding vectors and optional HNSW topology (`vector_graph`) are stored; raw source text is never
+persisted. `activate` selects a relative subfolder inside the trusted startup folder (for example
+`{"action":"activate","path":"agent-hub"}`) and switches `find_files`, `find_symbol` and
+`semantic_search` for this connection to that project. Paths outside the startup folder, traversal
+segments, links/junctions and blocked private/cache folders are refused. `deactivate` closes the
+database, releases cached vectors and the embedding model, and keeps the disk cache; switching between
+projects uses the same lifecycle. Inactive `find_files` keeps its original startup-folder behavior.
+
+Refreshes are incremental across restarts: validated safe files whose size and timestamps did not
+change reuse their persisted symbols and vectors, while changed, removed and newly ignored paths are
+detected and updated in one atomic transaction. Queries revalidate paths and scope even against a
+stale or tampered database, and a mismatched root identity fails closed until refreshed.
+
+Local neural embeddings are **opt-in** via `project_index` `activate` or `refresh` with `"embeddings": true` (or
+`AGENT_HUB_LOCAL_EMBEDDINGS=1`). The supplied local module returns normalized vectors with no external
+API; file-level and line-range chunk vectors are normalized again, stored in SQLite and ranked by
+cosine similarity. Helpers can query an already built index for their exact assigned root but cannot
+activate, refresh or manage projects. The `node:sqlite` module is loaded lazily only when a persisted
+project index is used, so baseline lookup tools still work on Node 20. The default vector budget is
+2,500 per project. Semantic search compares the query against stored vectors in memory. It is best
+suited to focused projects. Activated projects use Tree-sitter for supported languages. Baseline and unsupported languages use pattern-based extraction and may miss complex declarations.
+
+The following parameters apply to `find_files`.
+
+| Argument | Meaning |
+| --- | --- |
+| `query` | Required partial or fuzzy relative path, up to 200 characters. Use spaces for multiple terms, e.g. `src runner`. |
+| `limit` | Optional result cap, 1 to 50 (default 20). |
+| `refresh` | Optional boolean. `true` forces a full rescan now. |
+
+Results are compact text: ranked relative paths, one per line (narrower matches, basename/segment
+prefixes and contiguous partials rank above fuzzy subsequences). A short footer appears only when
+results or the index were bounded; no-match text repeats the query. Matching is read-only and
+accepts no `cwd`, root or path argument: primary full-mode servers index their process working
+folder; hub helpers index only the canonical folder the hub assigned to that call via
+`AGENT_HUB_WORKSPACE_ROOT`. Explicit skills-only connections keep only `get_skills`, and the
+Gemini API reader keeps its own tools and permissions unchanged.
+
+The index reuses the Gemini reader's safe source-path filters and additionally respects
+`.gitignore` files (including nested files, `**`, directory patterns and `!` negation). It skips
+links/junctions, hidden entries, sensitive/credential names, blocked private/generated/vendor
+directories and non-source extensions. Safe source paths are rechecked so links and aliases never
+escape the trusted root.
+
+Invalidation is automatic: each call checks the root folder's identity and metadata (refreshing
+immediately if the root folder changed), and after the short freshness window validates cached
+folders and `.gitignore` files, reusing unchanged folders and rescanning changed ones (incremental
+refresh). `refresh: true` clears that cache and rescans from scratch. If the root disappears,
+changes identity, or becomes unreadable, `find_files` fails closed with an error instead of
+returning stale paths.
+
+A compact `[agent-hub workspace tools]` guide (listing all tools, benefits, and when/how to use them) is automatically injected into MCP `instructions`, helper prompts (both edit and read-only modes, even when `includeSharedSkills` is disabled), lifecycle hooks (startup, resume, and compaction across Codex, Claude Code, and Antigravity checkpoints), and DeepSeek Desktop runtime context (`dsh/skills.js`), with a concise fallback summary in `npm run setup:skills`. Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
 
 ### From your agent
 
@@ -284,6 +405,14 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | Tool | Does |
 | --- | --- |
 | `get_skills` | `{}`: core rules and the skill index. `names`: those skills' full text |
+| `find_files` | `{"query":"..."}`: compact ranked relative source paths. Optional `limit` (default 20, max 50) and `refresh` (force a full rescan). No file contents, and no `cwd` argument. |
+| `find_symbol` | `{"name":"..."}`: compact symbol locations (`path:line:column kind name`). Optional `kind`, `limit` (default 20, max 50) and `refresh`. No file contents. |
+| `semantic_search` | `{"query":"..."}`: ranked paths with line ranges and cosine scores from opt-in local embeddings. Optional `limit` (default 10, max 50) and `refresh`. No file contents. |
+| `keyword_search`, `hybrid_search` | BM25 keyword lookup and multi-method ranking by `query`. |
+| `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports and the possible effects of a change. |
+| `get_symbol_source` | Return bounded source for a live declaration by `symbol` and optional `path` (all 11 lookup tools work in read-only mode and for workers). |
+| `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
+| `project_index` | Full connections only: `status`, `list`, `activate` (optional relative `path`), `refresh` (activate and refresh optionally set `features` and `embeddings`), `deactivate`. |
 | `list_agents` | Shows who can be called from here, and why not |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
@@ -518,7 +647,7 @@ become real paths in `local/agy/`). Every row below was checked with live `agy` 
 | Credential stores | Denied to agy's file tools: `.ssh`, `.aws`, `.azure`, `.config`, `.docker`, `.kube`, `.gnupg`, `.git-credentials`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.terraform.d`, Cargo, Maven and Gradle credentials, `.claude.json`, `.claude/.credentials.json`, `.codex/auth.json`, `.dsh/.credentials.yaml`, `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, all of `AppData/Roaming` and `AppData/LocalLow`, the Google, Microsoft, Brave, Mozilla and Store-app folders under `AppData/Local`, and the hub's `local/` (Gemini key). A deny beats the home-folder allow. **Shell commands are not covered** (see below). | Same, and there is no shell |
 | Edit files | The workspace | Denied |
 | Shell commands | Run without approval inside agy's terminal sandbox (`--sandbox` with `toolPermission: proceed-in-sandbox`), which can write only to the workspace and temp folders: a write to `Documents` fails with `EPERM` | Denied |
-| MCP tools | `agent-hub get_skills` only | Same |
+| MCP tools | `agent-hub` `get_skills` and the [workspace lookup tools](docs/project-search.md) only (assigned workspace for lookup) | Same |
 
 Notes from testing: `command(...)` allow rules match only the exact command line (`command(node)` does not allow
 `node --version`), which is why edit mode uses the sandbox instead of a command list. Sandboxed commands can still
@@ -526,8 +655,10 @@ Notes from testing: `command(...)` allow rules match only the exact command line
 file tools, not its shell. agy's sandbox does block network access (tested: `curl` inside it could not resolve a
 host the machine itself reached), which limits what a misled command could send out. Still prefer read-only
 calls for untrusted repositories. Other files under your home folder that hold secrets, such as a repository's
-`.env`, are readable unless you add a deny rule for them to the templates in [agy/](agy/). Read-only Antigravity has no search tool besides reading files, because its search
-would go through the shell.
+`.env`, are readable unless you add a deny rule for them to the templates in [agy/](agy/). All 11
+read-only [workspace lookup tools](docs/project-search.md) (`find_files`, `find_symbol`, `keyword_search`,
+`hybrid_search`, `semantic_search`, `get_symbol_source`, code graph and `lsp_lookup`) are allowed in
+read-only Antigravity without using a shell.
 
 When `agy` still refuses something, it sometimes cancels the turn and sometimes reports success with only the
 sentence it wrote before the tool ran. The hub treats both as failures and says what was refused and why: the
@@ -557,9 +688,10 @@ agents it makes about 20 short calls. For each agent on PATH:
 - an editing request creates the file and leaves no folder lock behind.
 
 Then, once: a second editor on a locked folder is refused before anything runs; a timed-out call stops every
-process in the agent's tree; a read-only Codex helper sees only `get_skills` on its hub;
-and over MCP (a real client starting `src/server.js`) the tools are listed with their options, a
-read-only call sends progress, a two-agent panel answers, and a cancelled call stops its worker.
+process in the agent's tree; a read-only Codex helper sees only `get_skills` and the assigned-workspace
+[workspace lookup tools](docs/project-search.md) on its hub; and over MCP (a real client starting
+`src/server.js`) the tools are listed with their options, `project_index` activates/refreshes/deactivates
+a project, a read-only call sends progress, a two-agent panel answers, and a cancelled call stops its worker.
 
 Options: `--agents codex,claude`, `--quick` (one answer and one write check per agent), `--only
 agents,lock,timeout,nested,mcp`, `--keep` (keep the temporary folders), `--timeout <sec>`. The exit code is 1
@@ -582,8 +714,9 @@ The default model is `gemini-3.5-flash-lite`; `gemini-3.1-flash-lite` is the oth
 `--model`). The reader can list source files, search text and read line ranges. It cannot run commands or edit
 files. Queries and the excerpts it reads go to Google. File filters skip hidden files, known credential files,
 links and generated folders, but cannot catch every secret inside source, so only point it at code you can
-share. An MCP connection keeps recent chats in memory; CLI calls start fresh. The reader never switches to a
-subscription agent on its own.
+share. The workspace path/symbol/embedding indexes reuse these source filters and also respect
+`.gitignore`; the reader keeps its own tools, live checks and permissions unchanged. An MCP connection keeps recent
+chats in memory; CLI calls start fresh. The reader never switches to a subscription agent on its own.
 
 Each call may take up to `agents.gemini.maxSteps` model turns (default 25, at most 50), where one turn can make
 up to six file reads or searches. Every turn resends the conversation so far, so later turns cost more. The last
@@ -629,7 +762,7 @@ Top level:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `includeSharedSkills` | true in this checkout | Include the core rules, the index and preloaded skill text in helper prompts. If false or absent, the hub rejects explicit skill selections, omits the shared block, ignores `helperSkills`, and tells the helper's own hooks to stay quiet. |
+| `includeSharedSkills` | true in this checkout | Include the core rules, the index and preloaded skill text in helper prompts. If false or absent, the hub rejects explicit skill selections, omits the shared block, ignores `helperSkills`, and keeps skill hooks quiet (compaction hooks still re-inject the workspace tools guide when an assigned workspace root is present). |
 | `helperSkills` | `{"edit":["programming-principles"],"read":[]}` | Skills [preloaded](#skills-for-delegated-helpers) for every CLI helper in that mode, on top of the caller's picks. Not used for the Gemini reader. |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine |
@@ -651,8 +784,10 @@ Environment variables:
 | `AGENT_HUB_SCOPE`, `AGENT_HUB_PARENT_CALL` | the hub, for helpers | Conversation scope and the call that started the helper |
 | `AGENT_HUB_READ_ONLY` | the hub, for helpers | `1` when the helper was started read-only |
 | `AGENT_HUB_EDIT_TOKEN` | the hub, for helpers | Edit-lock tokens of the editing calls above |
+| `AGENT_HUB_WORKSPACE_ROOT` | the hub, for helpers | Canonical folder assigned to that helper call; scopes its [workspace lookup tools](docs/project-search.md). Honored only at depth above zero, never as a tool argument |
 | `AGENT_HUB_CONFIG` | you | Use another config file |
-| `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/` and `locks/` somewhere else |
+| `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/` and `local/indexes/` somewhere else |
+| `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
 
@@ -677,7 +812,9 @@ Restart the app afterwards.
 
 | Path | Contents |
 | --- | --- |
-| `src/server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
+| `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
+| `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
+| `src/local-embeddings.js`, `src/embedding-model.js`, `bin/setup-embeddings.js` | Offline inference and model verification |
 | `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
 | `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
 | `src/skills.js`, `bin/setup-skills.js` | Skill reader and client instruction installer |
@@ -696,7 +833,7 @@ Restart the app afterwards.
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
 | `examples/` | Registration for each app |
-| `logs/`, `run/`, `locks/`, `local/` | Per-machine state, not in Git |
+| `logs/`, `run/`, `locks/`, `local/` (including `local/indexes/`) | Per-machine state, not in Git |
 
 ## Known gaps
 
@@ -704,8 +841,8 @@ Restart the app afterwards.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).
 - **Foreign MCP servers.** Read-only cannot stop MCP servers configured inside Codex or DeepSeek from writing.
-  Antigravity refuses every MCP tool except `get_skills` in print mode (not verified: whether grants in your
-  global agy settings add to the hub's settings file).
+  Antigravity refuses every MCP tool except `get_skills` and the [workspace lookup tools](docs/project-search.md)
+  in print mode (not verified: whether grants in your global agy settings add to the hub's settings file).
 - **DeepSeek read-only workers.** dsh's ACP profile has no permission modes, so read-only DeepSeek calls start a
   fresh process each time.
 - **Routing is manual.** Tool descriptions don't say which agent suits which task; you choose the helper.

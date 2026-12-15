@@ -42,8 +42,30 @@ test("a helper's own hooks stay quiet at startup and resume but still give the r
   assert.match(compact, /Context was compacted/);
   assert.match(compact, /Use this hub for skills only\./);
   assert.doesNotMatch(compact, /skills array/);
-  // Shared skills off for this helper: nothing, even after compaction.
+  assert.doesNotMatch(compact, /\[agent-hub workspace tools\]/);
+  // Shared skills off for this helper without an assigned workspace: nothing, even after compaction.
   assert.deepEqual(runHook({ source: "compact" }, { ...helper, AGENT_HUB_SHARED_SKILLS: "0" }), {});
+  // With an assigned workspace root (even in read-only mode), compaction keeps the 11-tool guide without project_index.
+  const root = mkdtempSync(join(tmpdir(), "hub-hook-root-"));
+  try {
+    const withWs = { ...helper, AGENT_HUB_READ_ONLY: "1", AGENT_HUB_WORKSPACE_ROOT: root };
+    assert.deepEqual(runHook({ source: "startup" }, withWs), {});
+    const withSkillsAndWs = runHook({ source: "compact" }, withWs).hookSpecificOutput.additionalContext;
+    assertIndexOnly(withSkillsAndWs);
+    assert.match(withSkillsAndWs, /\[agent-hub workspace tools\]/);
+    assert.match(withSkillsAndWs, /lsp_lookup/);
+    assert.doesNotMatch(withSkillsAndWs, /project_index/);
+    const wsOnly = runHook({ source: "compact" }, { ...withWs, AGENT_HUB_SHARED_SKILLS: "0" }).hookSpecificOutput.additionalContext;
+    assert.match(wsOnly, /\[agent-hub workspace tools\] Context was compacted/);
+    assert.doesNotMatch(wsOnly, /\[agent-hub workspace tools\] Context was compacted.*\[agent-hub workspace tools\]/s);
+    assert.match(wsOnly, /find_files.*impact_analysis.*lsp_lookup/s);
+    assert.doesNotMatch(wsOnly, /project_index|Skill index|programming-principles/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Standalone skills-only never gets workspace tools even if AGENT_HUB_WORKSPACE_ROOT is set.
+  const standalone = runHook({ source: "startup" }, { AGENT_HUB_MODE: "skills-only", AGENT_HUB_DEPTH: "0", AGENT_HUB_WORKSPACE_ROOT: HUB_ROOT }).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(standalone, /\[agent-hub workspace tools\]/);
   // Antigravity helper startup is quiet too.
   withEnv(helper, () => assert.deepEqual(hookOutput({ hookEventName: "SessionStart" }), {}));
 });
@@ -64,6 +86,7 @@ test("Codex and Claude get the index on startup and a reload notice after compac
     assert.equal(output.hookEventName, "SessionStart");
     assertIndexOnly(output.additionalContext);
     assert.match(output.additionalContext, /skills array.*ask_gemini/);
+    assert.match(output.additionalContext, /\[agent-hub workspace tools\].*project_index \{/s);
     assert.match(output.additionalContext, /Keep a line naming the agent-hub skills you have loaded/);
     return output.additionalContext;
   };
@@ -148,5 +171,16 @@ test("DeepSeek registers a required runtime provider with the literal index", ()
   const helper = withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_SHARED_SKILLS: "1" }, () => provider.text());
   assert.match(helper, /in the prompt.*reload them by name/s);
   assert.ok(!helper.includes(index));
+  const root = mkdtempSync(join(tmpdir(), "hub-dsh-root-"));
+  try {
+    const withRoot = withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_SHARED_SKILLS: "1", AGENT_HUB_WORKSPACE_ROOT: root }, () => provider.text());
+    assert.match(withRoot, /\[agent-hub workspace tools\].*find_files.*lsp_lookup/s);
+    assert.doesNotMatch(withRoot, /project_index/);
+    const withRootNoSkills = withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_SHARED_SKILLS: "0", AGENT_HUB_WORKSPACE_ROOT: root }, () => provider.text());
+    assert.match(withRootNoSkills, /\[agent-hub workspace tools\].*find_files.*lsp_lookup/s);
+    assert.doesNotMatch(withRootNoSkills, /agent-hub skills|project_index/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
   assert.equal(withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_SHARED_SKILLS: "0" }, () => provider.text()), "");
 });

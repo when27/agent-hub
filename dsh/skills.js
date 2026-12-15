@@ -1,13 +1,21 @@
-import { compactGuide, skillContext } from "../src/skill-context.js";
+import { compactGuide, findFilesAvailable, skillContext } from "../src/skill-context.js";
 import { currentDepth } from "../src/config.js";
 
 export const name = "agent-hub-skills";
 export const inject = ["systemPrompt"];
 
-// A hub helper already has the index in its prompt; repeat only the reload rule.
+const HELPER_WORKSPACE_REMINDER = "[agent-hub workspace tools] Prefer the read-only workspace tools in your prompt " +
+  "(find_files, find_symbol, hybrid_search, keyword_search, semantic_search, get_symbol_source, find_references, " +
+  "find_callers, find_dependencies, impact_analysis, lsp_lookup) over full-file reads.";
+
+// A hub helper already has the index and full workspace tool guide in its prompt; repeat only the concise reminders.
 function helperText() {
-  return process.env.AGENT_HUB_SHARED_SKILLS === "0" ? "" : "[agent-hub skills] The core rules and skill index for " +
-    "this assignment are in the prompt. " + compactGuide;
+  const hasWorkspace = findFilesAvailable();
+  if (process.env.AGENT_HUB_SHARED_SKILLS === "0") {
+    return hasWorkspace ? HELPER_WORKSPACE_REMINDER : "";
+  }
+  return "[agent-hub skills] The core rules and skill index for this assignment are in the prompt. " +
+    compactGuide + (hasWorkspace ? "\n\n" + HELPER_WORKSPACE_REMINDER : "");
 }
 
 // DeepSeek refreshes required runtime context when assembling a model request.

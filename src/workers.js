@@ -4,6 +4,7 @@ import { spawn } from "cross-spawn";
 import { spawnSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
+import { WORKSPACE_ROOT_ENV } from "./config.js";
 import { createProtocol, protocolKind } from "./protocols.js";
 import { noteEvent } from "./progress.js";
 
@@ -153,7 +154,7 @@ class Worker {
     this.exited = new Promise(resolve => { this.markExited = resolve; });
 
     this.protocol = createProtocol({
-      agent, cwd, model, effort, sessionId, readOnly,
+      agent, cwd, model, effort, sessionId, readOnly, helperEnv: env,
       send: obj => this.send(obj),
       done: reply => this.done(reply),
       fail: err => this.fail(err),
@@ -306,7 +307,11 @@ export class WorkerPool {
   async run({ agent, cwd, model, effort, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity, signal }) {
     if (this.closed) throw new Error("worker pool is closed.");
     if (!scope) throw new Error("worker needs a session scope.");
-    const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null, effort ?? null, Boolean(readOnly)]);
+    const signature = JSON.stringify([
+      agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd,
+      model ?? null, effort ?? null, Boolean(readOnly), env?.[WORKSPACE_ROOT_ENV] ?? null,
+      env?.AGENT_HUB_STATE_DIR ?? null,
+    ]);
     let worker = this.workers.get(scope);
     if (worker?.busy) throw new Error("worker for this conversation is already busy.");
     const reused = Boolean(worker && worker.alive && !worker.retired && sessionId &&

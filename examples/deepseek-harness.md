@@ -19,7 +19,11 @@ layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `deskt
 ```
 
 Run `npm run setup:skills` in the hub and restart the app. The tools appear as
-`mcp__agent-hub__get_skills`, `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_panel`,
+`mcp__agent-hub__get_skills`, `mcp__agent-hub__find_files`, `mcp__agent-hub__find_symbol`,
+`mcp__agent-hub__semantic_search`, `mcp__agent-hub__keyword_search`, `mcp__agent-hub__hybrid_search`,
+`mcp__agent-hub__get_symbol_source`, `mcp__agent-hub__find_references`, `mcp__agent-hub__find_callers`,
+`mcp__agent-hub__find_dependencies`, `mcp__agent-hub__impact_analysis`, `mcp__agent-hub__lsp_lookup`,
+`mcp__agent-hub__project_index`, `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_panel`,
 `mcp__agent-hub__ask_gemini`, `mcp__agent-hub__ask_antigravity`, `mcp__agent-hub__ask_claude` and
 `mcp__agent-hub__ask_codex`.
 
@@ -37,3 +41,10 @@ For the CLI equivalent, use `--skills name1,name2` with installed folder names.
    ```
 
    Tell it about this command in the profile's system prompt or instructions file.
+
+## Project search
+
+The [project search reference](../docs/project-search.md) includes the full set of lookup tools and examples.
+Full clients can activate a project using `project_index`. Helpers can use the assigned project's index
+for keyword, hybrid, symbol source, dependency, impact and language-service queries. They cannot
+switch projects or change settings. Standalone skills-only connections keep only `get_skills`.

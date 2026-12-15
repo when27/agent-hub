@@ -2,7 +2,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeF
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { HUB_ROOT, currentDepth } from "./config.js";
-import { skillContext } from "./skill-context.js";
+import { findFilesAvailable, skillContext, workspaceCompactContext } from "./skill-context.js";
 
 // Antigravity has no compact event. Inspect only recent step metadata, never
 // echo transcript text, and claim each completed checkpoint once. Accept any
@@ -32,20 +32,24 @@ function helperProcess() {
   return currentDepth() > 0;
 }
 
-function wanted(source) {
-  if (!helperProcess()) return true;
-  return source === "compact" && process.env.AGENT_HUB_SHARED_SKILLS !== "0";
+function contextFor(source) {
+  if (!helperProcess()) return skillContext(source);
+  if (source !== "compact") return null;
+  if (process.env.AGENT_HUB_SHARED_SKILLS !== "0") return skillContext("compact");
+  return findFilesAvailable() ? workspaceCompactContext({ management: false }) : null;
 }
 
 export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpoints")) {
   if (event.hook_event_name === "SessionStart") {
     // Claude Code and Codex report startup, resume, clear or compact.
     const source = ["compact", "resume"].includes(event.source) ? event.source : "startup";
-    if (!wanted(source)) return {};
-    return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: skillContext(source) } };
+    const message = contextFor(source);
+    if (!message) return {};
+    return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: message } };
   }
   if (event.hookEventName === "PreInvocation") {
-    if (!wanted("compact")) return {};
+    const message = contextFor("compact");
+    if (!message) return {};
     let step;
     try { step = latestCheckpoint(event.transcriptPath); } catch { return {}; }
     if (step === undefined) return {};
@@ -54,7 +58,6 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
     if (existsSync(claim)) return {};
     // Build before claiming, so a read error leaves the checkpoint for the next turn.
-    const message = skillContext("compact");
     mkdirSync(state, { recursive: true });
     try {
       writeFileSync(claim, "", { flag: "wx" });
@@ -64,7 +67,10 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     }
     return inject(message);
   }
-  if (event.hookEventName === "SessionStart") return wanted("startup") ? inject(skillContext()) : {};
+  if (event.hookEventName === "SessionStart") {
+    const message = contextFor("startup");
+    return message ? inject(message) : {};
+  }
   return {};
 }
 
