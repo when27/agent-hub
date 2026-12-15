@@ -15,8 +15,12 @@ layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `deskt
         args: ["<path-to-agent-hub>/src/server.js"]
         env:
           AGENT_HUB_CALLER: deepseek
+          AGENT_HUB_PROJECTS_DIR: "<path-to-your-projects>"
         toolCallTimeoutMs: 900000
 ```
+
+The app starts the hub in its own profile folder, so set `AGENT_HUB_PROJECTS_DIR` to the folder that holds your
+projects, then activate one by name each session with `project_index`.
 
 Run `npm run setup:skills` in the hub and restart the app. The tools appear as
 `mcp__agent-hub__get_skills`, `mcp__agent-hub__find_files`, `mcp__agent-hub__find_symbol`,

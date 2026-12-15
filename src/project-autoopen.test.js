@@ -71,6 +71,28 @@ test("a new connection opens the startup folder's existing index on its first in
   assert.match((await f.full().refresh()).text, /Active project: \./);
 });
 
+test("without an active project, the error names the command and the projects already indexed", options, async t => {
+  const f = fixture(t);
+  await buildIndex(f);
+  fs.mkdirSync(path.join(f.base, "unindexed"));
+  const parent = f.full({ root: f.base });
+  await assert.rejects(search(parent), err => {
+    assert.match(err.message, /project_index \{"action":"activate","path":"demo"\}/);
+    assert.match(err.message, /Already indexed here: demo\./);
+    assert.doesNotMatch(err.message, /unindexed/);
+    return true;
+  });
+  assert.equal(parent.active, null, "it suggests a project but never picks one");
+  await assert.rejects(search(f.full({ root: path.join(f.base, "unindexed") })), /"path":"<project folder>"/);
+});
+
+test("list says whether the startup folder itself is indexed", options, async t => {
+  const f = fixture(t);
+  assert.match((await f.full().list()).text, /^- \. \(not indexed\)$/m);
+  await buildIndex(f);
+  assert.match((await f.full().list()).text, /^- \. \(indexed\): 3 files/m);
+});
+
 test("concurrent first searches open the index once", options, async t => {
   const f = fixture(t);
   await buildIndex(f);

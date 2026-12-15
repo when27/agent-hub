@@ -35,6 +35,10 @@ variables so a delegated Codex session selects [skills-only mode](../README.md#m
 For a standalone skills-only client, add `AGENT_HUB_MODE = "skills-only"` inside the
 `env` table. The timeout accommodates the hub's default 600-second limit.
 
+Codex starts the hub in the folder you open. If you often open a folder above or outside your projects, add
+`AGENT_HUB_PROJECTS_DIR = "<path-to-your-projects>"` to the `env` table: the hub then uses that folder unless
+Codex was opened inside it. Leave it out if you also open projects kept elsewhere.
+
 Check with `codex mcp get agent-hub`. Run `npm run setup:skills` in the hub.
 Restart Codex to see `get_skills`, `find_files`, `find_symbol`, `semantic_search`, `keyword_search`,
 `hybrid_search`, `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`,

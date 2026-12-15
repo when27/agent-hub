@@ -2141,6 +2141,23 @@ class ProjectIndexManager extends IndexContextBase {
     return result;
   }
 
+  /** Tell the caller the exact next step, naming projects directly under the startup folder that have an index. */
+  noActiveProject() {
+    let indexed = [];
+    try {
+      indexed = fs.readdirSync(this.trustedRoot, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && !isBlockedSegment(entry.name) &&
+          fs.existsSync(path.join(this.stateIndexBase, canonicalRootHash(path.join(this.trustedRoot, entry.name)), "index.sqlite")))
+        .map(entry => entry.name).slice(0, 20);
+    } catch {
+      // the list is only a hint
+    }
+    return "No active project. Activate a project first, with its path relative to " + this.trustedRoot + ": " +
+      `project_index {"action":"activate","path":"${indexed[0] ?? "<project folder>"}"}.` +
+      (indexed.length ? " Already indexed here: " + indexed.join(", ") + "." : "") +
+      ' Use "." only if that folder is itself the project. If yours is not indexed yet, ask the user before indexing it.';
+  }
+
   activeDriftNote(ctx) {
     let inherited;
     try {
@@ -2154,7 +2171,7 @@ class ProjectIndexManager extends IndexContextBase {
   async advanced(tool, args) {
     const result = await this.enqueue(async () => {
       const opened = await this.openExistingIndex();
-      if (!this.active) throw new Error("Activate a project with project_index first.");
+      if (!this.active) throw new Error(this.noActiveProject());
       // Opening already refreshed, so neither another refresh nor a drift check is due.
       const refreshed = opened ||
         await this.maybeAutoRefresh(this.active, { embeddingsRequested: this.active.embeddingsEnabled });
@@ -2346,6 +2363,8 @@ class ProjectIndexManager extends IndexContextBase {
         dbPath: this.active.dbPath,
       });
     }
+    // Always report the startup folder, so a caller can tell "not indexed" from "not listed".
+    if (!projects.has(".")) projects.set(".", { relPath: ".", rootReal: this.trustedRoot, indexed: false });
     const list = [...projects.values()].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
     for (const project of list) {
       project.active = Boolean(this.active && this.active.relPath === project.relPath &&
@@ -2360,7 +2379,6 @@ class ProjectIndexManager extends IndexContextBase {
   }
 
   formatList(info) {
-    if (!info.projects.length) return `No project folders found under ${info.trustedRoot}.`;
     const lines = [`Projects under ${info.trustedRoot}:`];
     for (const project of info.projects) {
       const flags = [];
@@ -2474,7 +2492,7 @@ class ProjectIndexManager extends IndexContextBase {
         const opened = normalizeForCompare(root) === normalizeForCompare(this.trustedRoot) &&
           await this.openExistingIndex({ embeddings, features });
         const active = this.active;
-        if (!active) return { error: "No active project. Use project_index action activate first." };
+        if (!active) return { error: this.noActiveProject() };
         if (opened) return this.refreshResult(active);
         if (pathValue !== undefined && pathValue !== null) {
           const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
@@ -2612,10 +2630,7 @@ class ProjectIndexManager extends IndexContextBase {
         const opened = await this.openExistingIndex();
         const active = this.active;
         if (!active) {
-          return {
-            error: "Semantic search requires an active project with opt-in embeddings. " +
-              'Use project_index {"action":"activate","path":"..."} then {"action":"refresh","embeddings":true}.',
-          };
+          return { error: this.noActiveProject() + " Semantic search also needs embeddings:true on activate, once per project." };
         }
         const refreshed = opened || await this.maybeAutoRefresh(active, {
           embeddingsRequested: Boolean(active.embeddingsEnabled),

@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { coreRules, readSkills, skillIndex } from "./skills.js";
 import { currentDepth } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
+import { indexDatabasePath } from "./project-index.js";
 
 // Index in context, text on demand. The rules below keep loading reliable: triggers
 // are checked at every task start and change of task, "before X" means before the
@@ -42,7 +44,8 @@ export function workspaceBrief({ management = false } = {}) {
   return "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
     "find_files, find_symbol, hybrid_search (start here), keyword_search, semantic_search, get_symbol_source, " +
     "find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup. " + (management
-    ? 'An existing index for the startup folder opens on first use; create one with project_index {"action":"activate","path":"."}.'
+    ? 'An existing index for the startup folder opens on first use. If no project is active, activate the one you are working on (ask the user first if it is not indexed yet): ' +
+      'project_index {"action":"activate","path":"<project folder>"} ("." only if the startup folder is itself the project).'
     : "They are read-only and cover only your assigned folder.");
 }
 
@@ -63,7 +66,7 @@ export function workspaceLookupGuide({ management = false } = {}) {
     '- impact_analysis {"symbol"|"path":"...", "depth":1..8}: trace transitive callers or reverse importers before refactoring.',
     '- lsp_lookup {"path":"...", "line":N, "column":N, "kind":"definition"|"references"}: type-aware JS/TS navigation when features.lsp is enabled (get 1-based line/col from find_symbol).',
     management
-      ? 'Manage index: project_index {"action":"activate","path":"."} (also status|list|refresh|deactivate; opt embeddings:true, features:{ast,graph,fts,lsp,hnsw:"auto"|"on"|"off"}) — an existing index for the startup folder opens on the first indexed search; activate to create one or to pick a subfolder, and deactivate to stop using it. After compaction, run status if unsure which project is active.'
+      ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (also status|list|refresh|deactivate; opt embeddings:true, features:{ast,graph,fts,lsp,hnsw:"auto"|"on"|"off"}) — an existing index for the startup folder opens on the first indexed search. If a search says no project is active, activate the project you are working on: the path is relative to the startup folder, and the error lists projects already indexed. Activate an indexed project without asking; ask the user before indexing a new one. Use "." only when the startup folder is itself the project, never for a folder that holds several projects. After compaction, run status if unsure which project is active.'
       : "Helper scope: all 11 lookup tools above are read-only and scoped to your exact assigned workspace (indexed tools work only if this exact folder was indexed by a full client; if one reports no index, use find_files, find_symbol, and normal reads).",
   ];
   return lines.join("\n");
@@ -72,6 +75,29 @@ export function workspaceLookupGuide({ management = false } = {}) {
 export function workspaceCompactContext({ management = false } = {}) {
   return "[agent-hub workspace tools] Context was compacted.\n\n" +
     workspaceLookupGuide({ management }).replace("[agent-hub workspace tools] ", "");
+}
+
+/**
+ * Ask the user about indexing before the first request. Hooks cannot always see which project is open
+ * (some apps run them in their own folder), so the agent checks with project_index before it asks.
+ */
+export const indexQuestionGuide = "[agent-hub indexing question] Before you respond to the first request in this conversation that " +
+  'involves a project folder, call project_index {"action":"list"} and find that project ("." is the startup folder itself). ' +
+  "If it is already indexed, say nothing about indexing and continue. If it is not indexed, ask the user one short question first " +
+  "and wait for the answer: do they want this project indexed for agent-hub search, with meaning search (local embeddings, slower " +
+  'to build), without it, or not at all? If yes, run project_index {"action":"activate","path":"<project folder>"}, adding ' +
+  '"embeddings":true if they chose meaning search. Then carry on with their original request without making them repeat it. ' +
+  "Ask at most once per project in a conversation, and accept a no. Skip the question when no project is involved, when " +
+  "project_index is unavailable, or when nobody can answer, such as a scheduled or non-interactive run.";
+
+/** Whether to include the question: only for a person's own new session, and not if its folder is already indexed. */
+function indexQuestionNeeded(source) {
+  if (skillsOnly() || !["startup", "always"].includes(source)) return false;
+  try {
+    return !existsSync(indexDatabasePath(findFilesRoot()));
+  } catch {
+    return true; // the agent's own check decides
+  }
 }
 
 const headers = {
@@ -108,6 +134,7 @@ export function skillContext(source = "startup", { findFiles = findFilesAvailabl
       ? (findFiles ? "Use this hub for skills and the read-only workspace tools only." : "Use this hub for skills only.")
       : delegationGuide,
     findFiles ? workspaceLookupGuide({ management: !helper }) : undefined,
+    findFiles && indexQuestionNeeded(source) ? indexQuestionGuide : undefined,
     skillIndex(),
   ].filter(Boolean).join("\n\n");
 }

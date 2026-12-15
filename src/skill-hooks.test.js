@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { apply } from "../dsh/skills.js";
 import { hookOutput } from "./skill-hooks.js";
 import { HUB_ROOT } from "./config.js";
 import { getSkills } from "./skills.js";
+import { indexDatabasePath } from "./project-index.js";
+import { indexQuestionGuide } from "./skill-context.js";
 
 const index = getSkills();
 // Lifecycle context carries the index only; skill text is loaded on demand.
@@ -18,9 +20,9 @@ function assertIndexOnly(text) {
 
 // Hooks run with the client's environment; keep the test runner's hub variables out.
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("AGENT_HUB_")));
-function runHook(event, env = {}) {
+function runHook(event, env = {}, cwd = undefined) {
   const result = spawnSync(process.execPath, [join(HUB_ROOT, "bin/skill-hook.js")], {
-    input: JSON.stringify({ hook_event_name: "SessionStart", ...event }), encoding: "utf8", env: { ...cleanEnv, ...env },
+    input: JSON.stringify({ hook_event_name: "SessionStart", ...event }), encoding: "utf8", env: { ...cleanEnv, ...env }, cwd,
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
@@ -157,6 +159,40 @@ test("Antigravity gets the index at startup and a reload notice once per complet
   appendFileSync(transcriptPath, JSON.stringify({ type: "CHECKPOINT", source: "SYSTEM", status: "DONE", step_index: 15 }) + "\n");
   assert.match(message(invoke()), /Context was compacted/);
   assert.deepEqual(invoke(), {});
+});
+
+test("every harness asks about indexing at the start of a person's session, only while the project has no index", t => {
+  const base = mkdtempSync(join(tmpdir(), "hub-index-question-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const project = join(base, "project");
+  mkdirSync(project);
+  const env = { AGENT_HUB_STATE_DIR: base };
+  const asks = (event, extra = {}) => JSON.stringify(runHook(event, { ...env, ...extra }, project))
+    .includes(JSON.stringify(indexQuestionGuide).slice(1, -1));
+  const antigravity = { hook_event_name: undefined, hookEventName: "SessionStart" };
+  let deepSeek;
+  apply({ systemPrompt: { context(entry) { deepSeek = entry; } } });
+  const deepSeekAsks = () => {
+    const cwd = process.cwd();
+    process.chdir(project);
+    try { return withEnv(env, () => deepSeek.text()).includes(indexQuestionGuide); } finally { process.chdir(cwd); }
+  };
+
+  assert.equal(asks({ source: "startup" }), true, "Claude Code and Codex");
+  assert.equal(asks(antigravity), true, "Antigravity");
+  assert.equal(deepSeekAsks(), true, "DeepSeek");
+  // The question was already answered, or nobody is there to answer it.
+  for (const source of ["resume", "compact"]) assert.equal(asks({ source }), false, source);
+  const helper = { AGENT_HUB_DEPTH: "1", AGENT_HUB_WORKSPACE_ROOT: project };
+  for (const event of [{ source: "startup" }, { source: "compact" }, antigravity]) assert.equal(asks(event, helper), false);
+  assert.equal(asks({ source: "startup" }, { AGENT_HUB_MODE: "skills-only" }), false);
+
+  const db = indexDatabasePath(project, { stateBase: base });
+  mkdirSync(dirname(db), { recursive: true });
+  writeFileSync(db, "");
+  assert.equal(asks({ source: "startup" }), false, "already indexed");
+  assert.equal(asks(antigravity), false, "already indexed");
+  assert.equal(deepSeekAsks(), false, "already indexed");
 });
 
 test("DeepSeek registers a required runtime provider with the literal index", () => {

@@ -6,7 +6,9 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "./hub-server.js";
-import { WORKSPACE_ROOT_ENV, clearFileIndexes } from "./file-index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { HUB_ROOT } from "./config.js";
+import { WORKSPACE_ROOT_ENV, clearFileIndexes, startupFolder } from "./file-index.js";
 import { skillContext } from "./skill-context.js";
 
 function writeFixture(root, relPath, content = "fixture\n") {
@@ -103,6 +105,41 @@ test("full-mode MCP exposes find_files without cwd, with hint, refresh and failu
   for (const args of [{ query: "" }, { query: "app", limit: 999 }, { query: "app", refresh: "yes" }]) {
     const invalid = await hub.client.callTool({ name: "find_files", arguments: args });
     assert.equal(invalid.isError, true, JSON.stringify(args));
+  }
+});
+
+test("AGENT_HUB_PROJECTS_DIR replaces only a startup folder outside it", (t) => {
+  const projects = fs.realpathSync.native(tempDir(t, "hub-projects-"));
+  const appFolder = fs.realpathSync.native(tempDir(t, "hub-projects-app-"));
+  const project = path.join(projects, "demo");
+  fs.mkdirSync(project);
+  const env = { AGENT_HUB_PROJECTS_DIR: projects };
+  assert.equal(startupFolder({ env, cwd: appFolder }), projects);
+  assert.equal(startupFolder({ env, cwd: project }), project, "a client started in a project stays there");
+  assert.equal(startupFolder({ env, cwd: projects + "-other", depth: 1 }), projects + "-other", "helpers are unaffected");
+  assert.equal(startupFolder({ env: {}, cwd: appFolder }), appFolder);
+  for (const bad of ["relative/folder", path.join(projects, "missing")]) {
+    assert.throws(() => startupFolder({ env: { AGENT_HUB_PROJECTS_DIR: bad }, cwd: appFolder }), /AGENT_HUB_PROJECTS_DIR/);
+  }
+});
+
+test("a server started in an app folder serves the projects folder, or its own when the setting is wrong", async (t) => {
+  const projects = tempDir(t, "hub-projects-");
+  const appFolder = tempDir(t, "hub-projects-app-");
+  writeFixture(projects, "demo/inside-project.js");
+  writeFixture(appFolder, "app-file.js");
+  for (const [folder, expected] of [[projects, "demo/inside-project.js"], [path.join(projects, "missing"), "app-file.js"]]) {
+    const client = new Client({ name: "projects-dir-test", version: "1" });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.join(HUB_ROOT, "src", "server.js")], cwd: appFolder, stderr: "ignore",
+      env: { AGENT_HUB_PROJECTS_DIR: folder, AGENT_HUB_STATE_DIR: appFolder },
+    }));
+    try {
+      const found = await client.callTool({ name: "find_files", arguments: { query: ".js" } });
+      assert.equal(textOf(found), expected);
+    } finally {
+      await client.close();
+    }
   }
 });
 

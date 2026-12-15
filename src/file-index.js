@@ -61,6 +61,19 @@ export function helperWorkspaceRoot(env = process.env) {
 }
 
 /**
+ * Where a client's hub should run. Some desktop apps start MCP servers in their own install folder, so
+ * their registration names a projects folder to use instead. A client already started inside it keeps
+ * its more specific folder, and helpers keep the one the hub assigned.
+ */
+export function startupFolder({ env = process.env, cwd = process.cwd(), depth = currentDepth(env) } = {}) {
+  const projects = env.AGENT_HUB_PROJECTS_DIR?.trim();
+  if (!projects || depth > 0) return cwd;
+  if (!path.isAbsolute(projects)) throw new Error("AGENT_HUB_PROJECTS_DIR must be an absolute path.");
+  const projectsReal = resolveWorkspaceRoot(projects, "AGENT_HUB_PROJECTS_DIR");
+  return isWithinRoot(projectsReal, fs.realpathSync.native(cwd)) ? cwd : projectsReal;
+}
+
+/**
  * The trusted workspace find_files may index for this process.
  * - Primary full-mode clients are scoped to their process working folder.
  * - Hub-started helpers (depth > 0) only opt in through the hub-assigned workspace root.

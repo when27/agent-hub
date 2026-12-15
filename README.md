@@ -110,6 +110,13 @@ clone (forward slashes work on Windows). Each registration sets `AGENT_HUB_CALLE
 | Codex (app and `codex` CLI) | `[mcp_servers.agent-hub]` in `~/.codex/config.toml` | [codex.md](examples/codex.md) |
 | DeepSeek Harness desktop app | `insert:` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | [deepseek-harness.md](examples/deepseek-harness.md) |
 
+The Antigravity and DeepSeek desktop apps start the hub in their own app folder, where it cannot reach your
+projects. Their examples set `AGENT_HUB_PROJECTS_DIR` to the folder that holds your projects; replace
+`<path-to-your-projects>` with its full path. The hub uses that folder only when it was started outside it, so
+`agy` run inside a project still uses that project. In these apps the agent activates a project by name each session, for
+example `project_index {"action":"activate","path":"my-project"}`, so mention the project in your request. To check any app, ask it to run `project_index`
+with `{"action":"status"}` and read "Trusted startup folder".
+
 Codex passes only listed variables to MCP servers, so keep the `env_vars` line from
 [codex.md](examples/codex.md). Without it, depth, read-only, the edit lock and the helper
 workspace lookup root stop working through Codex.
@@ -157,8 +164,13 @@ short real calls with all four agents.
 
 ### 8. Index your projects (optional)
 
-The indexed search tools need one index per project. In a session started in the project's folder, ask the agent
-to call `project_index` once:
+The indexed search tools need one index per project. With the hooks from step 4 installed, each agent checks this at the
+start of a conversation about a project. If the project has no index, the agent asks before your first request
+whether to index it with meaning search (needs step 6), without it, or not at all. It asks once per project in a
+conversation, not after a resume or compaction, and helpers never ask. A "no" lasts for that conversation. This is
+an instruction to the agent, so a model can occasionally miss it.
+
+To index without waiting for the question, ask the agent to run this in a session started in the project's folder:
 
 ```text
 project_index {"action":"activate","path":".","embeddings":true}
@@ -412,7 +424,7 @@ refresh). `refresh: true` clears that cache and rescans from scratch. If the roo
 changes identity, or becomes unreadable, `find_files` fails closed with an error instead of
 returning stale paths.
 
-A compact `[agent-hub workspace tools]` guide (listing all tools, benefits, and when/how to use them) is automatically injected into helper prompts (both edit and read-only modes, even when `includeSharedSkills` is disabled), lifecycle hooks (startup, resume, and compaction across Codex, Claude Code, and Antigravity checkpoints), and DeepSeek Desktop runtime context (`dsh/skills.js`), with a short pointer in MCP `instructions` and a one-line reminder from `npm run setup:skills`. Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
+A compact `[agent-hub workspace tools]` guide (listing all tools, benefits, and when/how to use them) is automatically injected into helper prompts (both edit and read-only modes, even when `includeSharedSkills` is disabled), lifecycle hooks (startup, resume, and compaction across Codex, Claude Code, and Antigravity checkpoints), and DeepSeek Desktop runtime context (`dsh/skills.js`), with an [indexing question](#8-index-your-projects-optional) for projects that have no index, and with a short pointer in MCP `instructions` and a one-line reminder from `npm run setup:skills`. Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
 
 ### From your agent
 
@@ -801,6 +813,7 @@ Environment variables:
 | `AGENT_HUB_READ_ONLY` | the hub, for helpers | `1` when the helper was started read-only |
 | `AGENT_HUB_EDIT_TOKEN` | the hub, for helpers | Edit-lock tokens of the editing calls above |
 | `AGENT_HUB_WORKSPACE_ROOT` | the hub, for helpers | Canonical folder assigned to that helper call; scopes its [workspace lookup tools](docs/project-search.md). Honored only at depth above zero, never as a tool argument |
+| `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
 | `AGENT_HUB_CONFIG` | you | Use another config file |
 | `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/` and `local/indexes/` somewhere else |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |

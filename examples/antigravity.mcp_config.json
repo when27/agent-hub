@@ -3,7 +3,10 @@
     "agent-hub": {
       "command": "node",
       "args": ["<path-to-agent-hub>/src/server.js"],
-      "env": { "AGENT_HUB_CALLER": "antigravity" }
+      "env": {
+        "AGENT_HUB_CALLER": "antigravity",
+        "AGENT_HUB_PROJECTS_DIR": "<path-to-your-projects>"
+      }
     }
   }
 }
