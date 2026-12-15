@@ -22,7 +22,7 @@ project_index {"action":"refresh"}
 project_index {"action":"deactivate"}
 ```
 
-Use `project_index {"action":"activate","path":"agent-hub"}` to reopen. An active folder is local to the MCP connection. The stored project configuration and index can be reused by another connection. Activating another folder closes the previous database. Deactivation keeps the files on disk. It does not stop other connections. It also leaves baseline `find_files` and `find_symbol` available at the startup root.
+An index that already exists for the server's startup folder opens by itself on the first indexed search, `semantic_search` or `refresh`, with its saved settings. The hub never creates an index this way, and it stops opening one for the connection once you call `activate` (even if that fails) or `deactivate`. To reopen a subfolder's index, use `project_index {"action":"activate","path":"agent-hub"}`. An active folder is local to the MCP connection. The stored project configuration and index can be reused by another connection. Activating another folder closes the previous database. Deactivation keeps the files on disk. It does not stop other connections. It also leaves baseline `find_files` and `find_symbol` available at the startup root.
 
 ## Project settings
 
@@ -55,23 +55,24 @@ For path, symbol and keyword lookup without local model inference on a new proje
 | `impact_analysis` | `path` or `symbol`, optional `depth` (1–8), `limit` | Bounded reverse traversal of related code. Default depth 3. |
 | `lsp_lookup` | `path`, `line`, `column`, `kind` (`definition` or `references`), optional `limit` | Locations resolved by the TypeScript language service. |
 
-The eight advanced tools require an active persisted index on a full connection. A hub worker can query a database for its exact assigned root without opening a management connection. Only full clients can change project settings. Explicit standalone skills-only registrations and the Gemini API reader keep their existing tools. Paths are relative to the active project. Tools with limits accept 1–50. New tool responses are capped at 16,384 characters. [AST and graph details](ast-graph.md) describe language support, edge resolution and known ambiguity.
+The eight advanced tools require a persisted index, which a full connection opens or activates. A hub worker can query a database for its exact assigned root without opening a management connection. Only full clients can change project settings. Explicit standalone skills-only registrations and the Gemini API reader keep their existing tools. Paths are relative to the active project. Tools with limits accept 1–50. New tool responses are capped at 16,384 characters. [AST and graph details](ast-graph.md) describe language support, edge resolution and known ambiguity.
 
 ### Why use these tools
 
 * **Smaller context:** Prefer `find_files`, `find_symbol`, `hybrid_search` and `get_symbol_source` over full-file reads or broad greps. They return compact locations or only the target declaration body.
-* **Freshness caveat:** Indexed tools reflect the last index refresh; files changed since then are omitted, so confirm empty or short `find_callers` / `impact_analysis` results with grep before refactoring.
-* **Baseline vs. indexed:** `find_files` and `find_symbol` work immediately at the startup root without activating a project. Once a project is activated (or already indexed at the exact assigned folder for a helper), use `hybrid_search`, `keyword_search`, `semantic_search`, `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis` and `lsp_lookup`.
+* **Freshness:** A full connection refreshes a stale index (2 seconds) before it answers. Helpers are read-only and never refresh. When files differ from the index, indexed results and errors end with a note such as `[agent-hub: files differ from the index (2 changed, 1 new), so results may be incomplete; check directly: src/a.js, src/b.js, src/c.js]`. It names up to five changed or new files and only counts deleted ones. `find_files` and `find_symbol` carry no note. If a parent folder's `.gitignore` applies to the project, a helper cannot tell new files from ignored ones, so its note leaves new files out. The check walks the project on each helper query: about 20 ms for 90 files and 130 ms for 4,000 on the development machine.
+* **Baseline vs. indexed:** `find_files` and `find_symbol` work immediately at the startup root without activating a project. Once a project is indexed (at the startup folder, an activated subfolder, or a helper's exact assigned folder), use `hybrid_search`, `keyword_search`, `semantic_search`, `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis` and `lsp_lookup`.
 * **Read-only and worker safe:** All 11 lookup tools are read-only and work in read-only mode and for delegated CLI workers. Only `project_index` is restricted to full connections.
 
 ## Context injection
 
-Agent Hub automatically injects a compact `[agent-hub workspace tools]` guide (listing all tools, arguments, benefits, and when/how to use them) alongside the shared skills index:
+Agent Hub injects one full `[agent-hub workspace tools]` guide (listing all tools, arguments, benefits, and when/how to use them) alongside the shared skills index, and a short pointer elsewhere:
 
 * **Lifecycle hooks and runtime:** Injected on startup, resume and compaction for Codex (`SessionStart`), Claude Code (`SessionStart`), Antigravity (`SessionStart` and `PreInvocation` checkpoint detection), and on every request for DeepSeek Desktop (`dsh/skills.js`).
-* **MCP instructions and helper prompts:** Included in MCP `instructions` and prepended to delegated helper prompts (both edit and read-only modes).
+* **Helper prompts:** The full guide is prepended to delegated helper prompts (both edit and read-only modes).
+* **MCP instructions:** A short pointer names the tools, so a session with hooks does not get the full guide twice. A client without trusted hooks relies on this pointer and each tool's own description.
 * **Independent of shared skills:** Delegated helpers and compaction hooks still receive the workspace tools guide scoped to their assigned workspace even when `includeSharedSkills` is disabled (`AGENT_HUB_SHARED_SKILLS=0`).
-* **Fallback instructions:** `npm run setup:skills` writes a concise `### Workspace search tools` summary into the managed `<!-- agent-hub:skills -->` block of `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md` and `~/.dsh/AGENTS.md`.
+* **Fallback instructions:** `npm run setup:skills` writes a one-line `### Workspace search tools` reminder into the managed `<!-- agent-hub:skills -->` block of `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md` and `~/.dsh/AGENTS.md`.
 * **Excluded scopes:** On MCP `instructions` and tool registration, standalone `AGENT_HUB_MODE=skills-only` connections (depth 0) and the paid `ask_gemini` API reader expose no workspace tools or hints. (Note: client-side lifecycle hooks and global instruction files run in the client's environment, so they tell the agent to use only the workspace tools its connection actually lists.)
 
 ## Search and ranking
@@ -105,7 +106,7 @@ The hub stores databases at `<state>/local/indexes/<canonical-root-hash>/index.s
 
 Treat this directory as private. Token hashes can be guessed, names reveal structure and vectors encode information. Raw source is not stored in the index. AST trees, live language documents and inference inputs may hold code in memory. `get_symbol_source` explicitly returns live code to the caller. As with any file-reading tool, restrict the workspace and ignore files that should not enter agent context.
 
-If results look stale, run a full `project_index` refresh and check `status` for truncation and embedding errors. Workers cannot update SQLite. If a project moves, activate the new path to build its own database. After replacing a workspace directory, deactivate before reopening. For model errors, run `npm run setup:embeddings`. For missing tools, restart the MCP process and confirm the registration is full or has an assigned workspace. Test with `npm test` on Node 24. The focused search tests are `node --test src/advanced-search.test.js src/search-store.test.js src/local-lsp.test.js`.
+If results look stale, run a full `project_index` refresh and check `status` for truncation and embedding errors. Workers cannot update SQLite. If a project moves, activate the new path to build its own database. After replacing a workspace directory, deactivate before reopening. For model errors, run `npm run setup:embeddings`. If an existing index does not open, the error gives the reason. For missing tools, restart the MCP process and confirm the registration is full or has an assigned workspace. Test with `npm test` on Node 24. The focused search tests are `node --test src/advanced-search.test.js src/search-store.test.js src/local-lsp.test.js`.
 
 ## Measuring vector retrieval
 

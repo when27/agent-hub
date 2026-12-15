@@ -68,7 +68,9 @@ test("MCP keyword, hybrid, HNSW, LSP, opt-outs, stale metadata and switching", a
   const helper = await connect(true);
   assert.match(await helper("keyword_search",{query:"identity"}),/lib.ts/);
   write("lib.ts","export function changed() {}");
-  assert.doesNotMatch(await helper("keyword_search",{query:"identity"}),/lib.ts/);
+  const [staleResults, staleNote] = (await helper("keyword_search",{query:"identity"})).split("\n[agent-hub: ");
+  assert.doesNotMatch(staleResults,/lib.ts/);
+  assert.match(staleNote,/1 changed.*check directly: lib\.ts\]$/);
   await call("project_index",{action:"refresh",features:{fts:false,lsp:false}});
   await call("keyword_search",{query:"identity"},true);
   await call("lsp_lookup",position,true);

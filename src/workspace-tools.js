@@ -66,6 +66,9 @@ async function projectIndex(workspace, args) {
 
 /** Register find_files, find_symbol, semantic_search and (for full connections) project_index. */
 export function registerWorkspaceTools(server, workspace) {
+  const needsIndex = workspace.management
+    ? "Requires a project index; an existing one for the startup folder opens automatically."
+    : "Requires an existing index of your assigned folder.";
   server.registerTool(
     "find_files",
     {
@@ -133,7 +136,7 @@ export function registerWorkspaceTools(server, workspace) {
       title: "Search indexed files by meaning",
       description: "Search persisted file/chunk embedding vectors with normalized cosine similarity. Returns compact " +
         "paths with line ranges and scores, never source contents. Uses opt-in local neural embeddings and no external " +
-        "API. Requires an active project_index project with embeddings built (helpers use an existing persisted index).",
+        "API. Needs embeddings built. " + needsIndex,
       inputSchema: {
         query: z.string().min(1).max(PROJECT_INDEX_LIMITS.MAX_SEMANTIC_QUERY_CHARS)
           .describe("Natural-language description of what to find."),
@@ -179,7 +182,7 @@ export function registerWorkspaceTools(server, workspace) {
   };
   for (const [name, [description, inputSchema]] of Object.entries(tools)) {
     server.registerTool(name, {
-      description: description + " Requires a project index.",
+      description: description + " " + needsIndex,
       inputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
     }, async args => {
@@ -187,7 +190,7 @@ export function registerWorkspaceTools(server, workspace) {
         if (name === "impact_analysis" && !args.path && !args.symbol) throw new Error("Supply path or symbol.");
         const target = workspace.manager ?? workspace.helper;
         const text = await target.advanced(name, args);
-        return { content: [{ type: "text", text: text.slice(0, 16384) }] };
+        return { content: [{ type: "text", text: text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS) }] };
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error.message || "Project lookup failed." }] };
       }

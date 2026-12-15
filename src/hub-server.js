@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { currentDepth } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
-import { delegationGuide, discoveryGuide, workspaceLookupGuide } from "./skill-context.js";
+import { delegationGuide, discoveryGuide, workspaceBrief } from "./skill-context.js";
 import { registerSkills } from "./skill-server.js";
 import { closeWorkspace, createWorkspaceTools, registerWorkspaceTools } from "./workspace-tools.js";
 
@@ -44,7 +44,7 @@ export async function createHubServer({
     restricted
       ? (findRoot ? "This connection only serves skills and the read-only workspace tools." : "This connection only serves skills.")
       : delegationGuide,
-    findRoot ? workspaceLookupGuide({ management: !restricted }) : undefined,
+    findRoot ? workspaceBrief({ management: !restricted }) : undefined,
   ].filter(Boolean).join("\n\n");
   const server = new McpServer({ name: "agent-hub", version: "0.1.0" }, { instructions });
   registerSkills(server);

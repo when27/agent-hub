@@ -35,6 +35,6 @@ including in read-only mode.
 ## Project search
 
 The [project search reference](../docs/project-search.md) includes the full set of lookup tools and examples.
-Full clients can activate a project using `project_index`. Helpers can use the assigned project's index
+Full clients index a project once using `project_index`; later sessions started in that folder open it on their first indexed search. Helpers can use the assigned project's index
 for keyword, hybrid, symbol source, dependency, impact and language-service queries. They cannot
 switch projects or change settings. Standalone skills-only connections keep only `get_skills`.

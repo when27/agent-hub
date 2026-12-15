@@ -22,7 +22,8 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 - **[Project search](docs/project-search.md).** Tree-sitter, BM25, HNSW, hybrid ranking, dependency graphs and a local TypeScript language service share one project database. `find_files` searches safe relative source paths, `find_symbol` finds
   JS/TS, Python and common-language symbols with locations, and opt-in local embeddings power
   `semantic_search`. Full clients manage persisted per-project indexes with `project_index`; helpers
-  can query the existing index for their assigned workspace. Explicit skills-only connections stay skills-only.
+  can query the existing index for their assigned workspace. A project's index opens by itself in later sessions
+  started in its folder, and indexed results name files that changed since the last refresh. Explicit skills-only connections stay skills-only.
 - **Agent-to-agent tools.** `ask_claude`, `ask_codex`, `ask_antigravity`, `ask_deepseek` and `ask_gemini`, plus
   `list_agents`. An agent is never offered a tool for itself.
 - **Panels.** `ask_panel` asks several agents the same question at once and returns their answers side by side.
@@ -48,6 +49,7 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 | `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
 | `npm test` | Offline tests with fake agents | No |
 | `npm run smoke` | About 20 real calls checking everything end to end | **Yes** |
+| `npm run setup:skills` | Installs or refreshes the lifecycle hooks and global instructions for each client | No |
 | `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
 | `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
@@ -72,6 +74,7 @@ npm ci
 ```
 
 `npm ci` installs the pinned Tree-sitter parser, WASM grammars, TypeScript language service, JSON-RPC runtime and ONNX/tokenizer dependencies.
+Recent npm versions may report that `onnxruntime-node`'s install script was blocked. On Windows x64 that is fine: the CPU runtime the hub uses ships in the package.
 
 ### 2. Install and sign in to the agents
 
@@ -152,6 +155,18 @@ npm run smoke -- --quick
 `list` should show every installed agent as callable. `npm test` is free. The quick smoke test makes about 13
 short real calls with all four agents.
 
+### 8. Index your projects (optional)
+
+The indexed search tools need one index per project. In a session started in the project's folder, ask the agent
+to call `project_index` once:
+
+```text
+project_index {"action":"activate","path":".","embeddings":true}
+```
+
+Leave out `embeddings` if you skipped step 6. Later sessions started in that folder open the index on their first
+indexed search. See [Project search](docs/project-search.md).
+
 ### Upgrading
 
 When pulling new updates (such as the project search, AST, graph, FTS5, HNSW and LSP tools):
@@ -160,7 +175,7 @@ When pulling new updates (such as the project search, AST, graph, FTS5, HNSW and
 2. Run `npm run setup:embeddings` (optional) if you want local neural embeddings.
 3. Run `npm run setup:skills` to refresh the global instruction blocks and hook registrations across installed clients.
 4. For Codex, ensure `AGENT_HUB_WORKSPACE_ROOT` and `AGENT_HUB_STATE_DIR` are in `env_vars` (see [examples/codex.md](examples/codex.md)).
-5. Restart every registered MCP client, then activate a project with `project_index {"action":"activate","path":"."}` (optionally adding `"embeddings":true` or `"features":{"lsp":true}`).
+5. Restart every registered MCP client, then index a project once with `project_index {"action":"activate","path":"."}` (optionally adding `"embeddings":true` or `"features":{"lsp":true}`). Later sessions started in that folder open the index on their first indexed search.
 
 ## Using it
 
@@ -329,11 +344,12 @@ project_index   {"action":"refresh"}
 project_index   {"action":"deactivate"}
 ```
 
-Activation is per connection. Activate a different project to switch, or reactivate the same one
-after a restart to reuse its database. Other connections retain their own selections. A read-only
-worker can query existing vectors for its assigned project. Changed files need a writer refresh
-before new semantic matches appear. Where a parent folder supplies ignore rules, workers only see
-paths admitted by the last full refresh. Run `project_index` with `{"action":"refresh"}` after
+Activation is per connection. An index that already exists for the startup folder opens by itself on the
+first indexed search, unless you have already called `activate` or `deactivate` on that connection. Activate a
+different project to switch, or a subfolder's index after a restart. Other connections retain their own
+selections. A read-only worker can query existing vectors for its assigned project. Changed files need a writer refresh
+before new semantic matches appear; until then, a worker's indexed results end with a note naming them.
+Where a parent folder supplies ignore rules, workers only see paths admitted by the last full refresh. Run `project_index` with `{"action":"refresh"}` after
 changing those rules or adding files there.
 
 `find_files` searches an in-memory index of safe **relative source file paths**. `find_symbol`
@@ -396,7 +412,7 @@ refresh). `refresh: true` clears that cache and rescans from scratch. If the roo
 changes identity, or becomes unreadable, `find_files` fails closed with an error instead of
 returning stale paths.
 
-A compact `[agent-hub workspace tools]` guide (listing all tools, benefits, and when/how to use them) is automatically injected into MCP `instructions`, helper prompts (both edit and read-only modes, even when `includeSharedSkills` is disabled), lifecycle hooks (startup, resume, and compaction across Codex, Claude Code, and Antigravity checkpoints), and DeepSeek Desktop runtime context (`dsh/skills.js`), with a concise fallback summary in `npm run setup:skills`. Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
+A compact `[agent-hub workspace tools]` guide (listing all tools, benefits, and when/how to use them) is automatically injected into helper prompts (both edit and read-only modes, even when `includeSharedSkills` is disabled), lifecycle hooks (startup, resume, and compaction across Codex, Claude Code, and Antigravity checkpoints), and DeepSeek Desktop runtime context (`dsh/skills.js`), with a short pointer in MCP `instructions` and a one-line reminder from `npm run setup:skills`. Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
 
 ### From your agent
 
@@ -806,7 +822,8 @@ and the marked `# agent-hub:skills` through `# /agent-hub:skills` block for Deep
 | Codex | `codex mcp remove agent-hub` |
 | DeepSeek Harness | delete the `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` |
 
-Restart the app afterwards.
+Restart the app afterwards. Project indexes and the embedding model stay in the hub's `local/indexes/` and
+`local/models/`; delete those folders to remove them.
 
 ## Project layout
 
@@ -814,6 +831,8 @@ Restart the app afterwards.
 | --- | --- |
 | `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
 | `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
+| `src/ast-index.js`, `src/code-graph.js` | Tree-sitter parsing, and the import, call and reference graph |
+| `src/search-store.js`, `src/advanced-search.js`, `src/hnsw.js`, `src/local-lsp.js` | BM25 store, indexed search tools, approximate vector search and the local TypeScript service |
 | `src/local-embeddings.js`, `src/embedding-model.js`, `bin/setup-embeddings.js` | Offline inference and model verification |
 | `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
 | `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
@@ -828,10 +847,11 @@ Restart the app afterwards.
 | `src/config.js` | Config, PATH and environment |
 | `src/gemini*.js` | The Gemini reader and its budget |
 | `bin/hub.js` | Terminal CLI (`list`, `ask`, `panel`) |
-| `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
+| `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js`, `bin/benchmark-search.js` | Smoke test, dashboard, Gemini setup, vector search benchmark |
 | `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
+| `docs/` | Project search and AST/graph reference |
 | `examples/` | Registration for each app |
 | `logs/`, `run/`, `locks/`, `local/` (including `local/indexes/`) | Per-machine state, not in Git |
 
@@ -845,4 +865,8 @@ Restart the app afterwards.
   in print mode (not verified: whether grants in your global agy settings add to the hub's settings file).
 - **DeepSeek read-only workers.** dsh's ACP profile has no permission modes, so read-only DeepSeek calls start a
   fresh process each time.
+- **New files under parent ignore rules.** If a parent folder's `.gitignore` applies to a project, a helper cannot
+  tell new files from ignored ones, so its changed-files note leaves new files out until a full connection refreshes.
+- **Synced folders.** Git ignores `local/`, but OneDrive, Dropbox and similar do not. In a synced folder, the Gemini
+  key and project indexes are uploaded with the rest. Keep the clone outside synced folders to avoid that.
 - **Routing is manual.** Tool descriptions don't say which agent suits which task; you choose the helper.

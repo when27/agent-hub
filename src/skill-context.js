@@ -34,15 +34,27 @@ export const projectIndexGuide = "Use project_index to manage persisted per-proj
   '(e.g. {"action":"activate","path":"agent-hub"}). The active project controls find_files, find_symbol and ' +
   'semantic_search; refresh with embeddings:true opts into local neural embeddings.';
 
+/**
+ * Short pointer for MCP instructions and the global instruction files. The full guide below arrives
+ * through lifecycle hooks and helper prompts, and each tool describes itself, so do not repeat it here.
+ */
+export function workspaceBrief({ management = false } = {}) {
+  return "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
+    "find_files, find_symbol, hybrid_search (start here), keyword_search, semantic_search, get_symbol_source, " +
+    "find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup. " + (management
+    ? 'An existing index for the startup folder opens on first use; create one with project_index {"action":"activate","path":"."}.'
+    : "They are read-only and cover only your assigned folder.");
+}
+
 /** Combined usage hint for all workspace lookup tools, plus project management on full connections. */
 export function workspaceLookupGuide({ management = false } = {}) {
   const lines = [
-    "[agent-hub workspace tools] Use only the workspace tools your agent-hub connection lists. Prefer these read-only tools over full-file reads and broad greps: they return compact locations, targeted declaration source, and call/import graphs, saving context. Indexed tools reflect the last refresh (changed files since then are omitted, so verify empty/short results with grep before refactoring). All lookup tools work in read-only mode.",
+    "[agent-hub workspace tools] Use only the workspace tools your agent-hub connection lists. Prefer these read-only tools over full-file reads and broad greps: they return compact locations, targeted declaration source, and call/import graphs, saving context. Indexed results leave out files that changed since the index was refreshed and end with a note naming them: check those files directly. All lookup tools work in read-only mode.",
     "Baseline (always ready, no activation needed):",
     '- find_files {"query":"..."} (opt limit, refresh): Use find_files to locate workspace files by partial/fuzzy relative path; returns paths, not contents.',
     '- find_symbol {"name":"..."} (opt kind, limit, refresh): find declaration file:line:col locations (supports Class.method).',
     "Indexed project (use when a project index is active/built):",
-    '- hybrid_search {"query":"..."} (opt limit): best general search; fuses BM25, symbol and available semantic rankings (works without embeddings).',
+    '- hybrid_search {"query":"..."} (opt limit): start here for general searches; fuses BM25, symbol and available semantic rankings (works without embeddings).',
     '- keyword_search {"query":"..."} (opt limit): fast BM25 token/identifier search (splits camelCase/snake_case).',
     '- semantic_search {"query":"..."} (opt limit, refresh): meaning search over opt-in local embeddings.',
     '- get_symbol_source {"symbol":"...", "path":"..."}: read only a bounded live AST declaration instead of the whole file (pass path or Class.method if ambiguous).',
@@ -51,7 +63,7 @@ export function workspaceLookupGuide({ management = false } = {}) {
     '- impact_analysis {"symbol"|"path":"...", "depth":1..8}: trace transitive callers or reverse importers before refactoring.',
     '- lsp_lookup {"path":"...", "line":N, "column":N, "kind":"definition"|"references"}: type-aware JS/TS navigation when features.lsp is enabled (get 1-based line/col from find_symbol).',
     management
-      ? 'Manage index: project_index {"action":"activate","path":"."} (also status|list|refresh|deactivate; opt embeddings:true, features:{ast,graph,fts,lsp,hnsw:"auto"|"on"|"off"}) — activate a project first for indexed tools; after compaction, run status if unsure which project is active.'
+      ? 'Manage index: project_index {"action":"activate","path":"."} (also status|list|refresh|deactivate; opt embeddings:true, features:{ast,graph,fts,lsp,hnsw:"auto"|"on"|"off"}) — an existing index for the startup folder opens on the first indexed search; activate to create one or to pick a subfolder, and deactivate to stop using it. After compaction, run status if unsure which project is active.'
       : "Helper scope: all 11 lookup tools above are read-only and scoped to your exact assigned workspace (indexed tools work only if this exact folder was indexed by a full client; if one reports no index, use find_files, find_symbol, and normal reads).",
   ];
   return lines.join("\n");

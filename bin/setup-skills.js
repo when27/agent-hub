@@ -37,7 +37,7 @@ const pointer = [
   "",
   "### Workspace search tools",
   "",
-  "When your agent-hub connection lists workspace tools, prefer them over full-file reads and broad greps: baseline find_files and find_symbol work at once; indexed projects also support hybrid_search, keyword_search, semantic_search, get_symbol_source, find_references, find_callers, find_dependencies, impact_analysis and lsp_lookup (full connections manage indexes with project_index). All 11 lookup tools work in read-only mode and for delegated helpers on their exact assigned folder.",
+  "When your agent-hub connection lists workspace tools, prefer them over full-file reads and broad greps, starting with hybrid_search. Each tool's description explains when to use it.",
   "",
   "### Compact Instructions",
   "",

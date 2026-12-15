@@ -64,6 +64,8 @@ export const PROJECT_INDEX_LIMITS = Object.freeze({
   MAX_LIST_PROJECTS: 200,
   MAX_LIST_INDEX_DIRS: 500,
   STALE_MS: 2000,
+  MAX_RESPONSE_CHARS: 16384,
+  MAX_DRIFT_PATHS: 5,
 });
 
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -302,7 +304,18 @@ function parentScope(trustedRoot, rootReal) {
   return { rules, digest: rules.length ? hash.digest("hex") : "" };
 }
 
-function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], admitted } = {}) {
+/** Whether a scanned file still has the size, times and identity stored in its files row. */
+function matchesRow(file, row) {
+  return Number(row.size) === file.size && row.mtime_ns === file.mtimeNs && row.ctime_ns === file.ctimeNs &&
+    row.dev === file.dev && row.ino === file.ino;
+}
+
+/**
+ * List the safe source files under a root. `known` maps paths to files rows: an unchanged known file
+ * skips the costly realpath call, so pass it only when unchanged files are not going to be read.
+ * `truncated` means something was left out; `capped` means the walk itself stopped early.
+ */
+function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], admitted, known } = {}) {
   const maxFiles = limits?.MAX_FILES ?? PROJECT_INDEX_LIMITS.MAX_FILES;
   const maxEntries = limits?.MAX_ENTRIES ?? PROJECT_INDEX_LIMITS.MAX_ENTRIES;
   const maxDepth = limits?.MAX_DEPTH ?? PROJECT_INDEX_LIMITS.MAX_DEPTH;
@@ -312,6 +325,7 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
   let visitedEntries = 0;
   let pathChars = 0;
   let truncated = false;
+  let capped = false;
   let stop = false;
 
   try {
@@ -371,7 +385,7 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
         }
         if (dirent === null) break;
         if (visitedEntries >= maxEntries) {
-          truncated = true;
+          truncated = capped = true;
           break;
         }
         visitedEntries += 1;
@@ -386,17 +400,19 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
           continue;
         }
         if (lst.isSymbolicLink()) continue;
-        let real;
-        try {
-          real = fs.realpathSync.native(entryFull);
-        } catch {
-          continue;
-        }
-        if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(entryFull)) continue;
         const relPath = relDir ? `${relDir}/${name}` : name;
+        const resolvesInPlace = () => {
+          try {
+            const real = fs.realpathSync.native(entryFull);
+            return isWithinRoot(rootReal, real) && normalizeForCompare(real) === normalizeForCompare(entryFull);
+          } catch {
+            return false;
+          }
+        };
         if (lst.isDirectory()) {
           if (isBlockedDirName(name)) continue;
           if (isIgnored(relPath, true, rules)) continue;
+          if (!resolvesInPlace()) continue;
           if (depth >= maxDepth) {
             truncated = true;
             continue;
@@ -407,19 +423,22 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
           if (!isAllowedFileName(name)) continue;
           if (admitted && !admitted.has(relPath)) continue;
           if (isIgnored(relPath, false, rules)) continue;
-          if (files.length >= maxFiles || pathChars + relPath.length > maxPathChars) {
-            truncated = true;
-            stop = true;
-            break;
-          }
-          files.push({
+          const file = {
             relPath,
             size: Number(lst.size),
             mtimeNs: lst.mtimeNs.toString(),
             ctimeNs: lst.ctimeNs.toString(),
             dev: lst.dev.toString(),
             ino: lst.ino.toString(),
-          });
+          };
+          const row = known?.get(relPath);
+          if (!(row && matchesRow(file, row)) && !resolvesInPlace()) continue;
+          if (files.length >= maxFiles || pathChars + relPath.length > maxPathChars) {
+            truncated = capped = true;
+            stop = true;
+            break;
+          }
+          files.push(file);
           pathChars += relPath.length;
         }
       }
@@ -434,7 +453,22 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
 
   visit(rootReal, "", 0, inherited);
   files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
-  return { files, truncated };
+  return { files, truncated, capped };
+}
+
+const MAX_DRIFT_CHARS = 600;
+
+/** One line naming files that differ from the index, or "" when it is current. */
+function formatDrift({ changed, added, deletedCount }, maxPaths) {
+  const counts = [[changed.length, "changed"], [added.length, "new"], [deletedCount, "deleted"]]
+    .filter(([count]) => count).map(([count, label]) => `${count} ${label}`);
+  if (!counts.length) return "";
+  const paths = [...changed, ...added];
+  const named = paths.slice(0, maxPaths).join(", ");
+  const shown = named.length > MAX_DRIFT_CHARS ? named.slice(0, MAX_DRIFT_CHARS) + "..."
+    : named + (paths.length > maxPaths ? ", ..." : "");
+  return `[agent-hub: files differ from the index (${counts.join(", ")}), so results may be incomplete` +
+    (shown ? `; check directly: ${shown}]` : "]");
 }
 
 function safeReadText(rootReal, relPath, metadata, maxBytes) {
@@ -980,14 +1014,17 @@ function formatSemanticResult(result) {
   const lines = result.matches.map((match) =>
     `${match.score.toFixed(4)}  ${match.path}:${match.startLine}-${match.endLine}`);
   if (!lines.length) {
-    const message = `No semantic search matches for "${result.query}".`;
-    return result.indexTruncated ? `${message}\n[agent-hub: vector index truncated]` : message;
+    lines.push(`No semantic search matches for "${result.query}".`);
+    if (result.indexTruncated) lines.push("[agent-hub: vector index truncated]");
+    if (result.note) lines.push(result.note);
+    return lines.join("\n");
   }
   const remaining = result.total - lines.length;
   const notes = [];
   if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} matches`);
   if (result.indexTruncated) notes.push("vector index truncated");
   if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
+  if (result.note) lines.push(result.note);
   return lines.join("\n");
 }
 
@@ -1235,6 +1272,53 @@ class IndexContextBase {
     return runSearch({ db, meta, allowed, read, semantic, session: resources(db) }, tool, args);
   }
 
+  /**
+   * Say which files differ from the index a query just used. Uses the same safe scan as a refresh,
+   * so ignored and private paths are never named.
+   */
+  driftNote(ctx, { inherited, admitted } = {}) {
+    try {
+      validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash); // rows of another folder's index mean nothing here
+      const indexed = new Map(ctx.db.prepare("SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files LIMIT ?")
+        .all(this.limits.MAX_DB_FILES).map(row => [row.rel_path, row]));
+      const scan = scanSafeProjectFiles(ctx.rootReal, {
+        limits: this.limits, excludeBase: this.stateIndexBase, inherited, admitted, known: indexed,
+      });
+      const drift = { changed: [], added: [], deletedCount: 0 };
+      for (const file of scan.files) {
+        const row = indexed.get(file.relPath);
+        indexed.delete(file.relPath);
+        if (!row) drift.added.push(file.relPath);
+        else if (!matchesRow(file, row)) drift.changed.push(file.relPath);
+      }
+      // Files left over were not in the scan. Count only those no longer there as regular files: the rest
+      // were ignored since indexing or lie past a scan limit, and an ignored path must not be named.
+      for (const relPath of indexed.keys()) {
+        if (isSafeRelativeFilePath(relPath) && !verifySafeFile(ctx.rootReal, relPath)) drift.deletedCount += 1;
+      }
+      // A capped scan may reach different files than the capped index did, so "new" would be a guess.
+      if (scan.capped) drift.added = [];
+      return formatDrift(drift, this.limits.MAX_DRIFT_PATHS);
+    } catch {
+      return ""; // the note is advisory: never lose a good result over it
+    }
+  }
+
+  /** Run one indexed lookup and append the drift note to its text, or to its error. */
+  async searchWithNote(ctx, tool, args, semantic, findNote) {
+    let text;
+    try {
+      text = await this.searchSnapshot(ctx, tool, args, semantic);
+    } catch (err) {
+      // A changed file is left out of the snapshot, so "not found" may only mean "edited since".
+      const note = findNote();
+      throw note ? new Error(`${err?.message || err}\n${note}`) : err;
+    }
+    const note = findNote();
+    if (!note) return text;
+    return text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - note.length - 1) + "\n" + note;
+  }
+
   async getEmbedder() {
     if (!this.embeddingsModule) {
       let mod;
@@ -1297,6 +1381,8 @@ class ProjectIndexManager extends IndexContextBase {
     }
     this.now = options.now ?? Date.now;
     this.active = null;
+    // Reopen the startup folder's index on first use, until the caller picks a project or deactivates.
+    this.autoOpen = true;
     this.memorySymbols = null;
     this.queue = Promise.resolve();
     this.closing = false;
@@ -1881,6 +1967,7 @@ class ProjectIndexManager extends IndexContextBase {
     return info;
   }
 
+  /** Refresh the active project when it is stale. Returns whether it did. */
   async maybeAutoRefresh(active, { embeddingsRequested = false, force = false } = {}) {
     const info = this.verifyActiveRoot(active);
     const version = active.db.prepare("PRAGMA data_version").get().data_version;
@@ -1895,7 +1982,7 @@ class ProjectIndexManager extends IndexContextBase {
     const rootChanged = !active.rootSig || active.rootSig.mtimeNs !== info.mtimeNs ||
       active.rootSig.ctimeNs !== info.ctimeNs || active.rootSig.dev !== info.dev || active.rootSig.ino !== info.ino;
     if (!force && !stale && !rootChanged &&
-        parentScope(this.trustedRoot, active.rootReal).digest === metaValue(readMeta(active.db), "parent_scope")) return info;
+        parentScope(this.trustedRoot, active.rootReal).digest === metaValue(readMeta(active.db), "parent_scope")) return false;
     const ctx = this.activeContext();
     const summary = await this.refreshContext(ctx, {
       embeddingsRequested,
@@ -1908,7 +1995,7 @@ class ProjectIndexManager extends IndexContextBase {
     active.rootSig = info;
     active.summary = summary;
     active.embeddingError = summary.embeddingError ?? null;
-    return info;
+    return true;
   }
 
   async readFilesFromActive() {
@@ -2054,20 +2141,54 @@ class ProjectIndexManager extends IndexContextBase {
     return result;
   }
 
-  advanced(tool, args) {
-    return this.enqueue(async () => {
+  activeDriftNote(ctx) {
+    let inherited;
+    try {
+      inherited = parentScope(this.trustedRoot, ctx.rootReal).rules;
+    } catch {
+      return "";
+    }
+    return this.driftNote(ctx, { inherited });
+  }
+
+  async advanced(tool, args) {
+    const result = await this.enqueue(async () => {
+      const opened = await this.openExistingIndex();
       if (!this.active) throw new Error("Activate a project with project_index first.");
-      await this.maybeAutoRefresh(this.active, { embeddingsRequested: this.active.embeddingsEnabled });
+      // Opening already refreshed, so neither another refresh nor a drift check is due.
+      const refreshed = opened ||
+        await this.maybeAutoRefresh(this.active, { embeddingsRequested: this.active.embeddingsEnabled });
       const ctx = this.activeContext();
-      return this.searchSnapshot(ctx, tool, args, query => this.querySemantic(ctx, query));
+      return this.searchWithNote(ctx, tool, args, query => this.querySemantic(ctx, query),
+        () => refreshed ? "" : this.activeDriftNote(ctx));
     });
+    if (typeof result !== "string") throw new Error(result.error); // the queue refuses work once closing
+    return result;
+  }
+
+  /**
+   * Reopen an index that already exists for the startup folder, so a new connection can search
+   * without activating first. Never creates an index or rebuilds one that belongs to another folder.
+   * Call from inside a queued task. Returns whether it opened (and so refreshed) the index.
+   */
+  async openExistingIndex(options) {
+    if (this.active || !this.autoOpen || !fs.existsSync(this.dbPath())) return false;
+    const opened = await this.activateNow(".", { ...options, reuseOnly: true });
+    if (opened.error) throw new Error("Could not open the existing project index: " + opened.error);
+    return true;
   }
 
   async projectStatusObject() {
     this.verifyTrustedRoot();
     const active = this.active;
     if (!active) {
-      return { active: false, trustedRoot: this.trustedRoot, stateIndexBase: this.stateIndexBase };
+      return {
+        active: false,
+        trustedRoot: this.trustedRoot,
+        stateIndexBase: this.stateIndexBase,
+        willOpen: this.autoOpen && fs.existsSync(this.dbPath()) &&
+          Boolean(await this.readIndexSummary(this.dbPath(), this.trustedRoot, this.rootHash)),
+      };
     }
     let rootAvailable = true;
     let rootError = "";
@@ -2114,6 +2235,7 @@ class ProjectIndexManager extends IndexContextBase {
       return [
         "No active project.",
         `Trusted startup folder: ${info.trustedRoot}`,
+        ...(info.willOpen ? ["An index for this folder exists; the first indexed search opens it."] : []),
         'Use project_index {"action":"activate","path":"<relative subfolder>"} to select one.',
       ].join("\n");
     }
@@ -2252,90 +2374,108 @@ class ProjectIndexManager extends IndexContextBase {
     return lines.join("\n");
   }
 
-  async activate(pathValue, { embeddings, features } = {}) {
-    return this.enqueue(async () => {
-      try {
-        this.verifyTrustedRoot();
-        const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
-        const rootInfo = readRootInfo(parsed.root);
-        const existing = this.active;
-        if (existing && normalizeForCompare(existing.rootReal) === normalizeForCompare(parsed.root) &&
-            sameIdentity(rootInfo, existing.identity)) {
-          const previousOptIn = Boolean(existing.embeddingsEnabled);
-          const requestedOptIn = embeddings === undefined ? previousOptIn : Boolean(embeddings);
-          const summary = await this.refreshContext(this.activeContext(), {
-            embeddingsRequested: requestedOptIn, features,
-            rootInfo,
-            embeddingsOptIn: requestedOptIn,
-            embeddingsFallbackOptIn: previousOptIn,
-          });
-          existing.embeddingsEnabled = this.effectiveOptIn(requestedOptIn, previousOptIn, summary);
-          existing.vectors = null;
-          existing.refreshedAt = this.now();
-          existing.rootSig = rootInfo;
-          existing.summary = summary;
-          existing.embeddingError = summary.embeddingError ?? null;
-          return { text: this.formatStatus(await this.projectStatusObject()) };
-        }
-        const dbPath = path.join(this.stateIndexBase, canonicalRootHash(parsed.root), "index.sqlite");
-        let db;
-        try {
-          db = await openDatabase(dbPath, { readOnly: false });
-          const storedOptIn = this.readStoredOptIn(readMeta(db));
-          const previousOptIn = storedOptIn.known ? storedOptIn.value : false;
-          const requestedOptIn = embeddings === undefined
-            ? (storedOptIn.known ? storedOptIn.value : envOptIn(this.env))
-            : Boolean(embeddings);
-          const ctx = {
-            db,
-            dbPath,
-            rootReal: parsed.root,
-            rootHash: canonicalRootHash(parsed.root),
-            relPath: parsed.relPath,
-          };
-          const summary = await this.refreshContext(ctx, {
-            embeddingsRequested: requestedOptIn, features,
-            rootInfo,
-            embeddingsOptIn: requestedOptIn,
-            embeddingsFallbackOptIn: previousOptIn,
-          });
-          const old = this.active;
-          if (old) {
-            closeDb(old.db);
-            old.vectors = null;
-          }
-          if (old) await this.releaseEmbedder();
-          this.active = {
-            db,
-            dbPath,
-            rootReal: parsed.root,
-            rootHash: ctx.rootHash,
-            relPath: parsed.relPath,
-            identity: { dev: rootInfo.dev, ino: rootInfo.ino },
-            rootSig: rootInfo,
-            embeddingsEnabled: this.effectiveOptIn(requestedOptIn, previousOptIn, summary),
-            vectors: null,
-            refreshedAt: this.now(),
-            summary,
-            embeddingError: summary.embeddingError ?? null,
-          };
-          return { text: this.formatStatus(await this.projectStatusObject()) };
-        } catch (err) {
-          closeDb(db);
-          if (!this.active) await this.releaseEmbedder();
-          throw err;
-        }
-      } catch (err) {
-        return { error: err?.message || "could not activate project." };
-      }
+  async activate(pathValue, options) {
+    return this.enqueue(() => {
+      // The caller chose a project. If that fails, do not quietly search a different one.
+      this.autoOpen = false;
+      return this.activateNow(pathValue, options);
     });
+  }
+
+  /** The body of activate, for callers already inside a queued task. */
+  async activateNow(pathValue, { embeddings, features, reuseOnly = false } = {}) {
+    try {
+      this.verifyTrustedRoot();
+      const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
+      const rootInfo = readRootInfo(parsed.root);
+      const existing = this.active;
+      if (existing && normalizeForCompare(existing.rootReal) === normalizeForCompare(parsed.root) &&
+          sameIdentity(rootInfo, existing.identity)) {
+        const previousOptIn = Boolean(existing.embeddingsEnabled);
+        const requestedOptIn = embeddings === undefined ? previousOptIn : Boolean(embeddings);
+        const summary = await this.refreshContext(this.activeContext(), {
+          embeddingsRequested: requestedOptIn, features,
+          rootInfo,
+          embeddingsOptIn: requestedOptIn,
+          embeddingsFallbackOptIn: previousOptIn,
+        });
+        existing.embeddingsEnabled = this.effectiveOptIn(requestedOptIn, previousOptIn, summary);
+        existing.vectors = null;
+        existing.refreshedAt = this.now();
+        existing.rootSig = rootInfo;
+        existing.summary = summary;
+        existing.embeddingError = summary.embeddingError ?? null;
+        return { text: this.formatStatus(await this.projectStatusObject()) };
+      }
+      const dbPath = path.join(this.stateIndexBase, canonicalRootHash(parsed.root), "index.sqlite");
+      let db;
+      try {
+        this.assertOpen();
+        db = await openDatabase(dbPath, { readOnly: false });
+        if (reuseOnly && !metaMatchesRoot(readMeta(db), parsed.root, canonicalRootHash(parsed.root))) {
+          throw new Error("it was built for a different folder. " +
+            'Run project_index {"action":"activate","path":"."} to rebuild it.');
+        }
+        const storedOptIn = this.readStoredOptIn(readMeta(db));
+        const previousOptIn = storedOptIn.known ? storedOptIn.value : false;
+        const requestedOptIn = embeddings === undefined
+          ? (storedOptIn.known ? storedOptIn.value : envOptIn(this.env))
+          : Boolean(embeddings);
+        const ctx = {
+          db,
+          dbPath,
+          rootReal: parsed.root,
+          rootHash: canonicalRootHash(parsed.root),
+          relPath: parsed.relPath,
+        };
+        const summary = await this.refreshContext(ctx, {
+          embeddingsRequested: requestedOptIn, features,
+          rootInfo,
+          embeddingsOptIn: requestedOptIn,
+          embeddingsFallbackOptIn: previousOptIn,
+        });
+        const old = this.active;
+        if (old) {
+          closeDb(old.db);
+          old.vectors = null;
+        }
+        if (old) await this.releaseEmbedder();
+        this.active = {
+          db,
+          dbPath,
+          rootReal: parsed.root,
+          rootHash: ctx.rootHash,
+          relPath: parsed.relPath,
+          identity: { dev: rootInfo.dev, ino: rootInfo.ino },
+          rootSig: rootInfo,
+          embeddingsEnabled: this.effectiveOptIn(requestedOptIn, previousOptIn, summary),
+          vectors: null,
+          refreshedAt: this.now(),
+          summary,
+          embeddingError: summary.embeddingError ?? null,
+        };
+        return { text: this.formatStatus(await this.projectStatusObject()) };
+      } catch (err) {
+        closeDb(db);
+        if (!this.active) await this.releaseEmbedder();
+        throw err;
+      }
+    } catch (err) {
+      return { error: err?.message || "could not activate project." };
+    }
   }
 
   async refresh(pathValue, { embeddings, features } = {}) {
     return this.enqueue(async () => {
       try {
+        const root = pathValue ? resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase }).root
+          : this.trustedRoot;
+        // Open with the caller's settings: that is already a full refresh.
+        const opened = normalizeForCompare(root) === normalizeForCompare(this.trustedRoot) &&
+          await this.openExistingIndex({ embeddings, features });
         const active = this.active;
         if (!active) return { error: "No active project. Use project_index action activate first." };
+        if (opened) return this.refreshResult(active);
         if (pathValue !== undefined && pathValue !== null) {
           const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
           if (normalizeForCompare(parsed.root) !== normalizeForCompare(active.rootReal)) {
@@ -2357,22 +2497,25 @@ class ProjectIndexManager extends IndexContextBase {
         active.rootSig = rootInfo;
         active.summary = summary;
         active.embeddingError = summary.embeddingError ?? null;
-        if (summary.embeddingError) {
-          return {
-            error: `Paths and symbols were refreshed, but local embeddings failed: ${summary.embeddingError}`,
-          };
-        }
-        return { text: this.formatStatus(await this.projectStatusObject()) };
+        return this.refreshResult(active);
       } catch (err) {
         return { error: err?.message || "could not refresh project index." };
       }
     });
   }
 
+  async refreshResult(active) {
+    if (active.embeddingError) {
+      return { error: `Paths and symbols were refreshed, but local embeddings failed: ${active.embeddingError}` };
+    }
+    return { text: this.formatStatus(await this.projectStatusObject()) };
+  }
+
   async deactivate() {
     return this.enqueue(async () => {
       const old = this.active;
       this.active = null;
+      this.autoOpen = false;
       if (old) {
         closeDb(old.db);
         old.vectors = null;
@@ -2466,6 +2609,7 @@ class ProjectIndexManager extends IndexContextBase {
       try {
         const validated = validateSemanticArgs(args);
         if (validated.error) return { error: validated.error };
+        const opened = await this.openExistingIndex();
         const active = this.active;
         if (!active) {
           return {
@@ -2473,12 +2617,14 @@ class ProjectIndexManager extends IndexContextBase {
               'Use project_index {"action":"activate","path":"..."} then {"action":"refresh","embeddings":true}.',
           };
         }
-        await this.maybeAutoRefresh(active, {
+        const refreshed = opened || await this.maybeAutoRefresh(active, {
           embeddingsRequested: Boolean(active.embeddingsEnabled),
           force: validated.refresh,
         });
-        const result = await this.querySemantic(this.activeContext(), validated);
-        return result ?? { error: "semantic_search failed." };
+        const ctx = this.activeContext();
+        const result = await this.querySemantic(ctx, validated);
+        if (!result) return { error: "semantic_search failed." };
+        return result.error || refreshed ? result : { ...result, note: this.activeDriftNote(ctx) };
       } catch (err) {
         return { error: err?.message || "semantic_search failed." };
       }
@@ -2500,7 +2646,7 @@ class HelperIndex extends IndexContextBase {
       this.verifyRoot();
       const { ctx, error } = await this.readOnlyContext();
       if (!ctx) throw new Error(error || "Activate this workspace on a full hub connection first.");
-      return this.searchSnapshot(ctx, tool, args, query => this.semanticSearch(query));
+      return this.searchWithNote(ctx, tool, args, query => this.searchVectors(query), () => this.helperDriftNote(ctx));
     };
     this.searchQueue = (this.searchQueue ?? Promise.resolve()).then(run, run);
     return this.searchQueue;
@@ -2551,6 +2697,7 @@ class HelperIndex extends IndexContextBase {
   }
 
   async readOnlyContext() {
+    if (this.closed) return { error: "helper index is closed." };
     if (this.readOnlyDb) {
       const db = this.readOnlyDb;
       const version = db.prepare("PRAGMA data_version").get().data_version;
@@ -2566,6 +2713,11 @@ class HelperIndex extends IndexContextBase {
     let db;
     try {
       db = await openDatabase(dbPath, { readOnly: true });
+      // Closing, or another query opening it first, can happen during the await.
+      if (this.closed || this.readOnlyDb) {
+        closeDb(db);
+        return this.readOnlyContext();
+      }
       this.dataVersion = db.prepare("PRAGMA data_version").get().data_version;
       const meta = validateOpenMeta(db, this.root, this.rootHash);
       this.readOnlyDb = db;
@@ -2642,7 +2794,16 @@ class HelperIndex extends IndexContextBase {
     }
   }
 
+  /** Files a writer's parent ignore rules left out cannot be recognized here, so only admitted paths count. */
+  helperDriftNote(ctx) {
+    return this.driftNote(ctx, { admitted: this.admittedPaths(ctx) });
+  }
+
   async semanticSearch(args) {
+    return this.searchVectors(args, { withNote: true });
+  }
+
+  async searchVectors(args, { withNote = false } = {}) {
     try {
       this.verifyRoot();
       const validated = validateSemanticArgs(args);
@@ -2677,7 +2838,8 @@ class HelperIndex extends IndexContextBase {
         truncated: loaded.truncated,
         validateQueryVector: makeQueryValidator(this.limits),
       });
-      return result ?? { error: "semantic_search failed." };
+      if (!result) return { error: "semantic_search failed." };
+      return withNote && !result.error ? { ...result, note: this.helperDriftNote(ctx) } : result;
     } catch (err) {
       return { error: err?.message || "semantic_search failed." };
     }
