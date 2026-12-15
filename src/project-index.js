@@ -16,9 +16,9 @@ import {
   validateFindArgs,
 } from "./file-index.js";
 import {
-  isAllowedFileName,
   isBlockedDirName,
   isBlockedSegment,
+  isLocalSearchFileName,
   isWithinRoot,
   normalizeForCompare,
 } from "./gemini-files.js";
@@ -59,7 +59,7 @@ export const PROJECT_INDEX_LIMITS = Object.freeze({
   MAX_CHUNK_CHARS: 4000,
   MAX_CHUNKS_PER_FILE: 160,
   MAX_TOTAL_CHUNKS: 2000,
-  MAX_TOTAL_VECTORS: 2500,
+  MAX_TOTAL_VECTORS: 6000,
   MAX_EMBED_BATCH: 32,
   MAX_LIST_PROJECTS: 200,
   MAX_LIST_INDEX_DIRS: 500,
@@ -173,7 +173,7 @@ function isSafeRelativeFilePath(relPath) {
   for (let i = 0; i < parts.length - 1; i++) {
     if (isBlockedSegment(parts[i]) || isBlockedDirName(parts[i])) return false;
   }
-  return isAllowedFileName(parts[parts.length - 1]);
+  return isLocalSearchFileName(parts[parts.length - 1]);
 }
 
 /**
@@ -420,7 +420,7 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
           visit(entryFull, relPath, depth + 1, rules);
           if (stop) break;
         } else if (lst.isFile()) {
-          if (!isAllowedFileName(name)) continue;
+          if (!isLocalSearchFileName(name)) continue;
           if (admitted && !admitted.has(relPath)) continue;
           if (isIgnored(relPath, false, rules)) continue;
           const file = {
@@ -700,6 +700,61 @@ function metaValue(meta, key, fallback = "") {
   return meta.has(key) ? meta.get(key) : fallback;
 }
 
+function pathsTruncated(meta) {
+  const value = metaValue(meta, "paths_truncated");
+  return (value === "0" || value === "1" ? value : metaValue(meta, "truncated")) === "1";
+}
+
+/**
+ * What the stored index leaves out, by cause, so each tool reports only the limit that affects it:
+ * paths (the scan stopped early), partial (files over a per-file limit) and unembedded (no vectors).
+ */
+function indexGaps(db, meta) {
+  const partial = Number(db.prepare("SELECT COUNT(*) AS c FROM files WHERE truncated != 0").get()?.c ?? 0);
+  const model = metaValue(meta, "embedding_model");
+  let unembedded = 0;
+  if (model) {
+    unembedded = Number(db.prepare(`
+      SELECT COUNT(*) AS c FROM files f
+      WHERE f.embed_state != 2
+        AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.rel_path = f.rel_path AND v.model = ?)
+    `).get(model)?.c ?? 0);
+  } else if (metaValue(meta, "embeddings_enabled") === "1") {
+    unembedded = Number(db.prepare("SELECT COUNT(*) AS c FROM files WHERE embed_state != 2").get()?.c ?? 0);
+  }
+  return {
+    // An index last written before causes were stored only knows that something was cut.
+    paths: pathsTruncated(meta),
+    partial,
+    unembedded,
+  };
+}
+
+const countFiles = count => `${count} ${count === 1 ? "file" : "files"}`;
+
+function unembeddedNote(count) {
+  return `${countFiles(count)} ${count === 1 ? "has" : "have"} no vectors, so meaning search cannot find ${count === 1 ? "it" : "them"}`;
+}
+
+function partialNote(count) {
+  return `${countFiles(count)} over a per-file limit, only partly indexed`;
+}
+
+function searchGapNote(tool, db, meta, { semanticRan = false, semanticTruncated = false } = {}) {
+  if (tool !== "keyword_search" && tool !== "hybrid_search") return "";
+  const gaps = indexGaps(db, meta);
+  const notes = [];
+  if (tool === "keyword_search") {
+    if (gaps.paths) notes.push("keyword index truncated");
+    if (gaps.partial) notes.push(partialNote(gaps.partial));
+  } else {
+    if (gaps.paths || semanticTruncated) notes.push("index truncated");
+    if (gaps.partial) notes.push(partialNote(gaps.partial));
+    if (semanticRan && gaps.unembedded) notes.push(unembeddedNote(gaps.unembedded));
+  }
+  return notes.length ? `[agent-hub: ${notes.join("; ")}]` : "";
+}
+
 function metaMatchesRoot(meta, rootReal, rootHash) {
   const current = readRootInfo(rootReal);
   return metaValue(meta, "schema_version") === SCHEMA_VERSION &&
@@ -773,6 +828,7 @@ function buildEmbeddingInputs(relPath, text, symbols, limits) {
   let startLine = 1;
   let buffer = [];
   let chars = 0;
+  let limited = false;
   const flush = (endLine) => {
     if (!buffer.length) {
       startLine = endLine + 1;
@@ -797,22 +853,29 @@ function buildEmbeddingInputs(relPath, text, symbols, limits) {
     startLine = endLine + 1;
   };
   for (let i = 0; i < lines.length; i++) {
-    if (chunks.length >= limits.MAX_CHUNKS_PER_FILE) break;
+    if (chunks.length >= limits.MAX_CHUNKS_PER_FILE) {
+      if (lines.slice(i).some((line) => line.trim())) limited = true;
+      break;
+    }
     let line = lines[i];
     if (line.length > limits.MAX_CHUNK_CHARS) line = line.slice(0, limits.MAX_CHUNK_CHARS);
     const cost = line.length + 1;
     if (buffer.length && (buffer.length >= limits.MAX_CHUNK_LINES || chars + cost > limits.MAX_CHUNK_CHARS)) {
       flush(i);
     }
-    if (chunks.length >= limits.MAX_CHUNKS_PER_FILE) break;
+    if (chunks.length >= limits.MAX_CHUNKS_PER_FILE) {
+      if (lines.slice(i).some((line) => line.trim())) limited = true;
+      break;
+    }
     buffer.push(line);
     chars += cost;
   }
-  if (chunks.length < limits.MAX_CHUNKS_PER_FILE && buffer.length) flush(lines.length);
+  if (buffer.length) flush(lines.length);
   return {
     fileText: `${relPath}\n${String(text ?? "").slice(0, limits.MAX_FILE_EMBED_CHARS)}`,
     chunks,
     lineCount: Math.max(1, lines.length),
+    limited,
   };
 }
 
@@ -960,7 +1023,7 @@ function symbolRowToEntry(row) {
   };
 }
 
-function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed = ranked.length, indexTruncated = false } = {}) {
+function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed = ranked.length, indexTruncated = false, partial = 0 } = {}) {
   const allowed = resultFilter(rootReal);
   const selected = [];
   let chars = 0;
@@ -988,6 +1051,7 @@ function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed
     truncated: selected.length < ranked.length || ranked.length > limit,
     indexed,
     indexTruncated,
+    partial,
   };
 }
 
@@ -997,13 +1061,13 @@ export function formatFindSymbolResult(result) {
   const lines = result.matches.map((match) =>
     `${match.path}:${match.line}:${match.column} ${match.kind} ${match.container ? match.container + "." : ""}${match.name}`);
   if (!lines.length) {
-    const message = `No workspace symbols matched "${result.query}".`;
-    return result.indexTruncated ? `${message}\n[agent-hub: symbol index truncated]` : message;
+    lines.push(`No workspace symbols matched "${result.query}".`);
   }
-  const remaining = result.total - lines.length;
+  const remaining = result.total - result.matches.length;
   const notes = [];
-  if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} symbols`);
+  if (result.matches.length && remaining > 0) notes.push(`showing ${result.matches.length} of ${result.total} symbols`);
   if (result.indexTruncated) notes.push("symbol index truncated");
+  if (result.partial) notes.push(partialNote(result.partial));
   if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
   return lines.join("\n");
 }
@@ -1015,14 +1079,13 @@ function formatSemanticResult(result) {
     `${match.score.toFixed(4)}  ${match.path}:${match.startLine}-${match.endLine}`);
   if (!lines.length) {
     lines.push(`No semantic search matches for "${result.query}".`);
-    if (result.indexTruncated) lines.push("[agent-hub: vector index truncated]");
-    if (result.note) lines.push(result.note);
-    return lines.join("\n");
   }
-  const remaining = result.total - lines.length;
+  const remaining = result.total - result.matches.length;
   const notes = [];
-  if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} matches`);
+  if (result.matches.length && remaining > 0) notes.push(`showing ${result.matches.length} of ${result.total} matches`);
   if (result.indexTruncated) notes.push("vector index truncated");
+  if (result.partial) notes.push(partialNote(result.partial));
+  if (result.unembedded) notes.push(unembeddedNote(result.unembedded));
   if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
   if (result.note) lines.push(result.note);
   return lines.join("\n");
@@ -1147,6 +1210,7 @@ class InMemorySymbolIndex {
     this.entries = [];
     this.builtAt = null;
     this.truncated = false;
+    this.partial = 0;
     this.scans = 0;
     this.rootSig = null;
   }
@@ -1165,15 +1229,18 @@ class InMemorySymbolIndex {
     });
     const nextCache = new Map();
     const entries = [];
+    let partialCount = 0;
     for (const file of scan.files) {
       const prev = this.fileCache.get(file.relPath);
       const same = Boolean(prev && prev.size === file.size && prev.mtimeNs === file.mtimeNs &&
         prev.ctimeNs === file.ctimeNs && prev.dev === file.dev && prev.ino === file.ino);
       let symbols;
       let state;
+      let partial = false;
       if (same && prev.state !== 0) {
         symbols = prev.symbols;
         state = prev.state;
+        partial = Boolean(prev.partial);
       } else {
         const language = languageForPath(file.relPath);
         if (!language) {
@@ -1190,10 +1257,12 @@ class InMemorySymbolIndex {
           } else {
             symbols = extractSymbols(file.relPath, read.text);
             state = 1;
+            partial = symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE;
           }
         }
       }
-      nextCache.set(file.relPath, { ...file, symbols, state });
+      if (partial) partialCount += 1;
+      nextCache.set(file.relPath, { ...file, symbols, state, partial });
       for (const symbol of symbols) {
         entries.push({
           relPath: file.relPath,
@@ -1210,6 +1279,7 @@ class InMemorySymbolIndex {
     this.entries = entries;
     this.builtAt = now;
     this.truncated = scan.truncated;
+    this.partial = partialCount;
     this.rootSig = info;
     this.scans += 1;
   }
@@ -1225,7 +1295,8 @@ class InMemorySymbolIndex {
     const ranked = rankSymbolEntries(this.entries, validated);
     return buildSymbolResult(validated, ranked, this.root, validated.limit, this.limits, {
       indexed: this.entries.length,
-      indexTruncated: this.truncated,
+      indexTruncated: this.truncated || Boolean(this.admittedTruncated),
+      partial: this.partial,
     });
   }
 }
@@ -1245,7 +1316,7 @@ class IndexContextBase {
     return path.join(this.stateIndexBase, this.rootHash, "index.sqlite");
   }
 
-  async searchSnapshot(ctx, tool, args, semantic) {
+  async searchSnapshot(ctx, tool, args, semantic, notes) {
     const { db, rootReal, rootHash } = ctx;
     const meta = validateOpenMeta(db, rootReal, rootHash);
     if (!meta.has("features")) throw new Error("Refresh this project with the upgraded hub first.");
@@ -1269,7 +1340,23 @@ class IndexContextBase {
       if (!result.ok) throw new Error("Cannot read indexed source: " + result.reason);
       return result.text;
     };
-    return runSearch({ db, meta, allowed, read, semantic, session: resources(db) }, tool, args);
+    let semanticRan = false;
+    let semanticTruncated = false;
+    const trackedSemantic = async (query) => {
+      const res = await semantic(query);
+      if (res?.matches) {
+        semanticRan = true;
+        if (res.indexTruncated) semanticTruncated = true;
+      }
+      return res;
+    };
+    const text = await runSearch({ db, meta, allowed, read, semantic: trackedSemantic, session: resources(db) }, tool, args);
+    const gapNote = searchGapNote(tool, db, meta, { semanticRan, semanticTruncated });
+    if (gapNote) {
+      if (notes) notes.push(gapNote);
+      else return text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - gapNote.length - 1) + "\n" + gapNote;
+    }
+    return text;
   }
 
   /**
@@ -1304,19 +1391,20 @@ class IndexContextBase {
     }
   }
 
-  /** Run one indexed lookup and append the drift note to its text, or to its error. */
+  /** Run one indexed lookup and append any gap and drift notes to its text, or drift to its error. */
   async searchWithNote(ctx, tool, args, semantic, findNote) {
+    const gapNotes = [];
     let text;
     try {
-      text = await this.searchSnapshot(ctx, tool, args, semantic);
+      text = await this.searchSnapshot(ctx, tool, args, semantic, gapNotes);
     } catch (err) {
       // A changed file is left out of the snapshot, so "not found" may only mean "edited since".
       const note = findNote();
       throw note ? new Error(`${err?.message || err}\n${note}`) : err;
     }
-    const note = findNote();
-    if (!note) return text;
-    return text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - note.length - 1) + "\n" + note;
+    const notes = [...gapNotes, findNote()].filter(Boolean).join("\n");
+    if (!notes) return text;
+    return text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - notes.length - 1) + "\n" + notes;
   }
 
   async getEmbedder() {
@@ -1666,6 +1754,7 @@ class ProjectIndexManager extends IndexContextBase {
 
       let vectors = [];
       let embedUpdate = false;
+      let chunksLimited = false;
       if (needEmbed) {
         embedUpdate = true;
         if (text !== null) {
@@ -1674,6 +1763,7 @@ class ProjectIndexManager extends IndexContextBase {
             embedModel = model;
           } else {
             const inputs = buildEmbeddingInputs(relPath, text, symbols.length ? symbols : null, limits);
+            chunksLimited = inputs.limited;
             if (ast?.chunks?.length) {
               inputs.chunks = ast.chunks.slice(0, limits.MAX_CHUNKS_PER_FILE).map(chunk => {
                 const nl = chunk.text.indexOf("\n");
@@ -1682,7 +1772,7 @@ class ProjectIndexManager extends IndexContextBase {
                 const text = `${header}${chunk.symbolName ? " " + chunk.symbolName : ""}\n${body}`.slice(0, limits.MAX_CHUNK_CHARS);
                 return { ...chunk, text };
               });
-              if (inputs.chunks.length < ast.chunks.length) truncated = true;
+              chunksLimited = inputs.chunks.length < ast.chunks.length;
             }
             const needed = 1 + inputs.chunks.length;
             if (needed > remainingVectors) {
@@ -1690,6 +1780,7 @@ class ProjectIndexManager extends IndexContextBase {
               embedState = 0;
               embedModel = null;
             } else {
+              if (chunksLimited) truncated = true;
               remainingVectors -= needed;
               embedState = 1;
               embedModel = model;
@@ -1741,7 +1832,7 @@ class ProjectIndexManager extends IndexContextBase {
         vectors,
         pendingEmbed: embedState === 1 && needEmbed,
       };
-      plan.embedLimited = Boolean(needEmbed && ast?.chunks.length > limits.MAX_CHUNKS_PER_FILE);
+      plan.embedLimited = Boolean(needEmbed && embedState === 1 && chunksLimited);
       plan.limited = Boolean(plan.passages.limited || ast?.relations.length >= 8000 ||
         ast?.chunks.length >= 256 || symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE ||
         plan.embedLimited);
@@ -1910,6 +2001,7 @@ class ProjectIndexManager extends IndexContextBase {
       if (!metaValue(meta, "created_at")) setMeta.run("created_at", nowIso);
       setMeta.run("refreshed_at", nowIso);
       setMeta.run("truncated", truncated ? "1" : "0");
+      setMeta.run("paths_truncated", scan.truncated ? "1" : "0");
       setMeta.run("embedding_model", finalEmbeddingModel);
       setMeta.run("embeddings_enabled", embeddingsOptIn ? "1" : "0");
       this.assertOpen();
@@ -2037,14 +2129,14 @@ class ProjectIndexManager extends IndexContextBase {
       total: matched.total,
       truncated: selected.length < matched.total,
       indexed: paths.length,
-      indexTruncated: metaValue(meta, "truncated") === "1" || dbTruncated,
+      indexTruncated: pathsTruncated(meta) || dbTruncated,
     };
   }
 
   activeSymbolEntries(validated) {
     const active = this.active;
     const meta = validateOpenMeta(active.db, active.rootReal, active.rootHash);
-    const metaTruncated = metaValue(meta, "truncated") === "1";
+    const gaps = indexGaps(active.db, meta);
     const maxRows = this.limits.MAX_SYMBOL_QUERY_ROWS;
     const select = `
       SELECT s.rel_path, s.name, s.kind, s.line, s.column, s.end_line, s.container
@@ -2085,16 +2177,17 @@ class ProjectIndexManager extends IndexContextBase {
       const entry = symbolRowToEntry(row);
       if (entry) entries.push(entry);
     }
-    return { entries, dbTruncated, metaTruncated };
+    return { entries, dbTruncated, gaps };
   }
 
   queryActiveSymbols(validated) {
     const active = this.active;
-    const { entries, dbTruncated, metaTruncated } = this.activeSymbolEntries(validated);
+    const { entries, dbTruncated, gaps } = this.activeSymbolEntries(validated);
     const ranked = rankSymbolEntries(entries, validated);
     const result = buildSymbolResult(validated, ranked, active.rootReal, validated.limit, this.limits, {
       indexed: entries.length,
-      indexTruncated: dbTruncated || metaTruncated,
+      indexTruncated: dbTruncated || gaps.paths,
+      partial: gaps.partial,
     });
     if (dbTruncated) result.truncated = true;
     return result;
@@ -2125,6 +2218,7 @@ class ProjectIndexManager extends IndexContextBase {
     const embedder = await this.getEmbedder();
     this.assertOpen();
     const model = this.embeddingModel(embedder);
+    const gaps = indexGaps(ctx.db, meta);
     const result = await scoringSearch({
       graph: loaded.graph ??= vectorGraph(ctx.db, loaded.items, projectFeatures(meta).hnsw, true),
       items: loaded.items,
@@ -2134,11 +2228,11 @@ class ProjectIndexManager extends IndexContextBase {
       expectedModel,
       rootReal: ctx.rootReal,
       limit: validated.limit,
-      truncated: loaded.truncated || metaValue(meta, "truncated") === "1",
+      truncated: loaded.truncated || gaps.paths,
       validateQueryVector: makeQueryValidator(this.limits),
     });
     this.assertOpen();
-    return result;
+    return result && !result.error ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded } : result;
   }
 
   /** Tell the caller the exact next step, naming projects directly under the startup folder that have an index. */
@@ -2219,8 +2313,10 @@ class ProjectIndexManager extends IndexContextBase {
     let files = 0;
     let symbols = 0;
     let vectors = 0;
+    let gaps = { paths: false, partial: 0, unembedded: 0 };
     try {
       meta = readMeta(active.db);
+      gaps = indexGaps(active.db, meta);
       files = Number(active.db.prepare("SELECT COUNT(*) AS c FROM files").get()?.c ?? 0);
       symbols = Number(active.db.prepare("SELECT COUNT(*) AS c FROM symbols").get()?.c ?? 0);
       vectors = Number(active.db.prepare("SELECT COUNT(*) AS c FROM vectors").get()?.c ?? 0);
@@ -2242,7 +2338,7 @@ class ProjectIndexManager extends IndexContextBase {
       embeddingsEnabled: Boolean(active.embeddingsEnabled),
       embeddingError: active.embeddingError ?? null,
       refreshedAt: metaValue(meta, "refreshed_at") || (active.refreshedAt ? new Date(active.refreshedAt).toISOString() : ""),
-      truncated: metaValue(meta, "truncated") === "1",
+      gaps,
       summary: active.summary ?? null,
     };
   }
@@ -2256,6 +2352,16 @@ class ProjectIndexManager extends IndexContextBase {
         'Use project_index {"action":"activate","path":"<relative subfolder>"} to select one.',
       ].join("\n");
     }
+    const unembeddedReason = info.embeddingError
+      ? " (embedding refresh failed)"
+      : !info.embeddingsEnabled
+        ? " (embeddings opt-in is off)"
+        : ` (limit ${this.limits.MAX_TOTAL_VECTORS} vectors per project)`;
+    const gaps = [
+      ...(info.gaps.paths ? ["the file scan hit a limit, so some files are missing"] : []),
+      ...(info.gaps.partial ? [partialNote(info.gaps.partial)] : []),
+      ...(info.gaps.unembedded ? [`${unembeddedNote(info.gaps.unembedded)}${unembeddedReason}`] : []),
+    ];
     const lines = [
       `Active project: ${info.relPath} (${info.rootReal})`,
       `Index database: ${info.dbPath}`,
@@ -2264,12 +2370,13 @@ class ProjectIndexManager extends IndexContextBase {
       "Features: " + JSON.stringify(info.features),
       `Embeddings opt-in: ${info.embeddingsEnabled ? "on" : "off"}`,
       `Last refreshed: ${info.refreshedAt || "unknown"}`,
-      `Truncated: ${info.truncated ? "yes" : "no"}`,
+      `Truncated: ${gaps.length ? "yes: " + gaps.join("; ") : "no"}`,
     ];
     if (!info.rootAvailable) lines.push(`Root unavailable: ${info.rootError}`);
     if (info.embeddingError) lines.push(`Last embedding error: ${info.embeddingError}`);
     if (info.summary) {
-      lines.push(`Last refresh: ${info.summary.changed} changed, ${info.summary.reused} reused, ${info.summary.removed} removed`);
+      const { files, changed, reused, removed } = info.summary;
+      lines.push(`Last refresh: rescanned ${countFiles(files)}: ${changed} new or changed, ${reused} unchanged, ${removed} removed`);
     }
     return lines.join("\n");
   }
@@ -2748,8 +2855,11 @@ class HelperIndex extends IndexContextBase {
   // rules, restrict it to the last approved path set until the writer refreshes.
   admittedPaths(ctx) {
     if (!ctx || !metaValue(ctx.meta, "parent_scope")) return undefined;
-    const rows = ctx.db.prepare("SELECT rel_path FROM files LIMIT ?").all(this.limits.MAX_DB_FILES);
-    return new Set(rows.map(row => row.rel_path).filter(isSafeRelativeFilePath));
+    const rows = ctx.db.prepare("SELECT rel_path FROM files LIMIT ?").all(this.limits.MAX_DB_FILES + 1);
+    const truncated = rows.length > this.limits.MAX_DB_FILES || pathsTruncated(ctx.meta);
+    const set = new Set(rows.slice(0, this.limits.MAX_DB_FILES).map(row => row.rel_path).filter(isSafeRelativeFilePath));
+    set.truncated = truncated;
+    return set;
   }
 
   async findFiles(args) {
@@ -2766,7 +2876,7 @@ class HelperIndex extends IndexContextBase {
       const matched = matchFilePaths(paths, validated.query, INDEX_LIMITS.MAX_RESULT_LIMIT);
       const matches = matched.matches.filter(resultFilter(this.root)).slice(0, validated.limit);
       return { ...matched, query: validated.query, matches, truncated: matches.length < matched.total,
-        indexed: paths.length, indexTruncated: index.stats().truncated };
+        indexed: paths.length, indexTruncated: index.stats().truncated || Boolean(admitted?.truncated) };
     } catch (err) {
       return { error: err?.message || "find_files failed." };
     }
@@ -2784,7 +2894,7 @@ class HelperIndex extends IndexContextBase {
       remaining -= stored.length;
       index.fileCache.set(row.rel_path, {
         size: row.size, dev: row.dev, ino: row.ino, mtimeNs: row.mtime_ns, ctimeNs: row.ctime_ns,
-        state: 1, symbols: stored.map(symbolRowToEntry).filter(Boolean),
+        state: 1, partial: Number(row.truncated ?? 0) !== 0, symbols: stored.map(symbolRowToEntry).filter(Boolean),
       });
     }
   }
@@ -2799,6 +2909,7 @@ class HelperIndex extends IndexContextBase {
       const index = this.memorySymbolIndex();
       if (ctx && index.version !== this.dataVersion) {
         index.admitted = this.admittedPaths(ctx);
+        index.admittedTruncated = Boolean(index.admitted?.truncated);
         this.seedSymbols(index, ctx);
         index.version = this.dataVersion;
         index.builtAt = null;
@@ -2841,6 +2952,7 @@ class HelperIndex extends IndexContextBase {
       }
       const embedder = await this.getEmbedder();
       const model = this.embeddingModel(embedder);
+      const gaps = indexGaps(ctx.db, meta);
       const result = await scoringSearch({
         graph: loaded.graph ??= vectorGraph(ctx.db, loaded.items, projectFeatures(meta).hnsw, false),
         items: loaded.items,
@@ -2850,11 +2962,12 @@ class HelperIndex extends IndexContextBase {
         expectedModel,
         rootReal: this.root,
         limit: validated.limit,
-        truncated: loaded.truncated,
+        truncated: loaded.truncated || gaps.paths,
         validateQueryVector: makeQueryValidator(this.limits),
       });
       if (!result) return { error: "semantic_search failed." };
-      return withNote && !result.error ? { ...result, note: this.helperDriftNote(ctx) } : result;
+      return withNote && !result.error
+        ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded, note: this.helperDriftNote(ctx) } : result;
     } catch (err) {
       return { error: err?.message || "semantic_search failed." };
     }

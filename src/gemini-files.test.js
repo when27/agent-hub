@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { LIMITS, createReader } from "./gemini-files.js";
+import { LIMITS, createReader, isAllowedFileName, isLocalSearchFileName } from "./gemini-files.js";
 
 function writeFixture(root, relPath, content) {
   const full = path.join(root, ...relPath.split("/"));
@@ -11,6 +11,24 @@ function writeFixture(root, relPath, content) {
   fs.writeFileSync(full, content);
   return full;
 }
+
+describe("file name rules", () => {
+  it("allows password-named code for local search only", () => {
+    for (const name of ["PasswordInput.tsx", "password-errors.ts", "reset_password.py"]) {
+      assert.equal(isLocalSearchFileName(name), true, name);
+      assert.equal(isAllowedFileName(name), false, `${name} must stay out of the paid Gemini reader`);
+    }
+  });
+
+  it("keeps every other sensitive name blocked for local search", () => {
+    for (const name of [
+      "passwords.txt", "password.json", "password.yml", "password.md", "password.sql", "password.sh", "password",
+      "passwd.py", "password-secret.ts", "passwordCredentials.js", "password_api_key.ts", "password.env.ts",
+      "password.min.js", ".password.ts", "secret.ts", "secpasswordret.ts",
+    ]) assert.equal(isLocalSearchFileName(name), false, name);
+    assert.equal(isLocalSearchFileName("app.js"), true);
+  });
+});
 
 describe("createReader", () => {
   let root;
@@ -311,6 +329,23 @@ describe("createReader", () => {
       assert.equal(manyMatches.truncated, true);
     } finally {
       fs.rmSync(boundedRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps password-named code out of list_files, read_file, and search_code", () => {
+    const passRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-files-pass-"));
+    try {
+      writeFixture(passRoot, "src/PasswordInput.tsx", "export function PasswordInput() { return 'unique-pass-marker'; }\n");
+      writeFixture(passRoot, "src/app.ts", "export const ok = 'visible-marker';\n");
+      const passRun = createReader(passRoot);
+      const listed = passRun("list_files");
+      assert.deepEqual(listed.files, ["src/app.ts"]);
+      assert.equal(typeof passRun("read_file", { path: "src/PasswordInput.tsx" }).error, "string");
+      assert.equal(typeof passRun("search_code", { query: "unique-pass-marker", path: "src/PasswordInput.tsx" }).error, "string");
+      const searched = passRun("search_code", { query: "unique-pass-marker" });
+      assert.deepEqual(searched.matches, []);
+    } finally {
+      fs.rmSync(passRoot, { recursive: true, force: true });
     }
   });
 });

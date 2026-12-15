@@ -392,7 +392,7 @@ API; file-level and line-range chunk vectors are normalized again, stored in SQL
 cosine similarity. Helpers can query an already built index for their exact assigned root but cannot
 activate, refresh or manage projects. The `node:sqlite` module is loaded lazily only when a persisted
 project index is used, so baseline lookup tools still work on Node 20. The default vector budget is
-2,500 per project. Semantic search compares the query against stored vectors in memory. It is best
+6,000 per project. Files beyond it stay in every other search, and `status`, `semantic_search` and `hybrid_search` say how many have no vectors. Semantic search compares the query against stored vectors in memory. It is best
 suited to focused projects. Activated projects use Tree-sitter for supported languages. Baseline and unsupported languages use pattern-based extraction and may miss complex declarations.
 
 The following parameters apply to `find_files`.
@@ -411,7 +411,8 @@ folder; hub helpers index only the canonical folder the hub assigned to that cal
 `AGENT_HUB_WORKSPACE_ROOT`. Explicit skills-only connections keep only `get_skills`, and the
 Gemini API reader keeps its own tools and permissions unchanged.
 
-The index reuses the Gemini reader's safe source-path filters and additionally respects
+The index reuses the Gemini reader's safe source-path filters, except that it also includes code files whose names
+contain `password` (such as `PasswordInput.tsx`), and additionally respects
 `.gitignore` files (including nested files, `**`, directory patterns and `!` negation). It skips
 links/junctions, hidden entries, sensitive/credential names, blocked private/generated/vendor
 directories and non-source extensions. Safe source paths are rechecked so links and aliases never

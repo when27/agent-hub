@@ -185,6 +185,22 @@ export function isAllowedFileName(name) {
   return ALLOWED_EXTENSIONS.has(ext);
 }
 
+// Formats that hold program logic, not data, notes or shell setup where a password might be stored.
+const CODE_EXTENSIONS = new Set([
+  ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".astro", ".css", ".scss",
+  ".py", ".go", ".rs", ".java", ".kt", ".cs", ".rb", ".php", ".swift", ".dart",
+]);
+
+/**
+ * The rule for local search only: also allows code such as PasswordInput.tsx. Every other sensitive
+ * pattern still applies to the name. The paid Gemini reader sends files out, so it keeps isAllowedFileName.
+ */
+export function isLocalSearchFileName(name) {
+  if (isAllowedFileName(name)) return true;
+  if (isBlockedSegment(name) || !CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return false;
+  return /password/i.test(name) && !isSensitiveFileName(name.replace(/password/gi, ""));
+}
+
 function parseRelativeSegments(rawPath, { allowRoot, expectFile = false }) {
   if (rawPath === undefined || rawPath === null) {
     if (allowRoot) return { ok: true, segments: [] };

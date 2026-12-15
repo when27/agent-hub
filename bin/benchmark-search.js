@@ -3,7 +3,7 @@
 // or changing its stored topology. Model loading and inference are timed separately.
 import { DatabaseSync } from "node:sqlite";
 import { realpathSync } from "node:fs";
-import { indexDatabasePath } from "../src/project-index.js";
+import { PROJECT_INDEX_LIMITS, indexDatabasePath } from "../src/project-index.js";
 import { Hnsw } from "../src/hnsw.js";
 import { EMBEDDING_MODEL, embedTexts, releaseEmbeddings } from "../src/local-embeddings.js";
 
@@ -11,8 +11,8 @@ const root = realpathSync.native(process.argv[2] || ".");
 const db = new DatabaseSync(indexDatabasePath(root), { readOnly: true });
 let items;
 try {
-  items = db.prepare("SELECT vector FROM vectors WHERE model = ? AND dim = 384 ORDER BY rel_path, kind, chunk_index LIMIT 2500")
-    .all(EMBEDDING_MODEL).map(({vector}, id) => ({id, vector:new Float32Array(vector.slice().buffer)}));
+  items = db.prepare("SELECT vector FROM vectors WHERE model = ? AND dim = 384 ORDER BY rel_path, kind, chunk_index LIMIT ?")
+    .all(EMBEDDING_MODEL, PROJECT_INDEX_LIMITS.MAX_TOTAL_VECTORS).map(({vector}, id) => ({id, vector:new Float32Array(vector.slice().buffer)}));
 } finally {
   db.close();
 }

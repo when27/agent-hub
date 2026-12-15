@@ -5,9 +5,9 @@ import path from "node:path";
 import ignore from "ignore";
 import { currentDepth, WORKSPACE_ROOT_ENV } from "./config.js";
 import {
-  isAllowedFileName,
   isBlockedDirName,
   isBlockedSegment,
+  isLocalSearchFileName,
   isWithinRoot,
   normalizeForCompare,
 } from "./gemini-files.js";
@@ -450,7 +450,7 @@ class FileIndex {
           if (isBlockedDirName(name)) continue;
           entries.push({ name, kind: "dir" });
         } else if (lst.isFile()) {
-          if (!isAllowedFileName(name)) continue;
+          if (!isLocalSearchFileName(name)) continue;
           entries.push({ name, kind: "file" });
         }
       }

@@ -9,6 +9,7 @@ import { createHubServer } from "./hub-server.js";
 import { WORKSPACE_ROOT_ENV, clearFileIndexes, formatFindFilesResult } from "./file-index.js";
 import {
   EMBEDDINGS_ENV,
+  PROJECT_INDEX_LIMITS,
   canonicalRootHash,
   createHelperIndex,
   createProjectIndex,
@@ -214,7 +215,7 @@ test("incremental metadata reuse across restarts, ignored/removed detection, and
   // Restart: unchanged files reuse persisted metadata, symbols and vectors with no new embedding work.
   const second = createProjectIndex({ root: project, stateBase: state, embeddings, staleMs: 60000, now: () => 2000 });
   const restarted = await second.activate(".", { embeddings: true });
-  assert.match(restarted.text, /0 changed, 3 reused, 0 removed/);
+  assert.match(restarted.text, /Last refresh: rescanned 3 files: 0 new or changed, 3 unchanged, 0 removed/);
   assert.equal(embedState.calls, callsAfterFirst);
   assert.match(formatFindSymbolResult(await second.findSymbol({ name: "alpha" })), /src\/a\.js:2:\d+ function alpha/);
 
@@ -225,7 +226,7 @@ test("incremental metadata reuse across restarts, ignored/removed detection, and
   const textsBeforeChange = embedState.texts.length;
   const refreshed = await second.refresh(undefined, { embeddings: true });
   assert.match(refreshed.text, /Files: 1; Symbols: 2/);
-  assert.match(refreshed.text, /Last refresh: 1 changed, 0 reused, 2 removed/);
+  assert.match(refreshed.text, /Last refresh: rescanned 1 file: 1 new or changed, 0 unchanged, 2 removed/);
   const newTexts = embedState.texts.slice(textsBeforeChange);
   assert.ok(newTexts.some((text) => text.includes("src/a.js")));
   assert.ok(!newTexts.some((text) => text.includes("src/b.js") || text.includes("src/old.js")));
@@ -494,8 +495,191 @@ test("project env opt-in works and bounded limits mark truncated indexes", async
   });
   const activated = await manager.activate("project");
   assert.match(activated.text, /Files: 2/);
-  assert.match(activated.text, /Truncated: yes/);
+  assert.match(activated.text, /Truncated: yes: the file scan hit a limit, so some files are missing$/m);
   assert.ok(embedState.calls >= 1, "env opt-in builds embeddings on activate");
-  assert.equal((await manager.findFiles({ query: "f" })).matches.length, 2);
+  const found = await manager.findFiles({ query: "f" });
+  assert.equal(found.matches.length, 2);
+  assert.match(formatFindFilesResult(found), /path index truncated at 2 files/);
   await manager.close();
+});
+
+test("a full vector budget is reported only for meaning search, and a larger budget fills the gap", async (t) => {
+  const base = tempDir(t, "hub-pi-budget-");
+  const project = path.join(base, "project");
+  for (const name of ["a", "b", "c"]) writeFixture(project, `src/${name}.js`, `export function ${name}Alpha() {}\n`);
+  const open = (limits) => createProjectIndex({
+    root: project, stateBase: base, embeddings: mockEmbeddings().module, limits, staleMs: 60000, now: () => 1000,
+  });
+
+  const small = open({ MAX_TOTAL_VECTORS: 2 }); // one file: a file vector and one chunk
+  assert.equal(PROJECT_INDEX_LIMITS.MAX_TOTAL_VECTORS, 6000);
+  const activated = await small.activate(".", { embeddings: true });
+  assert.match(activated.text, /Truncated: yes: 2 files have no vectors, so meaning search cannot find them \(limit 2 vectors per project\)$/m);
+  const semantic = formatSemanticResult(await small.semanticSearch({ query: "alpha" }));
+  assert.match(semantic, /2 files have no vectors/);
+  assert.doesNotMatch(semantic, /vector index truncated/);
+  const keyword = await small.advanced("keyword_search", { query: "cAlpha" });
+  assert.doesNotMatch(keyword, /truncated|no vectors|partly/);
+  const hybrid = await small.advanced("hybrid_search", { query: "alpha" });
+  assert.match(hybrid, /2 files have no vectors/);
+  assert.doesNotMatch(hybrid, /index truncated/);
+  const files = await small.findFiles({ query: "src" });
+  assert.equal(files.total, 3, "every path is indexed");
+  assert.doesNotMatch(formatFindFilesResult(files), /truncated/);
+  const symbols = await small.findSymbol({ name: "cAlpha" });
+  assert.equal(symbols.matches.length, 1, "symbols do not need vectors");
+  assert.doesNotMatch(formatFindSymbolResult(symbols), /truncated|partly/);
+  await small.close();
+
+  // No file changed, so only the larger budget can be what embeds the rest.
+  const large = open({});
+  const refreshed = await large.activate(".", { embeddings: true });
+  assert.match(refreshed.text, /Truncated: no$/m);
+  assert.doesNotMatch(formatSemanticResult(await large.semanticSearch({ query: "alpha" })), /no vectors/);
+  await large.close();
+});
+
+test("code files named after passwords are searchable, but files that may hold one are not", async (t) => {
+  const base = tempDir(t, "hub-pi-password-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/PasswordInput.tsx", "export function PasswordInput() { return null; }\n");
+  for (const name of ["passwords.txt", "password.json", "db-password.yaml", "password.sh", "password-secret.ts"]) {
+    writeFixture(project, `src/${name}`, "blocked\n");
+  }
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  const baseline = await manager.findFiles({ query: "pass" });
+  assert.deepEqual(baseline.matches.map((match) => match.path ?? match), ["src/PasswordInput.tsx"], "before an index exists");
+  await manager.activate(".", {});
+  const indexed = await manager.findFiles({ query: "pass" });
+  assert.deepEqual(indexed.matches.map((match) => match.path ?? match), ["src/PasswordInput.tsx"], "from the index");
+  const source = await manager.advanced("get_symbol_source", { symbol: "PasswordInput", path: "src/PasswordInput.tsx" });
+  assert.match(JSON.stringify(source), /return null/);
+  await manager.close();
+});
+
+test("per-file chunk limits (AST and non-AST) are reported by status, semantic, keyword, hybrid and helper tools", async (t) => {
+  const base = tempDir(t, "hub-pi-partial-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/big.js", "export function oneAlpha() { return 1; }\nexport function twoBeta() { return 2; }\nexport function threeGamma() { return 3; }\n");
+  writeFixture(project, "docs/notes.txt", Array.from({ length: 130 }, (_, i) => `line ${i} alpha`).join("\n") + "\n");
+  const embeddings = mockEmbeddings().module;
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, limits: { MAX_CHUNKS_PER_FILE: 1 }, staleMs: 60000, now: () => 1000,
+  });
+  const activated = await manager.activate(".", { embeddings: true });
+  assert.match(activated.text, /Truncated: yes: 2 files over a per-file limit, only partly indexed$/m);
+  const semantic = formatSemanticResult(await manager.semanticSearch({ query: "alpha" }));
+  assert.match(semantic, /2 files over a per-file limit, only partly indexed/);
+  assert.doesNotMatch(semantic, /vector index truncated/);
+  const keyword = await manager.advanced("keyword_search", { query: "oneAlpha" });
+  assert.match(keyword, /2 files over a per-file limit, only partly indexed/);
+  const hybrid = await manager.advanced("hybrid_search", { query: "oneAlpha" });
+  assert.match(hybrid, /2 files over a per-file limit, only partly indexed/);
+  const helper = createHelperIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
+  try {
+    assert.match(formatSemanticResult(await helper.semanticSearch({ query: "alpha" })), /2 files over a per-file limit/);
+    assert.match(formatFindSymbolResult(await helper.findSymbol({ name: "oneAlpha" })), /1 file over a per-file limit/);
+    assert.match(await helper.advanced("keyword_search", { query: "oneAlpha" }), /2 files over a per-file limit/);
+  } finally {
+    await helper.close();
+    await manager.close();
+  }
+});
+
+test("status reports accurate causes when embeddings are off, fail, or fit zero files", async (t) => {
+  const base = tempDir(t, "hub-pi-causes-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function alpha() {}\n");
+  const baseEmbeddings = mockEmbeddings().module;
+  let failMessage = null;
+  const embeddings = {
+    EMBEDDING_MODEL: baseEmbeddings.EMBEDDING_MODEL,
+    async embedTexts(texts) {
+      if (failMessage) throw new Error(failMessage);
+      return baseEmbeddings.embedTexts(texts);
+    },
+    releaseEmbeddings: () => baseEmbeddings.releaseEmbeddings(),
+  };
+
+  // Budget too small for even the first file still reports the gap in status.
+  const tiny = createProjectIndex({
+    root: project, stateBase: base, embeddings, limits: { MAX_TOTAL_VECTORS: 1 }, staleMs: 60000, now: () => 1000,
+  });
+  const tinyStatus = await tiny.activate(".", { embeddings: true });
+  assert.match(tinyStatus.text, /Truncated: yes: 1 file has no vectors, so meaning search cannot find it \(limit 1 vectors per project\)$/m);
+  await tiny.close();
+
+  // Normal embed, then turn embeddings off and add a new file: do not blame the vector limit.
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 2000,
+  });
+  await manager.activate(".", { embeddings: true });
+  writeFixture(project, "src/b.js", "export function beta() {}\n");
+  const offStatus = await manager.refresh(undefined, { embeddings: false });
+  assert.match(offStatus.text, /Truncated: yes: 1 file has no vectors, so meaning search cannot find it \(embeddings opt-in is off\)$/m);
+  assert.doesNotMatch(offStatus.text, /limit \d+ vectors per project/);
+  assert.match(formatSemanticResult(await manager.semanticSearch({ query: "alpha" })), /1 file has no vectors/);
+
+  // Re-enable embeddings, then fail on a third file: blame the embedding error, not the vector limit.
+  await manager.refresh(undefined, { embeddings: true });
+  writeFixture(project, "src/c.js", "export function gamma() {}\n");
+  failMessage = "model offline";
+  const failed = await manager.refresh(undefined, { embeddings: true });
+  assert.match(failed.error, /model offline/);
+  const errStatus = (await manager.status()).text;
+  assert.match(errStatus, /Truncated: yes: 1 file has no vectors, so meaning search cannot find it \(embedding refresh failed\)$/m);
+  assert.doesNotMatch(errStatus, /limit \d+ vectors per project/);
+  await manager.close();
+});
+
+test("old indexes without paths_truncated fall back until refreshed, tampered vectors are caught, and helper respects parent-scoped truncation", async (t) => {
+  const base = tempDir(t, "hub-pi-legacy-");
+  const workspace = path.join(base, "workspace");
+  const project = path.join(workspace, "app");
+  writeFixture(workspace, ".gitignore", "ignored.js\n");
+  writeFixture(project, "src/a.js", "export function alpha() {}\n");
+  writeFixture(project, "src/b.js", "export function beta() {}\n");
+  writeFixture(project, "src/c.js", "export function gamma() {}\n");
+  const embeddings = mockEmbeddings().module;
+
+  const manager = createProjectIndex({
+    root: workspace, stateBase: base, embeddings, limits: { MAX_FILES: 2 }, staleMs: 60000, now: () => 1000,
+  });
+  await manager.activate("app", { embeddings: true });
+  assert.match(await manager.advanced("keyword_search", { query: "alpha" }), /keyword index truncated/);
+  assert.match(await manager.advanced("hybrid_search", { query: "alpha" }), /index truncated/);
+  await manager.close();
+
+  // A read-only helper under parent_scope must inherit writer path truncation in find_files and find_symbol.
+  const helper = createHelperIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
+  assert.equal((await helper.findFiles({ query: "src" })).indexTruncated, true);
+  assert.equal((await helper.findSymbol({ name: "alpha" })).indexTruncated, true);
+  await helper.close();
+
+  // Simulate an old index (truncated=1, no paths_truncated) and tampered vectors (deleted while embed_state=1).
+  const full = createProjectIndex({ root: workspace, stateBase: base, embeddings, staleMs: 60000, now: () => 2000 });
+  await full.activate("app", { embeddings: true });
+  await full.close();
+  const { DatabaseSync } = await import("node:sqlite");
+  const dbPath = indexDatabasePath(project, { stateBase: base });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare("DELETE FROM meta WHERE key = 'paths_truncated'").run();
+    db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES('truncated', '1')").run();
+    db.prepare("DELETE FROM vectors WHERE rel_path = 'src/b.js'").run();
+  } finally {
+    db.close();
+  }
+
+  const legacyHelper = createHelperIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 2000 });
+  const legacySemantic = formatSemanticResult(await legacyHelper.semanticSearch({ query: "alpha" }));
+  assert.match(legacySemantic, /vector index truncated/);
+  assert.match(legacySemantic, /1 file has no vectors/);
+  await legacyHelper.close();
+
+  // Refreshing on a full connection writes paths_truncated=0 and re-embeds the missing vectors.
+  const refreshed = createProjectIndex({ root: workspace, stateBase: base, embeddings, staleMs: 60000, now: () => 3000 });
+  const status = await refreshed.activate("app", { embeddings: true });
+  assert.match(status.text, /Truncated: no$/m);
+  await refreshed.close();
 });
