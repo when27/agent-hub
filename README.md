@@ -18,7 +18,7 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 
 ## Features
 
-- **Shared skills.** [One folder](skills/) supplies required programming principles and optional task guidance to every client through [get_skills](#shared-skills).
+- **Shared skills.** [One folder](skills/) gives every client short core rules and an index of skills; agents load a skill's text through [get_skills](#shared-skills) only when the task calls for it.
 - **Agent-to-agent tools.** `ask_claude`, `ask_codex`, `ask_antigravity`, `ask_deepseek` and `ask_gemini`, plus
   `list_agents`. An agent is never offered a tool for itself.
 - **Panels.** `ask_panel` asks several agents the same question at once and returns their answers side by side.
@@ -153,38 +153,63 @@ commands or other servers. Clients must preserve the supplied mode or depth.
 
 ### Shared skills
 
-The lifecycle handlers use the same local reader as `get_skills` with `{}`, even before MCP
-connects. The result includes **all** Markdown files in
-[programming-principles](skills/programming-principles/) and the names of optional skills.
-Read the principles, then select any relevant skills. For example, after adding
-`skills/testing/SKILL.md`, call `get_skills` with `{"names":["testing"]}` to read both.
-This local tool makes no model calls and grants no permission to delegate.
+Skills work as **an index in context, text on demand**. Every session gets two small things
+automatically: the **core rules** ([skills/core](skills/core/), always on, at most 2 KiB) and the
+**skill index** (one line per other skill: its name and its `description.txt`). The full text of a
+skill is loaded only when the agent calls `get_skills` with its name, so a non-coding task does
+not pay for coding guidance.
 
-With fresh principles already in context, request just the missing content with
-`{"names":["testing"],"optional_only":true}`. This requires at least one optional name.
-Both the caller and helper independently check the catalog. A helper can load additional
-guidance this way even when the caller did not select it.
+| Call | Returns |
+| --- | --- |
+| `get_skills` with `{}` | Core rules and the skill index |
+| `get_skills` with `{"names":["programming-principles"]}` | That skill's full text, nothing else |
+
+`optional_only` is still accepted and ignored, so older callers keep working. `core` is never
+loaded by name: it is already in every context. This local tool makes no model calls and grants
+no permission to delegate.
+
+The injected instructions keep loading reliable without forcing it:
+
+- Check the index at the start of each task **and** whenever the task changes kind (a question
+  becomes a code change).
+- A description like "use before editing code" means before the *first* such edit.
+- When unsure whether a skill applies, load it: it is local and cheap. Skip skills that clearly
+  do not match.
+- If loading fails, say which skill is missing and carry on under the core rules.
+- Keep a line naming the loaded skills in every summary, and reload them after compaction.
 
 Use one folder per skill under `skills/`. Use lowercase letters, digits and hyphens, starting
 with a letter or digit. Only regular Markdown files directly inside each folder are read, in
-filename order. Changes appear on the next call. Missing or empty required reading produces an error.
-To describe when to use an optional skill, add a short `description.txt` in its folder.
-The catalog shows up to 180 characters and ignores files over 1 KiB. Descriptions are shared
-catalog metadata, so keep them suitable for all recipients.
+filename order. Changes appear on the next call. Missing or empty Markdown produces an error, and
+so does a `core` over 2 KiB (move the rest into an indexed skill).
+
+**Write `description.txt` as a trigger**, because it is all an agent sees before deciding: say
+*when* to load the skill ("Use before writing, editing, debugging … code"), not what it is about.
+The index shows up to 180 characters and ignores files over 1 KiB; a skill without a usable
+description is still listed, with a note to load it to find out. `npm run setup:skills` checks
+every indexed skill and warns about missing or cut descriptions. Descriptions and core rules go to
+every recipient, including the paid Gemini reader, so keep them suitable for sharing.
 
 | Client | Lifecycle registration | When it reads |
 | --- | --- | --- |
-| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart, including `compact` |
-| [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | SessionStart, including `compact` |
-| [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart and PreInvocation after a detected checkpoint |
+| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart: startup, resume and `compact` each get their own header |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | SessionStart: startup, resume and `compact` each get their own header |
+| [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart, and PreInvocation after a detected checkpoint (treated as compaction) |
 | DeepSeek Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` | Required runtime context refreshed at prompt assembly and request admission |
 
+After compaction the header changes to `[agent-hub skills] Context was compacted.` and tells the
+agent that skill text it loaded is gone and to reload the skills its summary lists.
+
+Inside a helper the hub started (`AGENT_HUB_DEPTH` above zero), the helper's own startup and resume
+hooks stay quiet, because its prompt already carries the index; it still gets the compaction
+notice, unless `includeSharedSkills` is off for that call (`AGENT_HUB_SHARED_SKILLS=0`).
+
 Antigravity exposes no dedicated compaction event. The hook scans the last 256 KiB of the local
-transcript for a completed system CHECKPOINT and writes an empty deduplication marker under
+transcript for a completed CHECKPOINT and writes an empty deduplication marker under
 `local/skill-checkpoints/`. Missing transcripts or format changes can prevent detection.
 No transcript text is saved or returned. The global instructions provide a fallback for missed
-events and ask the agent to reload active optional skills by name. Automatic reads do not appear
-as MCP calls. To check the hook locally without a model call, run this in PowerShell:
+events. Automatic reads do not appear as MCP calls. To check the hook locally without a model
+call, run this in PowerShell:
 
 ```powershell
 '{"hook_event_name":"SessionStart","source":"compact"}' | node bin/skill-hook.js
@@ -192,47 +217,55 @@ as MCP calls. To check the hook locally without a model call, run this in PowerS
 
 #### Verify startup and compaction
 
-1. Start a new conversation. Ask the client to quote the lifecycle marker and list the
-   principles from its initial context without using tools, files, or MCP. Expect
-   `[agent-hub get_skills] Fresh lifecycle read.` and the current principles.
-2. Add a unique, harmless line to `skills/programming-principles/SKILL.md` outside the chat.
-   Keep the line private from the conversation. Trigger compaction in the same session.
-3. Ask for the last principle verbatim without tools or file reads. Expect the new line.
-   To test automatic compaction separately, use a different line and wait for the client
-   to compact on its own. Remove the test lines afterward.
+1. Start a new conversation. Ask the client to quote the lifecycle marker and list the skill index
+   from its initial context without using tools, files, or MCP. Expect
+   `[agent-hub skills] Core rules and skill index.` and the current index, but no skill text.
+2. Change a skill's `description.txt` by adding a unique, harmless word outside the chat. Keep the
+   word private from the conversation. Trigger compaction in the same session.
+3. Ask for that skill's index line verbatim without tools or file reads. Expect the new word and the
+   `Context was compacted` header. Remove the test word afterward.
+4. Ask a non-coding question and check that the agent does not load `programming-principles`; then
+   ask for a small code edit and check that it loads it before the first edit.
 
 A fresh line demonstrates refreshed context. DeepSeek can refresh on ordinary requests too,
 so the line alone cannot confirm a compaction event. Check the client's compaction indicator.
 
 #### Skills for delegated helpers
 
-With `includeSharedSkills` enabled in `agents.config.json`, the hub also includes fresh principles
-and the optional catalog in every outgoing helper prompt, including resumed turns and the paid
-Gemini API reader. Keep this content suitable for sharing with those providers.
+With `includeSharedSkills` enabled in `agents.config.json`, every CLI helper prompt (including
+resumed turns) carries the core rules, the skill index and the full text of the skills
+**preloaded** for that call. The helper can load more itself through its skills-only hub.
 
-For each authorized helper or panel call, pass the optional folder names relevant to the
-assignment in `skills`. The lifecycle hooks and fallback instructions remind the caller to
-choose them. The hub reads their current Markdown and includes it in the prompt even when
-the helper cannot use MCP. Repeat the selection on resumed calls. Omit the field if no
-optional skill applies. Loading a skill in the caller does not select it for a helper.
+Preloaded skills are the mode's floor from `helperSkills` plus the caller's `skills` picks:
 
-For example, once `skills/testing/SKILL.md` exists, a caller can send this to `ask_deepseek`
-or `ask_panel`:
+```json
+"helperSkills": { "edit": ["programming-principles"], "read": [] }
+```
+
+The floor exists for reliability: an editing helper almost always writes code, so it gets
+`programming-principles` without the caller having to remember. Read-only helpers (reviews,
+questions, panels) start from the index and load what they need. `helperSkills` must be an object
+whose only keys are `edit` and `read`, each an array of skill names; anything else, or an unknown
+name, is refused before the helper starts.
+
+For each authorized helper or panel call, pass the names that match the assignment in `skills`.
+Repeat the selection on resumed calls. Loading a skill in the caller does not select it for a
+helper. For example, a caller can send this to `ask_deepseek` or `ask_panel`:
 
 ```json
 {
   "prompt": "Review the error handling tests and identify missing cases.",
-  "skills": ["testing"]
+  "skills": ["programming-principles"]
 }
 ```
 
-Use exact names from `get_skills`. Duplicates are read once. The hub checks the selection
-before launching a panel, so a missing skill cannot trigger a paid call. For mixed panels,
-only CLI helpers receive selected Markdown. `ask_gemini` has no `skills` parameter.
-Gemini still receives the shared principles, catalog and the original prompt. Avoid pasting
-optional content into the prompt if it should stay out of the reader's context.
+Use exact names from the index. Duplicates are read once. The hub builds every member's skills note
+before launching a panel, so a missing skill or bad floor cannot trigger a paid call. For mixed
+panels, only CLI helpers receive skill text. `ask_gemini` has no `skills` parameter: the paid Gemini
+API reader cannot call `get_skills`, so it gets the **core rules only** (no index, no skill text,
+no floor). Avoid pasting skill content into the prompt if it should stay out of the reader's context.
 
-| Helper | Can it request optional skill contents through MCP? |
+| Helper | Can it load more skills through MCP? |
 | --- | --- |
 | Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH`. |
 | Claude Code | Both modes receive a skills-only registration and allow `get_skills`. Read-only also uses strict MCP configuration. |
@@ -246,7 +279,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 
 | Tool | Does |
 | --- | --- |
-| `get_skills` | Reads programming principles and any optional skills selected by name |
+| `get_skills` | `{}`: core rules and the skill index. `names`: those skills' full text |
 | `list_agents` | Shows who can be called from here, and why not |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
@@ -262,6 +295,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `fresh` | Start a new conversation instead of resuming the recent one. |
 | `session_id` | Continue a specific earlier session. |
 | `model` | Use another model (Claude, Codex, Antigravity, Gemini). |
+| `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek). Only the values in the agent's `efforts` are offered. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
 | `timeout_sec` | Give up after this many seconds (default 600). |
 
 `ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh` and `timeout_sec`.
@@ -279,7 +313,7 @@ For either command, add `--skills testing,code-review` if those folders exist.
 Direct Gemini calls and Gemini-only panels reject a nonempty skill selection.
 
 `ask` options: `--cwd <dir>`, `--skills a,b`, `--read-only`, `--fresh`, `--session <id>`, `--model <name>`, `--timeout <sec>`,
-`--as <caller>`. `panel` options: `--agents a,b`, `--skills a,b`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt
+`--effort <level>`, `--as <caller>`. `panel` options: `--agents a,b`, `--skills a,b`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt
 to read it from stdin. On a terminal, the CLI prints progress to stderr every 15 seconds, and Ctrl+C stops the
 helper.
 
@@ -301,7 +335,7 @@ The tools run these commands (one-shot path; persistent workers use the same fla
 | --- | --- |
 | `ask_claude` | `claude -p --permission-mode acceptEdits --output-format stream-json --verbose` (prompt on stdin) |
 | `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
-| `ask_antigravity` | `agy --mode accept-edits --input-format stream-json --output-format stream-json` (prompt on stdin as one JSON line) |
+| `ask_antigravity` | `agy --mode accept-edits --sandbox --settings <expanded agy/edit.settings.json> --input-format stream-json --output-format stream-json` (prompt on stdin as one JSON line) |
 | `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
 | `ask_gemini` | Gemini Developer API, read-only source investigation |
 
@@ -312,13 +346,14 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 | Agent | Edit mode | Read-only mode |
 | --- | --- | --- |
 | Claude | `--permission-mode acceptEdits` | `--permission-mode plan --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,Bash --strict-mcp-config` |
-| Antigravity | `--mode accept-edits` | `--mode plan --settings agy/read-only.settings.json` |
+| Antigravity | `--mode accept-edits --sandbox --settings agy/edit.settings.json` | `--mode plan --settings agy/read-only.settings.json` |
 | Codex | `--approve-for-me` (app-server: workspace-write sandbox) | `--sandbox read-only` (app-server: read-only sandbox, approvals `never`) |
 | DeepSeek | `--permission-mode workspace-write` | `--permission-mode read-only` (always one-shot, see below) |
 
 - **Antigravity's plan mode alone does not stop writes** (tested). The deny rules in
   [agy/read-only.settings.json](agy/read-only.settings.json) do: writes, edits and shell commands fail with
-  "Matches user-configured deny rule".
+  "Matches user-configured deny rule". See [Antigravity permissions](#antigravity-permissions) for what each
+  mode can read and run.
 - **Claude** loses its edit and shell tools and loads only the skills-only MCP registration in read-only mode.
 - **Codex** can still run commands that only read, which makes it the helper to ask for test runs.
 - **DeepSeek's** persistent worker (ACP) has no permission modes, so read-only DeepSeek calls always run the
@@ -415,13 +450,34 @@ permissions allow commands, so two more guards cover that path:
 The hub passes the mode and depth to helper processes. A client that drops them (see the Codex `env_vars` note
 above) would give its helper a full hub at depth zero, so keep those registrations as the examples show.
 
-### Antigravity in print mode
+### Antigravity permissions
 
-`agy` soft-denies any tool that needs approval, such as a shell command. Sometimes that cancels the turn;
-sometimes `agy` reports success with only the sentence it wrote before the tool ran. The hub treats both as
-failures: a result without a known success status or a non-empty reply, and a turn that ended on tool steps
-with no reply after them (the error names the refused tool). A turn that recovers from a refused tool and then
-answers is fine. The agent's `promptNote` tells Antigravity to use its file tools instead of the terminal.
+In print mode `agy` cannot ask anyone for approval, so anything not allowed up front is refused. The hub gives it
+what the other helpers already have, through settings it expands from [agy/](agy/) (`{home}` and `{hubRoot}`
+become real paths in `local/agy/`). Every row below was checked with live `agy` runs:
+
+| | Edit mode | Read-only mode |
+| --- | --- | --- |
+| Read files | Anywhere in your home folder | Same |
+| Credential stores | Denied to agy's file tools: `.ssh`, `.aws`, `.azure`, `.config`, `.docker`, `.kube`, `.gnupg`, `.git-credentials`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.terraform.d`, Cargo, Maven and Gradle credentials, `.claude.json`, `.claude/.credentials.json`, `.codex/auth.json`, `.dsh/.credentials.yaml`, `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, all of `AppData/Roaming` and `AppData/LocalLow`, the Google, Microsoft, Brave, Mozilla and Store-app folders under `AppData/Local`, and the hub's `local/` (Gemini key). A deny beats the home-folder allow. **Shell commands are not covered** (see below). | Same, and there is no shell |
+| Edit files | The workspace | Denied |
+| Shell commands | Run without approval inside agy's terminal sandbox (`--sandbox` with `toolPermission: proceed-in-sandbox`), which can write only to the workspace and temp folders: a write to `Documents` fails with `EPERM` | Denied |
+| MCP tools | `agent-hub get_skills` only | Same |
+
+Notes from testing: `command(...)` allow rules match only the exact command line (`command(node)` does not allow
+`node --version`), which is why edit mode uses the sandbox instead of a command list. Sandboxed commands can still
+*read* anything your account can, like Codex's workspace-write sandbox, so the credential denies cover agy's
+file tools, not its shell. agy's sandbox does block network access (tested: `curl` inside it could not resolve a
+host the machine itself reached), which limits what a misled command could send out. Still prefer read-only
+calls for untrusted repositories. Other files under your home folder that hold secrets, such as a repository's
+`.env`, are readable unless you add a deny rule for them to the templates in [agy/](agy/). Read-only Antigravity has no search tool besides reading files, because its search
+would go through the shell.
+
+When `agy` still refuses something, it sometimes cancels the turn and sometimes reports success with only the
+sentence it wrote before the tool ran. The hub treats both as failures and says what was refused and why: the
+actions agy lists in `denied_actions`, or the refused tool with the first line of its error (for example
+`read_file (permission check failed for read_file "…": Permission denied …)`). A turn that recovers from a
+refused tool and then answers is fine. The agent's `promptNote` (one per mode) tells Antigravity what it can use.
 
 ## Call log and dashboard
 
@@ -476,8 +532,8 @@ subscription agent on its own.
 Each call may take up to `agents.gemini.maxSteps` model turns (default 25, at most 50), where one turn can make
 up to six file reads or searches. Every turn resends the conversation so far, so later turns cost more. The last
 turn has tools switched off and asks for an answer from what was read, noting what it could not check, so a large
-review ends in a partial answer instead of an error after the spend. Optional skills are never sent to the reader;
-only the required principles are.
+review ends in a partial answer instead of an error after the spend. Skills are never sent to the reader;
+only the core rules are.
 
 ### Monthly spending
 
@@ -503,12 +559,13 @@ Per agent:
 | --- | --- |
 | `enabled` | Whether the hub offers the tool |
 | `title`, `description` | Shown in the tool list |
-| `command`, `args` | The CLI and its arguments. Placeholders: `{mode}` (from `modeArgs`), `{session}` (from `sessionArgs` when resuming), `{model}` (from `modelArgs` when a model is set), `{prompt}`, `{hubRoot}` |
+| `command`, `args` | The CLI and its arguments. Placeholders: `{mode}` (from `modeArgs`), `{session}` (from `sessionArgs` when resuming), `{model}` (from `modelArgs` when a model is set), `{effort}` (from `effortArgs` when an effort is set), `{prompt}`, `{hubRoot}`, and in `modeArgs` `{agySettings:edit}` / `{agySettings:read-only}` (expanded Antigravity settings files) |
 | `modeArgs` | `edit` and `read` flags. An agent without a non-empty `read` cannot be called read-only |
-| `sessionArgs`, `modelArgs`, `model` | How to resume a session, how to pick a model, and the default model |
+| `sessionArgs`, `modelArgs`, `model` | How to resume a session, how to pick a model, and the default model. DeepSeek workers select `deepseek-flash` through ACP before setting effort. One-shot calls use the headless profile default. Keep both defaults and the [effort patches](dsh/effort/) in sync. Since dsh has no one-shot model flag, DeepSeek has no `modelArgs`, `ask_deepseek` omits `model`, and the CLI rejects `--model` |
+| `effortArgs`, `efforts`, `effort` | How to pass reasoning effort (`{effort}` is replaced; `args` must contain `{effort}`), the values callers may choose, and an optional default. Persistent workers use the same flags, except Codex's app-server, which gets effort on each turn, and DeepSeek's ACP worker, which sets the session's `reasoning_effort` option. DeepSeek offers `low`, `high` and `max`. One-shot calls add a patch from [dsh/effort/](dsh/effort/) that sets both model and effort because a patch replaces the whole model config. Each effort level keeps its own conversation, as each model does: Codex stores effort in the thread, so resuming a high-effort thread without an effort would stay at high. Codex leaves out `ultra` (automatic delegation) and `persistent` (24-hour budget) on purpose; add them to `efforts` if you want them |
 | `promptVia` | `stdin`, `stdin-json` (one JSON message from the `stdinJson` template) or `arg` (refused on Windows past the command-line limit) |
 | `responseFormat` | How to read the reply and which worker protocol to use: `claude`, `agy`, `codex` or `dsh` |
-| `promptNote` | Extra text put before every prompt to this agent |
+| `promptNote` | Extra text put before every prompt to this agent: a string, or `{ "edit": …, "read": … }` per mode |
 | `notes` | For people reading the config |
 | `provider`, `monthlyUsd`, `maxSteps` | The Gemini reader only |
 
@@ -516,7 +573,8 @@ Top level:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `includeSharedSkills` | true in this checkout | Include principles and the optional catalog in helper prompts. If false or absent, the hub rejects explicit skill selections and omits the shared block. Client lifecycle hooks remain independent. |
+| `includeSharedSkills` | true in this checkout | Include the core rules, the index and preloaded skill text in helper prompts. If false or absent, the hub rejects explicit skill selections, omits the shared block, ignores `helperSkills`, and tells the helper's own hooks to stay quiet. |
+| `helperSkills` | `{"edit":["programming-principles"],"read":[]}` | Skills [preloaded](#skills-for-delegated-helpers) for every CLI helper in that mode, on top of the caller's picks. Not used for the Gemini reader. |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine |
 | `defaultTimeoutSec` | 600 | Per-call timeout |
@@ -564,8 +622,8 @@ Restart the app afterwards.
 | Path | Contents |
 | --- | --- |
 | `src/server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
-| `skills/programming-principles/` | Required Markdown guidance |
-| `skills/<name>/` | Optional task guidance |
+| `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
+| `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
 | `src/skills.js`, `bin/setup-skills.js` | Skill reader and client instruction installer |
 | `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js` | Lifecycle handlers and shared context |
 | `src/runner.js` | One call: checks, locks, running the helper, logging |
@@ -578,7 +636,7 @@ Restart the app afterwards.
 | `src/gemini*.js` | The Gemini reader and its budget |
 | `bin/hub.js` | Terminal CLI (`list`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
-| `agy/*.settings.json` | Allow skill reads and retain read-only deny rules in plan mode |
+| `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `examples/` | Registration for each app |
 | `logs/`, `run/`, `locks/`, `local/` | Per-machine state, not in Git |
@@ -589,6 +647,8 @@ Restart the app afterwards.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).
 - **Foreign MCP servers.** Read-only cannot stop MCP servers configured inside Codex or DeepSeek from writing.
+  Antigravity refuses every MCP tool except `get_skills` in print mode (not verified: whether grants in your
+  global agy settings add to the hub's settings file).
 - **DeepSeek read-only workers.** dsh's ACP profile has no permission modes, so read-only DeepSeek calls start a
   fresh process each time.
 - **Routing is manual.** Tool descriptions don't say which agent suits which task; you choose the helper.

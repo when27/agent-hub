@@ -1,7 +1,6 @@
 // Runs one agent CLI for one prompt, with the loop guards, the folder edit lock and a call log.
 import { GeminiReader } from "./gemini-client.js";
-import { getSkills } from "./skills.js";
-import { discoveryGuide } from "./skill-context.js";
+import { helperSkillsNote } from "./skill-context.js";
 import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
 import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
@@ -11,7 +10,7 @@ import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { HUB_ROOT, commandExists, currentCaller, currentDepth, hubEnv, hubArgument } from "./config.js";
+import { HUB_ROOT, commandExists, currentCaller, currentDepth, effortArgs, hubEnv, hubArgument } from "./config.js";
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
 export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
@@ -46,6 +45,61 @@ export function inheritedReadOnly() {
   return process.env.AGENT_HUB_READ_ONLY === "1";
 }
 
+/**
+ * Skills preloaded for a CLI helper: the config's floor for this mode (helperSkills.edit or
+ * helperSkills.read), then the caller's picks. The floor keeps a skill an editing helper almost
+ * always needs from depending on the caller remembering it.
+ */
+export function helperSkillNames(config, readOnly, selected) {
+  const floors = config.helperSkills ?? {};
+  const shape = "helperSkills in agents.config.json must be an object whose only keys are edit and read, each an array of skill names.";
+  // A typo such as "edits" would otherwise drop the floor without a word.
+  if (typeof floors !== "object" || Array.isArray(floors) || floors === null
+      || Object.keys(floors).some(key => !["edit", "read"].includes(key))
+      || Object.values(floors).some(names => !Array.isArray(names))) {
+    throw new HubRefusal(shape);
+  }
+  return [...new Set([...(floors[readOnly ? "read" : "edit"] ?? []), ...(selected ?? [])])];
+}
+
+/** The shared-skills note for a helper's prompt; an unknown or unreadable skill is a refusal. */
+export function helperSkillsPrompt(config, { api, readOnly, skills }) {
+  if (!config.includeSharedSkills) return undefined;
+  const names = api ? [] : helperSkillNames(config, readOnly, skills);
+  try {
+    return helperSkillsNote(names, { api });
+  } catch (err) {
+    throw new HubRefusal("Shared skills: " + err.message);
+  }
+}
+
+/**
+ * The reasoning effort for this call: the caller's choice, else the agent's configured default,
+ * else none (the CLI's own default). Only values listed in the agent's efforts are passed on, so
+ * nothing a caller sends ends up as a free-form CLI argument.
+ */
+export function effortFor(agent, agentName, requested) {
+  const chosen = requested || agent.effort;
+  if (!chosen) return undefined;
+  const title = agent.title || agentName;
+  if (!Array.isArray(agent.effortArgs) || !agent.effortArgs.length || !agent.args?.includes("{effort}")) {
+    // Without {effort} in args a one-shot call would drop the flag while the log claims the effort.
+    throw new HubRefusal(`${title} has no effort setting in agents.config.json (needs effortArgs, efforts and {effort} in args).`);
+  }
+  const allowed = Array.isArray(agent.efforts) ? agent.efforts : [];
+  if (!allowed.includes(chosen)) {
+    throw new HubRefusal(`${title} does not take effort "${chosen}". Choose one of: ${allowed.join(", ") || "none configured"}.`);
+  }
+  return chosen;
+}
+
+/** The agent's own prompt note: one string, or { edit, read } when it differs by mode. */
+export function promptNoteFor(agent, readOnly) {
+  const note = agent.promptNote;
+  if (note && typeof note === "object") return note[readOnly ? "read" : "edit"];
+  return note;
+}
+
 /** Edit tokens of the calls above this one, outermost first. */
 function inheritedTokens() {
   return (process.env.AGENT_HUB_EDIT_TOKEN || "").split(",").filter(Boolean);
@@ -57,7 +111,7 @@ function inheritedTokens() {
  * `activity` ({ last }) is updated whenever the helper prints something, for progress reports.
  */
 export async function askAgent(config, agentName, {
-  prompt, skills, cwd, sessionId, fresh, scope, model, timeoutSec, pool, reader, readOnly, activity = {}, signal,
+  prompt, skills, cwd, sessionId, fresh, scope, model, effort, timeoutSec, pool, reader, readOnly, activity = {}, signal,
 } = {}) {
   const agent = config.agents[agentName];
   const caller = currentCaller();
@@ -70,7 +124,12 @@ export async function askAgent(config, agentName, {
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
 
   const api = agent.provider === "gemini";
-  if (skills?.length && api) throw new HubRefusal("The Gemini API reader does not accept optional skills.");
+  // Same rule as the MCP schema: a CLI agent takes a model choice only through modelArgs. Without them a
+  // one-shot call would silently run its default (DeepSeek: dsh has no model flag; its model is config).
+  if (model && !api && !agent.modelArgs?.length) {
+    throw new HubRefusal(`${agent.title || agentName} has no model option; it always runs ${agent.model || "its CLI's default model"}.`);
+  }
+  if (skills?.length && api) throw new HubRefusal("The Gemini API reader does not accept skills; it gets the core rules only.");
   if (skills?.length && !config.includeSharedSkills) throw new HubRefusal("Shared skills are disabled in the hub configuration.");
   // A read-only helper must not get edits done by asking someone else.
   const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
@@ -96,12 +155,8 @@ export async function askAgent(config, agentName, {
   // Preamble, then the agent's own note (e.g. agy cannot get approvals), then the read-only note.
   const notes = [
     config.preamble?.replaceAll("{caller}", caller),
-    agent.promptNote,
-    config.includeSharedSkills && (
-      "Read the following agent-hub get_skills result before working. Keep it through compaction. " +
-      "If MCP is unavailable, work from this copy. " + (api ? "" : discoveryGuide + " The hub provides skills only for this assignment.") +
-      "\n\n" + getSkills(skills) + "\n\nEnd of shared skills.\n"
-    ),
+    promptNoteFor(agent, readOnlyCall),
+    helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills }),
     readOnlyCall && !api ? config.readOnlyNote : undefined,
   ].filter(Boolean);
   const fullPrompt = notes.length ? `${notes.join(" ")}\n\n${prompt}` : prompt;
@@ -113,6 +168,7 @@ export async function askAgent(config, agentName, {
     throw new HubRefusal(`The folder ${cwd || process.cwd()} does not exist. Pass an existing cwd.`);
   }
   const chosenModel = model || agent.model;
+  const chosenEffort = effortFor(agent, agentName, effort);
   const timeoutMs = (timeoutSec ?? config.defaultTimeoutSec) * 1000;
   const callId = randomUUID();
   const started = Date.now();
@@ -135,7 +191,7 @@ export async function askAgent(config, agentName, {
   try {
     session = openSession({
       policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller, agentName,
-      cwd: folder, model: chosenModel, fresh, sessionId, readOnly: readOnlyCall,
+      cwd: folder, model: chosenModel, effort: chosenEffort, fresh, sessionId, readOnly: readOnlyCall,
     });
     // Persistent workers only for tracked conversations in an MCP server that opted in. The standalone
     // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
@@ -168,6 +224,9 @@ export async function askAgent(config, agentName, {
       AGENT_HUB_PARENT_CALL: callId,
       AGENT_HUB_SCOPE: session.scope,
       AGENT_HUB_READ_ONLY: readOnlyCall ? "1" : "",
+      // The helper's own lifecycle hooks read this: its prompt already carries the index, and
+      // with shared skills off it should get none after compaction either.
+      AGENT_HUB_SHARED_SKILLS: config.includeSharedSkills ? "1" : "0",
       // Lets helpers this call starts edit inside the folders held by this call and the calls above
       // it, which are all waiting on them. Read-only calls hold nothing and pass nothing on.
       AGENT_HUB_EDIT_TOKEN: readOnlyCall ? "" : [...inheritedTokens(), editLock?.token].filter(Boolean).join(","),
@@ -178,7 +237,7 @@ export async function askAgent(config, agentName, {
 
     let args;
     if (!api && !pooled) {
-      args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall);
+      args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall, chosenEffort);
       const length = [agent.command, ...args].reduce((n, a) => n + a.length * 2 + 3, 0); // worst-case cmd escaping
       if (agent.promptVia === "arg" && process.platform === "win32" && length > WINDOWS_CMD_LIMIT) {
         session.abandon();
@@ -197,7 +256,7 @@ export async function askAgent(config, agentName, {
       } else if (pooled) {
         try {
           const out = await pool.run({
-            agent: { ...agent, name: agentName }, cwd: folder, model: chosenModel, sessionId: session.id,
+            agent: { ...agent, name: agentName }, cwd: folder, model: chosenModel, effort: chosenEffort, sessionId: session.id,
             readOnly: readOnlyCall, scope: session.slot, env, prompt: fullPrompt, timeoutMs, activity, signal,
           });
           worker = { pid: out.pid, reused: out.reused };
@@ -224,6 +283,9 @@ export async function askAgent(config, agentName, {
     if (err instanceof HubRefusal) refusal = err;
     else failure = err;
   } finally {
+    // A call that failed before its turn ran (settings could not be written, cancelled while waiting)
+    // gives the conversation back instead of holding its lock until it goes stale. No-op after finish.
+    session?.abandon();
     editLock?.release?.();
     slot.release();
     logCall({
@@ -234,6 +296,7 @@ export async function askAgent(config, agentName, {
       depth,
       cwd: folder,
       readOnly: readOnlyCall,
+      ...(chosenEffort ? { effort: chosenEffort } : {}),
       ms: Date.now() - started,
       exitCode: result ? result.exitCode : null,
       timedOut: result ? result.timedOut : Boolean(failure?.timedOut),
@@ -256,13 +319,15 @@ export async function askAgent(config, agentName, {
   return truncate(reply.text.trim(), config.maxOutputChars);
 }
 
-export function buildArgs(agent, prompt, sessionId, model, readOnly = false) {
+export function buildArgs(agent, prompt, sessionId, model, readOnly = false, effort) {
   const out = [];
   for (const arg of agent.args || []) {
     if (arg === "{session}") {
       if (sessionId) out.push(...(agent.sessionArgs || []).map((a) => a.replaceAll("{sessionId}", sessionId)));
     } else if (arg === "{model}") {
       if (model) out.push(...(agent.modelArgs || []).map((a) => a.replaceAll("{model}", model)));
+    } else if (arg === "{effort}") {
+      if (effort) out.push(...effortArgs(agent, effort));
     } else if (arg === "{mode}") {
       out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map(hubArgument));
     } else if (arg === "{prompt}") {

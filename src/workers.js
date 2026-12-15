@@ -115,6 +115,12 @@ export function trackChild(child) {
   installExitHook();
   live.add(child);
   child.on("exit", () => live.delete(child));
+  child.on("error", () => live.delete(child)); // a failed spawn may never emit exit
+}
+
+/** How many helpers this process started have not exited yet (worker grace periods included). */
+export function liveChildCount() {
+  return live.size;
 }
 
 /** Kill every helper tree this process started that is still running (hub shutdown, Ctrl+C). */
@@ -129,7 +135,7 @@ function tail(text, n = TAIL) {
 }
 
 class Worker {
-  constructor({ agent, cwd, model, sessionId, readOnly, env, signature, graceMs, onGone }) {
+  constructor({ agent, cwd, model, effort, sessionId, readOnly, env, signature, graceMs, onGone }) {
     this.name = agent.name || agent.command;
     this.kind = protocolKind(agent);
     this.signature = signature;
@@ -144,9 +150,10 @@ class Worker {
     this.stderr = "";
     this.lastUsed = Date.now();
     this.activity = null; // { last } of the current turn, updated on every line the agent prints
+    this.exited = new Promise(resolve => { this.markExited = resolve; });
 
     this.protocol = createProtocol({
-      agent, cwd, model, sessionId, readOnly,
+      agent, cwd, model, effort, sessionId, readOnly,
       send: obj => this.send(obj),
       done: reply => this.done(reply),
       fail: err => this.fail(err),
@@ -262,6 +269,7 @@ class Worker {
     const pending = this.pending && this.settle();
     if (pending) pending.reject(new Error(`worker ${reason}.\n${tail(this.stderr)}`.trim()));
     this.retired = true;
+    this.markExited();
     this.onGone(this);
   }
 
@@ -295,23 +303,28 @@ export class WorkerPool {
     this.closed = false;
   }
 
-  async run({ agent, cwd, model, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity, signal }) {
+  async run({ agent, cwd, model, effort, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity, signal }) {
     if (this.closed) throw new Error("worker pool is closed.");
     if (!scope) throw new Error("worker needs a session scope.");
-    const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null, Boolean(readOnly)]);
+    const signature = JSON.stringify([agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd, model ?? null, effort ?? null, Boolean(readOnly)]);
     let worker = this.workers.get(scope);
     if (worker?.busy) throw new Error("worker for this conversation is already busy.");
     const reused = Boolean(worker && worker.alive && !worker.retired && sessionId &&
       worker.id === sessionId && worker.signature === signature);
     if (worker && !reused) {
       // Fresh request, rotation, or a different conversation: the old process must not linger.
+      // The same conversation with new settings (another effort) resumes its session in a new process,
+      // so wait until the old one has let go of it (at most the grace period, then it is killed).
+      const sameSession = Boolean(sessionId && worker.id === sessionId && worker.alive);
       worker.retire();
+      if (sameSession) await worker.exited;
+      if (this.closed) throw new Error("worker pool is closed.");
       worker = undefined;
     }
     if (!worker) {
       this.makeRoom();
       worker = new Worker({
-        agent, cwd, model, sessionId, readOnly, env, signature, graceMs: this.graceMs,
+        agent, cwd, model, effort, sessionId, readOnly, env, signature, graceMs: this.graceMs,
         onGone: w => { if (this.workers.get(scope) === w) this.workers.delete(scope); },
       });
       this.workers.set(scope, worker);

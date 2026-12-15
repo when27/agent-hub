@@ -42,6 +42,21 @@ test("panel skills go only to CLI members and invalid selections fail before dis
   assert.equal("skills" in calls.get("gemini"), false);
 });
 
+test("a bad helperSkills floor stops a mixed panel before the paid reader runs", async () => {
+  const calls = [];
+  const options = {
+    caller: "claude", agents: ["gemini", "codex"], prompt: "review",
+    ask: async (_, name) => { calls.push(name); return "ok"; },
+  };
+  for (const helperSkills of [{ read: ["no-such-skill"] }, { reads: [] }, ["programming-principles"], { read: "programming-principles" }]) {
+    await assert.rejects(askPanel({ ...config, includeSharedSkills: true, helperSkills }, options),
+      err => err instanceof HubRefusal && /helperSkills|unknown skill/.test(err.message), JSON.stringify(helperSkills));
+  }
+  // With shared skills off the floor is never read, so the panel runs.
+  await askPanel({ ...config, includeSharedSkills: false, helperSkills: { read: ["no-such-skill"] } }, options);
+  assert.deepEqual(calls.sort(), ["codex", "gemini"]);
+});
+
 test("members run read-only, in parallel up to the cap, and failures stay per member", async () => {
   let running = 0, peak = 0;
   const calls = [];

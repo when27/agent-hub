@@ -1,7 +1,43 @@
 {
   "permissions": {
-    "allow": ["mcp(agent-hub/get_skills)"],
+    "allow": [
+      "mcp(agent-hub/get_skills)",
+      "read_file({home})"
+    ],
     "deny": [
+      "read_file({home}/.ssh)",
+      "read_file({home}/.aws)",
+      "read_file({home}/.azure)",
+      "read_file({home}/.config)",
+      "read_file({home}/.docker)",
+      "read_file({home}/.git-credentials)",
+      "read_file({home}/.netrc)",
+      "read_file({home}/.npmrc)",
+      "read_file({home}/.pypirc)",
+      "read_file({home}/.claude.json)",
+      "read_file({home}/.claude/.credentials.json)",
+      "read_file({home}/.codex/auth.json)",
+      "read_file({home}/.dsh/.credentials.yaml)",
+      "read_file({home}/.gemini/oauth_creds.json)",
+      "read_file({home}/.gemini/google_accounts.json)",
+      "read_file({home}/AppData/Roaming)",
+      "read_file({home}/AppData/Local/Google)",
+      "read_file({home}/AppData/Local/Microsoft)",
+      "read_file({home}/AppData/Local/BraveSoftware)",
+      "read_file({home}/AppData/Local/Mozilla)",
+      "read_file({home}/AppData/Local/Packages)",
+      "read_file({home}/_netrc)",
+      "read_file({home}/.kube)",
+      "read_file({home}/.gnupg)",
+      "read_file({home}/.cargo/credentials)",
+      "read_file({home}/.cargo/credentials.toml)",
+      "read_file({home}/.terraform.d)",
+      "read_file({home}/.vault-token)",
+      "read_file({home}/.pgpass)",
+      "read_file({home}/.m2/settings.xml)",
+      "read_file({home}/.gradle/gradle.properties)",
+      "read_file({home}/AppData/LocalLow)",
+      "read_file({hubRoot}/local)",
       "write_file",
       "write_file(*)",
       "write_file(**)",
@@ -31,7 +67,10 @@
       "send_command_input(**)",
       "delete_file",
       "delete_file(*)",
-      "delete_file(**)"
+      "delete_file(**)",
+      "command",
+      "command(*)",
+      "command(**)"
     ]
   }
 }

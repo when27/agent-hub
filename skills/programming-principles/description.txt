@@ -1,0 +1,1 @@
+Use before writing, editing, debugging, reviewing, refactoring or testing code, scripts or build/config files in any language, and before planning such changes.

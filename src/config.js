@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agySettingsPath } from "./agy-settings.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -13,7 +14,19 @@ export function hubArgument(value) {
       env: { AGENT_HUB_MODE: "skills-only", AGENT_HUB_CALLER: "claude" },
     } } });
   }
+  if (value.includes("{agySettings")) {
+    // Fail closed: a typo here would otherwise start agy with a settings path that does not exist.
+    const agy = /^\{agySettings:([a-z-]+)\}$/.exec(value);
+    if (!agy) throw new Error(`Malformed agy settings placeholder "${value}". Use {agySettings:edit} or {agySettings:read-only}.`);
+    return agySettingsPath(agy[1], { hubRoot: HUB_ROOT, outDir: join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "agy") });
+  }
   return value.replaceAll("{hubRoot}", HUB_ROOT);
+}
+
+/** The CLI arguments that set reasoning effort, from agents.config.json effortArgs. Validate the value first. */
+export function effortArgs(agent, effort) {
+  // hubArgument expands {hubRoot}, for agents that take effort as a file (DeepSeek's patch layers).
+  return (agent.effortArgs || []).map((arg) => hubArgument(arg.replaceAll("{effort}", () => effort)));
 }
 
 export function loadConfig(path = process.env.AGENT_HUB_CONFIG || join(HUB_ROOT, "agents.config.json")) {

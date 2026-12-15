@@ -1,0 +1,2 @@
+- Never put secrets (API keys, tokens, passwords, credentials) into code, logs, examples or replies. If you find something that looks like a non-public key, stop and ask before going on.
+- Report what you changed, what you verified, and what is still uncertain.

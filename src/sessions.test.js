@@ -251,3 +251,28 @@ test("read-only calls keep a conversation apart from editing calls", t => {
   again.abandon();
   assert.equal(openSession(base).id, "edit-chat", "abandon gives the chat back untouched");
 });
+
+test("finish and abandon settle a conversation once, so a late abandon never frees a later call's lock", t => {
+  const { open } = fixture(t);
+  const first = open();
+  first.finish("chat-1", { chars: 10 });
+  const second = open();
+  assert.equal(second.id, "chat-1");
+  first.abandon(); // the runner always calls this on the way out
+  first.finish("chat-x");
+  // The second call still holds the conversation: a third call must not resume it in parallel.
+  assert.equal(open().id, undefined);
+  second.abandon();
+  assert.equal(open().id, "chat-1");
+});
+
+test("each effort level is its own conversation, and no effort keeps the old key", t => {
+  const { open } = fixture(t);
+  const plain = open();
+  plain.finish("chat-default", { chars: 1 });
+  const high = open({ effort: "high" });
+  assert.equal(high.id, undefined, "a high-effort call resumed the default-effort conversation");
+  high.finish("chat-high", { chars: 1 });
+  assert.equal(open().id, "chat-default", "dropping the effort must not resume the high-effort thread");
+  assert.equal(open({ effort: "high" }).id, "chat-high");
+});

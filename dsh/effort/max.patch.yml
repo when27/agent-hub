@@ -1,0 +1,10 @@
+# Extra patch layer agent-hub adds after headless.patch.yml when a DeepSeek call asks for effort "max"
+# (agents.config.json effortArgs) on the one-shot headless CLI. dsh has no effort flag; its default-model
+# plugin takes reasoningEffort. Persistent (ACP) workers ignore this file and get the session option instead.
+# A patch replaces the plugin's whole config, so provider and model are restated here: keep them in
+# step with the model you use in dsh. deepseek-flash accepts low, high and max (its thinking level map).
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: max

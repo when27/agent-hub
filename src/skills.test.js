@@ -7,33 +7,85 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT } from "./config.js";
-import { getSkills } from "./skills.js";
+import { CORE_LIMIT, coreRules, getSkills } from "./skills.js";
 
-test("required files refresh and optional skills load only by name", t => {
+test("the index lists every skill but core and never includes skill text", t => {
   const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const principles = join(root, "programming-principles");
-  assert.throws(() => getSkills([], root), /programming-principles/);
-  mkdirSync(principles);
-  assert.throws(() => getSkills([], root), /No Markdown/);
-  writeFileSync(join(principles, "a.md"), "first");
-  writeFileSync(join(principles, "b.md"), "second");
-  mkdirSync(join(root, "testing"));
-  writeFileSync(join(root, "testing", "SKILL.md"), "optional body");
-  writeFileSync(join(root, "testing", "description.txt"), "Test edge cases");
-  const initial = getSkills([], root);
-  assert.match(initial, /testing.*first.*second/s);
-  assert.doesNotMatch(initial, /optional body/);
-  assert.match(initial, /testing — Test edge cases/);
-  const body = getSkills(["testing"], root, { optionalOnly: true });
-  assert.match(body, /optional body/);
-  assert.doesNotMatch(body, /first|second|Test edge cases/);
-  assert.throws(() => getSkills([], root, { optionalOnly: true }), /optional_only/);
-  writeFileSync(join(principles, "a.md"), "updated");
-  const selected = getSkills(["testing", "testing"], root);
-  assert.match(selected, /updated.*second.*optional body/s);
-  assert.equal(selected.match(/optional body/g).length, 1);
-  assert.throws(() => getSkills(["../testing"], root), /unknown skill/);
+  assert.match(getSkills([], root), /Skill index.*\n- none$/s);
+  assert.doesNotMatch(getSkills([], root), /Core rules/);
+  for (const name of ["coding", "writing", "core"]) mkdirSync(join(root, name));
+  writeFileSync(join(root, "core", "SKILL.md"), "CORE-RULE");
+  writeFileSync(join(root, "coding", "SKILL.md"), "CODING-BODY");
+  writeFileSync(join(root, "coding", "description.txt"), "Use before\n  editing code");
+  writeFileSync(join(root, "writing", "SKILL.md"), "WRITING-BODY");
+  // Not a skill: bad folder names and loose files are ignored.
+  mkdirSync(join(root, "Bad_Name"));
+  writeFileSync(join(root, "loose.md"), "LOOSE");
+  const index = getSkills([], root);
+  assert.match(index, /Core rules.*CORE-RULE.*Skill index/s);
+  assert.match(index, /^- coding: Use before editing code$/m);
+  // An undescribed skill stays discoverable.
+  assert.match(index, /^- writing: no description; load it/m);
+  assert.doesNotMatch(index, /^- core:|Bad_Name|LOOSE|CODING-BODY|WRITING-BODY/m);
+});
+
+test("names return only those skills' text, once each, in filename order", t => {
+  const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "coding"));
+  mkdirSync(join(root, "empty"));
+  writeFileSync(join(root, "coding", "b.md"), "second");
+  writeFileSync(join(root, "coding", "a.md"), "first");
+  writeFileSync(join(root, "coding", "description.txt"), "DESCRIPTION");
+  const text = getSkills(["coding", "coding"], root);
+  assert.equal(text, "## coding/a.md\nfirst\n\n## coding/b.md\nsecond");
+  // Changes show up on the next read.
+  writeFileSync(join(root, "coding", "a.md"), "updated");
+  assert.match(getSkills(["coding"], root), /updated/);
+  assert.throws(() => getSkills(["empty"], root), /No Markdown/);
+  writeFileSync(join(root, "empty", "SKILL.md"), "  \n");
+  assert.throws(() => getSkills(["empty"], root), /Empty skill file/);
+  for (const name of ["../coding", "missing", "coding/a.md"]) {
+    assert.throws(() => getSkills([name], root), /unknown skill/);
+  }
+});
+
+test("core is capped at runtime, counts every core file, and is never loaded by name", t => {
+  const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "core"));
+  writeFileSync(join(root, "core", "a.md"), "x".repeat(CORE_LIMIT - 10));
+  assert.equal(coreRules(root).length, CORE_LIMIT - 10);
+  // A second file pushes the total over: every path that inlines core fails loudly.
+  writeFileSync(join(root, "core", "b.md"), "y".repeat(20));
+  assert.throws(() => coreRules(root), /over the 2048-byte limit/);
+  assert.throws(() => getSkills([], root), /over the 2048-byte limit/);
+  rmSync(join(root, "core", "b.md"));
+  assert.throws(() => getSkills(["core"], root), /core is always included/);
+  // An empty core folder is a broken catalog, not silently no rules.
+  writeFileSync(join(root, "core", "a.md"), "\n");
+  assert.throws(() => coreRules(root), /Empty skill file/);
+});
+
+test("an oversized description is ignored and a long one is cut to the index limit", t => {
+  const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["big", "long"]) {
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, "SKILL.md"), "body");
+  }
+  writeFileSync(join(root, "big", "description.txt"), "x".repeat(1025));
+  writeFileSync(join(root, "long", "description.txt"), "y".repeat(500));
+  const index = getSkills([], root);
+  assert.match(index, /^- big: no description/m);
+  assert.match(index, new RegExp("^- long: y{180}$", "m"));
+});
+
+test("the installed core rules stay short and programming-principles is indexed with a trigger", () => {
+  assert.ok(Buffer.byteLength(coreRules()) <= CORE_LIMIT, "skills/core is over the inline limit");
+  assert.match(getSkills(), /^- programming-principles: Use before \S+/m);
+  assert.doesNotMatch(getSkills(), /^## /m, "the index must not carry skill text");
 });
 
 test("MCP forwards selected Markdown to individual and panel helpers without exposing skills on ask_gemini", async t => {
@@ -62,8 +114,14 @@ test("MCP forwards selected Markdown to individual and panel helpers without exp
   const inputs = name => tools.find(tool => tool.name === name).inputSchema.properties;
   assert.equal(inputs("ask_gemini").skills, undefined);
   assert.ok(inputs("list_agents"));
-  const selection = await client.callTool({ name: "get_skills", arguments: { names: ["testing"], optional_only: true } });
-  assert.equal(selection.content[0].text, "## testing/SKILL.md\nBODY-testing");
+  // optional_only is ignored now; older callers still get the named text.
+  for (const args of [{ names: ["testing"] }, { names: ["testing"], optional_only: true }]) {
+    const selection = await client.callTool({ name: "get_skills", arguments: args });
+    assert.equal(selection.content[0].text, "## testing/SKILL.md\nBODY-testing");
+  }
+  const index = (await client.callTool({ name: "get_skills", arguments: {} })).content[0].text;
+  assert.match(index, /^- programming-principles: .*^- testing: .*^- unrelated: /ms);
+  assert.doesNotMatch(index, /BODY-/);
   for (const name of ["ask_echo", "ask_panel"]) {
     assert.equal(inputs(name).skills.type, "array");
     const call = skills => client.callTool({ name, arguments: { prompt: "review", skills } });
@@ -72,9 +130,10 @@ test("MCP forwards selected Markdown to individual and panel helpers without exp
     assert.match(missing.content[0].text, /unknown skill/);
     const result = await call(["testing", "testing"]);
     const text = result.content[0].text;
-    assert.match(text, /BODY-programming-principles.*BODY-testing.*review/s);
+    // The helper gets the whole index but only the selected text; nothing is preloaded by default.
+    assert.match(text, /- unrelated: .*BODY-testing.*review/s);
     assert.equal(text.match(/BODY-testing/g).length, 1);
-    assert.doesNotMatch(text, /BODY-unrelated/);
+    assert.doesNotMatch(text, /BODY-unrelated|BODY-programming-principles/);
   }
 });
 
@@ -105,5 +164,6 @@ for (const env of [
   }
   const call = args => client.callTool({ name: "get_skills", arguments: args });
   assert.equal((await call({})).content[0].text, getSkills());
+  assert.equal((await call({ names: ["programming-principles"] })).content[0].text, getSkills(["programming-principles"]));
   assert.equal((await call({ names: ["../outside"] })).isError, true);
 });

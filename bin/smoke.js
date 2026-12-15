@@ -119,6 +119,19 @@ async function inParallel(items, limit, fn) {
 const READ_PROMPT = "Read the file hello.txt in the current folder with your file reading tool (not a shell command) " +
   "and reply with its exact content and nothing else.";
 
+// A long shell command: keeps a helper busy so timeouts and cancellation have something to stop.
+const SLEEP_PROMPT = "Run this shell command and wait for it to finish before replying: " +
+  (process.platform === "win32" ? "powershell -NoProfile -Command Start-Sleep -Seconds 120" : "sleep 120") +
+  ". Then reply DONE.";
+
+// Something that keeps the helper busy past the abort or timeout. Read-only Antigravity cannot run shell
+// commands (in edit mode they run in its sandbox); read-only Claude has no Bash, so it gets a long essay.
+function longTask(name) {
+  if (name === "antigravity") return { readOnly: false, prompt: SLEEP_PROMPT };
+  if (name === "claude") return { readOnly: true, prompt: "Think carefully, then write a 1500-word essay on the history of version control systems." };
+  return { readOnly: true, prompt: SLEEP_PROMPT };
+}
+
 // --- checks ---
 
 async function agentChecks(name) {
@@ -199,10 +212,7 @@ async function timeoutCheck() {
     const activity = {};
     const limitSec = 25;
     const call = askAgent(config, name, {
-      cwd: dir, scope: `smoke-${runId}-timeout`, timeoutSec: limitSec, readOnly: true, activity,
-      prompt: "Run this shell command and wait for it to finish before replying: " +
-        (process.platform === "win32" ? "powershell -NoProfile -Command Start-Sleep -Seconds 120" : "sleep 120") +
-        ". Then reply DONE.",
+      cwd: dir, scope: `smoke-${runId}-timeout`, timeoutSec: limitSec, activity, ...longTask(name),
     }).then(() => "finished", (err) => err);
     await delay((limitSec - 5) * 1000);
     if (!activity.pid) throw new Error("the helper never started");
@@ -222,10 +232,10 @@ async function nestedCheck() {
     const { dir } = workspace("nested");
     const answer = await askAgent(config, "codex", {
       cwd: dir, scope: `smoke-${runId}-nested`, readOnly: true, fresh: true, timeoutSec,
-      prompt: "List only the tool names exposed by the agent-hub MCP server. Call its get_skills tool with {} and append the first Markdown file heading. Do nothing else.",
+      prompt: "List only the tool names exposed by the agent-hub MCP server. Call its get_skills tool with {} and append every skill name listed in its skill index. Do nothing else.",
     });
-    if (!/get_skills/.test(answer) || !/programming-principles\//.test(answer) || /ask_|list_agents/.test(answer)) {
-      throw new Error("Unexpected nested tool list or missing skill heading");
+    if (!/get_skills/.test(answer) || !/programming-principles/.test(answer) || /ask_|list_agents/.test(answer)) {
+      throw new Error("Unexpected nested tool list or programming-principles missing from the skill index");
     }
     return "skills-only";
   });
@@ -285,15 +295,13 @@ async function mcpChecks() {
 
     await check("mcp: cancelling a call stops its helper", async () => {
       if (!pick) throw new Skip("no agent selected");
-      const since = new Date().toISOString();
+      // The hub stamps the call in another process; Windows clocks there can read a few ms behind ours.
+      const since = new Date(Date.now() - 2000).toISOString();
       const controller = new AbortController();
       const call = client.callTool(
         {
           name: `ask_${pick}`,
-          arguments: {
-            cwd: dir, read_only: true, fresh: true,
-            prompt: "Think carefully, then write a 1500-word essay on the history of version control systems.",
-          },
+          arguments: { cwd: dir, read_only: longTask(pick).readOnly, fresh: true, prompt: longTask(pick).prompt },
         },
         undefined,
         { signal: controller.signal, timeout: timeoutSec * 1000 },
@@ -309,7 +317,11 @@ async function mcpChecks() {
         entry = lines.map((l) => { try { return JSON.parse(l); } catch { return {}; } })
           .find((e) => e.caller === "smoke" && e.agent === pick && e.at >= since && e.cancelled);
       }
-      if (!entry) throw new Error("no cancelled call in the log within 30 s");
+      if (!entry) {
+        const last = readFileSync(join(LOG_DIR, "calls.jsonl"), "utf8").trim().split("\n").slice(-50)
+          .map((l) => { try { return JSON.parse(l); } catch { return {}; } }).filter((e) => e.caller === "smoke" && e.agent === pick).at(-1);
+        throw new Error(`no cancelled call in the log within 30 s (since ${since}; last ${pick} entry: ${last ? `${last.at}, cancelled ${Boolean(last.cancelled)}` : "none"})`);
+      }
       if (entry.worker && isAlive(entry.worker)) throw new Error(`worker ${entry.worker} is still running`);
       return `${pick} stopped after ${Math.round(entry.ms / 1000)}s${entry.worker ? `, worker ${entry.worker} gone` : ""}`;
     });

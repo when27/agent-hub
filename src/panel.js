@@ -3,8 +3,7 @@
 // inheritance, logging) applies to it unchanged.
 import { setTimeout as sleep } from "node:timers/promises";
 import { callableAgents, currentDepth } from "./config.js";
-import { HubRefusal, askAgent, supportsReadOnly } from "./runner.js";
-import { getSkills } from "./skills.js";
+import { HubRefusal, askAgent, helperSkillsPrompt, supportsReadOnly } from "./runner.js";
 
 const BUSY_RETRY_MS = 5000;
 
@@ -55,8 +54,12 @@ export async function askPanel(config, {
   const acceptsSkills = name => config.agents[name].provider !== "gemini";
   if (skills?.length) {
     if (!config.includeSharedSkills) throw new HubRefusal("Shared skills are disabled in the hub configuration.");
-    if (!queue.some(r => acceptsSkills(r.name))) throw new HubRefusal("The Gemini API reader does not accept optional skills.");
-    getSkills(skills);
+    if (!queue.some(r => acceptsSkills(r.name))) throw new HubRefusal("The Gemini API reader does not accept skills; it gets the core rules only.");
+  }
+  // Build every member's skills note once now (members are read-only), so a bad helperSkills
+  // floor, unknown pick or broken catalog fails here, not after the paid reader has run.
+  for (const api of new Set(queue.map(r => !acceptsSkills(r.name)))) {
+    helperSkillsPrompt(config, { api, readOnly: true, skills });
   }
   activity.members = {};
   for (const r of queue) activity.members[r.name] = r.activity = {};

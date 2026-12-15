@@ -69,6 +69,7 @@ if (command === "list") {
   const readOnly = takeSwitch("--read-only");
   const sessionId = flag("--session");
   const model = flag("--model");
+  const effort = flag("--effort");
   const timeout = flag("--timeout");
   const timeoutSec = timeout ? Number(timeout) : undefined;
   const [agentName, ...words] = rest;
@@ -82,7 +83,7 @@ if (command === "list") {
   const activity = { started: Date.now() };
   const stop = showProgress(() => agentStatus(agentName, activity, { cli: config.agents[agentName]?.provider !== "gemini" }));
   try {
-    console.log(await askAgent(config, agentName, { prompt, skills, cwd, fresh, sessionId, model, timeoutSec, readOnly, activity }));
+    console.log(await askAgent(config, agentName, { prompt, skills, cwd, fresh, sessionId, model, effort, timeoutSec, readOnly, activity }));
   } catch (err) {
     console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
     process.exit(1);
@@ -126,9 +127,10 @@ if (command === "list") {
       --cwd <dir>       folder the agent works in
       --fresh           start a new conversation
       --read-only       run the agent in its no-edit mode (skips the folder edit lock)
-      --skills a,b      include optional skill folders by name (except Gemini API)
+      --skills a,b      preload skills from the index by name (not for the Gemini API)
       --session <id>    continue an earlier session
       --model <name>    use this model instead of the agent's default (agents with modelArgs)
+      --effort <level>  reasoning effort, one of the agent's efforts in agents.config.json
       --as <caller>     who is asking (default: $AGENT_HUB_CALLER or "unknown")
       --timeout <sec>   give up after this many seconds
   node bin/hub.js panel "<question>"           ask several agents at once, read-only, answers side by side

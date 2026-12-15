@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig } from "./config.js";
-import { WorkerPool } from "./workers.js";
+import { WorkerPool, liveChildCount } from "./workers.js";
 
 function fixture(t, options = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "hub-worker-"));
@@ -17,6 +17,8 @@ input.on("line", line => {
   const prompt = JSON.parse(line).message.content;
   if (prompt === "crash") process.exit(1);
   if (prompt === "hang") return;
+  // Ignores stdin EOF, so the pool has to wait out the grace period and kill it.
+  if (prompt === "linger") setInterval(() => {}, 1000);
   console.log(JSON.stringify({ type: "result", subtype: "success", session_id: id, result: prompt }));
 });
 `, { mode: 0o755 });
@@ -26,8 +28,13 @@ input.on("line", line => {
   const agent = { ...loadConfig().agents.claude, command };
   t.after(async () => {
     pool.close();
-    await delay(250);
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }); // Windows frees a dead worker's cwd slowly
+    // A closed worker gets a grace period before its tree is force-killed, and Windows will not
+    // delete a folder a live process still uses as its cwd. Wait for every worker (including ones
+    // retired earlier in the test) to actually exit, then retry briefly while handles are released.
+    const deadline = Date.now() + 15000;
+    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
+    assert.equal(liveChildCount(), 0, "a worker outlived its grace period and forced kill");
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
   });
   return { pool, run: (prompt, args = {}) => pool.run({
     agent, prompt, scope: "client", cwd, env: process.env, timeoutMs: 5000, ...args,
@@ -88,3 +95,22 @@ test("cancelling a worker turn stops the worker and frees its slot", async t => 
   assert.equal((await run("after")).text, "after");
   await assert.rejects(run("never", { signal: AbortSignal.abort() }), err => err.cancelled === true);
 });
+
+test("a new effort restarts the worker, and the old process is gone before the session resumes", async t => {
+  const graceMs = 400;
+  const { run } = fixture(t, { graceMs });
+  const first = await run("linger", { effort: "low" });
+  const resumed = await run("linger", { effort: "low", sessionId: first.id });
+  assert.equal(resumed.reused, true, "same effort reuses the worker");
+  const started = Date.now();
+  const changed = await run("again", { effort: "high", sessionId: first.id });
+  assert.equal(changed.reused, false);
+  assert.notEqual(changed.pid, first.pid);
+  // Two processes on one session could both write its rollout: the old one must be dead first.
+  assert.equal(isAlive(first.pid), false, "the old worker was still running when the new one resumed");
+  assert.ok(Date.now() - started >= graceMs - 50, "the new worker did not wait for the old one");
+});
+
+function isAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}

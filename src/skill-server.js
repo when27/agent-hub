@@ -8,16 +8,17 @@ export function registerSkills(server) {
     "get_skills",
     {
       title: "Read shared skills",
-      description: "Read all programming principles and list optional skill names. Pass names to also read selected skills. Runs locally without contacting agents.",
+      description: "Shared skills. With {} returns the core rules and the skill index (each skill's name and when to use it). " +
+        "With names returns those skills' full text. Load every skill whose description matches the task. Runs locally without contacting agents.",
       inputSchema: {
-        names: skillNames,
-        optional_only: z.boolean().optional().describe("If you already have fresh principles, return only the named optional skills."),
+        names: skillNames.describe("Skill names from the index whose full text to return. Omit for the index."),
+        optional_only: z.boolean().optional().describe("Ignored. Kept so older callers keep working."),
       },
       annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
-    async ({ names, optional_only }) => {
+    async ({ names }) => {
       try {
-        return { content: [{ type: "text", text: getSkills(names, undefined, { optionalOnly: optional_only }) }] };
+        return { content: [{ type: "text", text: getSkills(names) }] };
       } catch (err) {
         return { isError: true, content: [{ type: "text", text: err.message }] };
       }

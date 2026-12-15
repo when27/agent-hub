@@ -1,13 +1,14 @@
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { HUB_ROOT } from "./config.js";
+import { HUB_ROOT, currentDepth } from "./config.js";
 import { skillContext } from "./skill-context.js";
 
 // Antigravity has no compact event. Inspect only recent step metadata, never
-// echo transcript text, and claim each completed checkpoint once.
+// echo transcript text, and claim each completed checkpoint once. Accept any
+// source so automatic (SYSTEM) and manual compactions are both caught.
 function latestCheckpoint(path) {
-  if (!path || !/[\\/]transcript\.jsonl$/.test(path)) return;
+  if (typeof path !== "string" || !/[\\/]transcript\.jsonl$/.test(path)) return;
   const fd = openSync(path, "r");
   try {
     const { size } = fstatSync(fd);
@@ -17,34 +18,54 @@ function latestCheckpoint(path) {
       if (!line.includes("CHECKPOINT")) continue;
       let step;
       try { step = JSON.parse(line); } catch { continue; } // partial line
-      if (step.type === "CHECKPOINT" && step.source === "SYSTEM" && step.status === "DONE"
-          && Number.isInteger(step.step_index)) return step.step_index;
+      if (step && typeof step === "object" && step.type === "CHECKPOINT" && step.status === "DONE"
+          && Number.isInteger(step.step_index) && step.step_index >= 0) return step.step_index;
     }
   } finally {
     closeSync(fd);
   }
 }
 
+// A helper the hub started already has the index in its prompt, so its own startup hook
+// stays quiet; it still gets the reload notice after compaction, unless shared skills are off.
+function helperProcess() {
+  return currentDepth() > 0;
+}
+
+function wanted(source) {
+  if (!helperProcess()) return true;
+  return source === "compact" && process.env.AGENT_HUB_SHARED_SKILLS !== "0";
+}
+
 export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpoints")) {
   if (event.hook_event_name === "SessionStart") {
-    return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: skillContext() } };
+    // Claude Code and Codex report startup, resume, clear or compact.
+    const source = ["compact", "resume"].includes(event.source) ? event.source : "startup";
+    if (!wanted(source)) return {};
+    return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: skillContext(source) } };
   }
   if (event.hookEventName === "PreInvocation") {
+    if (!wanted("compact")) return {};
     let step;
     try { step = latestCheckpoint(event.transcriptPath); } catch { return {}; }
     if (step === undefined) return {};
-    const message = skillContext();
     const key = createHash("sha256").update(JSON.stringify([event.transcriptPath, event.conversationId, step])).digest("hex");
+    const claim = join(state, key);
+    // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
+    if (existsSync(claim)) return {};
+    // Build before claiming, so a read error leaves the checkpoint for the next turn.
+    const message = skillContext("compact");
     mkdirSync(state, { recursive: true });
     try {
-      writeFileSync(join(state, key), "", { flag: "wx" });
+      writeFileSync(claim, "", { flag: "wx" });
     } catch (err) {
       if (err.code === "EEXIST") return {};
       throw err;
     }
     return inject(message);
   }
-  return event.hookEventName === "SessionStart" ? inject(skillContext()) : {};
+  if (event.hookEventName === "SessionStart") return wanted("startup") ? inject(skillContext()) : {};
+  return {};
 }
 
 function inject(message) {

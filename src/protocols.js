@@ -10,7 +10,8 @@
 // Permission policy: no adapter ever approves a request from the agent. Every approval or permission
 // request is declined, and any other request the hub does not implement gets an error reply.
 import { join } from "node:path";
-import { HUB_ROOT, hubArgument } from "./config.js";
+import { HUB_ROOT, effortArgs, hubArgument } from "./config.js";
+import { redact } from "./progress.js";
 
 const CLIENT_INFO = { name: "agent-hub", title: "agent-hub", version: "0.1.0" };
 const DENY_MESSAGE = "agent-hub does not grant permission requests. Stay within the permissions you were started with.";
@@ -26,15 +27,17 @@ export function workerSupportsReadOnly(agent) {
   return WORKER_READ_ONLY.has(protocolKind(agent));
 }
 
-export function createProtocol({ agent, cwd, model, sessionId, readOnly = false, send, done, fail }) {
+export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly = false, send, done, fail }) {
   const kind = protocolKind(agent);
   // The same mode flags as the one-shot path (agents.config.json modeArgs), when the agent has them.
   const modeFlags = (fallback) => {
     const configured = agent?.modeArgs?.[readOnly ? "read" : "edit"];
-    return Array.isArray(configured) && configured.length ? configured.map(hubArgument) : fallback;
+    return (Array.isArray(configured) && configured.length ? configured : fallback).map(hubArgument);
   };
   const ctx = {
     cwd: cwd || process.cwd(), model: model || undefined, sessionId: sessionId || undefined,
+    // Already checked against agents.config.json efforts by the runner.
+    effort: effort || undefined, effortFlags: effort ? effortArgs(agent, effort) : [],
     readOnly: Boolean(readOnly), modeFlags, send, done, fail,
   };
   switch (kind) {
@@ -106,7 +109,7 @@ function errorText(err) {
 
 // --- Claude Code: claude -p with stream-json in and out ---
 
-function claudeProtocol({ model, sessionId, readOnly, modeFlags, send, done, fail }) {
+function claudeProtocol({ model, effortFlags, sessionId, readOnly, modeFlags, send, done, fail }) {
   const s = turnState({ done, fail });
   let id = sessionId;
   let assistantText = "";
@@ -120,6 +123,7 @@ function claudeProtocol({ model, sessionId, readOnly, modeFlags, send, done, fai
       : ["--permission-mode", "acceptEdits"]),
   ];
   if (model) args.push("--model", model);
+  args.push(...effortFlags);
   if (sessionId) args.push("--resume", sessionId);
 
   s.startTurn = (text) => {
@@ -183,20 +187,44 @@ const AGY_OK = new Set(["success", "succeeded", "completed", "done", "ok"]);
 /** Why an agy result is not a usable answer, or null when it is. */
 export function agyProblem(result) {
   const status = String(result?.status ?? "").toLowerCase();
+  const denied = deniedActions(result);
   if (status && !AGY_OK.has(status)) {
-    return `agy turn ended with status ${result.status}: ${errorText(result.error ?? result.response)}`;
+    return `agy turn ended with status ${result.status}: ${errorText(result.error ?? result.response)}` +
+      (denied ? ` agy denied: ${denied}.` : "");
   }
   if (typeof result?.response !== "string" || !result.response.trim()) {
     return `agy ended the turn without a reply${status ? ` (status ${result.status})` : ""}. ` +
-      "In print mode agy denies tools that need approval, such as shell commands or MCP tools, and that cancels the turn.";
+      (denied ? `agy denied: ${denied}. ` : "") +
+      "In print mode agy refuses tools that need approval (shell commands outside its sandbox, MCP tools other than " +
+      "get_skills, files outside the allowed folders), and that cancels the turn.";
   }
   return null;
 }
 
-// agy's plan mode is only a prompt: it still writes files. The deny rules in this settings file are
-// what actually stop it (verified live: write_file and edit_file fail with "Matches user-configured
-// deny rule").
-const AGY_READ_ONLY_SETTINGS = join(HUB_ROOT, "agy", "read-only.settings.json");
+/** agy lists what it refused in result.denied_actions, e.g. [{ action: "command", display_name: "Bash" }]. */
+function deniedActions(result) {
+  const list = Array.isArray(result?.denied_actions) ? result.denied_actions : [];
+  const names = list.filter(isObject).map((d) => [d.action, d.display_name].filter(Boolean).join(" ")).filter(Boolean);
+  return [...new Set(names)].slice(0, 5).join(", ");
+}
+
+// The first line of a tool error, so a refusal says what was refused and why, without dumping output.
+function toolError(step) {
+  const message = step?.tool_info?.error?.message;
+  if (typeof message !== "string" || !message.trim()) return "";
+  const line = redact(message.trim().split(/\r?\n/)[0].trim());
+  return line.length > 200 ? line.slice(0, 200) + "…" : line;
+}
+
+// agy's plan mode is only a prompt: it still writes files. The deny rules in the read-only settings
+// are what actually stop it (verified live: write_file and edit_file fail with "Matches user-configured
+// deny rule"). Edit mode runs shell commands in agy's terminal sandbox, which can write only inside the
+// workspace and temp folders (verified live: a write to Documents failed with EPERM). Both settings files
+// are expanded from agy/*.settings.json templates (src/agy-settings.js).
+const AGY_FALLBACK = {
+  read: ["--mode", "plan", "--settings", "{agySettings:read-only}"],
+  edit: ["--mode", "accept-edits", "--sandbox", "--settings", "{agySettings:edit}"],
+};
 
 /**
  * Follows the step_update events of one agy turn. A finished turn ends with an agent_response step
@@ -215,7 +243,10 @@ export function agyTurnTracker() {
       if (step.step_type === "tool") {
         lastTool = Math.max(lastTool, Number.isFinite(index) ? index : lastTool);
         toolsSinceReply = true;
-        if (/^(error|denied|cancel|fail|reject)/i.test(String(step.state ?? ""))) refused.push(String(step.tool_name || "a tool"));
+        if (/^(error|denied|cancel|fail|reject)/i.test(String(step.state ?? ""))) {
+          const why = toolError(step);
+          refused.push(String(step.tool_name || "a tool") + (why ? ` (${why})` : ""));
+        }
       } else if (step.step_type === "agent_response" && index > lastTool) {
         toolsSinceReply = false;
         refused = [];
@@ -224,14 +255,15 @@ export function agyTurnTracker() {
     problem() {
       if (!toolsSinceReply) return null;
       return refused.length
-        ? `agy stopped after ${[...new Set(refused)].join(", ")} was refused or failed, without writing a final answer. ` +
-          "Shell commands and MCP tools need approval agy cannot get here; ask it to use its file reading tools instead."
+        ? `agy stopped after ${[...new Set(refused)].slice(0, 3).join("; ")} was refused or failed, without writing a final answer. ` +
+          "In read-only mode shell commands are blocked; in edit mode they run in agy's sandbox. MCP tools other than " +
+          "get_skills and files outside the allowed folders need approval agy cannot get here."
         : "agy stopped after a tool call without writing a final answer.";
     },
   };
 }
 
-function agyProtocol({ model, sessionId, readOnly, modeFlags, send, done, fail }) {
+function agyProtocol({ model, effortFlags, sessionId, readOnly, modeFlags, send, done, fail }) {
   const s = turnState({ done, fail });
   let id = sessionId;
   let tracker = agyTurnTracker();
@@ -239,9 +271,10 @@ function agyProtocol({ model, sessionId, readOnly, modeFlags, send, done, fail }
   const args = [
     "--input-format", "stream-json",
     "--output-format", "stream-json",
-    ...modeFlags(readOnly ? ["--mode", "plan", "--settings", AGY_READ_ONLY_SETTINGS] : ["--mode", "accept-edits"]),
+    ...modeFlags(readOnly ? AGY_FALLBACK.read : AGY_FALLBACK.edit),
   ];
   if (model) args.push("--model", model);
+  args.push(...effortFlags);
   if (sessionId) args.push("--conversation", sessionId);
 
   s.startTurn = (text) => {
@@ -321,7 +354,7 @@ function rpcPeer({ send, jsonrpc, onRequest, onNotification, onFail }) {
 
 // --- Codex: codex app-server over stdio ---
 
-function codexProtocol({ cwd, model, sessionId, readOnly, send, done, fail }) {
+function codexProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fail }) {
   const s = turnState({ done, fail });
   let threadId = sessionId;
   let turnId = null;
@@ -379,7 +412,8 @@ function codexProtocol({ cwd, model, sessionId, readOnly, send, done, fail }) {
     turnId = null;
     finalText = null;
     lastText = "";
-    rpc.request("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] }, (result) => {
+    // app-server takes effort per turn (it carries over to later turns); config.toml applies without it.
+    rpc.request("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }], ...(effort && { effort }) }, (result) => {
       if (isObject(result?.turn) && result.turn.id) turnId = result.turn.id;
     });
   };
@@ -413,7 +447,33 @@ const ACP_PROTOCOL_VERSION = 1;
 const WORKSPACE_WRITE_MODE = "workspace-write";
 const READ_ONLY_MODE = "read-only";
 
-function acpProtocol({ cwd, model, sessionId, readOnly, send, done, fail }) {
+// dsh encodes [provider, model] in a select value. Send the original string back verbatim.
+function modelPair(value) {
+  if (typeof value !== "string") return;
+  try {
+    const pair = JSON.parse(value);
+    if (Array.isArray(pair) && pair.length === 2 && pair.every(part => typeof part === "string" && part)) return pair;
+  } catch {
+    // Ignore malformed entries in the advertised choices.
+  }
+}
+
+function modelValue(option, model) {
+  const [provider, current] = modelPair(option.currentValue) ?? [];
+  if (current === model) return option.currentValue;
+  let fallback;
+  for (const group of Array.isArray(option.options) ? option.options : []) {
+    for (const choice of Array.isArray(group?.options) ? group.options : [group]) {
+      const pair = modelPair(choice?.value);
+      if (pair?.[1] !== model) continue;
+      if (pair[0] === provider) return choice.value;
+      fallback ??= choice.value;
+    }
+  }
+  return fallback;
+}
+
+function acpProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fail }) {
   const wantedMode = readOnly ? READ_ONLY_MODE : WORKSPACE_WRITE_MODE;
   const s = turnState({ done, fail });
   let acpSession = null;
@@ -462,13 +522,36 @@ function acpProtocol({ cwd, model, sessionId, readOnly, send, done, fail }) {
     if (isObject(modes) && modes.currentModeId !== wantedMode && offered) {
       steps.push((next) => rpc.request("session/set_mode", { sessionId: acpSession, modeId: wantedMode }, next));
     }
+    const options = Array.isArray(result?.configOptions) ? result.configOptions : [];
+    const modelOption = options.find(o => o?.category === "model") ?? options.find(o => o?.id === "model");
     const models = result?.models;
-    if (model && models?.currentModelId !== model) {
-      if (isObject(models) && Array.isArray(models.availableModels) && models.availableModels.length &&
-          !models.availableModels.some((m) => m?.modelId === model)) {
+    if (model && modelOption) {
+      const value = modelValue(modelOption, model);
+      if (!value || typeof modelOption.id !== "string" || !modelOption.id) {
+        return s.fail(new Error(`dsh does not offer model "${model}".`));
+      }
+      if (value !== modelOption.currentValue) {
+        steps.push((next) => rpc.request("session/set_config_option", { sessionId: acpSession, configId: modelOption.id, value }, next));
+      }
+    } else if (model && models?.currentModelId !== model) {
+      if (!Array.isArray(models?.availableModels) || !models.availableModels.some((m) => m?.modelId === model)) {
         return s.fail(new Error(`dsh does not offer model "${model}".`));
       }
       steps.push((next) => rpc.request("session/set_model", { sessionId: acpSession, modelId: model }, next));
+    }
+    // ACP sessions ignore the headless effort patch; they offer effort as a session config option
+    // (verified live: id reasoning_effort, category thought_level, values off/low/high/max).
+    if (effort) {
+      const option = options.find((o) => isObject(o) && o.category === "thought_level") ??
+        options.find((o) => isObject(o) && o.id === "reasoning_effort");
+      const values = Array.isArray(option?.options) ? option.options.map((o) => o?.value) : [];
+      // Never run at an effort other than the one asked for.
+      if (!option || !values.includes(effort)) {
+        return s.fail(new Error(`dsh did not offer reasoning effort "${effort}" for this session.`));
+      }
+      if (option.currentValue !== effort) {
+        steps.push((next) => rpc.request("session/set_config_option", { sessionId: acpSession, configId: option.id, value: effort }, next));
+      }
     }
     const runSteps = () => {
       const step = steps.shift();

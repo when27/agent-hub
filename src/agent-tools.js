@@ -10,6 +10,13 @@ import { agentStatus, panelStatus, startProgress } from "./progress.js";
 
 import { skillNames } from "./skill-server.js";
 
+/** The effort values a tool offers for this agent, or undefined when it has no effort setting. */
+export function effortOptions(agent) {
+  const values = Array.isArray(agent.effortArgs) && agent.effortArgs.length && agent.args?.includes("{effort}") && Array.isArray(agent.efforts)
+    ? agent.efforts.filter((value) => typeof value === "string" && value) : [];
+  return values.length ? values : undefined;
+}
+
 export function registerAgentTools(server) {
   const config = loadConfig();
   // Separate MCP clients, but preserve the parent conversation on nested calls.
@@ -41,7 +48,7 @@ export function registerAgentTools(server) {
   process.stdin.on("close", shutdown);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
 
-  const skills = skillNames.describe("Pass relevant optional skill names from get_skills. The hub includes their Markdown for each non-Gemini helper. Programming principles are included by default.");
+  const skills = skillNames.describe("Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.");
 
   // A tool call ends when the client cancels it (notifications/cancelled) or the hub shuts down.
   function callSignal(extra) {
@@ -118,10 +125,16 @@ export function registerAgentTools(server) {
                   .describe(`Model to use${agent.model ? ` instead of the default, ${agent.model}` : ""}.`),
               }
             : {}),
+          ...(effortOptions(agent) && {
+            effort: z
+              .enum(effortOptions(agent))
+              .optional()
+              .describe(`Reasoning effort${agent.effort ? `, instead of the default ${agent.effort}` : ", instead of the CLI's own default"}.`),
+          }),
         },
         annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
       },
-      async ({ prompt, skills, cwd, fresh, session_id, model, timeout_sec, read_only }, extra) => {
+      async ({ prompt, skills, cwd, fresh, session_id, model, effort, timeout_sec, read_only }, extra) => {
         const activity = { started: Date.now() };
         const stopProgress = startProgress(extra, () => agentStatus(name, activity, { cli: !api }));
         try {
@@ -133,6 +146,7 @@ export function registerAgentTools(server) {
             fresh,
             sessionId: session_id,
             model,
+            effort,
             timeoutSec: timeout_sec,
             readOnly: read_only,
             activity,

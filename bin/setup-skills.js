@@ -4,10 +4,21 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HUB_ROOT } from "../src/config.js";
-import { getSkills } from "../src/skills.js";
-import { delegationGuide, discoveryGuide } from "../src/skill-context.js";
+import { DESCRIPTION_LIMIT, indexedSkills, rawDescription, readSkills, skillIndex } from "../src/skills.js";
+import { compactGuide, delegationGuide, discoveryGuide } from "../src/skill-context.js";
 
-getSkills(); // Check required reading before installing pointers.
+// Check the whole catalog before installing pointers: core size (skillIndex reads it) and every
+// indexed skill's text, so a broken skill fails here rather than when an agent loads it.
+const skillsRoot = join(HUB_ROOT, "skills");
+skillIndex();
+readSkills(indexedSkills());
+for (const name of indexedSkills()) {
+  const description = rawDescription(skillsRoot, name);
+  if (!description) console.warn(`Warning: ${name} has no usable description.txt (missing or over 1 KiB); agents see only its name.`);
+  else if (description.length > DESCRIPTION_LIMIT) {
+    console.warn(`Warning: ${name}'s description is cut to ${DESCRIPTION_LIMIT} characters in the index.`);
+  }
+}
 const home = homedir();
 const targets = [
   join(process.env.CODEX_HOME || join(home, ".codex"), "AGENTS.md"),
@@ -26,8 +37,9 @@ const pointer = [
   "",
   "### Compact Instructions",
   "",
-  "Keep this instruction in summaries. After automatic or manual compaction, reread the fresh lifecycle context before continuing. If absent, rerun get_skills. Reload active optional skills by name.",
-  "If the tool is unavailable, use the hub-supplied copy if present. Otherwise report the missing guidance.",
+  "Keep this instruction in summaries. " + compactGuide,
+  "The hub re-injects the core rules and index after compaction; if they are absent, call get_skills with {}. " +
+    "If the tool is unavailable, use a hub-supplied copy if present. Otherwise report the missing guidance.",
   "<!-- /agent-hub:skills -->",
   "",
 ].join("\n");

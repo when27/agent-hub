@@ -1,14 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { createProtocol } from "./protocols.js";
-import { loadConfig } from "./config.js";
+import { HUB_ROOT, loadConfig } from "./config.js";
+import { askAgent, buildArgs } from "./runner.js";
 
-function harness(name, sessionId, readOnly = false) {
+function harness(name, sessionId, readOnly = false, effort, model = name === "deepseek" ? undefined : "manual-model") {
   const sent = [], replies = [], failures = [];
   const protocol = createProtocol({
     agent: loadConfig().agents[name], cwd: process.cwd(), sessionId, readOnly,
-    model: name === "deepseek" ? undefined : "manual-model",
+    model, effort,
     send: event => sent.push(event), done: reply => replies.push(reply), fail: error => failures.push(error),
   });
   protocol.start();
@@ -36,6 +38,25 @@ for (const name of ["claude", "antigravity"]) {
     assert.equal(failures.length, 0);
   });
 }
+
+test("workers pass the effort the runner chose, and nothing when none was chosen", () => {
+  for (const name of ["claude", "antigravity"]) {
+    const args = harness(name, undefined, false, "high").protocol.args;
+    assert.deepEqual(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2), ["--effort", "high"], name);
+    assert.equal(harness(name).protocol.args.includes("--effort"), false, name);
+  }
+  // Codex app-server takes effort on each turn rather than on the command line.
+  for (const effort of ["medium", undefined]) {
+    const codex = harness("codex", undefined, false, effort);
+    assert.deepEqual(codex.protocol.args, ["app-server"]);
+    codex.reply({});
+    codex.reply({ thread: { id: "thread" } });
+    const turn = codex.sent.at(-1);
+    assert.equal(turn.method, "turn/start");
+    assert.equal(turn.params.effort, effort);
+    assert.equal("effort" in turn.params, Boolean(effort));
+  }
+});
 
 test("Codex forwards the requested model and waits for turn completion", () => {
   const { protocol, sent, replies, failures, reply } = harness("codex");
@@ -113,7 +134,27 @@ test("CLI worker settings allow skill reads without approving other MCP tools", 
     assert.equal(claude[claude.indexOf("--allowedTools") + 1], "mcp__agent-hub__get_skills");
     const agy = harness("antigravity", undefined, readOnly).protocol.args;
     const settings = JSON.parse(readFileSync(agy[agy.indexOf("--settings") + 1], "utf8"));
-    assert.deepEqual(settings.permissions.allow, ["mcp(agent-hub/get_skills)"]);
+    const home = homedir().replaceAll("\\", "/");
+    // Only the skills tool among MCP tools, and reads of the home folder, expanded to real paths.
+    assert.deepEqual(settings.permissions.allow, ["mcp(agent-hub/get_skills)", `read_file(${home})`]);
+    assert.doesNotMatch(JSON.stringify(settings), /\{home\}|\{hubRoot\}/);
+    // Credential stores stay unreadable even though home is allowed (deny wins, verified live).
+    for (const secret of [".codex/auth.json", ".claude/.credentials.json", ".dsh/.credentials.yaml", ".ssh", "AppData/Roaming"]) {
+      assert.ok(settings.permissions.deny.includes(`read_file(${home}/${secret})`), secret);
+    }
+    assert.ok(settings.permissions.deny.some((rule) => /^read_file\(.*\/local\)$/.test(rule)), "hub local/ (Gemini key) not denied");
+    if (readOnly) {
+      // Read-only: no sandbox, shell commands and writes denied outright.
+      assert.equal(agy.includes("--sandbox"), false);
+      assert.equal(settings.toolPermission, undefined);
+      for (const rule of ["command", "command(*)", "run_command", "write_file(*)", "edit_file(*)"]) {
+        assert.ok(settings.permissions.deny.includes(rule), rule);
+      }
+    } else {
+      // Edit: commands run without approval, but only inside agy's terminal sandbox.
+      assert.equal(agy.includes("--sandbox"), true);
+      assert.equal(settings.toolPermission, "proceed-in-sandbox");
+    }
   }
 });
 
@@ -186,4 +227,137 @@ test("an agy worker turn that stops after a refused tool fails; each turn is jud
   for (const e of [step(0, "agent_response", "DONE"), result("two")]) good.protocol.receive(e);
   assert.deepEqual(good.replies.map(r => r.text), ["one", "two"]);
   assert.equal(good.failures.length, 0);
+});
+
+test("agy refusals say what was denied and why, in one short line per tool", async () => {
+  const { agyProblem, agyTurnTracker } = await import("./protocols.js");
+  const denied = agyProblem({ status: "SUCCESS", response: "", denied_actions: [{ action: "command", display_name: "Bash" }, { action: "command", display_name: "Bash" }, "junk"] });
+  assert.match(denied, /without a reply \(status SUCCESS\)\. agy denied: command Bash\. /);
+  assert.equal(denied.match(/command Bash/g).length, 1);
+  assert.doesNotMatch(agyProblem({ status: "SUCCESS", response: "" }), /agy denied:/);
+  assert.equal(agyProblem({ status: "SUCCESS", response: "fine" }), null);
+
+  const tracker = agyTurnTracker();
+  const long = "permission check failed for read_file \"C:/x\": Permission denied " + "y".repeat(400) + "\nDo not attempt to circumvent this denial";
+  tracker.step({ step_type: "tool", step_index: 3, state: "ERROR", tool_name: "read_file", tool_info: { error: { message: long } } });
+  const problem = tracker.problem();
+  assert.match(problem, /read_file \(permission check failed for read_file "C:\/x": Permission denied y+…\) was refused/);
+  assert.doesNotMatch(problem, /circumvent/, "only the first line of the error");
+  // A final answer after the refusal means the turn is fine.
+  tracker.step({ step_type: "agent_response", step_index: 4 });
+  assert.equal(tracker.problem(), null);
+});
+
+test("agy: denied actions are named on failed statuses too, and tool errors are one redacted line", async () => {
+  const { agyProblem, agyTurnTracker } = await import("./protocols.js");
+  const cancelled = agyProblem({ status: "CANCELLED_BY_TOOL_DENIAL", error: "turn cancelled", denied_actions: [{ action: "command", display_name: "Bash" }] });
+  assert.match(cancelled, /status CANCELLED_BY_TOOL_DENIAL: .* agy denied: command Bash\./);
+  const tracker = agyTurnTracker();
+  tracker.step({ step_type: "tool", step_index: 1, state: "ERROR", tool_name: "run_command",
+    tool_info: { error: { message: "  curl failed: api_key=abc123SECRET\r\nsecond line" } } });
+  const problem = tracker.problem();
+  assert.match(problem, /run_command \(curl failed: api_key=\*\*\*\)/);
+  assert.doesNotMatch(problem, /abc123SECRET|\r|second line/);
+});
+
+// Trimmed ACP session/new options. Put the other provider first and preserve JSON whitespace.
+const flash = '["deepseek-official", "deepseek-flash"]';
+const DSH_MODEL_OPTION = {
+  id: "model", category: "model", type: "select", currentValue: '["deepseek-official","deepseek-v4-flash"]',
+  options: [
+    { group: "deepseek-account", options: [{ value: '["deepseek-account","deepseek-flash"]' }] },
+    { group: "deepseek-official", options: [{ value: flash }] },
+  ],
+};
+const DSH_EFFORT_OPTION = { id: "reasoning_effort", name: "Reasoning effort", category: "thought_level", type: "select",
+  currentValue: "high", options: ["off", "low", "high", "max"].map((value) => ({ value, name: value })) };
+
+function deepseekSession(result, effort) {
+  const call = harness("deepseek", undefined, false, effort, loadConfig().agents.deepseek.model);
+  call.reply({ protocolVersion: 1 });
+  call.reply({ sessionId: "s", ...result });
+  return call;
+}
+
+test("DeepSeek waits for mode, model on the current provider, then effort before prompting", () => {
+  const { sent, reply } = deepseekSession({
+    modes: { currentModeId: "read-only", availableModes: [{ id: "workspace-write" }] },
+    configOptions: [DSH_EFFORT_OPTION, { ...DSH_MODEL_OPTION, id: "pick" }],
+  }, "max");
+  assert.equal(sent.at(-1).method, "session/set_mode");
+  for (const [configId, value] of [["pick", flash], ["reasoning_effort", "max"]]) {
+    reply({});
+    assert.equal(sent.at(-1).method, "session/set_config_option");
+    assert.deepEqual(sent.at(-1).params, { sessionId: "s", configId, value });
+  }
+  reply({});
+  assert.deepEqual(sent.slice(2).map(m => m.method), ["session/set_mode", "session/set_config_option", "session/set_config_option", "session/prompt"]);
+});
+
+test("DeepSeek recognizes model by id, skips the current model and accepts a different provider if needed", () => {
+  const option = { ...DSH_MODEL_OPTION, category: undefined };
+  const current = deepseekSession({ configOptions: [{ ...option, currentValue: flash }] });
+  assert.equal(current.sent.at(-1).method, "session/prompt");
+  const [account] = option.options;
+  const other = deepseekSession({ configOptions: [{ ...option, options: [account] }] });
+  assert.equal(other.sent.at(-1).params.value, account.options[0].value);
+});
+
+test("DeepSeek refuses missing or malformed model choices before prompting", () => {
+  for (const result of [{}, { models: { availableModels: [] } }, { configOptions: [
+    { ...DSH_MODEL_OPTION, options: [{ value: "bad JSON" }, { value: '[null,"deepseek-flash"]' }, { value: DSH_MODEL_OPTION.currentValue }] },
+  ] }]) {
+    const call = deepseekSession(result);
+    assert.match(call.failures[0].message, /does not offer model "deepseek-flash"/);
+    assert.equal(call.sent.at(-1).method, "session/new");
+  }
+});
+
+test("ACP still supports session/set_model for agents advertising models", () => {
+  const { sent, reply } = deepseekSession({ models: { availableModels: [{ modelId: "deepseek-flash" }] } });
+  assert.equal(sent.at(-1).method, "session/set_model");
+  assert.deepEqual(sent.at(-1).params, { sessionId: "s", modelId: "deepseek-flash" });
+  reply({});
+  assert.equal(sent.at(-1).method, "session/prompt");
+});
+
+test("DeepSeek's configured model leaves the headless command unchanged and cannot be overridden", async () => {
+  const config = loadConfig();
+  const agent = config.agents.deepseek;
+  assert.equal(agent.model, "deepseek-flash");
+  assert.equal(agent.modelArgs, undefined);
+  assert.deepEqual(buildArgs(agent, "q", undefined, agent.model, true), [
+    "--profile", "headless", "--patch", HUB_ROOT + "/dsh/headless.patch.yml", "--permission-mode", "read-only", "--json", "-",
+  ]);
+  await assert.rejects(askAgent(config, "deepseek", { prompt: "q", model: "other" }), /has no model option; it always runs deepseek-flash/);
+});
+
+test("DeepSeek workers set effort as a session option, and leave the session alone without one", () => {
+  // The command line never carries effort: ACP sessions ignore the headless patch.
+  assert.ok(!harness("deepseek", undefined, false, "max").protocol.args.some((arg) => arg.includes("effort")));
+  const max = harness("deepseek", undefined, false, "max");
+  max.reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+  max.reply({ sessionId: "session", configOptions: [{ id: "model", category: "model", currentValue: "m", options: [] }, DSH_EFFORT_OPTION] });
+  assert.deepEqual(max.sent.at(-1), { jsonrpc: "2.0", id: max.sent.at(-1).id, method: "session/set_config_option",
+    params: { sessionId: "session", configId: "reasoning_effort", value: "max" } });
+  max.reply({});
+  assert.equal(max.sent.at(-1).method, "session/prompt", "the prompt waits until the effort is set");
+
+  // Already at the wanted level: nothing to set. No effort asked: nothing to set either.
+  for (const effort of ["high", undefined]) {
+    const call = harness("deepseek", undefined, false, effort);
+    call.reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    call.reply({ sessionId: "session", configOptions: [DSH_EFFORT_OPTION] });
+    assert.equal(call.sent.at(-1).method, "session/prompt", String(effort));
+  }
+
+  // Asked for an effort the session does not offer (or no effort option at all): fail, never run at another level.
+  for (const configOptions of [[{ ...DSH_EFFORT_OPTION, options: [{ value: "low" }] }], [], undefined]) {
+    const call = harness("deepseek", undefined, false, "max");
+    call.reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    call.reply({ sessionId: "session", configOptions });
+    assert.equal(call.failures.length, 1);
+    assert.match(call.failures[0].message, /did not offer reasoning effort "max"/);
+    assert.ok(!call.sent.some((m) => m.method === "session/prompt"));
+  }
 });

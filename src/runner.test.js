@@ -32,6 +32,7 @@ process.stdin.on("end", () => {
     argv: process.argv.slice(2), stdin: input,
     mode: process.env.AGENT_HUB_MODE, server: process.env.AGENT_HUB_SKILL_SERVER,
     readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
+    sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
   }));
 });
 `);
@@ -46,7 +47,7 @@ process.env.HUBFAKE_PIDS = join(root, "pids.json");
 delete process.env.AGENT_HUB_READ_ONLY;
 delete process.env.AGENT_HUB_EDIT_TOKEN;
 
-const { HubRefusal, askAgent } = await import("./runner.js");
+const { HubRefusal, askAgent, buildArgs: buildArgsSync } = await import("./runner.js");
 const { takeEditLock, isAlive } = await import("./locks.js");
 
 const fake = (extra = {}) => ({
@@ -125,18 +126,65 @@ test("read-only calls carry the read-only note and agents their own note", async
   assert.match(read.stdin, /^PRE \S+ AGENT-NOTE RO-NOTE\n\nq$/);
 });
 
-test("helpers receive required skills inline when enabled", async () => {
-  const cfg = { ...config(), includeSharedSkills: true };
-  const result = JSON.parse(await askAgent(cfg, "fake", { prompt: "question", cwd: work }));
-  assert.match(result.stdin, /programming-principles\/.*End of shared skills.*question$/s);
-  assert.equal(result.mode, "skills-only");
-  assert.ok(result.server.endsWith(join("src", "server.js")));
-  assert.match(result.stdin, /Check the catalog independently/);
+test("helpers get the index, plus text for the mode's floor and the caller's picks only", async () => {
+  const { getSkills } = await import("./skills.js");
+  const cfg = { ...config(), includeSharedSkills: true, helperSkills: { edit: ["programming-principles"], read: [] } };
+  const sendWith = (conf, options) => askAgent(conf, "fake", { prompt: "question", cwd: work, ...options }).then(JSON.parse);
+  const send = options => sendWith(cfg, options);
+  const preloaded = stdin => stdin.match(/^## [^\n]+\//gm) ?? [];
+
+  const edit = await send({});
+  assert.ok(edit.stdin.includes(getSkills()), "index missing");
+  assert.match(edit.stdin, /Skills preloaded for this assignment.*## programming-principles\/.*End of shared skills.*question$/s);
+  assert.equal(edit.mode, "skills-only");
+  assert.equal(edit.sharedSkills, "1");
+  assert.equal(edit.depth, "1");
+  assert.ok(edit.server.endsWith(join("src", "server.js")));
+  assert.match(edit.stdin, /load every skill whose description matches/);
+  assert.match(edit.stdin, /Keep a line naming the agent-hub skills you have loaded/);
+
+  // A read-only helper gets no edit floor; it can still load the skill itself.
+  const read = await send({ readOnly: true });
+  assert.ok(read.stdin.includes(getSkills()));
+  assert.deepEqual(preloaded(read.stdin), []);
+  assert.match(read.stdin, /No skills were preloaded/);
+
+  // The read floor is honored on its own.
+  const readFloor = await sendWith({ ...cfg, helperSkills: { read: ["programming-principles"] } }, { readOnly: true });
+  assert.deepEqual(preloaded(readFloor.stdin), ["## programming-principles/"]);
+
+  // A pick that is also the edit floor, or repeated, is sent once; null picks are no picks.
+  for (const skills of [["programming-principles"], ["programming-principles", "programming-principles"], null]) {
+    assert.deepEqual(preloaded((await send({ skills })).stdin), ["## programming-principles/"], JSON.stringify(skills));
+  }
+
+  // No floor configured: nothing preloaded even when editing.
+  assert.deepEqual(preloaded((await sendWith({ ...cfg, helperSkills: undefined }, {})).stdin), []);
+
+  // Bad floors, core and unknown picks are refusals before the helper starts.
+  for (const helperSkills of [{ edit: "programming-principles" }, { edits: ["programming-principles"] }, ["programming-principles"]]) {
+    await assert.rejects(sendWith({ ...cfg, helperSkills }, {}),
+      err => err instanceof HubRefusal && /helperSkills/.test(err.message), JSON.stringify(helperSkills));
+  }
+  for (const [conf, options, pattern] of [
+    [{ ...cfg, helperSkills: { edit: ["no-such-skill"] } }, {}, /unknown skill/],
+    [cfg, { skills: ["../outside"] }, /unknown skill/],
+    [cfg, { skills: ["core"] }, /core is always included/],
+  ]) {
+    await assert.rejects(sendWith(conf, options), err => err instanceof HubRefusal && pattern.test(err.message));
+  }
 });
 
-test("the Gemini API reader gets required skills only, refuses optional ones, and takes maxSteps from config", async t => {
+test("with shared skills off, helpers get no index or skill text and their hooks are told so", async () => {
+  const result = JSON.parse(await askAgent({ ...config(), includeSharedSkills: false, helperSkills: { edit: ["no-such-skill"] } },
+    "fake", { prompt: "q", cwd: work }));
+  assert.doesNotMatch(result.stdin, /agent-hub skills|Skill index|## programming-principles/);
+  assert.equal(result.sharedSkills, "0");
+});
+
+test("the Gemini API reader gets the core rules only, refuses skills, and takes maxSteps from config", async t => {
   const { GeminiReader } = await import("./gemini-client.js");
-  const { getSkills } = await import("./skills.js");
+  const { coreRules } = await import("./skills.js");
   const payloads = [];
   const reader = new GeminiReader({
     key: () => "fixture-only",
@@ -148,14 +196,14 @@ test("the Gemini API reader gets required skills only, refuses optional ones, an
   });
   t.after(() => reader.close());
   const cfg = {
-    ...config(), includeSharedSkills: true,
+    ...config(), includeSharedSkills: true, helperSkills: { edit: ["programming-principles"], read: ["programming-principles"] },
     agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.5-flash-lite", monthlyUsd: 1, maxSteps: 1 } },
   };
   const ask = options => askAgent(cfg, "gemini", { prompt: "question", cwd: work, reader, fresh: true, ...options });
 
   // Optional skills are refused before anything is sent, so nothing is paid for.
   for (const skills of [["programming-principles"], ["anything"]]) {
-    await assert.rejects(ask({ skills }), err => err instanceof HubRefusal && /does not accept optional skills/.test(err.message));
+    await assert.rejects(ask({ skills }), err => err instanceof HubRefusal && /does not accept skills/.test(err.message));
   }
   assert.equal(payloads.length, 0);
 
@@ -164,9 +212,9 @@ test("the Gemini API reader gets required skills only, refuses optional ones, an
   assert.equal(payloads.length, 2);
   for (const payload of payloads) {
     const sent = payload.contents.at(-1).parts[0].text;
-    // The whole required-only catalog read is inlined, and no skill body other than the required one.
-    assert.ok(sent.includes(getSkills()), "required skills missing from the Gemini prompt");
-    assert.deepEqual(sent.match(/^## [^\n]+\//gm), ["## programming-principles/"]);
+    // Paid tokens: the core rules only, no index it cannot use, no skill text, even with a floor configured.
+    assert.ok(coreRules() && sent.includes(coreRules()), "core rules missing from the Gemini prompt");
+    assert.doesNotMatch(sent, /Skill index|get_skills|^## /m);
     assert.match(sent, /question$/);
     // maxSteps 1 from config means the only step is the forced answer.
     assert.deepEqual(payload.toolConfig, { functionCallingConfig: { mode: "NONE" } });
@@ -210,4 +258,112 @@ test("one-shot output events feed progress descriptions, with credentials masked
   assert.equal(await askAgent(config(fake({ responseFormat: "claude" })), "fake", { prompt: "EVENTS", cwd: work, activity }), "done");
   assert.ok(activity.last, "output time recorded");
   assert.equal(activity.doing, "running: npm test --token ***");
+});
+
+test("effort: allowed values reach the command line, anything else is refused before the helper runs", async () => {
+  const { buildArgs, effortFor } = await import("./runner.js");
+  const agent = fake({ args: ["{mode}", "{model}", "{effort}", "--json"], effortArgs: ["--effort", "{effort}"], efforts: ["low", "high"] });
+  const sent = JSON.parse(await askAgent(config(agent), "fake", { prompt: "q", cwd: work, effort: "high" }));
+  assert.deepEqual(sent.argv, ["--rw", "--effort", "high", "--json"]);
+  // No effort chosen and no default: no flag, the CLI's own default applies.
+  assert.deepEqual(JSON.parse(await askAgent(config(agent), "fake", { prompt: "q", cwd: work })).argv, ["--rw", "--json"]);
+  // A configured default applies when the caller chooses none, and the caller can override it.
+  const withDefault = { ...agent, effort: "low" };
+  assert.deepEqual(JSON.parse(await askAgent(config(withDefault), "fake", { prompt: "q", cwd: work })).argv, ["--rw", "--effort", "low", "--json"]);
+  assert.deepEqual(buildArgs(withDefault, "q", undefined, undefined, true, effortFor(withDefault, "fake", "high")), ["--ro", "--effort", "high", "--json"]);
+  // Values outside the list, flag-looking values and agents without effortArgs are refusals.
+  for (const [conf, effort, pattern] of [
+    [agent, "ultra", /does not take effort "ultra"/],
+    [agent, "--dangerously-skip-permissions", /does not take effort/],
+    [fake(), "high", /has no effort setting/],
+    [{ ...agent, effort: "turbo" }, undefined, /does not take effort "turbo"/],
+  ]) {
+    await assert.rejects(askAgent(config(conf), "fake", { prompt: "q", cwd: work, effort }),
+      (err) => err instanceof HubRefusal && pattern.test(err.message), String(effort));
+  }
+});
+
+test("the shipped config only offers efforts each CLI accepts", async () => {
+  const { loadConfig } = await import("./config.js");
+  const agents = loadConfig(join(import.meta.dirname, "..", "agents.config.json")).agents;
+  assert.deepEqual(agents.codex.effortArgs, ["-c", "model_reasoning_effort={effort}"]);
+  // ultra (auto-delegation) and persistent (24-hour budget) are left out on purpose: a helper runs under a timeout and an edit lock.
+  assert.ok(!agents.codex.efforts.includes("ultra") && !agents.codex.efforts.includes("persistent"));
+  for (const name of ["claude", "antigravity", "codex", "deepseek"]) {
+    assert.ok(agents[name].args.includes("{effort}"), name);
+    assert.ok(agents[name].efforts.every((value) => /^[a-z]+$/.test(value)), name);
+  }
+});
+
+test("DeepSeek effort is a patch layer per level, each setting that level on the default model", async () => {
+  const { loadConfig, effortArgs } = await import("./config.js");
+  const root = join(import.meta.dirname, "..");
+  const deepseek = loadConfig(join(root, "agents.config.json")).agents.deepseek;
+  // deepseek-flash's thinking level map has low, high and max only.
+  assert.deepEqual(deepseek.efforts, ["low", "high", "max"]);
+  for (const level of deepseek.efforts) {
+    const [flag, file] = effortArgs(deepseek, level);
+    assert.equal(flag, "--patch");
+    assert.ok(file.replaceAll("\\", "/").endsWith(`/dsh/effort/${level}.patch.yml`), file);
+    const text = readFileSync(file, "utf8");
+    // The patch replaces the plugin's whole config, so provider and model must be there too.
+    assert.match(text, /^- id: agent-default-model$/m, level);
+    assert.match(text, /^ {4}provider: deepseek-official$/m, level);
+    assert.match(text, /^ {4}model: deepseek-flash$/m, level);
+    assert.match(text, new RegExp(`^ {4}reasoningEffort: ${level}$`, "m"), level);
+    assert.equal(text.match(/reasoningEffort:/g).length, 1, level);
+  }
+  // No effort, no extra patch: the call runs exactly as before.
+  const plain = buildArgsFor(deepseek);
+  assert.ok(!plain.some((arg) => arg.includes("dsh/effort")), plain.join(" "));
+  const withEffort = buildArgsFor(deepseek, "high");
+  const at = withEffort.findIndex((arg) => arg.endsWith("dsh/effort/high.patch.yml"));
+  assert.ok(at > withEffort.findIndex((arg) => arg.endsWith("dsh/headless.patch.yml")), "the effort layer must come after the hub's headless patch");
+  assert.equal(withEffort[at - 1], "--patch");
+});
+
+test("effort is refused, and not offered, when args has no {effort} to put it in", async () => {
+  const { effortOptions } = await import("./agent-tools.js");
+  const noSlot = fake({ args: ["{mode}", "--json"], effortArgs: ["--effort", "{effort}"], efforts: ["low"] });
+  assert.equal(effortOptions(noSlot), undefined);
+  await assert.rejects(askAgent(config(noSlot), "fake", { prompt: "q", cwd: work, effort: "low" }),
+    (err) => err instanceof HubRefusal && /\{effort\} in args/.test(err.message));
+  assert.deepEqual(effortOptions({ ...noSlot, args: ["{effort}"] }), ["low"]);
+});
+
+test("the prompt note follows the call's mode when it is split per mode", async () => {
+  const { promptNoteFor } = await import("./runner.js");
+  const agent = { promptNote: { edit: "EDIT NOTE", read: "READ NOTE" } };
+  assert.equal(promptNoteFor(agent, false), "EDIT NOTE");
+  assert.equal(promptNoteFor(agent, true), "READ NOTE");
+  assert.equal(promptNoteFor({ promptNote: "BOTH" }, true), "BOTH");
+  const split = fake({ promptNote: { edit: "EDIT NOTE", read: "READ NOTE" } });
+  const read = JSON.parse(await askAgent(config(split), "fake", { prompt: "q", cwd: work, readOnly: true }));
+  assert.match(read.stdin ?? JSON.stringify(read), /READ NOTE/);
+  assert.doesNotMatch(read.stdin ?? JSON.stringify(read), /EDIT NOTE/);
+});
+
+test("a call that fails while building its command line gives its conversation back", async () => {
+  // A tracked conversation (responseFormat + sessions) takes a lock file when it opens.
+  const broken = fake({ responseFormat: "claude", modeArgs: { edit: ["{agySettings:read_only}"], read: ["--ro"] } });
+  const tracked = { ...config(broken), sessions: { maxCalls: 5 } };
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(askAgent(tracked, "fake", { prompt: "q", cwd: work, scope: "lock-test" }), /Malformed agy settings placeholder/);
+  }
+  const { readdirSync } = await import("node:fs");
+  const dir = join(process.env.AGENT_HUB_STATE_DIR, "logs", "sessions");
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".lock")), [], "a session lock was left behind");
+});
+
+function buildArgsFor(agent, effort) {
+  return buildArgsSync(agent, "q", undefined, undefined, false, effort);
+}
+
+test("a model choice is refused for a CLI agent with no modelArgs, before anything runs", async () => {
+  const noModel = fake({ model: "fixed-model" });
+  await assert.rejects(askAgent(config(noModel), "fake", { prompt: "q", cwd: work, model: "other" }),
+    (err) => err instanceof HubRefusal && /has no model option; it always runs fixed-model/.test(err.message));
+  // With modelArgs the choice reaches the command line.
+  const withModel = fake({ args: ["{mode}", "{model}", "--json"], modelArgs: ["--model", "{model}"] });
+  assert.deepEqual(JSON.parse(await askAgent(config(withModel), "fake", { prompt: "q", cwd: work, model: "other" })).argv, ["--rw", "--model", "other", "--json"]);
 });

@@ -178,9 +178,11 @@ export function nextContext(previous, { contextTokens, chars = 0 } = {}, policy 
 // Only one call at a time can borrow a conversation. Parallel calls get
 // independent scratch sessions and cannot replace the main conversation.
 // Read-only calls keep their own conversation, so a question never resumes (or, by failing, clears)
-// the conversation an editing call is using, and never swaps out its warm worker.
+// the conversation an editing call is using, and never swaps out its warm worker. Each effort level
+// is its own conversation too, like each model: Codex stores effort in the thread, so resuming a "high"
+// thread without an effort would keep running at high instead of the user's default (verified live).
 export function openSession({
-  policy, caller, agentName, model, cwd, scope = process.env.AGENT_HUB_SCOPE || "cli",
+  policy, caller, agentName, model, effort, cwd, scope = process.env.AGENT_HUB_SCOPE || "cli",
   sessionId, fresh, readOnly = false, dir = directory, now = Date.now,
 }) {
   const standalone = { id: sessionId, scope: randomUUID(), finish() {}, abandon() {} };
@@ -189,6 +191,7 @@ export function openSession({
   const key = createHash("sha256").update(JSON.stringify([
     scope, caller, agentName, model, process.platform === "win32" ? folder.toLowerCase() : folder,
     ...(readOnly ? ["read-only"] : []),
+    ...(effort ? ["effort", effort] : []), // absent when unset, so existing conversations keep their keys
   ])).digest("hex");
   const file = join(dir, key + ".json");
   const lock = join(dir, key + ".lock");
@@ -219,6 +222,7 @@ export function openSession({
     }
   } catch { /* Missing or malformed metadata starts a new session. */ }
   const childScope = previous?.scope || randomUUID();
+  let settled = false;
   return {
     id: previous?.id,
     scope: childScope,
@@ -227,6 +231,8 @@ export function openSession({
     slot: key,
     // usage: { contextTokens } when the helper reported a snapshot, and { chars } of prompt plus reply.
     finish(id, usage) {
+      if (settled) return;
+      settled = true;
       try {
         // Never replay a failed task automatically. It may already have edited files.
         if (!validId(id)) {
@@ -244,7 +250,10 @@ export function openSession({
       }
     },
     // The call never started (a guard refused it): give the conversation back untouched.
+    // Safe to call after finish: it never removes a lock a later call has taken since.
     abandon() {
+      if (settled) return;
+      settled = true;
       try { unlinkSync(lock); } catch { /* already gone */ }
     },
   };

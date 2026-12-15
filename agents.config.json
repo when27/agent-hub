@@ -5,6 +5,7 @@
   },
   "workers": { "enabled": true, "idleMinutes": 10, "maxWorkers": 4 },
   "includeSharedSkills": true,
+  "helperSkills": { "edit": ["programming-principles"], "read": [] },
   "maxDepth": 2,
   "maxInFlight": 3,
   "editLocks": true,
@@ -28,14 +29,17 @@
       "description": "Ask DeepSeek (through the DeepSeek Harness CLI, dsh, in headless mode) to answer a question or do a task, and get its final answer back.",
       "command": "dsh",
       "responseFormat": "dsh",
-      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "{mode}", "--json", "{session}", "-"],
+      "model": "deepseek-flash",
+      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
         "read": ["--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",
-      "notes": "dsh/headless.patch.yml turns on dsh's local credentials store, which the headless profile ships with off, so the key saved on the Models page (DeepSeek API) is used."
+      "effortArgs": ["--patch", "{hubRoot}/dsh/effort/{effort}.patch.yml"],
+      "efforts": ["low", "high", "max"],
+      "notes": "ACP workers select this model per session. Keep it in sync with the headless profile default and dsh/effort/*.patch.yml. One-shot dsh has no model flag, so omit modelArgs. dsh/headless.patch.yml enables the local credentials store for the key saved on the Models page (DeepSeek API)."
     },
     "antigravity": {
       "enabled": true,
@@ -43,17 +47,22 @@
       "description": "Ask Google Antigravity (through its agy CLI in print mode) to answer a question or do a task, and get its final answer back. Uses the Antigravity subscription quota.",
       "command": "agy",
       "responseFormat": "agy",
-      "args": ["{mode}", "--input-format", "stream-json", "--output-format", "stream-json", "{session}", "{model}"],
+      "args": ["{mode}", "--input-format", "stream-json", "--output-format", "stream-json", "{session}", "{model}", "{effort}"],
       "modeArgs": {
-        "edit": ["--mode", "accept-edits", "--settings", "{hubRoot}/agy/edit.settings.json"],
-        "read": ["--mode", "plan", "--settings", "{hubRoot}/agy/read-only.settings.json"]
+        "edit": ["--mode", "accept-edits", "--sandbox", "--settings", "{agySettings:edit}"],
+        "read": ["--mode", "plan", "--settings", "{agySettings:read-only}"]
       },
       "sessionArgs": ["--conversation", "{sessionId}"],
       "modelArgs": ["--model", "{model}"],
+      "effortArgs": ["--effort", "{effort}"],
+      "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
       "model": "gemini-4-neon-low",
       "promptVia": "stdin-json",
       "stdinJson": { "event": "user", "message": { "content": "{prompt}" } },
-      "promptNote": "Use file reading, search and agent-hub get_skills. Avoid shell commands and other MCP tools that require interactive approval.",
+      "promptNote": {
+        "edit": "You can read files anywhere in the user's home folder except credential stores, and edit files in the workspace. Shell commands run without approval in your terminal sandbox, which can write only inside the workspace and temp folders. MCP tools other than agent-hub get_skills need approval you cannot get, so avoid them.",
+        "read": "You can read files anywhere in the user's home folder except credential stores. Shell commands, edits and MCP tools other than agent-hub get_skills are blocked here, and there is no separate search tool, so read the files you need by path."
+      },
       "notes": "agy 1.5.27. The prompt goes over stdin as one stream-json message, so long prompts avoid the Windows command-line limit. `model` is the default; a call can pass another. List models with `agy models`; `agy usage` shows the quota left (Gemini and Claude/GPT have separate buckets)."
     },
     "claude": {
@@ -62,13 +71,15 @@
       "description": "Ask Claude (through the Claude Code CLI in print mode) to answer a question or do a task, and get its final answer back. Uses the Claude plan the CLI is signed in to.",
       "command": "claude",
       "responseFormat": "claude",
-      "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}"],
+      "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}", "{effort}"],
       "modeArgs": {
         "edit": ["--permission-mode", "acceptEdits", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills"],
         "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills"]
       },
       "sessionArgs": ["--resume", "{sessionId}"],
       "modelArgs": ["--model", "{model}"],
+      "effortArgs": ["--effort", "{effort}"],
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
       "promptVia": "stdin",
       "notes": "Claude Code CLI 2.1.346. Needs a one-time sign-in: run `claude auth login`. Without a model it uses the CLI's default."
     },
@@ -78,13 +89,15 @@
       "description": "Ask OpenAI Codex for a review, an explanation, or a workspace edit. Runs codex exec with a workspace-write sandbox and uses the CLI's signed-in account.",
       "command": "codex",
       "responseFormat": "codex",
-      "args": ["exec", "{mode}", "--json", "--skip-git-repo-check", "{model}", "{session}", "-"],
+      "args": ["exec", "{mode}", "--json", "--skip-git-repo-check", "{model}", "{effort}", "{session}", "-"],
       "modeArgs": {
         "edit": ["--approve-for-me"],
         "read": ["--sandbox", "read-only"]
       },
       "sessionArgs": ["resume", "--", "{sessionId}"],
       "modelArgs": ["--model={model}"],
+      "effortArgs": ["-c", "model_reasoning_effort={effort}"],
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
       "promptVia": "stdin",
       "notes": "Run `codex login` once. Uses the CLI's default model unless the caller specifies one."
     }
