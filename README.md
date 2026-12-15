@@ -187,7 +187,8 @@ When pulling new updates (such as the project search, AST, graph, FTS5, HNSW and
 2. Run `npm run setup:embeddings` (optional) if you want local neural embeddings.
 3. Run `npm run setup:skills` to refresh the global instruction blocks and hook registrations across installed clients.
 4. For Codex, ensure `AGENT_HUB_WORKSPACE_ROOT` and `AGENT_HUB_STATE_DIR` are in `env_vars` (see [examples/codex.md](examples/codex.md)).
-5. Restart every registered MCP client, then index a project once with `project_index {"action":"activate","path":"."}` (optionally adding `"embeddings":true` or `"features":{"lsp":true}`). Later sessions started in that folder open the index on their first indexed search.
+5. Fully quit and reopen every registered client. Closing the window can leave an app, and the old hub it started, running in the background: on Windows, also quit it from the system tray or Task Manager. To check, ask the agent to run `project_index {"action":"refresh"}` with a project active: the current version answers "rescanned N files".
+6. Index each project once (see [step 8](#8-index-your-projects-optional)). Later sessions started in that project's folder open its index on their first indexed search. Existing indexes are kept and updated.
 
 ## Using it
 
@@ -814,7 +815,7 @@ Environment variables:
 | `AGENT_HUB_READ_ONLY` | the hub, for helpers | `1` when the helper was started read-only |
 | `AGENT_HUB_EDIT_TOKEN` | the hub, for helpers | Edit-lock tokens of the editing calls above |
 | `AGENT_HUB_WORKSPACE_ROOT` | the hub, for helpers | Canonical folder assigned to that helper call; scopes its [workspace lookup tools](docs/project-search.md). Honored only at depth above zero, never as a tool argument |
-| `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
+| `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations, optional for Codex | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
 | `AGENT_HUB_CONFIG` | you | Use another config file |
 | `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/` and `local/indexes/` somewhere else |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
