@@ -294,11 +294,37 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `read_only` | Run in the agent's no-edit mode. Use it for questions and reviews. |
 | `fresh` | Start a new conversation instead of resuming the recent one. |
 | `session_id` | Continue a specific earlier session. |
-| `model` | Use another model (Claude, Codex, Antigravity, Gemini). |
+| `model` | Use another model (Claude, Codex, Antigravity, Gemini). DeepSeek has no model choice: it always runs `deepseek-flash`. |
 | `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek). Only the values in the agent's `efforts` are offered. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
 | `timeout_sec` | Give up after this many seconds (default 600). |
 
 `ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh` and `timeout_sec`.
+
+Examples of what an agent sends:
+
+```json
+ask_codex {
+  "prompt": "npm test fails in src/sessions.test.js with ENOENT on Windows. Find the cause, fix it, run npm test, and report what changed.",
+  "cwd": "C:/path/to/repo",
+  "effort": "medium",
+  "skills": ["programming-principles"]
+}
+
+ask_antigravity { "prompt": "Review src/protocols.js for error-handling gaps, with line numbers.", "cwd": "C:/path/to/repo",
+                  "read_only": true, "model": "gemini-4-neon-high", "effort": "high" }
+
+ask_deepseek { "prompt": "What does src/locks.js do? Short answer.", "cwd": "C:/path/to/repo", "read_only": true, "effort": "low" }
+
+ask_panel { "prompt": "Is this retry logic safe? ...", "agents": ["codex", "claude", "deepseek"], "cwd": "C:/path/to/repo" }
+```
+
+Each call is checked first: the effort must be one the agent offers, nesting depth is capped, a read-only helper
+can only start read-only helpers, and an editing call takes the folder's edit lock. The hub then continues the
+recent conversation for that caller, agent, folder, mode, model and effort (unless `fresh`), puts the core rules,
+skill index, preloaded skills and the agent's mode note before the prompt, and runs the helper: a warm worker
+for calls from the MCP server, a one-shot process from the terminal CLI. The answer comes back to the caller, and
+the call is logged to `logs/calls.jsonl` (`npm run dashboard` renders it). Routing stays manual: you choose the
+helper and the effort.
 
 ### From a terminal
 
@@ -306,6 +332,9 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 node bin/hub.js ask deepseek "Say hello in one sentence."
 node bin/hub.js ask codex "Review src/locks.js" --read-only --cwd C:/path/to/project
 echo "a long prompt" | node bin/hub.js ask antigravity -
+node bin/hub.js ask codex --effort medium --skills programming-principles --cwd C:/path/to/project "Fix the failing test and run npm test"
+node bin/hub.js ask antigravity --read-only --model gemini-4-neon-high --effort high "Audit src/protocols.js"
+node bin/hub.js panel --agents codex,claude,deepseek "Is this retry logic safe?"
 node bin/hub.js panel "What does src/locks.js protect against?" --agents codex,claude
 ```
 
@@ -638,6 +667,7 @@ Restart the app afterwards.
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
+| `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
 | `examples/` | Registration for each app |
 | `logs/`, `run/`, `locks/`, `local/` | Per-machine state, not in Git |
 
