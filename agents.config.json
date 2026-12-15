@@ -26,7 +26,7 @@
     "deepseek": {
       "enabled": true,
       "title": "DeepSeek Harness",
-      "description": "Ask DeepSeek (through the DeepSeek Harness CLI, dsh, in headless mode) to answer a question or do a task, and get its final answer back.",
+      "description": "Ask DeepSeek through dsh in headless mode. Always runs deepseek-flash. Omit model and choose effort low, high or max.",
       "command": "dsh",
       "responseFormat": "dsh",
       "model": "deepseek-flash",
@@ -44,7 +44,7 @@
     "antigravity": {
       "enabled": true,
       "title": "Google Antigravity",
-      "description": "Ask Google Antigravity (through its agy CLI in print mode) to answer a question or do a task, and get its final answer back. Uses the Antigravity subscription quota.",
+      "description": "Ask Google Antigravity through agy using the Antigravity subscription quota. Choose a model ID and match effort to its suffix. Neon (default gemini-4-neon-low) supports gemini-4-neon-low, gemini-4-neon-medium, gemini-4-neon-high, gemini-4-neon-xhigh. Hydrogen supports gemini-4-hydrogen-low, gemini-4-hydrogen-medium, gemini-4-hydrogen-high, gemini-4-hydrogen-xhigh. Carbon supports gemini-4-carbon-low, gemini-4-carbon-medium, gemini-4-carbon-high.",
       "command": "agy",
       "responseFormat": "agy",
       "args": ["{mode}", "--input-format", "stream-json", "--output-format", "stream-json", "{session}", "{model}", "{effort}"],
@@ -68,7 +68,7 @@
     "claude": {
       "enabled": true,
       "title": "Claude Code",
-      "description": "Ask Claude (through the Claude Code CLI in print mode) to answer a question or do a task, and get its final answer back. Uses the Claude plan the CLI is signed in to.",
+      "description": "Ask Claude Code using the signed-in Claude plan. Set model to sonnet or opus for the latest version of each. Both accept effort low, medium, high, xhigh or max.",
       "command": "claude",
       "responseFormat": "claude",
       "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}", "{effort}"],
@@ -86,7 +86,7 @@
     "codex": {
       "enabled": true,
       "title": "OpenAI Codex",
-      "description": "Ask OpenAI Codex for a review, an explanation, or a workspace edit. Runs codex exec with a workspace-write sandbox and uses the CLI's signed-in account.",
+      "description": "Ask OpenAI Codex for a review, an explanation, or a workspace edit using the CLI's signed-in account. For GPT-6.3 Astra, set model to gpt-6.3-astra and effort to low, medium, high, xhigh or max.",
       "command": "codex",
       "responseFormat": "codex",
       "args": ["exec", "{mode}", "--json", "--skip-git-repo-check", "{model}", "{effort}", "{session}", "-"],

@@ -300,15 +300,38 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 
 `ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh` and `timeout_sec`.
 
+### Model and effort values
+
+Use these strings for `model` and `effort` in a single-agent call, or for `--model` and `--effort` on the CLI.
+
+| Tool | `model` | `effort` |
+| --- | --- | --- |
+| `ask_codex` | `gpt-6.3-astra` | `low`, `medium`, `high`, `xhigh`, `max` |
+| `ask_claude` | `sonnet` or `opus` (latest versions) | `low`, `medium`, `high`, `xhigh`, `max` |
+| `ask_deepseek` | Omit the field. dsh runs `deepseek-flash`. | `low`, `high`, `max` |
+
+For `ask_antigravity`, copy the full `model` ID from the table and use the column heading as `effort`.
+The default model is `gemini-4-neon-low`. The CLI also accepts `none` and `max` as effort flags,
+but `agy models` lists no matching variants for these three families.
+
+| Family | `low` | `medium` | `high` | `xhigh` |
+| --- | --- | --- | --- | --- |
+| Neon | `gemini-4-neon-low` | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-xhigh` |
+| Hydrogen | `gemini-4-hydrogen-low` | `gemini-4-hydrogen-medium` | `gemini-4-hydrogen-high` | `gemini-4-hydrogen-xhigh` |
+| Carbon | `gemini-4-carbon-low` | `gemini-4-carbon-medium` | `gemini-4-carbon-high` | Unavailable |
+
 Examples of what an agent sends:
 
 ```json
 ask_codex {
   "prompt": "npm test fails in src/sessions.test.js with ENOENT on Windows. Find the cause, fix it, run npm test, and report what changed.",
   "cwd": "C:/path/to/repo",
+  "model": "gpt-6.3-astra",
   "effort": "medium",
   "skills": ["programming-principles"]
 }
+
+ask_claude { "prompt": "Review src/locks.js for races.", "read_only": true, "model": "opus", "effort": "xhigh" }
 
 ask_antigravity { "prompt": "Review src/protocols.js for error-handling gaps, with line numbers.", "cwd": "C:/path/to/repo",
                   "read_only": true, "model": "gemini-4-neon-high", "effort": "high" }
@@ -332,7 +355,7 @@ helper and the effort.
 node bin/hub.js ask deepseek "Say hello in one sentence."
 node bin/hub.js ask codex "Review src/locks.js" --read-only --cwd C:/path/to/project
 echo "a long prompt" | node bin/hub.js ask antigravity -
-node bin/hub.js ask codex --effort medium --skills programming-principles --cwd C:/path/to/project "Fix the failing test and run npm test"
+node bin/hub.js ask codex --model gpt-6.3-astra --effort medium --skills programming-principles --cwd C:/path/to/project "Fix the failing test and run npm test"
 node bin/hub.js ask antigravity --read-only --model gemini-4-neon-high --effort high "Audit src/protocols.js"
 node bin/hub.js panel --agents codex,claude,deepseek "Is this retry logic safe?"
 node bin/hub.js panel "What does src/locks.js protect against?" --agents codex,claude
