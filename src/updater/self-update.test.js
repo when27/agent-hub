@@ -519,7 +519,8 @@ test("packaged manager update re-enters the NEW manager and reports restart guid
     "src/updater/components/sample/index.js":
       'export function plan(ctx){ctx.report("sample","new component release")}\n',
   };
-  const currentManager = files["src/updater/manager.js"];
+  // Match the release builder's newline normalization on Windows checkouts.
+  const currentManager = files["src/updater/manager.js"].replace(/\r\n?/g, "\n");
   const oldResume = "  await phase(ctx, tx);\n  return events;";
   assert.ok(currentManager.includes(oldResume));
   newFiles["src/updater/manager.js"] = currentManager.replace(
