@@ -4,7 +4,7 @@ set -eu
 darwinGui=0
 tempDir=""
 errorFile=""
-lockDir=""
+lockFile=""
 payloadDir=""
 
 cleanup() {
@@ -16,12 +16,10 @@ cleanup() {
     rm -f "$errorFile" 2>/dev/null || true
   fi
   errorFile=""
-  if [ -n "$lockDir" ] && [ -d "$lockDir" ]; then
-    if [ "$(cat "$lockDir/pid" 2>/dev/null || true)" = "$$" ]; then
-      rm -rf "$lockDir" 2>/dev/null || true
-    fi
+  if [ -n "$lockFile" ] && [ "$(cat "$lockFile" 2>/dev/null || true)" = "$$" ]; then
+    rm -f "$lockFile" 2>/dev/null || true
   fi
-  lockDir=""
+  lockFile=""
 }
 
 showNotification() {
@@ -252,15 +250,20 @@ if [ -z "$nodeExe" ]; then
     wantLock="$runtimeRoot/.install.lock"
     lockWait=0
     ownsLock=1
-    while ! mkdir "$wantLock" 2>/dev/null; do
+    # With -C the shell itself refuses an existing file, in one step. Do not use mkdir as the lock: in
+    # recent Ubuntu versions it can succeed for two launchers at the same moment.
+    while ! (set -C; printf '%s\n' "$$" > "$wantLock") 2>/dev/null; do
       if runtimeReady; then
         ownsLock=0
         break
       fi
-      holderPid=$(cat "$wantLock/pid" 2>/dev/null || true)
+      holderPid=$(cat "$wantLock" 2>/dev/null || true)
       if [ -n "$holderPid" ]; then
         if ! kill -0 "$holderPid" 2>/dev/null; then
-          rm -rf "$wantLock" 2>/dev/null || true
+          # Another launcher may have replaced the old lock with its own in the meantime.
+          if [ "$(cat "$wantLock" 2>/dev/null || true)" = "$holderPid" ]; then
+            rm -f "$wantLock" 2>/dev/null || true
+          fi
           continue
         fi
       elif [ "$lockWait" -ge 5 ]; then
@@ -274,8 +277,7 @@ if [ -z "$nodeExe" ]; then
       sleep 1
     done
     if [ "$ownsLock" = "1" ]; then
-      lockDir=$wantLock
-      printf '%s\n' "$$" > "$lockDir/pid" 2>/dev/null || true
+      lockFile=$wantLock
       # Only the lock owner writes here, so leftovers belong to a launcher that was killed.
       rm -rf "$runtimeRoot"/tmp.* 2>/dev/null || true
     fi

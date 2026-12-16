@@ -34,6 +34,15 @@ const fakeUname = `#!/bin/sh
 case "\${1:-}" in -m) echo x86_64 ;; *) echo Linux ;; esac
 `;
 
+// Like mkdir in recent Ubuntu versions: a folder that someone else creates in between counts as success.
+const racyMkdir = `#!/bin/sh
+PATH=\${PATH#*:}
+[ "$1" != -p ] || exec mkdir "$@"
+[ ! -d "$1" ] || exit 1
+sleep 0.3
+mkdir "$1" 2>/dev/null || [ -d "$1" ]
+`;
+
 function writeScript(file, text) {
   fs.writeFileSync(file, text);
   fs.chmodSync(file, 0o755);
@@ -83,7 +92,7 @@ function makeFixture(t) {
     child.on("close", (status) => resolve({ status, stdout, stderr }));
   });
   const assertOnlyRuntime = () => assert.deepEqual(fs.readdirSync(runtime), [archiveFolder]);
-  return { home, runtime, start, writeManifest, assertOnlyRuntime };
+  return { home, runtime, tools, start, writeManifest, assertOnlyRuntime };
 }
 
 const options = { skip: posix ? false : "Git for Windows with dash is not installed" };
@@ -103,9 +112,11 @@ test("launch.sh installs its runtime once and passes arguments through unchanged
   assertOnlyRuntime();
 });
 
-test("launch.sh started several times at once installs one runtime and leaves no lock", options, async (t) => {
-  const { start, assertOnlyRuntime } = makeFixture(t);
-  const results = await Promise.all([start(["one"]), start(["two"]), start(["three"])]);
+for (const mkdir of ["this system's mkdir", "a mkdir that is not atomic"])
+test(`launch.sh started several times at once installs one runtime and leaves no lock, with ${mkdir}`, options, async (t) => {
+  const { tools, start, assertOnlyRuntime } = makeFixture(t);
+  if (mkdir === "a mkdir that is not atomic") writeScript(join(tools, "mkdir"), racyMkdir);
+  const results = await Promise.all(["one", "two", "three", "four", "five"].map((name) => start([name])));
   for (const result of results) assert.equal(result.status, 0, result.stderr);
   assert.equal(results.filter((result) => /Extracting Node\.js/.test(result.stderr)).length, 1);
   assertOnlyRuntime();
@@ -113,9 +124,8 @@ test("launch.sh started several times at once installs one runtime and leaves no
 
 test("launch.sh recovers from a launcher that was killed half-way", options, async (t) => {
   const { runtime, start, assertOnlyRuntime } = makeFixture(t);
-  fs.mkdirSync(join(runtime, ".install.lock"), { recursive: true });
-  fs.writeFileSync(join(runtime, ".install.lock", "pid"), "999999999\n");
   fs.mkdirSync(join(runtime, "tmp.killed", archiveFolder), { recursive: true });
+  fs.writeFileSync(join(runtime, ".install.lock"), "999999999\n");
   fs.mkdirSync(join(runtime, archiveFolder, "bin"), { recursive: true });
   fs.writeFileSync(join(runtime, archiveFolder, "bin", "node"), "half a download");
   const result = await start(["doctor"]);
