@@ -80,8 +80,7 @@ Do this on every computer that should run the hub; the call log, conversations a
 
 ### Download and run (no Node.js or Git)
 
-Download a launcher from [Releases](https://github.com/when27/agent-hub/releases). No release has been published yet, so
-the download links work once the first release is published.
+Download a launcher from [Releases](https://github.com/when27/agent-hub/releases/latest).
 
 | Your computer | Download |
 | --- | --- |
@@ -333,8 +332,7 @@ or run the Windows PowerShell command from [Install](#install) again. It updates
 `agents.config.json` and files under `skills/` are kept. When their shipped content changed, the new version is saved
 beside them as `<name>.new`. Other modified shipped files are repaired after your copy is saved under
 `~/.agent-hub/app/local/replaced/<old version>/`. To check for a release, run `~/.agent-hub/bin/agent-hub check`;
-updating an installed copy does not change it without a new launcher. No release has been published yet, so the check
-reports "No published release yet".
+updating an installed copy does not change it without a new launcher.
 
 **Developer checkout:** run `node bin/updater.js update` from a trusted checkout. The manager can fast-forward a clean
 `main` branch from the official origin. For local changes or a checkout you pulled yourself, use
