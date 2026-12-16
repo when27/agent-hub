@@ -15,6 +15,7 @@ const payloadFiles = [
   "package.json",
   "package-lock.json",
   "README.md",
+  "LICENSE",
   "AGENTS.md",
   "CLAUDE.md",
   "local/.env.example",

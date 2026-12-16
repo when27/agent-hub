@@ -40,6 +40,7 @@ function baseFixture(base, lineEnding = "\n") {
   write(base, "packaging/launch.sh", "#!/bin/sh" + lineEnding + "echo ok" + lineEnding);
   write(base, "local/.env.example", "EXAMPLE=1" + lineEnding);
   write(base, "README.md", "# Read me" + lineEnding);
+  write(base, "LICENSE", "MIT License" + lineEnding);
   write(base, "outside.txt", "not shipped" + lineEnding);
 }
 
@@ -64,6 +65,7 @@ test("payload uses the explicit allowlist, excludes tests, and normalizes text l
     "package.json",
     "packaging/launch.sh",
     "README.md",
+    "LICENSE",
     "src/a.js",
     "src/data.bin",
   ])
