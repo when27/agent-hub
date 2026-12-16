@@ -32,6 +32,7 @@ jobs:
             dist/AgentHub.exe
             dist/AgentHub-Windows.tar.gz
             dist/install.ps1
+            dist/agent-hub.json.gz
 
   build-macos:
     runs-on: macos-latest
@@ -89,7 +90,7 @@ jobs:
           path: release
       - name: Write checksums.txt
         working-directory: release
-        run: sha256sum AgentHub.exe AgentHub-macOS.tar.gz AgentHub-Linux.tar.gz AgentHub-Windows.tar.gz install.ps1 > checksums.txt
+        run: sha256sum agent-hub.json.gz AgentHub.exe AgentHub-macOS.tar.gz AgentHub-Linux.tar.gz AgentHub-Windows.tar.gz install.ps1 > checksums.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
@@ -100,4 +101,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" release/AgentHub.exe release/AgentHub-macOS.tar.gz release/AgentHub-Linux.tar.gz release/AgentHub-Windows.tar.gz release/install.ps1 release/checksums.txt --draft --title "Agent Hub $TAG" --generate-notes
+          gh release create "$TAG" release/agent-hub.json.gz release/AgentHub.exe release/AgentHub-macOS.tar.gz release/AgentHub-Linux.tar.gz release/AgentHub-Windows.tar.gz release/install.ps1 release/checksums.txt --draft --title "Agent Hub $TAG" --generate-notes

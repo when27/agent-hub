@@ -21,8 +21,8 @@ Use `--projects "/absolute/path/to/projects"` to set the projects directory, esp
 | Command | Effect |
 | --- | --- |
 | `install` | Discover profiles, install missing dependencies, merge registrations and check context providers. |
-| `check` | On an installed copy, ask GitHub Releases for a newer launcher. On a developer checkout, compare with the official origin's main branch. Makes a network request. |
-| `update` | On an installed copy, check for a newer launcher. On a developer checkout, fast-forward a clean main branch when possible, reconcile dependencies and run the current release's components. |
+| `check` | On an installed copy, check GitHub Releases for a newer version. On a developer checkout, compare with the official origin's main branch. Makes a network request. |
+| `update` | On an installed copy, download, verify and apply a newer stable release. On a developer checkout, fast-forward a clean main branch when possible. Both paths reconcile dependencies and run the release's components. |
 | `update --local` | Keep the current source. Useful for development, forks, or after a manual pull. Dependency and enabled model repairs can still require network access. |
 | `doctor` | Preview the current installation, report drift and list restart recommendations. Exit 2 indicates pending changes or warnings. Exit 1 means a check failed. |
 | `repair` | Recover an interrupted change, or run reconciliation from the current source. |
@@ -82,7 +82,7 @@ The offline tests run `launch.sh` for real with a stand-in Node.js archive: firs
 1. Push the code and wait until every job in the [CI matrix](../.github/workflows/manager.yml) passes.
 2. Set `version` in `package.json`, run `npm install --package-lock-only`, and commit both files.
 3. Push a tag with the same version, such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) stops if they differ.
-4. The workflow builds the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with `AgentHub.exe`, `install.ps1`, the three archives, `checksums.txt` and build provenance.
+4. The workflow builds the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with `AgentHub.exe`, `install.ps1`, the three archives, the shared update package `agent-hub.json.gz`, `checksums.txt` and build provenance.
 5. Review the draft on GitHub and publish it. Download links, the PowerShell command and update checks work from then on. They skip drafts and prereleases.
 
 ## Installed copies
@@ -96,7 +96,15 @@ Everything lives under the home folder, never AppData:
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command |
 | `~/.agent-hub/manager/<id>/` | Manager state and rollback snapshots |
 
-To upgrade an installed copy, download the new launcher from Releases and run it, or run the PowerShell command again. It updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. Modified `agents.config.json` and files under `skills/` are kept; the new shipped version is saved beside them as `<name>.new` only when the shipped content changed between versions. Other modified shipped files are repaired after your copy is saved under `~/.agent-hub/app/local/replaced/<old version>/`.
+Choose **Apply update** or run `agent-hub update`. Leave **Keep current source code** unchecked to receive a new release. The manager lists clients to restart after the upgrade. **Check for updates**, **Preview update** and daily notifications never install a release.
+
+Older copies that only report an available release need a one-time upgrade using a new launcher or the PowerShell install command. You can keep the existing installation in place.
+
+All platforms use the same `agent-hub.json.gz` package. The manager uses the official `when27/agent-hub` GitHub release over HTTPS as its source of trust. It compares the download with the SHA-256 digest from the release API and checks the package version against the tag. This depends on the security of the GitHub repository and release process. The manager does not independently verify a publisher signature. The existing Node runtime runs the update, so a future release requiring a newer runtime may need a new launcher.
+
+If copying the release is interrupted, run `agent-hub update` again to resume. If a release installs but integration setup fails, close any clients holding dependencies open and run `agent-hub repair`. For packaged updates, `rollback` restores journaled integration changes and keeps the new app files and their dependencies.
+
+The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. It preserves modified `agents.config.json` and files under `skills/` and saves the shipped version beside them as `<name>.new` only when the shipped content changed between versions. Other modified shipped files are repaired after your copy is saved under `~/.agent-hub/app/local/replaced/<old version>/`.
 
 Optional meaning search can be installed from the browser manager checkbox, `~/.agent-hub/bin/agent-hub install --embeddings`, or `install --component embeddings`. To add the optional Gemini API key, run `~/.agent-hub/bin/agent-hub install --component gemini` and replace `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. To remove an installed copy, run `~/.agent-hub/bin/agent-hub uninstall`, then delete `~/.agent-hub`.
 

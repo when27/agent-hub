@@ -5,6 +5,7 @@ import os from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { root } from "./platform.js";
 
 function hash(data) {
@@ -489,6 +490,12 @@ test("the built Windows installer script and archive are clean", (t) => {
   const checksums = fs.readFileSync(join(dist, "checksums.txt"), "utf8");
   assert.ok(checksums.includes(hash(archive) + "  AgentHub-Windows.tar.gz"));
   assert.ok(checksums.includes(hash(fs.readFileSync(join(dist, "install.ps1"))) + "  install.ps1"));
+  const universal = fs.readFileSync(join(dist, "agent-hub.json.gz"));
+  const payload = JSON.parse(gunzipSync(universal).toString("utf8"));
+  assert.equal(payload.schema, 1);
+  assert.equal(payload.name, "agent-hub");
+  assert.ok(payload.files.some((file) => file.path === "packaging/bootstrap.mjs"));
+  assert.ok(checksums.includes(hash(universal) + "  agent-hub.json.gz"));
 });
 
 test("install.ps1 runs via piped iex under StrictMode and Stop without closing on errors", async (t) => {

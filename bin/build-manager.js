@@ -22,6 +22,7 @@ if (customOut && fs.existsSync(out) && fs.readdirSync(out).length)
 const src = join(root, "packaging");
 const windows = process.platform === "win32";
 const releaseNames = [
+  "agent-hub.json.gz",
   "AgentHub.exe",
   "AgentHub-macOS.tar.gz",
   "AgentHub-Linux.tar.gz",
@@ -214,7 +215,10 @@ try {
   const manifest = JSON.parse(readTextLf(join(root, "package.json")));
   if (manifest.name !== "agent-hub") throw new Error("Expected an agent-hub checkout.");
   const payload = buildPayload(root);
+  if (!payload.files.some((file) => file.path === "packaging/bootstrap.mjs"))
+    throw new Error("The Agent Hub payload must include packaging/bootstrap.mjs for self-update.");
   const payloadBytes = encodePayload(payload);
+  writeBinary(join(out, payloadFileName), payloadBytes);
   const launchText = readTextLf(join(src, "launch.sh"));
   const bootstrapText = readTextLf(join(src, "bootstrap.mjs"));
   const runtimeJsonText = readTextLf(join(src, "node-runtime.json"));

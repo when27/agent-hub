@@ -37,19 +37,33 @@ test("packaged release checks report newer, current, missing and offline results
     return response(200, {
       tag_name: "v0.2.0",
       html_url: "https://github.com/when27/agent-hub/releases/tag/v0.2.0",
+      assets: [
+        {
+          name: "agent-hub.json.gz",
+          state: "uploaded",
+          digest: "sha256:" + "a".repeat(64),
+          browser_download_url:
+            "https://github.com/when27/agent-hub/releases/download/v0.2.0/agent-hub.json.gz",
+        },
+      ],
     });
   };
   const newer = await checkRelease({ cwd: base, fetch: fetcher });
   assert.equal(newer.available, true);
   assert.equal(newer.installed, "0.1.0");
   assert.equal(newer.latest, "v0.2.0");
+  assert.equal(
+    newer.asset.url,
+    "https://github.com/when27/agent-hub/releases/download/v0.2.0/agent-hub.json.gz",
+  );
+  assert.equal(newer.asset.digest, "a".repeat(64));
   assert.equal(requests[0].url, "https://api.github.com/repos/when27/agent-hub/releases/latest");
   assert.equal(requests[0].options.headers["User-Agent"], "agent-hub");
   assert.deepEqual(Object.keys(requests[0].options.headers).sort(), ["Accept", "User-Agent"]);
   assert(requests[0].options.signal, "release check has a timeout signal");
   assert.match(newer.message, /0\.2\.0/);
   assert(newer.message.includes("https://github.com/when27/agent-hub/releases/tag/v0.2.0"));
-  assert.match(newer.message, /new launcher/i);
+  assert.match(newer.message, /Run update/);
   assert.match(newer.message, /settings and indexes/);
 
   const same = await checkRelease({
@@ -117,6 +131,7 @@ test("packaged update reports offline as a warning and lets local reconciliation
   reports.length = 0;
   await updateSource({
     ...ctx,
+    preview: true,
     fetch: async () => response(200, {
       tag_name: "v0.3.0",
       html_url: "https://github.com/when27/agent-hub/releases/tag/v0.3.0",
@@ -126,4 +141,19 @@ test("packaged update reports offline as a warning and lets local reconciliation
     report.id === "source" && report.status === "available" &&
     report.message.includes("0.3.0") &&
     report.message.includes("https://github.com/when27/agent-hub/releases/tag/v0.3.0")));
+  assert(reports.some(report =>
+    report.id === "source" && report.status === "info" &&
+    /Preview does not download/.test(report.message)));
+
+  reports.length = 0;
+  await assert.rejects(
+    updateSource({
+      ...ctx,
+      fetch: async () => response(200, {
+        tag_name: "v0.3.0",
+        html_url: "https://github.com/when27/agent-hub/releases/tag/v0.3.0",
+      }),
+    }, { record() {} }),
+    /update package is missing or cannot be verified/,
+  );
 });

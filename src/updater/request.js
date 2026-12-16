@@ -22,6 +22,8 @@ try {
     "Cannot safely fast-forward",
     "Rollback incomplete",
     "New release failed",
+    "The Agent Hub update",
+    "Cannot download the Agent Hub update",
     "Invalid YAML",
     "Invalid TOML",
     "Invalid JSON",

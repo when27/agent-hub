@@ -597,6 +597,7 @@
           {
             doctor: "Installation report",
             check: "Update check",
+            update: dryRun ? "Planned changes" : "Update complete",
             rollback: "Rollback complete",
             uninstall: "Integrations removed",
           }[action] || (dryRun ? "Planned changes" : "Operation complete");

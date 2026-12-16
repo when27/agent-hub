@@ -6,7 +6,7 @@ import {
 } from "./platform.js";
 import { Transaction, lock, read, atomic } from "./transaction.js";
 import {
-  updateSource, dependencies, checkRelease, packageMarker, installedVersionMessage,
+  updateSource, dependencies, dependencyHash, checkRelease, packageMarker, installedVersionMessage,
 } from "./source.js";
 import { activeServers, fingerprint } from "./runtime.js";
 import { isAlive } from "../locks.js";
@@ -98,6 +98,8 @@ function recover(ctx, tx, manual) {
   const file = fs.existsSync(tx.path) ? tx.path : join(ctx.dir, "last");
   tx.load(file);
   return tx.rollback(ctx.preview).then((count) => {
+    if (manual && tx.entries.some(e => e.kind === "package"))
+      ctx.report("rollback", "Rollback keeps the installed Agent Hub version and its dependencies.", "warning");
     ctx.report("rollback", count + " changes " + (ctx.preview ? "to restore" : "restored"));
     if (!ctx.preview) {
       fs.unlinkSync(file);
@@ -155,7 +157,10 @@ async function runManager(options) {
     return events;
   }
   if (ctx.action === "doctor") {
-    const message = installedVersionMessage(packageMarker());
+    const marker = packageMarker();
+    if (marker?.status === "installing")
+      ctx.report("version", "Interrupted package installation. Run agent-hub update to resume.", "warning");
+    const message = marker?.status === "installing" ? null : installedVersionMessage(marker);
     if (message) ctx.report("version", message);
   }
   const tx = new Transaction(ctx.dir);
@@ -181,15 +186,26 @@ async function runManager(options) {
     }
     if (!ctx.preview && busy(ctx.stateBase) && !ctx.component)
       throw new Error("Agent calls in progress. Retry after they finish.");
+    if (!ctx.preview && packageMarker()?.status === "installing" &&
+        (ctx.action !== "update" || ctx.local || ctx.component))
+      throw new Error("The Agent Hub update was interrupted. Run agent-hub update to resume.");
     started = !ctx.preview;
     await updateSource(ctx, tx);
+    const packageEntry = tx.entries.find((e) => e.kind === "package");
     if (!ctx.component && !ctx.uninstall) {
-      if (!dependencies(ctx, tx)) {
+      let ready;
+      try {
+        ready = dependencies(ctx, tx);
+      } catch (error) {
+        if (!packageEntry) throw error;
+        throw new Error("The Agent Hub update installed the app. Close clients and run agent-hub repair. " + error.message);
+      }
+      if (!ready) {
         ctx.report("manager", "Dependency installation required before remaining checks", "warning");
         return events;
       }
     }
-    if (tx.entries.some((e) => e.kind === "source")) {
+    if (packageEntry || tx.entries.some((e) => e.kind === "source")) {
       // Re-enter the newly fetched engine with a clean module cache.
       const child = spawnSync(process.execPath, [join(root, "src/updater/phase.js")], {
         input: JSON.stringify({ id: tx.id, options }),
@@ -198,8 +214,23 @@ async function runManager(options) {
         timeout: 600000,
       });
       tx.load();
-      if (child.status !== 0) throw new Error("New release failed reconciliation. Reverting update.");
+      if (child.status !== 0)
+        throw new Error(
+          packageEntry
+            ? "The Agent Hub update installed the new release but could not finish integration. Run repair to finish."
+            : "New release failed reconciliation. Reverting update.",
+        );
       events.push(...JSON.parse(child.stdout));
+      if (packageEntry) {
+        const version = packageEntry.after?.version;
+        events.push({
+          id: "source",
+          status: "info",
+          message:
+            (version ? `Updated to Agent Hub ${version}.` : "Agent Hub updated.") +
+            " Restart open agent apps and shells to load the new version.",
+        });
+      }
     } else await phase(ctx, tx);
     if (!ctx.preview) tx.commit();
     return events;
@@ -222,7 +253,7 @@ export async function resumePhase({ id, options }) {
   const tx = new Transaction(ctx.dir).load();
   if (tx.id !== id || JSON.parse(read(join(ctx.dir, "manager.lock"))).pid !== process.ppid)
     throw new Error("Invalid update handoff.");
-  ctx.state.lockHash = (await import("./platform.js")).hash(fs.readFileSync(join(root, "package-lock.json")));
+  ctx.state.lockHash = dependencyHash();
   await phase(ctx, tx);
   return events;
 }

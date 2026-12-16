@@ -63,7 +63,17 @@ test("release update stages packages, re-enters the new engine and recovers fail
     ).trim();
   fs.mkdirSync(remote);
   git(remote, "init", "-q", "-b", "main");
-  for (const name of ["manager", "phase", "transaction", "runtime", "source", "platform", "components"]) {
+  for (const name of [
+    "manager",
+    "phase",
+    "transaction",
+    "runtime",
+    "source",
+    "self-update",
+    "payload",
+    "platform",
+    "components",
+  ]) {
     const file = "src/updater/" + name + ".js";
     write(file, fs.readFileSync(join(root, file), "utf8"));
   }

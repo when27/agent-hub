@@ -491,6 +491,12 @@ function runtimeNodeRelative(home, base, payload) {
   const runtimeRoot = path.join(base, "runtime");
   const configured = configuredNodeOutsideRuntime(runtimeRoot);
   if (configured) return configured;
+  // In-place updates ship app files only. The new launcher's runtime may not exist here.
+  if (isWithin(path.join(base, "app"), import.meta.filename)) {
+    return isWithin(runtimeRoot, process.execPath)
+      ? path.relative(path.join(base, "bin"), process.execPath)
+      : process.execPath;
+  }
   let relative = null;
   const manifestFile = payload.fileMap.get("packaging/node-runtime.json");
   if (manifestFile) {

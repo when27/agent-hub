@@ -3,6 +3,13 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { root, installModules, hash } from "./platform.js";
 import { trustedOrigin } from "./origin.js";
+import {
+  applyReleasePayload,
+  assertBootstrapAvailable,
+  downloadReleasePayload,
+  findReleaseAsset,
+  releaseVersionFromTag,
+} from "./self-update.js";
 
 export const PACKAGE_MARKER = ".agent-hub-package.json";
 export const RELEASE_API = "https://api.github.com/repos/when27/agent-hub/releases/latest";
@@ -69,18 +76,20 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
   if (marker) {
     const installed = typeof marker.version === "string" ? marker.version : "";
     const commit = typeof marker.commit === "string" ? marker.commit : "";
-    const base = { packaged: true, installed, commit };
+    const installing = marker.status === "installing";
+    const base = { packaged: true, installed, commit, ...(installing ? { resume: true } : {}) };
     if (typeof fetchImpl !== "function") {
-      return { ...base, available: false, warning: `Cannot check for releases. Download the latest launcher from ${RELEASES_PAGE}.` };
+      return { ...base, available: false, warning: "Cannot check for releases. Check the internet connection and try again." };
     }
     let response;
     try {
       response = await fetchImpl(RELEASE_API, {
+        redirect: "error",
         headers: { "User-Agent": "agent-hub", Accept: "application/vnd.github+json" },
         signal: AbortSignal.timeout(15000),
       });
     } catch {
-      return { ...base, available: false, warning: "Cannot reach GitHub to check for a new launcher. Check the internet connection." };
+      return { ...base, available: false, warning: "Cannot reach GitHub to check for a new release. Check the internet connection." };
     }
     if (!response || typeof response.status !== "number") return { ...base, ...malformedRelease() };
     if (response.status === 404) {
@@ -89,7 +98,7 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
     const success = response.ok === true ||
       (typeof response.status === "number" && response.status >= 200 && response.status < 300);
     if (!success) {
-      return { ...base, available: false, warning: `Cannot check for a new launcher (GitHub answered ${response.status}).` };
+      return { ...base, available: false, warning: `Cannot check for a new release (GitHub answered ${response.status}).` };
     }
     let release;
     try {
@@ -97,8 +106,12 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
     } catch {
       return { ...base, ...malformedRelease() };
     }
+    if (!release || typeof release !== "object" || Array.isArray(release))
+      return { ...base, ...malformedRelease() };
+    if (release.draft || release.prerelease) return { ...base, ...malformedRelease() };
     const tag = typeof release?.tag_name === "string" ? release.tag_name.trim() : "";
-    const latestParts = versionParts(tag);
+    const version = releaseVersionFromTag(tag);
+    const latestParts = version ? versionParts(version) : null;
     const installedParts = versionParts(installed);
     if (!tag || !latestParts || !installedParts) return { ...base, ...malformedRelease() };
     const releaseUrl =
@@ -106,16 +119,21 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
       /^https:\/\/github\.com\/when27\/agent-hub\//i.test(release.html_url)
         ? release.html_url
         : RELEASES_PAGE;
-    if (compareVersionParts(latestParts, installedParts) > 0) {
-      const version = tag.replace(/^v/i, "");
+    // Bootstrap records the target version before it starts replacing files.
+    const comparison = compareVersionParts(latestParts, installedParts);
+    if (comparison > 0 || (comparison === 0 && installing)) {
+      const asset = findReleaseAsset(release, tag);
       return {
         ...base,
         latest: tag,
         available: true,
         url: releaseUrl,
-        message: `Agent Hub ${version} is available at ${releaseUrl}. Download and run the new launcher; it keeps your settings and indexes.`,
+        ...(asset ? { asset } : {}),
+        message: `Agent Hub ${version} is available at ${releaseUrl}. Run update or open the manager to install it. Your settings and indexes are kept.`,
       };
     }
+    if (marker.status === "installing")
+      return { ...base, available: false, warning: "Interrupted update. Retry with the matching release." };
     return { ...base, latest: tag, available: false, url: releaseUrl, message: "Up to date" };
   }
   if (!upstream(cwd)) throw new Error("Expected the official when27/agent-hub origin.");
@@ -137,17 +155,72 @@ function reportRelease(ctx, result) {
 export async function updateSource(ctx, tx) {
   if (ctx.action !== "update" || ctx.local || ctx.component) return;
   const base = ctx.root ?? root;
-  if (packageMarker(base)) {
-    try {
-      const result = await checkRelease({ cwd: base, fetch: ctx.fetch });
+  const marker = packageMarker(base);
+  if (marker) {
+    const beforeVersion =
+      marker.status === "installing" &&
+      typeof marker.previousVersion === "string" &&
+      marker.previousVersion
+        ? marker.previousVersion
+        : typeof marker.version === "string"
+          ? marker.version
+          : "";
+    const result = await checkRelease({ cwd: base, fetch: ctx.fetch });
+    if (!result.available) {
+      if (marker.status === "installing" && !ctx.preview)
+        throw new Error("The Agent Hub update was interrupted. Connect to GitHub and retry update.");
       reportRelease(ctx, result);
-    } catch {
-      ctx.report(
-        "source",
-        `Cannot check for a new launcher. Download it from ${RELEASES_PAGE}.`,
-        "warning",
-      );
+      return;
     }
+    if (ctx.preview) {
+      reportRelease(ctx, result);
+      ctx.report("source", "Preview does not download or install the release package.", "info");
+      return;
+    }
+    const version = releaseVersionFromTag(result.latest);
+    if (!version || !result.asset)
+      throw new Error(
+        "The Agent Hub update package is missing or cannot be verified. Nothing was changed.",
+      );
+    const expected = join(ctx.home, ".agent-hub", "app");
+    if (!fs.existsSync(expected) || fs.realpathSync.native(base) !== fs.realpathSync.native(expected))
+      throw new Error("The Agent Hub update must run from the installed app in your home folder.");
+    assertBootstrapAvailable(base);
+    ctx.report("source", `Downloading and verifying Agent Hub ${version}...`);
+    const download = await downloadReleasePayload({
+      tag: result.latest,
+      asset: result.asset,
+      fetch: ctx.fetch,
+      expectedVersion: version,
+    });
+    const applied = applyReleasePayload({
+      appRoot: base,
+      home: ctx.home,
+      env: ctx.env,
+      workDir: ctx.dir,
+      bytes: download.bytes,
+    });
+    for (const message of applied.messages) ctx.report("source", message);
+    const installed = packageMarker(base);
+    if (installed?.status !== "complete" || installed.id !== download.metadata.id || installed.version !== version)
+      throw new Error("The Agent Hub update could not confirm the installed version. Retry update.");
+    tx.record({
+      kind: "package",
+      before: {
+        version: beforeVersion,
+        id: typeof marker.id === "string" ? marker.id : "",
+      },
+      after: {
+        version,
+        id: download.metadata.id,
+        commit: download.metadata.commit,
+        builtAt: download.metadata.builtAt,
+      },
+    });
+    ctx.report(
+      "source",
+      `Installed Agent Hub ${version} release package. Applying integrations with the new manager...`,
+    );
     return;
   }
   if (!upstream()) {
@@ -206,8 +279,17 @@ export function packageIdentity(folder) {
   const checksum = fs.existsSync(lock) ? hash(fs.readFileSync(lock)) : "absent";
   return [stat.dev, stat.ino, checksum].join(":");
 }
+export function dependencyHash() {
+  const bytes = fs.readFileSync(join(root, "package-lock.json"));
+  if (!isPackaged()) return hash(bytes);
+  // A release bumps both root versions even when no pinned dependency changed.
+  const lock = JSON.parse(bytes);
+  delete lock.version;
+  delete lock.packages?.[""]?.version;
+  return hash(JSON.stringify(lock));
+}
 export function dependencies(ctx, tx) {
-  const digest = hash(fs.readFileSync(join(root, "package-lock.json")));
+  const digest = dependencyHash();
   const changed = ctx.previous.lockHash && ctx.previous.lockHash !== digest;
   ctx.state.lockHash = digest;
   if (modulesCurrent() && !changed && !ctx.forceDeps) {

@@ -36,6 +36,16 @@ test("POSIX launcher, fresh check and CI workflow avoid known cross-platform pit
   assert.match(workflow, /dnf install -y --allowerasing curl/);
 });
 
+test("build and release publish the universal payload with checksums and bootstrap", () => {
+  const build = fs.readFileSync(join(root, "bin", "build-manager.js"), "utf8");
+  assert.match(build, /agent-hub\.json\.gz/);
+  assert.match(build, /packaging\/bootstrap\.mjs/);
+  const workflow = fs.readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(workflow, /dist\/agent-hub\.json\.gz/);
+  assert.match(workflow, /sha256sum[^\n]*agent-hub\.json\.gz/);
+  assert.match(workflow, /gh release create[^\n]*release\/agent-hub\.json\.gz/);
+});
+
 test("Windows launcher separates read and disk errors and extracts paths over MAX_PATH", {
   skip: process.platform !== "win32",
 }, (t) => {

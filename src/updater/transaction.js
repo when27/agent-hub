@@ -189,6 +189,7 @@ export class Transaction {
   }
   async rollback(preview = false) {
     const actions = [];
+    const packagedUpdate = this.entries.some((item) => item.kind === "package");
     for (const item of this.entries.slice().reverse()) {
       if (item.kind === "file") {
         const current = read(item.file);
@@ -217,6 +218,8 @@ export class Transaction {
           } else atomic(item.file, item.before, current);
         });
       } else if (item.kind === "dependencies") {
+        // Keep dependencies matching the installed release, unless the swap was interrupted.
+        if (packagedUpdate && fs.existsSync(join(root, "node_modules"))) continue;
         const stage = join(root, ".agent-hub-stage", this.id);
         const target = join(root, "node_modules"),
           previous = join(stage, "previous");
@@ -245,6 +248,10 @@ export class Transaction {
           if (git(["reset", "--keep", item.before]) === null)
             throw new Error("Source rollback needs attention.");
         });
+      } else if (item.kind === "package") {
+        // bootstrap.mjs installs release files incrementally and never deletes user data.
+        // Keep the new release in place; rollback still restores integration files.
+        continue;
       } else if (item.kind === "index") {
         const { undoIndex } = await import("./indexes.js");
         undoIndex(item, true);
