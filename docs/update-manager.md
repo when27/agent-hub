@@ -24,6 +24,7 @@ Use `--projects "/absolute/path/to/projects"` to set the projects directory, esp
 | `check` | On an installed copy, check GitHub Releases for a newer version. On a developer checkout, compare with the official origin's main branch. Makes a network request. |
 | `update` | On an installed copy, download, verify and apply a newer stable release. On a developer checkout, fast-forward a clean main branch when possible. Both paths reconcile dependencies and run the release's components. |
 | `update --local` | Keep the current source. Useful for development, forks, or after a manual pull. Dependency and enabled model repairs can still require network access. |
+| `cleanup` | Review old files and decide whether to remove them. Use `cleanup --dry-run` for a preview. |
 | `doctor` | Preview the current installation, report drift and list restart recommendations. Exit 2 indicates pending changes or warnings. Exit 1 means a check failed. |
 | `repair` | Recover an interrupted change, or run reconciliation from the current source. |
 | `rollback` | Restore the latest saved transaction. Run with `--dry-run` first. |
@@ -45,6 +46,14 @@ The manager checks versions against the lockfile. `--force-deps` rebuilds packag
 - **Restarts** use per-process heartbeats and a fingerprint of the installed code and configuration. Servers launched before this feature cannot report themselves. Restart those clients once. No client is forcibly terminated.
 - **Indexes** under the configured state directory receive additive metadata migrations. The current migration records a missing large-project approval as off. Source scans, symbol rebuilds and vector regeneration happen on the next project activation. The manager never supplies [large-project consent](project-search.md#large-projects).
 - **Source** updates require a clean `main` and an official GitHub origin. A modified tree or another branch stays in place. Keep local settings out of tracked files by pointing `AGENT_HUB_CONFIG` at your own config file. An update runs newly fetched code from the configured upstream, so use only a trusted checkout.
+
+## Cleaning up old files
+
+After a successful install or update, the manager lists eligible files with their sizes. Choose **Yes, remove old files** to delete them. **No, keep files** is the default. Either choice leaves the completed update in place.
+
+To review the list later, select **Clean up old files** or run `agent-hub cleanup` in a terminal. Press Enter to keep the files or type `yes` to remove them. Dry runs, JSON reports and unattended commands only preview cleanup. If the list changes before confirmation, preview it again.
+
+Cleanup covers older private Node runtimes, leftover staging folders, temporary update files and duplicate model backups. The manager keeps referenced runtimes, rollback and recovery data, edited files saved in `local/replaced` and pending `.new` files. Cleanup itself cannot be undone.
 
 ## Recovery
 

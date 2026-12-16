@@ -488,6 +488,7 @@ function packagedAppFixture(t) {
     "platform.js",
     "origin.js",
     "components.js",
+    "cleanup.js",
   ]) {
     files["src/updater/" + name] = fs.readFileSync(join(root, "src", "updater", name), "utf8");
   }

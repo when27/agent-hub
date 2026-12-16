@@ -17,6 +17,7 @@ const STEP_NAMES = {
   update: "Updating Agent Hub",
   install: "Installing integrations",
   repair: "Repairing integrations",
+  cleanup: "Checking old files",
   rollback: "Rolling back the last change",
   uninstall: "Removing integrations",
   notifications: "Saving notification preference",
@@ -173,7 +174,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
       return reply(400);
     }
     if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400);
-    const { action, setting, dryRun, local, embeddings, clients, projectsDir } = body;
+    const { action, setting, dryRun, local, embeddings, clients, projectsDir, confirmed } = body;
     if (!actions.includes(action) && action !== "status" && action !== "setup") return reply(400);
     if (action === "status") {
       try {
@@ -255,6 +256,11 @@ export async function launch(open = true, run = runFresh, print = true, options 
         embeddings: embeddings === true,
       };
       if (action === "clients" && selectedIds !== undefined) payload.clientIds = selectedIds;
+      if (action === "cleanup" && confirmed === true) {
+        if (typeof body.planId !== "string" || !/^[a-f0-9]{64}$/.test(body.planId)) return reply(400);
+        payload.confirmed = true;
+        payload.planId = body.planId;
+      }
       const result = await run(payload);
       reply(200, JSON.stringify(result));
     } catch {

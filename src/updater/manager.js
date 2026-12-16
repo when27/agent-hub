@@ -10,12 +10,22 @@ import {
 } from "./source.js";
 import { activeServers, fingerprint } from "./runtime.js";
 import { isAlive } from "../locks.js";
+import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./cleanup.js";
+
+function reportCleanup(ctx, events) {
+  const candidates = planCleanup(ctx);
+  const planId = cleanupPlanId(candidates);
+  for (const item of candidates)
+    events.push({ id: "cleanup", message: cleanupMessage(item), status: "planned", planId });
+  return candidates.length;
+}
 
 export const actions = [
   "install",
   "update",
   "repair",
   "doctor",
+  "cleanup",
   "uninstall",
   "rollback",
   "check",
@@ -56,7 +66,10 @@ function context(options, events) {
     root,
     env: options.env || process.env,
     stateBase: resolve(options.stateBase || process.env.AGENT_HUB_STATE_DIR || root),
-    preview: !!options.dryRun || options.action === "doctor",
+    preview:
+      !!options.dryRun ||
+      options.action === "doctor" ||
+      (options.action === "cleanup" && options.confirmed !== true),
     uninstall: options.action === "uninstall",
     nodeCommand,
     projectsDir: options.projectsDir || previous.projectsDir || process.env.AGENT_HUB_PROJECTS_DIR,
@@ -121,7 +134,10 @@ export async function manage(options) {
     throw new Error("Use --harness only with client integrations.");
   if (!options.component && Number(process.versions.node.split(".")[0]) < 24)
     throw new Error("The full manager requires Node.js 24 or newer.");
-  const preview = options.dryRun || ["doctor", "check"].includes(options.action);
+  const preview =
+    options.dryRun ||
+    ["doctor", "check"].includes(options.action) ||
+    (options.action === "cleanup" && options.confirmed !== true);
   const release = preview ? null : lock(managerHome(options.home));
   try {
     return await runManager(options);
@@ -154,6 +170,30 @@ async function runManager(options) {
         events.push({ id: client.id, message: parts.join("; "), status: "info" });
       }
     }
+    return events;
+  }
+  if (ctx.action === "cleanup") {
+    if (!ctx.confirmed || ctx.preview) {
+      if (!reportCleanup(ctx, events)) ctx.report("cleanup", "No old files to clean up");
+      return events;
+    }
+    if (busy(ctx.stateBase))
+      throw new Error("Agent calls in progress. Retry after they finish.");
+    const result = applyCleanup(ctx);
+    if (result.changed) {
+      ctx.report("cleanup", "The list changed. Nothing was removed. Preview cleanup again.", "warning");
+      return events;
+    }
+    if (!result.removed.length && !result.failed.length)
+      ctx.report("cleanup", "No old files to clean up");
+    for (const item of result.removed)
+      ctx.report("cleanup", "Removed " + cleanupMessage(item), "info");
+    for (const failure of result.failed)
+      ctx.report(
+        "cleanup",
+        "Could not remove " + cleanupMessage(failure.candidate) + " " + failure.message,
+        "warning",
+      );
     return events;
   }
   if (ctx.action === "doctor") {
@@ -233,6 +273,11 @@ async function runManager(options) {
       }
     } else await phase(ctx, tx);
     if (!ctx.preview) tx.commit();
+    if (!ctx.preview && ["install", "update"].includes(ctx.action) && !ctx.uninstall) {
+      try {
+        reportCleanup(ctx, events);
+      } catch {}
+    }
     return events;
   } catch (error) {
     if (started && fs.existsSync(tx.path)) {

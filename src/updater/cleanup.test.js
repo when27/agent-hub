@@ -1,0 +1,426 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyCleanup, cleanupPlanId, cleanupMessage, planCleanup } from "./cleanup.js";
+import { manage } from "./manager.js";
+import { launch } from "./gui.js";
+import { managerHome } from "./platform.js";
+import { Transaction, lock, read } from "./transaction.js";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+function fixture(t) {
+  const base = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-cleanup-")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const home = join(base, "home");
+  const root = join(base, "root");
+  const dir = join(home, ".agent-hub", "manager", "checkout");
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true });
+  return { base, home, root, dir };
+}
+
+function write(file, text = "") {
+  fs.mkdirSync(join(file, ".."), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+function makeSnapshot(dir, name) {
+  const tx = new Transaction(dir);
+  tx.entries = [];
+  tx.save();
+  const source = join(dir, "pending");
+  const target = join(dir, name);
+  fs.renameSync(source, target);
+  return tx.id;
+}
+
+function linkDirectory(target, link) {
+  try {
+    fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("cleanup preview selects obsolete runtimes and staging while protecting references and rollback data", (t) => {
+  const { base, home, root, dir } = fixture(t);
+  const runtimeRoot = join(home, ".agent-hub", "runtime");
+  const oldRuntime = join(runtimeRoot, "node-v22.0.0-win-x64");
+  write(join(oldRuntime, "node.exe"), "old");
+  write(join(oldRuntime, ".complete"), "a".repeat(64));
+  write(join(oldRuntime, "nested", "file"), "data");
+  const savedRuntime = join(runtimeRoot, "node-v24.0.0-win-x64");
+  write(join(savedRuntime, "node.exe"), "saved");
+  write(join(savedRuntime, ".complete"), "a".repeat(64));
+  const manifestRuntime = join(runtimeRoot, "node-v25.0.0-win-x64");
+  write(join(manifestRuntime, "node.exe"), "manifest");
+  write(join(manifestRuntime, ".complete"), "a".repeat(64));
+  const wrapperRuntime = join(runtimeRoot, "node-v23.0.0-win-x64");
+  write(join(wrapperRuntime, "node.exe"), "wrapper");
+  write(join(wrapperRuntime, ".complete"), "a".repeat(64));
+  const requestedRuntime = join(runtimeRoot, "node-v21.0.0-win-x64");
+  write(join(requestedRuntime, "node.exe"), "requested");
+  write(join(requestedRuntime, ".complete"), "a".repeat(64));
+  write(join(runtimeRoot, "tmp.Ab12Cd", "partial"), "partial");
+  write(join(runtimeRoot, ".tmp-12ab34cd", "partial"), "partial");
+  write(join(runtimeRoot, "unrelated", "note.txt"), "keep");
+  write(join(runtimeRoot, "node-v22.0.0-win-x64.zip"), "not a directory");
+  write(join(home, ".agent-hub", "bin", "agent-hub.cmd"),
+    '@echo off\n"%~dp0..\\runtime\\node-v23.0.0-win-x64\\node.exe" "%~dp0..\\app\\bin\\agent-hub.js" %*\n');
+  write(join(root, "packaging", "node-runtime.json"), JSON.stringify({
+    version: "25.0.0",
+    archives: {
+      "win-x64": { file: "node-v25.0.0-win-x64.zip", sha256: "a".repeat(64) },
+    },
+  }));
+  write(join(dir, "state.json"), JSON.stringify({
+    schema: 1,
+    components: {},
+    harnesses: {},
+    nodeCommand: join(savedRuntime, "node.exe"),
+  }));
+
+  const lastId = makeSnapshot(dir, "last");
+  const pendingId = makeSnapshot(dir, "pending");
+  const orphanId = "11111111-1111-4111-8111-111111111111";
+  const stageRoot = join(root, ".agent-hub-stage");
+  write(join(stageRoot, lastId, "package.json"), '{"name":"agent-hub"}');
+  write(join(stageRoot, lastId, "package-lock.json"), '{"lockfileVersion":3}');
+  write(join(stageRoot, lastId, "previous", "old"), "rollback");
+  write(join(stageRoot, pendingId, "package.json"), '{"name":"agent-hub"}');
+  write(join(stageRoot, pendingId, "package-lock.json"), '{"lockfileVersion":3}');
+  write(join(stageRoot, pendingId, "previous", "old"), "pending");
+  write(join(stageRoot, orphanId, "package.json"), '{"name":"agent-hub"}');
+  write(join(stageRoot, orphanId, "package-lock.json"), '{"lockfileVersion":3}');
+  write(join(stageRoot, orphanId, "previous", "old"), "orphan");
+  write(join(stageRoot, "not-a-transaction", "old"), "keep");
+  const modelDir = join(root, "local", "models", "minilm-751bff37");
+  write(join(modelDir, "model_quantized.onnx"), "current");
+  write(join(modelDir, "model_quantized.onnx." + lastId + ".bak"), "current");
+  write(join(modelDir, "model_quantized.onnx." + pendingId + ".bak"), "current");
+  write(join(modelDir, "model_quantized.onnx." + orphanId + ".bak"), "current");
+  write(join(modelDir, "tokenizer.json"), "current");
+  write(join(modelDir, "tokenizer.json." + orphanId + ".bak"), "unique!");
+  write(join(root, "local", "replaced", "1.0.0", "src", "a.js"), "user change");
+  write(join(root, "agents.config.json.new"), "new shipped");
+  write(join(dir, "update-22222222-2222-4222-8222-222222222222.json.gz"), "temp");
+  write(join(dir, "state.json.33333333-3333-4333-8333-333333333333.tmp"), "temp");
+  write(join(dir, "unrelated.json"), "keep");
+
+  const outside = join(base, "outside");
+  write(join(outside, "keep.txt"), "outside");
+  const linkedRuntime = join(runtimeRoot, "node-v19.0.0-win-x64");
+  const madeLink = linkDirectory(outside, linkedRuntime);
+
+  const candidates = planCleanup({
+    home,
+    root,
+    dir,
+    nodeCommand: join(requestedRuntime, "node.exe"),
+  });
+  const paths = new Set(candidates.map((item) => item.path));
+  assert(paths.has(oldRuntime));
+  assert(paths.has(join(runtimeRoot, "tmp.Ab12Cd")));
+  assert(paths.has(join(runtimeRoot, ".tmp-12ab34cd")));
+  assert(paths.has(join(stageRoot, orphanId)));
+  assert(paths.has(join(modelDir, "model_quantized.onnx." + orphanId + ".bak")));
+  assert(paths.has(join(dir, "update-22222222-2222-4222-8222-222222222222.json.gz")));
+  assert(paths.has(join(dir, "state.json.33333333-3333-4333-8333-333333333333.tmp")));
+  for (const protectedPath of [
+    savedRuntime,
+    manifestRuntime,
+    wrapperRuntime,
+    requestedRuntime,
+    join(stageRoot, lastId),
+    join(stageRoot, pendingId),
+    join(modelDir, "model_quantized.onnx." + lastId + ".bak"),
+    join(modelDir, "model_quantized.onnx." + pendingId + ".bak"),
+    join(modelDir, "tokenizer.json." + orphanId + ".bak"),
+    join(runtimeRoot, "unrelated"),
+    join(runtimeRoot, "node-v22.0.0-win-x64.zip"),
+    join(stageRoot, "not-a-transaction"),
+    join(root, "local", "replaced"),
+    join(root, "agents.config.json.new"),
+    join(dir, "unrelated.json"),
+  ])
+    assert.equal(paths.has(protectedPath), false, protectedPath);
+  if (madeLink) assert.equal(paths.has(linkedRuntime), false);
+  assert(!JSON.stringify(candidates).includes("secret"));
+  assert.match(cleanupMessage(candidates.find((item) => item.kind === "runtime")), /Old private Node runtime/);
+});
+
+test("runtime cleanup requires an older launcher-managed version and no installer lock", t => {
+  const options = fixture(t);
+  const runtimes = join(options.home, ".agent-hub", "runtime");
+  const old = join(runtimes, "node-v19.0.1-win-x64");
+  for (const name of ["node-v19.0.1-win-x64", "node-v999.0.0-win-x64", "node-v1-data"]) {
+    write(join(runtimes, name, "node.exe"), "fixture");
+    write(join(runtimes, name, ".complete"), "a".repeat(64));
+  }
+  write(join(runtimes, "node-v18.1.0-win-x64", "node.exe"), "unmarked");
+  write(join(runtimes, "tmp.personal-files", "keep.txt"), "unrelated");
+  const candidates = planCleanup(options);
+  assert.deepEqual(candidates.map(item => item.path), [old]);
+  write(join(runtimes, ".install.lock"), String(process.pid));
+  assert.deepEqual(planCleanup(options), []);
+  assert.ok(applyCleanup({ ...options, confirmed: true, planId: cleanupPlanId(candidates) }).changed);
+  assert.ok(fs.existsSync(old));
+});
+
+test("cleanup rejects linked candidates and missing rollback snapshots stay protected", (t) => {
+  const { base, home, root, dir } = fixture(t);
+  const runtimeRoot = join(home, ".agent-hub", "runtime");
+  const obsolete = join(runtimeRoot, "node-v20.0.0-win-x64");
+  write(join(obsolete, "node.exe"), "old");
+  write(join(obsolete, ".complete"), "a".repeat(64));
+  const outside = join(base, "outside");
+  write(join(outside, "keep.txt"), "outside");
+  const linked = join(runtimeRoot, "node-v19.0.0-win-x64");
+  const madeLink = linkDirectory(outside, linked);
+  const linkedInside = join(runtimeRoot, "node-v18.0.0-win-x64");
+  fs.mkdirSync(linkedInside, { recursive: true });
+  const insideLink = join(linkedInside, "link");
+  const madeInsideLink = linkDirectory(outside, insideLink);
+
+  const stageRoot = join(root, ".agent-hub-stage");
+  const orphan = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  write(join(stageRoot, orphan, "package.json"), '{"name":"agent-hub"}');
+  write(join(stageRoot, orphan, "package-lock.json"), '{"lockfileVersion":3}');
+  write(join(stageRoot, orphan, "previous", "old"), "orphan");
+  const modelDir = join(root, "local", "models", "minilm-751bff37");
+  write(join(modelDir, "model_quantized.onnx"), "current");
+  write(join(modelDir, "model_quantized.onnx." + orphan + ".bak"), "current");
+  write(join(dir, "last"), "damaged rollback snapshot");
+
+  const candidates = planCleanup({ home, root, dir });
+  assert(candidates.some((item) => item.path === obsolete));
+  if (madeLink) assert.equal(candidates.some((item) => item.path === linked), false);
+  if (madeInsideLink) assert.equal(candidates.some((item) => item.path === linkedInside), false);
+  assert.equal(candidates.some((item) => item.path === join(stageRoot, orphan)), false);
+  assert.equal(candidates.some((item) => item.kind === "model-backup"), false);
+  if (madeInsideLink) assert.ok(fs.existsSync(join(outside, "keep.txt")));
+});
+
+test("apply cleanup removes safe candidates and preserves user changes, links and latest rollback data", (t) => {
+  const { base, home, root, dir } = fixture(t);
+  const runtimeRoot = join(home, ".agent-hub", "runtime");
+  const obsolete = join(runtimeRoot, "node-v22.0.0-win-x64");
+  write(join(obsolete, "node.exe"), "old");
+  write(join(obsolete, ".complete"), "a".repeat(64));
+  const staging = join(runtimeRoot, "tmp.Ab12Cd");
+  write(join(staging, "partial"), "partial");
+  const active = join(runtimeRoot, "node-v24.0.0-win-x64");
+  write(join(active, "node.exe"), "active");
+  write(join(active, ".complete"), "a".repeat(64));
+  write(join(dir, "state.json"), JSON.stringify({
+    schema: 1,
+    components: {},
+    harnesses: {},
+    nodeCommand: join(active, "node.exe"),
+  }));
+  const outside = join(base, "outside");
+  write(join(outside, "keep.txt"), "outside");
+  const linkedRuntime = join(runtimeRoot, "node-v19.0.0-win-x64");
+  const madeLink = linkDirectory(outside, linkedRuntime);
+  const lastId = makeSnapshot(dir, "last");
+  const orphan = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const stageRoot = join(root, ".agent-hub-stage");
+  write(join(stageRoot, lastId, "package.json"), '{"name":"agent-hub"}');
+  write(join(stageRoot, lastId, "package-lock.json"), '{"lockfileVersion":3}');
+  write(join(stageRoot, lastId, "previous", "old"), "rollback");
+  write(join(stageRoot, orphan, "package.json"), '{"name":"agent-hub"}');
+  write(join(stageRoot, orphan, "package-lock.json"), '{"lockfileVersion":3}');
+  write(join(stageRoot, orphan, "previous", "old"), "orphan");
+  const modelDir = join(root, "local", "models", "minilm-751bff37");
+  write(join(modelDir, "model_quantized.onnx"), "current");
+  write(join(modelDir, "model_quantized.onnx." + lastId + ".bak"), "current");
+  write(join(modelDir, "model_quantized.onnx." + orphan + ".bak"), "current");
+  write(join(root, "local", "replaced", "1.0.0", "src", "a.js"), "unique user change");
+  write(join(root, "skills", "demo", "SKILL.md.new"), "pending merge");
+
+  const options = { home, root, dir };
+  const planId = cleanupPlanId(planCleanup(options));
+  assert.equal(applyCleanup(options).removed.length, 0);
+  const result = applyCleanup({ ...options, confirmed: true, planId });
+  const removed = new Set(result.removed.map((item) => item.path));
+  assert(removed.has(obsolete));
+  assert(removed.has(staging));
+  assert(removed.has(join(stageRoot, orphan)));
+  assert(removed.has(join(modelDir, "model_quantized.onnx." + orphan + ".bak")));
+  assert.equal(fs.existsSync(obsolete), false);
+  assert.equal(fs.existsSync(staging), false);
+  assert.equal(fs.existsSync(join(stageRoot, orphan)), false);
+  assert.equal(fs.existsSync(join(modelDir, "model_quantized.onnx." + orphan + ".bak")), false);
+  assert.equal(fs.existsSync(join(stageRoot, lastId, "previous", "old")), true);
+  assert.equal(fs.existsSync(join(modelDir, "model_quantized.onnx." + lastId + ".bak")), true);
+  assert.equal(fs.existsSync(active), true);
+  assert.equal(fs.existsSync(join(outside, "keep.txt")), true);
+  assert.equal(read(join(root, "local", "replaced", "1.0.0", "src", "a.js")), "unique user change");
+  assert.equal(read(join(root, "skills", "demo", "SKILL.md.new")), "pending merge");
+  if (madeLink) assert.equal(fs.existsSync(linkedRuntime), true);
+  assert.deepEqual(planCleanup({ home, root, dir }).map((item) => item.path), []);
+});
+
+test("manager cleanup requires confirmation, recomputes under lock, and install/update only preview candidates", async (t) => {
+  const { home, root } = fixture(t);
+  const runtimeRoot = join(home, ".agent-hub", "runtime");
+  const obsolete = join(runtimeRoot, "node-v22.0.0-win-x64");
+  write(join(obsolete, "node.exe"), "old");
+  write(join(obsolete, ".complete"), "a".repeat(64));
+  const baseOptions = {
+    home,
+    env: {},
+    stateBase: home,
+    local: true,
+    commandExists: () => false,
+  };
+  const preview = await manage({ ...baseOptions, action: "cleanup" });
+  assert(preview.some((event) =>
+    event.id === "cleanup" && event.status === "planned" && event.message.includes(obsolete)));
+  assert.equal(fs.existsSync(join(obsolete, "node.exe")), true);
+  const release = lock(managerHome(home));
+  try {
+    await assert.rejects(
+      manage({ ...baseOptions, action: "cleanup", confirmed: true }),
+      /Another update is running/,
+    );
+  } finally {
+    release();
+  }
+  assert.equal(fs.existsSync(join(obsolete, "node.exe")), true);
+  const planId = preview.find(e => e.id === "cleanup" && e.status === "planned").planId;
+  write(join(obsolete, "changed"), "unexpected");
+  const refused = await manage({ ...baseOptions, action: "cleanup", confirmed: true, planId });
+  assert.ok(refused.some(e => e.status === "warning" && /list changed/.test(e.message)));
+  assert.ok(fs.existsSync(join(obsolete, "changed")));
+  const install = await manage({
+    ...baseOptions,
+    action: "install",
+    dryRun: true,
+  });
+  assert.equal(install.some((event) => event.id === "cleanup"), false);
+  assert.equal(fs.existsSync(join(obsolete, "node.exe")), true);
+  const installed = await manage({ ...baseOptions, action: "install" });
+  assert(installed.some((event) =>
+    event.id === "cleanup" && event.status === "planned" && event.message.includes(obsolete)));
+  assert.equal(fs.existsSync(join(obsolete, "node.exe")), true);
+});
+
+test("GUI asks only after install/update and confirms cleanup without accepting paths", async (t) => {
+  const { home } = fixture(t);
+  const calls = [];
+  const { url, server } = await launch(
+    false,
+    async (options) => {
+      calls.push(options);
+      return options.action === "cleanup"
+        ? [{ id: "cleanup", status: "info", message: "Removed old files" }]
+        : [{ id: "cleanup", status: "planned", message: "Old private Node runtime: /tmp/old" }];
+    },
+    false,
+    { home, env: {}, commandExists: () => false },
+  );
+  t.after(() => server.close());
+  const { origin, hash } = new URL(url);
+  const post = (body) => fetch(origin + "/run", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin,
+      authorization: "Bearer " + hash.slice(1),
+    },
+    body: JSON.stringify(body),
+  });
+  const page = await (await fetch(origin)).text();
+  assert(page.includes('id="cleanup-section"'));
+  assert(page.includes('id="cleanup-keep"'));
+  assert(page.includes('id="cleanup-remove"'));
+  assert(page.includes("No, keep files"));
+  assert(page.includes("Yes, remove old files"));
+  assert(page.includes('data-a="cleanup"'));
+  assert(page.includes('payload.confirmed = true'));
+  assert(page.includes("showCleanup(completed)"));
+  assert.equal((await post({ action: "install", dryRun: false })).status, 200);
+  assert.equal(calls.at(-1).action, "install");
+  assert.equal(calls.at(-1).confirmed, undefined);
+  assert.equal((await post({ action: "cleanup", dryRun: true })).status, 200);
+  assert.equal(calls.at(-1).action, "cleanup");
+  assert.equal(calls.at(-1).confirmed, undefined);
+  assert.equal((await post({
+    action: "cleanup",
+    confirmed: true,
+    planId: "a".repeat(64),
+    paths: ["/tmp/untrusted"],
+    candidates: ["/tmp/untrusted"],
+  })).status, 200);
+  assert.equal(calls.at(-1).action, "cleanup");
+  assert.equal(calls.at(-1).confirmed, true);
+  assert.equal(calls.at(-1).planId, "a".repeat(64));
+  assert.equal((await post({ action: "cleanup", confirmed: true })).status, 400);
+  assert.equal(calls.at(-1).paths, undefined);
+  assert.equal(calls.at(-1).candidates, undefined);
+});
+
+test("browser confirmation removes only the reviewed runtime and rejects an outdated preview", async (t) => {
+  const { home } = fixture(t);
+  const runtime = join(home, ".agent-hub", "runtime");
+  const old = join(runtime, "node-v18.0.1-win-x64");
+  const other = join(runtime, "node-v18.0.2-win-x64");
+  for (const path of [old, other]) {
+    write(join(path, "node.exe"), "fixture");
+    write(join(path, ".complete"), "a".repeat(64));
+  }
+  write(join(home, ".agent-hub/manager/0123456789abcdef/state.json"),
+    JSON.stringify({ nodeCommand: join(other, "node.exe") }));
+  const { url, server } = await launch(false, options => manage({ ...options, home, stateBase: home }),
+    false, { home, env: {}, commandExists: () => false });
+  t.after(() => server.close());
+  const { origin, hash } = new URL(url);
+  async function request(options) {
+    const response = await fetch(origin + "/run", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin, authorization: "Bearer " + hash.slice(1) },
+      body: JSON.stringify({ action: "cleanup", ...options }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  const preview = await request({ dryRun: true });
+  assert.equal(preview.length, 1);
+  assert.ok(preview[0].message.includes(old));
+  const stale = { confirmed: true, planId: preview[0].planId };
+  write(join(runtime, ".tmp-aabbccdd", "partial"), "new");
+  assert.ok((await request(stale)).some(e => e.status === "warning"));
+  assert.ok(fs.existsSync(old));
+  const fresh = await request({ dryRun: true });
+  assert.equal(fresh.length, 2);
+  const confirmation = { confirmed: true, planId: fresh[0].planId, paths: [other] };
+  await request({ ...confirmation, dryRun: true });
+  assert.ok(fs.existsSync(old));
+  const results = await request(confirmation);
+  assert.equal(results.filter(e => e.message.startsWith("Removed ")).length, 2);
+  assert.ok(!fs.existsSync(old));
+  assert.ok(fs.existsSync(other));
+});
+
+test("CLI cleanup preview is non-destructive when noninteractive and JSON", (t) => {
+  const { home } = fixture(t);
+  const obsolete = join(home, ".agent-hub", "runtime", "node-v22.0.0-win-x64");
+  write(join(obsolete, "node.exe"), "old");
+  write(join(obsolete, ".complete"), "a".repeat(64));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const key of Object.keys(env)) if (key.startsWith("AGENT_HUB_")) delete env[key];
+  const result = spawnSync(process.execPath,
+    [fileURLToPath(new URL("../../bin/agent-hub.js", import.meta.url)), "cleanup", "--json"],
+    { cwd: home, env, input: "yes\n", encoding: "utf8", windowsHide: true, timeout: 60000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const events = JSON.parse(result.stdout);
+  assert(events.some((event) =>
+    event.id === "cleanup" && event.message.includes(obsolete) && event.status === "planned"));
+  assert.equal(fs.existsSync(join(obsolete, "node.exe")), true);
+});

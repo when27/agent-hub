@@ -5,6 +5,7 @@ if (
     "install",
     "update",
     "doctor",
+    "cleanup",
     "repair",
     "uninstall",
     "rollback",

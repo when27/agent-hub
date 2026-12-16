@@ -202,6 +202,10 @@
     #next-list li.warning {
       color: #97531c;
     }
+    #cleanup-list li {
+      margin: 6px 0;
+      overflow-wrap: anywhere;
+    }
     footer button {
       border: 0;
       background: none;
@@ -297,6 +301,18 @@
       </details>
     </section>
 
+    <section id="cleanup-section" hidden aria-labelledby="cleanup-heading">
+      <h2 id="cleanup-heading">Old files can be removed</h2>
+      <p class="note">
+        Remove the files listed below? Choose No to keep them. Removal cannot be undone.
+      </p>
+      <ul id="cleanup-list"></ul>
+      <nav>
+        <button id="cleanup-keep" class="primary" type="button">No, keep files</button>
+        <button id="cleanup-remove" type="button">Yes, remove old files</button>
+      </nav>
+    </section>
+
     <div id="normal" hidden>
       <nav>
         <button data-a="doctor">Run diagnostics</button><button data-a="check">Check for updates</button
@@ -309,6 +325,7 @@
       <div id="banner" hidden></div>
       <nav>
         <button data-a="install">Install integrations</button><button data-a="repair">Repair</button
+        ><button data-a="cleanup" data-preview="yes">Clean up old files</button
         ><button data-a="rollback">Roll back last change</button>
       </nav>
       <label for="notify"><input id="notify" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
@@ -418,6 +435,32 @@
         throw error;
       }
       return data;
+    }
+    function cleanupItems(events) {
+      return (events || []).filter((event) => event.id === "cleanup" && event.status === "planned");
+    }
+    let cleanupPlanId;
+    function hideCleanup() {
+      cleanupPlanId = undefined;
+      $("#cleanup-section").hidden = true;
+      $("#cleanup-list").replaceChildren();
+    }
+    function showCleanup(events) {
+      const items = cleanupItems(events);
+      const list = $("#cleanup-list");
+      list.replaceChildren();
+      if (!items.length) {
+        $("#cleanup-section").hidden = true;
+        return;
+      }
+      for (const item of items) {
+        const entry = document.createElement("li");
+        entry.textContent = item.message;
+        list.append(entry);
+      }
+      cleanupPlanId = items[0].planId;
+      $("#cleanup-section").hidden = false;
+      $("#cleanup-keep").focus();
     }
     function createEventRow({ id, message, status: eventStatus }) {
       const row = document.createElement("article");
@@ -568,8 +611,9 @@
       hooks.textContent = "Approve the hook prompts in each agent (Codex: /hooks).";
       list.append(hooks);
     }
-    async function run(action, dryRun = false) {
+    async function run(action, dryRun = false, confirmed = false, planId) {
       clearError();
+      hideCleanup();
       setBusy(true);
       renderEvents([]);
       $("#title").textContent = "Working…";
@@ -579,25 +623,35 @@
         update: "Updating Agent Hub",
         install: "Installing integrations",
         repair: "Repairing integrations",
+        cleanup: confirmed ? "Removing old files" : "Checking old files",
         rollback: "Rolling back the last change",
         uninstall: "Removing integrations",
         notifications: "Saving notification preference",
       };
       startProgress(labels[action] || "Working");
+      let completed = null;
+      let offerCleanup = false;
       try {
-        const events = await request({
+        const payload = {
           action,
           dryRun,
           setting: $("#notify").checked ? "on" : "off",
           local: $("#local").checked,
           embeddings: $("#model").checked,
-        });
+        };
+        if (action === "cleanup" && confirmed) {
+          payload.confirmed = true;
+          payload.planId = planId;
+        }
+        const events = await request(payload);
+        completed = events;
         renderEvents(events);
         $("#title").textContent =
           {
             doctor: "Installation report",
             check: "Update check",
             update: dryRun ? "Planned changes" : "Update complete",
+            cleanup: confirmed ? "Cleanup complete" : "Cleanup preview",
             rollback: "Rollback complete",
             uninstall: "Integrations removed",
           }[action] || (dryRun ? "Planned changes" : "Operation complete");
@@ -608,6 +662,8 @@
           $("#banner").hidden = !(events || []).some((event) => event.status === "available");
           $("#banner").textContent = "A newer version is available.";
         }
+        offerCleanup =
+          action === "cleanup" ? dryRun : !dryRun && !confirmed && ["install", "update"].includes(action);
         applyStatus(await request({ action: "status" }));
       } catch (error) {
         showError(error.message);
@@ -615,10 +671,12 @@
       } finally {
         stopProgress();
         setBusy(false);
+        if (offerCleanup) showCleanup(completed);
       }
     }
     async function submitSetup() {
       clearError();
+      hideCleanup();
       const selected = [];
       for (const input of document.querySelectorAll("#client-list input[type=checkbox]")) {
         if (input.checked && input.dataset.fixed !== "true") selected.push(input.dataset.client);
@@ -635,6 +693,8 @@
       $("#page-title").textContent = "Setting up Agent Hub";
       $("#page-note").textContent = "This can take a few minutes. Keep this page open.";
       startProgress(selected.length ? "Installing selected agents" : "Installing Agent Hub integrations");
+      let completed = null;
+      let offerCleanup = false;
       try {
         const events = await request({
           action: "setup",
@@ -642,12 +702,14 @@
           projectsDir,
           embeddings,
         });
+        completed = events;
         renderEvents(events, { collapse: true });
         $("#title").textContent =
           (events || []).some((event) => event.status === "warning")
             ? "Review warnings"
             : "Setup complete";
         $("#results-section").hidden = false;
+        offerCleanup = true;
         applyStatus(await request({ action: "status" }));
         renderNextSteps(selected);
         $("#next-steps").hidden = false;
@@ -665,6 +727,7 @@
       } finally {
         stopProgress();
         setBusy(false);
+        if (offerCleanup) showCleanup(completed);
       }
     }
     for (const button of document.querySelectorAll("button[data-a]")) {
@@ -682,6 +745,8 @@
       };
     }
     $("#notify").onchange = () => run("notifications");
+    $("#cleanup-keep").onclick = () => hideCleanup();
+    $("#cleanup-remove").onclick = () => run("cleanup", false, true, cleanupPlanId);
     $("#setup-submit").onclick = submitSetup;
     $("#setup-cancel").onclick = () => {
       clearError();

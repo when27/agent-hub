@@ -73,6 +73,7 @@ test("release update stages packages, re-enters the new engine and recovers fail
     "payload",
     "platform",
     "components",
+    "cleanup",
   ]) {
     const file = "src/updater/" + name + ".js";
     write(file, fs.readFileSync(join(root, file), "utf8"));

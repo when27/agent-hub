@@ -101,7 +101,8 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 
 Click **Apply update** in the manager or run `agent-hub update`. Agent Hub checks for a newer stable release,
 downloads and verifies it, then upgrades the existing installation. Restart any clients listed in the results.
-Use `agent-hub check` to check without installing.
+Use `agent-hub check` to check without installing. If old files can be removed, the manager asks first.
+Choose **Clean up old files** or run `agent-hub cleanup` to review them later.
 
 If your copy predates self-updates and only tells you to download a launcher, install the first release with
 self-updates once using [Releases](https://github.com/when27/agent-hub/releases/latest) or the PowerShell command above.

@@ -2,7 +2,33 @@
 import { parseArgs } from "node:util";
 import fs from "node:fs";
 import { resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { manage, actions } from "../src/updater/manager.js";
+
+function isCleanupItem(event) {
+  return event?.id === "cleanup" && event?.status === "planned";
+}
+
+function isInteractive() {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
+
+async function confirmCleanup() {
+  const readline = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await readline.question("Remove these old files? [y/N] ");
+    return /^y(?:es)?$/i.test(answer.trim());
+  } finally {
+    readline.close();
+  }
+}
+
+function printEvents(events, asJson) {
+  if (asJson) console.log(JSON.stringify(events, null, 2));
+  else
+    for (const { id, message, status } of events)
+      console.log(id.padEnd(16) + (status === "info" ? "" : status + "  ") + message);
+}
 
 export async function cli(args) {
   const { values, positionals } = parseArgs({
@@ -27,7 +53,7 @@ export async function cli(args) {
     console.log(
       "agent-hub <" +
         [...actions, "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...]  •  gui [--no-open]",
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...]  •  cleanup [--dry-run]  •  gui [--no-open]",
     );
     return;
   }
@@ -49,7 +75,7 @@ export async function cli(args) {
   if (projectsDir && !fs.statSync(projectsDir).isDirectory()) throw new Error("Expected a projects folder.");
   const nodeCommand = values.node && resolve(values.node);
   if (nodeCommand && !fs.statSync(nodeCommand).isFile()) throw new Error("Expected a Node executable.");
-  const events = await manage({
+  const options = {
     action,
     setting,
     projectsDir,
@@ -63,11 +89,13 @@ export async function cli(args) {
     clientIds: action === "clients" && positionals[1] === "install"
       ? positionals.slice(2)
       : undefined,
-  });
-  if (values.json) console.log(JSON.stringify(events, null, 2));
-  else
-    for (const { id, message, status } of events)
-      console.log(id.padEnd(16) + (status === "info" ? "" : status + "  ") + message);
+  };
+  const events = await manage(options);
+  printEvents(events, values.json);
+  const planId = events.find(isCleanupItem)?.planId;
+  if (planId && !values["dry-run"] && !values.json && isInteractive() && await confirmCleanup()) {
+    printEvents(await manage({ action: "cleanup", confirmed: true, nodeCommand, planId }), false);
+  }
   if (action === "doctor" && events.some((x) => ["planned", "warning"].includes(x.status)))
     process.exitCode = 2;
 }
