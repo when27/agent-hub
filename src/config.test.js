@@ -78,7 +78,8 @@ test("hubPath adds Windows client folders and saved registry entries after the u
   ]);
 });
 
-test("commandExists scans PATH on POSIX without running which", (t) => {
+// A Windows temp folder has a drive colon, which is the POSIX PATH separator.
+test("commandExists scans PATH on POSIX without running which", { skip: process.platform === "win32" }, (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-config-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), false);

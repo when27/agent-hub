@@ -74,7 +74,8 @@ example "ask Codex to run the tests" or "get a panel's opinion on this design."
 
 ## Install
 
-A clean-environment install on Windows 11 x64 has been run. macOS, Linux and arm64 are covered by CI jobs that have not run yet.
+[GitHub Actions](https://github.com/when27/agent-hub/actions/workflows/manager.yml) runs the offline tests and a full install
+without Node.js, npm or Git on every push: Windows, macOS and Linux, each on x64 and arm64, plus Debian and Fedora containers.
 Do this on every computer that should run the hub; the call log, conversations and locks stay on each machine.
 
 ### Download and run (no Node.js or Git)
@@ -1056,8 +1057,8 @@ delete those folders to remove them.
   notarized. Windows SmartScreen and macOS Gatekeeper show warnings; check `checksums.txt` and `gh attestation verify`
   before running a download. Windows 11 Smart App Control blocks `AgentHub.exe` outright; the PowerShell route avoids
   unsigned programs but has not been tested with Smart App Control switched on.
-- **Fresh-install coverage.** A clean-environment install on Windows 11 x64 has been run. macOS, Linux and arm64 are
-  covered by CI jobs that have not run yet.
+- **Fresh-install coverage.** Automated installs run the launchers from a terminal. Not tested: opening the launcher from
+  Finder, the Gatekeeper prompts, Windows 10, and installing the agent CLIs themselves from the setup page.
 - **Apostrophes in Windows home folders.** If the path to your home folder contains an apostrophe, such as
   `C:\Users\O'Brien`, the skill hooks fail in cmd and PowerShell; everything else works. The same applies to a path with
   spaces on a drive where Windows short (8.3) file names are turned off. `doctor` warns about it. To fix it,

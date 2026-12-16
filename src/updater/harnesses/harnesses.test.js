@@ -909,6 +909,7 @@ test("does not rewrite semantically equal DeepSeek desktop YAML", async () => {
     const desktopPath = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
     const pluginUrl = pathToFileURL(join(ws.root, "dsh", "skills.js")).href;
     const server = ws.root.replaceAll("\\", "/") + "/src/server.js";
+    const projectsDir = process.platform === "win32" ? "C:/projects" : "/projects";
     const original = [
       "# unrelated comment",
       "# agent-hub:skills",
@@ -923,7 +924,7 @@ test("does not rewrite semantically equal DeepSeek desktop YAML", async () => {
       "      config:",
       "        toolCallTimeoutMs: 900000",
       "        env:",
-      '          AGENT_HUB_PROJECTS_DIR: "C:/projects"',
+      `          AGENT_HUB_PROJECTS_DIR: "${projectsDir}"`,
       "          AGENT_HUB_CALLER: deepseek",
       `        args: ["${server}"]`,
       "        command: node",
@@ -936,7 +937,7 @@ test("does not rewrite semantically equal DeepSeek desktop YAML", async () => {
     write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
     write(desktopPath, original);
     await planHarnesses({
-      home: ws.home, env: {}, root: ws.root, projectsDir: "C:/projects", nodeCommand: "node",
+      home: ws.home, env: {}, root: ws.root, projectsDir, nodeCommand: "node",
       pointer, edit: ws.edit, report: ws.report, only: "deepseek",
     });
     assert.equal(read(desktopPath), original);

@@ -287,18 +287,42 @@ test("stale refresh is incremental, explicit refresh rescans, and removals are d
   assert.deepEqual(cached.find({ query: "keep" }).matches, ["keep.js"]);
 });
 
+// Linux gives a new folder the number of one just deleted, so the replacement must exist first.
+function replaceFolder(root, relativePath) {
+  const replacement = root + "-replacement";
+  fs.mkdirSync(replacement);
+  writeFixture(replacement, relativePath);
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  fs.renameSync(replacement, root);
+}
+
 test("root identity uses dev/ino so same-name replacement fails closed", (t) => {
   const root = tempDir(t, "hub-index-identity-");
   writeFixture(root, "old.js");
   const index = createFileIndex(root, { staleMs: 60_000 });
   assert.deepEqual(index.find({ query: "old" }).matches, ["old.js"]);
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  fs.mkdirSync(root);
-  writeFixture(root, "new.js");
+  replaceFolder(root, "new.js");
   const result = index.find({ query: "old" });
   assert.equal(typeof result.error, "string");
   assert.match(result.error, /identity changed/);
   assert.equal(result.matches, undefined);
+});
+
+test("a root folder recreated with the same number never returns its old files", (t) => {
+  const root = tempDir(t, "hub-index-recreated-");
+  writeFixture(root, "old.js");
+  const index = createFileIndex(root, { staleMs: 60_000 });
+  assert.deepEqual(index.find({ query: "old" }).matches, ["old.js"]);
+  // Linux file times can advance in steps of several milliseconds.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  fs.mkdirSync(root);
+  writeFixture(root, "new.js");
+  for (const [query, expected] of [["old", []], ["new", ["new.js"]]]) {
+    const result = index.find({ query });
+    if (result.error) assert.match(result.error, /identity changed/);
+    else assert.deepEqual(result.matches, expected);
+  }
 });
 
 test("truncated directory cache accounting does not expand bounds on incremental refresh", (t) => {
@@ -491,9 +515,7 @@ test("cache reuse respects remaining entry budget, dirent kind swaps, zero clock
   assert.equal(getFileIndex(sharedRoot), shared);
   assert.equal(shared.find({ query: ".js" }).matches.length, 2);
 
-  fs.rmSync(sharedRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  fs.mkdirSync(sharedRoot);
-  writeFixture(sharedRoot, "recreated.js");
+  replaceFolder(sharedRoot, "recreated.js");
   assert.match(shared.find({ query: "a" }).error, /identity changed/);
   const refreshed = getFileIndex(sharedRoot);
   assert.notEqual(refreshed, shared);
