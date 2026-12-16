@@ -85,7 +85,8 @@ Chunks are AST-aligned places suitable for embeddings or context retrieval:
 - Limits: at most `MAX_CHUNK_LINES` (60) lines, `MAX_CHUNK_CHARS` (4000) characters including the
   header, and `MAX_CHUNKS_PER_FILE` (40) chunks per file. Overlong lines are truncated to the
   remaining character budget. (When called through `project_index`, the hub raises AST chunking to
-  256 chunks per file and embeds up to 160 chunks per file; see [project-search.md](project-search.md).)
+  256 chunks per file. With embeddings enabled, the hub can embed all 256 chunks plus a file-level
+  vector. See [search and ranking](project-search.md#search-and-ranking).)
 
 #### `relations`
 

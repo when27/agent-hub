@@ -1,0 +1,62 @@
+import fs from "node:fs";
+import { join } from "node:path";
+import { randomUUID, createHash } from "node:crypto";
+import { isAlive } from "../locks.js";
+import { root, managerHome } from "./platform.js";
+
+export function fingerprint(base = root) {
+  const sum = createHash("sha256");
+  for (const dir of ["src", "bin", "dsh", "skills"]) {
+    for (const name of fs.readdirSync(join(base, dir), { recursive: true }).sort()) {
+      if (!/\.(?:js|md|txt|json|yml)$/.test(name) || name.endsWith(".test.js")) continue;
+      const p = join(base, dir, name);
+      if (fs.lstatSync(p).isFile()) sum.update(name).update(fs.readFileSync(p));
+    }
+  }
+  for (const name of ["package-lock.json", "agents.config.json"])
+    sum.update(fs.readFileSync(join(base, name)));
+  return sum.digest("hex");
+}
+export function heartbeat(mode) {
+  try {
+    const dir = join(managerHome(), "servers");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, randomUUID() + ".json");
+    const caller = process.env.AGENT_HUB_CALLER || "unknown";
+    const info = {
+      pid: process.pid,
+      mode,
+      caller: /^[a-z-]{1,32}$/.test(caller) ? caller : "unknown",
+      started: Date.now(),
+      version: fingerprint(),
+    };
+    fs.writeFileSync(file, JSON.stringify(info), { flag: "wx", mode: 0o600 });
+    const timer = setInterval(() => {
+      try {
+        const now = new Date();
+        fs.utimesSync(file, now, now);
+      } catch {}
+    }, 30000);
+    timer.unref();
+    process.once("exit", () => {
+      try {
+        fs.unlinkSync(file);
+      } catch {}
+    });
+  } catch {} // Diagnostics must never prevent the MCP server from starting.
+}
+export function activeServers(dir) {
+  const folder = join(dir, "servers");
+  const live = [];
+  if (fs.existsSync(folder))
+    for (const f of fs.readdirSync(folder)) {
+      try {
+        const file = join(folder, f),
+          st = fs.lstatSync(file);
+        if (!st.isFile() || Date.now() - st.mtimeMs > 120000) continue;
+        const data = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (isAlive(data.pid) && /^[a-z-]{1,32}$/.test(data.caller)) live.push(data);
+      } catch {}
+    }
+  return live;
+}

@@ -1,0 +1,19 @@
+{
+  "id": "codex",
+  "version": "1",
+  "base": { "env": "CODEX_HOME", "dir": ".codex" },
+  "instructions": "AGENTS.md",
+  "client": {
+    "title": "OpenAI Codex",
+    "command": "codex",
+    "signIn": "codex login",
+    "docs": "https://developers.openai.com/codex/cli/",
+    "install": {
+      "win32": { "winget": "OpenAI.Codex" },
+      "darwin": { "script": "https://chatgpt.com/codex/install.sh", "shell": "sh" },
+      "linux": { "script": "https://chatgpt.com/codex/install.sh", "shell": "sh" }
+    }
+  },
+  "lifecycle": { "adapter": "json-hooks", "path": "hooks.json" },
+  "mcp": { "adapter": "toml-codex", "path": "config.toml", "caller": "codex" }
+}

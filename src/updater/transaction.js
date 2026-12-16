@@ -1,0 +1,265 @@
+import fs from "node:fs";
+import { dirname, join, resolve, basename } from "node:path";
+import { randomUUID, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
+import { isAlive } from "../locks.js";
+import { isDeepStrictEqual } from "node:util";
+import { git, packageIdentity } from "./source.js";
+import { root, hash } from "./platform.js";
+
+export function checkPath(file) {
+  let path = resolve(file);
+  while (true) {
+    try {
+      const st = fs.lstatSync(path);
+      if (
+        st.isSymbolicLink() ||
+        (path === resolve(file) ? !st.isFile() || st.nlink !== 1 : !st.isDirectory())
+      )
+        throw new Error("Refusing linked or non-regular path: " + basename(path));
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
+    if (dirname(path) === path) break;
+    path = dirname(path);
+  }
+}
+export function read(file) {
+  checkPath(file);
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+}
+export function atomic(file, data, expected = undefined) {
+  checkPath(file);
+  fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = file + "." + randomUUID() + ".tmp";
+  try {
+    const fd = fs.openSync(tmp, "wx", fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600);
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (expected !== undefined && read(file) !== expected)
+      throw new Error("File changed during update: " + basename(file));
+    for (let n = 0; ; n++) {
+      try {
+        fs.renameSync(tmp, file);
+        break;
+      } catch (e) {
+        if (n >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(e.code)) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (n + 1));
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+export function lock(dir) {
+  const path = join(dir, "manager.lock");
+  checkPath(path);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const value = JSON.stringify({ pid: process.pid, nonce: randomUUID() });
+  for (let n = 0; n < 2; n++) {
+    try {
+      fs.writeFileSync(path, value, { flag: "wx", mode: 0o600 });
+      return () => {
+        if (read(path) === value) fs.unlinkSync(path);
+      };
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      const owner = read(path);
+      if (!owner || isAlive(JSON.parse(owner).pid)) break;
+      if (read(path) === owner) fs.unlinkSync(path);
+    }
+  }
+  throw new Error("Another update is running.");
+}
+function digest(text) {
+  return text === null ? null : hash(text);
+}
+function getKey(dir, create) {
+  const path = join(dir, "backup.key");
+  const existing = read(path);
+  if (existing) return Buffer.from(existing, "hex");
+  if (!create) throw new Error("Backup key is unavailable.");
+  const key = randomBytes(32);
+  fs.writeFileSync(path, key.toString("hex"), { mode: 0o600, flag: "wx" });
+  return key;
+}
+function missingDirectories(file) {
+  const missing = [];
+  let current = dirname(resolve(file));
+  while (!fs.existsSync(current)) {
+    missing.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return missing;
+}
+function removeEmptyDirs(dirs) {
+  if (!Array.isArray(dirs)) return;
+  for (const dir of dirs) {
+    try {
+      fs.rmdirSync(dir);
+    } catch {
+      // Leave non-empty or already-removed directories alone.
+    }
+  }
+}
+// Backups can contain client configuration. Never print them or store them in the checkout.
+export class Transaction {
+  constructor(dir) {
+    this.dir = dir;
+    this.path = join(dir, "pending");
+    this.id = randomUUID();
+    this.entries = [];
+  }
+  save() {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", getKey(this.dir, true), nonce);
+    const bytes = cipher.update(JSON.stringify({ id: this.id, entries: this.entries }), "utf8");
+    const end = cipher.final();
+    atomic(this.path, Buffer.concat([nonce, cipher.getAuthTag(), bytes, end]).toString("base64"));
+  }
+  load(file = this.path) {
+    const data = read(file);
+    if (!data) throw new Error("No rollback snapshot available.");
+    const bytes = Buffer.from(data, "base64");
+    const cipher = createDecipheriv("aes-256-gcm", getKey(this.dir, false), bytes.subarray(0, 12));
+    cipher.setAuthTag(bytes.subarray(12, 28));
+    const obj = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
+    this.id = obj.id;
+    this.entries = obj.entries;
+    return this;
+  }
+  record(entry) {
+    this.entries.push(entry);
+    this.save();
+  }
+  write(file, before, after) {
+    if (before === after) return;
+    const claude = basename(file) === ".claude.json";
+    const snapshot = claude ? (JSON.parse(before || "{}").mcpServers?.["agent-hub"] ?? null) : before;
+    const createdDirs = before === null ? missingDirectories(file) : [];
+    this.record({
+      kind: "file",
+      file,
+      claude,
+      before: snapshot,
+      original: digest(before),
+      after: digest(after),
+      installed: claude ? (JSON.parse(after).mcpServers?.["agent-hub"] ?? null) : undefined,
+      ...(createdDirs.length ? { createdDirs } : {}),
+    });
+    atomic(file, after, before);
+  }
+  commit() {
+    if (!this.entries.length) {
+      fs.rmSync(this.path, { force: true });
+      return;
+    }
+    const last = join(this.dir, "last");
+    const prior = fs.existsSync(last) ? new Transaction(this.dir).load(last) : null;
+    fs.renameSync(this.path, last);
+    prior?.discardArtifacts();
+  }
+  discardArtifacts() {
+    try {
+      if (this.entries.some((item) => item.kind === "dependencies")) {
+        const folder = join(root, ".agent-hub-stage", this.id);
+        if (/^[a-f0-9-]{36}$/.test(this.id) && fs.existsSync(folder)) {
+          checkPath(join(folder, "package.json"));
+          fs.rmSync(folder, { recursive: true, force: true });
+        }
+      }
+      for (const item of this.entries)
+        if (item.kind === "model" && item.backup === item.path + "." + this.id + ".bak") {
+          checkPath(item.backup);
+          fs.rmSync(item.backup, { force: true });
+        }
+    } catch {
+      /* A native package can remain locked until the client exits. */
+    }
+  }
+  async rollback(preview = false) {
+    const actions = [];
+    for (const item of this.entries.slice().reverse()) {
+      if (item.kind === "file") {
+        const current = read(item.file);
+        if (digest(current) === item.original) continue;
+        if (item.claude) {
+          const entry = JSON.parse(current || "{}").mcpServers?.["agent-hub"] ?? null;
+          if (isDeepStrictEqual(entry, item.before)) continue;
+          if (!isDeepStrictEqual(entry, item.installed))
+            throw new Error("Rollback paused to preserve newer Claude registration.");
+        } else if (digest(current) !== item.after)
+          throw new Error("Rollback paused to preserve newer changes in " + basename(item.file));
+        actions.push(() => {
+          if (item.claude) {
+            const cfg = JSON.parse(current || "{}");
+            if (item.before === null) delete cfg.mcpServers?.["agent-hub"];
+            else (cfg.mcpServers ??= {})["agent-hub"] = item.before;
+            if (item.original === null && digest(current) === item.after) {
+              if (read(item.file) !== current) throw new Error("Rollback conflict.");
+              fs.unlinkSync(item.file);
+              removeEmptyDirs(item.createdDirs);
+            } else atomic(item.file, JSON.stringify(cfg, null, 2) + "\n", current);
+          } else if (item.before === null) {
+            if (read(item.file) !== current) throw new Error("Rollback conflict.");
+            fs.unlinkSync(item.file);
+            removeEmptyDirs(item.createdDirs);
+          } else atomic(item.file, item.before, current);
+        });
+      } else if (item.kind === "dependencies") {
+        const stage = join(root, ".agent-hub-stage", this.id);
+        const target = join(root, "node_modules"),
+          previous = join(stage, "previous");
+        checkPath(join(stage, "package.json"));
+        if (item.existed && !fs.existsSync(previous)) continue;
+        const verify = () => {
+          checkPath(join(target, ".package-lock.json"));
+          if (fs.existsSync(target) && packageIdentity(target) !== item.installed)
+            throw new Error("Rollback paused to preserve newer dependencies.");
+        };
+        verify();
+        actions.push(() => {
+          verify();
+          if (fs.existsSync(target)) fs.renameSync(target, join(stage, "replaced"));
+          if (item.existed) fs.renameSync(previous, target);
+        });
+      } else if (item.kind === "source") {
+        if (git(["rev-parse", "HEAD"]) === item.before) continue;
+        if (
+          git(["rev-parse", "HEAD"]) !== item.after ||
+          git(["status", "--porcelain"]) !== "" ||
+          git(["branch", "--show-current"]) !== "main"
+        )
+          throw new Error("Source changed since update. Resolve local edits before rollback.");
+        actions.push(() => {
+          if (git(["reset", "--keep", item.before]) === null)
+            throw new Error("Source rollback needs attention.");
+        });
+      } else if (item.kind === "index") {
+        const { undoIndex } = await import("./indexes.js");
+        undoIndex(item, true);
+        actions.push(() => undoIndex(item, false));
+      } else if (item.kind === "model") {
+        actions.push(() => {
+          checkPath(item.path);
+          if (fs.existsSync(item.path) && hash(fs.readFileSync(item.path)) === item.after) {
+            if (item.backup) fs.renameSync(item.backup, item.path);
+            else fs.unlinkSync(item.path);
+          }
+        });
+      }
+    }
+    if (!preview) for (const action of actions) action();
+    return actions.length;
+  }
+}

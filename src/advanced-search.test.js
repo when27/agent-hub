@@ -7,6 +7,37 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "./hub-server.js";
 import { indexDatabasePath } from "./project-index.js";
+import { runSearch } from "./advanced-search.js";
+
+test("late files remain visible to hybrid, AST and LSP searches", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE files(rel_path TEXT PRIMARY KEY);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5001)
+      INSERT INTO files SELECT i || '.md' FROM n;
+    INSERT INTO files VALUES('entry.js'), ('z.js');
+    CREATE TABLE analysis AS SELECT rel_path, '[]' AS symbols, '[]' AS relations FROM files;
+    UPDATE analysis SET symbols='[{"name":"lateTarget"}]' WHERE rel_path='z.js';
+    CREATE TABLE symbols AS SELECT files.rel_path, 'late' AS name, 1 AS line, 1 AS column, NULL AS container
+      FROM files CROSS JOIN (SELECT * FROM files LIMIT 10);
+    INSERT INTO symbols VALUES('z.js','lateTarget',1,1,NULL);
+  `);
+  const ctx = {
+    db, meta: new Map([["features", '{"fts":false,"lsp":true}']]),
+    allowed: () => true, read: () => "function lateTarget() {}",
+    session: {
+      ast: { analyze: async () => ({ symbols: [{ name: "lateTarget", line: 1 }] }) },
+      lsp: { query: async docs => [...docs.keys()] },
+    },
+  };
+  assert.match(await runSearch(ctx, "hybrid_search", { query: "lateTarget" }), /^z\.js:1/);
+  assert.match(await runSearch(ctx, "get_symbol_source", { symbol: "lateTarget" }), /^z\.js:1/);
+  assert.match(await runSearch(ctx, "lsp_lookup", { path: "entry.js" }), /z\.js/);
+  ctx.allowed = file => file !== "z.js";
+  assert.doesNotMatch(await runSearch(ctx, "hybrid_search", { query: "lateTarget" }), /z\.js/);
+});
 
 async function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "hub-search-"));

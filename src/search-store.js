@@ -65,7 +65,7 @@ export function passageTokens(name, text, sections) {
   return passages;
 }
 
-export function storeAnalysis(db, plans) {
+export function storeAnalysis(db, plans, readStaged) {
   const remove = db.prepare("DELETE FROM passages WHERE rel_path = ?");
   const add = db.prepare("INSERT INTO passages(rel_path,first_line,last_line) VALUES(?,?,?)");
   const index = db.prepare("INSERT INTO terms(rowid,words) VALUES(?,?)");
@@ -79,7 +79,7 @@ export function storeAnalysis(db, plans) {
     if ("limited" in plan) flag.run(Number(plan.limited), plan.relPath);
     remove.run(plan.relPath);
     save.run(plan.relPath, JSON.stringify(plan.symbols), JSON.stringify(plan.relations), Number(plan.parsed));
-    for (const {startLine, endLine, words} of plan.passages) {
+    for (const {startLine, endLine, words} of plan.passages ?? readStaged(plan.relPath)) {
       const {lastInsertRowid} = add.run(plan.relPath, startLine, endLine);
       index.run(lastInsertRowid, words);
     }

@@ -1,0 +1,627 @@
+// Fresh-machine end-to-end check. Downloads Node.js and npm packages, so it is
+// not part of `npm test`. Never touches the real user's clients or ~/.agent-hub.
+import fs from "node:fs";
+import os from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+import { parse as parseToml } from "smol-toml";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const isWindows = process.platform === "win32";
+const RUN_TIMEOUT_MS = 30 * 60 * 1000;
+const POSIX_TOOLS = [
+  "sh", "uname", "tr", "sed", "head", "cut", "cat", "rm", "mkdir", "mktemp",
+  "mv", "dirname", "pwd", "grep", "chmod", "env", "curl", "wget", "sha256sum",
+  "shasum", "tar", "gzip", "ldd", "sysctl", "ls", "cp", "sleep",
+];
+
+function parseArguments(argv) {
+  const options = {
+    dist: join(root, "dist"),
+    existingHome: null,
+    launcher: null,
+    workDir: null,
+    powershell: false,
+    homeName: "home with space",
+  };
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    if (argument === "--help") {
+      console.log(
+        "node bin/check-fresh-install.js [--dist DIR] [--launcher PATH] [--powershell] [--home-name NAME] " +
+          "[--existing-home DIR --work-dir DIR]",
+      );
+      process.exit(0);
+    }
+    const value = () => {
+      if (index + 1 >= argv.length) throw new Error("Missing value for " + argument);
+      return argv[++index];
+    };
+    if (argument === "--dist") options.dist = resolve(value());
+    else if (argument === "--launcher") options.launcher = resolve(value());
+    else if (argument === "--existing-home") options.existingHome = resolve(value());
+    else if (argument === "--work-dir") options.workDir = resolve(value());
+    else if (argument === "--powershell") options.powershell = true;
+    else if (argument === "--home-name") options.homeName = value();
+    else throw new Error("Unknown argument: " + argument);
+  }
+  return options;
+}
+
+function shellSingleQuote(value) {
+  return "'" + String(value).replaceAll("'", "'\\''") + "'";
+}
+
+function makeCleanPath(workDir) {
+  const bin = join(workDir, "clean-path");
+  fs.mkdirSync(bin, { recursive: true });
+  const search = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin"];
+  for (const tool of POSIX_TOOLS) {
+    const target = join(bin, tool);
+    if (fs.existsSync(target)) continue;
+    for (const directory of search) {
+      const candidate = join(directory, tool);
+      if (!fs.existsSync(candidate)) continue;
+      // Use exec wrappers rather than symlinks so location- or argv[0]-sensitive shims
+      // (such as macOS /usr/bin/shasum) see their real path.
+      fs.writeFileSync(
+        target,
+        `#!/bin/sh\nexec ${shellSingleQuote(candidate)} "$@"\n`,
+        { mode: 0o755 },
+      );
+      fs.chmodSync(target, 0o755);
+      break;
+    }
+  }
+  return bin;
+}
+
+function cleanEnvironment(home, workDir, options) {
+  const temp = join(workDir, "temp");
+  fs.mkdirSync(temp, { recursive: true });
+  let env;
+  if (isWindows) {
+    const systemRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+    const localAppData = join(home, "AppData", "Local");
+    const appData = join(home, "AppData", "Roaming");
+    fs.mkdirSync(localAppData, { recursive: true });
+    fs.mkdirSync(appData, { recursive: true });
+    env = {
+      SystemRoot: systemRoot,
+      windir: systemRoot,
+      ComSpec: join(systemRoot, "System32", "cmd.exe"),
+      TEMP: temp,
+      TMP: temp,
+      USERPROFILE: home,
+      LOCALAPPDATA: localAppData,
+      APPDATA: appData,
+      PROCESSOR_ARCHITECTURE: process.env.PROCESSOR_ARCHITECTURE || "AMD64",
+      ...(process.env.PROCESSOR_ARCHITEW6432
+        ? { PROCESSOR_ARCHITEW6432: process.env.PROCESSOR_ARCHITEW6432 }
+        : {}),
+      // Every real Windows sets PATHEXT; without it PowerShell opens .exe files detached, with no output.
+      PATHEXT: ".COM;.EXE;.BAT;.CMD",
+      PATH: [
+        join(systemRoot, "System32"),
+        systemRoot,
+        join(systemRoot, "System32", "WindowsPowerShell", "v1.0"),
+      ].join(";"),
+    };
+  } else {
+    env = {
+      HOME: home,
+      TMPDIR: temp,
+      PATH: makeCleanPath(workDir),
+    };
+  }
+  if (process.env.AGENT_HUB_NODE_ARCHIVE) {
+    env.AGENT_HUB_NODE_ARCHIVE = process.env.AGENT_HUB_NODE_ARCHIVE;
+  }
+  if (options?.powershell) {
+    const payloadArchive = join(options.dist, "AgentHub-Windows.tar.gz");
+    if (!fs.existsSync(payloadArchive)) {
+      throw new Error("Payload archive not found: " + payloadArchive);
+    }
+    env.AGENT_HUB_PAYLOAD_ARCHIVE = payloadArchive;
+  }
+  return env;
+}
+
+function prepareLauncher(options, workDir) {
+  if (options.powershell) {
+    const source = options.launcher
+      ? resolve(options.launcher)
+      : join(options.dist, "install.ps1");
+    if (!fs.existsSync(source)) throw new Error("Launcher not found: " + source);
+    const folder = join(workDir, "launcher files");
+    fs.mkdirSync(folder, { recursive: true });
+    const target = join(folder, "install.ps1");
+    fs.copyFileSync(source, target);
+    const systemRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+    const powershell = join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+    if (!fs.existsSync(powershell)) throw new Error("PowerShell not found: " + powershell);
+    return {
+      command: powershell,
+      arguments: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", target],
+    };
+  }
+  if (options.launcher) {
+    const launcher = resolve(options.launcher);
+    const rootPrefix = resolve(root) + sep;
+    if (launcher === resolve(root) || launcher.startsWith(rootPrefix)) {
+      throw new Error("Copy the launcher outside the checkout before testing it.");
+    }
+    if (!fs.existsSync(launcher)) throw new Error("Launcher not found: " + launcher);
+    return launcher;
+  }
+  const folder = join(workDir, "launcher files");
+  fs.mkdirSync(folder, { recursive: true });
+  if (isWindows) {
+    const source = join(options.dist, "AgentHub.exe");
+    if (!fs.existsSync(source)) throw new Error("Launcher not found: " + source);
+    const target = join(folder, "AgentHub.exe");
+    fs.copyFileSync(source, target);
+    return target;
+  }
+  const archive = join(
+    options.dist,
+    process.platform === "darwin" ? "AgentHub-macOS.tar.gz" : "AgentHub-Linux.tar.gz",
+  );
+  if (!fs.existsSync(archive)) throw new Error("Launcher archive not found: " + archive);
+  const extracted = spawnSync("tar", ["-xzf", archive, "-C", folder], {
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  assert.equal(extracted.status, 0, "Cannot extract " + archive);
+  const launcher = join(folder, "agent-hub");
+  if (!fs.existsSync(launcher)) throw new Error("The launcher archive has no agent-hub entry.");
+  fs.chmodSync(launcher, 0o755);
+  return launcher;
+}
+
+let runCounter = 0;
+function runToFiles(workDir, command, args, options = {}) {
+  const outFile = join(workDir, `run-${++runCounter}.out`);
+  const errFile = join(workDir, `run-${runCounter}.err`);
+  const inFile = options.input !== undefined ? join(workDir, `run-${runCounter}.in`) : null;
+  if (inFile) fs.writeFileSync(inFile, options.input);
+  const outFd = fs.openSync(outFile, "w");
+  const errFd = fs.openSync(errFile, "w");
+  const inFd = inFile ? fs.openSync(inFile, "r") : null;
+  try {
+    const result = spawnSync(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: [inFd ?? "ignore", outFd, errFd],
+      windowsHide: true,
+      timeout: options.timeout ?? RUN_TIMEOUT_MS,
+      ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    return {
+      status: result.status,
+      signal: result.signal,
+      error: result.error,
+      stdout: fs.readFileSync(outFile, "utf8"),
+      stderr: fs.readFileSync(errFile, "utf8"),
+    };
+  } finally {
+    fs.closeSync(outFd);
+    fs.closeSync(errFd);
+    if (inFd !== null) fs.closeSync(inFd);
+    if (inFile) fs.rmSync(inFile, { force: true });
+  }
+}
+
+function normalizePath(value) {
+  const full = resolve(String(value));
+  return isWindows ? full.toLowerCase() : full;
+}
+
+function slashPath(value) {
+  return String(value).replaceAll("\\", "/");
+}
+
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+function snapshotFiles(base, skipNames) {
+  const result = new Map();
+  const skip = new Set(skipNames);
+  const walk = (directory) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (skip.has(entry.name)) continue;
+      const full = join(directory, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) {
+        const stat = fs.statSync(full);
+        result.set(full.slice(base.length + 1), `${stat.size}:${stat.mtimeMs}`);
+      }
+    }
+  };
+  walk(base);
+  return result;
+}
+
+function managedHookCommand(hooksFile, rootKey) {
+  const config = readJson(hooksFile);
+  const groups = Array.isArray(config.hooks?.[rootKey]) ? config.hooks[rootKey] : [];
+  for (const group of groups) {
+    if (!Array.isArray(group?.hooks)) continue;
+    for (const handler of group.hooks) {
+      if (typeof handler?.command === "string" && handler.command.includes("--agent-hub-managed")) {
+        return handler.command;
+      }
+    }
+  }
+  return null;
+}
+
+async function runFresh(options) {
+  const { home, workDir, launcher, existingHome } = options;
+  const base = join(home, ".agent-hub");
+  const appDir = join(base, "app");
+  const env = cleanEnvironment(home, workDir, options);
+  let failed = false;
+  const check = async (name, fn) => {
+    try {
+      const detail = await fn();
+      console.log("PASS " + name + (detail ? ": " + String(detail).replace(/\s+/g, " ").slice(0, 240) : ""));
+      return true;
+    } catch (error) {
+      failed = true;
+      console.log(
+        "FAIL " + name + ": " + String(error?.message || error).replace(/\s+/g, " ").slice(0, 400),
+      );
+      return false;
+    }
+  };
+  const launch = typeof launcher === "string" ? { command: launcher, arguments: [] } : launcher;
+  const runLauncher = (args, timeout = RUN_TIMEOUT_MS) =>
+    runToFiles(workDir, launch.command, [...launch.arguments, ...args], {
+      cwd: home,
+      env,
+      timeout,
+    });
+
+  if (!existingHome) {
+    fs.mkdirSync(join(home, ".codex"), { recursive: true });
+    fs.mkdirSync(join(home, ".claude"), { recursive: true });
+    const install = runLauncher(["install"]);
+    const installed = await check("launcher install exits 0", () => {
+      assert.equal(
+        install.status,
+        0,
+        `exit ${install.status}: ${install.stderr || install.stdout}`,
+      );
+    });
+    if (!installed) return true;
+  }
+
+  const runtimeManifest = readJson(join(root, "packaging", "node-runtime.json"));
+  const platformKey = isWindows ? "win" : process.platform;
+  const runtimeEntry = runtimeManifest.archives[`${platformKey}-${process.arch}`];
+  const runtimeDir = runtimeEntry
+    ? join(base, "runtime", runtimeEntry.file.replace(/\.(?:tar\.gz|zip)$/, ""))
+    : null;
+  const privateNode = runtimeDir
+    ? join(runtimeDir, isWindows ? "node.exe" : join("bin", "node"))
+    : null;
+
+  await check("private Node runtime is downloaded and verified", () => {
+    assert.ok(runtimeEntry, `no runtime archive for ${platformKey}-${process.arch}`);
+    assert.ok(fs.existsSync(privateNode), "missing " + privateNode);
+    const complete = fs.readFileSync(join(runtimeDir, ".complete"), "utf8").trim();
+    assert.equal(complete.toLowerCase(), runtimeEntry.sha256.toLowerCase());
+    if (!isWindows) assert.notEqual(fs.statSync(privateNode).mode & 0o111, 0);
+    const version = runToFiles(workDir, privateNode, ["--version"], {
+      cwd: home,
+      env,
+      timeout: 60000,
+    });
+    assert.equal(version.status, 0, version.stderr || version.stdout);
+    assert.match(version.stdout, /^v24\./);
+    return version.stdout.trim();
+  });
+
+  await check("app files, marker and terminal command are installed", () => {
+    const marker = readJson(join(appDir, ".agent-hub-package.json"));
+    const manifest = readJson(join(appDir, "package.json"));
+    assert.equal(marker.status, "complete");
+    assert.equal(marker.version, manifest.version);
+    assert.ok(fs.existsSync(join(appDir, "bin", "agent-hub.js")));
+    assert.ok(fs.existsSync(join(appDir, "node_modules", "@modelcontextprotocol", "sdk")));
+    const wrapper = join(base, "bin", isWindows ? "agent-hub.cmd" : "agent-hub");
+    assert.ok(fs.existsSync(wrapper), "missing " + wrapper);
+    if (!isWindows) assert.notEqual(fs.statSync(wrapper).mode & 0o111, 0);
+    return "version " + manifest.version;
+  });
+
+  let codexServer = null;
+  await check("Codex and Claude registrations and hooks are written", () => {
+    assert.ok(privateNode, "private Node path is known");
+    const codexConfigPath = join(home, ".codex", "config.toml");
+    const codexConfig = parseToml(fs.readFileSync(codexConfigPath, "utf8"));
+    const codex = codexConfig.mcp_servers?.["agent-hub"];
+    assert.ok(codex, "missing Codex MCP registration");
+    assert.equal(normalizePath(codex.command), normalizePath(privateNode));
+    assert.equal(
+      normalizePath(slashPath(codex.args?.[0])),
+      normalizePath(slashPath(join(appDir, "src", "server.js"))),
+    );
+    assert.equal(codex.env?.AGENT_HUB_CALLER, "codex");
+    codexServer = codex;
+    const claudeConfig = readJson(join(home, ".claude.json"));
+    const claude = claudeConfig.mcpServers?.["agent-hub"];
+    assert.ok(claude, "missing Claude MCP registration");
+    assert.equal(normalizePath(claude.command), normalizePath(privateNode));
+    assert.equal(claude.env?.AGENT_HUB_CALLER, "claude");
+    for (const path of [
+      join(home, ".codex", "hooks.json"),
+      join(home, ".claude", "settings.json"),
+    ]) {
+      assert.ok(managedHookCommand(path, "SessionStart"), "missing managed hook in " + path);
+    }
+    for (const path of [
+      join(home, ".codex", "AGENTS.md"),
+      join(home, ".claude", "CLAUDE.md"),
+    ]) {
+      assert.match(fs.readFileSync(path, "utf8"), /<!-- agent-hub:skills -->/);
+    }
+    return "Codex and Claude";
+  });
+
+  await check("MCP server written in the Codex config lists tools", async () => {
+    assert.ok(codexServer, "Codex registration is available");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const transport = new StdioClientTransport({
+      command: codexServer.command,
+      args: codexServer.args,
+      cwd: home,
+      env: { ...env, ...(codexServer.env || {}) },
+      stderr: "ignore",
+    });
+    const client = new Client({ name: "agent-hub-fresh-test", version: "1" });
+    try {
+      await client.connect(transport, { timeout: 30000 });
+      const { tools } = await client.listTools(undefined, { timeout: 30000 });
+      const names = tools.map((tool) => tool.name);
+      for (const expected of [
+        "get_skills", "find_files", "find_symbol", "semantic_search",
+        "project_index", "list_agents", "ask_panel", "ask_claude",
+      ]) {
+        assert.ok(names.includes(expected), "missing tool " + expected);
+      }
+      assert.ok(!names.includes("ask_codex"), "Codex must not be offered itself");
+      return names.length + " tools";
+    } finally {
+      await client.close().catch(() => {});
+    }
+  });
+
+  await check("written hook command runs in every available shell", async () => {
+    const codexHook = managedHookCommand(join(home, ".codex", "hooks.json"), "SessionStart");
+    assert.ok(codexHook, "missing managed Codex hook");
+    const claudeHook = managedHookCommand(join(home, ".claude", "settings.json"), "SessionStart");
+    assert.equal(claudeHook, codexHook);
+    const event = JSON.stringify({
+      hook_event_name: "SessionStart",
+      session_id: "fresh-install-test",
+      transcript_path: join(home, "transcript.jsonl"),
+    });
+    const shells = [];
+    if (isWindows) {
+      const cmd = env.ComSpec;
+      if (cmd && fs.existsSync(cmd)) {
+        shells.push({
+          name: "cmd",
+          run: () =>
+            runToFiles(workDir, cmd, ["/d", "/s", "/c", codexHook], {
+              cwd: home,
+              env,
+              input: event,
+              windowsVerbatimArguments: true,
+              timeout: 60000,
+            }),
+        });
+      }
+      const windows = env.SystemRoot;
+      const powershell = join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      if (fs.existsSync(powershell)) {
+        const encoded = Buffer.from(codexHook, "utf16le").toString("base64");
+        shells.push({
+          name: "PowerShell",
+          run: () =>
+            runToFiles(workDir, powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+              cwd: home,
+              env,
+              input: event,
+              timeout: 60000,
+            }),
+        });
+      }
+      const gitBashCandidates = [
+        process.env.ProgramFiles && join(process.env.ProgramFiles, "Git", "bin", "bash.exe"),
+        process.env["ProgramFiles(Arm)"] && join(process.env["ProgramFiles(Arm)"], "Git", "bin", "bash.exe"),
+        process.env["ProgramFiles(x86)"] && join(process.env["ProgramFiles(x86)"], "Git", "bin", "bash.exe"),
+        join(process.env.LOCALAPPDATA || "", "Programs", "Git", "bin", "bash.exe"),
+      ].filter(Boolean);
+      const bash = gitBashCandidates.find((candidate) => fs.existsSync(candidate));
+      if (bash) {
+        shells.push({
+          name: "Git Bash",
+          run: () =>
+            runToFiles(workDir, bash, ["-c", codexHook], {
+              cwd: home,
+              env,
+              input: event,
+              timeout: 60000,
+            }),
+        });
+      }
+    } else {
+      for (const [name, shell] of [
+        ["sh", "/bin/sh"],
+        ["bash", "/bin/bash"],
+        ["zsh", "/bin/zsh"],
+      ]) {
+        if (!fs.existsSync(shell)) continue;
+        shells.push({
+          name,
+          run: () =>
+            runToFiles(workDir, shell, ["-c", codexHook], {
+              cwd: home,
+              env,
+              input: event,
+              timeout: 60000,
+            }),
+        });
+      }
+    }
+    assert.ok(shells.length > 0, "no shell was found for the hook check");
+    const tested = [];
+    for (const shell of shells) {
+      const result = shell.run();
+      assert.equal(result.status, 0, `${shell.name}: ${result.stderr || result.stdout}`);
+      assert.match(result.stdout, /hookSpecificOutput/, `${shell.name} printed no skills context`);
+      tested.push(shell.name);
+    }
+    return tested.join(", ");
+  });
+
+  await check("launcher doctor reports a healthy installation", () => {
+    const result = runLauncher(["doctor", "--json"], 5 * 60 * 1000);
+    assert.ok([0, 2].includes(result.status), `exit ${result.status}: ${result.stderr || result.stdout}`);
+    const events = JSON.parse(result.stdout);
+    assert.deepEqual(events.filter((event) => event.status === "planned"), []);
+    // The saved Windows PATH comes from the registry, so a developer's own dsh is found here even though
+    // this temporary home has never opened DeepSeek Harness. That warning is correct; any other is not.
+    const warnings = events.filter((event) => event.status === "warning");
+    const unexpected = warnings.filter((event) => !event.message.startsWith("Open DeepSeek Harness once"));
+    assert.deepEqual(unexpected, []);
+    assert.equal(result.status, warnings.length ? 2 : 0);
+    return warnings.length ? "DeepSeek not opened yet" : "clean";
+  });
+
+  await check("running the launcher again changes nothing", () => {
+    const watched = [
+      join(base, "app"),
+      join(base, "bin"),
+      join(home, ".codex"),
+      join(home, ".claude"),
+    ];
+    const skipped = [
+      "node_modules", "local", "logs", "run", "locks", ".agent-hub-stage",
+    ];
+    const before = new Map();
+    for (const folder of watched) {
+      for (const [name, value] of snapshotFiles(folder, skipped)) {
+        before.set(folder + "|" + name, value);
+      }
+    }
+    const result = runLauncher(["install"], 10 * 60 * 1000);
+    assert.equal(
+      result.status,
+      0,
+      `exit ${result.status}: ${result.stderr || result.stdout}`,
+    );
+    assert.doesNotMatch(result.stdout + result.stderr, /Kept your modified/i);
+    const after = new Map();
+    for (const folder of watched) {
+      for (const [name, value] of snapshotFiles(folder, skipped)) {
+        after.set(folder + "|" + name, value);
+      }
+    }
+    assert.deepEqual(Object.fromEntries(after), Object.fromEntries(before));
+    return "no file changes";
+  });
+
+  await check("launcher uninstall removes managed integrations", () => {
+    const result = runLauncher(["uninstall"], 5 * 60 * 1000);
+    assert.equal(
+      result.status,
+      0,
+      `exit ${result.status}: ${result.stderr || result.stdout}`,
+    );
+    const codexConfigPath = join(home, ".codex", "config.toml");
+    const codexConfig = fs.existsSync(codexConfigPath) &&
+      fs.readFileSync(codexConfigPath, "utf8").trim() !== ""
+      ? parseToml(fs.readFileSync(codexConfigPath, "utf8"))
+      : {};
+    assert.equal(codexConfig.mcp_servers?.["agent-hub"], undefined);
+    const claudeConfig = readJson(join(home, ".claude.json"));
+    assert.equal(claudeConfig.mcpServers?.["agent-hub"], undefined);
+    for (const path of [
+      join(home, ".codex", "hooks.json"),
+      join(home, ".claude", "settings.json"),
+    ]) {
+      if (!fs.existsSync(path)) continue;
+      const text = fs.readFileSync(path, "utf8");
+      assert(!text.includes("--agent-hub-managed"), "managed hook remains in " + path);
+      const parsed = JSON.parse(text);
+      assert.equal(parsed["agent-hub-skills"], undefined);
+    }
+    for (const path of [
+      join(home, ".codex", "AGENTS.md"),
+      join(home, ".claude", "CLAUDE.md"),
+    ]) {
+      if (!fs.existsSync(path)) continue;
+      assert.doesNotMatch(fs.readFileSync(path, "utf8"), /<!-- agent-hub:skills -->/);
+    }
+    assert.ok(fs.existsSync(join(base, "app", "bin", "agent-hub.js")));
+    return "registrations removed";
+  });
+
+  return failed;
+}
+
+let base = null;
+try {
+  const options = parseArguments(process.argv.slice(2));
+  if (options.powershell && !isWindows) {
+    throw new Error("--powershell is only supported on Windows.");
+  }
+  let home;
+  let workDir;
+  let launcher;
+  let existingHome = false;
+  if (options.existingHome) {
+    existingHome = true;
+    home = fs.realpathSync.native(options.existingHome);
+    workDir = options.workDir ?? dirname(home);
+    launcher = prepareLauncher(options, workDir);
+  } else {
+    base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "agent-hub-fresh-")));
+    fs.mkdirSync(join(base, "temp"), { recursive: true });
+    home = join(base, options.homeName);
+    fs.mkdirSync(home, { recursive: true });
+    workDir = base;
+    launcher = prepareLauncher(options, workDir);
+  }
+  const failed = await runFresh({ ...options, home, workDir, launcher, existingHome });
+  if (failed) process.exitCode = 1;
+} catch (error) {
+  console.log("FAIL fresh install test: " + String(error?.message || error).replace(/\s+/g, " "));
+  process.exitCode = 1;
+} finally {
+  if (base) {
+    try {
+      fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 });
+    } catch {}
+  }
+}

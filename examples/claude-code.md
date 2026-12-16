@@ -1,5 +1,9 @@
 # Register agent-hub in Claude Code
 
+If you installed Agent Hub with the launcher, the manager writes this user-scope registration for you with the
+private Node.js path under `~/.agent-hub/runtime`. You do not need Node.js or npm on PATH. The manual commands below
+are for a developer checkout with Node.js 24 on PATH.
+
 Run once in a terminal (user scope, so every project gets it):
 
 ```powershell
@@ -20,12 +24,14 @@ Or add it to one project's `.mcp.json`:
 }
 ```
 
-Run `npm run setup:skills` in the hub and restart Claude Code. It then gets `get_skills`,
+Run `npm run setup:skills` in a developer checkout, or `~/.agent-hub/bin/agent-hub install --component skills` on an
+installed copy, and restart Claude Code. It then gets `get_skills`,
 `find_files`, `find_symbol`, `semantic_search`, `keyword_search`, `hybrid_search`,
 `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis`,
 `lsp_lookup`, `project_index`, `list_agents`, `ask_panel`, `ask_gemini`, `ask_deepseek`,
 `ask_antigravity` and `ask_codex`.
-Remove it with `claude mcp remove agent-hub --scope user`.
+Remove it with `claude mcp remove agent-hub --scope user`, or run `~/.agent-hub/bin/agent-hub uninstall` on an
+installed copy.
 
 Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
 or panel call except `ask_gemini`. Claude helpers also get a [skills-only](../README.md#mcp-modes)

@@ -305,14 +305,25 @@ test("with parent ignore rules, helpers report edits but cannot vouch for new fi
   assert.doesNotMatch(full, /secret/);
 });
 
-test("MCP instructions carry a short pointer while hooks carry the full guide", () => {
+test("MCP instructions carry a short pointer while hooks carry the full guide", t => {
+  const env = { ...process.env };
+  t.after(() => {
+    for (const key of ["AGENT_HUB_DEPTH", "AGENT_HUB_MODE"]) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+  });
   for (const management of [true, false]) {
+    process.env.AGENT_HUB_DEPTH = management ? "0" : "1";
+    process.env.AGENT_HUB_MODE = management ? "full" : "skills-only";
     const brief = workspaceBrief({ management });
     const full = workspaceLookupGuide({ management });
     assert.ok(brief.length < full.length / 4, `${brief.length} vs ${full.length}`);
     const tools = full.match(/\b(?:find|get|keyword|semantic|hybrid|impact|lsp)_[a-z_]+/g);
     for (const name of new Set(tools)) assert.ok(brief.includes(name), name);
     assert.equal(brief.includes("project_index"), management);
+    const context = skillContext("startup", { findFiles: true });
+    assert.ok(context.includes(full));
+    assert.equal(context.includes("allow_large"), management);
   }
-  assert.ok(skillContext("startup", { findFiles: true }).includes(workspaceLookupGuide({ management: true })));
 });

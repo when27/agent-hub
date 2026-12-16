@@ -18,6 +18,7 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 
 ## Features
 
+- **One-step installer.** Run a launcher from [Releases](https://github.com/when27/agent-hub/releases), or one PowerShell command on Windows, and it installs a private Node.js and Agent Hub under `~/.agent-hub`. No Node.js, Git or npm is needed. The launchers are unsigned; see [Install](#install) for the Windows and macOS prompts and how to check a download.
 - **Shared skills.** [One folder](skills/) gives every client short core rules and an index of skills; agents load a skill's text through [get_skills](#shared-skills) only when the task calls for it.
 - **[Project search](docs/project-search.md).** Tree-sitter, BM25, HNSW, hybrid ranking, dependency graphs and a local TypeScript language service share one project database. `find_files` searches safe relative source paths, `find_symbol` finds
   JS/TS, Python and common-language symbols with locations, and opt-in local embeddings power
@@ -42,8 +43,21 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 
 ## Commands
 
+On an installed copy, the terminal command is `~/.agent-hub/bin/agent-hub` (Windows:
+`%USERPROFILE%\.agent-hub\bin\agent-hub.cmd`). In PowerShell run
+`& "$HOME\.agent-hub\bin\agent-hub.cmd" doctor`. It runs the same manager commands as
+`node bin/updater.js` in a developer checkout.
+
+Use the [update manager](docs/update-manager.md) on Node 24+. Run `npm run manager -- gui` for the
+local browser interface, or `npm run build:manager` to build launchers under `dist/`.
+
 | Command | What it does | Uses quota? |
 | --- | --- | --- |
+| `node bin/updater.js doctor` | Check dependencies, integrations, context, indexes and restarts without applying changes | No |
+| `node bin/updater.js install` | Configure detected clients, including MCP registrations and lifecycle hooks | No |
+| `node bin/updater.js clients` / `clients install claude codex` | List agent CLIs or install chosen ones with winget or the vendor script | No |
+| `node bin/updater.js update --dry-run` | Preview a source update and local changes | No |
+| `node bin/updater.js repair` | Recover an interrupted update or reconcile the current checkout | No |
 | `node bin/hub.js list` | Shows each agent and whether it can be called | No |
 | `node bin/hub.js ask <agent> "<prompt>"` | Asks one agent and prints its answer | Yes, one call |
 | `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
@@ -60,10 +74,130 @@ example "ask Codex to run the tests" or "get a panel's opinion on this design."
 
 ## Install
 
-Tested on Windows 11 with Node 24. Do this on every computer that should run the hub; the call log,
-conversations and locks stay on each machine.
+A clean-environment install on Windows 11 x64 has been run. macOS, Linux and arm64 are covered by CI jobs that have not run yet.
+Do this on every computer that should run the hub; the call log, conversations and locks stay on each machine.
 
-### 1. Get the hub
+### Download and run (no Node.js or Git)
+
+Download a launcher from [Releases](https://github.com/when27/agent-hub/releases). No release has been published yet, so
+the download links work once the first release is published.
+
+| Your computer | Download |
+| --- | --- |
+| Windows 10 or 11, x64 or arm64 | `AgentHub.exe`, or the PowerShell command below |
+| macOS 13.5 or later | `AgentHub-macOS.tar.gz` |
+| glibc Linux, x64 or arm64 | `AgentHub-Linux.tar.gz` |
+
+System requirements:
+
+- Windows 10 or 11 on x64 or arm64.
+- macOS 13.5 or later.
+- Linux with glibc on x64 or arm64. Alpine and other musl systems are not supported.
+
+**Windows**
+
+1. Download `AgentHub.exe` and run it.
+2. Windows SmartScreen may say "Windows protected your PC" because Agent Hub is not signed with a paid certificate.
+   Click **More info**, then **Run anyway**.
+3. A small progress window downloads Node.js and installs Agent Hub. Then the browser manager opens.
+4. Choose the agents you use, the projects folder and whether to include meaning search, then click **Set up Agent Hub**.
+5. Sign in to each agent, restart the apps and approve their hook prompts.
+
+If Windows says **Smart App Control** blocked the app, there is no **Run anyway** button:
+[Windows has no exception for a single app](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003).
+Use the PowerShell route instead of turning Smart App Control off.
+
+**Windows PowerShell route**
+
+Open PowerShell from the Start menu, not as administrator, and run:
+
+```powershell
+irm https://github.com/when27/agent-hub/releases/latest/download/install.ps1 | iex
+```
+
+It installs the same files as `AgentHub.exe` and opens the same browser manager, then you continue at step 4 above. It
+uses only programs signed by Microsoft or the OpenJS Foundation (Node.js) and checks both downloads against SHA-256 values
+in the script. It has not been tested on a computer with Smart App Control switched on.
+
+**macOS**
+
+The terminal route below is the shortest, because macOS shows no warning for it. To use Finder instead:
+
+1. Download `AgentHub-macOS.tar.gz`, double-click it to expand it, then double-click `AgentHub.app`.
+2. macOS blocks the first start because Agent Hub is not signed with a paid certificate. Close the message, open
+   System Settings > Privacy & Security, scroll down, click **Open Anyway** and confirm. On macOS 13 and 14 you can
+   Control-click the app and choose **Open** instead; [macOS 15 removed that shortcut](https://developer.apple.com/news/?id=saqachfa).
+3. The browser manager opens. Progress appears as notifications and errors appear in a dialog.
+4. Choose the agents and projects folder, click **Set up Agent Hub**, then sign in, restart the apps and approve hook prompts.
+
+**macOS terminal route**
+
+Files fetched with `curl` are not quarantined by macOS, so Gatekeeper does not block them.
+
+```sh
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/AgentHub-macOS.tar.gz
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/checksums.txt
+shasum -a 256 AgentHub-macOS.tar.gz
+tar -xzf AgentHub-macOS.tar.gz -C "$HOME/Downloads"
+cd "$HOME/Downloads"
+./agent-hub
+```
+
+**Linux**
+
+```sh
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/AgentHub-Linux.tar.gz
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/checksums.txt
+sha256sum AgentHub-Linux.tar.gz
+tar -xzf AgentHub-Linux.tar.gz
+./agent-hub
+```
+
+**Check the download**
+
+Compare the printed SHA-256 with the line for that file in `checksums.txt`. On Windows PowerShell, run
+`Get-FileHash .\AgentHub.exe -Algorithm SHA256`. To read `install.ps1` before running it, download it from Releases. If [GitHub CLI](https://cli.github.com/) is installed, check the
+build provenance too:
+
+```sh
+gh attestation verify AgentHub-macOS.tar.gz --repo when27/agent-hub
+```
+
+Use the file name for your system in place of `AgentHub-macOS.tar.gz`.
+
+**What gets installed where**
+
+Everything is under your home folder, never AppData, because packaged desktop apps see a private copy of AppData.
+
+| Path | Contents |
+| --- | --- |
+| `~/.agent-hub/runtime/node-v24.24.0-<platform>-<arch>/` | Private Node.js from the official archive, SHA-256 checked |
+| `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/` and `run/` |
+| `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command; run `~/.agent-hub/bin/agent-hub doctor` |
+| `~/.agent-hub/manager/<id>/` | Update manager state and snapshots |
+
+**Offline or custom Node.js**
+
+Set `AGENT_HUB_NODE_ARCHIVE` to a local copy of the official Node.js archive to install without downloading it. Agent Hub
+checks its SHA-256 the same way. Set `AGENT_HUB_NODE` to a Node.js 24+ executable to use that Node instead of the private
+runtime; the terminal command then runs that Node.
+
+**What still needs you**
+
+- Sign in to each agent: run `claude auth login`, `codex login`, run `agy` once, or save your key on the DeepSeek
+  Harness Models page.
+- Restart the agent apps and approve their hook prompts. In Codex, open `/hooks` and trust the SessionStart hook.
+- Optionally add a Gemini API key: run `~/.agent-hub/bin/agent-hub install --component gemini`, then replace
+  `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. Keys never go in Git.
+- Optionally add meaning search: choose **Include meaning search** in the manager, or run
+  `~/.agent-hub/bin/agent-hub install --component embeddings`.
+
+### Developer checkout (needs Node.js 24 and Git)
+
+Use this route to develop Agent Hub or manage a checkout yourself. The launcher route above already installs the
+registrations and shared skill instructions for you.
+
+#### 1. Get the hub
 
 Install [Node.js](https://nodejs.org) 24+ (20.3+ works for baseline `find_files`, `find_symbol` and skills; persisted `project_index` databases with Tree-sitter AST, FTS5, code graph, HNSW and local TypeScript LSP require Node 24+) and Git, then:
 
@@ -76,7 +210,7 @@ npm ci
 `npm ci` installs the pinned Tree-sitter parser, WASM grammars, TypeScript language service, JSON-RPC runtime and ONNX/tokenizer dependencies.
 Recent npm versions may report that `onnxruntime-node`'s install script was blocked. On Windows x64 that is fine: the CPU runtime the hub uses ships in the package.
 
-### 2. Install and sign in to the agents
+#### 2. Install and sign in to the agents
 
 You only need the agents you use. The hub skips any CLI that is not on PATH.
 
@@ -98,7 +232,13 @@ You only need the agents you use. The hub skips any CLI that is not on PATH.
 - **PATH on Windows:** the hub adds the PATH saved in the registry to its own, so a CLI installed after an app
   started is still found.
 
-### 3. Register the hub in each app
+#### 3. Register the hub in each app
+
+For automatic setup, start each desired app once so its profile exists. Run
+`node bin/updater.js install --dry-run`, then `node bin/updater.js install`. Supply
+`--projects "<absolute path to projects>"` for clients that start outside your projects.
+The manager handles steps 3 and 4. Restart clients and review any hook trust prompts.
+The manual instructions below cover individual clients.
 
 Use the matching file in [examples/](examples/) and replace `<path-to-agent-hub>` with the full path to your
 clone (forward slashes work on Windows). Each registration sets `AGENT_HUB_CALLER` to that agent's name.
@@ -121,7 +261,7 @@ Codex passes only listed variables to MCP servers, so keep the `env_vars` line f
 [codex.md](examples/codex.md). Without it, depth, read-only, the edit lock and the helper
 workspace lookup root stop working through Codex.
 
-### 4. Install shared skill instructions
+#### 4. Install shared skill instructions
 
 Run `npm run setup:skills` from a trusted checkout. It installs lifecycle handlers and updates
 the marked fallback instructions for installed clients. The handlers run code from this checkout
@@ -136,19 +276,19 @@ Codex skips untrusted hooks. Review any hook prompts in the other clients too.
 | [Antigravity](https://antigravity.google/docs/rules/) | `~/.gemini/GEMINI.md` |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/agent-instructions/README.md) | `~/.dsh/AGENTS.md` |
 
-### 5. Add the Gemini key (optional)
+#### 5. Add the Gemini key (optional)
 
 Run `npm run setup:gemini` and replace `GEMINI_API_KEY` in the new `local/.env`. Keys never go in Git.
 See [Gemini API reader](#gemini-api-reader).
 
-### 6. Set up local embeddings (optional)
+#### 6. Set up local embeddings (optional)
 
 Run `npm run setup:embeddings` once to download and verify the local MiniLM model (`Xenova/all-MiniLM-L6-v2`)
 for `semantic_search` and semantic hybrid ranking. See [local model setup](examples/local-embeddings.md) for
 checksums and offline installation. Without it, baseline lookup, Tree-sitter AST, BM25 keyword search,
 code graph and TypeScript LSP still work offline.
 
-### 7. Restart and check
+#### 7. Restart and check
 
 Restart every app you registered: each one starts its own copy of the hub when it starts, and loads new
 hub code only then. Then:
@@ -162,13 +302,19 @@ npm run smoke -- --quick
 `list` should show every installed agent as callable. `npm test` is free. The quick smoke test makes about 13
 short real calls with all four agents.
 
-### 8. Index your projects (optional)
+#### 8. Index your projects (optional)
 
 The indexed search tools need one index per project. With the hooks from step 4 installed, each agent checks this at the
 start of a conversation about a project. If the project has no index, the agent asks before your first request
 whether to index it with meaning search (needs step 6), without it, or not at all. It asks once per project in a
 conversation, not after a resume or compaction, and helpers never ask. A "no" lasts for that conversation. This is
 an instruction to the agent, so a model can occasionally miss it.
+
+If a scan finds more than 10,000 eligible files, the hub pauses before saving changes. The agent asks
+whether to proceed. Approval applies to that project's saved index and future refreshes. Declining
+leaves any existing index intact. Large projects can take more time, memory and disk space, especially
+with embeddings enabled. See [large projects](docs/project-search.md#large-projects) for the approval
+and retry steps.
 
 To index without waiting for the question, ask the agent to run this in a session started in the project's folder:
 
@@ -179,16 +325,21 @@ project_index {"action":"activate","path":".","embeddings":true}
 Leave out `embeddings` if you skipped step 6. Later sessions started in that folder open the index on their first
 indexed search. See [Project search](docs/project-search.md).
 
-### Upgrading
+## Upgrading
 
-When pulling new updates (such as the project search, AST, graph, FTS5, HNSW and LSP tools):
+**Installed copy:** download the new launcher from [Releases](https://github.com/when27/agent-hub/releases) and run it,
+or run the Windows PowerShell command from [Install](#install) again. It updates `~/.agent-hub/app` file by file and keeps your settings, local files, models and indexes. Modified
+`agents.config.json` and files under `skills/` are kept. When their shipped content changed, the new version is saved
+beside them as `<name>.new`. Other modified shipped files are repaired after your copy is saved under
+`~/.agent-hub/app/local/replaced/<old version>/`. To check for a release, run `~/.agent-hub/bin/agent-hub check`;
+updating an installed copy does not change it without a new launcher. No release has been published yet, so the check
+reports "No published release yet".
 
-1. Run `npm ci` in `agent-hub` on Node 24+ to install pinned dependencies (`web-tree-sitter`, `tree-sitter-wasms`, `typescript`, `vscode-jsonrpc`, `onnxruntime-node`).
-2. Run `npm run setup:embeddings` (optional) if you want local neural embeddings.
-3. Run `npm run setup:skills` to refresh the global instruction blocks and hook registrations across installed clients.
-4. For Codex, ensure `AGENT_HUB_WORKSPACE_ROOT` and `AGENT_HUB_STATE_DIR` are in `env_vars` (see [examples/codex.md](examples/codex.md)).
-5. Fully quit and reopen every registered client. Closing the window can leave an app, and the old hub it started, running in the background: on Windows, also quit it from the system tray or Task Manager. To check, ask the agent to run `project_index {"action":"refresh"}` with a project active: the current version answers "rescanned N files".
-6. Index each project once (see [step 8](#8-index-your-projects-optional)). Later sessions started in that project's folder open its index on their first indexed search. Existing indexes are kept and updated.
+**Developer checkout:** run `node bin/updater.js update` from a trusted checkout. The manager can fast-forward a clean
+`main` branch from the official origin. For local changes or a checkout you pulled yourself, use
+`node bin/updater.js update --local`. Run `node bin/updater.js doctor` afterward. Restart clients listed in the report,
+including any running in the system tray. Older servers without heartbeat support need a one-time restart. See
+[recovery and rollback](docs/update-manager.md#recovery).
 
 ## Using it
 
@@ -259,9 +410,11 @@ every recipient, including the paid Gemini reader, so keep them suitable for sha
 | [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | SessionStart: startup, resume and `compact` each get their own header |
 | [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart, and PreInvocation after a detected checkpoint (treated as compaction) |
 | DeepSeek Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` | Required runtime context refreshed at prompt assembly and request admission |
+| DeepSeek headless and ACP | `~/.dsh/profiles/{headless,acp}/cordis.patch.yml` | Runtime reminders during hub helper calls only |
 
-After compaction the header changes to `[agent-hub skills] Context was compacted.` and tells the
-agent that skill text it loaded is gone and to reload the skills its summary lists.
+After compaction, Codex, Claude Code and Antigravity receive the header
+`[agent-hub skills] Context was compacted.` and a reminder to reload skills listed in the summary.
+DeepSeek Desktop refreshes its context on each request and keeps its own header.
 
 Inside a helper the hub started (`AGENT_HUB_DEPTH` above zero), the helper's own startup and resume
 hooks stay quiet, because its prompt already carries the index; after compaction, it still gets the
@@ -281,13 +434,15 @@ call, run this in PowerShell:
 
 #### Verify startup and compaction
 
-1. Start a new conversation. Ask the client to quote the lifecycle marker and list the skill index
-   from its initial context without using tools, files, or MCP. Expect
-   `[agent-hub skills] Core rules and skill index.` and the current index, but no skill text.
+1. Start a new conversation. Ask the client to quote its lifecycle marker, list the skill index
+   and explain when a large index needs approval without using tools or reading files.
+   Expect the core rules and skill index, plus a separate approval step above 10,000 eligible files.
+   DeepSeek Desktop's header includes `refreshed on every request`.
 2. Change a skill's `description.txt` by adding a unique, harmless word outside the chat. Keep the
    word private from the conversation. Trigger compaction in the same session.
 3. Ask for that skill's index line verbatim without tools or file reads. Expect the new word and the
-   `Context was compacted` header. Remove the test word afterward.
+   `Context was compacted` header on event-based clients. On DeepSeek Desktop, expect the new word
+   on the next request. Remove the test word afterward.
 4. Ask a non-coding question and check that the agent does not load `programming-principles`; then
    ask for a small code edit and check that it loads it before the first edit.
 
@@ -368,8 +523,8 @@ changing those rules or adding files there.
 `find_files` searches an in-memory index of safe **relative source file paths**. `find_symbol`
 extracts bounded symbol metadata with 1-based `line:column` locations for JS/TS, Python, Go, Rust,
 Java/Kotlin/Scala, C#, C/C++, Ruby, PHP, Swift, Dart and other common languages. Both return compact
-text and never source contents. They are lazily built and bounded (5000 files, 20000 directory entries,
-depth 12, an output character cap, and a symbol-per-file cap).
+text and never source contents. Baseline searches run without creating a persistent index.
+Output, directory depth and per-file analysis remain bounded.
 
 On a full MCP connection, `project_index` manages a central persisted SQLite cache per canonical
 project root under `local/indexes/<hash>/index.sqlite` (or under `AGENT_HUB_STATE_DIR` when set). Only
@@ -392,8 +547,8 @@ Local neural embeddings are **opt-in** via `project_index` `activate` or `refres
 API; file-level and line-range chunk vectors are normalized again, stored in SQLite and ranked by
 cosine similarity. Helpers can query an already built index for their exact assigned root but cannot
 activate, refresh or manage projects. The `node:sqlite` module is loaded lazily only when a persisted
-project index is used, so baseline lookup tools still work on Node 20. The default vector budget is
-6,000 per project. Files beyond it stay in every other search, and `status`, `semantic_search` and `hybrid_search` say how many have no vectors. Semantic search compares the query against stored vectors in memory. It is best
+project index is used, so baseline lookup tools still work on Node 20. The index has no default
+project-wide vector cap. Semantic search compares the query against stored vectors in memory. It is best
 suited to focused projects. Activated projects use Tree-sitter for supported languages. Baseline and unsupported languages use pattern-based extraction and may miss complex declarations.
 
 The following parameters apply to `find_files`.
@@ -426,7 +581,10 @@ refresh). `refresh: true` clears that cache and rescans from scratch. If the roo
 changes identity, or becomes unreadable, `find_files` fails closed with an error instead of
 returning stale paths.
 
-A compact `[agent-hub workspace tools]` guide (listing all tools, benefits, and when/how to use them) is automatically injected into helper prompts (both edit and read-only modes, even when `includeSharedSkills` is disabled), lifecycle hooks (startup, resume, and compaction across Codex, Claude Code, and Antigravity checkpoints), and DeepSeek Desktop runtime context (`dsh/skills.js`), with an [indexing question](#8-index-your-projects-optional) for projects that have no index, and with a short pointer in MCP `instructions` and a one-line reminder from `npm run setup:skills`. Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
+The [workspace guide](docs/project-search.md#context-injection) reaches clients through lifecycle hooks
+and DeepSeek's runtime context. Full connections receive the indexing and approval instructions.
+Delegated CLI helpers get the lookup guide for their assigned folder, even with shared skills disabled.
+Standalone `skills-only` MCP connections and the paid `ask_gemini` reader expose no workspace tools.
 
 ### From your agent
 
@@ -442,7 +600,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports and the possible effects of a change. |
 | `get_symbol_source` | Return bounded source for a live declaration by `symbol` and optional `path` (all 11 lookup tools work in read-only mode and for workers). |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
-| `project_index` | Full connections only: `status`, `list`, `activate` (optional relative `path`), `refresh` (activate and refresh optionally set `features` and `embeddings`), `deactivate`. |
+| `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
 | `list_agents` | Shows who can be called from here, and why not |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
@@ -821,14 +979,29 @@ Environment variables:
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
+| `AGENT_HUB_NODE_ARCHIVE` | you, launchers | Path to a local copy of the official Node.js archive for offline installation. The same SHA-256 check applies |
+| `AGENT_HUB_PAYLOAD_ARCHIVE` | you, `install.ps1` | Path to a local copy of `AgentHub-Windows.tar.gz` from the same release, for offline installation with PowerShell. The same SHA-256 check applies |
+| `AGENT_HUB_NODE` | you, launchers, tests | Path or command for a Node.js 24+ executable to use instead of the private runtime. `install.ps1` itself always runs the private runtime. If it points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
+| `AGENT_HUB_ROOT` | you, launchers, tests | Path to a developer checkout. The launcher runs that checkout in checkout mode instead of installing the app |
 
 ## Removing it
+
+**Installed copy:** run `~/.agent-hub/bin/agent-hub uninstall` (on Windows,
+`%USERPROFILE%\.agent-hub\bin\agent-hub.cmd uninstall`) to remove managed integrations. Then delete
+`~/.agent-hub` to remove the private Node.js, app files, logs, manager state, models, indexes and the local Gemini
+key in `~/.agent-hub/app/local/`. Remove any PATH entry you added yourself. Your projects are not touched. Agent apps
+stay installed; remove them with their own uninstallers.
+
+**Developer checkout:** preview with `node bin/updater.js uninstall --dry-run`, then use
+`node bin/updater.js uninstall` to remove managed integrations while keeping the checkout, models, local
+configuration and indexes. For manual cleanup follow the steps below.
 
 Remove the block between `<!-- agent-hub:skills -->` and `<!-- /agent-hub:skills -->`
 from each [global instruction file](#4-install-shared-skill-instructions).
 In the [lifecycle files](#shared-skills), remove only the SessionStart handlers pointing at
 `bin/skill-hook.js` for Codex and Claude, the `agent-hub-skills` group for Antigravity,
-and the marked `# agent-hub:skills` through `# /agent-hub:skills` block for DeepSeek.
+and the marked `# agent-hub:skills` through `# /agent-hub:skills` block in each DeepSeek profile.
+Restore `[]` if a profile has no other patches.
 
 | App | Remove with |
 | --- | --- |
@@ -838,7 +1011,8 @@ and the marked `# agent-hub:skills` through `# /agent-hub:skills` block for Deep
 | DeepSeek Harness | delete the `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` |
 
 Restart the app afterwards. Project indexes and the embedding model stay in the hub's `local/indexes/` and
-`local/models/`; delete those folders to remove them.
+`local/models/` (or `~/.agent-hub/app/local/indexes/` and `~/.agent-hub/app/local/models/` on an installed copy);
+delete those folders to remove them.
 
 ## Project layout
 
@@ -852,7 +1026,7 @@ Restart the app afterwards. Project indexes and the embedding model stay in the 
 | `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
 | `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
 | `src/skills.js`, `bin/setup-skills.js` | Skill reader and client instruction installer |
-| `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js` | Lifecycle handlers and shared context |
+| `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js`, `dsh/helper-skills.js` | Lifecycle handlers and shared context |
 | `src/runner.js` | One call: checks, locks, running the helper, logging |
 | `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
 | `src/protocols.js` | Each agent's worker protocol |
@@ -863,6 +1037,12 @@ Restart the app afterwards. Project indexes and the embedding model stay in the 
 | `src/gemini*.js` | The Gemini reader and its budget |
 | `bin/hub.js` | Terminal CLI (`list`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js`, `bin/benchmark-search.js` | Smoke test, dashboard, Gemini setup, vector search benchmark |
+| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
+| `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
+| `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
+| `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
+| `.github/workflows/` | Manager CI checks and the [draft release workflow](docs/update-manager.md#publish-a-release) |
+| `dist/` | Built launchers and `checksums.txt` (not in Git) |
 | `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
@@ -872,6 +1052,16 @@ Restart the app afterwards. Project indexes and the embedding model stay in the 
 
 ## Known gaps
 
+- **Unsigned launchers.** The launchers are not signed with a paid code-signing certificate and macOS bundles are not
+  notarized. Windows SmartScreen and macOS Gatekeeper show warnings; check `checksums.txt` and `gh attestation verify`
+  before running a download. Windows 11 Smart App Control blocks `AgentHub.exe` outright; the PowerShell route avoids
+  unsigned programs but has not been tested with Smart App Control switched on.
+- **Fresh-install coverage.** A clean-environment install on Windows 11 x64 has been run. macOS, Linux and arm64 are
+  covered by CI jobs that have not run yet.
+- **Apostrophes in Windows home folders.** If the path to your home folder contains an apostrophe, such as
+  `C:\Users\O'Brien`, the skill hooks fail in cmd and PowerShell; everything else works. The same applies to a path with
+  spaces on a drive where Windows short (8.3) file names are turned off. `doctor` warns about it. To fix it,
+  install Node.js 24+ and run `agent-hub install --node "C:\Program Files\nodejs\node.exe"` once; the choice is saved.
 - **Your own agent.** The edit lock covers hub calls only, not the agent you chat with editing the same folder.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).

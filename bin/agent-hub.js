@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (
+  [
+    "install",
+    "update",
+    "doctor",
+    "repair",
+    "uninstall",
+    "rollback",
+    "check",
+    "notifications",
+    "clients",
+    "gui",
+    "--help",
+  ].includes(args[0])
+) {
+  const { main } = await import("./updater.js");
+  await main(args);
+} else await import("./hub.js");

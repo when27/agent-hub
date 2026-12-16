@@ -24,9 +24,23 @@ project_index {"action":"deactivate"}
 
 An index that already exists for the server's startup folder opens by itself on the first indexed search, `semantic_search` or `refresh`, with its saved settings. The hub never creates an index this way, and it stops opening one for the connection once you call `activate` (even if that fails) or `deactivate`. To reopen a subfolder's index, use `project_index {"action":"activate","path":"agent-hub"}`. An active folder is local to the MCP connection. The stored project configuration and index can be reused by another connection. Activating another folder closes the previous database. Deactivation keeps the files on disk. It does not stop other connections. It also leaves baseline `find_files` and `find_symbol` available at the startup root.
 
+## Large projects
+
+The first 10,000 eligible files need no extra approval. At file 10,001, a scan pauses before creating or changing the saved index. Ignore rules and private-file exclusions still apply. Ask the user whether to proceed and wait for an explicit yes. A no leaves the saved index unchanged.
+
+For a new project, a yes to the initial indexing question only authorizes the first scan. The size warning requires a separate answer. If nobody can answer, stop the scan.
+
+After approval, repeat the original `project_index` action with `"allow_large":true`, keeping the same project, features and embedding choice. If an automatic refresh triggered the warning, run the refresh below.
+
+```text
+project_index {"action":"refresh","allow_large":true}
+```
+
+If a search raised the warning, retry the search after the refresh succeeds. Lookup tools do not accept `allow_large`. Only a full connection can grant approval. The hub saves it in the project's SQLite metadata and displays it in `status`. Future refreshes of the same project reuse it. The tradeoff is higher memory, disk and processing costs, particularly with embeddings enabled. Per-file limits, depth checks, and query response limits still apply.
+
 ## Project settings
 
-Pass a partial `features` object on `activate` or `refresh`. Use the separate top-level `embeddings` switch for local inference. The settings are saved in SQLite. A fresh project's defaults are below.
+Pass a partial `features` object on `activate` or `refresh`. Both `embeddings` and `allow_large` are top-level arguments outside `features`. The settings are saved in SQLite. A fresh project's defaults are below.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -36,6 +50,7 @@ Pass a partial `features` object on `activate` or `refresh`. Use the separate to
 | `lsp` | false | Enable local JS and TS language requests. Starts on first use. |
 | `hnsw` | `"auto"` | Use approximate vector search at 512 vectors and above. `"on"` forces it, `"off"` uses exact cosine scoring. |
 | `embeddings` | false unless the environment opts in | Generate vectors for changed files and code ranges with local MiniLM. Disabling generation leaves reusable unchanged vectors on disk. |
+| `allow_large` | false | After the user approves, set to true on `activate` or `refresh`. Omit it on later calls to reuse saved approval. |
 
 For path, symbol and keyword lookup without local model inference on a new project, omit `embeddings`. For deterministic comparisons use `{"action":"refresh","features":{"hnsw":"off"}}`. Feature switches do not download code, models or grammars.
 
@@ -68,20 +83,21 @@ The eight advanced tools require a persisted index, which a full connection open
 
 Agent Hub injects one full `[agent-hub workspace tools]` guide (listing all tools, arguments, benefits, and when/how to use them) alongside the shared skills index, and a short pointer elsewhere:
 
-* **Lifecycle hooks and runtime:** Injected on startup, resume and compaction for Codex (`SessionStart`), Claude Code (`SessionStart`), Antigravity (`SessionStart` and `PreInvocation` checkpoint detection), and on every request for DeepSeek Desktop (`dsh/skills.js`).
-* **Indexing question:** At startup (Codex, Claude Code, Antigravity) and in DeepSeek Desktop's context, the agent is told to run `project_index {"action":"list"}` before the first request about a project and, if that project is not indexed, to ask whether to index it with meaning search, without it, or not at all. The hook leaves this out when the folder it runs in already has an index. Antigravity and DeepSeek run it in their own folder, so there the agent's check decides. It is never sent on resume or compaction, or to helpers and skills-only connections. The wording is `indexQuestionGuide` in `src/skill-context.js`.
-* **Helper prompts:** The full guide is prepended to delegated helper prompts (both edit and read-only modes).
-* **MCP instructions:** A short pointer names the tools, so a session with hooks does not get the full guide twice. A client without trusted hooks relies on this pointer and each tool's own description.
-* **Independent of shared skills:** Delegated helpers and compaction hooks still receive the workspace tools guide scoped to their assigned workspace even when `includeSharedSkills` is disabled (`AGENT_HUB_SHARED_SKILLS=0`).
-* **Fallback instructions:** `npm run setup:skills` writes a one-line `### Workspace search tools` reminder into the managed `<!-- agent-hub:skills -->` block of `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md` and `~/.dsh/AGENTS.md`.
+* **Codex and Claude Code** receive the guide through `SessionStart` at startup, resume and compaction.
+* **Antigravity** receives the guide through `SessionStart` and once per completed checkpoint detected by `PreInvocation`.
+* **DeepSeek Desktop** refreshes the guide on each request through `dsh/skills.js`. Headless and ACP use [a separate helper provider](../examples/deepseek-harness.md#verify-context-injection) during delegated calls.
+* **First use** on a full connection prompts the agent to check `project_index {"action":"list"}` and ask whether to index an unindexed project with embeddings, without embeddings, or skip it. The startup hook omits this question when its folder already has an index. Resume and compaction events omit it too. DeepSeek Desktop repeats the instruction on each request, with a reminder to ask only once per project per conversation.
+* **Large-project approval** stays in the full guide on startup, resume and compaction, including for existing indexes that grow beyond 10,000 eligible files. The hub pauses the scan and the agent asks the user [whether to proceed](#large-projects).
+* **Helpers** get the lookup guide for their assigned folder in both edit and read-only prompts. With shared skills disabled, the workspace guidance still applies. Helpers have no index management tools.
+* **Fallbacks** include a short MCP pointer and the managed `<!-- agent-hub:skills -->` block written by `npm run setup:skills` in `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md` and `~/.dsh/AGENTS.md`. The block includes the approval rule for full connections.
 * **Excluded scopes:** On MCP `instructions` and tool registration, standalone `AGENT_HUB_MODE=skills-only` connections (depth 0) and the paid `ask_gemini` API reader expose no workspace tools or hints. (Note: client-side lifecycle hooks and global instruction files run in the client's environment, so they tell the agent to use only the workspace tools its connection actually lists.)
 
 ## Search and ranking
 
 * **Keyword search** splits identifiers such as `refreshWorkerPool` into words and retains the whole identifier. Up to 24 query tokens enter the FTS expression as hex digests. Punctuation cannot inject FTS operators. No quoted phrase, regex or prefix syntax is supported. BM25 considers the best 512 passages and keeps the best location per file. AST passages are preferred. Other files use 48-line windows. Each file contributes at most 256 passages and 32,768 tokens.
-* **Hybrid search** combines keyword, symbol and available semantic results. Each path contributes once per method. A path at rank r adds 1/(60+r) to its fused score. The displayed range comes from the first contributing method in keyword, symbol, semantic order. Symbol candidates are bounded to 50,000 rows, score qualified `Class.method` names deterministically, and filter allowed paths before taking the top 512 hits. A failed model leaves lexical and symbol results available.
-* **HNSW** builds a hierarchical small-world graph over normalized vectors. The upper layers use greedy descent. The base layer uses a beam of at least 112 candidates or eight times the requested result count. The highest-scoring candidate for each path wins. Approximation can miss a neighbor. Use exact mode for completeness or tiny projects. The graph is built on first semantic use. A full client can save the topology in SQLite. Workers may build in memory but never write it. A fingerprint of ordered vectors protects against stale topology. Changed vectors cause a rebuild on demand. This implementation still loads the bounded vectors into memory.
-* **Vector budgets** default to 6,000 vectors per project and up to 160 code chunks per file plus a file-level vector. Very large files and projects may have partial coverage. Files are embedded in path order, so those past the budget have no vectors: `status`, `semantic_search` and `hybrid_search` report how many, and file, symbol, keyword and graph search still cover them. The MiniLM input window is 256 tokens. A range describes the source unit, even when only part of its text was encoded. Activate a smaller subfolder for better coverage.
+* **Hybrid search** combines keyword, symbol and available semantic results. Each path contributes once per method. A path at rank r adds 1/(60+r) to its fused score. The displayed range comes from the first contributing method in keyword, symbol, semantic order. Symbol candidates span the entire index, score qualified `Class.method` names deterministically, and filter allowed paths before taking the top 512 hits. A failed model leaves lexical and symbol results available.
+* **HNSW** builds a hierarchical small-world graph over normalized vectors. The upper layers use greedy descent. The base layer uses a beam of at least 112 candidates or eight times the requested result count. The highest-scoring candidate for each path wins. Approximation can miss a neighbor. Use exact mode for completeness or tiny projects. The graph is built on first semantic use. A full client can save the topology in SQLite. Workers may build in memory but never write it. A fingerprint of ordered vectors protects against stale topology. Changed vectors cause a rebuild on demand. This implementation still loads the stored vectors into memory.
+* **Vector coverage** has no default project-wide cap. The hub embeds up to 256 chunks per file plus a file-level vector. The MiniLM input window is 256 tokens. A range describes the source unit, even when only part of its text was encoded.
 * **"Truncated" in `status`** names what is missing: files the scan never reached, files over a per-file limit (only partly indexed), or files without vectors. Search results carry the same notes. Any per-file limit sets the second one, so keyword or symbol search can show it when only vectors were cut short.
 * **File names** that suggest credentials are left out of every search, so no result is not proof that a file does not exist. Code files whose names contain `password`, such as `PasswordInput.tsx`, are the exception: local search includes them, while the paid Gemini reader still skips them.
 
@@ -98,7 +114,7 @@ The hub runs an in-process JSON-RPC client and a small LSP server backed by Type
 
 ## Storage, privacy and recovery
 
-The hub stores databases at `<state>/local/indexes/<canonical-root-hash>/index.sqlite`. State defaults to Agent Hub and can be overridden by `AGENT_HUB_STATE_DIR`. The full index allows up to 8,000 syntax relationships per file and 128 MiB of staged FTS postings per refresh. For larger workloads, activate a smaller subproject. The first full activation after upgrade adds tables and rebuilds affected metadata. Existing SQLite files are reused. Changes commit in the same transaction as file metadata.
+The hub stores databases at `<state>/local/indexes/<canonical-root-hash>/index.sqlite`. State defaults to Agent Hub and can be overridden by `AGENT_HUB_STATE_DIR`. The full index allows up to 8,000 syntax relationships per file and stages up to 128 MiB of FTS postings in memory. Additional token digests spill to a temporary SQLite table during the refresh. The first full activation after upgrade adds tables and rebuilds affected metadata. Existing SQLite files are reused. Changes commit in the same transaction as file metadata.
 
 | Table | Contents |
 | --- | --- |

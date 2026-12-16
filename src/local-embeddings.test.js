@@ -2,12 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { files, modelDir, verifyModelFile } from "./embedding-model.js";
-import { embedTexts, releaseEmbeddings } from "./local-embeddings.js";
+import { embedTexts, nativeFailureMessage, releaseEmbeddings, vcRedistUrl } from "./local-embeddings.js";
 
 test("bad model bytes and invalid text input are rejected before inference", async () => {
   assert.throws(() => verifyModelFile("tokenizer.json", Buffer.from("{}")), /checksum/);
   await assert.rejects(embedTexts([null]), TypeError);
   assert.deepEqual(await embedTexts([]), []);
+  assert.equal(vcRedistUrl("arm64"), "https://aka.ms/vc14/vc_redist.arm64.exe");
+  assert.equal(vcRedistUrl("x64"), "https://aka.ms/vc14/vc_redist.x64.exe");
+  assert.match(nativeFailureMessage("onnxruntime-node", "win32", "x64"), /Visual C\+\+ Redistributable/);
+  assert(nativeFailureMessage("onnxruntime-node", "linux", "x64").includes("onnxruntime-node"));
 });
 
 const installed = Object.keys(files).every(name => existsSync(modelDir + name));

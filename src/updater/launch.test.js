@@ -1,0 +1,135 @@
+// Runs packaging/launch.sh for real with a stand-in Node archive: /bin/sh on macOS and Linux,
+// and the dash that ships with Git on Windows (dash is /bin/sh on Debian and Ubuntu).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import { delimiter, join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { root } from "./platform.js";
+
+const windows = process.platform === "win32";
+const archiveFolder = "node-v24.24.0-linux-x64";
+
+function findShell() {
+  if (!windows) return { shell: "/bin/sh", tools: [] };
+  const folders = [process.env.ProgramFiles, process.env["ProgramFiles(Arm)"], join(process.env.LOCALAPPDATA || "", "Programs")]
+    .filter(Boolean)
+    .map((folder) => join(folder, "Git", "usr", "bin"));
+  const tools = folders.find((folder) => fs.existsSync(join(folder, "dash.exe")));
+  return tools ? { shell: join(tools, "dash.exe"), tools: [tools] } : null;
+}
+const posix = findShell();
+
+// Stands in for Node: reports a version, "installs" the app, then prints the manager's arguments.
+const fakeNode = `#!/bin/sh
+case "$1" in
+  --version) echo v24.24.0 ;;
+  *bootstrap.mjs) mkdir -p "$HOME/.agent-hub/app/bin"; : > "$HOME/.agent-hub/app/bin/updater.js" ;;
+  *) shift; for argument in "$@"; do printf '<%s>\\n' "$argument"; done ;;
+esac
+`;
+const fakeUname = `#!/bin/sh
+case "\${1:-}" in -m) echo x86_64 ;; *) echo Linux ;; esac
+`;
+
+function writeScript(file, text) {
+  fs.writeFileSync(file, text);
+  fs.chmodSync(file, 0o755);
+}
+
+function makeFixture(t) {
+  const base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "hub launch ")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 }));
+  const home = join(base, "home with 'quote");
+  const payload = join(base, "launcher files", "payload");
+  const tools = join(base, "fake tools");
+  const nodeBin = join(base, "staging", archiveFolder, "bin");
+  for (const folder of [home, payload, tools, nodeBin]) fs.mkdirSync(folder, { recursive: true });
+  writeScript(join(nodeBin, "node"), fakeNode);
+  writeScript(join(tools, "uname"), fakeUname);
+  const launcher = join(base, "launcher files", "agent-hub");
+  writeScript(launcher, fs.readFileSync(join(root, "packaging", "launch.sh"), "utf8").replaceAll("\r\n", "\n"));
+
+  const env = { ...process.env, HOME: home, TMPDIR: base };
+  for (const key of Object.keys(env)) if (key.startsWith("AGENT_HUB_") || key.toUpperCase() === "PATH") delete env[key];
+  env.PATH = [tools, ...posix.tools, process.env.PATH].join(delimiter);
+  const archive = join(base, "node archive.tar.gz");
+  const packed = spawnSync(posix.shell, ["-c", 'tar -czf - "$1" > "../$2"', "sh", archiveFolder, "node archive.tar.gz"], {
+    cwd: join(base, "staging"), env, windowsHide: true, encoding: "utf8",
+  });
+  assert.equal(packed.status, 0, packed.stderr);
+  env.AGENT_HUB_NODE_ARCHIVE = archive;
+  const writeManifest = (sha256) => fs.writeFileSync(join(payload, "node-runtime.json"), JSON.stringify({
+    version: "24.24.0",
+    archives: {
+      "darwin-arm64": { file: "node-v24.24.0-darwin-arm64.tar.gz", sha256: "0".repeat(64) },
+      "linux-x64": { file: archiveFolder + ".tar.gz", sha256 },
+    },
+  }, null, 2));
+  writeManifest(createHash("sha256").update(fs.readFileSync(archive)).digest("hex"));
+  for (const name of ["bootstrap.mjs", "agent-hub.json.gz"]) fs.writeFileSync(join(payload, name), "");
+
+  const runtime = join(home, ".agent-hub", "runtime");
+  const start = (args) => new Promise((resolve, reject) => {
+    const child = spawn(posix.shell, [launcher, ...args], {
+      cwd: base, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120000,
+    });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (data) => (stdout += data));
+    child.stderr.on("data", (data) => (stderr += data));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  const assertOnlyRuntime = () => assert.deepEqual(fs.readdirSync(runtime), [archiveFolder]);
+  return { home, runtime, start, writeManifest, assertOnlyRuntime };
+}
+
+const options = { skip: posix ? false : "Git for Windows with dash is not installed" };
+
+test("launch.sh installs its runtime once and passes arguments through unchanged", options, async (t) => {
+  const { start, assertOnlyRuntime } = makeFixture(t);
+  const first = await start(["install", "two words", "a'b\"c", "$HOME", ""]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout, "<install>\n<two words>\n<a'b\"c>\n<$HOME>\n<>\n");
+  assert.match(first.stderr, /Verifying Node\.js/);
+  assertOnlyRuntime();
+
+  const second = await start([]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout, "<gui>\n");
+  assert.doesNotMatch(second.stderr, /Verifying Node\.js/);
+  assertOnlyRuntime();
+});
+
+test("launch.sh started several times at once installs one runtime and leaves no lock", options, async (t) => {
+  const { start, assertOnlyRuntime } = makeFixture(t);
+  const results = await Promise.all([start(["one"]), start(["two"]), start(["three"])]);
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  assert.equal(results.filter((result) => /Extracting Node\.js/.test(result.stderr)).length, 1);
+  assertOnlyRuntime();
+});
+
+test("launch.sh recovers from a launcher that was killed half-way", options, async (t) => {
+  const { runtime, start, assertOnlyRuntime } = makeFixture(t);
+  fs.mkdirSync(join(runtime, ".install.lock"), { recursive: true });
+  fs.writeFileSync(join(runtime, ".install.lock", "pid"), "999999999\n");
+  fs.mkdirSync(join(runtime, "tmp.killed", archiveFolder), { recursive: true });
+  fs.mkdirSync(join(runtime, archiveFolder, "bin"), { recursive: true });
+  fs.writeFileSync(join(runtime, archiveFolder, "bin", "node"), "half a download");
+  const result = await start(["doctor"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "<doctor>\n");
+  assertOnlyRuntime();
+});
+
+test("launch.sh refuses a Node archive with the wrong checksum", options, async (t) => {
+  const { home, runtime, start, writeManifest } = makeFixture(t);
+  writeManifest("f".repeat(64));
+  const result = await start(["install"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /checksum did not match/);
+  assert.deepEqual(fs.readdirSync(runtime), []);
+  assert.equal(fs.existsSync(join(home, ".agent-hub", "app")), false);
+});

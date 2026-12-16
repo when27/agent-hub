@@ -1,0 +1,19 @@
+{
+  "id": "claude",
+  "version": "1",
+  "base": { "env": "CLAUDE_CONFIG_DIR", "dir": ".claude" },
+  "instructions": "CLAUDE.md",
+  "client": {
+    "title": "Claude Code",
+    "command": "claude",
+    "signIn": "claude auth login",
+    "docs": "https://docs.claude.com/en/docs/claude-code/overview",
+    "install": {
+      "win32": { "winget": "Anthropic.ClaudeCode" },
+      "darwin": { "script": "https://claude.ai/install.sh", "shell": "bash" },
+      "linux": { "script": "https://claude.ai/install.sh", "shell": "bash" }
+    }
+  },
+  "lifecycle": { "adapter": "json-hooks", "path": "settings.json" },
+  "mcp": { "adapter": "json-mcp", "base": "config-or-home", "path": ".claude.json", "caller": "claude" }
+}

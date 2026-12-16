@@ -31,10 +31,13 @@ export const semanticSearchGuide = "Use semantic_search to find files or chunks 
   'stored in a project index: semantic_search {"query":"..."} (optional limit, refresh). It returns paths, line ranges ' +
   "and scores, not contents.";
 
+export const largeIndexGuide = "If project_index warns that indexing will exceed 10,000 files, ask the user whether to proceed and wait. " +
+  "Only after explicit approval for that project, retry the same action with allow_large:true. If declined or unattended, leave the index unchanged.";
+
 export const projectIndexGuide = "Use project_index to manage persisted per-project indexes for this connection: " +
   '{"action":"status"|"list"|"activate"|"refresh"|"deactivate"} with a relative path inside the startup folder ' +
   '(e.g. {"action":"activate","path":"agent-hub"}). The active project controls find_files, find_symbol and ' +
-  'semantic_search; refresh with embeddings:true opts into local neural embeddings.';
+  'semantic_search; refresh with embeddings:true opts into local neural embeddings. ' + largeIndexGuide;
 
 /**
  * Short pointer for MCP instructions and the global instruction files. The full guide below arrives
@@ -44,8 +47,7 @@ export function workspaceBrief({ management = false } = {}) {
   return "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
     "find_files, find_symbol, hybrid_search (start here), keyword_search, semantic_search, get_symbol_source, " +
     "find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup. " + (management
-    ? 'An existing index for the startup folder opens on first use. If no project is active, activate the one you are working on (ask the user first if it is not indexed yet): ' +
-      'project_index {"action":"activate","path":"<project folder>"} ("." only if the startup folder is itself the project).'
+    ? 'Use project_index {"action":"activate","path":"<project folder>"}. Ask before creating an index. Only set allow_large:true after the user approves exceeding 10,000 files.'
     : "They are read-only and cover only your assigned folder.");
 }
 
@@ -69,6 +71,7 @@ export function workspaceLookupGuide({ management = false } = {}) {
       ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (also status|list|refresh|deactivate; opt embeddings:true, features:{ast,graph,fts,lsp,hnsw:"auto"|"on"|"off"}) — an existing index for the startup folder opens on the first indexed search. If a search says no project is active, activate the project you are working on: the path is relative to the startup folder, and the error lists projects already indexed. Activate an indexed project without asking; ask the user before indexing a new one. Use "." only when the startup folder is itself the project, never for a folder that holds several projects. After compaction, run status if unsure which project is active.'
       : "Helper scope: all 11 lookup tools above are read-only and scoped to your exact assigned workspace (indexed tools work only if this exact folder was indexed by a full client; if one reports no index, use find_files, find_symbol, and normal reads).",
   ];
+  if (management) lines.push(largeIndexGuide);
   return lines.join("\n");
 }
 
@@ -87,7 +90,7 @@ export const indexQuestionGuide = "[agent-hub indexing question] Before you resp
   "and wait for the answer: do they want this project indexed for agent-hub search, with meaning search (local embeddings, slower " +
   'to build), without it, or not at all? If yes, run project_index {"action":"activate","path":"<project folder>"}, adding ' +
   '"embeddings":true if they chose meaning search. Then carry on with their original request without making them repeat it. ' +
-  "Ask at most once per project in a conversation, and accept a no. Skip the question when no project is involved, when " +
+  "Ask this initial question at most once per project in a conversation, and accept a no. Large projects require separate approval. Skip the initial question when no project is involved, when " +
   "project_index is unavailable, or when nobody can answer, such as a scheduled or non-interactive run.";
 
 /** Whether to include the question: only for a person's own new session, and not if its folder is already indexed. */

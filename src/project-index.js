@@ -8,7 +8,7 @@ import { HUB_ROOT } from "./config.js";
 import {
   INDEX_LIMITS,
   createIgnoreChecker,
-  getFileIndex,
+  createFileIndex,
   isIgnored,
   matchFilePaths,
   readGitignore,
@@ -38,34 +38,46 @@ const SCHEMA_VERSION = "1";
 export const SYMBOL_VERSION = "4";
 export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
 
+export const LARGE_PROJECT_FILE_THRESHOLD = 10000;
+const LARGE_PROJECT_APPROVAL_KEY = "allow_large";
+
 export const PROJECT_INDEX_LIMITS = Object.freeze({
-  MAX_FILES: 5000,
-  MAX_ENTRIES: 20000,
+  LARGE_PROJECT_FILE_THRESHOLD,
+  // Project-wide ceilings default to no limit; explicit custom limits still apply.
+  MAX_FILES: Infinity,
+  MAX_ENTRIES: Infinity,
   MAX_DEPTH: 12,
-  MAX_PATH_CHARS: 1000000,
+  MAX_PATH_CHARS: Infinity,
   MAX_SOURCE_BYTES: 256 * 1024,
-  MAX_DB_FILES: 10000,
-  MAX_SYMBOL_QUERY_ROWS: 20000,
+  MAX_DB_FILES: Infinity,
+  MAX_SYMBOL_QUERY_ROWS: Infinity,
   DEFAULT_SYMBOL_LIMIT: 20,
   MAX_SYMBOL_RESULT_LIMIT: 50,
   MAX_SYMBOL_NAME_CHARS: 200,
   MAX_SEMANTIC_QUERY_CHARS: 1000,
   DEFAULT_SEMANTIC_LIMIT: 10,
   MAX_SEMANTIC_LIMIT: 50,
-  MAX_LOADED_VECTORS: 20000,
+  MAX_LOADED_VECTORS: Infinity,
   MAX_VECTOR_DIM: 4096,
   MAX_FILE_EMBED_CHARS: 8000,
   MAX_CHUNK_LINES: 60,
   MAX_CHUNK_CHARS: 4000,
-  MAX_CHUNKS_PER_FILE: 160,
-  MAX_TOTAL_CHUNKS: 2000,
-  MAX_TOTAL_VECTORS: 6000,
+  MAX_CHUNKS_PER_FILE: 256,
+  MAX_STAGED_POSTING_BYTES: 128 * 1024 * 1024,
+  MAX_TOTAL_CHUNKS: Infinity,
+  MAX_TOTAL_VECTORS: Infinity,
   MAX_EMBED_BATCH: 32,
   MAX_LIST_PROJECTS: 200,
   MAX_LIST_INDEX_DIRS: 500,
   STALE_MS: 2000,
   MAX_RESPONSE_CHARS: 16384,
   MAX_DRIFT_PATHS: 5,
+});
+
+const UNBOUNDED_FILE_INDEX_OPTIONS = Object.freeze({
+  maxFiles: Number.MAX_SAFE_INTEGER,
+  maxEntries: Number.MAX_SAFE_INTEGER,
+  maxPathChars: Number.MAX_SAFE_INTEGER,
 });
 
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -79,6 +91,10 @@ function mergeLimits(custom) {
     maxDepth: "MAX_DEPTH",
     maxPathChars: "MAX_PATH_CHARS",
     maxSourceBytes: "MAX_SOURCE_BYTES",
+    maxDbFiles: "MAX_DB_FILES",
+    maxLoadedVectors: "MAX_LOADED_VECTORS",
+    maxSymbolQueryRows: "MAX_SYMBOL_QUERY_ROWS",
+    maxTotalChunks: "MAX_TOTAL_CHUNKS",
     maxTotalVectors: "MAX_TOTAL_VECTORS",
     staleMs: "STALE_MS",
   };
@@ -95,6 +111,34 @@ function mergeLimits(custom) {
   if (merged.MAX_PATH_CHARS < 1) merged.MAX_PATH_CHARS = 1;
   if (merged.MAX_SOURCE_BYTES < 1) merged.MAX_SOURCE_BYTES = 1;
   return merged;
+}
+
+function finiteLimit(value) {
+  return Number.isFinite(value) ? value : null;
+}
+
+function isLargeProjectApprovedMeta(meta) {
+  return metaValue(meta, LARGE_PROJECT_APPROVAL_KEY) === "1";
+}
+
+function scanLimitsForApproval(limits, approved) {
+  if (approved) return limits;
+  const threshold = Number.isInteger(limits.LARGE_PROJECT_FILE_THRESHOLD)
+    ? limits.LARGE_PROJECT_FILE_THRESHOLD
+    : LARGE_PROJECT_FILE_THRESHOLD;
+  const maxFiles = Number.isFinite(limits.MAX_FILES) ? limits.MAX_FILES : Infinity;
+  const probeMax = Math.min(maxFiles, threshold + 1);
+  return probeMax === limits.MAX_FILES ? limits : { ...limits, MAX_FILES: probeMax };
+}
+
+function largeProjectPauseMessage(limits) {
+  const threshold = Number.isInteger(limits?.LARGE_PROJECT_FILE_THRESHOLD)
+    ? limits.LARGE_PROJECT_FILE_THRESHOLD
+    : LARGE_PROJECT_FILE_THRESHOLD;
+  const label = value => value.toLocaleString("en-US");
+  return `Warning: this project has more than ${label(threshold)} eligible files (at least ${label(threshold + 1)}). ` +
+    "Indexing is paused. Ask the user: Do you want to proceed? Only after approval, retry project_index activate or refresh with allow_large:true. " +
+    "For a search, approve via project_index refresh first. The saved index is unchanged.";
 }
 
 function envOptIn(env) {
@@ -1096,18 +1140,22 @@ function loadVectorsFromDb(db, rootReal, meta, limits) {
   if (!expectedModel) return { items: [], truncated: false };
   let rows;
   try {
-    rows = db.prepare(`
+    const select = `
       SELECT v.rel_path, v.kind, v.chunk_index, v.start_line, v.end_line,
              v.symbol_name, v.model, v.dim, v.vector, f.size, f.mtime_ns, f.ctime_ns, f.dev, f.ino
       FROM vectors v JOIN files f ON f.rel_path = v.rel_path
       ORDER BY v.rel_path, v.kind, v.chunk_index
-      LIMIT ?
-    `).all(limits.MAX_LOADED_VECTORS + 1);
+    `;
+    const maxVectors = finiteLimit(limits.MAX_LOADED_VECTORS);
+    rows = maxVectors === null
+      ? db.prepare(select).all()
+      : db.prepare(`${select} LIMIT ?`).all(maxVectors + 1);
   } catch {
     return { items: [], truncated: false };
   }
-  const truncated = rows.length > limits.MAX_LOADED_VECTORS;
-  if (truncated) rows = rows.slice(0, limits.MAX_LOADED_VECTORS);
+  const maxVectors = finiteLimit(limits.MAX_LOADED_VECTORS);
+  const truncated = maxVectors !== null && rows.length > maxVectors;
+  if (truncated) rows = rows.slice(0, maxVectors);
   const items = [];
   for (const row of rows) {
     const relPath = String(row.rel_path ?? "");
@@ -1366,8 +1414,12 @@ class IndexContextBase {
   driftNote(ctx, { inherited, admitted } = {}) {
     try {
       validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash); // rows of another folder's index mean nothing here
-      const indexed = new Map(ctx.db.prepare("SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files LIMIT ?")
-        .all(this.limits.MAX_DB_FILES).map(row => [row.rel_path, row]));
+      const selectFiles = "SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files";
+      const maxDbFiles = finiteLimit(this.limits.MAX_DB_FILES);
+      const rows = maxDbFiles === null
+        ? ctx.db.prepare(selectFiles).all()
+        : ctx.db.prepare(`${selectFiles} LIMIT ?`).all(maxDbFiles);
+      const indexed = new Map(rows.map(row => [row.rel_path, row]));
       const scan = scanSafeProjectFiles(ctx.rootReal, {
         limits: this.limits, excludeBase: this.stateIndexBase, inherited, admitted, known: indexed,
       });
@@ -1472,6 +1524,7 @@ class ProjectIndexManager extends IndexContextBase {
     // Reopen the startup folder's index on first use, until the caller picks a project or deactivates.
     this.autoOpen = true;
     this.memorySymbols = null;
+    this.fallbackFileIndexInstance = null;
     this.queue = Promise.resolve();
     this.closing = false;
     this.closePromise = null;
@@ -1501,6 +1554,20 @@ class ProjectIndexManager extends IndexContextBase {
     return { known: false, value: false };
   }
 
+  async readStoredLargeApproval(dbPath, rootReal, rootHash) {
+    if (!fs.existsSync(dbPath)) return false;
+    let db;
+    try {
+      db = await openDatabase(dbPath, { readOnly: true });
+      const meta = readMeta(db);
+      return isLargeProjectApprovedMeta(meta) && metaMatchesRoot(meta, rootReal, rootHash);
+    } catch {
+      return false;
+    } finally {
+      closeDb(db);
+    }
+  }
+
   effectiveOptIn(requestedOptIn, previousOptIn, summary) {
     if (!requestedOptIn) return false;
     if (summary?.embeddingError) return previousOptIn;
@@ -1519,6 +1586,13 @@ class ProjectIndexManager extends IndexContextBase {
     return this.memorySymbols;
   }
 
+  fallbackFileIndex() {
+    if (!this.fallbackFileIndexInstance) {
+      this.fallbackFileIndexInstance = createFileIndex(this.trustedRoot, { ...UNBOUNDED_FILE_INDEX_OPTIONS });
+    }
+    return this.fallbackFileIndexInstance;
+  }
+
   verifyTrustedRoot() {
     const info = readRootInfo(this.trustedRoot);
     if (!sameIdentity(info, this.trustedIdentity)) {
@@ -1526,14 +1600,44 @@ class ProjectIndexManager extends IndexContextBase {
     }
   }
 
-  async refreshContext(ctx, {
+  async refreshContext(ctx, options) {
+    // Spill token digests to a connection-local SQLite temp table on large builds.
+    // This keeps the main index atomic even if embedding or commit fails.
+    const staging = {};
+    try {
+      return await this.buildIndex(ctx, options, staging);
+    } finally {
+      if (staging.insert) ctx.db.exec("DROP TABLE IF EXISTS temp.hub_postings");
+    }
+  }
+
+  async buildIndex(ctx, {
     embeddingsRequested,
     rootInfo,
     embeddingsOptIn = false,
     features: overrides,
     embeddingsFallbackOptIn = embeddingsOptIn,
-  } = {}) {
+    allowLarge = false,
+    preScanned = null,
+  } = {}, staging) {
     this.assertOpen();
+    const db = ctx.db;
+    const rootReal = ctx.rootReal;
+    const limits = this.limits;
+    const approvalMeta = readMeta(db);
+    const largeApproved = allowLarge === true || (isLargeProjectApprovedMeta(approvalMeta) && metaMatchesRoot(approvalMeta, rootReal, ctx.rootHash));
+    const scope = preScanned?.scope ?? parentScope(this.trustedRoot, rootReal);
+    const scan = preScanned?.scan ?? scanSafeProjectFiles(rootReal, {
+      limits: scanLimitsForApproval(limits, largeApproved),
+      excludeBase: this.stateIndexBase,
+      inherited: scope.rules,
+    });
+    const largeThreshold = Number.isInteger(limits.LARGE_PROJECT_FILE_THRESHOLD)
+      ? limits.LARGE_PROJECT_FILE_THRESHOLD
+      : LARGE_PROJECT_FILE_THRESHOLD;
+    if (!largeApproved && scan.files.length > largeThreshold) {
+      throw new Error(largeProjectPauseMessage(limits));
+    }
     let embedder = null;
     let model = "";
     if (embeddingsRequested) {
@@ -1549,14 +1653,12 @@ class ProjectIndexManager extends IndexContextBase {
           features: overrides,
           rootInfo,
           embeddingsOptIn: Boolean(embeddingsFallbackOptIn),
+          allowLarge,
+          preScanned: { scan, scope },
         });
         return { ...summary, embeddingError: err?.message || String(err) };
       }
     }
-    const db = ctx.db;
-    const rootReal = ctx.rootReal;
-    const limits = this.limits;
-
     const meta = readMeta(db);
     const features = projectFeatures(meta, overrides);
     const previous = projectFeatures(meta);
@@ -1576,13 +1678,26 @@ class ProjectIndexManager extends IndexContextBase {
     } catch (err) {
       throw new Error(`project index database is unreadable (${err?.message || err}).`);
     }
-    const tooMany = prevCount > Math.max(limits.MAX_FILES * 2, limits.MAX_DB_FILES);
+    const maxFilesCeiling = finiteLimit(limits.MAX_FILES);
+    const maxDbCeiling = finiteLimit(limits.MAX_DB_FILES);
+    const prevCeiling = Math.max(
+      maxFilesCeiling === null ? 0 : maxFilesCeiling * 2,
+      maxDbCeiling === null ? 0 : maxDbCeiling,
+    );
+    const tooMany = prevCeiling > 0 && prevCount > prevCeiling;
     const rebuild = rootMismatch || tooMany;
     const prevRows = [];
     const prevFiles = new Map();
     if (!rebuild) {
-      const rows = db.prepare("SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino, symbols_state, embed_state, embed_model FROM files LIMIT ?")
-        .all(limits.MAX_DB_FILES);
+      const selectFiles = `
+        SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino,
+               symbols_state, embed_state, embed_model
+        FROM files
+      `;
+      const maxDbFiles = finiteLimit(limits.MAX_DB_FILES);
+      const rows = maxDbFiles === null
+        ? db.prepare(selectFiles).all()
+        : db.prepare(`${selectFiles} LIMIT ?`).all(maxDbFiles);
       for (const row of rows) {
         const relPath = String(row.rel_path ?? "");
         prevRows.push(relPath);
@@ -1605,10 +1720,14 @@ class ProjectIndexManager extends IndexContextBase {
     const totalVectorsByPath = new Map();
     if (!rebuild && embeddingsRequested) {
       try {
-        const rows = db.prepare(`
+        const selectVectors = `
           SELECT rel_path, model, COUNT(*) AS c FROM vectors
-          GROUP BY rel_path, model LIMIT ?
-        `).all(limits.MAX_DB_FILES * 2);
+          GROUP BY rel_path, model
+        `;
+        const maxDbFiles = finiteLimit(limits.MAX_DB_FILES);
+        const rows = maxDbFiles === null
+          ? db.prepare(selectVectors).all()
+          : db.prepare(`${selectVectors} LIMIT ?`).all(maxDbFiles * 2);
         for (const row of rows) {
           const relPath = String(row.rel_path);
           const count = Number(row.c ?? 0);
@@ -1620,17 +1739,14 @@ class ProjectIndexManager extends IndexContextBase {
       }
     }
 
-    const scope = parentScope(this.trustedRoot, rootReal);
-    const scan = scanSafeProjectFiles(rootReal, {
-      limits, excludeBase: this.stateIndexBase, inherited: scope.rules,
-    });
     const currentByPath = new Map(scan.files.map((file) => [file.relPath, file]));
     const symbolVersionOk = !rebuild && meta.has("features") &&
       metaValue(meta, "symbol_version") === SYMBOL_VERSION &&
       ["ast", "graph", "fts"].every(key => features[key] === previous[key]);
     const previousModel = rebuild ? "" : metaValue(meta, "embedding_model");
+    const chunkVersion = String(features.ast) + ":3";
     const forceReembed = embeddingsRequested && (previousModel !== model ||
-      meta.get("chunk_version") !== String(features.ast) + ":2");
+      meta.get("chunk_version") !== chunkVersion);
 
     const plans = [];
     const embedJobs = [];
@@ -1657,8 +1773,11 @@ class ProjectIndexManager extends IndexContextBase {
         if (willRetain) retainedVectorCount += totalVectorsByPath.get(file.relPath) ?? 0;
       }
     }
-    if (embeddingsRequested && retainedVectorCount > limits.MAX_TOTAL_VECTORS) truncated = true;
-    let remainingVectors = Math.max(0, limits.MAX_TOTAL_VECTORS - retainedVectorCount);
+    if (embeddingsRequested && Number.isFinite(limits.MAX_TOTAL_VECTORS) &&
+        retainedVectorCount > limits.MAX_TOTAL_VECTORS) truncated = true;
+    let remainingVectors = Number.isFinite(limits.MAX_TOTAL_VECTORS)
+      ? Math.max(0, limits.MAX_TOTAL_VECTORS - retainedVectorCount)
+      : Infinity;
     let postingBytes = 0;
 
     for (const file of scan.files) {
@@ -1837,8 +1956,14 @@ class ProjectIndexManager extends IndexContextBase {
         ast?.chunks.length >= 256 || symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE ||
         plan.embedLimited);
       for (const passage of plan.passages) postingBytes += passage.words.length;
-      if (postingBytes > 128 * 1024 * 1024) {
-        throw new Error("FTS staging exceeds 128 MiB. Activate a smaller project or disable features.fts.");
+      if (plan.passages.length && postingBytes > limits.MAX_STAGED_POSTING_BYTES) {
+        if (!staging.insert) {
+          db.exec("CREATE TEMP TABLE IF NOT EXISTS hub_postings (path TEXT PRIMARY KEY, data TEXT NOT NULL)");
+          staging.insert = db.prepare("INSERT OR REPLACE INTO temp.hub_postings VALUES (?, ?)");
+          staging.read = db.prepare("SELECT data FROM temp.hub_postings WHERE path = ?");
+        }
+        staging.insert.run(relPath, JSON.stringify(plan.passages));
+        plan.passages = null;
       }
       if (plan.pendingEmbed) {
         for (let i = embedJobs.length - 1; i >= 0 && embedJobs[i].relPath === relPath; i--) {
@@ -1882,6 +2007,8 @@ class ProjectIndexManager extends IndexContextBase {
           features: overrides,
           rootInfo,
           embeddingsOptIn: Boolean(embeddingsFallbackOptIn),
+          allowLarge,
+          preScanned: { scan, scope },
         });
         return { ...summary, embeddingError: err?.message || String(err) };
       }
@@ -1973,7 +2100,7 @@ class ProjectIndexManager extends IndexContextBase {
           }
         }
       }
-      storeAnalysis(db, plans);
+      storeAnalysis(db, plans, name => JSON.parse(staging.read.get(name).data));
       if (rebuild || removedCount || plans.some(p => p.embedUpdate || p.replace) || features.hnsw === "off") {
         db.exec("DELETE FROM vector_graph");
       }
@@ -1990,7 +2117,7 @@ class ProjectIndexManager extends IndexContextBase {
       setMeta.run("root_hash", ctx.rootHash);
       setMeta.run("root_real", rootReal);
       setMeta.run("features", JSON.stringify(features));
-      if (embeddingsRequested) setMeta.run("chunk_version", String(features.ast) + ":2");
+      if (embeddingsRequested) setMeta.run("chunk_version", chunkVersion);
       if (db.prepare("SELECT 1 FROM files WHERE truncated = 1 LIMIT 1").get()) truncated = true;
       setMeta.run("parent_scope", scope.digest);
       setMeta.run("root_dev", rootInfoNow.dev);
@@ -2004,6 +2131,7 @@ class ProjectIndexManager extends IndexContextBase {
       setMeta.run("paths_truncated", scan.truncated ? "1" : "0");
       setMeta.run("embedding_model", finalEmbeddingModel);
       setMeta.run("embeddings_enabled", embeddingsOptIn ? "1" : "0");
+      setMeta.run(LARGE_PROJECT_APPROVAL_KEY, largeApproved ? "1" : "0");
       this.assertOpen();
       db.exec("COMMIT");
     } catch (err) {
@@ -2094,13 +2222,16 @@ class ProjectIndexManager extends IndexContextBase {
     const active = this.active;
     const meta = validateOpenMeta(active.db, active.rootReal, active.rootHash);
     let rows;
+    const maxDbFiles = finiteLimit(this.limits.MAX_DB_FILES);
     try {
-      rows = active.db.prepare("SELECT rel_path FROM files LIMIT ?").all(this.limits.MAX_DB_FILES + 1);
+      rows = maxDbFiles === null
+        ? active.db.prepare("SELECT rel_path FROM files").all()
+        : active.db.prepare("SELECT rel_path FROM files LIMIT ?").all(maxDbFiles + 1);
     } catch (err) {
       throw new Error(`project index database is unreadable (${err?.message || err}).`);
     }
-    const dbTruncated = rows.length > this.limits.MAX_DB_FILES;
-    if (dbTruncated) rows = rows.slice(0, this.limits.MAX_DB_FILES);
+    const dbTruncated = maxDbFiles !== null && rows.length > maxDbFiles;
+    if (dbTruncated) rows = rows.slice(0, maxDbFiles);
     const paths = [];
     const seen = new Set();
     for (const row of rows) {
@@ -2146,27 +2277,40 @@ class ProjectIndexManager extends IndexContextBase {
     let rows = [];
     let dbTruncated = false;
     try {
-      const exactRows = active.db.prepare(`
-        ${select} WHERE ${exactCondition}
-        ORDER BY s.rel_path, s.line, s.column LIMIT ?
-      `).all(validated.name, validated.name, maxRows + 1);
-      if (exactRows.length > maxRows) {
-        rows = exactRows.slice(0, maxRows);
-        dbTruncated = true;
+      const bounded = finiteLimit(maxRows);
+      if (bounded === null) {
+        const exactRows = active.db.prepare(`
+          ${select} WHERE ${exactCondition}
+          ORDER BY s.rel_path, s.line, s.column
+        `).all(validated.name, validated.name);
+        const rest = active.db.prepare(`
+          ${select} WHERE NOT ${exactCondition}
+          ORDER BY s.rel_path, s.line, s.column
+        `).all(validated.name, validated.name);
+        rows = exactRows.concat(rest);
       } else {
-        rows = exactRows;
-        if (rows.length < maxRows) {
-          const rest = active.db.prepare(`
-            ${select} WHERE NOT ${exactCondition}
-            ORDER BY s.rel_path, s.line, s.column LIMIT ?
-          `).all(validated.name, validated.name, maxRows - rows.length + 1);
-          if (rest.length > maxRows - rows.length) dbTruncated = true;
-          rows = rows.concat(rest.slice(0, maxRows - rows.length));
+        const exactRows = active.db.prepare(`
+          ${select} WHERE ${exactCondition}
+          ORDER BY s.rel_path, s.line, s.column LIMIT ?
+        `).all(validated.name, validated.name, bounded + 1);
+        if (exactRows.length > bounded) {
+          rows = exactRows.slice(0, bounded);
+          dbTruncated = true;
         } else {
-          const more = active.db.prepare(`
-            ${select} WHERE NOT ${exactCondition} LIMIT 1
-          `).get(validated.name, validated.name);
-          if (more) dbTruncated = true;
+          rows = exactRows;
+          if (rows.length < bounded) {
+            const rest = active.db.prepare(`
+              ${select} WHERE NOT ${exactCondition}
+              ORDER BY s.rel_path, s.line, s.column LIMIT ?
+            `).all(validated.name, validated.name, bounded - rows.length + 1);
+            if (rest.length > bounded - rows.length) dbTruncated = true;
+            rows = rows.concat(rest.slice(0, bounded - rows.length));
+          } else {
+            const more = active.db.prepare(`
+              ${select} WHERE NOT ${exactCondition} LIMIT 1
+            `).get(validated.name, validated.name);
+            if (more) dbTruncated = true;
+          }
         }
       }
     } catch (err) {
@@ -2268,7 +2412,9 @@ class ProjectIndexManager extends IndexContextBase {
       if (!this.active) throw new Error(this.noActiveProject());
       // Opening already refreshed, so neither another refresh nor a drift check is due.
       const refreshed = opened ||
-        await this.maybeAutoRefresh(this.active, { embeddingsRequested: this.active.embeddingsEnabled });
+        await this.maybeAutoRefresh(this.active, {
+          embeddingsRequested: this.active.embeddingsEnabled,
+        });
       const ctx = this.activeContext();
       return this.searchWithNote(ctx, tool, args, query => this.querySemantic(ctx, query),
         () => refreshed ? "" : this.activeDriftNote(ctx));
@@ -2282,7 +2428,7 @@ class ProjectIndexManager extends IndexContextBase {
    * without activating first. Never creates an index or rebuilds one that belongs to another folder.
    * Call from inside a queued task. Returns whether it opened (and so refreshed) the index.
    */
-  async openExistingIndex(options) {
+  async openExistingIndex(options = {}) {
     if (this.active || !this.autoOpen || !fs.existsSync(this.dbPath())) return false;
     const opened = await this.activateNow(".", { ...options, reuseOnly: true });
     if (opened.error) throw new Error("Could not open the existing project index: " + opened.error);
@@ -2336,6 +2482,7 @@ class ProjectIndexManager extends IndexContextBase {
       embeddingModel: metaValue(meta, "embedding_model"),
       features: projectFeatures(meta),
       embeddingsEnabled: Boolean(active.embeddingsEnabled),
+      largeProjectApproved: isLargeProjectApprovedMeta(meta),
       embeddingError: active.embeddingError ?? null,
       refreshedAt: metaValue(meta, "refreshed_at") || (active.refreshedAt ? new Date(active.refreshedAt).toISOString() : ""),
       gaps,
@@ -2356,7 +2503,9 @@ class ProjectIndexManager extends IndexContextBase {
       ? " (embedding refresh failed)"
       : !info.embeddingsEnabled
         ? " (embeddings opt-in is off)"
-        : ` (limit ${this.limits.MAX_TOTAL_VECTORS} vectors per project)`;
+        : Number.isFinite(this.limits.MAX_TOTAL_VECTORS)
+          ? ` (limit ${this.limits.MAX_TOTAL_VECTORS} vectors per project)`
+          : "";
     const gaps = [
       ...(info.gaps.paths ? ["the file scan hit a limit, so some files are missing"] : []),
       ...(info.gaps.partial ? [partialNote(info.gaps.partial)] : []),
@@ -2369,6 +2518,7 @@ class ProjectIndexManager extends IndexContextBase {
         (info.embeddingModel ? ` (model ${info.embeddingModel})` : ""),
       "Features: " + JSON.stringify(info.features),
       `Embeddings opt-in: ${info.embeddingsEnabled ? "on" : "off"}`,
+      `Large project approval: ${info.largeProjectApproved ? "on" : "off"}`,
       `Last refreshed: ${info.refreshedAt || "unknown"}`,
       `Truncated: ${gaps.length ? "yes: " + gaps.join("; ") : "no"}`,
     ];
@@ -2508,7 +2658,9 @@ class ProjectIndexManager extends IndexContextBase {
   }
 
   /** The body of activate, for callers already inside a queued task. */
-  async activateNow(pathValue, { embeddings, features, reuseOnly = false } = {}) {
+  async activateNow(pathValue, options = {}) {
+    const { embeddings, features, reuseOnly = false } = options ?? {};
+    const allowLarge = options?.allowLarge === true || options?.allow_large === true;
     try {
       this.verifyTrustedRoot();
       const parsed = resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase });
@@ -2523,6 +2675,7 @@ class ProjectIndexManager extends IndexContextBase {
           rootInfo,
           embeddingsOptIn: requestedOptIn,
           embeddingsFallbackOptIn: previousOptIn,
+          allowLarge,
         });
         existing.embeddingsEnabled = this.effectiveOptIn(requestedOptIn, previousOptIn, summary);
         existing.vectors = null;
@@ -2532,7 +2685,26 @@ class ProjectIndexManager extends IndexContextBase {
         existing.embeddingError = summary.embeddingError ?? null;
         return { text: this.formatStatus(await this.projectStatusObject()) };
       }
-      const dbPath = path.join(this.stateIndexBase, canonicalRootHash(parsed.root), "index.sqlite");
+      const rootHash = canonicalRootHash(parsed.root);
+      const dbPath = path.join(this.stateIndexBase, rootHash, "index.sqlite");
+      const storedAllowLarge = allowLarge ? false : await this.readStoredLargeApproval(dbPath, parsed.root, rootHash);
+      let preScanned = null;
+      if (!allowLarge && !storedAllowLarge) {
+        this.assertOpen();
+        const scope = parentScope(this.trustedRoot, parsed.root);
+        const scan = scanSafeProjectFiles(parsed.root, {
+          limits: scanLimitsForApproval(this.limits, false),
+          excludeBase: this.stateIndexBase,
+          inherited: scope.rules,
+        });
+        const threshold = Number.isInteger(this.limits.LARGE_PROJECT_FILE_THRESHOLD)
+          ? this.limits.LARGE_PROJECT_FILE_THRESHOLD
+          : LARGE_PROJECT_FILE_THRESHOLD;
+        if (scan.files.length > threshold) {
+          return { error: largeProjectPauseMessage(this.limits) };
+        }
+        preScanned = { scan, scope };
+      }
       let db;
       try {
         this.assertOpen();
@@ -2550,7 +2722,7 @@ class ProjectIndexManager extends IndexContextBase {
           db,
           dbPath,
           rootReal: parsed.root,
-          rootHash: canonicalRootHash(parsed.root),
+          rootHash,
           relPath: parsed.relPath,
         };
         const summary = await this.refreshContext(ctx, {
@@ -2558,6 +2730,8 @@ class ProjectIndexManager extends IndexContextBase {
           rootInfo,
           embeddingsOptIn: requestedOptIn,
           embeddingsFallbackOptIn: previousOptIn,
+          allowLarge,
+          preScanned,
         });
         const old = this.active;
         if (old) {
@@ -2590,14 +2764,16 @@ class ProjectIndexManager extends IndexContextBase {
     }
   }
 
-  async refresh(pathValue, { embeddings, features } = {}) {
+  async refresh(pathValue, options = {}) {
+    const { embeddings, features } = options ?? {};
+    const allowLarge = options?.allowLarge === true || options?.allow_large === true;
     return this.enqueue(async () => {
       try {
         const root = pathValue ? resolveProjectSubpath(this.trustedRoot, pathValue, { stateIndexBase: this.stateIndexBase }).root
           : this.trustedRoot;
         // Open with the caller's settings: that is already a full refresh.
         const opened = normalizeForCompare(root) === normalizeForCompare(this.trustedRoot) &&
-          await this.openExistingIndex({ embeddings, features });
+          await this.openExistingIndex({ embeddings, features, allowLarge });
         const active = this.active;
         if (!active) return { error: this.noActiveProject() };
         if (opened) return this.refreshResult(active);
@@ -2615,6 +2791,7 @@ class ProjectIndexManager extends IndexContextBase {
           rootInfo,
           embeddingsOptIn: requestedOptIn,
           embeddingsFallbackOptIn: previousOptIn,
+          allowLarge,
         });
         active.embeddingsEnabled = this.effectiveOptIn(requestedOptIn, previousOptIn, summary);
         active.vectors = null;
@@ -2701,10 +2878,13 @@ class ProjectIndexManager extends IndexContextBase {
         const validated = validateFindArgs(args);
         if (validated.error) return { error: validated.error };
         if (!this.active) {
-          return getFileIndex(this.trustedRoot).find(args);
+          return this.fallbackFileIndex().find(args);
         }
         const active = this.active;
-        await this.maybeAutoRefresh(active, { embeddingsRequested: active.embeddingsEnabled, force: validated.refresh });
+        await this.maybeAutoRefresh(active, {
+          embeddingsRequested: active.embeddingsEnabled,
+          force: validated.refresh,
+        });
         return await this.queryActiveFiles(validated);
       } catch (err) {
         return { error: err?.message || "find_files failed." };
@@ -2721,7 +2901,10 @@ class ProjectIndexManager extends IndexContextBase {
           return this.memorySymbolIndex().find(args);
         }
         const active = this.active;
-        await this.maybeAutoRefresh(active, { embeddingsRequested: active.embeddingsEnabled, force: validated.refresh });
+        await this.maybeAutoRefresh(active, {
+          embeddingsRequested: active.embeddingsEnabled,
+          force: validated.refresh,
+        });
         return await this.queryActiveSymbols(validated);
       } catch (err) {
         return { error: err?.message || "find_symbol failed." };
@@ -2792,6 +2975,7 @@ class HelperIndex extends IndexContextBase {
     }
     this.now = options.now ?? Date.now;
     this.memorySymbols = null;
+    this.fallbackFileIndexInstance = null;
     this.readOnlyDb = null;
     this.readOnlyMeta = null;
     this.vectors = null;
@@ -2816,6 +3000,13 @@ class HelperIndex extends IndexContextBase {
       });
     }
     return this.memorySymbols;
+  }
+
+  fallbackFileIndex() {
+    if (!this.fallbackFileIndexInstance) {
+      this.fallbackFileIndexInstance = createFileIndex(this.root, { ...UNBOUNDED_FILE_INDEX_OPTIONS });
+    }
+    return this.fallbackFileIndexInstance;
   }
 
   async readOnlyContext() {
@@ -2855,9 +3046,14 @@ class HelperIndex extends IndexContextBase {
   // rules, restrict it to the last approved path set until the writer refreshes.
   admittedPaths(ctx) {
     if (!ctx || !metaValue(ctx.meta, "parent_scope")) return undefined;
-    const rows = ctx.db.prepare("SELECT rel_path FROM files LIMIT ?").all(this.limits.MAX_DB_FILES + 1);
-    const truncated = rows.length > this.limits.MAX_DB_FILES || pathsTruncated(ctx.meta);
-    const set = new Set(rows.slice(0, this.limits.MAX_DB_FILES).map(row => row.rel_path).filter(isSafeRelativeFilePath));
+    const maxDbFiles = finiteLimit(this.limits.MAX_DB_FILES);
+    let rows = maxDbFiles === null
+      ? ctx.db.prepare("SELECT rel_path FROM files").all()
+      : ctx.db.prepare("SELECT rel_path FROM files LIMIT ?").all(maxDbFiles + 1);
+    const dbTruncated = maxDbFiles !== null && rows.length > maxDbFiles;
+    if (dbTruncated) rows = rows.slice(0, maxDbFiles);
+    const truncated = dbTruncated || pathsTruncated(ctx.meta);
+    const set = new Set(rows.map(row => row.rel_path).filter(isSafeRelativeFilePath));
     set.truncated = truncated;
     return set;
   }
@@ -2869,7 +3065,7 @@ class HelperIndex extends IndexContextBase {
       if (validated.error) return { error: validated.error };
       const { ctx, error } = await this.readOnlyContext();
       if (error) return { error };
-      const index = getFileIndex(this.root);
+      const index = this.fallbackFileIndex();
       index.ensureFresh(validated.refresh);
       const admitted = this.admittedPaths(ctx);
       const paths = index.paths().filter(p => !admitted || admitted.has(p));
@@ -2884,12 +3080,18 @@ class HelperIndex extends IndexContextBase {
 
   seedSymbols(index, ctx) {
     if (metaValue(ctx.meta, "symbol_version") !== SYMBOL_VERSION) return;
-    const rows = ctx.db.prepare("SELECT * FROM files WHERE symbols_state = 1 LIMIT ?").all(this.limits.MAX_DB_FILES);
-    const symbols = ctx.db.prepare("SELECT * FROM symbols WHERE rel_path = ? LIMIT ?");
-    let remaining = this.limits.MAX_SYMBOL_QUERY_ROWS;
+    const maxDbFiles = finiteLimit(this.limits.MAX_DB_FILES);
+    const rows = maxDbFiles === null
+      ? ctx.db.prepare("SELECT * FROM files WHERE symbols_state = 1").all()
+      : ctx.db.prepare("SELECT * FROM files WHERE symbols_state = 1 LIMIT ?").all(maxDbFiles);
+    const symbols = ctx.db.prepare("SELECT * FROM symbols WHERE rel_path = ?");
+    const maxSymbolRows = finiteLimit(this.limits.MAX_SYMBOL_QUERY_ROWS);
+    let remaining = maxSymbolRows === null ? Infinity : maxSymbolRows;
     for (const row of rows) {
       if (remaining <= 0 || !isSafeRelativeFilePath(row.rel_path)) continue;
-      const stored = symbols.all(row.rel_path, remaining + 1);
+      const stored = remaining === Infinity
+        ? symbols.all(row.rel_path)
+        : symbols.all(row.rel_path, remaining + 1);
       if (stored.length > remaining) break;
       remaining -= stored.length;
       index.fileCache.set(row.rel_path, {

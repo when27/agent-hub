@@ -1,4 +1,7 @@
 node_modules/
+/.agent-hub-stage/
+/dist/
+/AgentHub.exe
 logs/
 run/
 locks/

@@ -5,11 +5,12 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { apply } from "../dsh/skills.js";
+import { apply as applyHelper } from "../dsh/helper-skills.js";
 import { hookOutput } from "./skill-hooks.js";
 import { HUB_ROOT } from "./config.js";
 import { getSkills } from "./skills.js";
 import { indexDatabasePath } from "./project-index.js";
-import { indexQuestionGuide } from "./skill-context.js";
+import { indexQuestionGuide, largeIndexGuide } from "./skill-context.js";
 
 const index = getSkills();
 // Lifecycle context carries the index only; skill text is loaded on demand.
@@ -41,6 +42,7 @@ test("a helper's own hooks stay quiet at startup and resume but still give the r
   for (const source of ["startup", "resume", "clear"]) assert.deepEqual(runHook({ source }, helper), {});
   const compact = runHook({ source: "compact" }, helper).hookSpecificOutput.additionalContext;
   assertIndexOnly(compact);
+  assert.doesNotMatch(compact, /allow_large/);
   assert.match(compact, /Context was compacted/);
   assert.match(compact, /Use this hub for skills only\./);
   assert.doesNotMatch(compact, /skills array/);
@@ -75,6 +77,7 @@ test("a helper's own hooks stay quiet at startup and resume but still give the r
 test("a resumed session is told skill text may still be there", () => {
   const text = runHook({ source: "resume" }).hookSpecificOutput.additionalContext;
   assertIndexOnly(text);
+  assert.ok(text.includes(largeIndexGuide));
   assert.match(text, /^\[agent-hub skills\] Session resumed\./);
 });
 
@@ -87,6 +90,7 @@ test("Codex and Claude get the index on startup and a reload notice after compac
     const output = JSON.parse(result.stdout).hookSpecificOutput;
     assert.equal(output.hookEventName, "SessionStart");
     assertIndexOnly(output.additionalContext);
+    assert.ok(output.additionalContext.includes(largeIndexGuide));
     assert.match(output.additionalContext, /skills array.*ask_gemini/);
     assert.match(output.additionalContext, /\[agent-hub workspace tools\].*project_index \{/s);
     assert.match(output.additionalContext, /Keep a line naming the agent-hub skills you have loaded/);
@@ -114,6 +118,7 @@ test("Antigravity gets the index at startup and a reload notice once per complet
   const message = result => result.injectSteps[0].systemMessage.systemMessage;
   const start = message(hookOutput({ hookEventName: "SessionStart" }));
   assertIndexOnly(start);
+  assert.ok(start.includes(largeIndexGuide));
   assert.doesNotMatch(start, /compacted/);
   assert.deepEqual(invoke(), {});
 
@@ -148,6 +153,7 @@ test("Antigravity gets the index at startup and a reload notice once per complet
     appendFileSync(transcriptPath, JSON.stringify(step) + "\n");
     const text = message(invoke());
     assertIndexOnly(text);
+    assert.ok(text.includes(largeIndexGuide));
     assert.match(text, /Context was compacted/);
     assert.ok(!text.includes("PRIVATE_SUMMARY_TEXT"), "transcript text was echoed");
     assert.deepEqual(invoke(), {});
@@ -195,6 +201,21 @@ test("every harness asks about indexing at the start of a person's session, only
   assert.equal(deepSeekAsks(), false, "already indexed");
 });
 
+test("DeepSeek headless and ACP only register reminders inside hub calls", () => {
+  const providers = [];
+  const ctx = { systemPrompt: { context(entry) { providers.push(entry); } } };
+  withEnv({ AGENT_HUB_DEPTH: "0" }, () => applyHelper(ctx));
+  assert.equal(providers.length, 0);
+  withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_WORKSPACE_ROOT: HUB_ROOT, AGENT_HUB_SHARED_SKILLS: "1" }, () => {
+    applyHelper(ctx);
+    assert.equal(providers.length, 1);
+    assert.equal(providers[0].required, true);
+    const text = providers[0].text();
+    assert.match(text, /reload them by name.*hybrid_search/s);
+    assert.doesNotMatch(text, /allow_large|project_index/);
+  });
+});
+
 test("DeepSeek registers a required runtime provider with the literal index", () => {
   let provider;
   apply({ systemPrompt: { context(entry) { provider = entry; } } });
@@ -202,6 +223,8 @@ test("DeepSeek registers a required runtime provider with the literal index", ()
   assert.equal(provider.interpolate, false);
   const text = provider.text();
   assertIndexOnly(text);
+  assert.ok(text.includes(largeIndexGuide));
+  assert.ok(provider.text().includes(largeIndexGuide));
   assert.match(text, /refreshed on every request/);
   // Inside a hub helper the prompt already has the index: repeat only the reload rule, or nothing when skills are off.
   const helper = withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_SHARED_SKILLS: "1" }, () => provider.text());

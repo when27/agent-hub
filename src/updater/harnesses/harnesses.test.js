@@ -1,0 +1,1666 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parse as parseToml } from "smol-toml";
+import { parseDocument } from "yaml";
+import { planHarnesses } from "./index.js";
+import { discoverAdapters } from "./adapters.js";
+import { buildHookCommand, windowsShortPath } from "./json-hooks.js";
+
+const pointer = [
+  "<!-- agent-hub:skills -->",
+  "## Shared skills",
+  "Use get_skills.",
+  "<!-- /agent-hub:skills -->",
+  "",
+].join("\n");
+
+function makeWorkspace() {
+  const dir = mkdtempSync(join(tmpdir(), "agent-hub-harnesses-"));
+  const home = join(dir, "home");
+  const root = join(dir, "hub");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(root, "bin"), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "dsh"), { recursive: true });
+  writeFileSync(join(root, "bin", "skill-hook.js"), "");
+  writeFileSync(join(root, "src", "server.js"), "");
+  writeFileSync(join(root, "dsh", "skills.js"), "");
+  writeFileSync(join(root, "dsh", "helper-skills.js"), "");
+  const reports = [];
+  const edits = [];
+  function edit(path, id, label, transform) {
+    assert(isAbsolute(path), "edit path must be absolute");
+    assert(path.startsWith(dir), "test edit stayed under the temporary workspace");
+    const exists = existsSync(path);
+    if (exists) assert(lstatSync(path).isFile(), "edit targets regular files");
+    const current = exists ? readFileSync(path, "utf8") : "";
+    const next = transform(current);
+    assert.equal(typeof next, "string");
+    if (next !== current) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, next, "utf8");
+    }
+    edits.push({ path, id, label, changed: next !== current });
+  }
+  const report = (id, message, status) => reports.push({ id, message, status });
+  return { dir, home, root, edit, report, reports, edits };
+}
+
+function write(path, text) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text, "utf8");
+}
+
+function read(path) {
+  return readFileSync(path, "utf8");
+}
+
+function expectedHook(root, nodeCommand = "node") {
+  const script = join(root, "bin", "skill-hook.js").replaceAll("\\", "/");
+  const quote = value => process.platform === "win32"
+    ? `"${value}"`
+    : `'${value.replaceAll("'", "'\\''")}'`;
+  const executable = /^[A-Za-z0-9_.-]+$/.test(nodeCommand) ? nodeCommand : quote(nodeCommand);
+  return `${executable} ${quote(script)} --agent-hub-managed`;
+}
+
+function snapshot(dir) {
+  const result = {};
+  function walk(current) {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else result[full.slice(dir.length + 1)] = read(full);
+    }
+  }
+  walk(dir);
+  return result;
+}
+
+function fixture(workspace) {
+  const { home } = workspace;
+  write(join(home, ".codex", "AGENTS.md"), "# My Codex rules\n");
+  write(join(home, ".codex", "hooks.json"), JSON.stringify({
+    model: "keep",
+    hooks: {
+      SessionStart: [{ matcher: "user", hooks: [{ type: "command", command: "echo foreign" }] }],
+      Stop: [{ hooks: [{ type: "command", command: "echo other" }] }],
+    },
+  }, null, 2) + "\n");
+  write(join(home, ".codex", "config.toml"), [
+    "# user comment stays",
+    "[other]",
+    'value = "keep me"  # alignment',
+    "",
+  ].join("\n"));
+
+  write(join(home, ".claude", "CLAUDE.md"), "# My Claude rules\n");
+  write(join(home, ".claude", "settings.json"), JSON.stringify({ theme: "dark" }, null, 2) + "\n");
+  write(join(home, ".claude.json"), JSON.stringify({
+    numStartups: 5,
+    mcpServers: { other: { command: "x", args: [] } },
+  }, null, 2) + "\n");
+
+  write(join(home, ".gemini", "GEMINI.md"), "# My Gemini rules\n");
+  write(join(home, ".gemini", "config", "hooks.json"), JSON.stringify({
+    "agent-hub-skills": {
+      SessionStart: [{
+        type: "command",
+        command: `node "${workspace.root.replaceAll("\\", "/")}/bin/skill-hook.js"`,
+        timeout: 10,
+      }],
+    },
+    other: 1,
+  }, null, 2) + "\n");
+  write(join(home, ".gemini", "config", "mcp_config.json"), JSON.stringify({
+    mcpServers: { other: { command: "x", args: [] } },
+  }, null, 2) + "\n");
+
+  write(join(home, ".dsh", "AGENTS.md"), "# My DeepSeek rules\n");
+  write(join(home, ".dsh", "profiles", "desktop", "cordis.patch.yml"), [
+    "# fresh profile comments",
+    "[]",
+    "",
+  ].join("\n"));
+  write(join(home, ".dsh", "profiles", "headless", "cordis.patch.yml"), [
+    "# keep this headless comment",
+    "- id: credentials",
+    "  disabled: false",
+    "",
+  ].join("\n"));
+  write(join(home, ".dsh", "profiles", "acp", "cordis.patch.yml"), [
+    "# keep this acp comment",
+    "- insert:",
+    "    - id: other-plugin",
+    "      name: \"@example/keep\"",
+    "",
+  ].join("\n"));
+}
+
+test("installs instructions, lifecycle hooks and MCP registrations for all four harnesses", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const projectsDir = join(ws.dir, "projects");
+    const results = await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, projectsDir, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    });
+    assert.deepEqual(results.map(r => r.id).sort(), ["antigravity", "claude", "codex", "deepseek"]);
+    assert(results.every(r => r.installed === true && r.version === "1"));
+
+    for (const [dir, file, heading] of [
+      [".codex", "AGENTS.md", "# My Codex rules"],
+      [".claude", "CLAUDE.md", "# My Claude rules"],
+      [".gemini", "GEMINI.md", "# My Gemini rules"],
+      [".dsh", "AGENTS.md", "# My DeepSeek rules"],
+    ]) {
+      const text = read(join(ws.home, dir, file));
+      assert(text.includes(heading));
+      assert.equal(text.split("<!-- agent-hub:skills -->").length - 1, 1);
+      assert(text.includes(pointer.trimEnd()));
+    }
+
+    const codexHooks = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
+    assert.equal(codexHooks.model, "keep");
+    assert.equal(codexHooks.hooks.Stop[0].hooks[0].command, "echo other");
+    const commands = codexHooks.hooks.SessionStart.flatMap(g => g.hooks.map(h => h.command));
+    assert(commands.includes("echo foreign"));
+    const expected = expectedHook(ws.root);
+    assert.equal(commands.filter(c => c === expected).length, 1);
+
+    const codexTomlText = read(join(ws.home, ".codex", "config.toml"));
+    assert(codexTomlText.includes("# user comment stays"));
+    assert(codexTomlText.includes('value = "keep me"  # alignment'));
+    const codexToml = parseToml(codexTomlText);
+    assert.equal(codexToml.other.value, "keep me");
+    const codexMcp = codexToml.mcp_servers["agent-hub"];
+    assert.equal(codexMcp.command, "node");
+    assert.deepEqual(codexMcp.args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(codexMcp.env.AGENT_HUB_CALLER, "codex");
+    assert.equal(codexMcp.env.AGENT_HUB_PROJECTS_DIR, projectsDir);
+    assert.equal(codexMcp.tool_timeout_sec, 900);
+    assert(codexMcp.env_vars.includes("AGENT_HUB_WORKSPACE_ROOT"));
+
+    const claudeSettings = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    assert.equal(claudeSettings.theme, "dark");
+    assert.equal(claudeSettings.hooks.SessionStart[0].hooks[0].command, expected);
+    const claudeJson = JSON.parse(read(join(ws.home, ".claude.json")));
+    assert.equal(claudeJson.numStartups, 5);
+    assert(claudeJson.mcpServers.other);
+    assert.equal(claudeJson.mcpServers["agent-hub"].env.AGENT_HUB_CALLER, "claude");
+    assert.equal(claudeJson.mcpServers["agent-hub"].env.AGENT_HUB_PROJECTS_DIR, projectsDir);
+
+    const agyHooks = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
+    assert.equal(agyHooks.other, 1);
+    assert.equal(agyHooks["agent-hub-skills"].SessionStart[0].command, expected);
+    assert.equal(agyHooks["agent-hub-skills"].PreInvocation[0].timeout, 10);
+    const agyMcp = JSON.parse(read(join(ws.home, ".gemini", "config", "mcp_config.json")));
+    assert(agyMcp.mcpServers.other);
+    assert.equal(agyMcp.mcpServers["agent-hub"].env.AGENT_HUB_CALLER, "antigravity");
+    assert.equal(agyMcp.mcpServers["agent-hub"].env.AGENT_HUB_PROJECTS_DIR, projectsDir);
+
+    const desktop = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(!/^\[\][ \t]*$/m.test(desktop));
+    assert(desktop.includes("# fresh profile comments"));
+    assert(desktop.includes(`name: ${JSON.stringify(pathToFileURL(join(ws.root, "dsh", "skills.js")).href)}`));
+    const desktopDoc = parseDocument(desktop);
+    assert.equal(desktopDoc.errors.length, 0);
+    const desktopValue = desktopDoc.toJS();
+    assert(desktopValue.some(item => item.insert?.some(e => e.id === "agent-hub-skills")));
+    const desktopMcp = desktopValue.flatMap(item => item.insert ?? [])
+      .find(e => e.id === "mcp-agent-hub");
+    assert.equal(desktopMcp.name, "@deepseek-ai/dsh-mcp-client");
+    assert.equal(desktopMcp.config.serverName, "agent-hub");
+    assert.equal(desktopMcp.config.transport, "stdio");
+    assert.equal(desktopMcp.config.command, "node");
+    assert.deepEqual(desktopMcp.config.args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(desktopMcp.config.env.AGENT_HUB_CALLER, "deepseek");
+    assert.equal(desktopMcp.config.env.AGENT_HUB_PROJECTS_DIR, projectsDir);
+    assert.equal(desktopMcp.config.toolCallTimeoutMs, 900000);
+
+    const headless = read(join(ws.home, ".dsh", "profiles", "headless", "cordis.patch.yml"));
+    assert(headless.includes("# keep this headless comment"));
+    assert(headless.includes("- id: credentials\n  disabled: false"));
+    assert(headless.includes(`name: ${JSON.stringify(pathToFileURL(join(ws.root, "dsh", "helper-skills.js")).href)}`));
+    assert(!headless.includes("mcp-agent-hub"));
+    const acp = read(join(ws.home, ".dsh", "profiles", "acp", "cordis.patch.yml"));
+    assert(acp.includes("# keep this acp comment"));
+    assert(acp.includes("other-plugin"));
+    assert(!acp.includes("mcp-agent-hub"));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("is idempotent and reconciles moved paths and duplicate old hooks", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const oldRoot = join(ws.dir, "old hub");
+    const oldHook = `node "${oldRoot.replaceAll("\\", "/")}/bin/skill-hook.js"`;
+    const codexHooksPath = join(ws.home, ".codex", "hooks.json");
+    const hooks = JSON.parse(read(codexHooksPath));
+    hooks.hooks.SessionStart.push({ hooks: [{ type: "command", command: oldHook, timeout: 10 }] });
+    hooks.hooks.SessionStart.push({ hooks: [{ type: "command", command: oldHook, timeout: 10 }] });
+    write(codexHooksPath, JSON.stringify(hooks, null, 2) + "\n");
+    write(join(ws.home, ".codex", "config.toml"), [
+      "# old table",
+      "[mcp_servers.agent-hub]",
+      'command = "old-node"',
+      `args = ["${oldRoot.replaceAll("\\", "/")}/src/server.js"]`,
+      'env = { AGENT_HUB_CALLER = "codex", AGENT_HUB_PROJECTS_DIR = "C:/custom-projects" }',
+      'tool_timeout_sec = 900',
+      "",
+      "[keep]",
+      "x = 1",
+      "",
+    ].join("\n"));
+    write(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"), [
+      "# agent-hub:skills",
+      "- insert:",
+      "    - id: agent-hub-skills",
+      `      name: ${JSON.stringify(pathToFileURL(join(oldRoot, "dsh", "skills.js")).href)}`,
+      "# /agent-hub:skills",
+      "# agent-hub:skills",
+      "- insert:",
+      "    - id: agent-hub-skills",
+      `      name: ${JSON.stringify(pathToFileURL(join(oldRoot, "dsh", "skills.js")).href)}`,
+      "# /agent-hub:skills",
+      "- insert:",
+      "    - id: mcp-agent-hub",
+      "      name: \"@deepseek-ai/dsh-mcp-client\"",
+      "      config:",
+      "        serverName: agent-hub",
+      "        transport: stdio",
+      "        command: node",
+      `        args: ["${oldRoot.replaceAll("\\", "/")}/src/server.js"]`,
+      "        env:",
+      "          AGENT_HUB_CALLER: deepseek",
+      '          AGENT_HUB_PROJECTS_DIR: "C:/dsh-projects"',
+      "        toolCallTimeoutMs: 900000",
+      "",
+    ].join("\n"));
+    write(join(ws.home, ".claude", "settings.json"), JSON.stringify({
+      hooks: {
+        SessionStart: [{
+          matcher: "restricted",
+          hooks: [{ type: "command", command: oldHook, timeout: 10 }],
+        }, {
+          matcher: "user",
+          hooks: [
+            { type: "command", command: "echo claude foreign" },
+            { type: "command", command: oldHook, timeout: 10 },
+          ],
+        }],
+      },
+    }, null, 2) + "\n");
+    write(join(ws.home, ".claude.json"), JSON.stringify({
+      mcpServers: {
+        other: { command: "x", args: [] },
+        "agent-hub": {
+          command: "old-node",
+          args: [`${oldRoot.replaceAll("\\", "/")}/src/server.js`],
+          env: { AGENT_HUB_CALLER: "claude", AGENT_HUB_PROJECTS_DIR: "C:/claude-projects" },
+        },
+      },
+    }, null, 2) + "\n");
+    write(join(ws.home, ".gemini", "config", "hooks.json"), JSON.stringify({
+      "agent-hub-skills": {
+        SessionStart: [{ type: "command", command: oldHook, timeout: 10 }],
+      },
+      other: 1,
+    }, null, 2) + "\n");
+    write(join(ws.home, ".gemini", "config", "mcp_config.json"), JSON.stringify({
+      mcpServers: {
+        other: { command: "x", args: [] },
+        "agent-hub": {
+          command: "old-node",
+          args: [`${oldRoot.replaceAll("\\", "/")}/src/server.js`],
+          env: { AGENT_HUB_CALLER: "antigravity", AGENT_HUB_PROJECTS_DIR: "C:/agy-projects" },
+        },
+      },
+    }, null, 2) + "\n");
+
+    const options = {
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    };
+    await planHarnesses(options);
+    const first = snapshot(ws.dir);
+    const codexAfter = JSON.parse(read(codexHooksPath));
+    const newHook = expectedHook(ws.root);
+    const sessionCommands = codexAfter.hooks.SessionStart.flatMap(g => g.hooks.map(h => h.command));
+    assert.equal(sessionCommands.filter(c => c === newHook).length, 1);
+    assert.equal(sessionCommands.filter(c => c === oldHook).length, 0);
+    assert.equal(sessionCommands.filter(c => c === "echo foreign").length, 1);
+    const codexToml = parseToml(read(join(ws.home, ".codex", "config.toml")));
+    assert.equal(codexToml.keep.x, 1);
+    assert.equal(codexToml.mcp_servers["agent-hub"].command, "node");
+    assert.deepEqual(codexToml.mcp_servers["agent-hub"].args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(codexToml.mcp_servers["agent-hub"].env.AGENT_HUB_PROJECTS_DIR, "C:/custom-projects");
+    const claudeSettings = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    const claudeCommands = claudeSettings.hooks.SessionStart.flatMap(g => g.hooks.map(h => h.command));
+    assert.equal(claudeCommands.filter(command => command === newHook).length, 1);
+    assert.equal(claudeCommands.filter(command => command === oldHook).length, 0);
+    assert.equal(claudeCommands.filter(command => command === "echo claude foreign").length, 1);
+    const claudeMcp = JSON.parse(read(join(ws.home, ".claude.json")));
+    assert.deepEqual(claudeMcp.mcpServers["agent-hub"].args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(claudeMcp.mcpServers["agent-hub"].env.AGENT_HUB_PROJECTS_DIR, "C:/claude-projects");
+    const agyHooks = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
+    assert.equal(agyHooks.other, 1);
+    assert.equal(agyHooks["agent-hub-skills"].SessionStart[0].command, newHook);
+    assert.equal(agyHooks["agent-hub-skills"].PreInvocation[0].command, newHook);
+    const agyMcp = JSON.parse(read(join(ws.home, ".gemini", "config", "mcp_config.json")));
+    assert.deepEqual(agyMcp.mcpServers["agent-hub"].args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(agyMcp.mcpServers["agent-hub"].env.AGENT_HUB_PROJECTS_DIR, "C:/agy-projects");
+    const desktop = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert.equal(desktop.split("# agent-hub:skills").length - 1, 1);
+    assert(desktop.includes(JSON.stringify(pathToFileURL(join(ws.root, "dsh", "skills.js")).href)));
+    assert(!desktop.includes(oldRoot.replaceAll("\\", "/")));
+    const desktopMcp = parseDocument(desktop).toJS()
+      .flatMap(item => item.insert ?? []).find(entry => entry.id === "mcp-agent-hub");
+    assert.deepEqual(desktopMcp.config.args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(desktopMcp.config.env.AGENT_HUB_PROJECTS_DIR, "C:/dsh-projects");
+
+    const editsBefore = ws.edits.length;
+    await planHarnesses(options);
+    const second = snapshot(ws.dir);
+    assert.deepEqual(second, first, "second install changes no files");
+    assert(ws.edits.slice(editsBefore).every(entry => entry.changed === false));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("skillsOnly installs only instructions and lifecycle registrations", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const beforeMcp = {
+      codex: read(join(ws.home, ".codex", "config.toml")),
+      claude: read(join(ws.home, ".claude.json")),
+      agy: read(join(ws.home, ".gemini", "config", "mcp_config.json")),
+    };
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node", skillsOnly: true,
+      pointer, edit: ws.edit, report: ws.report,
+    });
+    assert.equal(read(join(ws.home, ".codex", "config.toml")), beforeMcp.codex);
+    assert.equal(read(join(ws.home, ".claude.json")), beforeMcp.claude);
+    assert.equal(read(join(ws.home, ".gemini", "config", "mcp_config.json")), beforeMcp.agy);
+    const desktop = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(desktop.includes("agent-hub-skills"));
+    assert(!desktop.includes("mcp-agent-hub"));
+    for (const dir of [".codex", ".claude", ".gemini", ".dsh"]) assert(existsSync(join(ws.home, dir)));
+    assert(JSON.parse(read(join(ws.home, ".codex", "hooks.json"))).hooks.SessionStart.length >= 2);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("uninstall removes only identified managed entries and restores empty profile list", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const options = {
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    };
+    await planHarnesses(options);
+    // Add unrelated user data after install to verify removal never touches it.
+    write(join(ws.home, ".dsh", "profiles", "desktop", "extra.txt"), "keep me");
+    await planHarnesses({ ...options, uninstall: true });
+
+    for (const [dir, file, heading] of [
+      [".codex", "AGENTS.md", "# My Codex rules"],
+      [".claude", "CLAUDE.md", "# My Claude rules"],
+      [".gemini", "GEMINI.md", "# My Gemini rules"],
+      [".dsh", "AGENTS.md", "# My DeepSeek rules"],
+    ]) {
+      const text = read(join(ws.home, dir, file));
+      assert(text.includes(heading));
+      assert(!text.includes("agent-hub:skills"));
+    }
+    const codexHooks = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
+    assert.equal(codexHooks.model, "keep");
+    assert.equal(codexHooks.hooks.Stop[0].hooks[0].command, "echo other");
+    assert.equal(codexHooks.hooks.SessionStart.length, 1);
+    assert.equal(codexHooks.hooks.SessionStart[0].hooks[0].command, "echo foreign");
+    const claudeSettings = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    assert.deepEqual(claudeSettings, { theme: "dark" });
+    const agyHooks = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
+    assert.deepEqual(agyHooks, { other: 1 });
+
+    const codexTomlText = read(join(ws.home, ".codex", "config.toml"));
+    assert(!codexTomlText.includes("mcp_servers.agent-hub"));
+    assert.equal(parseToml(codexTomlText).other.value, "keep me");
+    assert(codexTomlText.includes('value = "keep me"  # alignment'));
+    const claudeJson = JSON.parse(read(join(ws.home, ".claude.json")));
+    assert(claudeJson.mcpServers.other);
+    assert(!("agent-hub" in claudeJson.mcpServers));
+    const agyMcp = JSON.parse(read(join(ws.home, ".gemini", "config", "mcp_config.json")));
+    assert(agyMcp.mcpServers.other);
+    assert(!("agent-hub" in agyMcp.mcpServers));
+
+    const desktop = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(!desktop.includes("agent-hub-skills"));
+    assert(!desktop.includes("mcp-agent-hub"));
+    assert(desktop.includes("# fresh profile comments"));
+    assert(desktop.includes("[]"));
+    assert.equal(parseDocument(desktop).toJS().length, 0);
+    const headless = read(join(ws.home, ".dsh", "profiles", "headless", "cordis.patch.yml"));
+    assert(headless.includes("# keep this headless comment"));
+    assert(headless.includes("- id: credentials\n  disabled: false"));
+    assert(!headless.includes("agent-hub"));
+    const acp = read(join(ws.home, ".dsh", "profiles", "acp", "cordis.patch.yml"));
+    assert(acp.includes("other-plugin"));
+    assert.equal(read(join(ws.home, ".dsh", "profiles", "desktop", "extra.txt")), "keep me");
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("preserves foreign registrations and custom projects dir without claiming them", async () => {
+  const ws = makeWorkspace();
+  try {
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "config.toml"), [
+      "[mcp_servers.agent-hub]",
+      'command = "python"',
+      'args = ["foreign.py"]',
+      "",
+    ].join("\n"));
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    write(join(ws.home, ".claude", "settings.json"), "{}\n");
+    write(join(ws.home, ".claude.json"), JSON.stringify({
+      mcpServers: { "agent-hub": { command: "python", args: ["foreign.py"] }, keep: { command: "x" } },
+    }, null, 2) + "\n");
+    write(join(ws.home, ".gemini", "GEMINI.md"), "# agy\n");
+    write(join(ws.home, ".gemini", "config", "hooks.json"), "{}\n");
+    write(join(ws.home, ".gemini", "config", "mcp_config.json"), JSON.stringify({
+      mcpServers: { "agent-hub": { command: "python", args: ["foreign.py"] }, keep: { command: "x" } },
+    }, null, 2) + "\n");
+    write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+    write(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"), [
+      "- insert:",
+      "    - id: mcp-agent-hub",
+      "      name: \"@example/foreign\"",
+      "      config:",
+      "        serverName: agent-hub",
+      "",
+    ].join("\n"));
+    const untouched = {
+      codex: read(join(ws.home, ".codex", "config.toml")),
+      claude: read(join(ws.home, ".claude.json")),
+      agy: read(join(ws.home, ".gemini", "config", "mcp_config.json")),
+      dsh: read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml")),
+    };
+    const options = {
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    };
+    await planHarnesses(options);
+    assert.equal(read(join(ws.home, ".codex", "config.toml")), untouched.codex);
+    assert.equal(read(join(ws.home, ".claude.json")), untouched.claude);
+    assert.equal(read(join(ws.home, ".gemini", "config", "mcp_config.json")), untouched.agy);
+    const desktopAfterInstall = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(desktopAfterInstall.includes("@example/foreign"));
+    assert(!desktopAfterInstall.includes("id: mcp-agent-hub\n      name: \"@deepseek-ai/dsh-mcp-client\""));
+    assert(ws.reports.some(item => /skipped MCP/.test(item.message)));
+
+    await planHarnesses({ ...options, uninstall: true });
+    assert.equal(read(join(ws.home, ".codex", "config.toml")), untouched.codex);
+    assert.equal(read(join(ws.home, ".claude.json")), untouched.claude);
+    assert.equal(read(join(ws.home, ".gemini", "config", "mcp_config.json")), untouched.agy);
+    const desktopAfterUninstall = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(desktopAfterUninstall.includes("@example/foreign"));
+    assert(!desktopAfterUninstall.includes("mcp-agent-hub\n      name: \"@deepseek-ai/dsh-mcp-client\""));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("preserves custom projects dir in existing managed registrations when omitted", async () => {
+  const ws = makeWorkspace();
+  try {
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    write(join(ws.home, ".claude", "settings.json"), "{}\n");
+    write(join(ws.home, ".claude.json"), JSON.stringify({
+      mcpServers: {
+        "agent-hub": {
+          command: "node",
+          args: [join(ws.root, "src", "server.js").replaceAll("\\", "/")],
+          env: { AGENT_HUB_CALLER: "claude", AGENT_HUB_PROJECTS_DIR: "C:/custom/projects" },
+        },
+      },
+    }, null, 2) + "\n");
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "claude",
+    });
+    const claudeJson = JSON.parse(read(join(ws.home, ".claude.json")));
+    assert.equal(claudeJson.mcpServers["agent-hub"].env.AGENT_HUB_PROJECTS_DIR, "C:/custom/projects");
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("merges unknown MCP fields and keeps only existing DeepSeek profiles", async () => {
+  const ws = makeWorkspace();
+  try {
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "hooks.json"), "{}\n");
+    write(join(ws.home, ".codex", "config.toml"), [
+      "# top comment",
+      "[mcp_servers.agent-hub]",
+      'command = "old-node"',
+      `args = ["${join(ws.dir, "old", "src", "server.js").replaceAll("\\", "/")}"]`,
+      'env = { AGENT_HUB_CALLER = "codex", AGENT_HUB_PROJECTS_DIR = "C:/custom/codex" }',
+      'env_vars = ["EXTRA_VAR", "AGENT_HUB_DEPTH"]',
+      "tool_timeout_sec = 900",
+      "startup_timeout_sec = 12",
+      "",
+      "# keep next table comment",
+      "[other]",
+      'x = "keep"',
+      "",
+    ].join("\n"));
+    write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+    write(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"), [
+      "# unrelated header comment",
+      "- id: credentials",
+      "  disabled: false",
+      "",
+      "- insert:",
+      "    - id: keep-plugin",
+      "      name: \"@example/keep\"",
+      "    - id: mcp-agent-hub",
+      "      name: \"@deepseek-ai/dsh-mcp-client\"",
+      "      disabled: true",
+      "      config:",
+      "        serverName: agent-hub",
+      "        transport: stdio",
+      "        command: old-node",
+      "        args: [\"C:/old/src/server.js\"]",
+      "        customFlag: keep",
+      "        env:",
+      "          AGENT_HUB_CALLER: deepseek",
+      "          AGENT_HUB_PROJECTS_DIR: \"C:/custom/dsh\"",
+      "",
+    ].join("\n"));
+    const results = await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    });
+    const deepseek = results.find(r => r.id === "deepseek");
+    assert.equal(deepseek.installed, true);
+    assert(!existsSync(join(ws.home, ".dsh", "profiles", "headless", "cordis.patch.yml")));
+    assert(!existsSync(join(ws.home, ".dsh", "profiles", "acp", "cordis.patch.yml")));
+    assert(ws.reports.some(r => r.id === "deepseek" && /profile headless/.test(r.message)));
+    assert(ws.reports.some(r => r.id === "deepseek" && /profile acp/.test(r.message)));
+
+    const codexText = read(join(ws.home, ".codex", "config.toml"));
+    assert(codexText.includes("# top comment"));
+    assert(codexText.includes("# keep next table comment"));
+    const codex = parseToml(codexText);
+    assert.equal(codex.other.x, "keep");
+    const codexEntry = codex.mcp_servers["agent-hub"];
+    assert.equal(codexEntry.startup_timeout_sec, 12);
+    assert.equal(codexEntry.env.AGENT_HUB_PROJECTS_DIR, "C:/custom/codex");
+    assert(codexEntry.env_vars.includes("EXTRA_VAR"));
+    assert.equal(codexEntry.env.AGENT_HUB_PROJECTS_DIR, "C:/custom/codex");
+
+    const desktop = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(desktop.includes("# unrelated header comment"));
+    assert(desktop.includes("- id: credentials\n  disabled: false"));
+    assert(desktop.includes("id: keep-plugin"));
+    assert(desktop.includes('name: "@example/keep"'));
+    const doc = parseDocument(desktop);
+    assert.equal(doc.errors.length, 0);
+    const value = doc.toJS();
+    const entry = value.flatMap(item => item.insert ?? []).find(e => e.id === "mcp-agent-hub");
+    assert.equal(entry.disabled, true);
+    assert.equal(entry.config.customFlag, "keep");
+    assert.equal(entry.config.env.AGENT_HUB_PROJECTS_DIR, "C:/custom/dsh");
+    assert.equal(entry.config.command, "node");
+    assert.equal(value.flatMap(item => item.insert ?? []).filter(e => e.id === "mcp-agent-hub").length, 1);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("detects env overrides and skips uninstalled harnesses with reports", async () => {
+  const ws = makeWorkspace();
+  try {
+    const codexHome = join(ws.dir, "custom codex");
+    const claudeDir = join(ws.dir, "custom claude");
+    const dshHome = join(ws.dir, "custom dsh");
+    write(join(codexHome, "AGENTS.md"), "# codex custom\n");
+    write(join(claudeDir, "CLAUDE.md"), "# claude custom\n");
+    write(join(dshHome, "AGENTS.md"), "# dsh custom\n");
+    const env = { CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir, DSH_HOME: dshHome };
+    const results = await planHarnesses({
+      home: ws.home, env, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    });
+    const byId = Object.fromEntries(results.map(r => [r.id, r]));
+    assert.equal(byId.codex.installed, true);
+    assert.equal(byId.claude.installed, true);
+    assert.equal(byId.antigravity.installed, false);
+    assert.equal(byId.deepseek.installed, true);
+    assert(read(join(codexHome, "AGENTS.md")).includes(pointer.trimEnd()));
+    assert(read(join(claudeDir, "CLAUDE.md")).includes(pointer.trimEnd()));
+    assert(read(join(dshHome, "AGENTS.md")).includes(pointer.trimEnd()));
+    const customClaudeJson = JSON.parse(read(join(claudeDir, ".claude.json")));
+    assert.equal(customClaudeJson.mcpServers["agent-hub"].env.AGENT_HUB_CALLER, "claude");
+    assert(!existsSync(join(ws.home, ".claude.json")));
+    assert(!existsSync(join(ws.home, ".claude")));
+    assert(ws.reports.some(item => item.id === "antigravity" && /skipped/.test(item.message)));
+    assert(!existsSync(join(ws.home, ".codex", "AGENTS.md")));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("only filters harnesses and input validation fails closed", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const results = await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    });
+    assert.equal(results.length, 1);
+    assert.equal(results[0].id, "codex");
+    assert(ws.edits.every(entry => entry.id === "codex"));
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, only: "missing",
+    }), /Unknown harness/);
+    await assert.rejects(planHarnesses({
+      home: "relative", env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit,
+    }), /home must be an absolute path/);
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "",
+      pointer, edit: ws.edit,
+    }), /nodeCommand/);
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, projectsDir: "relative", nodeCommand: "node",
+      pointer, edit: ws.edit,
+    }), /projectsDir/);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("invalid formats and malformed markers fail closed without leaking values", async () => {
+  const cases = [
+    {
+      name: "json hooks",
+      setup: ws => { write(join(ws.home, ".codex", "AGENTS.md"), "# x\n"); write(join(ws.home, ".codex", "hooks.json"), "{bad secret-token-xyz"); },
+      id: "codex",
+    },
+    {
+      name: "toml",
+      setup: ws => { write(join(ws.home, ".codex", "AGENTS.md"), "# x\n"); write(join(ws.home, ".codex", "config.toml"), 'bad = "secret-token-xyz'); },
+      id: "codex",
+    },
+    {
+      name: "yaml",
+      setup: ws => {
+        write(join(ws.home, ".dsh", "AGENTS.md"), "# x\n");
+        write(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"), "- [bad secret-token-xyz\n");
+      },
+      id: "deepseek",
+    },
+    {
+      name: "markers",
+      setup: ws => { write(join(ws.home, ".codex", "AGENTS.md"), "<!-- agent-hub:skills -->\nno end\n"); },
+      id: "codex",
+    },
+  ];
+  for (const item of cases) {
+    const ws = makeWorkspace();
+    try {
+      item.setup(ws);
+      let error;
+      try {
+        await planHarnesses({
+          home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+          pointer, edit: ws.edit, report: ws.report, only: item.id,
+        });
+      } catch (caught) {
+        error = caught;
+      }
+      assert(error, `${item.name} fails closed`);
+      assert(!String(error.message).includes("secret-token-xyz"), "errors omit private values");
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("reconciles Codex MCP sub-tables, approvals and noncontiguous layout", async () => {
+  const ws = makeWorkspace();
+  try {
+    const oldRoot = join(ws.dir, "old hub");
+    const projectsDir = join(ws.dir, "projects");
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex rules\n");
+    write(join(ws.home, ".codex", "hooks.json"), "{}\n");
+    const configPath = join(ws.home, ".codex", "config.toml");
+    write(configPath, [
+      "# top comment",
+      "[mcp_servers.agent-hub]",
+      'command = "old-node"',
+      `args = ["${oldRoot.replaceAll("\\", "/")}/src/server.js"]`,
+      'env_vars = ["EXTRA_VAR", "AGENT_HUB_DEPTH"]',
+      "tool_timeout_sec = 60",
+      "startup_timeout_sec = 12",
+      'approval_mode = "on-request"',
+      "# keep base comment",
+      "[mcp_servers.agent-hub.env]",
+      'AGENT_HUB_CALLER = "codex"',
+      'AGENT_HUB_PROJECTS_DIR = "C:/custom/codex"',
+      'CUSTOM_ENV = "keep-env" # custom env comment',
+      "[other]",
+      "x = 1 # other alignment",
+      "[mcp_servers.agent-hub.tools.ask_panel]",
+      'approval_mode = "approve"',
+      "enabled = true",
+      "[other2]",
+      'y = "keep # literal" # trailing comment',
+      "[mcp_servers.agent-hub.tools.write]",
+      'approval_mode = "never"',
+      'custom = "keep-tool"',
+      "",
+    ].join("\n"));
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, projectsDir, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    });
+    const text = read(configPath);
+    const codex = parseToml(text);
+    assert.equal(codex.other.x, 1);
+    assert.equal(codex.other2.y, "keep # literal");
+    const entry = codex.mcp_servers["agent-hub"];
+    assert.equal(entry.command, "node");
+    assert.deepEqual(entry.args, [ws.root.replaceAll("\\", "/") + "/src/server.js"]);
+    assert.equal(entry.startup_timeout_sec, 12);
+    assert.equal(entry.approval_mode, "on-request");
+    assert.equal(entry.env.AGENT_HUB_CALLER, "codex");
+    assert.equal(entry.env.AGENT_HUB_PROJECTS_DIR, projectsDir);
+    assert.equal(entry.env.CUSTOM_ENV, "keep-env");
+    assert(entry.env_vars.includes("EXTRA_VAR"));
+    for (const name of [
+      "AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY",
+      "AGENT_HUB_EDIT_TOKEN", "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_STATE_DIR",
+    ]) {
+      assert(entry.env_vars.includes(name), `keeps required env var ${name}`);
+    }
+    assert.equal(entry.tools.ask_panel.approval_mode, "approve");
+    assert.equal(entry.tools.ask_panel.enabled, true);
+    assert.equal(entry.tools.write.approval_mode, "never");
+    assert.equal(entry.tools.write.custom, "keep-tool");
+    assert(text.includes("# top comment"));
+    assert(text.includes("# keep base comment"));
+    assert(text.includes("CUSTOM_ENV = \"keep-env\" # custom env comment"));
+    assert(text.includes("x = 1 # other alignment"));
+    assert(text.includes('y = "keep # literal" # trailing comment'));
+    assert.equal(text.match(/^\[mcp_servers\.agent-hub\]$/gm)?.length, 1);
+    assert.equal(text.match(/^\[mcp_servers\.agent-hub\.env\]$/gm)?.length, 1);
+    assert.equal(text.match(/^\[mcp_servers\.agent-hub\.tools\.ask_panel\]$/gm)?.length, 1);
+    assert.equal(text.match(/^\[mcp_servers\.agent-hub\.tools\.write\]$/gm)?.length, 1);
+
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, projectsDir, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex", uninstall: true,
+    });
+    const removed = read(configPath);
+    const after = parseToml(removed);
+    assert(!after.mcp_servers || !Object.hasOwn(after.mcp_servers, "agent-hub"));
+    assert(!removed.includes("mcp_servers.agent-hub"));
+    assert.equal(after.other.x, 1);
+    assert.equal(after.other2.y, "keep # literal");
+    assert(removed.includes("# top comment"));
+    assert(removed.includes("# keep base comment"));
+    assert(removed.includes("x = 1 # other alignment"));
+    assert(removed.includes('y = "keep # literal" # trailing comment'));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("does not rewrite semantically equivalent Codex TOML", async () => {
+  const ws = makeWorkspace();
+  try {
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "hooks.json"), "{}\n");
+    const configPath = join(ws.home, ".codex", "config.toml");
+    const server = ws.root.replaceAll("\\", "/") + "/src/server.js";
+    const envVars = [
+      "EXTRA_VAR", "AGENT_HUB_STATE_DIR", "AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE",
+      "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN",
+      "AGENT_HUB_WORKSPACE_ROOT",
+    ];
+    const original = [
+      "# equivalent formatting",
+      "[mcp_servers.agent-hub]",
+      '"command" = "node"  # aligned',
+      "args = [",
+      `  "${server}",`,
+      "]",
+      'env = { AGENT_HUB_PROJECTS_DIR = "C:/custom/codex", AGENT_HUB_CALLER = "codex" }',
+      `env_vars = [${envVars.map(value => JSON.stringify(value)).join(", ")}]`,
+      "tool_timeout_sec = 900",
+      "startup_timeout_sec = 12",
+      "[other]",
+      "x = 1",
+      "",
+    ].join("\n");
+    write(configPath, original);
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    });
+    assert.equal(read(configPath), original);
+    assert(ws.edits.filter(entry => entry.path === configPath).every(entry => entry.changed === false));
+
+    const subtableEquivalent = [
+      "# subtable equivalent formatting",
+      "[mcp_servers.agent-hub]",
+      "command = 'node'",
+      `args = ['${server}']`,
+      `env_vars = [${envVars.map(value => `'${value}'`).join(", ")}]`,
+      "tool_timeout_sec = 900",
+      "startup_timeout_sec = 12",
+      "[mcp_servers.agent-hub.env]",
+      'AGENT_HUB_CALLER = "codex"',
+      'AGENT_HUB_PROJECTS_DIR = "C:/custom/codex"',
+      "[mcp_servers.agent-hub.tools.ask_panel]",
+      'approval_mode = "approve"',
+      "[other]",
+      "x = 1",
+      "",
+    ].join("\n");
+    write(configPath, subtableEquivalent);
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    });
+    assert.equal(read(configPath), subtableEquivalent);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("does not rewrite semantically equal DeepSeek desktop YAML", async () => {
+  const ws = makeWorkspace();
+  try {
+    const desktopPath = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+    const pluginUrl = pathToFileURL(join(ws.root, "dsh", "skills.js")).href;
+    const server = ws.root.replaceAll("\\", "/") + "/src/server.js";
+    const original = [
+      "# unrelated comment",
+      "# agent-hub:skills",
+      "- insert:",
+      "    - id: agent-hub-skills",
+      `      name: '${pluginUrl}'   # equivalent quoting`,
+      "# /agent-hub:skills",
+      "- insert:",
+      "    - id: mcp-agent-hub",
+      '      name: "@deepseek-ai/dsh-mcp-client"',
+      "      disabled: false",
+      "      config:",
+      "        toolCallTimeoutMs: 900000",
+      "        env:",
+      '          AGENT_HUB_PROJECTS_DIR: "C:/projects"',
+      "          AGENT_HUB_CALLER: deepseek",
+      `        args: ["${server}"]`,
+      "        command: node",
+      "        transport: stdio",
+      "        serverName: agent-hub",
+      "        customFlag: keep",
+      "# trailing comment",
+      "",
+    ].join("\n");
+    write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+    write(desktopPath, original);
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, projectsDir: "C:/projects", nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "deepseek",
+    });
+    assert.equal(read(desktopPath), original);
+    assert(ws.edits.filter(entry => entry.path === desktopPath).every(entry => entry.changed === false));
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "deepseek",
+    });
+    assert.equal(read(desktopPath), original);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("preserves foreign MCP server.js registrations and foreign Antigravity hook groups", async () => {
+  const ws = makeWorkspace();
+  try {
+    const foreignServer = "/other/project/src/server.js";
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "hooks.json"), "{}\n");
+    const codexPath = join(ws.home, ".codex", "config.toml");
+    const codexOriginal = [
+      "[mcp_servers.agent-hub]",
+      'command = "node"',
+      `args = ["${foreignServer}"]`,
+      'env = { FOO = "bar" }',
+      "tool_timeout_sec = 900",
+      "",
+    ].join("\n");
+    write(codexPath, codexOriginal);
+
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    write(join(ws.home, ".claude", "settings.json"), "{}\n");
+    const claudePath = join(ws.home, ".claude.json");
+    const claudeOriginal = JSON.stringify({
+      other: true,
+      mcpServers: {
+        other: { command: "x", args: [] },
+        "agent-hub": { command: "node", args: [foreignServer], env: { FOO: "bar" } },
+      },
+    }, null, 2) + "\n";
+    write(claudePath, claudeOriginal);
+
+    write(join(ws.home, ".gemini", "GEMINI.md"), "# gemini\n");
+    const agyHooksPath = join(ws.home, ".gemini", "config", "hooks.json");
+    const agyHooksOriginal = JSON.stringify({
+      other: 1,
+      "agent-hub-skills": {
+        SessionStart: [{ hooks: [{ type: "command", command: "echo foreign group" }] }],
+      },
+    }, null, 2) + "\n";
+    write(agyHooksPath, agyHooksOriginal);
+    const agyMcpPath = join(ws.home, ".gemini", "config", "mcp_config.json");
+    const agyMcpOriginal = JSON.stringify({
+      mcpServers: {
+        other: { command: "x", args: [] },
+        "agent-hub": { command: "node", args: [foreignServer], env: { FOO: "bar" } },
+      },
+    }, null, 2) + "\n";
+    write(agyMcpPath, agyMcpOriginal);
+
+    write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+    const desktopPath = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+    write(desktopPath, [
+      "- insert:",
+      "    - id: mcp-agent-hub",
+      '      name: "@deepseek-ai/dsh-mcp-client"',
+      "      config:",
+      "        serverName: agent-hub",
+      "        transport: stdio",
+      "        command: node",
+      `        args: ["${foreignServer}"]`,
+      "        env:",
+      '          FOO: bar',
+      "        toolCallTimeoutMs: 900000",
+      "",
+    ].join("\n"));
+    const options = {
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+    };
+    await planHarnesses(options);
+    assert.equal(read(codexPath), codexOriginal);
+    assert.equal(read(claudePath), claudeOriginal);
+    assert.equal(read(agyMcpPath), agyMcpOriginal);
+    assert.equal(read(agyHooksPath), agyHooksOriginal);
+    assert(ws.reports.some(item => item.id === "codex" && /skipped MCP/.test(item.message)));
+    assert(ws.reports.some(item => item.id === "claude" && /skipped MCP/.test(item.message)));
+    assert(ws.reports.some(item => item.id === "antigravity" && /skipped MCP/.test(item.message)));
+    assert(ws.reports.some(item => item.id === "antigravity" && /skipped Antigravity hooks/.test(item.message)));
+    assert(ws.reports.some(item => item.id === "deepseek" && /skipped MCP/.test(item.message)));
+    const desktopAfterInstall = parseDocument(read(desktopPath)).toJS();
+    assert.equal(desktopAfterInstall.flatMap(item => item.insert ?? [])
+      .filter(entry => entry.id === "mcp-agent-hub").length, 1);
+
+    await planHarnesses({ ...options, uninstall: true });
+    assert.equal(read(codexPath), codexOriginal);
+    assert.equal(read(claudePath), claudeOriginal);
+    assert.equal(read(agyMcpPath), agyMcpOriginal);
+    assert.equal(read(agyHooksPath), agyHooksOriginal);
+    const desktopAfterUninstall = parseDocument(read(desktopPath)).toJS();
+    assert.equal(desktopAfterUninstall.flatMap(item => item.insert ?? [])
+      .filter(entry => entry.id === "mcp-agent-hub").length, 1);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("reconciles hooks without inheriting restricted matchers and preserves unrelated hooks", async () => {
+  const ws = makeWorkspace();
+  try {
+    const oldHook = `node "${ws.root.replaceAll("\\", "/")}/bin/skill-hook.js"`;
+    const unrelated = `node "/other/tool/bin/skill-hook.js"`;
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "config.toml"), "# codex config\n");
+    const hooksPath = join(ws.home, ".codex", "hooks.json");
+    write(hooksPath, JSON.stringify({
+      model: "keep",
+      hooks: {
+        SessionStart: [
+          {
+            matcher: "restricted",
+            hooks: [{ type: "command", command: oldHook, timeout: 10 }],
+          },
+          {
+            matcher: "user",
+            hooks: [
+              { type: "command", command: "echo foreign" },
+              { type: "command", command: oldHook, timeout: 10 },
+              { type: "command", command: unrelated },
+            ],
+          },
+        ],
+      },
+    }, null, 2) + "\n");
+    const options = {
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    };
+    await planHarnesses(options);
+    const newHook = expectedHook(ws.root);
+    const installed = JSON.parse(read(hooksPath));
+    assert.equal(installed.model, "keep");
+    const groups = installed.hooks.SessionStart;
+    const managedGroup = groups.find(group => group.hooks.some(handler => handler.command === newHook));
+    assert(managedGroup);
+    assert.equal(Object.hasOwn(managedGroup, "matcher"), false);
+    const foreignGroup = groups.find(group => group.hooks.some(handler => handler.command === "echo foreign"));
+    assert.equal(foreignGroup.matcher, "user");
+    assert(foreignGroup.hooks.some(handler => handler.command === unrelated));
+    assert.equal(groups.flatMap(group => group.hooks).filter(handler => handler.command === oldHook).length, 0);
+    assert.equal(groups.flatMap(group => group.hooks).filter(handler => handler.command === newHook).length, 1);
+
+    await planHarnesses({ ...options, uninstall: true });
+    const removed = JSON.parse(read(hooksPath));
+    const commands = removed.hooks.SessionStart.flatMap(group => group.hooks.map(handler => handler.command));
+    assert(commands.includes("echo foreign"));
+    assert(commands.includes(unrelated));
+    assert(!commands.some(command => command.includes("agent-hub-managed")));
+    assert.equal(removed.hooks.SessionStart.find(group =>
+      group.hooks.some(handler => handler.command === "echo foreign")).matcher, "user");
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("recognizes moved hooks from the managed marker without old MCP state", async () => {
+  const ws = makeWorkspace();
+  try {
+    const oldRoot = join(ws.dir, "moved-away");
+    const oldMarked = expectedHook(oldRoot);
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "config.toml"), "# config\n");
+    const hooksPath = join(ws.home, ".codex", "hooks.json");
+    write(hooksPath, JSON.stringify({
+      hooks: {
+        SessionStart: [{
+          matcher: "restricted",
+          hooks: [{ type: "command", command: oldMarked, timeout: 10 }],
+        }],
+      },
+    }, null, 2) + "\n");
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    });
+    const hooks = JSON.parse(read(hooksPath));
+    const commands = hooks.hooks.SessionStart.flatMap(group => group.hooks.map(handler => handler.command));
+    assert.deepEqual(commands, [expectedHook(ws.root)]);
+    assert.equal(Object.hasOwn(hooks.hooks.SessionStart[0], "matcher"), false);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("honors nodeCommand and quotes hook paths with spaces and metacharacters", async () => {
+  const ws = makeWorkspace();
+  try {
+    const customRoot = join(ws.dir, "hub & co (test)");
+    mkdirSync(join(customRoot, "bin"), { recursive: true });
+    mkdirSync(join(customRoot, "src"), { recursive: true });
+    mkdirSync(join(customRoot, "dsh"), { recursive: true });
+    writeFileSync(join(customRoot, "bin", "skill-hook.js"), "");
+    writeFileSync(join(customRoot, "src", "server.js"), "");
+    writeFileSync(join(customRoot, "dsh", "skills.js"), "");
+    writeFileSync(join(customRoot, "dsh", "helper-skills.js"), "");
+    const nodeCommand = join(ws.dir, "Program Files", "node 24",
+      process.platform === "win32" ? "node.exe" : "node");
+    write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+    write(join(ws.home, ".codex", "hooks.json"), "{}\n");
+    write(join(ws.home, ".codex", "config.toml"), "# codex config\n");
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    write(join(ws.home, ".claude", "settings.json"), "{}\n");
+    write(join(ws.home, ".gemini", "GEMINI.md"), "# gemini\n");
+    write(join(ws.home, ".gemini", "config", "hooks.json"), "{}\n");
+    await planHarnesses({
+      home: ws.home, env: {}, root: customRoot, nodeCommand,
+      pointer, edit: ws.edit, report: ws.report,
+    });
+    const expected = expectedHook(customRoot, nodeCommand);
+    const codex = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
+    assert.equal(codex.hooks.SessionStart.flatMap(g => g.hooks)[0].command, expected);
+    const claude = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    assert.equal(claude.hooks.SessionStart[0].hooks[0].command, expected);
+    assert.equal(JSON.parse(read(join(ws.home, ".claude.json"))).mcpServers["agent-hub"].command, nodeCommand);
+    const agy = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
+    assert.equal(agy["agent-hub-skills"].SessionStart[0].command, expected);
+    assert.equal(agy["agent-hub-skills"].PreInvocation[0].command, expected);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("rejects unsafe hook paths before modifying configuration", async () => {
+  const ws = makeWorkspace();
+  try {
+    write(join(ws.home, ".codex", "AGENTS.md"), "# safe\n");
+    write(join(ws.home, ".codex", "hooks.json"), '{"keep":true}\n');
+    write(join(ws.home, ".codex", "config.toml"), "# safe config\n");
+    const before = {
+      instructions: read(join(ws.home, ".codex", "AGENTS.md")),
+      hooks: read(join(ws.home, ".codex", "hooks.json")),
+      config: read(join(ws.home, ".codex", "config.toml")),
+    };
+    const editsBefore = ws.edits.length;
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: join(ws.dir, "unsafe\nroot"), nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    }), /Unsafe/);
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: join(ws.dir, "bad\nnode"),
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    }), /Unsafe/);
+    assert.equal(ws.edits.length, editsBefore);
+    assert.equal(read(join(ws.home, ".codex", "AGENTS.md")), before.instructions);
+    assert.equal(read(join(ws.home, ".codex", "hooks.json")), before.hooks);
+    assert.equal(read(join(ws.home, ".codex", "config.toml")), before.config);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("exclude skips selected harnesses while only still filters", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const results = await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, exclude: ["codex", "deepseek"],
+    });
+    assert.deepEqual(results.map(item => item.id).sort(), ["antigravity", "claude"]);
+    assert(ws.edits.every(entry => entry.id === "claude" || entry.id === "antigravity"));
+    assert.equal(read(join(ws.home, ".codex", "AGENTS.md")), "# My Codex rules\n");
+    assert.equal(read(join(ws.home, ".dsh", "AGENTS.md")), "# My DeepSeek rules\n");
+
+    const ws2 = makeWorkspace();
+    try {
+      fixture(ws2);
+      const filtered = await planHarnesses({
+        home: ws2.home, env: {}, root: ws2.root, nodeCommand: "node",
+        pointer, edit: ws2.edit, report: ws2.report, only: "claude", exclude: ["antigravity"],
+      });
+      assert.deepEqual(filtered.map(item => item.id), ["claude"]);
+      assert(ws2.edits.every(entry => entry.id === "claude"));
+      const none = await planHarnesses({
+        home: ws2.home, env: {}, root: ws2.root, nodeCommand: "node",
+        pointer, edit: ws2.edit, report: ws2.report, only: "claude", exclude: ["claude"],
+      });
+      assert.deepEqual(none, []);
+    } finally {
+      rmSync(ws2.dir, { recursive: true, force: true });
+    }
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, exclude: "codex",
+    }), /exclude/);
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, exclude: ["BAD"],
+    }), /exclude/);
+    await assert.rejects(planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, exclude: ["missing"],
+    }), /Unknown harness/);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("discovers adjacent custom adapter modules", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-hub-adapters-"));
+  try {
+    writeFileSync(join(dir, "sample.adapter.js"), [
+      "export function createLifecycleTransform(options) {",
+      "  return text => text + (options.uninstall ? '' : 'lifecycle\\n');",
+      "}",
+      "export default {",
+      "  createMcpTransform() { return text => text + 'mcp\\n'; },",
+      "};",
+      "",
+    ].join("\n"));
+    writeFileSync(join(dir, "ignored.js"), "export const nothing = 1;\n");
+    const adapters = await discoverAdapters(dir);
+    assert.deepEqual([...adapters.keys()], ["sample"]);
+    assert.equal(typeof adapters.get("sample").lifecycle, "function");
+    assert.equal(typeof adapters.get("sample").mcp, "function");
+    assert.equal(adapters.get("sample").lifecycle({ uninstall: false })("x"), "xlifecycle\n");
+    assert.equal(adapters.get("sample").mcp({})("x"), "xmcp\n");
+    writeFileSync(join(dir, "bad.adapter.js"), "export const nothing = 1;\n");
+    await assert.rejects(discoverAdapters(dir), /Invalid harness adapter bad\.adapter\.js/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("builds Windows hook commands with forward slashes and warns when 8.3 naming is unavailable", () => {
+  assert.equal(
+    buildHookCommand({ root: "C:\\hub", nodeCommand: "node", platform: "win32", shortPath: () => null }),
+    'node "C:/hub/bin/skill-hook.js" --agent-hub-managed',
+  );
+  assert.equal(
+    buildHookCommand({
+      root: "C:\\hub",
+      nodeCommand: "C:\\Tools\\node\\node.exe",
+      platform: "win32",
+      shortPath: () => null,
+    }),
+    'C:/Tools/node/node.exe "C:/hub/bin/skill-hook.js" --agent-hub-managed',
+  );
+  const warnings = [];
+  assert.equal(
+    buildHookCommand({
+      root: "C:\\hub",
+      nodeCommand: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      shortPath: () => "C:\\PROGRA~1\\nodejs\\node.exe",
+      warn: (message) => warnings.push(message),
+    }),
+    'C:/PROGRA~1/nodejs/node.exe "C:/hub/bin/skill-hook.js" --agent-hub-managed',
+  );
+  assert.equal(warnings.length, 0);
+  assert.equal(
+    buildHookCommand({
+      root: "C:\\hub",
+      nodeCommand: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      shortPath: () => null,
+      warn: (message) => warnings.push(message),
+    }),
+    '"C:\\Program Files\\nodejs\\node.exe" "C:/hub/bin/skill-hook.js" --agent-hub-managed',
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /8\.3/);
+  // Unicode letters (Zoë, 太郎) stay unquoted; PowerShell Unicode quotes and dashes must not.
+  assert.equal(
+    buildHookCommand({
+      root: "C:\\hub",
+      nodeCommand: "C:\\Users\\Zo\u00eb\\node.exe",
+      platform: "win32",
+      shortPath: () => null,
+    }),
+    'C:/Users/Zo\u00eb/node.exe "C:/hub/bin/skill-hook.js" --agent-hub-managed',
+  );
+  for (const special of ["\u2018", "\u2019", "\u201c", "\u201d", "\u2013", "\u2014"]) {
+    const specialWarnings = [];
+    const cmd = buildHookCommand({
+      root: "C:\\hub",
+      nodeCommand: `C:\\Users\\a${special}b\\node.exe`,
+      platform: "win32",
+      shortPath: () => null,
+      warn: (message) => specialWarnings.push(message),
+    });
+    assert.equal(specialWarnings.length, 1, `U+${special.codePointAt(0).toString(16)} must not pass WINDOWS_SAFE_PATH`);
+    assert(cmd.startsWith('"'), cmd);
+  }
+});
+
+test("recognizes and removes every managed hook command form", async () => {
+  const ws = makeWorkspace();
+  try {
+    const script = `${ws.root.replaceAll("\\", "/")}/bin/skill-hook.js`;
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    const forms = [
+      `node "${script}" --agent-hub-managed`,
+      `"C:\\Program Files\\nodejs\\node.exe" "${script}" --agent-hub-managed`,
+      `call "C:\\Program Files\\nodejs\\node.exe" "${script}" --agent-hub-managed`,
+      `C:\\PROGRA~1\\nodejs\\node.exe "${script}" --agent-hub-managed`,
+      `C:/PROGRA~1/nodejs/node.exe "${script}" --agent-hub-managed`,
+    ];
+    write(join(ws.home, ".claude", "settings.json"), JSON.stringify({
+      theme: "dark",
+      hooks: {
+        SessionStart: forms.map(command => ({
+          hooks: [{ type: "command", command, timeout: 10 }],
+        })),
+      },
+    }, null, 2) + "\n");
+    const options = {
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "claude",
+      commandExists: () => false,
+    };
+    await planHarnesses(options);
+    const installed = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    const commands = installed.hooks.SessionStart.flatMap(group => group.hooks.map(handler => handler.command));
+    assert.deepEqual(commands, [expectedHook(ws.root)]);
+    assert.equal(installed.theme, "dark");
+    await planHarnesses({ ...options, uninstall: true });
+    assert.deepEqual(JSON.parse(read(join(ws.home, ".claude", "settings.json"))), { theme: "dark" });
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("detected client commands create missing profile folders and DeepSeek warns until opened once", async () => {
+  const ws = makeWorkspace();
+  try {
+    const results = await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+      commandExists: () => true,
+    });
+    assert.deepEqual(results.map(result => result.id).sort(), ["antigravity", "claude", "codex", "deepseek"]);
+    assert(results.every(result => result.installed === true));
+    for (const file of [
+      ".codex/AGENTS.md", ".codex/hooks.json", ".codex/config.toml",
+      ".claude/CLAUDE.md", ".claude/settings.json", ".claude.json",
+      ".gemini/GEMINI.md", ".gemini/config/hooks.json", ".gemini/config/mcp_config.json",
+      ".dsh/AGENTS.md",
+    ]) assert(existsSync(join(ws.home, ...file.split("/"))), file + " should be created");
+    assert.equal(existsSync(join(ws.home, ".dsh", "profiles", "desktop")), false);
+    assert(ws.reports.some(report =>
+      report.id === "deepseek" &&
+      report.message === "Open DeepSeek Harness once, then run Install again." &&
+      report.status === "warning"));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("creates DeepSeek cordis.patch.yml only inside an existing profile folder", async () => {
+  const ws = makeWorkspace();
+  try {
+    mkdirSync(join(ws.home, ".dsh", "profiles", "desktop"), { recursive: true });
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "deepseek",
+      commandExists: () => false,
+    });
+    const desktop = read(join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"));
+    assert(desktop.includes("agent-hub-skills"));
+    assert(desktop.includes("mcp-agent-hub"));
+    assert.equal(existsSync(join(ws.home, ".dsh", "profiles", "headless")), false);
+    assert.equal(existsSync(join(ws.home, ".dsh", "profiles", "acp")), false);
+    assert(ws.reports.some(report => /profile headless/.test(report.message)));
+    assert(ws.reports.some(report => /profile acp/.test(report.message)));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("reports one warning with install guidance when no client is found", async () => {
+  const ws = makeWorkspace();
+  try {
+    const results = await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report,
+      commandExists: () => false,
+    });
+    assert(results.every(result => result.installed === false));
+    const warnings = ws.reports.filter(report =>
+      report.id === "clients" && /No agent clients found/.test(report.message));
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].status, "warning");
+    assert.match(warnings[0].message, /clients install/);
+    assert.deepEqual(readdirSync(ws.home), []);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("generated Windows hook commands execute in cmd, PowerShell and Git Bash when available", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "hub-hook-")));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
+  if (/\s/.test(base)) {
+    t.skip("Temporary folder contains spaces.");
+    return;
+  }
+  let nodePath = process.execPath;
+  if (/\s/.test(nodePath)) {
+    const linked = join(base, "node.exe");
+    try {
+      linkSync(nodePath, linked);
+      nodePath = linked;
+    } catch {
+      try {
+        copyFileSync(nodePath, linked);
+        nodePath = linked;
+      } catch {
+        t.skip("Cannot create a no-space Node path for the shell check.");
+        return;
+      }
+    }
+  }
+  const hubRoot = join(base, "hub root with space");
+  mkdirSync(join(hubRoot, "bin"), { recursive: true });
+  writeFileSync(join(hubRoot, "bin", "skill-hook.js"), 'console.log("HOOK_OK");\n');
+  const warnings = [];
+  const command = buildHookCommand({
+    root: hubRoot,
+    nodeCommand: nodePath,
+    platform: "win32",
+    warn: (message) => warnings.push(message),
+  });
+  assert.equal(warnings.length, 0);
+  assert(command.startsWith(nodePath.replaceAll("\\", "/") + " "));
+
+  let runCounter = 0;
+  const run = (file, args, options = {}) => {
+    const outFile = join(base, `shell-${++runCounter}.out`);
+    const errFile = join(base, `shell-${runCounter}.err`);
+    const outFd = openSync(outFile, "w");
+    const errFd = openSync(errFile, "w");
+    let result;
+    try {
+      result = spawnSync(file, args, {
+        cwd: base,
+        windowsHide: true,
+        timeout: 30000,
+        ...options,
+        stdio: ["ignore", outFd, errFd],
+      });
+    } finally {
+      closeSync(outFd);
+      closeSync(errFd);
+    }
+    return {
+      status: result.status,
+      signal: result.signal,
+      error: result.error,
+      stdout: readFileSync(outFile, "utf8"),
+      stderr: readFileSync(errFile, "utf8"),
+    };
+  };
+  const checks = [];
+  const cmdFile = process.env.ComSpec || join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+  if (existsSync(cmdFile)) {
+    checks.push({
+      name: "cmd",
+      run: () => run(cmdFile, ["/d", "/s", "/c", command], { windowsVerbatimArguments: true }),
+    });
+  }
+  const psCandidates = [
+    join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    "pwsh.exe",
+  ];
+  for (const ps of psCandidates) {
+    if (ps !== "pwsh.exe" && !existsSync(ps)) continue;
+    const probe = run(ps, ["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.Major"]);
+    if (probe.status !== 0) continue;
+    const encoded = Buffer.from(command, "utf16le").toString("base64");
+    checks.push({
+      name: "PowerShell",
+      run: () => run(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]),
+    });
+    break;
+  }
+  const gitBashCandidates = [
+    process.env.ProgramFiles && join(process.env.ProgramFiles, "Git", "bin", "bash.exe"),
+    process.env["ProgramFiles(x86)"] && join(process.env["ProgramFiles(x86)"], "Git", "bin", "bash.exe"),
+    join(process.env.LOCALAPPDATA || "", "Programs", "Git", "bin", "bash.exe"),
+  ].filter(Boolean);
+  const bash = gitBashCandidates.find(candidate => existsSync(candidate));
+  if (bash) {
+    const probe = run(bash, ["-c", "printf READY"]);
+    if (probe.status === 0 && probe.stdout.includes("READY")) {
+      checks.push({
+        name: "Git Bash",
+        run: () => run(bash, ["-c", command]),
+      });
+    } else {
+      t.diagnostic(`Git Bash unavailable in this environment: ${probe.stderr.split(/\r?\n/)[0]}`);
+    }
+  }
+  assert(checks.length > 0, "At least one Windows shell was found");
+  for (const check of checks) {
+    const result = check.run();
+    t.diagnostic(`${check.name}: status ${result.status}`);
+    assert.equal(result.status, 0, `${check.name} failed: ${result.stderr || result.stdout}`);
+    assert.match(result.stdout, /HOOK_OK/);
+  }
+});
+
+for (const folderName of ["node folder with space", "Jos\u00e9 Garc\u00eda", "\u65e5\u672c \u592a\u90ce", "Zo\u00eb", "\u592a\u90ce"])
+test(`hook commands run in every Windows shell when Node is in a folder called ${folderName}`, {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "hub-hook-short-")));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
+  const spacedFolder = join(base, folderName);
+  mkdirSync(spacedFolder, { recursive: true });
+  const nodePath = join(spacedFolder, "node.exe");
+  try {
+    linkSync(process.execPath, nodePath);
+  } catch {
+    try {
+      copyFileSync(process.execPath, nodePath);
+    } catch {
+      t.skip("Cannot place node.exe in the test folder.");
+      return;
+    }
+  }
+  const resolved = windowsShortPath(nodePath);
+  assert.notEqual(resolved, null, "the real lookup should return a path");
+  if (/\s/.test(resolved)) {
+    t.skip("This volume has 8.3 short names disabled.");
+    return;
+  }
+  const hubRoot = join(base, "hub root " + folderName);
+  mkdirSync(join(hubRoot, "bin"), { recursive: true });
+  writeFileSync(join(hubRoot, "bin", "skill-hook.js"), 'console.log("SHORT_HOOK_OK");\n');
+  const warnings = [];
+  const command = buildHookCommand({
+    root: hubRoot,
+    nodeCommand: nodePath,
+    platform: "win32",
+    warn: (message) => warnings.push(message),
+  });
+  assert.deepEqual(warnings, []);
+  assert(!/\s/.test(command.split(" ")[0]), command);
+  const expected = /\s/.test(nodePath) ? resolved : nodePath;
+  assert(command.startsWith(expected.replaceAll("\\", "/") + " "), command);
+
+  let runCounter = 0;
+  const run = (file, args, options = {}) => {
+    const outFile = join(base, `short-shell-${++runCounter}.out`);
+    const errFile = join(base, `short-shell-${runCounter}.err`);
+    const outFd = openSync(outFile, "w");
+    const errFd = openSync(errFile, "w");
+    let result;
+    try {
+      result = spawnSync(file, args, {
+        cwd: base,
+        windowsHide: true,
+        timeout: 30000,
+        ...options,
+        stdio: ["ignore", outFd, errFd],
+      });
+    } finally {
+      closeSync(outFd);
+      closeSync(errFd);
+    }
+    return {
+      status: result.status,
+      signal: result.signal,
+      error: result.error,
+      stdout: readFileSync(outFile, "utf8"),
+      stderr: readFileSync(errFile, "utf8"),
+    };
+  };
+  const checks = [];
+  const cmdFile = process.env.ComSpec || join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+  if (existsSync(cmdFile)) {
+    checks.push({
+      name: "cmd",
+      run: () => run(cmdFile, ["/d", "/s", "/c", command], { windowsVerbatimArguments: true }),
+    });
+  }
+  const psCandidates = [
+    join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    "pwsh.exe",
+  ];
+  for (const ps of psCandidates) {
+    if (ps !== "pwsh.exe" && !existsSync(ps)) continue;
+    const probe = run(ps, ["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.Major"]);
+    if (probe.status !== 0) continue;
+    const encoded = Buffer.from(command, "utf16le").toString("base64");
+    checks.push({
+      name: "PowerShell",
+      run: () => run(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]),
+    });
+    break;
+  }
+  const gitBashCandidates = [
+    process.env.ProgramFiles && join(process.env.ProgramFiles, "Git", "bin", "bash.exe"),
+    process.env["ProgramFiles(x86)"] && join(process.env["ProgramFiles(x86)"], "Git", "bin", "bash.exe"),
+    join(process.env.LOCALAPPDATA || "", "Programs", "Git", "bin", "bash.exe"),
+  ].filter(Boolean);
+  const bash = gitBashCandidates.find(candidate => existsSync(candidate));
+  if (bash) {
+    const probe = run(bash, ["-c", "printf READY"]);
+    if (probe.status === 0 && probe.stdout.includes("READY")) {
+      checks.push({ name: "Git Bash", run: () => run(bash, ["-c", command]) });
+    } else {
+      t.diagnostic(`Git Bash unavailable in this environment: ${probe.stderr.split(/\r?\n/)[0]}`);
+    }
+  }
+  assert(checks.length > 0, "At least one Windows shell was found");
+  for (const check of checks) {
+    const result = check.run();
+    t.diagnostic(`${check.name}: status ${result.status}`);
+    assert.equal(result.status, 0, `${check.name} failed: ${result.stderr || result.stdout}`);
+    assert.match(result.stdout, /SHORT_HOOK_OK/);
+  }
+});

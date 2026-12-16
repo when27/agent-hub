@@ -46,19 +46,20 @@ export async function runSearch({ db, meta, session, allowed, read, semantic }, 
   if (tool === "hybrid_search") {
     const cleanQuery = args.query.trim().toLowerCase();
     const terms = cleanQuery.split(/[^\p{L}\p{N}_$]+/u).filter(Boolean).slice(0, 20);
-    const rows = db.prepare("SELECT rel_path, name, line, container FROM symbols ORDER BY rel_path, line, column LIMIT 50000").all();
-    const ranked = rows.map(row => {
+    const rows = db.prepare("SELECT rel_path, name, line, container FROM symbols").iterate();
+    const symbolHits = [];
+    const compare = (a, b) => b.weight - a.weight || a.path.localeCompare(b.path) || a.startLine - b.startLine;
+    for (const row of rows) {
       const name = row.name.toLowerCase();
       const qualified = row.container ? (row.container + "." + row.name).toLowerCase() : name;
       let weight = (cleanQuery === qualified || cleanQuery === name) ? 12 : 0;
       weight += terms.reduce((n, term) => n + (term === name ? 8 : qualified.includes(term) ? 1 : 0), 0);
-      return { path: row.rel_path, startLine: row.line, weight };
-    }).filter(hit => hit.weight).sort((a, b) => b.weight - a.weight || a.path.localeCompare(b.path) || a.startLine - b.startLine);
-    const symbolHits = [];
-    for (const hit of ranked) {
-      if (symbolHits.length >= 512) break;
-      if (allowed(hit.path)) symbolHits.push(hit);
+      if (!weight || !allowed(row.rel_path)) continue;
+      symbolHits.push({ path: row.rel_path, startLine: row.line, weight });
+      // Keep the best candidates across the whole index with bounded working memory.
+      if (symbolHits.length === 1024) symbolHits.sort(compare).length = 512;
     }
+    symbolHits.sort(compare).splice(512);
     const lists = {
       bm25: features.fts ? lexicalMatches(db, args.query, allowed) : [],
       symbol: symbolHits,
@@ -79,7 +80,7 @@ export async function runSearch({ db, meta, session, allowed, read, semantic }, 
     if (!features.lsp) throw new Error("Enable features.lsp on project_index refresh.");
     const docs = new Map();
     let bytes = 0;
-    const paths = db.prepare("SELECT rel_path FROM files ORDER BY rel_path = ? DESC, rel_path LIMIT 5000").all(args.path);
+    const paths = db.prepare("SELECT rel_path FROM files ORDER BY rel_path = ? DESC, rel_path").iterate(args.path);
     for (const {rel_path: file} of paths) {
       if (!/\.[cm]?[jt]sx?$/i.test(file) || !allowed(file)) continue;
       let text;
@@ -103,7 +104,7 @@ export async function runSearch({ db, meta, session, allowed, read, semantic }, 
   }
   const files = [];
   let bytes = 0;
-  for (const row of db.prepare("SELECT * FROM analysis ORDER BY rel_path LIMIT 5000").iterate()) {
+  for (const row of db.prepare("SELECT * FROM analysis ORDER BY rel_path").iterate()) {
     if (!allowed(row.rel_path)) continue;
     bytes += row.symbols.length + row.relations.length;
     if (bytes > 64 * 1024 * 1024) throw new Error("Graph metadata exceeds 64 MiB. Activate a smaller project.");

@@ -6,6 +6,35 @@ const maxTokens = 256;
 let model;
 let pending = Promise.resolve();
 
+export function vcRedistUrl(arch = process.arch) {
+  return "https://aka.ms/vc14/vc_redist." + (arch === "arm64" ? "arm64" : "x64") + ".exe";
+}
+
+export function nativeFailureMessage(moduleName, platform = process.platform, arch = process.arch) {
+  if (platform === "win32") {
+    return (
+      "Local meaning search could not load " + moduleName + " because the Microsoft Visual C++ " +
+      "Redistributable (2015-2022) is missing or damaged. Install " + vcRedistUrl(arch) +
+      " and retry."
+    );
+  }
+  return "Local meaning search could not load the native module " + moduleName + ".";
+}
+
+async function importNative(moduleName) {
+  try {
+    return await import(moduleName);
+  } catch (error) {
+    const message = String(error?.message ?? "");
+    if (error?.code === "ERR_MODULE_NOT_FOUND") throw error;
+    if (error?.code === "ERR_DLOPEN_FAILED" ||
+        /\.node\b|vcruntime|msvcp|specified module could not be found|cannot open shared object/i.test(message)) {
+      throw new Error(nativeFailureMessage(moduleName));
+    }
+    throw error;
+  }
+}
+
 // Serialize inference and release so deactivation cannot close an in-flight session.
 function enqueue(task) {
   const result = pending.then(task);
@@ -15,7 +44,7 @@ function enqueue(task) {
 
 async function loadModel() {
   const [{ Tokenizer }, ort, vocab, config, weights] = await Promise.all([
-    import("@huggingface/tokenizers"), import("onnxruntime-node"),
+    importNative("@huggingface/tokenizers"), importNative("onnxruntime-node"),
     readModelFile("tokenizer.json"), readModelFile("tokenizer_config.json"),
     readModelFile("model_quantized.onnx"),
   ]);

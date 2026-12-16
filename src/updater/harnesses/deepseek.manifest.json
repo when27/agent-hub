@@ -1,0 +1,32 @@
+{
+  "id": "deepseek",
+  "version": "1",
+  "base": { "env": "DSH_HOME", "dir": ".dsh" },
+  "instructions": "AGENTS.md",
+  "client": {
+    "title": "DeepSeek Harness",
+    "command": "dsh",
+    "signIn": "Sign in on the app's Models page",
+    "docs": "https://github.com/deepseek-ai/deepseek-harness",
+    "install": {
+      "win32": { "winget": "DeepSeek.DeepSeekHarness" }
+    }
+  },
+  "lifecycle": {
+    "adapter": "dsh-profiles",
+    "dir": "profiles",
+    "profiles": [
+      { "name": "desktop", "plugin": "skills.js", "mcp": true },
+      { "name": "headless", "plugin": "helper-skills.js" },
+      { "name": "acp", "plugin": "helper-skills.js" }
+    ]
+  },
+  "mcp": {
+    "adapter": "dsh-mcp",
+    "profile": "desktop",
+    "caller": "deepseek",
+    "plugin": "@deepseek-ai/dsh-mcp-client",
+    "id": "mcp-agent-hub",
+    "serverName": "agent-hub"
+  }
+}

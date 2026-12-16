@@ -1,0 +1,139 @@
+# Agent Hub update manager
+
+## Quick start
+
+**Installed copy:** download `AgentHub.exe` or a launcher archive from [Releases](https://github.com/when27/agent-hub/releases), run it, and follow the browser manager. On Windows, [one PowerShell command](../README.md#download-and-run-no-nodejs-or-git) does the same without the unsigned program. No release has been published yet; the downloads work once the first release is published. The launcher installs a private Node.js and Agent Hub under `~/.agent-hub`, then opens the browser manager. The terminal command is `~/.agent-hub/bin/agent-hub` (Windows: `%USERPROFILE%\.agent-hub\bin\agent-hub.cmd`). Run `~/.agent-hub/bin/agent-hub doctor` to check the installation. The launchers are not signed with a paid certificate; Windows SmartScreen and macOS Gatekeeper show warnings. Check `checksums.txt` and `gh attestation verify` before running a download.
+
+**Developer checkout:** use a trusted checkout on Windows, macOS or Linux. Install Node.js 24 or later with npm and Git. Open each harness once so its profile exists. Run these commands from the checkout.
+
+```sh
+node bin/updater.js install --dry-run
+node bin/updater.js install
+node bin/updater.js doctor
+```
+
+For a window, run `npm run manager -- gui` or `~/.agent-hub/bin/agent-hub gui`. For a developer checkout command available outside the checkout, run `npm link` once and use `agent-hub doctor`, `agent-hub update` and the other commands below. The manager uses the same engine for the browser, the executable and the terminal. The browser page runs on a random loopback port and expires after 15 idle minutes.
+
+Use `--projects "/absolute/path/to/projects"` to set the projects directory, especially for DeepSeek and Antigravity. Omit this option to keep existing settings. For a GUI client with its own PATH, pass `--node "/absolute/path/to/node"`. Review hook trust prompts after setup. In Codex check `/hooks`.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `install` | Discover profiles, install missing dependencies, merge registrations and check context providers. |
+| `check` | On an installed copy, ask GitHub Releases for a newer launcher. On a developer checkout, compare with the official origin's main branch. Makes a network request. |
+| `update` | On an installed copy, check for a newer launcher. On a developer checkout, fast-forward a clean main branch when possible, reconcile dependencies and run the current release's components. |
+| `update --local` | Keep the current source. Useful for development, forks, or after a manual pull. Dependency and enabled model repairs can still require network access. |
+| `doctor` | Preview the current installation, report drift and list restart recommendations. Exit 2 indicates pending changes or warnings. Exit 1 means a check failed. |
+| `repair` | Recover an interrupted change, or run reconciliation from the current source. |
+| `rollback` | Restore the latest saved transaction. Run with `--dry-run` first. |
+| `uninstall` | Remove managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. Use `npm unlink -g agent-hub` separately if you linked the CLI. |
+| `clients` / `clients install <ids>` | List agent CLIs and whether their command was found. Install chosen clients with winget or the vendor script. Not recorded in the update journal. |
+| `notifications on` / `notifications off` | Opt in or out of daily checks at full MCP server startup. Notification delivery depends on the OS and desktop session. No automatic installation. |
+| `gui` | Open the local manager. |
+
+Use `--dry-run` for a preview and `--json` for machine-readable reports. A source update preview reports the remote revision and plans against **currently installed** manifests. It does not execute remote code.
+
+Use `install --harness codex` for a first installation limited to Codex. Later updates remember that selection. An explicit `uninstall --harness codex` also keeps Codex out of future updates. Run `install` without a filter to return to all detected clients. Use `--component skills` for instructions and lifecycle hooks alone. The existing `npm run setup:skills`, `setup:gemini` and `setup:embeddings` scripts call the same components.
+
+The manager checks versions against the lockfile. `--force-deps` rebuilds packages in a staging directory with `npm ci --ignore-scripts`. Close clients that hold native libraries open before swapping packages on Windows. The optional `--embeddings` flag installs the pinned MiniLM files and verifies SHA-256 digests. Existing models are checked on subsequent runs. Gemini setup creates the local template only on explicit request. The manager never asks for an API key.
+
+## What gets checked
+
+- **Client setup** uses the existing global instruction markers and the registered MCP name. The manager reads Codex TOML, Claude and Antigravity JSON, and DeepSeek YAML. It checks syntax and verifies planned configuration changes before writing. Close the harness if it edits the same file.
+- **Context** checks the hooks with sample events and calls the DeepSeek provider. The full diagnostic starts a fresh MCP process using the chosen Node command, initializes a connection and verifies the tool list without making model calls. Use [the conversation check](../README.md#verify-startup-and-compaction) to verify that a specific client accepts the output.
+- **Restarts** use per-process heartbeats and a fingerprint of the installed code and configuration. Servers launched before this feature cannot report themselves. Restart those clients once. No client is forcibly terminated.
+- **Indexes** under the configured state directory receive additive metadata migrations. The current migration records a missing large-project approval as off. Source scans, symbol rebuilds and vector regeneration happen on the next project activation. The manager never supplies [large-project consent](project-search.md#large-projects).
+- **Source** updates require a clean `main` and an official GitHub origin. A modified tree or another branch stays in place. Keep local settings out of tracked files by pointing `AGENT_HUB_CONFIG` at your own config file. An update runs newly fetched code from the configured upstream, so use only a trusted checkout.
+
+## Recovery
+
+The manager stores state and a transaction journal under `~/.agent-hub/manager/<checkout-id>/`. Treat this directory as private. The encrypted snapshot and its key are stored in the same user profile. Anyone who can read both can recover the backed-up configuration. The manager stores only the Agent Hub registration from an existing Claude user file. It does not copy the local Gemini credential file into the journal.
+
+A failed apply attempts to reverse its recorded changes. After an interruption, run `repair` to recover, then rerun the original command. Rollback checks for newer edits before restoring client files. If it reports a conflict, preserve your edits and resolve that conflict first. Only the last saved transaction is available through `rollback`. Dependency snapshots live under `.agent-hub-stage/` beside the checkout. Keep them in place while recovery is pending.
+
+## Platform launchers
+
+`npm run build:manager` builds the payload, the macOS and Linux archives, and `install.ps1` with its archive on any system. On Windows it also builds `dist/AgentHub.exe` with the .NET Framework 4 C# compiler. `dist/checksums.txt` covers the release files, and stale files from older builds are removed. Add `--out DIR` to build into another empty folder. The build checks the launcher's `--help` command in checkout mode.
+
+| System | Release file | Build requirement |
+| --- | --- | --- |
+| Windows | `AgentHub.exe` | .NET Framework 4.x C# compiler on 64-bit Windows |
+| Windows | `install.ps1` and `AgentHub-Windows.tar.gz` (`payload/`) | None |
+| macOS | `AgentHub-macOS.tar.gz` (`AgentHub.app` and `agent-hub`) | POSIX shell |
+| Linux | `AgentHub-Linux.tar.gz` (`agent-hub` and `payload/`) | POSIX shell |
+
+The launchers are unsigned: they are not signed with a paid code-signing certificate, and macOS bundles are not notarized. Do not add ad-hoc `codesign` to the macOS bundle: the main executable is a shell script, so its signature lives in extended attributes that the tar archive does not carry, and macOS reports a broken signature as damaged. Windows SmartScreen and macOS Gatekeeper show warnings. Check `checksums.txt` and `gh attestation verify` before running a download.
+
+`install.ps1` exists for Windows 11 computers where Smart App Control blocks every unknown unsigned program and [allows no exception for a single app](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003). It runs only PowerShell, `tar.exe`, `certutil.exe` and the official `node.exe`, which are signed, and works in PowerShell's Constrained Language Mode. The build writes the SHA-256 of `AgentHub-Windows.tar.gz` into the script, so publish both files from the same build. Keep the script free of .NET calls, and never call `exit` when `iex` runs it, because that closes the user's window. With `-File` it accepts the manager commands, for example `powershell -ExecutionPolicy Bypass -File install.ps1 doctor --json`. Nobody has run it on a computer with Smart App Control switched on.
+
+The executable and the script share `~/.agent-hub/runtime` and its `.install.lock` file, so starting several at once downloads Node.js once and the others wait.
+
+`AgentHub.exe` is a windowed program, so PowerShell shows its next prompt before the launcher's output appears. Use `~/.agent-hub/bin/agent-hub.cmd` in terminals and scripts. Keep the launcher in a normal folder such as Downloads. Some agent sandboxes label project folders as low integrity, and Windows then starts any program stored there with reduced rights: it prints nothing in a terminal and cannot write to your home folder. Copy the launcher elsewhere if that happens, including `dist/AgentHub.exe` in a checkout that agents have worked in.
+
+In installed mode the launcher downloads the official Node.js archive into `~/.agent-hub/runtime` (SHA-256 checked), runs `packaging/bootstrap.mjs` to install `~/.agent-hub/app` and `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd`, then starts the manager. Use `AGENT_HUB_NODE_ARCHIVE` for a local copy of the Node.js archive and, with `install.ps1`, `AGENT_HUB_PAYLOAD_ARCHIVE` for a local `AgentHub-Windows.tar.gz` (same checksum checks), `AGENT_HUB_NODE` for a Node.js 24+ executable, and `AGENT_HUB_ROOT` to run a developer checkout in checkout mode.
+
+A clean-environment install on Windows 11 x64 has been run. macOS, Linux and arm64 are covered by CI jobs that have not run yet. `bin/check-fresh-install.js` copies the launcher out of `dist/`, creates a temporary home whose name has a space, limits PATH to system folders without Node.js, npm or Git, creates empty Codex and Claude profiles, and checks the private runtime, app files, registrations, the MCP server's tool list, the written hook command through every available shell, `doctor`, a second launcher run that changes nothing, and `uninstall`. Linux containers without Node.js use `bin/check-fresh-install.sh`, which runs `./agent-hub` with a fresh home, finds the private Node it installed and runs the remaining checks. These scripts are not part of `npm test` because they download Node.js and npm packages. Run them with `npm run check:launcher` and `npm run check:fresh` after a build. Add `-- --powershell` to test `install.ps1` instead of `AgentHub.exe`, and `-- --home-name "José García"` to test another user name. The [CI matrix](../.github/workflows/manager.yml) runs the offline tests and these fresh checks on the supported systems and containers.
+
+The offline tests run `launch.sh` for real with a stand-in Node.js archive: first start, several starts at once, recovery after a kill and a wrong checksum. They use `/bin/sh` on macOS and Linux and the `dash` from Git on Windows. This checks the script, not a real Mac or Linux computer.
+
+### Publish a release
+
+1. Push the code and wait until every job in the [CI matrix](../.github/workflows/manager.yml) passes. It is the only test of macOS, Linux and arm64.
+2. Set `version` in `package.json`, run `npm install --package-lock-only`, and commit both files.
+3. Push a tag with the same version, such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) stops if they differ.
+4. The workflow builds the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with `AgentHub.exe`, `install.ps1`, the three archives, `checksums.txt` and build provenance.
+5. Review the draft on GitHub and publish it. Download links, the PowerShell command and update checks work from then on. They skip drafts and prereleases.
+
+## Installed copies
+
+Everything lives under the home folder, never AppData:
+
+| Path | Contents |
+| --- | --- |
+| `~/.agent-hub/runtime/node-v24.24.0-<platform>-<arch>/` | Private Node.js from the official archive |
+| `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/`, `run/` |
+| `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command |
+| `~/.agent-hub/manager/<id>/` | Manager state and rollback snapshots |
+
+To upgrade an installed copy, download the new launcher from Releases and run it, or run the PowerShell command again. It updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. Modified `agents.config.json` and files under `skills/` are kept; the new shipped version is saved beside them as `<name>.new` only when the shipped content changed between versions. Other modified shipped files are repaired after your copy is saved under `~/.agent-hub/app/local/replaced/<old version>/`. The check command reports "No published release yet" until the first release exists.
+
+Optional meaning search can be installed from the browser manager checkbox, `~/.agent-hub/bin/agent-hub install --embeddings`, or `install --component embeddings`. To add the optional Gemini API key, run `~/.agent-hub/bin/agent-hub install --component gemini` and replace `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. To remove an installed copy, run `~/.agent-hub/bin/agent-hub uninstall`, then delete `~/.agent-hub`.
+
+## Add a harness
+
+Create a uniquely named `*.manifest.json` in `src/updater/harnesses/`. For a client with the same JSON conventions as Claude, start with this shape.
+
+```json
+{
+  "id": "sample",
+  "version": "1",
+  "base": { "dir": ".sample", "env": "SAMPLE_HOME" },
+  "instructions": "AGENTS.md",
+  "lifecycle": { "adapter": "json-hooks", "path": "settings.json" },
+  "mcp": { "adapter": "json-mcp", "base": "config", "path": "mcp.json", "caller": "sample" }
+}
+```
+
+Use the client’s actual paths and lifecycle format. Reuse an existing adapter for a client with a compatible format. For a new format, put `sample.adapter.js` next to the manifest and select `"adapter": "sample"`. Export a factory called `createLifecycleTransform` or `createMcpTransform` for the relevant section. It receives the integration options and returns a function that maps existing file text to the intended file text.
+
+Leave unrelated data intact and refuse ambiguous inputs. Add fixtures for first installation, repeat runs, root relocation, conflicts and uninstall. Registering a tool for calling a new helper also requires an entry in `agents.config.json` and a suitable CLI protocol.
+
+## Add a feature
+
+Create `src/updater/components/sample/manifest.json` containing `{"id":"sample","version":1,"order":50}` and a sibling `index.js`. Components load in order, then by ID. The loader only scans the trusted checkout. Use a unique path per component.
+
+```js
+import { join } from "node:path";
+
+export function plan(ctx) {
+  ctx.edit(join(ctx.dir, "sample.txt"), "sample", "Write sample setting", () => "enabled\n");
+}
+
+export function uninstall(ctx) {
+  ctx.edit(join(ctx.dir, "sample.txt"), "sample", "Clear sample setting",
+    text => text === "enabled\n" ? "" : text);
+}
+```
+
+Export an optional `migrations` object keyed by destination version. Each entry receives the same planning context. Increment the manifest version when adding a migration. Keep planning read-only, use `ctx.edit` for recoverable text changes and `ctx.report` for non-sensitive diagnostics. Custom tasks must journal their inverse before writing. Test preview, repeat installation, failure recovery and uninstall in a temporary home directory.

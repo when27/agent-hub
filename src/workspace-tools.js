@@ -54,9 +54,17 @@ async function projectIndex(workspace, args) {
     case "list":
       return manager.list();
     case "activate":
-      return manager.activate(args.path, { embeddings: args.embeddings, features: args.features });
+      return manager.activate(args.path, {
+        embeddings: args.embeddings,
+        features: args.features,
+        allowLarge: args.allow_large === true,
+      });
     case "refresh":
-      return manager.refresh(args.path, { embeddings: args.embeddings, features: args.features });
+      return manager.refresh(args.path, {
+        embeddings: args.embeddings,
+        features: args.features,
+        allowLarge: args.allow_large === true,
+      });
     case "deactivate":
       return manager.deactivate();
     default:
@@ -69,6 +77,9 @@ export function registerWorkspaceTools(server, workspace) {
   const needsIndex = workspace.management
     ? "Requires a project index; an existing one for the startup folder opens automatically."
     : "Requires an existing index of your assigned folder.";
+  const allowLargeParam = z.boolean().optional().describe(
+    "Set true only after the user agrees to index a project with more than 10,000 eligible files; approval is saved for that project.",
+  );
   server.registerTool(
     "find_files",
     {
@@ -207,7 +218,8 @@ export function registerWorkspaceTools(server, workspace) {
           'relative subfolder (e.g. "agent-hub") and switches find_files, find_symbol and semantic_search to it; ' +
           "refresh rescans incrementally; deactivate closes the database and releases vectors/model while keeping " +
           "the disk cache. Paths must stay inside the startup folder, without symlinks/junctions. Local embeddings " +
-          "are opt-in via embeddings:true or AGENT_HUB_LOCAL_EMBEDDINGS=1.",
+          "are opt-in via embeddings:true or AGENT_HUB_LOCAL_EMBEDDINGS=1. Projects with more than 10,000 " +
+          "eligible files pause for user approval; only after the user agrees retry the same action with allow_large:true.",
         inputSchema: {
           action: z.enum(PROJECT_INDEX_ACTIONS).describe("Management action."),
           path: z.string().min(1).max(1024).optional()
@@ -218,6 +230,7 @@ export function registerWorkspaceTools(server, workspace) {
           }).strict().optional().describe("Per-project settings saved during activate or refresh. Defaults: AST, graph and FTS on, LSP off, HNSW auto."),
           embeddings: z.boolean().optional()
             .describe("Opt in (true) or out (false) of local neural embeddings for activate/refresh."),
+          allow_large: allowLargeParam,
         },
         annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: false },
       },

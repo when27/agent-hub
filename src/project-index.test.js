@@ -512,7 +512,7 @@ test("a full vector budget is reported only for meaning search, and a larger bud
   });
 
   const small = open({ MAX_TOTAL_VECTORS: 2 }); // one file: a file vector and one chunk
-  assert.equal(PROJECT_INDEX_LIMITS.MAX_TOTAL_VECTORS, 6000);
+  assert.equal(PROJECT_INDEX_LIMITS.MAX_TOTAL_VECTORS, Infinity);
   const activated = await small.activate(".", { embeddings: true });
   assert.match(activated.text, /Truncated: yes: 2 files have no vectors, so meaning search cannot find them \(limit 2 vectors per project\)$/m);
   const semantic = formatSemanticResult(await small.semanticSearch({ query: "alpha" }));
@@ -555,6 +555,28 @@ test("code files named after passwords are searchable, but files that may hold o
   const source = await manager.advanced("get_symbol_source", { symbol: "PasswordInput", path: "src/PasswordInput.tsx" });
   assert.match(JSON.stringify(source), /return null/);
   await manager.close();
+});
+
+test("FTS staging spills without losing results or retaining stale tokens", async t => {
+  const base = tempDir(t, "hub-pi-spill-");
+  const root = path.join(base, "project");
+  writeFixture(root, "a.js", "function obsolete() {}");
+  writeFixture(root, "b.js", "function stayMarker() {}");
+  const manager = createProjectIndex({ root, stateBase: base, limits: { MAX_STAGED_POSTING_BYTES: 1 } });
+  try {
+    const activated = await manager.activate(".");
+    assert.equal(activated.error, undefined);
+    const search = query => manager.advanced("keyword_search", { query });
+    assert.match(await search("obsolete"), /a\.js/);
+    writeFixture(root, "a.js", "function replacementMarker() {}");
+    assert.equal((await manager.refresh()).error, undefined);
+    assert.doesNotMatch(await search("obsolete"), /a\.js/);
+    assert.match(await search("replacementMarker"), /a\.js/);
+    assert.match(await search("stayMarker"), /b\.js/);
+    assert.equal(manager.active.db.prepare("SELECT 1 FROM sqlite_temp_master WHERE name='hub_postings'").get(), undefined);
+  } finally {
+    await manager.close();
+  }
 });
 
 test("per-file chunk limits (AST and non-AST) are reported by status, semantic, keyword, hybrid and helper tools", async (t) => {

@@ -1,0 +1,111 @@
+name: Manager checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: manager-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build:manager
+      - run: node bin/check-launcher.js
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build:manager
+      - name: Prepare container test input
+        run: |
+          mkdir -p container-input/dist container-input/bin
+          cp dist/AgentHub-Linux.tar.gz container-input/dist/
+          cp bin/check-fresh-install.sh container-input/bin/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-launcher
+          path: container-input
+
+  fresh:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x64
+          - os: windows-11-arm
+            label: windows-arm64
+          - os: macos-latest
+            label: macos-arm64
+          - os: macos-15-intel
+            label: macos-x64
+          - os: ubuntu-latest
+            label: linux-x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build:manager
+      - run: node bin/check-fresh-install.js
+      - if: runner.os == 'Windows'
+        run: node bin/check-fresh-install.js --powershell --home-name "José García"
+
+  fresh-containers:
+    needs: build-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian
+            image: debian:bookworm-slim
+          - name: fedora
+            image: fedora:latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install tools (Debian)
+        if: matrix.name == 'debian'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates tar gzip libstdc++6 libatomic1
+      - name: Install tools (Fedora)
+        if: matrix.name == 'fedora'
+        run: |
+          dnf install -y --allowerasing curl ca-certificates tar gzip libstdc++ libatomic
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-launcher
+          path: .
+      - name: Run fresh install check
+        run: |
+          if [ -f bin/check-fresh-install.sh ]; then
+            sh bin/check-fresh-install.sh
+          else
+            sh container-input/bin/check-fresh-install.sh
+          fi

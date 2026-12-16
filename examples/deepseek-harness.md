@@ -4,6 +4,11 @@ dsh connects to MCP servers through its `@deepseek-ai/dsh-mcp-client` plugin. Ad
 layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `desktop`). New plugins go inside an
 `insert:` block. The default tool timeout is 60 s, too short for another agent, hence `toolCallTimeoutMs`.
 
+If you installed Agent Hub with the launcher, the manager adds this registration with the private Node.js path
+under `~/.agent-hub/runtime`. Open DeepSeek Harness once so its desktop profile exists, then run Install again from
+the browser manager or `~/.agent-hub/bin/agent-hub install`. The manual YAML below is for a developer checkout with
+Node.js 24 on PATH. On an installed copy, sign in on the app's Models page.
+
 ```yaml
 - insert:
     - id: mcp-agent-hub
@@ -22,7 +27,8 @@ layer (`~/.dsh/profiles/<profile>/cordis.patch.yml`; the desktop app uses `deskt
 The app starts the hub in its own profile folder, so set `AGENT_HUB_PROJECTS_DIR` to the folder that holds your
 projects, then activate one by name each session with `project_index`.
 
-Run `npm run setup:skills` in the hub and restart the app. The tools appear as
+Run `npm run setup:skills` in a developer checkout, or
+`~/.agent-hub/bin/agent-hub install --component skills` on an installed copy, and restart the app. The tools appear as
 `mcp__agent-hub__get_skills`, `mcp__agent-hub__find_files`, `mcp__agent-hub__find_symbol`,
 `mcp__agent-hub__semantic_search`, `mcp__agent-hub__keyword_search`, `mcp__agent-hub__hybrid_search`,
 `mcp__agent-hub__get_symbol_source`, `mcp__agent-hub__find_references`, `mcp__agent-hub__find_callers`,
@@ -34,11 +40,23 @@ Run `npm run setup:skills` in the hub and restart the app. The tools appear as
 Keep the full registration out of the headless and ACP profiles. The hub supplies its own
 [skills-only](../README.md#mcp-modes) registration through `dsh/headless.patch.yml` for those calls.
 
+### Verify context injection
+
+Run setup as above. It updates `~/.dsh/AGENTS.md` and adds a marked block to each existing
+`cordis.patch.yml` for Desktop, headless and ACP. Run setup again after creating a new profile.
+
+- Desktop loads `dsh/skills.js` on every request. In a new chat, ask for the context header without
+  using tools. It should include `refreshed on every request`. Full connections ask for
+  [separate approval](../docs/project-search.md#large-projects) above 10,000 eligible files.
+- Headless and ACP load `dsh/helper-skills.js`. During hub calls it adds reminders about reloading
+  skills and using the assigned workspace. Standalone runs skip this provider. Helpers cannot
+  grant approval or change the index.
+
 Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
 or panel call except `ask_gemini`. Headless DeepSeek receives selected Markdown in its prompt.
 For the CLI equivalent, use `--skills name1,name2` with installed folder names.
 
-**Without MCP:** if a harness can run shell commands, it can call the hub's CLI instead:
+**Without MCP:** in a developer checkout, if a harness can run shell commands, it can call the hub's CLI instead:
 
    ```powershell
    $env:AGENT_HUB_CALLER = "deepseek"; node <path-to-agent-hub>/bin/hub.js ask antigravity "your question"

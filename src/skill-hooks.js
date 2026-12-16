@@ -48,8 +48,6 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: message } };
   }
   if (event.hookEventName === "PreInvocation") {
-    const message = contextFor("compact");
-    if (!message) return {};
     let step;
     try { step = latestCheckpoint(event.transcriptPath); } catch { return {}; }
     if (step === undefined) return {};
@@ -58,6 +56,8 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
     if (existsSync(claim)) return {};
     // Build before claiming, so a read error leaves the checkpoint for the next turn.
+    const message = contextFor("compact");
+    if (!message) return {};
     mkdirSync(state, { recursive: true });
     try {
       writeFileSync(claim, "", { flag: "wx" });

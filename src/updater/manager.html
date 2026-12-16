@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Agent Hub · Update manager</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #192b29;
+      background: #f5f6f2;
+      font:
+        15px/1.55 system-ui,
+        sans-serif;
+    }
+    header {
+      background: #102e2c;
+      color: white;
+    }
+    header div,
+    main {
+      max-width: 960px;
+      margin: auto;
+      padding: 22px 30px;
+    }
+    header div {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header b {
+      font-size: 19px;
+    }
+    small {
+      color: #627671;
+    }
+    header small {
+      margin-left: auto;
+      color: #bfdbd6;
+    }
+    h1 {
+      font-size: clamp(29px, 5vw, 42px);
+      letter-spacing: -0.035em;
+      line-height: 1.1;
+      margin: 26px 0 14px;
+    }
+    p {
+      color: #52645e;
+      margin: 0 0 23px;
+    }
+    section {
+      background: white;
+      border: 1px solid #d7e0db;
+      border-radius: 15px;
+      padding: 22px;
+      margin: 18px 0;
+    }
+    nav,
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    button {
+      cursor: pointer;
+      border: 1px solid #baccc5;
+      border-radius: 8px;
+      background: white;
+      color: inherit;
+      padding: 10px 15px;
+      font: 600 14px system-ui;
+    }
+    button:hover {
+      background: #edf5ed;
+    }
+    button.primary {
+      background: #126757;
+      color: #fff;
+      border-color: #126757;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: wait;
+    }
+    label {
+      display: inline-block;
+      margin: 16px 18px 0 0;
+      font-size: 14px;
+    }
+    label.block {
+      display: block;
+      margin: 16px 0 4px;
+      font-weight: 600;
+    }
+    label.inline {
+      display: block;
+      margin: 16px 0 0;
+    }
+    section nav {
+      margin-top: 20px;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    a:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid #126757;
+      outline-offset: 2px;
+    }
+    details {
+      margin-top: 12px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      color: #366158;
+      padding: 6px 0;
+    }
+    input {
+      accent-color: #126757;
+    }
+    input[type="text"] {
+      width: 100%;
+      padding: 9px 10px;
+      border: 1px solid #baccc5;
+      border-radius: 8px;
+      font: 14px system-ui;
+    }
+    code {
+      font: 13px/1.4 ui-monospace, monospace;
+      background: #eef4f1;
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+    fieldset {
+      border: 0;
+      padding: 0;
+      margin: 0 0 8px;
+    }
+    legend {
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .client-row {
+      margin: 6px 0;
+    }
+    .client-row label {
+      margin: 0 0 0 8px;
+    }
+    .note {
+      font-size: 13px;
+      margin: 8px 0 16px;
+    }
+    h2 {
+      font-size: 17px;
+      margin: 0 0 12px;
+    }
+    article {
+      display: grid;
+      grid-template-columns: minmax(110px, 23%) 1fr;
+      gap: 8px;
+      padding: 11px 0;
+      border-top: 1px solid #e7ede9;
+      overflow-wrap: anywhere;
+    }
+    article strong {
+      font-size: 14px;
+      color: #366158;
+    }
+    article.planned,
+    article.restart,
+    article.warning {
+      color: #97531c;
+    }
+    #banner {
+      background: #e3f2e6;
+      padding: 12px 18px;
+      border-radius: 10px;
+      margin-top: 16px;
+    }
+    #error {
+      background: #fbe9e5;
+      border: 1px solid #e7b4a8;
+      color: #7c2f21;
+      padding: 12px 18px;
+      border-radius: 10px;
+      margin: 0 0 16px;
+    }
+    #progress {
+      background: #eef4f1;
+      border: 1px solid #cfe0d9;
+      padding: 10px 18px;
+      border-radius: 10px;
+      margin: 0 0 16px;
+      font-size: 14px;
+    }
+    #next-list li {
+      margin: 6px 0;
+    }
+    #next-list li.warning {
+      color: #97531c;
+    }
+    footer button {
+      border: 0;
+      background: none;
+      padding: 4px 8px;
+      color: #49635c;
+    }
+    footer button:last-child {
+      color: #973f2f;
+      margin-left: auto;
+    }
+    #notice {
+      padding: 18px 0;
+      color: #556a64;
+      font-size: 13px;
+    }
+    svg {
+      width: 31px;
+    }
+    @media (max-width: 550px) {
+      main {
+        padding: 14px;
+      }
+      section {
+        padding: 15px;
+      }
+      article {
+        grid-template-columns: 1fr;
+      }
+      header small {
+        display: none;
+      }
+    }
+  </style>
+  <header>
+    <div>
+      <svg viewBox="0 0 36 36" fill="none" stroke="#a6efba" stroke-width="3">
+        <path d="M8 10L27 18 8 27Z" />
+        <g fill="#102e2c">
+          <circle cx="8" cy="10" r="5" />
+          <circle cx="27" cy="18" r="5" />
+          <circle cx="8" cy="27" r="5" />
+        </g></svg
+      ><b>Agent Hub</b><small>Setup and updates · This computer only</small>
+    </div>
+  </header>
+  <main>
+    <h1 id="page-title">Manage your installation</h1>
+    <p id="page-note">Review client settings, check for updates and repair integrations on this computer.</p>
+    <div id="error" role="alert" aria-live="assertive" hidden></div>
+    <div id="progress" role="status" aria-live="polite" hidden></div>
+
+    <section id="setup" hidden aria-labelledby="setup-heading">
+      <h2 id="setup-heading">Choose agents and projects</h2>
+      <p class="note" id="client-help">
+        Pick the agents you use. Agent Hub needs at least two so they can ask each other for help.
+      </p>
+      <fieldset aria-describedby="client-help">
+        <legend>Agents</legend>
+        <div id="client-list"></div>
+      </fieldset>
+      <p class="note">
+        Installing an agent means you accept its vendor's terms:
+        <span id="vendor-links"></span>.
+      </p>
+      <label class="block" for="projects">Projects folder</label>
+      <input id="projects" type="text" autocomplete="off" spellcheck="false" aria-describedby="projects-help" />
+      <p class="note" id="projects-help">
+        The folder that holds your projects. Antigravity and DeepSeek start outside your projects, so Agent
+        Hub needs this to find them. You can leave it empty and add it later.
+      </p>
+      <label class="inline" for="meaning">
+        <input id="meaning" type="checkbox" /> Include meaning search (about 25 MB download)
+      </label>
+      <nav>
+        <button id="setup-submit" class="primary" type="button">Set up Agent Hub</button>
+        <button id="setup-cancel" type="button" hidden>Cancel</button>
+      </nav>
+    </section>
+
+    <section id="next-steps" hidden aria-labelledby="next-title">
+      <h2 id="next-title">Next steps</h2>
+      <ul id="next-list"></ul>
+      <nav><button id="continue-button" class="primary" type="button">Open manager</button></nav>
+    </section>
+
+    <section id="results-section" hidden aria-live="polite">
+      <h2 id="title">Checking installation…</h2>
+      <div id="warnings" hidden></div>
+      <div id="rows"></div>
+      <details id="details" hidden>
+        <summary>Technical details</summary>
+        <div id="detail-rows"></div>
+      </details>
+    </section>
+
+    <div id="normal" hidden>
+      <nav>
+        <button data-a="doctor">Run diagnostics</button><button data-a="check">Check for updates</button
+        ><button data-a="update" data-preview="yes">Preview update</button
+        ><button class="primary" data-a="update">Apply update</button
+        ><button id="add-agent" type="button">Add an agent</button>
+      </nav>
+      <label for="local"><input id="local" type="checkbox" /> Keep current source code</label>
+      <label for="model"><input id="model" type="checkbox" /> Include local embeddings</label>
+      <div id="banner" hidden></div>
+      <nav>
+        <button data-a="install">Install integrations</button><button data-a="repair">Repair</button
+        ><button data-a="rollback">Roll back last change</button>
+      </nav>
+      <label for="notify"><input id="notify" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
+      <div id="notice">
+        Updates preserve local changes. Restart clients listed in the results. This private session expires
+        after 15 minutes of inactivity.
+      </div>
+      <footer>
+        <small>Uninstall keeps your projects, models and source files.</small
+        ><button data-a="uninstall">Uninstall integrations</button>
+      </footer>
+    </div>
+  </main>
+  <script>
+    const $ = (selector) => document.querySelector(selector);
+    const key = location.hash.slice(1) || sessionStorage.getItem("manager");
+    if (key) sessionStorage.setItem("manager", key);
+    history.replaceState(null, "", "/");
+    let status = null;
+    let doctorHint = "agent-hub doctor";
+    let progressTimer = null;
+    let progressPoll = null;
+    let progressStarted = 0;
+    let progressStep = "Working";
+
+    function showError(message) {
+      const target = $("#error");
+      target.textContent = message;
+      target.hidden = false;
+    }
+    function clearError() {
+      const target = $("#error");
+      target.textContent = "";
+      target.hidden = true;
+    }
+    function formatElapsed(ms) {
+      const total = Math.max(0, Math.floor(ms / 1000));
+      return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+    }
+    function updateProgressText() {
+      const target = $("#progress");
+      target.textContent = progressStep + " · " + formatElapsed(Date.now() - progressStarted);
+    }
+    function startProgress(step) {
+      progressStarted = Date.now();
+      progressStep = step || "Working";
+      const target = $("#progress");
+      target.hidden = false;
+      updateProgressText();
+      clearInterval(progressTimer);
+      clearInterval(progressPoll);
+      progressTimer = setInterval(updateProgressText, 500);
+      progressPoll = setInterval(async () => {
+        try {
+          const current = await request({ action: "status" });
+          if (current && current.progress && current.progress.step) {
+            progressStep = current.progress.step;
+            if (typeof current.progress.elapsedMs === "number") {
+              progressStarted = Date.now() - current.progress.elapsedMs;
+            }
+            updateProgressText();
+          }
+        } catch {}
+      }, 1500);
+    }
+    function stopProgress() {
+      clearInterval(progressTimer);
+      clearInterval(progressPoll);
+      progressTimer = null;
+      progressPoll = null;
+      const target = $("#progress");
+      target.hidden = true;
+      target.textContent = "";
+    }
+    function setBusy(busy) {
+      for (const element of document.querySelectorAll("button, input, textarea, select")) {
+        if (element.dataset.fixed === "true") {
+          element.disabled = true;
+          continue;
+        }
+        element.disabled = busy;
+      }
+    }
+    async function request(payload) {
+      const response = await fetch("/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        let message =
+          "Could not complete this action. Run " + doctorHint + " for details or reopen the manager.";
+        let events;
+        try {
+          const body = await response.json();
+          if (body && typeof body.error === "string" && body.error) message = body.error;
+          if (body && Array.isArray(body.events)) events = body.events;
+        } catch {}
+        const error = Error(message);
+        if (events) error.events = events;
+        throw error;
+      }
+      const data = await response.json();
+      if (data && data.error) {
+        const error = Error(data.error);
+        if (Array.isArray(data.events)) error.events = data.events;
+        throw error;
+      }
+      return data;
+    }
+    function createEventRow({ id, message, status: eventStatus }) {
+      const row = document.createElement("article");
+      const tag = document.createElement("strong");
+      const detail = document.createElement("span");
+      tag.textContent = id;
+      detail.textContent = (eventStatus === "planned" ? "Planned · " : "") + message;
+      row.className = eventStatus || "";
+      row.append(tag, detail);
+      return row;
+    }
+    function renderEvents(events, { collapse = false } = {}) {
+      const list = events || [];
+      const warningsBox = $("#warnings");
+      const rowsBox = $("#rows");
+      const detailsBox = $("#details");
+      const detailRows = $("#detail-rows");
+      warningsBox.replaceChildren();
+      rowsBox.replaceChildren();
+      detailRows.replaceChildren();
+      if (collapse) {
+        rowsBox.hidden = true;
+        const warnings = list.filter((event) => event.status === "warning");
+        for (const event of warnings) warningsBox.append(createEventRow(event));
+        warningsBox.hidden = warnings.length === 0;
+        for (const event of list) detailRows.append(createEventRow(event));
+        detailsBox.open = false;
+        detailsBox.hidden = list.length === 0;
+        return;
+      }
+      warningsBox.hidden = true;
+      detailsBox.open = false;
+      detailsBox.hidden = true;
+      rowsBox.hidden = false;
+      for (const event of list) rowsBox.append(createEventRow(event));
+    }
+    function buildClientList() {
+      const container = $("#client-list");
+      container.replaceChildren();
+      for (const client of status.clients || []) {
+        const row = document.createElement("div");
+        row.className = "client-row";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.id = "client-" + client.id;
+        input.dataset.client = client.id;
+        input.checked = Boolean(client.installed);
+        if (client.installed || !client.canInstall) {
+          input.disabled = true;
+          input.dataset.fixed = "true";
+        }
+        const label = document.createElement("label");
+        label.htmlFor = input.id;
+        label.textContent =
+          client.title +
+          (client.installed ? " (installed)" : client.canInstall ? "" : " ");
+        row.append(input, label);
+        if (!client.installed && !client.canInstall) {
+          const link = document.createElement("a");
+          link.href = client.docs;
+          link.target = "_blank";
+          link.rel = "noreferrer noopener";
+          link.textContent = "Install from vendor";
+          row.append(link);
+        }
+        container.append(row);
+      }
+      const links = $("#vendor-links");
+      links.replaceChildren();
+      (status.clients || []).forEach((client, index) => {
+        if (index) links.append(document.createTextNode(", "));
+        const link = document.createElement("a");
+        link.href = client.docs;
+        link.target = "_blank";
+        link.rel = "noreferrer noopener";
+        link.textContent = client.title;
+        links.append(link);
+      });
+    }
+    function applyStatus(fresh) {
+      status = fresh;
+      doctorHint = fresh.packaged
+        ? "~/.agent-hub/bin/agent-hub doctor"
+        : "agent-hub doctor";
+      $("#notify").checked = fresh.notifications;
+      if (fresh.clients) buildClientList();
+    }
+    function showNormal() {
+      $("#setup").hidden = true;
+      $("#normal").hidden = false;
+      $("#results-section").hidden = false;
+      $("#next-steps").hidden = true;
+      $("#page-title").textContent = "Manage your installation";
+      $("#page-note").textContent =
+        "Review client settings, check for updates and repair integrations on this computer.";
+    }
+    function showSetup(firstRun) {
+      $("#normal").hidden = true;
+      $("#results-section").hidden = true;
+      $("#next-steps").hidden = true;
+      $("#setup").hidden = false;
+      $("#setup-cancel").hidden = firstRun;
+      $("#setup-submit").textContent = firstRun ? "Set up Agent Hub" : "Install selected agents";
+      $("#page-title").textContent = firstRun ? "Set up Agent Hub" : "Add an agent";
+      $("#page-note").textContent = firstRun
+        ? "Choose the agents and projects folder to prepare this computer."
+        : "Choose the agents to add, then run Install again.";
+      buildClientList();
+    }
+    function renderNextSteps(selectedIds) {
+      const list = $("#next-list");
+      list.replaceChildren();
+      const chosen = new Set(selectedIds);
+      const clients = status.clients || [];
+      if (clients.filter((item) => item.installed).length < 2) {
+        const item = document.createElement("li");
+        item.className = "warning";
+        item.textContent =
+          "Agent Hub needs at least two agents. Choose Open manager, then Add an agent.";
+        list.append(item);
+      }
+      for (const client of clients.filter((item) => item.installed)) {
+        const item = document.createElement("li");
+        item.append(document.createTextNode(client.title + ": open a NEW terminal and run "));
+        const code = document.createElement("code");
+        code.textContent = client.signIn;
+        item.append(code, document.createTextNode("."));
+        list.append(item);
+      }
+      for (const client of clients.filter(
+        (item) => chosen.has(item.id) && !item.installed,
+      )) {
+        const item = document.createElement("li");
+        item.className = "warning";
+        item.append(document.createTextNode(client.title + " could not be installed. Install it from "));
+        const link = document.createElement("a");
+        link.href = client.docs;
+        link.target = "_blank";
+        link.rel = "noreferrer noopener";
+        link.textContent = client.docs;
+        item.append(link, document.createTextNode("."));
+        list.append(item);
+      }
+      const restart = document.createElement("li");
+      restart.textContent = "Restart your agent apps so they load the new settings.";
+      list.append(restart);
+      const hooks = document.createElement("li");
+      hooks.textContent = "Approve the hook prompts in each agent (Codex: /hooks).";
+      list.append(hooks);
+    }
+    async function run(action, dryRun = false) {
+      clearError();
+      setBusy(true);
+      renderEvents([]);
+      $("#title").textContent = "Working…";
+      const labels = {
+        doctor: "Checking installation",
+        check: "Checking for updates",
+        update: "Updating Agent Hub",
+        install: "Installing integrations",
+        repair: "Repairing integrations",
+        rollback: "Rolling back the last change",
+        uninstall: "Removing integrations",
+        notifications: "Saving notification preference",
+      };
+      startProgress(labels[action] || "Working");
+      try {
+        const events = await request({
+          action,
+          dryRun,
+          setting: $("#notify").checked ? "on" : "off",
+          local: $("#local").checked,
+          embeddings: $("#model").checked,
+        });
+        renderEvents(events);
+        $("#title").textContent =
+          {
+            doctor: "Installation report",
+            check: "Update check",
+            rollback: "Rollback complete",
+            uninstall: "Integrations removed",
+          }[action] || (dryRun ? "Planned changes" : "Operation complete");
+        if ((events || []).some((event) => event.status === "warning")) {
+          $("#title").textContent = "Review warnings";
+        }
+        if (action === "check" || (action === "update" && !dryRun)) {
+          $("#banner").hidden = !(events || []).some((event) => event.status === "available");
+          $("#banner").textContent = "A newer version is available.";
+        }
+        applyStatus(await request({ action: "status" }));
+      } catch (error) {
+        showError(error.message);
+        $("#title").textContent = "Action stopped";
+      } finally {
+        stopProgress();
+        setBusy(false);
+      }
+    }
+    async function submitSetup() {
+      clearError();
+      const selected = [];
+      for (const input of document.querySelectorAll("#client-list input[type=checkbox]")) {
+        if (input.checked && input.dataset.fixed !== "true") selected.push(input.dataset.client);
+      }
+      const projectsDir = $("#projects").value.trim();
+      const embeddings = $("#meaning").checked;
+      setBusy(true);
+      $("#setup").hidden = true;
+      $("#results-section").hidden = true;
+      $("#next-steps").hidden = true;
+      renderEvents([], { collapse: true });
+      const heading = $("#page-title").textContent;
+      const introduction = $("#page-note").textContent;
+      $("#page-title").textContent = "Setting up Agent Hub";
+      $("#page-note").textContent = "This can take a few minutes. Keep this page open.";
+      startProgress(selected.length ? "Installing selected agents" : "Installing Agent Hub integrations");
+      try {
+        const events = await request({
+          action: "setup",
+          clients: selected,
+          projectsDir,
+          embeddings,
+        });
+        renderEvents(events, { collapse: true });
+        $("#title").textContent =
+          (events || []).some((event) => event.status === "warning")
+            ? "Review warnings"
+            : "Setup complete";
+        $("#results-section").hidden = false;
+        applyStatus(await request({ action: "status" }));
+        renderNextSteps(selected);
+        $("#next-steps").hidden = false;
+        $("#page-title").textContent = "Agent Hub is installed";
+        $("#page-note").textContent = "Finish the steps below to start using it.";
+      } catch (error) {
+        showError(error.message);
+        $("#page-title").textContent = heading;
+        $("#page-note").textContent = introduction;
+        const partial = Array.isArray(error.events) ? error.events : [];
+        renderEvents(partial, { collapse: true });
+        $("#results-section").hidden = partial.length === 0;
+        $("#setup").hidden = false;
+        $("#title").textContent = "Setup stopped";
+      } finally {
+        stopProgress();
+        setBusy(false);
+      }
+    }
+    for (const button of document.querySelectorAll("button[data-a]")) {
+      button.onclick = () => {
+        const action = button.dataset.a;
+        const dry = !!button.dataset.preview;
+        if (
+          !dry &&
+          !["check", "doctor"].includes(action) &&
+          !confirm(button.textContent + "? This can change your local installation.")
+        ) {
+          return;
+        }
+        run(action, dry);
+      };
+    }
+    $("#notify").onchange = () => run("notifications");
+    $("#setup-submit").onclick = submitSetup;
+    $("#setup-cancel").onclick = () => {
+      clearError();
+      showNormal();
+      run("doctor");
+    };
+    $("#add-agent").onclick = () => {
+      clearError();
+      showSetup(false);
+    };
+    $("#continue-button").onclick = () => {
+      clearError();
+      showNormal();
+      run("doctor");
+    };
+    (async () => {
+      try {
+        applyStatus(await request({ action: "status" }));
+        if (status.firstRun) {
+          showSetup(true);
+        } else {
+          showNormal();
+          run("doctor");
+        }
+      } catch (error) {
+        showError(error.message);
+        showNormal();
+      }
+    })();
+  </script>
+</html>

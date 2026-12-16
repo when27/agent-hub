@@ -1,0 +1,19 @@
+{
+  "id": "antigravity",
+  "version": "1",
+  "base": { "dir": ".gemini" },
+  "instructions": "GEMINI.md",
+  "client": {
+    "title": "Google Antigravity",
+    "command": "agy",
+    "signIn": "Run agy once to sign in",
+    "docs": "https://antigravity.google/docs/cli",
+    "install": {
+      "win32": { "winget": "Google.AntigravityCLI" },
+      "darwin": { "script": "https://antigravity.google/cli/install.sh", "shell": "bash" },
+      "linux": { "script": "https://antigravity.google/cli/install.sh", "shell": "bash" }
+    }
+  },
+  "lifecycle": { "adapter": "antigravity-hooks", "path": "config/hooks.json" },
+  "mcp": { "adapter": "json-mcp", "base": "config", "path": "config/mcp_config.json", "caller": "antigravity" }
+}

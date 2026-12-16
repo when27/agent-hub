@@ -38,8 +38,12 @@ test("names return only those skills' text, once each, in filename order", t => 
   writeFileSync(join(root, "coding", "b.md"), "second");
   writeFileSync(join(root, "coding", "a.md"), "first");
   writeFileSync(join(root, "coding", "description.txt"), "DESCRIPTION");
+  writeFileSync(join(root, "coding", "SKILL.md.new"), "STALE NEW VERSION");
+  writeFileSync(join(root, "coding", "description.txt.new"), "STALE DESCRIPTION");
   const text = getSkills(["coding", "coding"], root);
   assert.equal(text, "## coding/a.md\nfirst\n\n## coding/b.md\nsecond");
+  assert.doesNotMatch(getSkills([], root), /STALE/);
+  assert.doesNotMatch(text, /STALE/);
   // Changes show up on the next read.
   writeFileSync(join(root, "coding", "a.md"), "updated");
   assert.match(getSkills(["coding"], root), /updated/);

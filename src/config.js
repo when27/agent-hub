@@ -1,9 +1,10 @@
 // Loads agents.config.json and answers questions about the agents in it.
-import { readFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
+import { realHome } from "./updater/platform.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
@@ -69,26 +70,86 @@ function pathKey(env = process.env) {
   return Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
 }
 
-export function hubPath() {
-  if (cachedPath !== undefined) return cachedPath;
-  const current = process.env[pathKey()] || "";
-  if (process.platform !== "win32") return (cachedPath = current);
+function envValue(env, name) {
+  if (!env) return undefined;
+  const key = Object.keys(env).find((item) => item.toUpperCase() === name.toUpperCase());
+  return key === undefined ? undefined : env[key];
+}
 
-  const norm = (p) => p.replace(/[\\/]+$/, "").toLowerCase();
-  const seen = new Set(current.split(";").filter(Boolean).map(norm));
-  const extra = [];
-  const saved = [
-    readRegistryPath("HKCU\\Environment"),
-    readRegistryPath("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),
-  ].join(";");
-  for (const raw of saved.split(";")) {
-    const entry = raw.trim().replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all);
-    if (entry && !seen.has(norm(entry))) {
-      seen.add(norm(entry));
-      extra.push(entry);
+export function buildHubPath({
+  current = "",
+  platform = process.platform,
+  env = process.env,
+  home = realHome(),
+  execPath = process.execPath,
+  exists = existsSync,
+  saved = [],
+} = {}) {
+  const delimiter = platform === "win32" ? ";" : ":";
+  const paths = platform === "win32" ? win32 : posix;
+  const normalize = (value) => {
+    const trimmed = String(value).replace(/[\\/]+$/, "");
+    return platform === "win32" ? trimmed.toLowerCase() : trimmed;
+  };
+  const output = [];
+  const seen = new Set();
+  const append = (value, { onlyIfExists = true } = {}) => {
+    if (typeof value !== "string" || value === "") return;
+    const key = normalize(value);
+    if (!key || seen.has(key)) return;
+    if (onlyIfExists && !exists(value)) return;
+    seen.add(key);
+    output.push(value);
+  };
+  for (const entry of String(current).split(delimiter)) {
+    if (entry) append(entry, { onlyIfExists: false });
+  }
+  for (const raw of saved) {
+    for (const piece of String(raw ?? "").split(delimiter)) {
+      const expanded = piece.trim().replace(/%([^%]+)%/g, (all, name) => envValue(env, name) ?? all);
+      if (expanded) append(expanded, { onlyIfExists: false });
     }
   }
-  return (cachedPath = [current, ...extra].filter(Boolean).join(";"));
+  if (platform === "win32") {
+    const localAppData = envValue(env, "LOCALAPPDATA");
+    const userProfile = envValue(env, "USERPROFILE");
+    if (localAppData) {
+      append(paths.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin"));
+      append(paths.join(localAppData, "Microsoft", "WinGet", "Links"));
+      append(paths.join(localAppData, "agy", "bin"));
+    }
+    if (userProfile) append(paths.join(userProfile, ".local", "bin"));
+  } else {
+    append(paths.join(home, ".local", "bin"));
+    append("/opt/homebrew/bin");
+    append("/usr/local/bin");
+    append(paths.join(home, ".agent-hub", "bin"));
+  }
+  if (execPath) append(paths.dirname(execPath), { onlyIfExists: false });
+  return output.join(delimiter);
+}
+
+export function hubPath(options) {
+  if (!options && cachedPath !== undefined) return cachedPath;
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const saved = options?.saved ?? (platform === "win32" && !options
+    ? [
+        readRegistryPath("HKCU\\Environment"),
+        readRegistryPath("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),
+      ]
+    : []);
+  const result = buildHubPath({
+    current: env[pathKey(env)] || "",
+    platform,
+    env,
+    home: options?.home ?? realHome(),
+    execPath: options?.execPath ?? process.execPath,
+    exists: options?.exists ?? existsSync,
+    saved,
+  });
+  if (!options) cachedPath = result;
+  return result;
 }
 
 function readRegistryPath(key) {
@@ -110,12 +171,52 @@ export function hubEnv(extra = {}) {
 
 const commandCache = new Map();
 
-/** True when `command` resolves on the hub's PATH (where on Windows, which elsewhere). */
-export function commandExists(command) {
-  if (commandCache.has(command)) return commandCache.get(command);
-  const finder = process.platform === "win32" ? "where" : "which";
-  const found = spawnSync(finder, [command], { stdio: "ignore", windowsHide: true, env: hubEnv() }).status === 0;
-  commandCache.set(command, found);
+export function clearCommandCache() {
+  commandCache.clear();
+  cachedPath = undefined;
+}
+
+export function findExecutableOnPath(command, pathValue, platform = process.platform) {
+  if (typeof command !== "string" || command.trim() === "") return false;
+  const delimiter = platform === "win32" ? ";" : ":";
+  const paths = platform === "win32" ? win32 : posix;
+  const candidates = command.includes("/") || command.includes("\\")
+    ? [command]
+    : String(pathValue || "").split(delimiter).filter(Boolean).map((folder) => paths.join(folder, command));
+  for (const candidate of candidates) {
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      if (platform !== "win32") accessSync(candidate, fsConstants.X_OK);
+      return true;
+    } catch {
+      // Try the next PATH entry.
+    }
+  }
+  return false;
+}
+
+/** True when `command` resolves on the hub's PATH (where on Windows, PATH scan elsewhere). */
+export function commandExists(command, options) {
+  if (!options && commandCache.has(command)) return commandCache.get(command);
+  const platform = options?.platform ?? process.platform;
+  let found;
+  if (platform === "win32") {
+    const env = { ...process.env, ...(options?.env ?? {}) };
+    const envPath = options?.path ?? (options ? env[pathKey(env)] || "" : hubPath());
+    const key = pathKey(env);
+    for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+    env[key] = envPath;
+    const systemRoot = envValue(env, "SystemRoot") || envValue(env, "WINDIR") || "C:\\Windows";
+    const whereExe = win32.join(systemRoot, "System32", "where.exe");
+    const whereCmd = existsSync(whereExe) ? whereExe : "where";
+    found = spawnSync(whereCmd, [command], { stdio: "ignore", windowsHide: true, env }).status === 0;
+  } else {
+    const pathValue = options?.path ?? (options?.env
+      ? buildHubPath({ current: options.env[pathKey(options.env)] || "", platform, env: options.env })
+      : hubPath());
+    found = findExecutableOnPath(command, pathValue, platform);
+  }
+  if (!options) commandCache.set(command, found);
   return found;
 }
 

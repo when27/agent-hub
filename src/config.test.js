@@ -1,0 +1,90 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix, win32 } from "node:path";
+import { buildHubPath, commandExists, findExecutableOnPath } from "./config.js";
+
+test("hubPath appends POSIX folders when they exist without moving user entries", () => {
+  const home = "/home/tester";
+  const user = "/custom/bin";
+  const extras = [
+    posix.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    posix.join(home, ".agent-hub", "bin"),
+  ];
+  const execDir = "/opt/private-node/bin";
+  const existing = new Set([...extras, execDir]);
+  const exists = (value) => existing.has(value);
+  const path = buildHubPath({
+    current: ["/usr/bin", user, "/usr/local/bin"].join(":"),
+    platform: "linux",
+    env: {},
+    home,
+    execPath: posix.join(execDir, "node"),
+    exists,
+  });
+  const parts = path.split(":");
+  assert.deepEqual(parts, [
+    "/usr/bin",
+    user,
+    "/usr/local/bin",
+    posix.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    posix.join(home, ".agent-hub", "bin"),
+    execDir,
+  ]);
+  const darwin = buildHubPath({
+    current: "/usr/bin",
+    platform: "darwin",
+    env: {},
+    home,
+    execPath: posix.join(execDir, "node"),
+    exists,
+  });
+  assert.deepEqual(darwin.split(":"), ["/usr/bin", ...extras, execDir]);
+});
+
+test("hubPath adds Windows client folders and saved registry entries after the user PATH", () => {
+  const home = "C:\\Users\\Tester";
+  const localAppData = "C:\\Users\\Tester\\AppData\\Local";
+  const expectedExtras = [
+    win32.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin"),
+    win32.join(localAppData, "Microsoft", "WinGet", "Links"),
+    win32.join(localAppData, "agy", "bin"),
+    win32.join(home, ".local", "bin"),
+  ];
+  const execDir = "C:\\Private Node\\bin";
+  const savedEntry = "C:\\Saved\\bin";
+  const existing = new Set([...expectedExtras, execDir]);
+  const path = buildHubPath({
+    current: "C:\\Windows",
+    platform: "win32",
+    env: { LOCALAPPDATA: localAppData, USERPROFILE: home, Path: "C:\\Windows" },
+    home,
+    execPath: win32.join(execDir, "node.exe"),
+    exists: (value) => existing.has(value),
+    saved: [savedEntry, "%LOCALAPPDATA%\\Microsoft\\WinGet\\Links"],
+  });
+  assert.deepEqual(path.split(";"), [
+    "C:\\Windows",
+    savedEntry,
+    expectedExtras[1],
+    expectedExtras[0],
+    expectedExtras[2],
+    expectedExtras[3],
+    execDir,
+  ]);
+});
+
+test("commandExists scans PATH on POSIX without running which", (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-config-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), false);
+  const executable = join(dir, "fake-agent-cli");
+  fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(executable, 0o755);
+  assert.equal(findExecutableOnPath("fake-agent-cli", dir, "linux"), true);
+  assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), true);
+});

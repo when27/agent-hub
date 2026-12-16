@@ -38,7 +38,9 @@ function describe(root, name) {
 
 function markdown(root, name) {
   const dir = join(root, name);
-  const files = readdirSync(dir).filter(file => /\.md$/i.test(file)).sort();
+  const files = readdirSync(dir)
+    .filter(file => /\.md$/i.test(file) && !file.toLowerCase().endsWith(".new"))
+    .sort();
   if (!files.length) throw new Error("No Markdown files in " + name);
   return files.map(file => {
     const path = join(dir, file);
