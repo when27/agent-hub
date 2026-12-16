@@ -38,7 +38,7 @@ Run `npm run setup:skills` in a developer checkout, or
 `mcp__agent-hub__ask_codex`.
 
 Keep the full registration out of the headless and ACP profiles. The hub supplies its own
-[skills-only](../README.md#mcp-modes) registration through `dsh/headless.patch.yml` for those calls.
+[skills-only](../docs/agents.md#mcp-modes) registration through `dsh/headless.patch.yml` for those calls.
 
 ### Verify context injection
 
@@ -52,7 +52,7 @@ Run setup as above. It updates `~/.dsh/AGENTS.md` and adds a marked block to eac
   skills and using the assigned workspace. Standalone runs skip this provider. Helpers cannot
   grant approval or change the index.
 
-Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
+Pass [relevant skills](../docs/skills.md#skills-for-delegated-helpers) in `skills` for each helper
 or panel call except `ask_gemini`. Headless DeepSeek receives selected Markdown in its prompt.
 For the CLI equivalent, use `--skills name1,name2` with installed folder names.
 

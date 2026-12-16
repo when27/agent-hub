@@ -127,6 +127,77 @@ Treat this directory as private. Token hashes can be guessed, names reveal struc
 
 If results look stale, run a full `project_index` refresh and check `status` for truncation and embedding errors. Workers cannot update SQLite. If a project moves, activate the new path to build its own database. After replacing a workspace directory, deactivate before reopening. For model errors, run `npm run setup:embeddings`. If an existing index does not open, the error gives the reason. For missing tools, restart the MCP process and confirm the registration is full or has an assigned workspace. Test with `npm test` on Node 24. The focused search tests are `node --test src/advanced-search.test.js src/search-store.test.js src/local-lsp.test.js`.
 
+## Path lookup and refreshes
+
+Activation is per connection. An index that already exists for the startup folder opens by itself on the
+first indexed search, unless you have already called `activate` or `deactivate` on that connection. Activate a
+different project to switch, or a subfolder's index after a restart. Other connections retain their own
+selections. A read-only worker can query existing vectors for its assigned project. Changed files need a writer refresh
+before new semantic matches appear; until then, a worker's indexed results end with a note naming them.
+Where a parent folder supplies ignore rules, workers only see paths admitted by the last full refresh. Run `project_index` with `{"action":"refresh"}` after
+changing those rules or adding files there.
+
+`find_files` searches an in-memory index of safe **relative source file paths**. `find_symbol`
+extracts bounded symbol metadata with 1-based `line:column` locations for JS/TS, Python, Go, Rust,
+Java/Kotlin/Scala, C#, C/C++, Ruby, PHP, Swift, Dart and other common languages. Both return compact
+text and never source contents. Baseline searches run without creating a persistent index.
+Output, directory depth and per-file analysis remain bounded.
+
+On a full MCP connection, `project_index` manages a central persisted SQLite cache per canonical
+project root under `local/indexes/<hash>/index.sqlite` (or under `AGENT_HUB_STATE_DIR` when set). Only
+file metadata, symbols, AST relationships (`analysis`), contentless FTS5 token digests (`passages`/`terms`),
+chunk line ranges, embedding vectors and optional HNSW topology (`vector_graph`) are stored; raw source text is never
+persisted. `activate` selects a relative subfolder inside the trusted startup folder (for example
+`{"action":"activate","path":"agent-hub"}`) and switches `find_files`, `find_symbol` and
+`semantic_search` for this connection to that project. Paths outside the startup folder, traversal
+segments, links/junctions and blocked private/cache folders are refused. `deactivate` closes the
+database, releases cached vectors and the embedding model, and keeps the disk cache; switching between
+projects uses the same lifecycle. Inactive `find_files` keeps its original startup-folder behavior.
+
+Refreshes are incremental across restarts: validated safe files whose size and timestamps did not
+change reuse their persisted symbols and vectors, while changed, removed and newly ignored paths are
+detected and updated in one atomic transaction. Queries revalidate paths and scope even against a
+stale or tampered database, and a mismatched root identity fails closed until refreshed.
+
+Local neural embeddings are **opt-in** via `project_index` `activate` or `refresh` with `"embeddings": true` (or
+`AGENT_HUB_LOCAL_EMBEDDINGS=1`). The supplied local module returns normalized vectors with no external
+API; file-level and line-range chunk vectors are normalized again, stored in SQLite and ranked by
+cosine similarity. Helpers can query an already built index for their exact assigned root but cannot
+activate, refresh or manage projects. The `node:sqlite` module is loaded lazily only when a persisted
+project index is used, so baseline lookup tools still work on Node 20. The index has no default
+project-wide vector cap. Semantic search compares the query against stored vectors in memory. It is best
+suited to focused projects. Activated projects use Tree-sitter for supported languages. Baseline and unsupported languages use pattern-based extraction and may miss complex declarations.
+
+The following parameters apply to `find_files`.
+
+| Argument | Meaning |
+| --- | --- |
+| `query` | Required partial or fuzzy relative path, up to 200 characters. Use spaces for multiple terms, e.g. `src runner`. |
+| `limit` | Optional result cap, 1 to 50 (default 20). |
+| `refresh` | Optional boolean. `true` forces a full rescan now. |
+
+Results are compact text: ranked relative paths, one per line (narrower matches, basename/segment
+prefixes and contiguous partials rank above fuzzy subsequences). A short footer appears only when
+results or the index were bounded; no-match text repeats the query. Matching is read-only and
+accepts no `cwd`, root or path argument: primary full-mode servers index their process working
+folder; hub helpers index only the canonical folder the hub assigned to that call via
+`AGENT_HUB_WORKSPACE_ROOT`. Explicit skills-only connections keep only `get_skills`, and the
+Gemini API reader keeps its own tools and permissions unchanged.
+
+The index reuses the Gemini reader's safe source-path filters, except that it also includes code files whose names
+contain `password` (such as `PasswordInput.tsx`), and additionally respects
+`.gitignore` files (including nested files, `**`, directory patterns and `!` negation). It skips
+links/junctions, hidden entries, sensitive/credential names, blocked private/generated/vendor
+directories and non-source extensions. Safe source paths are rechecked so links and aliases never
+escape the trusted root.
+
+Invalidation is automatic: each call checks the root folder's identity and metadata (refreshing
+immediately if the root folder changed), and after the short freshness window validates cached
+folders and `.gitignore` files, reusing unchanged folders and rescanning changed ones (incremental
+refresh). `refresh: true` clears that cache and rescans from scratch. If the root disappears,
+changes identity, or becomes unreadable, `find_files` fails closed with an error instead of
+returning stale paths.
+
 ## Measuring vector retrieval
 
 After indexing Agent Hub with local embeddings, run `node bin/benchmark-search.js .` from that repository.

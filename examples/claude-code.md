@@ -33,8 +33,8 @@ installed copy, and restart Claude Code. It then gets `get_skills`,
 Remove it with `claude mcp remove agent-hub --scope user`, or run `~/.agent-hub/bin/agent-hub uninstall` on an
 installed copy.
 
-Pass [relevant skills](../README.md#skills-for-delegated-helpers) in `skills` for each helper
-or panel call except `ask_gemini`. Claude helpers also get a [skills-only](../README.md#mcp-modes)
+Pass [relevant skills](../docs/skills.md#skills-for-delegated-helpers) in `skills` for each helper
+or panel call except `ask_gemini`. Claude helpers also get a [skills-only](../docs/agents.md#mcp-modes)
 MCP registration for independent skill reads and the 11 assigned-workspace lookup tools,
 including in read-only mode.
 

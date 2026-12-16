@@ -1,0 +1,116 @@
+# Installing Agent Hub
+
+The [README](../README.md#install) has the short version. This page has every route, the warnings you may see, how to
+check a download and where the files go. To run from source instead, see [Running Agent Hub from source](development.md).
+
+Install it on every computer that should run the hub; the call log, conversations and locks stay on each machine.
+
+## What you need
+
+- Windows 10 or 11 on x64 or arm64.
+- macOS 13.5 or later.
+- Linux with glibc on x64 or arm64. Alpine and other musl systems are not supported.
+
+## Windows
+
+1. Download `AgentHub.exe` and run it.
+2. Windows SmartScreen may say "Windows protected your PC" because Agent Hub is not signed with a paid certificate.
+   Click **More info**, then **Run anyway**.
+3. A small progress window downloads Node.js and installs Agent Hub. Then the browser manager opens.
+4. Choose the agents you use, the projects folder and whether to include meaning search, then click **Set up Agent Hub**.
+5. Sign in to each agent, restart the apps and approve their hook prompts.
+
+If Windows says **Smart App Control** blocked the app, there is no **Run anyway** button:
+[Windows has no exception for a single app](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003).
+Use the PowerShell route instead of turning Smart App Control off.
+
+### PowerShell instead of the exe
+
+Open PowerShell from the Start menu, not as administrator, and run:
+
+```powershell
+irm https://github.com/when27/agent-hub/releases/latest/download/install.ps1 | iex
+```
+
+It installs the same files as `AgentHub.exe` and opens the same browser manager, then you continue at step 4 above. It
+uses only programs signed by Microsoft or the OpenJS Foundation (Node.js) and checks both downloads against SHA-256 values
+in the script. It has not been tested on a computer with Smart App Control switched on.
+
+## macOS
+
+The terminal route below is the shortest, because macOS shows no warning for it. To use Finder instead:
+
+1. Download `AgentHub-macOS.tar.gz`, double-click it to expand it, then double-click `AgentHub.app`.
+2. macOS blocks the first start because Agent Hub is not signed with a paid certificate. Close the message, open
+   System Settings > Privacy & Security, scroll down, click **Open Anyway** and confirm. On macOS 13 and 14 you can
+   Control-click the app and choose **Open** instead; [macOS 15 removed that shortcut](https://developer.apple.com/news/?id=saqachfa).
+3. The browser manager opens. Progress appears as notifications and errors appear in a dialog.
+4. Choose the agents and projects folder, click **Set up Agent Hub**, then sign in, restart the apps and approve hook prompts.
+
+### From the terminal
+
+Files fetched with `curl` are not quarantined by macOS, so Gatekeeper does not block them.
+
+```sh
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/AgentHub-macOS.tar.gz
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/checksums.txt
+shasum -a 256 AgentHub-macOS.tar.gz
+tar -xzf AgentHub-macOS.tar.gz -C "$HOME/Downloads"
+cd "$HOME/Downloads"
+./agent-hub
+```
+
+## Linux
+
+```sh
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/AgentHub-Linux.tar.gz
+curl -fLO https://github.com/when27/agent-hub/releases/latest/download/checksums.txt
+sha256sum AgentHub-Linux.tar.gz
+tar -xzf AgentHub-Linux.tar.gz
+./agent-hub
+```
+
+## Check the download
+
+Compare the printed SHA-256 with the line for that file in `checksums.txt`. On Windows PowerShell, run
+`Get-FileHash .\AgentHub.exe -Algorithm SHA256`. To read `install.ps1` before running it, download it from Releases. If [GitHub CLI](https://cli.github.com/) is installed, check the
+build provenance too:
+
+```sh
+gh attestation verify AgentHub-macOS.tar.gz --repo when27/agent-hub
+```
+
+Use the file name for your system in place of `AgentHub-macOS.tar.gz`.
+
+## What gets installed where
+
+Everything is under your home folder, never AppData, because packaged desktop apps see a private copy of AppData.
+
+| Path | Contents |
+| --- | --- |
+| `~/.agent-hub/runtime/node-v24.24.0-<platform>-<arch>/` | Private Node.js from the official archive, SHA-256 checked |
+| `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/` and `run/` |
+| `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command; run `~/.agent-hub/bin/agent-hub doctor` |
+| `~/.agent-hub/manager/<id>/` | Update manager state and snapshots |
+
+## Offline or custom Node.js
+
+Set `AGENT_HUB_NODE_ARCHIVE` to a local copy of the official Node.js archive to install without downloading it. Agent Hub
+checks its SHA-256 the same way. Set `AGENT_HUB_NODE` to a Node.js 24+ executable to use that Node instead of the private
+runtime; the terminal command then runs that Node.
+
+## After installing
+
+- Sign in to each agent: run `claude auth login`, `codex login`, run `agy` once, or save your key on the DeepSeek
+  Harness Models page.
+- Restart the agent apps and approve their hook prompts. In Codex, open `/hooks` and trust the SessionStart hook.
+- Optionally add a Gemini API key: run `~/.agent-hub/bin/agent-hub install --component gemini`, then replace
+  `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. Keys never go in Git.
+- Optionally add meaning search: choose **Include meaning search** in the manager, or run
+  `~/.agent-hub/bin/agent-hub install --component embeddings`.
+
+## What is tested
+
+[GitHub Actions](https://github.com/when27/agent-hub/actions/workflows/manager.yml) runs the offline tests and a full install
+without Node.js, npm or Git on every push: Windows, macOS and Linux, each on x64 and arm64, plus Debian and Fedora containers.
+[Known gaps](known-gaps.md) lists what has not been tested.

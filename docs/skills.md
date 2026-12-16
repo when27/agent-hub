@@ -1,0 +1,129 @@
+# Shared skills
+
+Skills are short guides that every agent can load from one folder, [skills/](../skills/). Add or edit a folder there and all
+your agents see it.
+
+Skills work as **an index in context, text on demand**. Every session gets two small things
+automatically: the **core rules** ([skills/core](../skills/core/), always on, at most 2 KiB) and the
+**skill index** (one line per other skill: its name and its `description.txt`). The full text of a
+skill is loaded only when the agent calls `get_skills` with its name, so a non-coding task does
+not pay for coding guidance.
+
+| Call | Returns |
+| --- | --- |
+| `get_skills` with `{}` | Core rules and the skill index |
+| `get_skills` with `{"names":["programming-principles"]}` | That skill's full text, nothing else |
+
+`optional_only` is still accepted and ignored, so older callers keep working. `core` is never
+loaded by name: it is already in every context. This local tool makes no model calls and grants
+no permission to delegate.
+
+The injected instructions keep loading reliable without forcing it:
+
+- Check the index at the start of each task **and** whenever the task changes kind (a question
+  becomes a code change).
+- A description like "use before editing code" means before the *first* such edit.
+- When unsure whether a skill applies, load it: it is local and cheap. Skip skills that clearly
+  do not match.
+- If loading fails, say which skill is missing and carry on under the core rules.
+- Keep a line naming the loaded skills in every summary, and reload them after compaction.
+
+Use one folder per skill under `skills/`. Use lowercase letters, digits and hyphens, starting
+with a letter or digit. Only regular Markdown files directly inside each folder are read, in
+filename order. Changes appear on the next call. Missing or empty Markdown produces an error, and
+so does a `core` over 2 KiB (move the rest into an indexed skill).
+
+**Write `description.txt` as a trigger**, because it is all an agent sees before deciding: say
+*when* to load the skill ("Use before writing, editing, debugging … code"), not what it is about.
+The index shows up to 180 characters and ignores files over 1 KiB; a skill without a usable
+description is still listed, with a note to load it to find out. `npm run setup:skills` checks
+every indexed skill and warns about missing or cut descriptions. Descriptions and core rules go to
+every recipient, including the paid Gemini reader, so keep them suitable for sharing.
+
+| Client | Lifecycle registration | When it reads |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart: startup, resume and `compact` each get their own header |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | SessionStart: startup, resume and `compact` each get their own header |
+| [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart, and PreInvocation after a detected checkpoint (treated as compaction) |
+| DeepSeek Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` | Required runtime context refreshed at prompt assembly and request admission |
+| DeepSeek headless and ACP | `~/.dsh/profiles/{headless,acp}/cordis.patch.yml` | Runtime reminders during hub helper calls only |
+
+After compaction, Codex, Claude Code and Antigravity receive the header
+`[agent-hub skills] Context was compacted.` and a reminder to reload skills listed in the summary.
+DeepSeek Desktop refreshes its context on each request and keeps its own header.
+
+Inside a helper the hub started (`AGENT_HUB_DEPTH` above zero), the helper's own startup and resume
+hooks stay quiet, because its prompt already carries the index; after compaction, it still gets the
+compaction notice (when `includeSharedSkills` is off via `AGENT_HUB_SHARED_SKILLS=0`, it still gets
+the workspace tools compaction guide if an assigned workspace root is present).
+
+Antigravity exposes no dedicated compaction event. The hook scans the last 256 KiB of the local
+transcript for a completed CHECKPOINT and writes an empty deduplication marker under
+`local/skill-checkpoints/`. Missing transcripts or format changes can prevent detection.
+No transcript text is saved or returned. The global instructions provide a fallback for missed
+events. Automatic reads do not appear as MCP calls. To check the hook locally without a model
+call, run this in PowerShell:
+
+```powershell
+'{"hook_event_name":"SessionStart","source":"compact"}' | node bin/skill-hook.js
+```
+
+## Verify startup and compaction
+
+1. Start a new conversation. Ask the client to quote its lifecycle marker, list the skill index
+   and explain when a large index needs approval without using tools or reading files.
+   Expect the core rules and skill index, plus a separate approval step above 10,000 eligible files.
+   DeepSeek Desktop's header includes `refreshed on every request`.
+2. Change a skill's `description.txt` by adding a unique, harmless word outside the chat. Keep the
+   word private from the conversation. Trigger compaction in the same session.
+3. Ask for that skill's index line verbatim without tools or file reads. Expect the new word and the
+   `Context was compacted` header on event-based clients. On DeepSeek Desktop, expect the new word
+   on the next request. Remove the test word afterward.
+4. Ask a non-coding question and check that the agent does not load `programming-principles`; then
+   ask for a small code edit and check that it loads it before the first edit.
+
+A fresh line demonstrates refreshed context. DeepSeek can refresh on ordinary requests too,
+so the line alone cannot confirm a compaction event. Check the client's compaction indicator.
+
+## Skills for delegated helpers
+
+With `includeSharedSkills` enabled in `agents.config.json`, every CLI helper prompt (including
+resumed turns) carries the core rules, the skill index and the full text of the skills
+**preloaded** for that call. The helper can load more itself through its skills-only hub.
+
+Preloaded skills are the mode's floor from `helperSkills` plus the caller's `skills` picks:
+
+```json
+"helperSkills": { "edit": ["programming-principles"], "read": [] }
+```
+
+The floor exists for reliability: an editing helper almost always writes code, so it gets
+`programming-principles` without the caller having to remember. Read-only helpers (reviews,
+questions, panels) start from the index and load what they need. `helperSkills` must be an object
+whose only keys are `edit` and `read`, each an array of skill names; anything else, or an unknown
+name, is refused before the helper starts.
+
+For each authorized helper or panel call, pass the names that match the assignment in `skills`.
+Repeat the selection on resumed calls. Loading a skill in the caller does not select it for a
+helper. For example, a caller can send this to `ask_deepseek` or `ask_panel`:
+
+```json
+{
+  "prompt": "Review the error handling tests and identify missing cases.",
+  "skills": ["programming-principles"]
+}
+```
+
+Use exact names from the index. Duplicates are read once. The hub builds every member's skills note
+before launching a panel, so a missing skill or bad floor cannot trigger a paid call. For mixed
+panels, only CLI helpers receive skill text. `ask_gemini` has no `skills` parameter: the paid Gemini
+API reader cannot call `get_skills`, so it gets the **core rules only** (no index, no skill text,
+no floor). Avoid pasting skill content into the prompt if it should stay out of the reader's context.
+
+| Helper | Can it use the hub's skills and path lookup through MCP? |
+| --- | --- |
+| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH` and `AGENT_HUB_WORKSPACE_ROOT`. |
+| Claude Code | Both modes receive a skills-only registration and allow `get_skills` and the [workspace lookup tools](project-search.md). Read-only also uses strict MCP configuration. |
+| Antigravity | Uses the installed hub registration. Both print-mode settings allow `get_skills` and the [workspace lookup tools](project-search.md). |
+| DeepSeek | The hub adds a skills-only MCP client to the headless and ACP profiles for the duration of the call; workspace lookup tools are scoped to the call's workspace. |
+| Gemini API reader | Its tool set only supports file listing, reading, and search. |

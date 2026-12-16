@@ -1,0 +1,264 @@
+# Running Agent Hub from source
+
+For working on Agent Hub itself, or managing a checkout instead of the installed copy. The
+[installer](../README.md#install) does all of this for you.
+
+- [Set up a checkout](#set-up-a-checkout)
+- [Commands](#commands)
+- [Updating a checkout](#updating-a-checkout)
+- [Call log and dashboard](#call-log-and-dashboard)
+- [Smoke test](#smoke-test)
+- [Project layout](#project-layout)
+- [Removing a checkout](#removing-a-checkout)
+
+## Set up a checkout
+
+### 1. Get the hub
+
+Install [Node.js](https://nodejs.org) 24+ (20.3+ works for baseline `find_files`, `find_symbol` and skills; persisted `project_index` databases with Tree-sitter AST, FTS5, code graph, HNSW and local TypeScript LSP require Node 24+) and Git, then:
+
+```powershell
+git clone https://github.com/when27/agent-hub.git
+cd agent-hub
+npm ci
+```
+
+`npm ci` installs the pinned Tree-sitter parser, WASM grammars, TypeScript language service, JSON-RPC runtime and ONNX/tokenizer dependencies.
+Recent npm versions may report that `onnxruntime-node`'s install script was blocked. On Windows x64 that is fine: the CPU runtime the hub uses ships in the package.
+
+### 2. Install and sign in to the agents
+
+You only need the agents you use. The hub skips any CLI that is not on PATH.
+
+| Agent | Install | Sign in | Tested with |
+| --- | --- | --- | --- |
+| Antigravity | `winget install Google.AntigravityCLI` | your Google account in `agy` | `agy` 1.5.27 |
+| Claude Code | `npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code` | `claude auth login` | 2.1.346 |
+| Codex | `npm install -g @openai/codex` | `codex login` | 0.177.4 |
+| DeepSeek Harness | the DeepSeek Harness desktop app; add its `bin` folder to your user PATH | save your key on the app's Models page (DeepSeek API) | |
+
+- **Claude on Windows:** without `--allow-scripts`, `claude.exe` stays a placeholder that Windows refuses to run.
+- **DeepSeek:** the hub runs `dsh --profile headless`, which ships with dsh's credentials store turned off. The
+  hub passes [dsh/headless.patch.yml](../dsh/headless.patch.yml), which turns it on, so the key saved on the Models
+  page is used. The signed-in DeepSeek Account can't be used from headless; dsh refuses it.
+  For parallel calls, the hub answers each MCP request separately, including errors. In both headless and
+  ACP mode, dsh owns the model transcript. Its DeepSeek Messages adapter uses `tool_use_id` (the equivalent
+  of Chat Completions' `tool_call_id`). dsh recovers unanswered calls with error results after interruptions
+  and rejects incomplete or duplicate results before sending the next request.
+- **PATH on Windows:** the hub adds the PATH saved in the registry to its own, so a CLI installed after an app
+  started is still found.
+
+### 3. Register the hub in each app
+
+For automatic setup, start each desired app once so its profile exists. Run
+`node bin/updater.js install --dry-run`, then `node bin/updater.js install`. Supply
+`--projects "<absolute path to projects>"` for clients that start outside your projects.
+The manager handles steps 3 and 4. Restart clients and review any hook trust prompts.
+The manual instructions below cover individual clients.
+
+Use the matching file in [examples/](../examples/) and replace `<path-to-agent-hub>` with the full path to your
+clone (forward slashes work on Windows). Each registration sets `AGENT_HUB_CALLER` to that agent's name.
+
+| App | How | Example |
+| --- | --- | --- |
+| Claude Code (desktop Code tab and `claude` CLI) | `claude mcp add ... --scope user` | [claude-code.md](../examples/claude-code.md) |
+| Antigravity (app and `agy` CLI) | `agy mcp add`, or edit `~/.gemini/config/mcp_config.json` | [antigravity.mcp_config.json](../examples/antigravity.mcp_config.json) |
+| Codex (app and `codex` CLI) | `[mcp_servers.agent-hub]` in `~/.codex/config.toml` | [codex.md](../examples/codex.md) |
+| DeepSeek Harness desktop app | `insert:` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | [deepseek-harness.md](../examples/deepseek-harness.md) |
+
+The Antigravity and DeepSeek desktop apps start the hub in their own app folder, where it cannot reach your
+projects. Their examples set `AGENT_HUB_PROJECTS_DIR` to the folder that holds your projects; replace
+`<path-to-your-projects>` with its full path. The hub uses that folder only when it was started outside it, so
+`agy` run inside a project still uses that project. In these apps the agent activates a project by name each session, for
+example `project_index {"action":"activate","path":"my-project"}`, so mention the project in your request. To check any app, ask it to run `project_index`
+with `{"action":"status"}` and read "Trusted startup folder".
+
+Codex passes only listed variables to MCP servers, so keep the `env_vars` line from
+[codex.md](../examples/codex.md). Without it, depth, read-only, the edit lock and the helper
+workspace lookup root stop working through Codex.
+
+### 4. Install shared skill instructions
+
+Run `npm run setup:skills` from a trusted checkout. It installs lifecycle handlers and updates
+the marked fallback instructions for installed clients. The handlers run code from this checkout
+across projects. Keep the checkout at this path. Run setup again after installing another client.
+Restart the clients. In Codex, open `/hooks`, inspect the SessionStart command and trust it.
+Codex skips untrusted hooks. Review any hook prompts in the other clients too.
+
+| Client | Global instructions (default location) |
+| --- | --- |
+| [Codex](https://developers.openai.com/codex/guides/agents-md/) | `~/.codex/AGENTS.md` |
+| [Claude Code](https://code.claude.com/docs/en/memory) | `~/.claude/CLAUDE.md` |
+| [Antigravity](https://antigravity.google/docs/rules/) | `~/.gemini/GEMINI.md` |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/agent-instructions/README.md) | `~/.dsh/AGENTS.md` |
+
+### 5. Add the Gemini key (optional)
+
+Run `npm run setup:gemini` and replace `GEMINI_API_KEY` in the new `local/.env`. Keys never go in Git.
+See [Gemini API reader](agents.md#gemini-api-reader).
+
+### 6. Set up local embeddings (optional)
+
+Run `npm run setup:embeddings` once to download and verify the local MiniLM model (`Xenova/all-MiniLM-L6-v2`)
+for `semantic_search` and semantic hybrid ranking. See [local model setup](../examples/local-embeddings.md) for
+checksums and offline installation. Without it, baseline lookup, Tree-sitter AST, BM25 keyword search,
+code graph and TypeScript LSP still work offline.
+
+### 7. Restart and check
+
+Restart every app you registered: each one starts its own copy of the hub when it starts, and loads new
+hub code only then. Then:
+
+```powershell
+node bin/hub.js list
+npm test
+npm run smoke -- --quick
+```
+
+`list` should show every installed agent as callable. `npm test` is free. The quick smoke test makes about 13
+short real calls with all four agents.
+
+### 8. Index your projects (optional)
+
+The indexed search tools need one index per project. With the hooks from step 4 installed, each agent checks this at the
+start of a conversation about a project. If the project has no index, the agent asks before your first request
+whether to index it with meaning search (needs step 6), without it, or not at all. It asks once per project in a
+conversation, not after a resume or compaction, and helpers never ask. A "no" lasts for that conversation. This is
+an instruction to the agent, so a model can occasionally miss it.
+
+If a scan finds more than 10,000 eligible files, the hub pauses before saving changes. The agent asks
+whether to proceed. Approval applies to that project's saved index and future refreshes. Declining
+leaves any existing index intact. Large projects can take more time, memory and disk space, especially
+with embeddings enabled. See [large projects](project-search.md#large-projects) for the approval
+and retry steps.
+
+To index without waiting for the question, ask the agent to run this in a session started in the project's folder:
+
+```text
+project_index {"action":"activate","path":".","embeddings":true}
+```
+
+Leave out `embeddings` if you skipped step 6. Later sessions started in that folder open the index on their first
+indexed search. See [Project search](project-search.md).
+
+## Commands
+
+| Command | What it does | Uses quota? |
+| --- | --- | --- |
+| `node bin/updater.js doctor` | Check dependencies, integrations, context, indexes and restarts without applying changes | No |
+| `node bin/updater.js install` | Configure detected clients, including MCP registrations and lifecycle hooks | No |
+| `node bin/updater.js clients` / `clients install claude codex` | List agent CLIs or install chosen ones with winget or the vendor script | No |
+| `node bin/updater.js update --dry-run` | Preview a source update and local changes | No |
+| `node bin/updater.js repair` | Recover an interrupted update or reconcile the current checkout | No |
+| `node bin/hub.js list` | Shows each agent and whether it can be called | No |
+| `node bin/hub.js ask <agent> "<prompt>"` | Asks one agent and prints its answer | Yes, one call |
+| `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
+| `npm test` | Offline tests with fake agents | No |
+| `npm run smoke` | About 20 real calls checking everything end to end | **Yes** |
+| `npm run setup:skills` | Installs or refreshes the lifecycle hooks and global instructions for each client | No |
+| `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
+| `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
+| `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
+| `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
+
+Use Node 24+ for the [update manager](update-manager.md). `npm run manager -- gui` opens its browser page, and
+`npm run build:manager` builds the launchers under `dist/`.
+
+## Updating a checkout
+
+Run `node bin/updater.js update` from a trusted checkout. The manager can fast-forward a clean
+`main` branch from the official origin. For local changes or a checkout you pulled yourself, use
+`node bin/updater.js update --local`. Run `node bin/updater.js doctor` afterward. Restart clients listed in the report,
+including any running in the system tray. Older servers without heartbeat support need a one-time restart. See
+[recovery and rollback](update-manager.md#recovery).
+
+## Call log and dashboard
+
+`logs/calls.jsonl` records every call that starts: caller, agent, depth, folder, read-only, duration, worker
+pid, and whether it was refused, cancelled, timed out or failed (with the error). CLI agent calls include the
+first 500 prompt characters; Gemini calls don't.
+
+`npm run dashboard` writes `logs/dashboard.html` (`npm run dashboard -- --open` opens it). It shows calls over
+time by agent, the outcome per agent, who asks whom, the time each call took, a per-agent table (median and p90
+time, read-only share, worker reuse) and the latest calls with their errors, with filters for time, agent,
+caller and mode. It is one file that loads nothing from the network. Prompts are left out unless you pass
+`-- --prompts`, and folders show only their last two parts. It makes no agent calls.
+
+## Smoke test
+
+`npm run smoke` runs the real agents through the hub and checks what the offline tests can't. With all four
+agents it makes about 20 short calls. For each agent on PATH:
+
+- a read-only question is answered;
+- a read-only request to create a file leaves no file, one-shot and as a worker;
+- an editing request creates the file and leaves no folder lock behind.
+
+Then, once: a second editor on a locked folder is refused before anything runs; a timed-out call stops every
+process in the agent's tree; a read-only Codex helper sees only `get_skills` and the assigned-workspace
+[workspace lookup tools](project-search.md) on its hub; and over MCP (a real client starting
+`src/server.js`) the tools are listed with their options, `project_index` activates/refreshes/deactivates
+a project, a read-only call sends progress, a two-agent panel answers, and a cancelled call stops its worker.
+
+Options: `--agents codex,claude`, `--quick` (one answer and one write check per agent), `--only
+agents,lock,timeout,nested,mcp`, `--keep` (keep the temporary folders), `--timeout <sec>`. The exit code is 1
+when a check fails.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
+| `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
+| `src/ast-index.js`, `src/code-graph.js` | Tree-sitter parsing, and the import, call and reference graph |
+| `src/search-store.js`, `src/advanced-search.js`, `src/hnsw.js`, `src/local-lsp.js` | BM25 store, indexed search tools, approximate vector search and the local TypeScript service |
+| `src/local-embeddings.js`, `src/embedding-model.js`, `bin/setup-embeddings.js` | Offline inference and model verification |
+| `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
+| `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
+| `src/skills.js`, `bin/setup-skills.js` | Skill reader and client instruction installer |
+| `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js`, `dsh/helper-skills.js` | Lifecycle handlers and shared context |
+| `src/runner.js` | One call: checks, locks, running the helper, logging |
+| `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
+| `src/protocols.js` | Each agent's worker protocol |
+| `src/sessions.js` | Conversations and reading each agent's reply |
+| `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
+| `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
+| `src/config.js` | Config, PATH and environment |
+| `src/gemini*.js` | The Gemini reader and its budget |
+| `bin/hub.js` | Terminal CLI (`list`, `ask`, `panel`) |
+| `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js`, `bin/benchmark-search.js` | Smoke test, dashboard, Gemini setup, vector search benchmark |
+| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
+| `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
+| `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
+| `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
+| `.github/workflows/` | Manager CI checks and the [draft release workflow](update-manager.md#publish-a-release) |
+| `dist/` | Built launchers and `checksums.txt` (not in Git) |
+| `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
+| `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
+| `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
+| `docs/` | Reference pages: agents, skills, configuration, search, AST and graph, update manager, known gaps |
+| `examples/` | Registration for each app |
+| `logs/`, `run/`, `locks/`, `local/` (including `local/indexes/`) | Per-machine state, not in Git |
+
+## Removing a checkout
+
+Preview with `node bin/updater.js uninstall --dry-run`, then use
+`node bin/updater.js uninstall` to remove managed integrations while keeping the checkout, models, local
+configuration and indexes. For manual cleanup follow the steps below.
+
+Remove the block between `<!-- agent-hub:skills -->` and `<!-- /agent-hub:skills -->`
+from each [global instruction file](#4-install-shared-skill-instructions).
+In the [lifecycle files](skills.md), remove only the SessionStart handlers pointing at
+`bin/skill-hook.js` for Codex and Claude, the `agent-hub-skills` group for Antigravity,
+and the marked `# agent-hub:skills` through `# /agent-hub:skills` block in each DeepSeek profile.
+Restore `[]` if a profile has no other patches.
+
+| App | Remove with |
+| --- | --- |
+| Claude Code | `claude mcp remove agent-hub --scope user`, or delete the `agent-hub` entry in `~/.claude.json` |
+| Antigravity | `agy mcp remove agent-hub` |
+| Codex | `codex mcp remove agent-hub` |
+| DeepSeek Harness | delete the `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` |
+
+Restart the app afterwards. Project indexes and the embedding model stay in the hub's `local/indexes/` and
+`local/models/` (or `~/.agent-hub/app/local/indexes/` and `~/.agent-hub/app/local/models/` on an installed copy);
+delete those folders to remove them.

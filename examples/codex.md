@@ -34,7 +34,7 @@ tool_timeout_sec = 900
 ```
 
 The caller name keeps Codex from asking itself. Keep `AGENT_HUB_DEPTH` in the forwarded
-variables so a delegated Codex session selects [skills-only mode](../README.md#mcp-modes).
+variables so a delegated Codex session selects [skills-only mode](../docs/agents.md#mcp-modes).
 For a standalone skills-only client, add `AGENT_HUB_MODE = "skills-only"` inside the
 `env` table. The timeout accommodates the hub's default 600-second limit.
 
@@ -51,7 +51,7 @@ Restart Codex to see `get_skills`, `find_files`, `find_symbol`, `semantic_search
 Remove the registration with `codex mcp remove agent-hub`, or run `~/.agent-hub/bin/agent-hub uninstall` on an
 installed copy.
 
-Trust the SessionStart hook through `/hooks`. Pass [relevant skills](../README.md#skills-for-delegated-helpers)
+Trust the SessionStart hook through `/hooks`. Pass [relevant skills](../docs/skills.md#skills-for-delegated-helpers)
 in `skills` for each helper or panel call except `ask_gemini`.
 
 ## Verify the modes
