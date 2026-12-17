@@ -16,8 +16,9 @@ function assertRelationShape(relations) {
     }
     assert.ok(Number.isInteger(relation.line) && relation.line >= 1);
     assert.ok(Number.isInteger(relation.column) && relation.column >= 1);
+    assert.equal(typeof relation.via, relation.kind === "call" ? "string" : "undefined");
     for (const key of Object.keys(relation)) {
-      assert.ok(["kind", "target", "caller", "line", "column"].includes(key), `unexpected relation key: ${key}`);
+      assert.ok(["kind", "target", "via", "caller", "line", "column"].includes(key), `unexpected relation key: ${key}`);
     }
   }
 }

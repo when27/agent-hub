@@ -47,3 +47,37 @@ test("the API reader preserves context by slot, starts fresh on rotation and nev
   await assert.rejects(reader.run({ ...base, monthlyUsd: 0, session: {} }), { code: "BUDGET_EXCEEDED" });
   assert.equal(requests.length, 5);
 });
+
+test("the API reader reports timeouts in seconds with timedOut and keeps caller cancels as cancels", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "gemini-timeout-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const reader = new GeminiReader({
+    key: () => "fixture-only",
+    dir: join(cwd, "budget"),
+    fetchImpl: async (_url, init) => new Promise((_resolve, reject) => {
+      const abort = () => reject(init.signal.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" }));
+      if (init.signal.aborted) abort();
+      else init.signal.addEventListener("abort", abort, { once: true });
+    }),
+  });
+  t.after(() => reader.close());
+  const agent = loadConfig().agents.gemini;
+  const base = { cwd, prompt: "Inspect", model: agent.model, idleMinutes: 20, monthlyUsd: 10, session: {} };
+
+  await assert.rejects(reader.run({ ...base, timeoutMs: 50 }), err => {
+    assert.equal(err.timedOut, true);
+    assert.match(err.message, /timed out after 0\.05s/);
+    assert.notEqual(err.cancelled, true);
+    return true;
+  });
+
+  const controller = new AbortController();
+  const pending = reader.run({ ...base, timeoutMs: 5000, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, err => {
+    assert.equal(err.cancelled, true);
+    assert.match(err.message, /cancel/);
+    assert.notEqual(err.timedOut, true);
+    return true;
+  });
+});

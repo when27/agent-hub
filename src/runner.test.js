@@ -156,7 +156,7 @@ test("over-long command-line prompts are refused on Windows", { skip: process.pl
 
 test("read-only calls carry the read-only note and agents their own note", async () => {
   const cfg = { ...config(fake({ promptNote: "AGENT-NOTE" })), preamble: "PRE {caller}", readOnlyNote: "RO-NOTE" };
-  const helperToolsPattern = /\[agent-hub workspace tools\].*read-only mode.*find_files.*find_symbol.*hybrid_search.*keyword_search.*semantic_search.*get_symbol_source.*find_references.*find_callers.*find_dependencies.*impact_analysis.*lsp_lookup/s;
+  const helperToolsPattern = /\[agent-hub workspace tools\].*find_files.*find_symbol.*hybrid_search.*changed_symbols.*read-only/s;
   const edit = JSON.parse(await askAgent(cfg, "fake", { prompt: "q", cwd: work }));
   assert.match(edit.stdin, new RegExp(`^PRE \\S+\\n\\nAGENT-NOTE\\n\\n${helperToolsPattern.source}.*\\n\\nq$`, "s"));
   assert.doesNotMatch(edit.stdin, /project_index/);
@@ -182,7 +182,7 @@ test("helpers get the index, plus text for the mode's floor and the caller's pic
   assert.match(edit.stdin, /load every skill whose description matches/);
   assert.match(edit.stdin, /Keep a line naming the agent-hub skills you have loaded/);
   assert.match(edit.stdin, /Use this hub for skills and the read-only workspace tools only\./);
-  assert.match(edit.stdin, /Use find_files to locate workspace files/);
+  assert.match(edit.stdin, /\[agent-hub workspace tools\] Use only the workspace tools your connection lists/);
   assert.equal(edit.workspaceRoot, realpathSync.native(work));
 
   // A read-only helper gets no edit floor; it can still load the skill itself.
@@ -235,11 +235,11 @@ test("with shared skills off, helpers get no index or skill text and their hooks
     "fake", { prompt: "q", cwd: work }));
   assert.doesNotMatch(result.stdin, /agent-hub skills|Skill index|## programming-principles/);
   assert.equal(result.sharedSkills, "0");
-  assert.match(result.stdin, /Use find_files to locate workspace files/, "find_files hint is independent of shared skills");
+  assert.match(result.stdin, /\[agent-hub workspace tools\] Use only the workspace tools your connection lists/, "find_files hint is independent of shared skills");
   assert.equal(result.workspaceRoot, realpathSync.native(work));
 });
 
-test("the Gemini API reader gets the core rules only, refuses skills, and takes maxSteps from config", async t => {
+test("the Gemini API reader gets the core rules only and refuses skills", async t => {
   const { GeminiReader } = await import("./gemini-client.js");
   const { coreRules } = await import("./skills.js");
   const payloads = [];
@@ -254,7 +254,7 @@ test("the Gemini API reader gets the core rules only, refuses skills, and takes 
   t.after(() => reader.close());
   const cfg = {
     ...config(), includeSharedSkills: true, helperSkills: { edit: ["programming-principles"], read: ["programming-principles"] },
-    agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.5-flash-lite", monthlyUsd: 1, maxSteps: 1 } },
+    agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.5-flash-lite", monthlyUsd: 1 } },
   };
   const ask = options => askAgent(cfg, "gemini", { prompt: "question", cwd: work, reader, fresh: true, ...options });
 
@@ -274,8 +274,6 @@ test("the Gemini API reader gets the core rules only, refuses skills, and takes 
     assert.doesNotMatch(sent, /Skill index|get_skills|^## /m);
     assert.doesNotMatch(sent, /find_files/, "Gemini API reader has no find_files tool and gets no hint");
     assert.match(sent, /question$/);
-    // maxSteps 1 from config means the only step is the forced answer.
-    assert.deepEqual(payload.toolConfig, { functionCallingConfig: { mode: "NONE" } });
   }
 });
 

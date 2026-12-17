@@ -32,7 +32,7 @@ export class GeminiReader {
     this.fetchImpl = fetchImpl;
   }
 
-  async run({ cwd, prompt, model, session, monthlyUsd, maxSteps, timeoutMs, idleMinutes, signal: callerSignal }) {
+  async run({ cwd, prompt, model, session, monthlyUsd, timeoutMs, idleMinutes, signal: callerSignal }) {
     const slot = session.slot;
     const old = this.#chats.get(slot);
     const previous = old && old.id === session.id ? old : undefined;
@@ -40,19 +40,36 @@ export class GeminiReader {
       clearTimeout(old.timer);
       this.#chats.delete(slot);
     }
-    const signal = AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(timeoutMs), ...(callerSignal ? [callerSignal] : [])]);
-    const { text, history } = await askGemini({
-      cwd, prompt, model, signal, apiKey: this.key(), history: previous?.history ?? [], maxSteps,
-      budget: createBudget({ dir: this.dir, monthlyUsd }), fetchImpl: this.fetchImpl,
-    });
-    signal.throwIfAborted();
-    const id = previous?.id ?? randomUUID();
-    if (slot) {
-      const timer = setTimeout(() => this.#chats.delete(slot), idleMinutes * 60000);
-      timer.unref();
-      this.#chats.set(slot, { id, history, timer });
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([this.#shutdown.signal, timeoutSignal, ...(callerSignal ? [callerSignal] : [])]);
+    try {
+      const { text, history } = await askGemini({
+        cwd, prompt, model, signal, apiKey: this.key(), history: previous?.history ?? [],
+        budget: createBudget({ dir: this.dir, monthlyUsd }), fetchImpl: this.fetchImpl,
+      });
+      signal.throwIfAborted();
+      const id = previous?.id ?? randomUUID();
+      if (slot) {
+        const timer = setTimeout(() => this.#chats.delete(slot), idleMinutes * 60000);
+        timer.unref();
+        this.#chats.set(slot, { id, history, timer });
+      }
+      return { id, text };
+    } catch (err) {
+      if (callerSignal?.aborted) {
+        const cancelled = new Error("was cancelled by the caller.");
+        cancelled.name = "AbortError";
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
+      if (timeoutSignal.aborted && !this.#shutdown.signal.aborted) {
+        const timeout = new Error(`timed out after ${timeoutMs / 1000}s.`);
+        timeout.name = "TimeoutError";
+        timeout.timedOut = true;
+        throw timeout;
+      }
+      throw err;
     }
-    return { id, text };
   }
 
   close() {

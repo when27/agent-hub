@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "./hub-server.js";
 import { WORKSPACE_ROOT_ENV, clearFileIndexes, formatFindFilesResult } from "./file-index.js";
+import { runSearch } from "./advanced-search.js";
 import {
   EMBEDDINGS_ENV,
   PROJECT_INDEX_LIMITS,
@@ -16,6 +17,7 @@ import {
   formatFindSymbolResult,
   formatSemanticResult,
   indexDatabasePath,
+  scoringSearch,
 } from "./project-index.js";
 
 function writeFixture(root, relPath, content = "fixture\n") {
@@ -29,6 +31,19 @@ function tempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return dir;
+}
+
+function patchWatch(t) {
+  const original = fs.watch;
+  const watchers = [];
+  fs.watch = (root, options, callback) => {
+    const handle = { closed: false, on() {}, close() { this.closed = true; } };
+    const entry = { root, options, callback, handle };
+    watchers.push(entry);
+    return handle;
+  };
+  t.after(() => { fs.watch = original; });
+  return watchers;
 }
 
 function textOf(result) {
@@ -366,7 +381,11 @@ test("helpers query existing indexes for their exact assigned root and get no ma
   });
   const helper = helperHub.client;
   const names = (await helper.listTools()).tools.map((tool) => tool.name).sort();
-  assert.deepEqual(names, ["find_callers", "find_dependencies", "find_files", "find_references", "find_symbol", "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "keyword_search", "lsp_lookup", "semantic_search"]);
+  assert.deepEqual(names, [
+    "changed_symbols", "file_outline", "find_callers", "find_dependencies", "find_files", "find_references", "find_symbol",
+    "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "keyword_search", "lsp_lookup",
+    "semantic_search", "symbol_context", "text_search",
+  ]);
   assert.match(helper.getInstructions(), /find_symbol/);
   assert.match(helper.getInstructions(), /semantic_search/);
   assert.doesNotMatch(helper.getInstructions(), /project_index/);
@@ -475,6 +494,820 @@ test("embeddings are opt-in, model-checked, validated, and released on deactivat
     assert.equal(typeof result.error, "string", JSON.stringify(args));
   }
   await manager2.close();
+});
+
+test("semantic scoring keeps one best hit per path normally and several chunk ranges for hybrid fusion", async t => {
+  const root = fs.realpathSync.native(tempDir(t, "hub-pi-ranges-"));
+  writeFixture(root, "src/a.js", "export function alpha() {}\n");
+  const items = [
+    { relPath:"src/a.js", kind:"file", chunkIndex:0, startLine:1, endLine:80, stamp:"", model:"mock", dim:2,
+      vector:new Float32Array([0.5, 0.866]) },
+    { relPath:"src/a.js", kind:"chunk", chunkIndex:1, startLine:1, endLine:20, stamp:"", model:"mock", dim:2,
+      vector:new Float32Array([1, 0]) },
+    { relPath:"src/a.js", kind:"chunk", chunkIndex:2, startLine:60, endLine:79, stamp:"", model:"mock", dim:2,
+      vector:new Float32Array([0.8, 0.6]) },
+  ];
+  const args = {
+    items, graph:null, query:"alpha",
+    embedder:{ embedTexts: async () => [new Float32Array([1, 0])] },
+    model:"mock", expectedModel:"mock", rootReal:root, limit:10, truncated:false,
+    validateQueryVector: vector => vector,
+  };
+  const normal = await scoringSearch(args);
+  assert.deepEqual(normal.matches.map(hit => [hit.startLine, hit.endLine]), [[1, 20]]);
+  const ranges = await scoringSearch({ ...args, chunkRanges:true });
+  assert.deepEqual(ranges.matches.map(hit => [hit.kind, hit.startLine, hit.endLine]),
+    [["chunk", 1, 20], ["chunk", 60, 79]]);
+  const limited = await scoringSearch({ ...args, chunkRanges:true, limit:1 });
+  assert.equal(limited.matches.length, 1);
+});
+
+test("manager and helper hybrid searches both receive semantic chunk ranges", async t => {
+  const base = tempDir(t, "hub-pi-hybrid-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", Array.from({ length: 4 }, (_, i) =>
+    `export function fn${i}Alpha() {\n  return ${i};\n}`).join("\n") + "\n");
+  const embeddings = mockEmbeddings().module;
+  const manager = createProjectIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
+  const helper = createHelperIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".", { embeddings: true });
+    for (const target of [manager, helper]) {
+      const hybrid = await target.advanced("hybrid_search", { query: "alpha" });
+      assert.match(hybrid, /src\/a\.js:\d+-\d+  fn\d+Alpha\(\)/);
+      // No word of this query is in the code, so only a vector can find the file, and only a chunk has a range.
+      assert.match(await target.advanced("hybrid_search", { query: "hello" }), /^src\/a\.js:\d+-\d+/m);
+    }
+    assert.match(formatSemanticResult(await helper.semanticSearch({ query: "alpha" })),
+      /^0\.\d{4}  src\/a\.js:\d+-\d+/m);
+  } finally {
+    await helper.close();
+    await manager.close();
+  }
+});
+
+test("graph cache is reused until analysis or the allowed file set changes", async t => {
+  const base = tempDir(t, "hub-pi-graph-cache-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js",
+    "export function target() {}\nexport function caller() { return target(); }\n");
+  writeFixture(project, "src/other.js", "export function secondCaller() { return target(); }\n");
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const db = manager.active.db;
+    const session = {};
+    const metaMap = () => new Map(db.prepare("SELECT key, value FROM meta").all()
+      .map(row => [String(row.key), String(row.value)]));
+    const callers = async (allowed = () => true) => runSearch({
+      db, meta: metaMap(), session, allowed, read: () => "",
+    }, "find_callers", { symbol: "target" });
+    const builds = () => session.graphCache?.builds ?? 0;
+
+    let text = await callers();
+    assert.match(text, /secondCaller/);
+    assert.match(text, /^  2 caller$/m);
+    const initialBuilds = builds();
+    assert.equal(initialBuilds, 1);
+    await callers();
+    assert.equal(builds(), initialBuilds, "unchanged query reuses the cached graph");
+    text = await callers(file => file !== "src/other.js");
+    assert.doesNotMatch(text, /secondCaller/);
+    assert.equal(builds(), initialBuilds + 1, "allowed set change rebuilds");
+    await callers();
+    assert.equal(builds(), initialBuilds + 2);
+    await manager.refresh(undefined, { embeddings: false });
+    await callers();
+    assert.equal(builds(), initialBuilds + 2, "idle refresh keeps the cache");
+
+    writeFixture(project, "src/lib.js",
+      "export function target() {}\nexport function caller() { return 1; }\n");
+    await manager.refresh(undefined, { embeddings: false });
+    text = await callers();
+    assert.doesNotMatch(text, /^  \d+ caller$/m);
+    assert.match(text, /^find_callers target: 1 call$/m);
+    assert.equal(builds(), initialBuilds + 3, "an edit invalidates");
+
+    fs.rmSync(path.join(project, "src", "other.js"));
+    await manager.refresh(undefined, { embeddings: false });
+    text = await callers();
+    assert.match(text, /No callers found for "target"/);
+    assert.equal(builds(), initialBuilds + 4, "a deletion invalidates");
+
+    writeFixture(project, "src/extra.js", "export function extraCaller() { return target(); }\n");
+    await manager.refresh(undefined, { embeddings: false });
+    text = await callers();
+    assert.match(text, /extraCaller/);
+    const helper = createHelperIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+    try {
+      assert.match(await helper.advanced("find_callers", { symbol: "target" }), /extraCaller/);
+      writeFixture(project, ".gitignore", "src/extra.js\n");
+      assert.doesNotMatch(await helper.advanced("find_callers", { symbol: "target" }), /src\/extra\.js/);
+    } finally {
+      await helper.close();
+    }
+
+    const manager2 = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+    const reader = await openSqlite(indexDatabasePath(project, { stateBase: base }), { readOnly: true });
+    const readerSession = {};
+    const readerCallers = async () => {
+      const meta = new Map(reader.prepare("SELECT key, value FROM meta").all()
+        .map(row => [String(row.key), String(row.value)]));
+      return runSearch({
+        db: reader, meta, session: readerSession, allowed: () => true, read: () => "",
+      }, "find_callers", { symbol: "target" });
+    };
+    try {
+      await manager2.activate(".", { embeddings: false });
+      const before = await readerCallers();
+      assert.equal(readerSession.graphCache.builds, 1, before);
+      writeFixture(project, "src/new.js", "export function newCaller() { return target(); }\n");
+      await manager2.refresh(undefined, { embeddings: false });
+      const after = await readerCallers();
+      assert.match(after, /newCaller/);
+      assert.equal(readerSession.graphCache.builds, 2, "another connection refresh invalidates");
+    } finally {
+      reader.close();
+      await manager2.close();
+    }
+  } finally {
+    await manager.close();
+  }
+});
+
+test("relations are stored compactly, corrupt rows are tolerated, and get_symbol_source skips relations", async t => {
+  const base = tempDir(t, "hub-pi-compact-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js",
+    "export function target() { return 1; }\nexport function caller() { return target(); }\n");
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const db = manager.active.db;
+    assert.match(await manager.advanced("find_callers", { symbol: "target" }), /caller/);
+    const stored = JSON.parse(db.prepare("SELECT relations FROM analysis WHERE rel_path = ?").get("src/lib.js").relations);
+    assert.equal(Array.isArray(stored), false);
+    assert.equal(Array.isArray(stored.strings), true);
+    assert.equal(Array.isArray(stored.tuples), true);
+    const plan = db.prepare("EXPLAIN QUERY PLAN SELECT s.rel_path FROM symbols s WHERE s.name = ? COLLATE NOCASE")
+      .all("target").map(row => row.detail).join(" ");
+    assert.match(plan, /idx_symbols_name_nocase/);
+
+    db.prepare("UPDATE analysis SET relations = ? WHERE rel_path = ?").run("{broken", "src/lib.js");
+    assert.match(await manager.advanced("get_symbol_source", { symbol: "target" }), /return 1/);
+    const helper = createHelperIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+    try {
+      assert.match(await helper.advanced("get_symbol_source", { symbol: "target" }), /return 1/);
+      assert.match(await helper.advanced("find_callers", { symbol: "target" }), /No callers found for "target"/);
+    } finally {
+      await helper.close();
+    }
+    db.prepare("UPDATE analysis SET relations = ? WHERE rel_path = ?")
+      .run(JSON.stringify([{ kind: "call", target: "target", caller: "caller", line: 2, column: 34 }]), "src/lib.js");
+    const oldHelper = createHelperIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+    try {
+      assert.match(await oldHelper.advanced("find_callers", { symbol: "target" }), /^  2 caller$/m);
+    } finally {
+      await oldHelper.close();
+    }
+  } finally {
+    await manager.close();
+  }
+});
+
+test("graph cache key follows stored file stamps even without meta changes", async t => {
+  const base = tempDir(t, "hub-pi-stamp-cache-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js", "export function target() { return 1; }\n");
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const db = manager.active.db;
+    const session = {};
+    const call = async () => runSearch({
+      db, meta: new Map(db.prepare("SELECT key, value FROM meta").all()
+        .map(row => [String(row.key), String(row.value)])),
+      session, allowed: () => true, read: () => "",
+    }, "find_callers", { symbol: "target" });
+    assert.match(await call(), /No callers found/);
+    assert.equal(session.graphCache.builds, 1);
+    const beforeMeta = db.prepare("SELECT key, value FROM meta ORDER BY key").all();
+    db.prepare("UPDATE files SET size = size + 1, mtime_ns = ? WHERE rel_path = ?").run("999", "src/lib.js");
+    db.prepare("UPDATE analysis SET symbols = ?, relations = ? WHERE rel_path = ?").run(
+      JSON.stringify([
+        { name: "target", kind: "function", line: 1, column: 1, endLine: 1 },
+        { name: "callerNow", kind: "function", line: 2, column: 1, endLine: 2 },
+      ]),
+      JSON.stringify([{ kind: "call", target: "target", caller: "callerNow", line: 2, column: 3 }]),
+      "src/lib.js",
+    );
+    assert.match(await call(), /callerNow/);
+    assert.equal(session.graphCache.builds, 2);
+    assert.deepEqual(db.prepare("SELECT key, value FROM meta ORDER BY key").all(), beforeMeta);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("keyword_search filters verified hits before ranking and drops a changed top hit", async t => {
+  const base = tempDir(t, "hub-pi-lazy-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function a() { return \"token token token token\"; }\n");
+  writeFixture(project, "src/b.js", "export function b() { return \"token token\"; }\n");
+  writeFixture(project, "src/c.js", "export function c() { return \"token\"; }\n");
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const db = manager.active.db;
+    const session = {};
+    const verified = [];
+    const meta = () => new Map(db.prepare("SELECT key, value FROM meta").all()
+      .map(row => [String(row.key), String(row.value)]));
+    const text = await runSearch({
+      db, meta: meta(), session, read: () => "",
+      allowed: path => {
+        verified.push(path);
+        return path !== "src/a.js";
+      },
+    }, "keyword_search", { query: "token", limit: 1 });
+    assert.match(text, /^src\/b\.js/m);
+    assert.deepEqual(verified.slice().sort(), ["src/a.js", "src/b.js", "src/c.js"]);
+
+    writeFixture(project, "src/a.js", "export function a() { return \"token token token token changed\"; }\n");
+    const fresh = await manager.advanced("keyword_search", { query: "token", limit: 1 });
+    assert.match(fresh, /^src\/b\.js/m);
+    assert.doesNotMatch(fresh, /^src\/a\.js/m);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("embedding refresh reuses unchanged chunk vectors, updates line ranges and skips model work on touch", async t => {
+  const base = tempDir(t, "hub-pi-reembed-");
+  const project = path.join(base, "project");
+  const initial = [
+    "export function first() {",
+    "  return 1;",
+    "}",
+    "export function second() {",
+    "  return 2;",
+    "}",
+    "export function third() {",
+    "  return 3;",
+    "}",
+  ].join("\n") + "\n";
+  writeFixture(project, "src/long.js", initial);
+  const { module: embeddings, state: embedState } = mockEmbeddings();
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await manager.activate(".", { embeddings: true });
+    const db = manager.active.db;
+    const rows = () => db.prepare(`
+      SELECT kind, chunk_index, start_line, end_line, symbol_name, text_hash, vector
+      FROM vectors WHERE rel_path = ? ORDER BY kind, chunk_index
+    `).all("src/long.js");
+    const before = rows();
+    assert.ok(before.length >= 4);
+    assert.ok(before.every(row => typeof row.text_hash === "string" && row.text_hash.length > 0));
+    assert.ok(embedState.texts.every(text => !/long\.js:\d+-\d+/.test(text)));
+    const secondBefore = before.find(row => row.symbol_name === "second");
+    assert.ok(secondBefore);
+    const fileBefore = before.find(row => row.kind === "file");
+    const beforeCount = embedState.texts.length;
+
+    writeFixture(project, "src/long.js", initial.replace("export function first() {\n", "export function first() {\n  // inserted\n"));
+    await manager.refresh(undefined, { embeddings: true });
+    const newTexts = embedState.texts.slice(beforeCount);
+    assert.equal(newTexts.length, 2, "only the file vector and changed first chunk are embedded");
+    assert.ok(newTexts.every(text => !/long\.js:\d+-\d+/.test(text)));
+    const after = rows();
+    const secondAfter = after.find(row => row.symbol_name === "second");
+    assert.equal(secondAfter.start_line, secondBefore.start_line + 1);
+    assert.equal(secondAfter.text_hash, secondBefore.text_hash);
+    assert.equal(Buffer.from(secondAfter.vector).toString("hex"), Buffer.from(secondBefore.vector).toString("hex"));
+    assert.equal(after.find(row => row.kind === "file").end_line, fileBefore.end_line + 1);
+
+    const touchCount = embedState.texts.length;
+    const future = new Date(Date.now() + 60000);
+    fs.utimesSync(path.join(project, "src", "long.js"), future, future);
+    await manager.refresh(undefined, { embeddings: true });
+    assert.equal(manager.active.summary.changed, 1);
+    assert.equal(embedState.texts.length, touchCount, "an unchanged file after touch re-embeds nothing");
+  } finally {
+    await manager.close();
+  }
+});
+
+test("a model change re-embeds every vector", async t => {
+  const base = tempDir(t, "hub-pi-model-change-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function one() {\n  return 1;\n}\nexport function two() {\n  return 2;\n}\n");
+  const first = mockEmbeddings({ model: "model-one", dim: 5 });
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings: first.module, staleMs: 60000, now: () => 1000,
+  });
+  await manager.activate(".", { embeddings: true });
+  const vectorCount = Number(manager.active.db.prepare("SELECT COUNT(*) AS n FROM vectors").get().n);
+  await manager.close();
+  const second = mockEmbeddings({ model: "model-two", dim: 5 });
+  const changed = createProjectIndex({
+    root: project, stateBase: base, embeddings: second.module, staleMs: 60000, now: () => 2000,
+  });
+  try {
+    await changed.activate(".", { embeddings: true });
+    assert.equal(second.state.texts.length, vectorCount);
+    const rows = changed.active.db.prepare("SELECT DISTINCT model FROM vectors").all();
+    assert.deepEqual(rows.map(row => row.model), ["model-two"]);
+  } finally {
+    await changed.close();
+  }
+});
+
+test("legacy databases without text_hash upgrade and read-only helpers query them; bad vectors miss", async t => {
+  const base = tempDir(t, "hub-pi-hash-migration-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js",
+    "export function one() {\n  return 1;\n}\nexport function two() {\n  return 2;\n}\n");
+  const first = mockEmbeddings({ model: "model-one", dim: 5 });
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings: first.module, staleMs: 60000, now: () => 1000,
+  });
+  await manager.activate(".", { embeddings: true });
+  const dbPath = indexDatabasePath(project, { stateBase: base });
+  const vectorCount = Number(manager.active.db.prepare("SELECT COUNT(*) AS n FROM vectors").get().n);
+  await manager.close();
+  let db = await openSqlite(dbPath);
+  try {
+    db.exec("ALTER TABLE vectors DROP COLUMN text_hash");
+  } finally {
+    db.close();
+  }
+  const helper = createHelperIndex({ root: project, stateBase: base, embeddings: first.module, staleMs: 60000, now: () => 1000 });
+  try {
+    const found = formatSemanticResult(await helper.semanticSearch({ query: "return 1" }));
+    assert.match(found, /src\/a\.js/);
+  } finally {
+    await helper.close();
+  }
+  const upgraded = createProjectIndex({
+    root: project, stateBase: base, embeddings: first.module, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await upgraded.activate(".", { embeddings: true });
+    const columns = upgraded.active.db.prepare("PRAGMA table_info(vectors)").all().map(row => row.name);
+    assert.ok(columns.includes("text_hash"));
+    const beforeTouch = first.state.texts.length;
+    const future = new Date(Date.now() + 60000);
+    fs.utimesSync(path.join(project, "src", "a.js"), future, future);
+    await upgraded.refresh(undefined, { embeddings: true });
+    assert.equal(first.state.texts.length - beforeTouch, vectorCount, "NULL hashes re-embed everything");
+    const rows = upgraded.active.db.prepare(`
+      SELECT kind, chunk_index, symbol_name, text_hash FROM vectors ORDER BY kind, chunk_index
+    `).all();
+    const chunk = rows.find(row => row.symbol_name === "two") ?? rows.find(row => row.kind === "chunk");
+    const otherChunk = rows.find(row => row.kind === "chunk" && row !== chunk);
+    upgraded.active.db.prepare("UPDATE vectors SET vector = ? WHERE rel_path = ? AND kind = ? AND chunk_index = ?")
+      .run(Buffer.from([0]), "src/a.js", chunk.kind, chunk.chunk_index);
+    upgraded.active.db.prepare("UPDATE vectors SET text_hash = NULL WHERE rel_path = ? AND kind = ? AND chunk_index = ?")
+      .run("src/a.js", otherChunk.kind, otherChunk.chunk_index);
+    const beforeBad = first.state.texts.length;
+    const later = new Date(Date.now() + 120000);
+    fs.utimesSync(path.join(project, "src", "a.js"), later, later);
+    await upgraded.refresh(undefined, { embeddings: true });
+    assert.equal(first.state.texts.length - beforeBad, 2, "corrupt and NULL-hash vectors are re-embedded");
+    const refreshedRows = upgraded.active.db.prepare("SELECT vector, text_hash FROM vectors").all();
+    assert.ok(refreshedRows.every(row => typeof row.text_hash === "string" && row.text_hash.length > 0));
+    assert.ok(refreshedRows.every(row => Buffer.from(row.vector).byteLength > 4));
+  } finally {
+    await upgraded.close();
+  }
+});
+
+test("a watched full project skips rescans while clean and rebuilds after real changes", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-watch-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
+  let clock = 1000;
+  const manager = createProjectIndex({
+    root: project, stateBase: base, staleMs: 2000, now: () => clock, watch: true,
+  });
+  try {
+    await manager.activate(".");
+    const watcher = manager.watcher;
+    assert.equal(watcher.enabled, true);
+    let refreshes = 0;
+    let driftChecks = 0;
+    const refresh = manager.refreshContext.bind(manager);
+    manager.refreshContext = async (...args) => {
+      refreshes += 1;
+      return refresh(...args);
+    };
+    const drift = manager.driftNote.bind(manager);
+    manager.driftNote = (...args) => {
+      driftChecks += 1;
+      return drift(...args);
+    };
+    assert.match(await manager.advanced("keyword_search", { query: "alpha" }), /src\/a\.js/);
+    assert.equal(refreshes, 0);
+    assert.equal(driftChecks, 0);
+    clock += 10000;
+    assert.match(await manager.advanced("keyword_search", { query: "alpha" }), /src\/a\.js/);
+    assert.equal(refreshes, 0, "clean watcher skips the stale rescan");
+    assert.equal(driftChecks, 0, "clean watcher skips the drift scan");
+
+    writeFixture(project, "src/a.js", "export function beta() { return 2; }\n");
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      if (!(await watcher.isClean())) break;
+      if (Date.now() >= deadline) throw new Error("watcher did not see the change");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    clock += 100;
+    assert.match(await manager.advanced("keyword_search", { query: "beta" }), /src\/a\.js/);
+    assert.equal(refreshes, 1);
+    await manager.deactivate();
+    assert.equal(manager.watcher, null);
+    assert.equal(watcher.enabled, false);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("activation starts the watcher before its pre-scan and keeps pre-scan edits dirty", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-watch-pre-");
+  const project = path.join(base, "project");
+  const state = path.join(base, "state");
+  writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
+  const originalWatch = fs.watch;
+  const originalOpendir = fs.opendirSync;
+  let emit = null;
+  let missed = false;
+  let injected = false;
+  const realProject = fs.realpathSync.native(project).toLowerCase();
+  fs.watch = (root, options, callback) => {
+    emit = callback;
+    return { on() {}, close() {} };
+  };
+  fs.opendirSync = function (dir, ...args) {
+    if (!injected && String(dir).toLowerCase() === realProject) {
+      injected = true;
+      writeFixture(project, "src/a.js", "export function alpha() { return 2; }\n");
+      if (emit) emit("change", "src/a.js");
+      else missed = true;
+    }
+    return originalOpendir.call(fs, dir, ...args);
+  };
+  t.after(() => {
+    fs.watch = originalWatch;
+    fs.opendirSync = originalOpendir;
+  });
+  const manager = createProjectIndex({
+    root: project, stateBase: state, watch: true, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    const activated = await manager.activate(".");
+    assert.equal(activated.error, undefined);
+    assert.equal(injected, true);
+    assert.equal(missed, false, "watcher must already be running for the activation pre-scan");
+    assert.equal(await manager.watcher.isClean(), false, "an edit during the pre-scan stays dirty");
+  } finally {
+    await manager.close();
+  }
+});
+
+test("embedding failure retry does not clear a watcher dirty flag set during embedding", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-watch-embed-");
+  const project = path.join(base, "project");
+  const state = path.join(base, "state");
+  writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
+  const originalWatch = fs.watch;
+  let emit = null;
+  fs.watch = (root, options, callback) => {
+    emit = callback;
+    return { on() {}, close() {} };
+  };
+  t.after(() => { fs.watch = originalWatch; });
+  let embeddingCalls = 0;
+  const embeddings = {
+    EMBEDDING_MODEL: "mock",
+    async embedTexts() {
+      embeddingCalls += 1;
+      writeFixture(project, "src/a.js", "export function alpha() { return 3; }\n");
+      emit?.("change", "src/a.js");
+      throw new Error("model offline");
+    },
+    async releaseEmbeddings() {},
+  };
+  const manager = createProjectIndex({
+    root: project, stateBase: state, embeddings, watch: true, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    const activated = await manager.activate(".", { embeddings: true });
+    assert.equal(activated.error, undefined);
+    assert.match(activated.text, /Last embedding error: model offline/);
+    assert.equal(embeddingCalls, 1);
+    assert.equal(await manager.watcher.isClean(), false);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("a failed refresh marks the watcher dirty", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-watch-fail-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
+  patchWatch(t);
+  const manager = createProjectIndex({
+    root: project, stateBase: base, watch: true, staleMs: 60000, now: () => 1000,
+    limits: { LARGE_PROJECT_FILE_THRESHOLD: 1 },
+  });
+  try {
+    await manager.activate(".");
+    assert.equal(await manager.watcher.isClean(), true);
+    writeFixture(project, "src/b.js", "export function beta() { return 2; }\n");
+    const failed = await manager.refresh();
+    assert.match(failed.error, /more than 1 eligible files/);
+    assert.equal(await manager.watcher.isClean(), false);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("graph tools trust a watched-clean scan but still check when dirty or for helpers", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-graph-trust-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js",
+    "export function target() {}\nexport function caller() { return target(); }\n");
+  writeFixture(project, "src/other.js", "export function secondCaller() { return target(); }\n");
+  const watchers = patchWatch(t);
+  const manager = createProjectIndex({
+    root: project, stateBase: base, watch: true, staleMs: 60000, now: () => 1000,
+  });
+  const helper = createHelperIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const realProject = fs.realpathSync.native(project).toLowerCase();
+    const target = path.join(realProject, "src", "lib.js");
+    const other = path.join(realProject, "src", "other.js");
+    const originalLstat = fs.lstatSync;
+    const seen = [];
+    const track = async query => {
+      seen.length = 0;
+      fs.lstatSync = function (file, ...args) {
+        seen.push(String(file).toLowerCase());
+        return originalLstat.call(fs, file, ...args);
+      };
+      try {
+        return await query();
+      } finally {
+        fs.lstatSync = originalLstat;
+      }
+    };
+    assert.match(await track(() => manager.advanced("find_callers", { symbol: "target" })), /secondCaller/);
+    assert.equal(seen.includes(target), false, "trusted graph query must not stat indexed files");
+    assert.equal(seen.includes(other), false, "trusted graph query must not stat indexed files");
+
+    watchers[0].callback("change", "src/other.js");
+    assert.match(await track(() => manager.advanced("find_callers", { symbol: "target" })), /secondCaller/);
+    assert.equal(seen.includes(other), true, "dirty watcher keeps the live file check");
+
+    assert.match(await track(() => helper.advanced("find_callers", { symbol: "target" })), /secondCaller/);
+    assert.equal(seen.includes(target), true, "helpers always check files");
+    assert.equal(seen.includes(other), true, "helpers always check files");
+  } finally {
+    await helper.close();
+    await manager.close();
+  }
+});
+
+test("graph tools check files again after another process writes the index", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-graph-foreign-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js", "export function target() {}\n");
+  const gone = writeFixture(project, "src/gone.js", "export function goneCaller() { return target(); }\n");
+  patchWatch(t); // never reports an event, so only the index version can reveal the write
+  const manager = createProjectIndex({
+    root: project, stateBase: base, watch: true, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await manager.activate(".");
+    assert.match(await manager.advanced("find_callers", { symbol: "target" }), /goneCaller/);
+
+    fs.rmSync(gone);
+    const { DatabaseSync } = await import("node:sqlite");
+    const other = new DatabaseSync(indexDatabasePath(project, { stateBase: base }));
+    other.exec("INSERT INTO meta(key, value) VALUES('written_by', 'another process')");
+    other.close();
+    assert.doesNotMatch(await manager.advanced("find_callers", { symbol: "target" }), /goneCaller/);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("graph tools do not trust a refresh that a change overtook", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-graph-overtaken-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js", "export function target() {}\n");
+  const gone = writeFixture(project, "src/gone.js", "export function goneCaller() { return target(); }\n");
+  const watchers = patchWatch(t);
+  let removeDuringEmbedding = false;
+  const embeddings = {
+    EMBEDDING_MODEL: "mock",
+    async embedTexts(texts) {
+      if (removeDuringEmbedding) {
+        fs.rmSync(gone);
+        watchers.at(-1).callback("rename", "src/gone.js");
+      }
+      return texts.map(() => new Float32Array([1, 0]));
+    },
+  };
+  let time = 1000;
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, watch: true, staleMs: 1000, now: () => time,
+  });
+  try {
+    await manager.activate(".", { embeddings: true });
+    writeFixture(project, "src/new.js", "export function newCaller() { return target(); }\n");
+    watchers.at(-1).callback("rename", "src/new.js");
+    time += 5000;
+    removeDuringEmbedding = true;
+    const text = await manager.advanced("find_callers", { symbol: "target" });
+    assert.match(text, /newCaller/);
+    assert.doesNotMatch(text, /goneCaller/);
+    assert.match(text, /files differ from the index \(1 deleted\)/);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("a failure after a project switch leaves the new project usable", async t => {
+  const base = tempDir(t, "hub-pi-switch-");
+  const root = path.join(base, "root");
+  writeFixture(root, "one/a.js", "export function alphaOne() {}\n");
+  writeFixture(root, "two/b.js", "export function betaTwo() {}\n");
+  const manager = createProjectIndex({ root, stateBase: path.join(base, "state"), watch: true });
+  try {
+    await manager.activate("one", { embeddings: false });
+    const projectStatusObject = manager.projectStatusObject;
+    manager.projectStatusObject = async () => { throw new Error("status failed"); };
+    const switched = await manager.activate("two", { embeddings: false });
+    assert.match(switched.error, /status failed/);
+    manager.projectStatusObject = projectStatusObject;
+    assert.match(await manager.advanced("keyword_search", { query: "betaTwo" }), /^b\.js:1/);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("hybrid meaning search uses the same file check as the other rankers", async t => {
+  const base = tempDir(t, "hub-pi-shared-check-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings: mockEmbeddings().module, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await manager.activate(".", { embeddings: true });
+    const querySemantic = manager.querySemantic.bind(manager);
+    let shared = null;
+    manager.querySemantic = (ctx, request, options) => {
+      shared = options.allowed;
+      return querySemantic(ctx, request, options);
+    };
+    await manager.advanced("hybrid_search", { query: "alpha" });
+    assert.equal(typeof shared, "function");
+    assert.equal(shared("src/a.js"), true);
+    assert.equal(shared("src/missing.js"), false);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("hybrid chunk vectors verify each file before filling their top 100", async t => {
+  const base = tempDir(t, "hub-pi-chunk-verify-");
+  const project = path.join(base, "project");
+  for (let i = 0; i < 105; i++) {
+    writeFixture(project, `src/bad${i}.js`, `export function bad${i}() {}\n`);
+  }
+  writeFixture(project, "src/valid.js", "export function validTarget() { return 1; }\n");
+  const embeddings = {
+    EMBEDDING_MODEL: "mock",
+    async embedTexts(texts) {
+      return texts.map(text => text.includes("validTarget")
+        ? new Float32Array([0.5, 0.5]) : new Float32Array([1, 0]));
+    },
+  };
+  const manager = createProjectIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
+  const helper = createHelperIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".", { embeddings: true });
+    for (let i = 0; i < 105; i++) {
+      writeFixture(project, `src/bad${i}.js`, `// edited ${i}\nexport function bad${i}() {}\n`);
+    }
+    const text = await helper.advanced("hybrid_search", { query: "zzzz", limit: 5 });
+    assert.match(text.split("\n")[0], /^src\/valid\.js:\d+(?:-\d+)?  validTarget\(\)$/);
+  } finally {
+    await helper.close();
+    await manager.close();
+  }
+});
+
+test("graph cache key includes symbols_state and parsed and is dropped when graph or AST is off", async t => {
+  const base = tempDir(t, "hub-pi-graph-key-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/lib.js",
+    "export function target() {}\nexport function caller() { return target(); }\n");
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const db = manager.active.db;
+    const meta = () => new Map(db.prepare("SELECT key, value FROM meta").all()
+      .map(row => [String(row.key), String(row.value)]));
+    const call = session => runSearch({
+      db, meta: meta(), session, allowed: () => true, read: () => "",
+    }, "find_callers", { symbol: "target" });
+
+    db.prepare("UPDATE files SET symbols_state = 0 WHERE rel_path = ?").run("src/lib.js");
+    db.prepare("UPDATE analysis SET symbols = ?, relations = ?, parsed = 0 WHERE rel_path = ?")
+      .run("[]", "[]", "src/lib.js");
+    const stateSession = {};
+    await call(stateSession);
+    assert.equal(stateSession.graphCache.builds, 1);
+    db.prepare("UPDATE files SET symbols_state = 1 WHERE rel_path = ?").run("src/lib.js");
+    await call(stateSession);
+    assert.equal(stateSession.graphCache.builds, 2, "symbols_state is part of the cache key");
+
+    db.prepare("UPDATE analysis SET parsed = 0 WHERE rel_path = ?").run("src/lib.js");
+    const parsedSession = {};
+    await call(parsedSession);
+    assert.equal(parsedSession.graphCache.builds, 1);
+    db.prepare("UPDATE analysis SET parsed = 1 WHERE rel_path = ?").run("src/lib.js");
+    await call(parsedSession);
+    assert.equal(parsedSession.graphCache.builds, 2, "analysis.parsed is part of the cache key");
+
+    for (const features of [
+      { ast: true, graph: false, fts: true, lsp: false, hnsw: "auto" },
+      { ast: false, graph: false, fts: true, lsp: false, hnsw: "auto" },
+      { ast: false, graph: true, fts: true, lsp: false, hnsw: "auto" },
+    ]) {
+      const session = { graphCache: { key: "stale", builds: 99 } };
+      const featureMeta = meta();
+      featureMeta.set("features", JSON.stringify(features));
+      await runSearch({ db, meta: featureMeta, session, allowed: () => true, read: () => "" },
+        "keyword_search", { query: "target" });
+      assert.equal(session.graphCache, undefined, JSON.stringify(features));
+    }
+  } finally {
+    await manager.close();
+  }
+});
+
+test("activeSymbolEntries with a finite row limit keeps top-level symbols, and helper seeding respects that limit", async t => {
+  const base = tempDir(t, "hub-pi-symbol-rows-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/class.js",
+    "export class Worker {\n  run() { return 1; }\n}\nexport function run() { return 2; }\n");
+  const manager = createProjectIndex({
+    root: project, stateBase: base, staleMs: 60000, now: () => 1000,
+    limits: { MAX_SYMBOL_QUERY_ROWS: 5 },
+  });
+  try {
+    await manager.activate(".");
+    const { entries } = manager.activeSymbolEntries({ name: "Worker.run" });
+    const runs = entries.filter(entry => entry.name === "run");
+    assert.ok(runs.some(entry => entry.container === "Worker"), "qualified symbol is present");
+    assert.ok(runs.some(entry => !entry.container), "top-level symbol is not dropped by NULL comparison");
+
+    const helper = createHelperIndex({
+      root: project, stateBase: base, staleMs: 60000, now: () => 1000,
+      limits: { MAX_SYMBOL_QUERY_ROWS: 10 },
+    });
+    try {
+      const result = await helper.findSymbol({ name: "run" });
+      assert.equal(result.error, undefined);
+      assert.match(formatFindSymbolResult(result), /src\/class\.js:2:\d+ method Worker\.run/);
+    } finally {
+      await helper.close();
+    }
+  } finally {
+    await manager.close();
+  }
 });
 
 test("project env opt-in works and bounded limits mark truncated indexes", async (t) => {

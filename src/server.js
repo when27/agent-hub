@@ -16,7 +16,7 @@ try {
   console.error("[agent-hub] staying in " + process.cwd() + ": " + err.message);
 }
 
-const { server, mode } = await createHubServer();
+const { server, mode } = await createHubServer({ watch: true });
 await server.connect(new StdioServerTransport());
 if (mode === "full" && process.env.AGENT_HUB_MANAGER_PROBE !== "1") {
   heartbeat(mode);

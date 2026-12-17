@@ -271,7 +271,7 @@ export async function askAgent(config, agentName, {
       if (api) {
         reply = await (reader ?? new GeminiReader()).run({
           cwd: folder, prompt: fullPrompt, model: chosenModel, session,
-          monthlyUsd: agent.monthlyUsd, maxSteps: agent.maxSteps, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
+          monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
         });
       } else if (pooled) {
         try {

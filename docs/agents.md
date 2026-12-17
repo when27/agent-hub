@@ -53,7 +53,8 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `semantic_search` | `{"query":"..."}`: ranked paths with line ranges and cosine scores from opt-in local embeddings. Optional `limit` (default 10, max 50) and `refresh`. No file contents. |
 | `keyword_search`, `hybrid_search` | BM25 keyword lookup and multi-method ranking by `query`. |
 | `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports and the possible effects of a change. |
-| `get_symbol_source` | Return bounded source for a live declaration by `symbol` and optional `path` (all 11 lookup tools work in read-only mode and for workers). |
+| `get_symbol_source`, `file_outline`, `symbol_context` | Read bounded live AST declarations (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source + callees + callers (all 15 lookup tools work in read-only mode and for workers). |
+| `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
 | `list_agents` | Shows who can be called from here, and why not |
@@ -333,11 +334,12 @@ share. The workspace path/symbol/embedding indexes reuse these source filters an
 `.gitignore`; the reader keeps its own tools, live checks and permissions unchanged. An MCP connection keeps recent
 chats in memory; CLI calls start fresh. The reader never switches to a subscription agent on its own.
 
-Each call may take up to `agents.gemini.maxSteps` model turns (default 25, at most 50), where one turn can make
-up to six file reads or searches. Every turn resends the conversation so far, so later turns cost more. The last
-turn has tools switched off and asks for an answer from what was read, noting what it could not check, so a large
-review ends in a partial answer instead of an error after the spend. Skills are never sent to the reader;
-only the core rules are.
+A call has no step limit: the reader takes as many model turns as it needs, and one turn can make up to six file
+reads or searches. Every turn resends the conversation so far, so later turns cost more. Two things end a call that
+never answers: its timeout (`timeout_sec`, or `defaultTimeoutSec`) and the monthly spending cap below. Either one
+ends in an error without a partial answer; a timeout names the number of seconds and is recorded as timed out, while
+a caller cancel stays a cancel. Give large reviews a longer timeout. Skills are never sent to the reader; only the
+core rules are.
 
 ### Monthly spending
 

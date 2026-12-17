@@ -17,7 +17,7 @@ Per agent:
 | `responseFormat` | How to read the reply and which worker protocol to use: `claude`, `agy`, `codex` or `dsh` |
 | `promptNote` | Extra text put before every prompt to this agent: a string, or `{ "edit": …, "read": … }` per mode |
 | `notes` | For people reading the config |
-| `provider`, `monthlyUsd`, `maxSteps` | The Gemini reader only |
+| `provider`, `monthlyUsd` | The Gemini reader only |
 
 Top level:
 

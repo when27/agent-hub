@@ -20,7 +20,6 @@
       "description": "Read-only source investigation. Sends the question and selected source text to the paid Gemini API. Can list, search and read source files only. No edits, commands or automatic fallback. Use subscription agents for implementation and review.",
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
-      "maxSteps": 25,
       "monthlyUsd": 10
     },
     "deepseek": {
@@ -73,8 +72,8 @@
       "responseFormat": "claude",
       "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}", "{effort}"],
       "modeArgs": {
-        "edit": ["--permission-mode", "acceptEdits", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills", "mcp__agent-hub__find_files", "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__lsp_lookup"],
-        "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills", "mcp__agent-hub__find_files", "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__lsp_lookup"]
+        "edit": ["--permission-mode", "acceptEdits", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills", "mcp__agent-hub__find_files", "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__file_outline", "mcp__agent-hub__text_search", "mcp__agent-hub__symbol_context", "mcp__agent-hub__changed_symbols", "mcp__agent-hub__lsp_lookup"],
+        "read": ["--permission-mode", "plan", "--permission-prompts", "none", "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--strict-mcp-config", "--mcp-config", "{skillsMcp}", "--allowedTools", "mcp__agent-hub__get_skills", "mcp__agent-hub__find_files", "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__file_outline", "mcp__agent-hub__text_search", "mcp__agent-hub__symbol_context", "mcp__agent-hub__changed_symbols", "mcp__agent-hub__lsp_lookup"]
       },
       "sessionArgs": ["--resume", "{sessionId}"],
       "modelArgs": ["--model", "{model}"],

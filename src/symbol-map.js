@@ -1,0 +1,459 @@
+const MAX_SIGNATURE_CHARS = 120;
+const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
+const PYTHON_EXT_RE = /\.pyi?$/i;
+
+/** Split camelCase, acronyms, and snake_case into lowercase identifier words. */
+export function identifierWords(text) {
+  return String(text ?? "")
+    .replace(/([\p{Lu}]+)([\p{Lu}][\p{Ll}])/gu, "$1 $2")
+    .replace(/([\p{Ll}\p{N}])([\p{Lu}])/gu, "$1 $2")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .map(word => word.toLowerCase());
+}
+
+/** Normalize a relative path to forward slashes without leading "./". */
+export function normalizeRelPath(raw) {
+  return String(raw ?? "").trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+}
+
+/** Shared test-file predicate used by both ranking and skip_tests filters. */
+export function isTestFile(relPath) {
+  return /(?:^|\/)tests?\/|\.(?:test|spec)\./i.test(String(relPath ?? ""));
+}
+
+/** Shared test/doc predicate used by ranking and text_search ordering. */
+export function isTestOrDoc(relPath) {
+  return isTestFile(relPath) || /(?:^|\/)docs\/|\.md$/i.test(String(relPath ?? ""));
+}
+
+/** Split text into lines without counting a trailing newline as an extra empty line. */
+export function splitLines(text) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/** Refuse a kind no declaration has, naming the ones there are: an empty result would hide the mistake. */
+export function checkIndexedKind(db, kind) {
+  if (!kind || db.prepare("SELECT 1 FROM symbols WHERE kind = ? COLLATE NOCASE LIMIT 1").get(kind)) return;
+  const kinds = db.prepare("SELECT DISTINCT lower(kind) AS kind FROM symbols WHERE kind IS NOT NULL ORDER BY 1").all();
+  if (kinds.length) throw new Error(`No indexed declaration has kind "${kind}". Kinds here: ${kinds.map(row => row.kind).join(", ")}.`);
+}
+
+/** Check whether any indexed file in SQLite matches a path filter predicate. */
+export function hasMatchingFile(db, matcher) {
+  for (const row of db.prepare("SELECT rel_path FROM files").iterate()) {
+    if (matcher(row.rel_path)) return true;
+  }
+  return false;
+}
+
+/** Validate and compile a whole-segment relative path prefix filter. */
+export function parsePathFilter(rawPath, hasAnyMatchingFile = null) {
+  if (rawPath === undefined || rawPath === null) return null;
+  if (typeof rawPath !== "string") throw new Error("path must be a string.");
+  const trimmed = rawPath.trim();
+  if (!trimmed) throw new Error("path must be a non-empty relative path.");
+  const slashed = trimmed.replaceAll("\\", "/");
+  if (slashed.startsWith("/") || /^[a-zA-Z]:/.test(slashed)) {
+    throw new Error(`Absolute paths are not allowed: "${rawPath}".`);
+  }
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(slashed)) {
+    throw new Error(`Parent directory traversal ("..") is not allowed: "${rawPath}".`);
+  }
+  const normalized = slashed.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  const matcher = !normalized || normalized === "."
+    ? () => true
+    : relPath => relPath === normalized || relPath.startsWith(normalized + "/");
+  if (hasAnyMatchingFile && !hasAnyMatchingFile(matcher)) {
+    throw new Error(`No indexed files match path "${rawPath}".`);
+  }
+  return matcher;
+}
+
+/** Build validated search filters from tool arguments before touching the disk. */
+export function buildFilters(args = {}, hasAnyMatchingFile = null) {
+  const pathMatcher = args.path !== undefined && args.path !== null
+    ? parsePathFilter(args.path, hasAnyMatchingFile)
+    : null;
+  let kind = null;
+  if (args.kind !== undefined && args.kind !== null) {
+    if (typeof args.kind !== "string" || !args.kind.trim()) {
+      throw new Error("kind must be a non-empty string.");
+    }
+    kind = args.kind.trim().toLowerCase();
+  }
+  const skipTests = args.skip_tests === true;
+  const hasFilter = Boolean(pathMatcher || skipTests || kind);
+  const fileAllowed = relPath =>
+    (!pathMatcher || pathMatcher(relPath)) && (!skipTests || !isTestFile(relPath));
+  return { pathMatcher, skipTests, kind, hasFilter, fileAllowed };
+}
+
+/** Parse "path:line" or "path:start-end" only when the path matches an indexed file. */
+export function parseAddress(input, isIndexedFile) {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim();
+  const match = trimmed.match(/^(.+):(\d+)(?:-(\d+))?$/);
+  if (!match) return null;
+  const candidatePath = normalizeRelPath(match[1]);
+  if (!candidatePath || !isIndexedFile(candidatePath)) return null;
+  const start = Number(match[2]);
+  const end = match[3] !== undefined ? Number(match[3]) : start;
+  if (!Number.isInteger(start) || start < 1 || !Number.isInteger(end) || end < start) {
+    throw new Error(`Invalid line range in address "${input}".`);
+  }
+  return { path: candidatePath, start, end };
+}
+
+/** Ensure an address symbol and an explicit path argument do not disagree. */
+export function checkAddressPathAgreement(addr, rawPath) {
+  if (!addr || rawPath === undefined || rawPath === null) return;
+  const norm = normalizeRelPath(rawPath).replace(/\/+$/, "");
+  if (norm && norm !== "." && norm !== addr.path) {
+    throw new Error(`Address "${addr.path}:${addr.start}" disagrees with path "${rawPath}".`);
+  }
+}
+
+function declBounds(decl) {
+  const start = Number(decl.startLine ?? decl.line);
+  const rawEnd = Number(decl.endLine ?? decl.end_line);
+  const end = Number.isInteger(rawEnd) && rawEnd >= start ? rawEnd : start;
+  return { start, end };
+}
+
+/** Resolve an address (start, end) to the innermost containing declaration or first starting inside. */
+export function resolveAddressDeclaration(declarations, start, end) {
+  if (!Array.isArray(declarations) || !declarations.length) return null;
+  const containing = [];
+  const starting = [];
+  for (const decl of declarations) {
+    const bounds = declBounds(decl);
+    if (!Number.isInteger(bounds.start) || bounds.start < 1) continue;
+    if (bounds.start <= start && start <= bounds.end) {
+      containing.push({ decl, ...bounds });
+    } else if (bounds.start >= start && bounds.start <= end) {
+      starting.push({ decl, ...bounds });
+    }
+  }
+  if (containing.length) {
+    containing.sort((a, b) =>
+      (a.end - a.start) - (b.end - b.start) ||
+      b.start - a.start ||
+      (a.decl.column ?? 0) - (b.decl.column ?? 0));
+    return containing[0].decl;
+  }
+  if (starting.length) {
+    starting.sort((a, b) =>
+      a.start - b.start ||
+      (a.decl.column ?? 0) - (b.decl.column ?? 0) ||
+      (a.end - a.start) - (b.end - b.start));
+    return starting[0].decl;
+  }
+  return null;
+}
+
+/** Cheap stored-only kind check: true if a kind declaration starts in the range or is its innermost container. */
+export function rangeMatchesKind(declarations, startLine, endLine, kind) {
+  if (!kind) return true;
+  if (!Array.isArray(declarations) || !declarations.length || !Number.isInteger(startLine) || startLine < 1) {
+    return false;
+  }
+  const end = Number.isInteger(endLine) && endLine >= startLine ? endLine : startLine;
+  let innermost = null;
+  let innermostSpan = Infinity;
+  for (const decl of declarations) {
+    const bounds = declBounds(decl);
+    if (!Number.isInteger(bounds.start) || bounds.start < 1) continue;
+    const declKind = String(decl.kind ?? "").toLowerCase();
+    if (bounds.start >= startLine && bounds.start <= end) {
+      if (declKind === kind) return true;
+    } else if (bounds.start < startLine && startLine <= bounds.end) {
+      const span = bounds.end - bounds.start;
+      if (!innermost || span < innermostSpan || (span === innermostSpan && bounds.start > innermost.start)) {
+        innermost = { start: bounds.start, kind: declKind };
+        innermostSpan = span;
+      }
+    }
+  }
+  return Boolean(innermost && innermost.kind === kind);
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isTypeBracePrefix(joined) {
+  const trimmed = joined.trimEnd();
+  if (!trimmed) return false;
+  const last = trimmed[trimmed.length - 1];
+  if (last === "<" || last === ":" || last === "|" || last === "&" || last === ",") return true;
+  return /\bextends$/.test(trimmed);
+}
+
+function collectSignatureSpan(lines, startLine, endLine, isPython) {
+  const maxLine = Math.min(lines.length, startLine + 8, Math.max(startLine, endLine));
+  let joined = "";
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let angleDepth = 0;
+  let quote = null;
+  let escaped = false;
+
+  for (let lineNo = startLine; lineNo <= maxLine; lineNo++) {
+    const text = lines[lineNo - 1] ?? "";
+    if (lineNo > startLine) joined += " ";
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const prev = i > 0 ? text[i - 1] : "";
+      const next = i + 1 < text.length ? text[i + 1] : "";
+      if (escaped) {
+        joined += ch;
+        escaped = false;
+        continue;
+      }
+      if (quote) {
+        joined += ch;
+        if (ch === "\\") escaped = true;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || (!isPython && ch === "`")) {
+        quote = ch;
+        joined += ch;
+        continue;
+      }
+      if (!isPython && ch === "/" && next === "/") break;
+      if (isPython && ch === "#") break;
+
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (!isPython && ch === "<" && next !== "=" && next !== "<" && prev !== "<") {
+        angleDepth++;
+      } else if (!isPython && ch === ">" && prev !== "=" && next !== "=" && angleDepth > 0) {
+        angleDepth--;
+      } else if (ch === "{") {
+        if (!isPython && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 &&
+          angleDepth === 0 && !isTypeBracePrefix(joined)) {
+          return joined;
+        }
+        braceDepth++;
+      } else if (ch === "}" && braceDepth > 0) {
+        braceDepth--;
+      }
+
+      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && angleDepth === 0) {
+        if (isPython && ch === ":") return joined;
+        if (!isPython && ch === ";") return joined;
+        if (!isPython && ch === "=" && next === ">" && !joined.trimEnd().endsWith(":")) return joined;
+      }
+      joined += ch;
+    }
+    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && angleDepth === 0 && !isPython) {
+      const nextTrimmed = (lines[lineNo] ?? "").trim();
+      if (!nextTrimmed.startsWith("{") && !nextTrimmed.startsWith("=>") && !nextTrimmed.startsWith("extends ")) {
+        break;
+      }
+    }
+  }
+  return joined;
+}
+
+function cutLabel(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  return text.slice(0, maxChars - 1) + "\u2026";
+}
+
+/** Format a declaration signature from live file lines according to Plan Part B rules. */
+export function formatSignature(decl, lines, relPath, maxChars = MAX_SIGNATURE_CHARS, { bareNested = false } = {}) {
+  const name = String(decl.name ?? "");
+  const effectiveContainer = bareNested ? null : decl.container;
+  const qualified = bareNested ? name : (decl.qualified ?? (effectiveContainer ? `${effectiveContainer}.${name}` : name));
+  if (!name) return cutLabel(qualified, maxChars);
+  const isJsTs = JS_TS_EXT_RE.test(relPath);
+  const isPython = PYTHON_EXT_RE.test(relPath);
+  if (!isJsTs && !isPython) return cutLabel(qualified, maxChars);
+
+  const bounds = declBounds(decl);
+  if (!Array.isArray(lines) || bounds.start < 1 || bounds.start > lines.length) {
+    return cutLabel(qualified, maxChars);
+  }
+  let sigStart = bounds.start;
+  const maxScan = Math.min(lines.length, bounds.end);
+  while (sigStart < maxScan && (lines[sigStart - 1] ?? "").trim().startsWith("@")) {
+    sigStart++;
+  }
+  const firstLine = lines[sigStart - 1] ?? "";
+  if (!firstLine.includes(name)) return cutLabel(qualified, maxChars);
+
+  let sig = collectSignatureSpan(lines, sigStart, bounds.end, isPython).replace(/\s+/g, " ").trim();
+  if (!sig) return cutLabel(qualified, maxChars);
+
+  if (isPython) {
+    if (/^async\s+def\s+/.test(sig)) sig = "async " + sig.replace(/^async\s+def\s+/, "");
+    else if (/^def\s+/.test(sig)) sig = sig.replace(/^def\s+/, "");
+    if (effectiveContainer) {
+      const re = new RegExp(`^(async\\s+)?${escapeRegExp(name)}\\b`);
+      sig = sig.replace(re, `$1${qualified}`);
+    }
+  } else {
+    sig = sig.replace(/^(?:export\s+(?:default\s+)?|default\s+|declare\s+)+/, "");
+    const varMatch = sig.match(new RegExp(`^(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=\\s*(.+)$`));
+    if (varMatch) {
+      const rhs = varMatch[1].trim();
+      const fnMatch = rhs.match(/^(async\s+)?(?:function\s*\*?\s*)?(\(.*)/);
+      const singleArgArrow = rhs.match(/^(async\s+)?([a-zA-Z_$][\w$]*)\s*$/);
+      if (fnMatch) {
+        sig = `${fnMatch[1] ? "async " : ""}${qualified}${fnMatch[2]}`;
+      } else if (singleArgArrow) {
+        sig = `${singleArgArrow[1] ? "async " : ""}${qualified}(${singleArgArrow[2]})`;
+      } else {
+        return cutLabel(qualified, maxChars);
+      }
+    } else {
+      sig = sig.replace(/^(async\s+)?function\s*\*?\s+/, "$1");
+      if (effectiveContainer) {
+        const re = new RegExp(`^((?:async|static|get|set)\\s+)*${escapeRegExp(name)}\\b`);
+        sig = sig.replace(re, `$1${qualified}`);
+      }
+    }
+  }
+
+  sig = sig.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/,? \)/g, ")").trim(); // parameters on their own lines
+  if (!sig.includes(name)) return cutLabel(qualified, maxChars);
+  return cutLabel(sig, maxChars);
+}
+
+/** Label a hit range using declarations in that file and live file lines. */
+export function describeRange(
+  decls,
+  lines,
+  relPath,
+  startLine,
+  endLine,
+  { query = "", kind = null, maxLabelChars = 80 } = {},
+) {
+  if (!Array.isArray(decls) || !decls.length || !Number.isInteger(startLine) || startLine < 1) {
+    return { label: "", kind: null, decl: null };
+  }
+  const end = Number.isInteger(endLine) && endLine >= startLine ? endLine : startLine;
+  const items = decls.map(d => {
+    const bounds = declBounds(d);
+    const qualified = d.qualified ?? (d.container ? `${d.container}.${d.name}` : d.name);
+    return { decl: d, ...bounds, qualified, kind: d.kind ? String(d.kind).toLowerCase() : null };
+  });
+
+  let starting = items.filter(item => item.start >= startLine && item.start <= end);
+  if (kind && starting.length) {
+    starting = starting.filter(item => item.kind === kind);
+  }
+  if (starting.length === 1) {
+    const item = starting[0];
+    return {
+      label: formatSignature({ ...item.decl, qualified: item.qualified }, lines, relPath, maxLabelChars),
+      kind: item.kind,
+      decl: item.decl,
+    };
+  }
+  if (starting.length > 1) {
+    const exact = starting.find(item => item.start === startLine && item.end === end);
+    if (exact) {
+      return {
+        label: formatSignature({ ...exact.decl, qualified: exact.qualified }, lines, relPath, maxLabelChars),
+        kind: exact.kind,
+        decl: exact.decl,
+      };
+    }
+    const qWords = new Set(identifierWords(query));
+    const ranked = [...starting].sort((a, b) => {
+      let aScore = 0;
+      let bScore = 0;
+      for (const w of identifierWords(a.qualified)) if (qWords.has(w)) aScore++;
+      for (const w of identifierWords(b.qualified)) if (qWords.has(w)) bScore++;
+      return bScore - aScore || a.start - b.start;
+    });
+    const shown = ranked.slice(0, 3).map(item => item.qualified);
+    const extra = ranked.length > 3 ? ` +${ranked.length - 3}` : "";
+    return { label: cutLabel(shown.join(", ") + extra, maxLabelChars), kind: null, decl: null };
+  }
+
+  const containing = items.filter(item => item.start < startLine && startLine <= item.end);
+  if (containing.length) {
+    containing.sort((a, b) => (a.end - a.start) - (b.end - b.start) || b.start - a.start);
+    const item = containing[0];
+    return {
+      label: cutLabel(`in ${item.qualified} (${item.start}-${item.end})`, maxLabelChars),
+      kind: item.kind,
+      decl: item.decl,
+    };
+  }
+  return { label: "", kind: null, decl: null };
+}
+
+function editDistance(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const next = prev[j];
+      prev[j] = a[i - 1] === b[j - 1]
+        ? diag
+        : 1 + Math.min(diag, prev[j], prev[j - 1]);
+      diag = next;
+    }
+  }
+  return prev[b.length];
+}
+
+/** Suggest up to 3 close symbol names with their addresses, scoring before checking disk/allowed. */
+export function suggestSymbols(candidates, query, limit = 3, isAllowed = null) {
+  const clean = String(query ?? "").trim().toLowerCase();
+  if (!clean) return [];
+  const qWords = new Set(identifierWords(clean));
+  const scored = [];
+  for (const cand of candidates) {
+    const name = String(cand.name ?? "");
+    const relPath = String(cand.relPath ?? cand.rel_path ?? cand.filePath ?? cand.path ?? "");
+    const line = Number(cand.line ?? cand.startLine);
+    if (!name || !relPath || !Number.isInteger(line) || line < 1) continue;
+    const qualified = cand.qualified ?? (cand.container ? `${cand.container}.${name}` : name);
+    const lowerName = name.toLowerCase();
+    const lowerQual = qualified.toLowerCase();
+    let score = 0;
+    if (lowerName === clean || lowerQual === clean) score += 100;
+    else if (lowerName.startsWith(clean) || lowerQual.startsWith(clean)) score += 60;
+    else if (lowerName.includes(clean) || lowerQual.includes(clean) || clean.includes(lowerName)) score += 40;
+
+    for (const w of identifierWords(qualified)) if (qWords.has(w)) score += 20;
+
+    if (Math.abs(lowerName.length - clean.length) <= 4) {
+      const dist = editDistance(clean, lowerName);
+      if (dist <= 3) score += (4 - dist) * 15;
+    }
+    if (score > 0) {
+      const end = Number(cand.endLine ?? cand.end_line);
+      const addr = `${relPath}:${line}${Number.isInteger(end) && end > line ? "-" + end : ""}`;
+      scored.push({ score, text: `${qualified} (${addr})`, relPath, line, qualified });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath) || a.line - b.line);
+  const results = [];
+  const seen = new Set();
+  for (const item of scored) {
+    const key = `${item.relPath}\u0000${item.line}\u0000${item.qualified}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (isAllowed && !isAllowed(item.relPath)) continue;
+    results.push(item.text);
+    if (results.length >= limit) break;
+  }
+  return results;
+}

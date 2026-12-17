@@ -264,7 +264,8 @@ async function mcpChecks() {
       const { tools } = await client.listTools();
       const names = tools.map((t) => t.name);
       const expected = ["get_skills", "find_files", "find_symbol", "semantic_search", "project_index",
-        "keyword_search", "hybrid_search", "find_references", "find_callers", "find_dependencies", "impact_analysis", "get_symbol_source", "lsp_lookup",
+        "keyword_search", "hybrid_search", "find_references", "find_callers", "find_dependencies", "impact_analysis", "get_symbol_source",
+        "file_outline", "text_search", "symbol_context", "changed_symbols", "lsp_lookup",
         "list_agents", "ask_panel", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);

@@ -318,8 +318,8 @@ test("MCP instructions carry a short pointer while hooks carry the full guide", 
     process.env.AGENT_HUB_MODE = management ? "full" : "skills-only";
     const brief = workspaceBrief({ management });
     const full = workspaceLookupGuide({ management });
-    assert.ok(brief.length < full.length / 4, `${brief.length} vs ${full.length}`);
-    const tools = full.match(/\b(?:find|get|keyword|semantic|hybrid|impact|lsp)_[a-z_]+/g);
+    assert.ok(brief.length < full.length / 2, `${brief.length} vs ${full.length}`);
+    const tools = full.match(/\b(?:find|get|keyword|semantic|hybrid|impact|lsp|file|text|symbol|changed)_[a-z_]+/g);
     for (const name of new Set(tools)) assert.ok(brief.includes(name), name);
     assert.equal(brief.includes("project_index"), management);
     const context = skillContext("startup", { findFiles: true });

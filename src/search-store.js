@@ -1,6 +1,40 @@
 import { createHash } from "node:crypto";
+import { isTestOrDoc } from "./symbol-map.js";
 
 export const defaults = Object.freeze({ ast: true, graph: true, fts: true, lsp: false, hnsw: "auto" });
+
+const STOP_WORDS = new Set((
+  "a about above after again against all am an and any are as at " +
+  "be because been before being below between both but by " +
+  "also can could did do does doing down during " +
+  "each every few for from further " +
+  "had has have having he her here hers herself him himself his how " +
+  "i if in into is it its itself " +
+  "just me more most my myself " +
+  "may might must " +
+  "no nor not now of off on once only or other our ours ourselves out over own " +
+  "same shall she should since so some such " +
+  "than that the their theirs them themselves then there these they this those through to too " +
+  "under until up us very was we were what when where which while who whom whose why will with would " +
+  "you your yours yourself yourselves"
+).split(" "));
+
+const QUERY_TOKEN = /[\p{L}\p{N}_$]+/gu;
+
+// Keep every token of a multi-token piece (a dotted name like Date.now) and keep all tokens
+// when the whole query has at most two tokens. Otherwise drop English stop words.
+export function queryTokens(query) {
+  const entries = [];
+  for (const piece of String(query ?? "").trim().split(/\s+/).filter(Boolean)) {
+    const part = piece.match(QUERY_TOKEN) ?? [];
+    const keep = part.length > 1;
+    for (const word of part) entries.push({ word, keep });
+  }
+  if (entries.length <= 2) return entries.map(entry => entry.word);
+  const kept = entries.filter(entry => entry.keep || !STOP_WORDS.has(entry.word.toLowerCase()))
+    .map(entry => entry.word);
+  return kept.length ? kept : entries.map(entry => entry.word);
+}
 
 export function projectFeatures(meta, options = {}) {
   const values = { ...defaults, ...JSON.parse(meta.get("features") || "{}"), ...options };
@@ -65,6 +99,41 @@ export function passageTokens(name, text, sections) {
   return passages;
 }
 
+export function encodeRelations(relations) {
+  const strings = [];
+  const indices = new Map();
+  const intern = value => {
+    let index = indices.get(value);
+    if (index === undefined) {
+      index = strings.length;
+      strings.push(value);
+      indices.set(value, index);
+    }
+    return index;
+  };
+  const tuples = [];
+  for (const relation of Array.isArray(relations) ? relations : []) {
+    if (!relation || typeof relation !== "object") continue;
+    if (typeof relation.kind !== "string" || !relation.kind) continue;
+    if (typeof relation.target !== "string" || !relation.target) continue;
+    const line = Number(relation.line);
+    if (!Number.isInteger(line) || line < 1) continue;
+    let column = 0;
+    if (relation.column !== undefined && relation.column !== null) {
+      column = Number(relation.column);
+      if (!Number.isInteger(column) || column < 1) continue;
+    }
+    let callerIndex = -1;
+    if (relation.caller !== undefined && relation.caller !== null) {
+      if (typeof relation.caller !== "string") continue;
+      if (relation.caller) callerIndex = intern(relation.caller);
+    }
+    const viaIndex = typeof relation.via === "string" ? intern(relation.via) : -1;
+    tuples.push(intern(relation.kind), intern(relation.target), callerIndex, line, column, viaIndex);
+  }
+  return { strings, tuples, width: 6 };
+}
+
 export function storeAnalysis(db, plans, readStaged) {
   const remove = db.prepare("DELETE FROM passages WHERE rel_path = ?");
   const add = db.prepare("INSERT INTO passages(rel_path,first_line,last_line) VALUES(?,?,?)");
@@ -78,7 +147,7 @@ export function storeAnalysis(db, plans, readStaged) {
     }
     if ("limited" in plan) flag.run(Number(plan.limited), plan.relPath);
     remove.run(plan.relPath);
-    save.run(plan.relPath, JSON.stringify(plan.symbols), JSON.stringify(plan.relations), Number(plan.parsed));
+    save.run(plan.relPath, JSON.stringify(plan.symbols), JSON.stringify(encodeRelations(plan.relations)), Number(plan.parsed));
     for (const {startLine, endLine, words} of plan.passages ?? readStaged(plan.relPath)) {
       const {lastInsertRowid} = add.run(plan.relPath, startLine, endLine);
       index.run(lastInsertRowid, words);
@@ -86,35 +155,149 @@ export function storeAnalysis(db, plans, readStaged) {
   }
 }
 
-export function lexicalMatches(db, query, allowed) {
-  const words = [...new Set(hashes(query, 24))];
+export function lexicalMatches(db, query, allowed, limit = 100, { filtered = false } = {}) {
+  const text = queryTokens(query).join(" ");
+  const words = [...new Set(hashes(text, 24))];
   if (!words.length) return [];
-  const rows = db.prepare(`
+  const sql = `
     SELECT p.rel_path, p.first_line, p.last_line, bm25(terms) AS score
     FROM terms JOIN passages p ON p.id = terms.rowid
-    WHERE terms MATCH ? ORDER BY score, p.id LIMIT 512
-  `).all(words.join(" OR "));
-  const found = new Map();
+    WHERE terms MATCH ? ORDER BY score, p.id${filtered ? "" : " LIMIT 512"}
+  `;
+  const rows = filtered
+    ? db.prepare(sql).iterate(words.join(" OR "))
+    : db.prepare(sql).all(words.join(" OR "));
+  const found = [];
   for (const row of rows) {
-    if (!found.has(row.rel_path) && allowed(row.rel_path)) {
-      found.set(row.rel_path, {path: row.rel_path, startLine: row.first_line, endLine: row.last_line});
-    }
+    if (!allowed(row.rel_path, row.first_line, row.last_line)) continue;
+    found.push({path: row.rel_path, startLine: row.first_line, endLine: row.last_line});
+    if (found.length >= limit) break;
   }
-  return [...found.values()];
+  return found;
 }
 
-export function fuse(lists) {
-  const results = new Map();
-  for (const [source, matches] of Object.entries(lists)) {
-    const seen = new Set();
-    for (const hit of matches) {
-      if (seen.has(hit.path)) continue;
-      seen.add(hit.path);
-      const item = results.get(hit.path) ?? { ...hit, score: 0, sources: [] };
-      item.sources.push(source);
-      item.score += 1 / (60 + seen.size);
-      results.set(hit.path, item);
+// isTestOrDoc imported from symbol-map.js
+
+function queryMentionsTestOrDoc(query) {
+  return /\b(tests?|testing|specs?|docs?|documentation|markdown|readme)\b/i.test(String(query ?? ""));
+}
+
+function normalizeRange(hit) {
+  if (!Number.isInteger(hit.startLine) || hit.startLine < 1) return null;
+  const endLine = Number.isInteger(hit.endLine) && hit.endLine >= hit.startLine ? hit.endLine : hit.startLine;
+  return {startLine: hit.startLine, endLine};
+}
+
+function rangesOverlap(a, b) {
+  return a.startLine <= b.endLine && b.startLine <= a.endLine;
+}
+
+function chooseRange(ranges) {
+  const eligible = ranges.filter(range => range.endLine - range.startLine + 1 >= 3);
+  const pool = eligible.length ? eligible : ranges;
+  let best = null;
+  let bestCost = Infinity;
+  let bestSpan = Infinity;
+  for (const range of pool) {
+    const span = range.endLine - range.startLine + 1;
+    const cost = range.rank * span;
+    if (!best || cost < bestCost || (cost === bestCost && (range.rank < best.rank ||
+      (range.rank === best.rank && (span < bestSpan || (span === bestSpan &&
+        (range.startLine < best.startLine || (range.startLine === best.startLine && range.endLine < best.endLine)))))))) {
+      best = range;
+      bestCost = cost;
+      bestSpan = span;
     }
   }
-  return [...results.values()].sort((a,b) => b.score - a.score || a.path.localeCompare(b.path));
+  return best;
+}
+
+function addRank(cluster, source, rank) {
+  const current = cluster.ranks.get(source);
+  if (current === undefined || rank < current) cluster.ranks.set(source, rank);
+}
+
+function clusterScore(cluster) {
+  let score = 0;
+  for (const rank of cluster.ranks.values()) score += 1 / (60 + rank);
+  return score;
+}
+
+function betterCluster(a, b) {
+  const scoreDiff = clusterScore(a) - clusterScore(b);
+  if (scoreDiff !== 0) return scoreDiff > 0 ? a : b;
+  const aRank = Math.min(...a.ranks.values());
+  const bRank = Math.min(...b.ranks.values());
+  if (aRank !== bRank) return aRank < bRank ? a : b;
+  return a;
+}
+
+export function fuse(lists, { query = "" } = {}) {
+  const demote = !queryMentionsTestOrDoc(query);
+  const sourceOrder = new Map(Object.keys(lists).map((source, index) => [source, index]));
+  const byPath = new Map();
+  for (const [source, matches] of Object.entries(lists)) {
+    for (let index = 0; index < matches.length; index++) {
+      const hit = matches[index];
+      if (!hit || typeof hit.path !== "string") continue;
+      const rank = index + 1;
+      const range = normalizeRange(hit);
+      let entry = byPath.get(hit.path);
+      if (!entry) byPath.set(hit.path, entry = {ranged: [], plain: []});
+      if (range) entry.ranged.push({path: hit.path, startLine: range.startLine, endLine: range.endLine, source, rank});
+      else entry.plain.push({path: hit.path, source, rank});
+    }
+  }
+  for (const entry of byPath.values()) {
+    entry.ranged.sort((a, b) =>
+      (a.endLine - a.startLine) - (b.endLine - b.startLine) || a.rank - b.rank ||
+      a.startLine - b.startLine || a.endLine - b.endLine);
+    const clusters = [];
+    for (const hit of entry.ranged) {
+      const overlapping = clusters.filter(item => rangesOverlap(item.ranges[0], hit));
+      let cluster;
+      if (!overlapping.length) {
+        cluster = {path: hit.path, ranges: [], ranks: new Map()};
+        clusters.push(cluster);
+      } else {
+        cluster = overlapping.reduce(betterCluster);
+      }
+      cluster.ranges.push(hit);
+      addRank(cluster, hit.source, hit.rank);
+    }
+    if (entry.plain.length) {
+      let cluster = clusters.length
+        ? clusters.reduce(betterCluster)
+        : null;
+      if (!cluster) {
+        cluster = {path: entry.plain[0].path, ranges: [], ranks: new Map()};
+        clusters.push(cluster);
+      }
+      for (const hit of entry.plain) addRank(cluster, hit.source, hit.rank);
+    }
+    entry.clusters = clusters;
+  }
+  const results = [];
+  for (const [path, entry] of byPath) {
+    for (const cluster of entry.clusters) {
+      const range = chooseRange(cluster.ranges);
+      let score = clusterScore(cluster);
+      if (demote && isTestOrDoc(path)) score *= 0.6;
+      results.push({
+        path,
+        ...(range ? {startLine: range.startLine, endLine: range.endLine} : {}),
+        score,
+        sources: [...cluster.ranks.keys()].sort((a, b) => sourceOrder.get(a) - sourceOrder.get(b)),
+      });
+    }
+  }
+  results.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path) ||
+    (a.startLine ?? 0) - (b.startLine ?? 0) || (a.endLine ?? 0) - (b.endLine ?? 0));
+  const perFile = new Map();
+  return results.filter(result => {
+    const count = perFile.get(result.path) ?? 0;
+    if (count >= 2) return false;
+    perFile.set(result.path, count + 1);
+    return true;
+  });
 }

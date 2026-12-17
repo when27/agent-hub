@@ -465,15 +465,14 @@ describe("askGemini", () => {
     }
   });
 
-  // A model that keeps asking for tools. `answerWhenForced` makes it obey the final-step switch-off.
-  function toolLooper({ answerWhenForced = false } = {}) {
+  // A model that keeps asking for tools on every step, then answers after `answerAfter` of them (never by default).
+  function toolLooper({ answerAfter = Infinity } = {}) {
     const payloads = [];
     const fetchImpl = async (_url, init) => {
       const payload = JSON.parse(init.body);
       payloads.push(payload);
-      const forced = payload.toolConfig?.functionCallingConfig?.mode === "NONE";
-      const part = forced && answerWhenForced
-        ? { text: "partial answer" }
+      const part = payloads.length > answerAfter
+        ? { text: "answer" }
         : { functionCall: { id: `step-${payloads.length}`, name: "list_files", args: {} } };
       return makeJsonResponse({
         candidates: [{ content: { role: "model", parts: [part] } }],
@@ -483,84 +482,64 @@ describe("askGemini", () => {
     return { payloads, fetchImpl };
   }
 
-  it("defaults to 25 steps, disables tools only on the last, and fails if the model still calls one", async () => {
+  it("has no step limit: keeps reading with tools on until the model answers", async () => {
     const { budget, reservations } = createBudgetTracker();
+    const { payloads, fetchImpl } = toolLooper({ answerAfter: 120 });
+
+    const result = await askGemini({
+      cwd: tmpDir, prompt: "big review", model: "gemini-3.1-flash-lite", apiKey: DUMMY_KEY, budget, fetchImpl,
+    });
+
+    assert.equal(result.text, "answer");
+    assert.equal(payloads.length, 121);
+    assert.equal(reservations.length, 121);
+    for (const payload of payloads) {
+      assert.equal(payload.toolConfig, undefined);
+      assert.ok(payload.tools?.length);
+    }
+  });
+
+  it("stops a model that never answers when the caller's signal aborts", async () => {
+    const { budget, reservations } = createBudgetTracker();
+    const controller = new AbortController();
     const { payloads, fetchImpl } = toolLooper();
 
     await assert.rejects(
       () =>
         askGemini({
-          cwd: tmpDir,
-          prompt: "loop forever",
-          model: "gemini-3.1-flash-lite",
-          apiKey: DUMMY_KEY,
-          budget,
-          fetchImpl,
+          cwd: tmpDir, prompt: "loop forever", model: "gemini-3.1-flash-lite", apiKey: DUMMY_KEY, budget,
+          signal: controller.signal,
+          fetchImpl: async (url, init) => {
+            if (payloads.length === 59) controller.abort();
+            return fetchImpl(url, init);
+          },
         }),
-      /exceeded maximum steps \(25\)/
+      (err) => err.name === "AbortError"
     );
-
-    assert.equal(payloads.length, 25);
-    assert.equal(reservations.length, 25);
-    for (const payload of payloads.slice(0, -1)) {
-      assert.equal(payload.toolConfig, undefined);
-      assert.doesNotMatch(payload.systemInstruction.parts[0].text, /last step/);
-    }
-    const final = payloads.at(-1);
-    assert.deepEqual(final.toolConfig, { functionCallingConfig: { mode: "NONE" } });
-    assert.match(final.systemInstruction.parts[0].text, /last step and tools are now disabled/);
+    assert.equal(payloads.length, 60);
+    assert.equal(reservations.length, 60);
   });
 
-  it("returns the forced final answer, with history, instead of discarding the steps already paid for", async () => {
-    const { budget } = createBudgetTracker();
-    const { payloads, fetchImpl } = toolLooper({ answerWhenForced: true });
+  it("stops a model that never answers when the monthly budget runs out", async () => {
+    const { payloads, fetchImpl } = toolLooper();
+    let left = 70;
+    const budget = {
+      reserve() {
+        if (left === 0) throw new Error("Monthly Gemini budget cap exceeded");
+        left -= 1;
+        return () => {};
+      },
+    };
 
-    const result = await askGemini({
-      cwd: tmpDir,
-      prompt: "big review",
-      model: "gemini-3.1-flash-lite",
-      apiKey: DUMMY_KEY,
-      budget,
-      maxSteps: 3,
-      fetchImpl,
-    });
-
-    assert.equal(result.text, "partial answer");
-    assert.equal(payloads.length, 3);
-    assert.equal(result.history.at(-1).parts[0].text, "partial answer");
-    // The final-step note lives in the system instruction, so it never enters resumable history.
-    assert.doesNotMatch(JSON.stringify(result.history), /last step/);
+    await assert.rejects(
+      () =>
+        askGemini({
+          cwd: tmpDir, prompt: "loop forever", model: "gemini-3.1-flash-lite", apiKey: DUMMY_KEY, budget, fetchImpl,
+        }),
+      /budget cap exceeded/
+    );
+    assert.equal(payloads.length, 70);
   });
-
-  it("maxSteps 1 forces an immediate answer with no tool use", async () => {
-    const { budget } = createBudgetTracker();
-    const { payloads, fetchImpl } = toolLooper({ answerWhenForced: true });
-
-    const result = await askGemini({
-      cwd: tmpDir, prompt: "quick", model: "gemini-3.1-flash-lite", apiKey: DUMMY_KEY, budget, maxSteps: 1, fetchImpl,
-    });
-
-    assert.equal(result.text, "partial answer");
-    assert.equal(payloads.length, 1);
-    assert.deepEqual(payloads[0].toolConfig, { functionCallingConfig: { mode: "NONE" } });
-  });
-
-  for (const maxSteps of [0, -1, 51, 2.5, "10", null, Number.NaN, Infinity]) {
-    it(`rejects maxSteps ${String(maxSteps)} before reserving budget or fetching`, async () => {
-      const { budget, reservations } = createBudgetTracker();
-      let fetchCalls = 0;
-      await assert.rejects(
-        () =>
-          askGemini({
-            cwd: tmpDir, prompt: "x", model: "gemini-3.1-flash-lite", apiKey: DUMMY_KEY, budget, maxSteps,
-            fetchImpl: async () => { fetchCalls += 1; },
-          }),
-        /Invalid maxSteps/
-      );
-      assert.equal(fetchCalls, 0);
-      assert.equal(reservations.length, 0);
-    });
-  }
 
   it("respects AbortSignal before reserving budget or fetching", async () => {
     const { budget, reservations } = createBudgetTracker();

@@ -45,8 +45,8 @@ export const projectIndexGuide = "Use project_index to manage persisted per-proj
  */
 export function workspaceBrief({ management = false } = {}) {
   return "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
-    "find_files, find_symbol, hybrid_search (start here), keyword_search, semantic_search, get_symbol_source, " +
-    "find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup. " + (management
+    "find_files, find_symbol, hybrid_search (start here), keyword_search, semantic_search, text_search, file_outline, " +
+    "symbol_context, get_symbol_source, find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup, changed_symbols. " + (management
     ? 'Use project_index {"action":"activate","path":"<project folder>"}. Ask before creating an index. Only set allow_large:true after the user approves exceeding 10,000 files.'
     : "They are read-only and cover only your assigned folder.");
 }
@@ -54,22 +54,16 @@ export function workspaceBrief({ management = false } = {}) {
 /** Combined usage hint for all workspace lookup tools, plus project management on full connections. */
 export function workspaceLookupGuide({ management = false } = {}) {
   const lines = [
-    "[agent-hub workspace tools] Use only the workspace tools your agent-hub connection lists. Prefer these read-only tools over full-file reads and broad greps: they return compact locations, targeted declaration source, and call/import graphs, saving context. Indexed results leave out files that changed since the index was refreshed and end with a note naming them: check those files directly. All lookup tools work in read-only mode.",
-    "Baseline (always ready, no activation needed):",
-    '- find_files {"query":"..."} (opt limit, refresh): Use find_files to locate workspace files by partial/fuzzy relative path; returns paths, not contents.',
-    '- find_symbol {"name":"..."} (opt kind, limit, refresh): find declaration file:line:col locations (supports Class.method).',
-    "Indexed project (use when a project index is active/built):",
-    '- hybrid_search {"query":"..."} (opt limit): start here for general searches; fuses BM25, symbol and available semantic rankings (works without embeddings).',
-    '- keyword_search {"query":"..."} (opt limit): fast BM25 token/identifier search (splits camelCase/snake_case).',
-    '- semantic_search {"query":"..."} (opt limit, refresh): meaning search over opt-in local embeddings.',
-    '- get_symbol_source {"symbol":"...", "path":"..."}: read only a bounded live AST declaration instead of the whole file (pass path or Class.method if ambiguous).',
-    '- find_references / find_callers {"symbol":"...", "path":"..."} (opt limit): locate syntactic uses or direct callers before changing code.',
-    '- find_dependencies {"path":"...", "depth":1..8}: trace local/external imports from an indexed file.',
-    '- impact_analysis {"symbol"|"path":"...", "depth":1..8}: trace transitive callers or reverse importers before refactoring.',
-    '- lsp_lookup {"path":"...", "line":N, "column":N, "kind":"definition"|"references"}: type-aware JS/TS navigation when features.lsp is enabled (get 1-based line/col from find_symbol).',
+    "[agent-hub workspace tools] Use only the workspace tools your connection lists; they return compact locations, targeted source, and call/import graphs. Any printed location (path:line or path:start-end) can be passed as symbol. Indexed results note changed files to check directly.",
+    "Baseline (always ready): find_files (path match), find_symbol (declaration locations).",
+    "Indexed workflow (auto-opens startup index when present):",
+    "- Find: hybrid_search (start here; opt path, skip_tests, kind, include_source), keyword_search, semantic_search (opt-in embeddings), text_search (live exact/regex grep).",
+    "- Read: file_outline (file declarations), symbol_context (source + callees + callers + test count), get_symbol_source (<=10 symbols/addresses or signature_only).",
+    "- Before editing: find_callers, find_references, impact_analysis (opt skip_tests), find_dependencies, lsp_lookup (TS/JS when features.lsp is on).",
+    "- After editing: changed_symbols (changed/removed declarations and callers vs git base).",
     management
-      ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (also status|list|refresh|deactivate; opt embeddings:true, features:{ast,graph,fts,lsp,hnsw:"auto"|"on"|"off"}) — an existing index for the startup folder opens on the first indexed search. If a search says no project is active, activate the project you are working on: the path is relative to the startup folder, and the error lists projects already indexed. Activate an indexed project without asking; ask the user before indexing a new one. Use "." only when the startup folder is itself the project, never for a folder that holds several projects. After compaction, run status if unsure which project is active.'
-      : "Helper scope: all 11 lookup tools above are read-only and scoped to your exact assigned workspace (indexed tools work only if this exact folder was indexed by a full client; if one reports no index, use find_files, find_symbol, and normal reads).",
+      ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (status|list|refresh|deactivate; opt embeddings:true, features). Activate an indexed project without asking; ask before indexing a new one. Use "." only if the startup folder itself is the project. After compaction, run status if unsure which project is active.'
+      : "Helper scope: all 15 lookup tools above are read-only and scoped to your assigned folder (indexed tools need an existing index; otherwise use find_files, find_symbol and normal reads).",
   ];
   if (management) lines.push(largeIndexGuide);
   return lines.join("\n");

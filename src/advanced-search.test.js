@@ -6,8 +6,9 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "./hub-server.js";
-import { indexDatabasePath } from "./project-index.js";
+import { PROJECT_INDEX_LIMITS, indexDatabasePath } from "./project-index.js";
 import { runSearch } from "./advanced-search.js";
+import { passageTokens, searchSchema, storeAnalysis } from "./search-store.js";
 
 test("late files remain visible to hybrid, AST and LSP searches", async t => {
   const { DatabaseSync } = await import("node:sqlite");
@@ -20,9 +21,9 @@ test("late files remain visible to hybrid, AST and LSP searches", async t => {
     INSERT INTO files VALUES('entry.js'), ('z.js');
     CREATE TABLE analysis AS SELECT rel_path, '[]' AS symbols, '[]' AS relations FROM files;
     UPDATE analysis SET symbols='[{"name":"lateTarget"}]' WHERE rel_path='z.js';
-    CREATE TABLE symbols AS SELECT files.rel_path, 'late' AS name, 1 AS line, 1 AS column, NULL AS container
+    CREATE TABLE symbols AS SELECT files.rel_path, 'late' AS name, 'function' AS kind, 1 AS line, 1 AS column, 3 AS end_line, NULL AS container
       FROM files CROSS JOIN (SELECT * FROM files LIMIT 10);
-    INSERT INTO symbols VALUES('z.js','lateTarget',1,1,NULL);
+    INSERT INTO symbols(rel_path,name,kind,line,column,end_line,container) VALUES('z.js','lateTarget','function',1,1,3,NULL);
   `);
   const ctx = {
     db, meta: new Map([["features", '{"fts":false,"lsp":true}']]),
@@ -45,7 +46,11 @@ async function fixture(t) {
   const project = path.join(root, "one");
   fs.mkdirSync(project, {recursive:true});
   fs.mkdirSync(path.join(root, "two"));
-  const write = (name, text) => fs.writeFileSync(path.join(project, name), text);
+  const write = (name, text) => {
+    const filePath = path.join(project, name);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, text);
+  };
   write("lib.ts", "export function identity<T>(value: T): T {\n  return value;\n}\nexport function other() {}");
   write("main.ts", "import { identity } from './lib';\nexport function run() {\n  return identity(42);\n}");
   write("ignored.ts", "export function hiddenMarker() {}");
@@ -90,7 +95,7 @@ test("MCP keyword, hybrid, HNSW, LSP, opt-outs, stale metadata and switching", a
   await call("lsp_lookup",{...position,path:"../lib.ts"},true);
   await call("lsp_lookup",{...position,path:"ignored.ts"},true);
   assert.match(await call("keyword_search",{query:"identity"}),/lib.ts/);
-  assert.match(await call("hybrid_search",{query:"identity"}),/bm25.*semantic/);
+  assert.match(await call("hybrid_search",{query:"identity"}),/^lib\.ts:1-4  other\(\)/m);
   const {DatabaseSync} = await import("node:sqlite");
   const db = new DatabaseSync(dbPath,{readOnly:true});
   try {
@@ -148,5 +153,331 @@ test("lsp_lookup skips unrelated oversized files, get_symbol_source normalizes .
   const src = await call("get_symbol_source", { symbol: "identity", path: "./lib.ts" });
   assert.match(src, /return value/);
   const hybrid = await call("hybrid_search", { query: "WorkerPool.run" });
-  assert.match(hybrid.split("\n")[0], /worker\.ts/);
+  assert.match(hybrid.split("\n")[0], /^worker\.ts:2-4\b/);
+});
+
+test("hybrid_search matches identifier words, ignores stop words and surfaces ranges deep in a big file", async t => {
+  const { connect, write } = await fixture(t);
+  write("vocab.ts",
+    "export function show() {\n  // how are the words\n  return \"how\";\n}\n" +
+    "export function share() {}\n" +
+    "export function targetWord() {\n  return 1;\n}\n");
+  const early = "export function earlyNeedle() {\n  return \"needle\";\n}";
+  const filler = Array.from({ length: 240 }, (_, i) => `// filler ${i + 4}`).join("\n");
+  const deep = "export function deepNeedle() {\n  return \"needle\";\n}";
+  write("big.js", [early, filler, deep].join("\n") + "\n");
+  write("many.js", Array.from({ length: 3 }, (_, i) =>
+    `export function cap${i}() {\n  return "capToken";\n}`).join("\n") + "\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+
+  const onlyStopWords = await call("hybrid_search", { query: "how are the" });
+  assert.match(onlyStopWords, /^vocab\.ts:\d+-\d+/m);
+  assert.doesNotMatch(onlyStopWords, /^vocab\.ts:\d+(?:-\d+)?  (?:share|targetWord)\(\)$/m);
+  const how = await call("hybrid_search", { query: "how" });
+  assert.match(how, /^vocab\.ts:\d+-\d+  show\(\)$/m);
+  const are = await call("hybrid_search", { query: "are" });
+  assert.match(are, /^vocab\.ts:\d+-\d+  show\(\)$/m);
+  const words = await call("hybrid_search", { query: "how are target" });
+  assert.match(words, /^vocab\.ts:6-8  targetWord\(\)$/m);
+  assert.doesNotMatch(words, /vocab\.ts:1-/);
+
+  const keyword = await call("keyword_search", { query: "needle" });
+  assert.match(keyword, /^big\.js:1-3  /m);
+  assert.match(keyword, /^big\.js:244-246  /m);
+  assert.doesNotMatch(keyword, /\[bm25\]/);
+  const hybrid = await call("hybrid_search", { query: "needle" });
+  assert.match(hybrid, /^big\.js:244-246  deepNeedle\(\)$/m);
+  const capped = await call("keyword_search", { query: "capToken" });
+  assert.equal(capped.split("\n").filter(line => line.startsWith("many.js:")).length, 2);
+});
+
+test("get_symbol_source continues past 200 lines, rejects bad start_line and clips an overlong line", async t => {
+  const { connect, write } = await fixture(t);
+  const longLines = ["export function longTarget() {"];
+  for (let i = 2; i <= 249; i++) longLines.push("  // body line " + i);
+  longLines.push("}");
+  write("long.js", longLines.join("\n") + "\n");
+  write("overlong.js",
+    "export function overlongTarget() {\n  const data = \"" + "x".repeat(15000) + "\";\n  return data;\n}\n");
+  write("extra.js", "export function extra() {}\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+  write("extra.js", "export function extraChanged() {}\n");
+
+  const first = await call("get_symbol_source", { symbol: "longTarget" });
+  assert.match(first, /^long\.js:1-250\n/);
+  assert.match(first, /\n\[agent-hub: showing lines 1-200 of 1-250; continue with start_line 201\]\n/);
+  assert.match(first, /files differ from the index/);
+  const second = await call("get_symbol_source", { symbol: "longTarget", start_line: 201 });
+  assert.match(second, /^long\.js:1-250\n/);
+  assert.doesNotMatch(second, /continue with start_line/);
+  const body = text => text.split("\n").slice(1).filter(line => !line.startsWith("[agent-hub:")).join("\n");
+  assert.equal(body(first).split("\n").length, 200);
+  assert.equal(body(second).split("\n").length, 50);
+  assert.equal(body(first) + "\n" + body(second), longLines.join("\n"));
+
+  const outOfRange = await call("get_symbol_source", { symbol: "longTarget", start_line: 251 }, true);
+  assert.match(outOfRange, /valid range is lines 1-250/);
+  await call("get_symbol_source", { symbol: "longTarget", start_line: 0 }, true);
+
+  const overlong = await call("get_symbol_source", { symbol: "overlongTarget" });
+  assert.match(overlong, /^overlong\.js:1-4\n/);
+  assert.doesNotMatch(overlong, /clipped/);
+  assert.match(overlong, /showing lines 1-1 of 1-4; continue with start_line 2/);
+  assert.ok(overlong.length <= PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS);
+  const clipped = await call("get_symbol_source", { symbol: "overlongTarget", start_line: 2 });
+  assert.match(clipped, /^overlong\.js:1-4\n/);
+  assert.match(clipped, /\[agent-hub: line 2 clipped\]/);
+  assert.match(clipped, /showing lines 2-2 of 1-4; continue with start_line 3/);
+  const tail = await call("get_symbol_source", { symbol: "overlongTarget", start_line: 3 });
+  assert.match(tail, /return data;/);
+  assert.doesNotMatch(tail, /continue with start_line/);
+});
+
+test("get_symbol_source stops before an overlong line after earlier lines fill the page", async t => {
+  const { connect, write } = await fixture(t);
+  const nearFull = "  const data = \"" + "a".repeat(11930) + "\";";
+  const overlong = "  const other = \"" + "b".repeat(13000) + "\";";
+  write("near.js", [
+    "export function nearTarget() {",
+    nearFull,
+    overlong,
+    "  return 1;",
+    "}",
+  ].join("\n") + "\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+
+  const first = await call("get_symbol_source", { symbol: "nearTarget" });
+  assert.match(first, /showing lines 1-2 of 1-5; continue with start_line 3/);
+  assert.doesNotMatch(first, /clipped/);
+  assert.doesNotMatch(first, /bbbbbb/);
+  const second = await call("get_symbol_source", { symbol: "nearTarget", start_line: 3 });
+  assert.match(second, /\[agent-hub: line 3 clipped\]/);
+  assert.match(second, /showing lines 3-3 of 1-5; continue with start_line 4/);
+});
+
+test("keyword and symbol rankers verify before filling their top 100", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  const symbolDb = new DatabaseSync(":memory:");
+  t.after(() => { db.close(); symbolDb.close(); });
+  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE files(rel_path TEXT PRIMARY KEY, truncated INTEGER DEFAULT 0);");
+  searchSchema(db);
+  db.exec("CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);");
+  const addKeyword = (relPath, body) => {
+    db.prepare("INSERT INTO files(rel_path) VALUES(?)").run(relPath);
+    storeAnalysis(db, [{ relPath, symbolUpdate:true, parsed:true, symbols:[], relations:[],
+      passages:passageTokens(relPath, body) }]);
+  };
+  for (let i = 0; i < 100; i++) addKeyword(`bad${i}.txt`, "token token token token token token token token");
+  addKeyword("valid.txt", "token");
+
+  let keywordCalls = 0;
+  const keyword = await runSearch({
+    db,
+    meta: new Map([["features", JSON.stringify({ ast:true, graph:true, fts:true, lsp:false, hnsw:"off" })]]),
+    session: {},
+    allowed: path => {
+      keywordCalls += 1;
+      return path === "valid.txt";
+    },
+    read: () => "",
+  }, "keyword_search", { query: "token", limit: 5 });
+  assert.match(keyword, /^valid\.txt/m);
+  assert.ok(keywordCalls <= 101, "keyword verification stops at the first 100 verified passages");
+
+  symbolDb.exec("CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);");
+  const insertSymbol = symbolDb.prepare("INSERT INTO symbols VALUES(?, ?, 'function', ?, ?, ?, ?)");
+  for (let i = 0; i < 520; i++) insertSymbol.run("src/bad.js", "target", i + 1, 1, i + 1, null);
+  insertSymbol.run("src/valid.js", "targetExtra", 1, 1, 1, null);
+  const symbol = await runSearch({
+    db: symbolDb,
+    meta: new Map([["features", JSON.stringify({ ast:true, graph:true, fts:false, lsp:false, hnsw:"off" })]]),
+    session: {},
+    allowed: path => path === "src/valid.js",
+    read: () => "",
+  }, "hybrid_search", { query: "target", limit: 5 });
+  assert.match(symbol, /^src\/valid\.js:1/m);
+});
+
+test("symbol scoring splits query words and acronyms, dedupes terms and avoids prose strong-name bias", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);");
+  const add = (path, name, line = 1, container = null) =>
+    db.prepare("INSERT INTO symbols VALUES(?, ?, 'function', ?, 1, ?, ?)").run(path, name, line, line, container);
+  add("src/worker.js", "createWorkerPool");
+  add("src/project.js", "projectIndex");
+  add("src/acronym.js", "HTTPServer");
+  add("src/run.js", "run");
+  add("src/runSeveral.js", "runSeveralAgents");
+  add("src/alpha.js", "alphaBeta");
+  add("src/alphaGamma.js", "alphaGamma");
+  const meta = new Map([["features", JSON.stringify({ ast:true, graph:true, fts:false, lsp:false, hnsw:"off" })]]);
+  const search = (query, limit = 10) => runSearch({
+    db, meta, session: {}, allowed: () => true, read: () => "",
+  }, "hybrid_search", { query, limit });
+
+  assert.match(await search("workerPool", 1), /^src\/worker\.js:1/);
+  assert.match(await search("project_index", 1), /^src\/project\.js:1/);
+  assert.match(await search("http", 1), /^src\/acronym\.js:1/);
+  const prose = await search("run several agents");
+  assert.match(prose.split("\n")[0], /^src\/runSeveral\.js:1/);
+  const deduped = await search("alpha alpha gamma");
+  assert.doesNotMatch(deduped, /src\/alpha\.js/);
+  assert.match(deduped, /^src\/alphaGamma\.js:1/m);
+});
+
+test("MCP find_dependencies never prints the depth-1 note, even when zod supplies depth 1", async t => {
+  const { connect, write } = await fixture(t);
+  write("a.ts", "import './b';\n");
+  write("b.ts", "import './c';\n");
+  write("c.ts", "export const c = 1;\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+  for (const args of [{ path: "a.ts" }, { path: "a.ts", depth: 1 }]) {
+    const text = await call("find_dependencies", args);
+    assert.match(text, /^a\.ts: 1 b\.ts$/m);
+    assert.doesNotMatch(text, /depth limit 1 reached/);
+  }
+});
+
+test("benchmark relevance parses negative semantic scores", () => {
+  const source = fs.readFileSync(new URL("../bin/benchmark-relevance.js", import.meta.url), "utf8");
+  assert.ok(source.includes("(?:-?\\d+\\.\\d+\\s+)?"), "negative score prefix in the result parser");
+});
+
+test("MCP Stage 1: labels, filters, include_source, get_symbol_source batch/signature/address, and semantic_search parity", async t => {
+  const { connect, write } = await fixture(t);
+  write("src/up/service.ts", [
+    "export class UpService {",
+    "  async start(port: number) {",
+    "    return port;",
+    "  }",
+    "}",
+    "export function helperAlpha(x: number) {",
+    "  return x + 1;",
+    "}",
+  ].join("\n") + "\n");
+  write("src/updater.ts", "export function helperAlpha(x: number) {\n  return x + 2;\n}\n");
+  write("src/up/service.test.ts", "import { helperAlpha } from './service';\nexport function testHelper() {\n  return helperAlpha(1);\n}\n");
+  const longLines = ["export function bigHandler(input: string) {"];
+  for (let i = 1; i <= 95; i++) longLines.push(`  const step${i} = ${i};`);
+  longLines.push("  const specialNeedle = input + 'ok';");
+  longLines.push("  return specialNeedle;");
+  longLines.push("}");
+  write("src/up/big.ts", longLines.join("\n") + "\n");
+  write("src/dups.js", [
+    "function dupName() {",
+    "  return 1;",
+    "}",
+    "function dupName() {",
+    "  return 2;",
+    "}",
+    "export function callFirst() {",
+    "  return dupName();",
+    "}",
+  ].join("\n") + "\n");
+
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one", embeddings: true });
+  const helper = await connect(true);
+
+  // Filters: path whole-segment + skip_tests + kind + include_source
+  const kwFiltered = await call("keyword_search", {
+    query: "helperAlpha",
+    path: "./src\\up/",
+    skip_tests: true,
+    include_source: true,
+  });
+  assert.match(kwFiltered, /^src\/up\/service\.ts:6-8  helperAlpha\(x: number\)$/m);
+  assert.doesNotMatch(kwFiltered, /updater\.ts/);
+  assert.doesNotMatch(kwFiltered, /service\.test\.ts/);
+  assert.match(kwFiltered, /return x \+ 1;/);
+
+  // kind filter
+  const classOnly = await call("hybrid_search", { query: "UpService helperAlpha", kind: "class" });
+  assert.match(classOnly, /^src\/up\/service\.ts:1-5  class UpService$/m);
+  assert.doesNotMatch(classOnly, /helperAlpha/);
+
+  // Long declaration include_source shows hit's own lines and names get_symbol_source in continuation
+  const bigHit = await call("keyword_search", { query: "specialNeedle", include_source: true });
+  assert.match(bigHit, /specialNeedle/);
+  const bigHitStart = await call("keyword_search", { query: "step1", include_source: true });
+  assert.match(bigHitStart, /continue with get_symbol_source start_line 81/);
+
+  // Bad filter paths fail closed
+  await call("keyword_search", { query: "helperAlpha", path: "../secret" }, true);
+  await call("keyword_search", { query: "helperAlpha", path: "src/nonexistent" }, true);
+
+  // semantic_search parity between full manager and helper: labels, filters, include_source
+  for (const runner of [call, helper]) {
+    const sem = await runner("semantic_search", {
+      query: "UpService",
+      path: "src/up",
+      skip_tests: true,
+      include_source: true,
+    });
+    assert.match(sem, /^[01]\.\d{4}  src\/up\/\S+:\d+-\d+  /m);
+    assert.doesNotMatch(sem, /updater\.ts/);
+    assert.doesNotMatch(sem, /service\.test\.ts/);
+    const [address] = sem.match(/src\/up\/\S+:\d+-\d+/);
+    assert.ok(sem.includes(`\n\n${address.split(":")[0]}:`) && /\n\n[^\n]+\n.*(?:class|function)/.test(sem), sem);
+  }
+
+  // get_symbol_source: address disambiguates duplicate names, signature_only, batch symbols, errors
+  const exactDup = await call("get_symbol_source", { symbol: "src/dups.js:5" });
+  assert.match(exactDup, /^src\/dups\.js:4-6\nfunction dupName\(\) \{\n  return 2;\n\}$/);
+
+  await call("get_symbol_source", { symbol: "src/dups.js:5", path: "src/updater.ts" }, true);
+  await call("get_symbol_source", { symbol: "src/up/service.ts:999" }, true);
+
+  const sigOnly = await call("get_symbol_source", { symbol: "UpService.start", signature_only: true });
+  assert.equal(sigOnly, "src/up/service.ts:2-4  async UpService.start(port: number)");
+
+  const batch = await call("get_symbol_source", {
+    symbols: ["UpService.start", "missingSymbolX", "src/dups.js:1"],
+    signature_only: true,
+  });
+  assert.match(batch, /src\/up\/service\.ts:2-4  async UpService\.start\(port: number\)/);
+  assert.match(batch, /missingSymbolX: error:/);
+  assert.match(batch, /src\/dups\.js:1-3  dupName\(\)/);
+
+  // Suggestions on missing symbol
+  const missingErr = await call("get_symbol_source", { symbol: "UpServce" }, true);
+  assert.match(missingErr, /UpService/);
+
+  // Graph tools: address and skip_tests
+  const callersNoTests = await call("find_callers", { symbol: "src/up/service.ts:6", skip_tests: true });
+  assert.doesNotMatch(callersNoTests, /service\.test\.ts/);
+  const callersAll = await call("find_callers", { symbol: "src/up/service.ts:6", skip_tests: false });
+  assert.match(callersAll, /service\.test\.ts/);
+
+  // Fair share in get_symbol_source symbols (>12,000 char entry + small entry)
+  const hugeLines = ["export function hugeFn() {"];
+  for (let i = 0; i < 160; i++) hugeLines.push(`  const v${i} = "${"x".repeat(90)}";`);
+  hugeLines.push("}");
+  write("src/huge.ts", hugeLines.join("\n") + "\n");
+  write("src/tiny.ts", "export function tinyFn() {\n  return 1;\n}\n");
+  write("main.go", "package main\nfunc goHelper() int {\n  return 7\n}\n");
+  await call("project_index", { action: "refresh" });
+
+  const singleHuge = await call("get_symbol_source", { symbols: ["hugeFn"] });
+  assert.match(singleHuge, /src\/huge\.ts:1-/);
+  assert.match(singleHuge, /continue with start_line/);
+  assert.ok(singleHuge.length <= 12000);
+
+  const fairBatch = await call("get_symbol_source", { symbols: ["hugeFn", "tinyFn"] });
+  assert.match(fairBatch, /src\/huge\.ts:1-/);
+  assert.match(fairBatch, /continue with start_line/);
+  assert.match(fairBatch, /export function tinyFn\(\)/);
+  assert.ok(fairBatch.length <= 12000);
+
+  // Non-AST file with address explains no AST support and gives stored location
+  const goErr = await call("get_symbol_source", { symbol: "main.go:2" }, true);
+  assert.match(goErr, /no AST support/i);
+  assert.match(goErr, /main\.go:2/);
 });

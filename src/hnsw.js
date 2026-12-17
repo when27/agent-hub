@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 const degree = 10;
 const constructionWidth = 48;
 const maxLevel = 8;
+const autoMinVectors = 50000;
 
 export class Hnsw {
   constructor(items, layers) {
@@ -95,7 +96,7 @@ export class Hnsw {
 }
 
 export function vectorGraph(db, items, mode, writable) {
-  if (!items.length || mode === "off" || (mode !== "on" && items.length < 512)) return null;
+  if (!items.length || mode === "off" || (mode !== "on" && items.length < autoMinVectors)) return null;
   if (items.some(item => item.dim !== items[0].dim)) return null;
   const hash = createHash("sha256").update("hnsw-v1");
   for (const item of items) hash.update(item.vector);

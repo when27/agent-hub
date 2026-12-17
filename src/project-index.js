@@ -26,7 +26,9 @@ import { SYMBOL_LIMITS, extractSymbols, languageForPath } from "./symbols.js";
 
 import { passageTokens, projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
 import { vectorGraph } from "./hnsw.js";
-import { runSearch } from "./advanced-search.js";
+import { runSearch, createFileLabeler, createRangeKindFilter, renderHitSource } from "./advanced-search.js";
+import { buildFilters, checkIndexedKind, hasMatchingFile } from "./symbol-map.js";
+import { start as startChangeWatcher } from "./change-watcher.js";
 
 const sessions = new WeakMap();
 function resources(db) {
@@ -35,7 +37,7 @@ function resources(db) {
 }
 
 const SCHEMA_VERSION = "1";
-export const SYMBOL_VERSION = "4";
+export const SYMBOL_VERSION = "6";
 export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
 
 export const LARGE_PROJECT_FILE_THRESHOLD = 10000;
@@ -81,6 +83,7 @@ const UNBOUNDED_FILE_INDEX_OPTIONS = Object.freeze({
 });
 
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+const MAX_TEXT_CACHE_CHARS = 32_000_000;
 
 function mergeLimits(custom) {
   const merged = { ...PROJECT_INDEX_LIMITS };
@@ -278,16 +281,13 @@ export function resolveProjectSubpath(trustedRoot, rawPath, options = {}) {
   return { root: current, relPath: parts.join("/") };
 }
 
-// A persisted row may predate a nested ignore rule. Recheck only result candidates,
-// sharing each directory's rules for the duration of this query.
-function resultFilter(rootReal) {
+/** Whether .gitignore rules leave a path in, sharing each folder's rules for the duration of one query. */
+function ignoreFilter(rootReal, inherited = []) {
   const rulesByDir = new Map();
   return relPath => {
-    if (!verifySafeFile(rootReal, relPath)) return false;
-    const parts = relPath.split("/");
     let dir = "";
-    let rules = [];
-    for (const part of parts) {
+    let rules = inherited;
+    for (const part of relPath.split("/")) {
       if (!rulesByDir.has(dir)) {
         const text = readGitignore(path.join(rootReal, dir), dir);
         rulesByDir.set(dir, text === null ? rules : rules.concat({ base: dir, checker: createIgnoreChecker(text, dir) }));
@@ -298,6 +298,18 @@ function resultFilter(rootReal) {
     }
     return true;
   };
+}
+
+// A persisted row may predate a nested ignore rule, so only result candidates are checked again.
+function resultFilter(rootReal) {
+  const unignored = ignoreFilter(rootReal);
+  return relPath => Boolean(verifySafeFile(rootReal, relPath)) && unignored(relPath);
+}
+
+/** The same rules by name alone (private, ignored, unsupported), so it also answers for files that are gone. */
+function nameFilter(rootReal, inherited) {
+  const unignored = ignoreFilter(rootReal, inherited);
+  return relPath => isSafeRelativeFilePath(relPath) && unignored(relPath);
 }
 
 function verifySafeFile(rootReal, relPath) {
@@ -515,6 +527,17 @@ function formatDrift({ changed, added, deletedCount }, maxPaths) {
     (shown ? `; check directly: ${shown}]` : "]");
 }
 
+const CUT_NOTE = "\n[agent-hub: output cut at the response limit; lower limit or narrow with path]";
+
+/** Fit an answer and its closing notes in the response limit. A cut falls between lines and is always announced. */
+function fitResponse(text, notes = "") {
+  const ending = notes ? "\n" + notes : "";
+  const room = PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - ending.length;
+  if (text.length <= room) return text + ending;
+  const lastLineEnd = text.lastIndexOf("\n", room - CUT_NOTE.length);
+  return text.slice(0, lastLineEnd > 0 ? lastLineEnd : room - CUT_NOTE.length) + CUT_NOTE + ending;
+}
+
 function safeReadText(rootReal, relPath, metadata, maxBytes) {
   if (metadata && metadata.size > maxBytes) return { ok: false, reason: "too large", permanent: true };
   const verified = verifySafeFile(rootReal, relPath);
@@ -532,7 +555,8 @@ function safeReadText(rootReal, relPath, metadata, maxBytes) {
     }
     if (fstSize > maxBytes) return { ok: false, reason: "too large", permanent: true };
     const size = fstSize;
-    if (size === 0) return { ok: true, text: "" };
+    const stamp = `${fstSize}:${fst.mtimeNs}:${fst.ctimeNs}:${fst.dev}:${fst.ino}`;
+    if (size === 0) return { ok: true, text: "", stamp };
     const buffer = Buffer.allocUnsafe(size);
     let offset = 0;
     while (offset < size) {
@@ -542,7 +566,7 @@ function safeReadText(rootReal, relPath, metadata, maxBytes) {
     }
     const slice = buffer.subarray(0, offset);
     if (slice.includes(0)) return { ok: false, reason: "binary", permanent: true };
-    return { ok: true, text: slice.toString("utf8") };
+    return { ok: true, text: slice.toString("utf8"), stamp };
   } catch (err) {
     if (err && (err.code === "ELOOP" || err.code === "EMLINK")) {
       return { ok: false, reason: "symlinks and junctions are not allowed", permanent: true };
@@ -686,6 +710,7 @@ function ensureSchema(db) {
         container TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+      CREATE INDEX IF NOT EXISTS idx_symbols_name_nocase ON symbols(name COLLATE NOCASE);
       CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(rel_path);
       CREATE TABLE IF NOT EXISTS vectors (
         rel_path TEXT NOT NULL REFERENCES files(rel_path) ON DELETE CASCADE,
@@ -697,10 +722,15 @@ function ensureSchema(db) {
         model TEXT NOT NULL,
         dim INTEGER NOT NULL,
         vector BLOB NOT NULL,
+        text_hash TEXT,
         PRIMARY KEY (rel_path, kind, chunk_index)
       );
       CREATE INDEX IF NOT EXISTS idx_vectors_path ON vectors(rel_path);
     `);
+    const vectorColumns = db.prepare("PRAGMA table_info(vectors)").all();
+    if (!vectorColumns.some(column => column.name === "text_hash")) {
+      db.exec("ALTER TABLE vectors ADD COLUMN text_hash TEXT");
+    }
     searchSchema(db);
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get("schema_version");
     if (row && String(row.value) !== SCHEMA_VERSION) {
@@ -889,7 +919,7 @@ function buildEmbeddingInputs(relPath, text, symbols, limits) {
         startLine,
         endLine,
         symbolName,
-        text: `${relPath}:${startLine}-${endLine}\n${body}`,
+        text: `${relPath}${symbolName ? " " + symbolName : ""}\n${body}`,
       });
     }
     buffer = [];
@@ -921,6 +951,40 @@ function buildEmbeddingInputs(relPath, text, symbols, limits) {
     lineCount: Math.max(1, lines.length),
     limited,
   };
+}
+
+function embeddingTextHash(text) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function readReusableVectors(db, relPath, model) {
+  const reusable = new Map();
+  let rows;
+  try {
+    rows = db.prepare(`
+      SELECT kind, chunk_index, start_line, end_line, model, dim, vector, text_hash
+      FROM vectors WHERE rel_path = ?
+    `).all(relPath);
+  } catch {
+    return reusable;
+  }
+  for (const row of rows) {
+    const hash = typeof row.text_hash === "string" ? row.text_hash : "";
+    if (!hash || reusable.has(hash)) continue;
+    if (String(row.model ?? "") !== model) continue;
+    if (row.kind !== "file" && row.kind !== "chunk") continue;
+    const chunkIndex = Number(row.chunk_index);
+    const startLine = Number(row.start_line);
+    const endLine = Number(row.end_line);
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0) continue;
+    if (!Number.isInteger(startLine) || startLine < 1 || !Number.isInteger(endLine) || endLine < startLine) continue;
+    const dim = Number(row.dim);
+    if (!Number.isInteger(dim) || dim < 1 || dim > PROJECT_INDEX_LIMITS.MAX_VECTOR_DIM) continue;
+    const vector = blobToVector(row.vector, dim);
+    if (!vector) continue;
+    reusable.set(hash, { vector, hash });
+  }
+  return reusable;
 }
 
 function normalizeSymbolNameQuery(raw) {
@@ -960,7 +1024,7 @@ export function validateSymbolArgs(args) {
   return { name: nameResult.name, kind, limit, refresh: args.refresh === true };
 }
 
-export function validateSemanticArgs(args) {
+export function validateSemanticArgs(args, maxLimit = PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT) {
   if (args === null || typeof args !== "object" || Array.isArray(args)) {
     return { error: "semantic_search arguments must be an object." };
   }
@@ -973,15 +1037,34 @@ export function validateSemanticArgs(args) {
   if (!query) return { error: "query must be a non-empty string." };
   let limit = PROJECT_INDEX_LIMITS.DEFAULT_SEMANTIC_LIMIT;
   if (args.limit !== undefined && args.limit !== null) {
-    if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT) {
-      return { error: `limit must be an integer from 1 to ${PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT}.` };
+    if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > maxLimit) {
+      return { error: `limit must be an integer from 1 to ${maxLimit}.` };
     }
     limit = args.limit;
   }
   if (args.refresh !== undefined && typeof args.refresh !== "boolean") {
     return { error: "refresh must be a boolean." };
   }
-  return { query, limit, refresh: args.refresh === true };
+  if (args.skip_tests !== undefined && typeof args.skip_tests !== "boolean") {
+    return { error: "skip_tests must be a boolean." };
+  }
+  if (args.include_source !== undefined && typeof args.include_source !== "boolean") {
+    return { error: "include_source must be a boolean." };
+  }
+  try {
+    buildFilters(args);
+  } catch (err) {
+    return { error: err?.message || "Invalid search filter." };
+  }
+  return {
+    query,
+    limit,
+    refresh: args.refresh === true,
+    path: args.path,
+    skip_tests: args.skip_tests === true,
+    kind: args.kind,
+    include_source: args.include_source === true,
+  };
 }
 
 function fuzzyMatch(text, term) {
@@ -1120,7 +1203,8 @@ function formatSemanticResult(result) {
   if (!result || typeof result !== "object") return "semantic_search failed.";
   if (result.error) return result.error;
   const lines = result.matches.map((match) =>
-    `${match.score.toFixed(4)}  ${match.path}:${match.startLine}-${match.endLine}`);
+    `${match.score.toFixed(4)}  ${match.path}:${match.startLine}-${match.endLine}` +
+    (match.label ? `  ${match.label}` : ""));
   if (!lines.length) {
     lines.push(`No semantic search matches for "${result.query}".`);
   }
@@ -1130,9 +1214,12 @@ function formatSemanticResult(result) {
   if (result.indexTruncated) notes.push("vector index truncated");
   if (result.partial) notes.push(partialNote(result.partial));
   if (result.unembedded) notes.push(unembeddedNote(result.unembedded));
-  if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
-  if (result.note) lines.push(result.note);
-  return lines.join("\n");
+  const noteLines = [];
+  if (notes.length) noteLines.push(`[agent-hub: ${notes.join("; ")}]`);
+  if (result.note) noteLines.push(result.note);
+  let body = lines.join("\n");
+  if (result.source) body += "\n\n" + result.source;
+  return fitResponse(body, noteLines.join("\n"));
 }
 
 function loadVectorsFromDb(db, rootReal, meta, limits) {
@@ -1183,10 +1270,16 @@ function loadVectorsFromDb(db, rootReal, meta, limits) {
   return { items, truncated };
 }
 
-async function scoringSearch({ items, graph, query, embedder, model, expectedModel, rootReal, limit, truncated, validateQueryVector }) {
+async function scoringSearch({
+  items, graph, query, embedder, model, expectedModel, rootReal, limit, truncated, validateQueryVector,
+  chunkRanges = false, allowed: verifiedAllowed = null, preFilter = null,
+}) {
   if (!items.length) return null;
   if (expectedModel !== model) {
     return { error: `Embeddings were built with model "${expectedModel}" but the local module provides "${model}". Refresh with embeddings: true to rebuild them.` };
+  }
+  if (chunkRanges && !items.some(item => item.kind === "chunk")) {
+    return { query, matches: [], total: 0, truncated: false, indexed: items.length, indexTruncated: truncated };
   }
   const raw = await embedder.embedTexts([query]);
   if (!Array.isArray(raw) || raw.length !== 1) {
@@ -1195,8 +1288,11 @@ async function scoringSearch({ items, graph, query, embedder, model, expectedMod
   const queryVector = validateQueryVector(raw[0]);
   let dimMismatch = false;
   const bestByPath = new Map();
-  const candidates = graph?.candidates(queryVector, limit) ?? items;
+  const chunkMatches = [];
+  const candidates = preFilter ? items : (graph?.candidates(queryVector, limit) ?? items);
   for (const item of candidates) {
+    if (preFilter && !preFilter(item.relPath, item.startLine, item.endLine)) continue;
+    if (chunkRanges && item.kind !== "chunk") continue;
     if (item.dim !== queryVector.length) {
       dimMismatch = true;
       continue;
@@ -1204,6 +1300,12 @@ async function scoringSearch({ items, graph, query, embedder, model, expectedMod
     let score = 0;
     for (let i = 0; i < item.vector.length; i++) score += queryVector[i] * item.vector[i];
     if (!Number.isFinite(score)) continue;
+    if (chunkRanges) {
+      chunkMatches.push({
+        path: item.relPath, score, startLine: item.startLine, endLine: item.endLine, kind: item.kind,
+      });
+      continue;
+    }
     const current = bestByPath.get(item.relPath);
     if (!current || score > current.score) {
       bestByPath.set(item.relPath, {
@@ -1215,21 +1317,44 @@ async function scoringSearch({ items, graph, query, embedder, model, expectedMod
       });
     }
   }
-  if (!bestByPath.size && dimMismatch) {
+  if (!(chunkRanges ? chunkMatches.length : bestByPath.size) && dimMismatch) {
     return { error: "Embedding dimension does not match the stored index. Refresh with embeddings: true to rebuild it." };
   }
-  const ranked = [...bestByPath.values()].sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const ranked = chunkRanges
+    ? chunkMatches.sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+      a.startLine - b.startLine || a.endLine - b.endLine)
+    : [...bestByPath.values()].sort((a, b) => b.score - a.score ||
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const selected = [];
-  const allowed = resultFilter(rootReal);
-  const stamps = new Map(items.map(item => [item.relPath, item.stamp]));
+  const verified = new Map();
+  let passes;
+  if (verifiedAllowed) {
+    passes = match => {
+      if (verified.has(match.path)) return verified.get(match.path);
+      const ok = Boolean(verifiedAllowed(match.path));
+      verified.set(match.path, ok);
+      return ok;
+    };
+  } else {
+    const filter = resultFilter(rootReal);
+    const stamps = new Map(items.map(item => [item.relPath, item.stamp]));
+    passes = match => {
+      if (verified.has(match.path)) return verified.get(match.path);
+      let ok = filter(match.path);
+      if (ok) {
+        const stamp = stamps.get(match.path);
+        if (stamp) {
+          const stat = fs.lstatSync(path.join(rootReal, match.path), { bigint: true, throwIfNoEntry: false });
+          ok = Boolean(stat && [stat.size, stat.mtimeNs, stat.ctimeNs, stat.dev, stat.ino].join(":") === stamp);
+        }
+      }
+      verified.set(match.path, ok);
+      return ok;
+    };
+  }
   for (const match of ranked) {
     if (selected.length >= limit) break;
-    if (!allowed(match.path)) continue;
-    const stamp = stamps.get(match.path);
-    if (stamp) {
-      const stat = fs.lstatSync(path.join(rootReal, match.path), { bigint: true, throwIfNoEntry: false });
-      if (!stat || [stat.size, stat.mtimeNs, stat.ctimeNs, stat.dev, stat.ino].join(":") !== stamp) continue;
-    }
+    if (!passes(match)) continue;
     selected.push(match);
   }
   return {
@@ -1240,6 +1365,101 @@ async function scoringSearch({ items, graph, query, embedder, model, expectedMod
     indexed: items.length,
     indexTruncated: truncated,
   };
+}
+
+/** Answers whether the folder of a path is a real one inside the project, resolving every folder only once. */
+function folderCheck(rootReal) {
+  const results = new Map();
+  return relPath => {
+    const folder = path.posix.dirname(relPath);
+    if (!results.has(folder)) {
+      const full = path.join(rootReal, folder);
+      let isReal = false;
+      try {
+        isReal = normalizeForCompare(fs.realpathSync.native(full)) === normalizeForCompare(full);
+      } catch {
+        // gone or unreadable
+      }
+      results.set(folder, isReal);
+    }
+    return results.get(folder);
+  };
+}
+
+/** Whether a path still holds the very file its row describes: the same identity, size and times. */
+function isUnchangedFile(rootReal, name, row) {
+  const stat = row && fs.lstatSync(path.join(rootReal, name), { bigint: true, throwIfNoEntry: false });
+  return Boolean(stat) && stat.isFile() && stat.nlink === 1n && Number(stat.size) === row.size &&
+    String(stat.dev) === row.dev && String(stat.ino) === row.ino &&
+    String(stat.mtimeNs) === row.mtime_ns && String(stat.ctimeNs) === row.ctime_ns;
+}
+
+function createSnapshotAccess(db, rootReal, maxSourceBytes, trusted = false) {
+  const filter = resultFilter(rootReal);
+  const unignored = ignoreFilter(rootReal);
+  const hasRealFolder = folderCheck(rootReal);
+  const isVisible = name => unignored(name) && hasRealFolder(name);
+  const lookup = db.prepare("SELECT size, dev, ino, mtime_ns, ctime_ns FROM files WHERE rel_path=?");
+  const checked = new Map();
+  const allowed = name => {
+    if (checked.has(name)) return Boolean(checked.get(name));
+    if (!filter(name)) {
+      checked.set(name, null);
+      return false;
+    }
+    const row = lookup.get(name);
+    const isValid = isUnchangedFile(rootReal, name, row);
+    checked.set(name, isValid ? { ...row, mtimeNs: row.mtime_ns, ctimeNs: row.ctime_ns } : null);
+    return isValid;
+  };
+  // For stored data only. Anything that reads the file itself goes through allowed().
+  const graphAllowed = name => isSafeRelativeFilePath(name) &&
+    (trusted || (isVisible(name) && isUnchangedFile(rootReal, name, lookup.get(name))));
+  const read = name => {
+    if (!allowed(name)) throw new Error("File outside the current snapshot.");
+    const result = safeReadText(rootReal, name, checked.get(name), maxSourceBytes);
+    if (!result.ok) throw new Error("Cannot read indexed source: " + result.reason);
+    return result.text;
+  };
+  return { allowed, graphAllowed, isVisible, read };
+}
+
+async function runFilteredSemantic(ctx, validated, {
+  graph, items, embedder, model, expectedModel, truncated, limits, chunkRanges = false, allowed = null,
+}) {
+  const filters = buildFilters(validated, matcher => hasMatchingFile(ctx.db, matcher));
+  checkIndexedKind(ctx.db, filters.kind);
+  const kindAllowed = createRangeKindFilter(ctx.db, filters.kind);
+  const preFilter = filters.hasFilter
+    ? (relPath, startLine, endLine) => filters.fileAllowed(relPath) && kindAllowed(relPath, startLine, endLine)
+    : null;
+  const access = !chunkRanges ? createSnapshotAccess(ctx.db, ctx.rootReal, limits.MAX_SOURCE_BYTES) : null;
+  const result = await scoringSearch({
+    graph,
+    items,
+    query: validated.query,
+    embedder,
+    model,
+    expectedModel,
+    rootReal: ctx.rootReal,
+    limit: validated.limit,
+    truncated,
+    validateQueryVector: makeQueryValidator(limits),
+    chunkRanges,
+    allowed: allowed ?? access?.allowed ?? null,
+    preFilter,
+  });
+  if (!result || result.error || chunkRanges) return result;
+  const labeler = createFileLabeler(ctx.db, access.read);
+  const matches = result.matches.map(match => {
+    const info = labeler.describe(match.path, match.startLine, match.endLine, validated.query, filters.kind, 80);
+    return info.label ? { ...match, label: info.label } : match;
+  });
+  let source = "";
+  if (validated.include_source && matches.length) {
+    source = await renderHitSource(matches[0], access.read, resources(ctx.db), labeler);
+  }
+  return source ? { ...result, matches, source } : { ...result, matches };
 }
 
 function makeQueryValidator(limits) {
@@ -1364,54 +1584,77 @@ class IndexContextBase {
     return path.join(this.stateIndexBase, this.rootHash, "index.sqlite");
   }
 
-  async searchSnapshot(ctx, tool, args, semantic, notes) {
+  async searchSnapshot(ctx, tool, args, semantic, { trusted, notes, freshPaths }) {
     const { db, rootReal, rootHash } = ctx;
     const meta = validateOpenMeta(db, rootReal, rootHash);
     if (!meta.has("features")) throw new Error("Refresh this project with the upgraded hub first.");
+    const { allowed, graphAllowed, isVisible, read } = createSnapshotAccess(db, rootReal, this.limits.MAX_SOURCE_BYTES, trusted);
     const filter = resultFilter(rootReal);
-    const lookup = db.prepare("SELECT size, dev, ino, mtime_ns, ctime_ns FROM files WHERE rel_path=?");
-    const checked = new Map();
-    const allowed = name => {
-      if (checked.has(name)) return Boolean(checked.get(name));
-      if (!filter(name)) return false;
-      const row = lookup.get(name);
-      const stat = fs.lstatSync(path.join(rootReal, name), { bigint: true, throwIfNoEntry: false });
-      const valid = row && stat && stat.nlink === 1n && Number(stat.size) === row.size &&
-        String(stat.dev) === row.dev && String(stat.ino) === row.ino &&
-        String(stat.mtimeNs) === row.mtime_ns && String(stat.ctimeNs) === row.ctime_ns;
-      checked.set(name, valid ? { ...row, mtimeNs: row.mtime_ns, ctimeNs: row.ctime_ns } : null);
-      return Boolean(valid);
+    const session = resources(db);
+    if (!session.textCache) session.textCache = { map: new Map(), chars: 0 };
+    const textCache = session.textCache;
+    const refuse = (name, reason) => {
+      const isGone = !fs.lstatSync(path.join(rootReal, ...name.split("/")), { throwIfNoEntry: false });
+      if (isGone) freshPaths.add(name); // seen to be gone, so the answer does not lack it
+      return { ok: false, reason: isGone ? "missing" : reason, stampMatches: false };
     };
-    const read = name => {
-      if (!allowed(name)) throw new Error("File outside the current snapshot.");
-      const result = safeReadText(rootReal, name, checked.get(name), this.limits.MAX_SOURCE_BYTES);
-      if (!result.ok) throw new Error("Cannot read indexed source: " + result.reason);
-      return result.text;
+    const readLive = (name, storedRow) => {
+      if (!isSafeRelativeFilePath(name)) return { ok: false, reason: "unsafe" };
+      const storedStamp = storedRow
+        ? `${storedRow.size}:${storedRow.mtime_ns}:${storedRow.ctime_ns}:${storedRow.dev}:${storedRow.ino}`
+        : null;
+      const cached = textCache.map.get(name);
+      if (cached) {
+        if (cached.stamp !== storedStamp) {
+          textCache.chars -= cached.text.length;
+          textCache.map.delete(name);
+        } else if (trusted) {
+          return { ok: true, text: cached.text, stampMatches: true };
+        } else if (!isVisible(name)) {
+          return refuse(name, "ignored");
+        } else if (isUnchangedFile(rootReal, name, storedRow)) {
+          return { ok: true, text: cached.text, stampMatches: true };
+        } else {
+          textCache.chars -= cached.text.length;
+          textCache.map.delete(name);
+        }
+      }
+      if (!trusted && !filter(name)) return refuse(name, "ignored");
+      const res = safeReadText(rootReal, name, null, this.limits.MAX_SOURCE_BYTES);
+      if (!res.ok) return refuse(name, res.reason);
+      const stampMatches = Boolean(storedStamp && res.stamp === storedStamp);
+      if (!stampMatches) freshPaths.add(name);
+      if (stampMatches && textCache.chars + res.text.length <= MAX_TEXT_CACHE_CHARS) {
+        textCache.map.set(name, { stamp: storedStamp, text: res.text });
+        textCache.chars += res.text.length;
+      }
+      return { ok: true, text: res.text, stampMatches };
     };
     let semanticRan = false;
     let semanticTruncated = false;
-    const trackedSemantic = async (query) => {
-      const res = await semantic(query);
+    const trackedSemantic = async (query, isAllowed) => {
+      const res = await semantic(query, isAllowed);
       if (res?.matches) {
         semanticRan = true;
         if (res.indexTruncated) semanticTruncated = true;
       }
       return res;
     };
-    const text = await runSearch({ db, meta, allowed, read, semantic: trackedSemantic, session: resources(db) }, tool, args);
+    let isLiveNameAllowed = null;
+    const nameAllowed = name => (isLiveNameAllowed ??= this.liveNameFilter(ctx))(name);
+    const text = await runSearch({
+      db, meta, rootReal, allowed, graphAllowed, read, readLive, nameAllowed, semantic: trackedSemantic, session,
+    }, tool, args);
     const gapNote = searchGapNote(tool, db, meta, { semanticRan, semanticTruncated });
-    if (gapNote) {
-      if (notes) notes.push(gapNote);
-      else return text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - gapNote.length - 1) + "\n" + gapNote;
-    }
+    if (gapNote) notes.push(gapNote);
     return text;
   }
 
   /**
    * Say which files differ from the index a query just used. Uses the same safe scan as a refresh,
-   * so ignored and private paths are never named.
+   * so ignored and private paths are never named. Files the query read fresh from disk are not missing from it.
    */
-  driftNote(ctx, { inherited, admitted } = {}) {
+  driftNote(ctx, { inherited, admitted, freshPaths } = {}) {
     try {
       validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash); // rows of another folder's index mean nothing here
       const selectFiles = "SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files";
@@ -1427,12 +1670,14 @@ class IndexContextBase {
       for (const file of scan.files) {
         const row = indexed.get(file.relPath);
         indexed.delete(file.relPath);
+        if (freshPaths?.has(file.relPath)) continue;
         if (!row) drift.added.push(file.relPath);
         else if (!matchesRow(file, row)) drift.changed.push(file.relPath);
       }
       // Files left over were not in the scan. Count only those no longer there as regular files: the rest
       // were ignored since indexing or lie past a scan limit, and an ignored path must not be named.
       for (const relPath of indexed.keys()) {
+        if (freshPaths?.has(relPath)) continue;
         if (isSafeRelativeFilePath(relPath) && !verifySafeFile(ctx.rootReal, relPath)) drift.deletedCount += 1;
       }
       // A capped scan may reach different files than the capped index did, so "new" would be a guess.
@@ -1444,19 +1689,18 @@ class IndexContextBase {
   }
 
   /** Run one indexed lookup and append any gap and drift notes to its text, or drift to its error. */
-  async searchWithNote(ctx, tool, args, semantic, findNote) {
+  async searchWithNote(ctx, tool, args, semantic, findNote, { trusted = false } = {}) {
     const gapNotes = [];
+    const freshPaths = new Set();
     let text;
     try {
-      text = await this.searchSnapshot(ctx, tool, args, semantic, gapNotes);
+      text = await this.searchSnapshot(ctx, tool, args, semantic, { trusted, notes: gapNotes, freshPaths });
     } catch (err) {
       // A changed file is left out of the snapshot, so "not found" may only mean "edited since".
-      const note = findNote();
+      const note = findNote(freshPaths);
       throw note ? new Error(`${err?.message || err}\n${note}`) : err;
     }
-    const notes = [...gapNotes, findNote()].filter(Boolean).join("\n");
-    if (!notes) return text;
-    return text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS - notes.length - 1) + "\n" + notes;
+    return fitResponse(text, [...gapNotes, findNote(freshPaths)].filter(Boolean).join("\n"));
   }
 
   async getEmbedder() {
@@ -1528,6 +1772,8 @@ class ProjectIndexManager extends IndexContextBase {
     this.queue = Promise.resolve();
     this.closing = false;
     this.closePromise = null;
+    this.watchEnabled = options.watch === true;
+    this.watcher = null;
   }
 
   enqueue(task) {
@@ -1600,12 +1846,37 @@ class ProjectIndexManager extends IndexContextBase {
     }
   }
 
+  startWatcher(rootReal) {
+    if (!this.watchEnabled) return null;
+    return startChangeWatcher(rootReal, {
+      now: this.now,
+      ignore: relPath => isWithinRoot(this.stateIndexBase, path.join(rootReal, ...relPath.split("/"))),
+    });
+  }
+
+  closeWatcher(watcher = this.watcher) {
+    if (!watcher) return;
+    try {
+      watcher.close();
+    } catch {
+      // closing a watcher must not break shutdown
+    }
+  }
+
+  ensureWatcher(active) {
+    if (this.watchEnabled && !this.watcher && active) this.watcher = this.startWatcher(active.rootReal);
+    return this.watcher;
+  }
+
   async refreshContext(ctx, options) {
     // Spill token digests to a connection-local SQLite temp table on large builds.
     // This keeps the main index atomic even if embedding or commit fails.
     const staging = {};
     try {
       return await this.buildIndex(ctx, options, staging);
+    } catch (err) {
+      this.watcher?.markDirty();
+      throw err;
     } finally {
       if (staging.insert) ctx.db.exec("DROP TABLE IF EXISTS temp.hub_postings");
     }
@@ -1627,11 +1898,15 @@ class ProjectIndexManager extends IndexContextBase {
     const approvalMeta = readMeta(db);
     const largeApproved = allowLarge === true || (isLargeProjectApprovedMeta(approvalMeta) && metaMatchesRoot(approvalMeta, rootReal, ctx.rootHash));
     const scope = preScanned?.scope ?? parentScope(this.trustedRoot, rootReal);
-    const scan = preScanned?.scan ?? scanSafeProjectFiles(rootReal, {
-      limits: scanLimitsForApproval(limits, largeApproved),
-      excludeBase: this.stateIndexBase,
-      inherited: scope.rules,
-    });
+    let scan = preScanned?.scan;
+    if (!scan) {
+      this.watcher?.markScanStart();
+      scan = scanSafeProjectFiles(rootReal, {
+        limits: scanLimitsForApproval(limits, largeApproved),
+        excludeBase: this.stateIndexBase,
+        inherited: scope.rules,
+      });
+    }
     const largeThreshold = Number.isInteger(limits.LARGE_PROJECT_FILE_THRESHOLD)
       ? limits.LARGE_PROJECT_FILE_THRESHOLD
       : LARGE_PROJECT_FILE_THRESHOLD;
@@ -1663,6 +1938,7 @@ class ProjectIndexManager extends IndexContextBase {
     const features = projectFeatures(meta, overrides);
     const previous = projectFeatures(meta);
     const state = resources(db);
+    if (!features.ast || !features.graph) delete state.graphCache;
     if (!features.ast && state.ast) {
       state.ast.close();
       state.ast = null;
@@ -1744,7 +2020,7 @@ class ProjectIndexManager extends IndexContextBase {
       metaValue(meta, "symbol_version") === SYMBOL_VERSION &&
       ["ast", "graph", "fts"].every(key => features[key] === previous[key]);
     const previousModel = rebuild ? "" : metaValue(meta, "embedding_model");
-    const chunkVersion = String(features.ast) + ":3";
+    const chunkVersion = String(features.ast) + ":4";
     const forceReembed = embeddingsRequested && (previousModel !== model ||
       meta.get("chunk_version") !== chunkVersion);
 
@@ -1886,14 +2162,34 @@ class ProjectIndexManager extends IndexContextBase {
             if (ast?.chunks?.length) {
               inputs.chunks = ast.chunks.slice(0, limits.MAX_CHUNKS_PER_FILE).map(chunk => {
                 const nl = chunk.text.indexOf("\n");
-                const header = nl >= 0 ? chunk.text.slice(0, nl) : `${relPath}:${chunk.startLine}-${chunk.endLine}`;
                 const body = nl >= 0 ? chunk.text.slice(nl + 1) : chunk.text;
-                const text = `${header}${chunk.symbolName ? " " + chunk.symbolName : ""}\n${body}`.slice(0, limits.MAX_CHUNK_CHARS);
+                const text = `${relPath}${chunk.symbolName ? " " + chunk.symbolName : ""}\n${body}`
+                  .slice(0, limits.MAX_CHUNK_CHARS);
                 return { ...chunk, text };
               });
               chunksLimited = inputs.chunks.length < ast.chunks.length;
             }
-            const needed = 1 + inputs.chunks.length;
+            const specs = [{
+              kind: "file",
+              chunkIndex: 0,
+              startLine: 1,
+              endLine: inputs.lineCount,
+              symbolName: null,
+              inputText: inputs.fileText,
+            }];
+            let chunkIndex = 1;
+            for (const chunk of inputs.chunks) {
+              specs.push({
+                kind: "chunk",
+                chunkIndex,
+                startLine: chunk.startLine,
+                endLine: chunk.endLine,
+                symbolName: chunk.symbolName,
+                inputText: chunk.text,
+              });
+              chunkIndex += 1;
+            }
+            const needed = specs.length;
             if (needed > remainingVectors) {
               truncated = true;
               embedState = 0;
@@ -1903,29 +2199,34 @@ class ProjectIndexManager extends IndexContextBase {
               remainingVectors -= needed;
               embedState = 1;
               embedModel = model;
-              embedJobs.push({
-                plan: null,
-                relPath,
-                kind: "file",
-                chunkIndex: 0,
-                startLine: 1,
-                endLine: inputs.lineCount,
-                symbolName: null,
-                inputText: inputs.fileText,
-              });
-              let chunkIndex = 1;
-              for (const chunk of inputs.chunks) {
-                embedJobs.push({
-                  plan: null,
-                  relPath,
-                  kind: "chunk",
-                  chunkIndex,
-                  startLine: chunk.startLine,
-                  endLine: chunk.endLine,
-                  symbolName: chunk.symbolName,
-                  inputText: chunk.text,
-                });
-                chunkIndex += 1;
+              const reusable = forceReembed ? new Map() : readReusableVectors(db, relPath, model);
+              const pending = new Map();
+              for (const spec of specs) {
+                const textHash = embeddingTextHash(spec.inputText);
+                const old = reusable.get(textHash);
+                if (old) {
+                  vectors.push({
+                    relPath,
+                    kind: spec.kind,
+                    chunkIndex: spec.chunkIndex,
+                    startLine: spec.startLine,
+                    endLine: spec.endLine,
+                    symbolName: spec.symbolName,
+                    model,
+                    dim: old.vector.length,
+                    vector: old.vector,
+                    textHash,
+                  });
+                  continue;
+                }
+                const existing = pending.get(textHash);
+                if (existing) {
+                  existing.duplicates.push({ ...spec });
+                  continue;
+                }
+                const job = { plan: null, relPath, ...spec, textHash, duplicates: [] };
+                pending.set(textHash, job);
+                embedJobs.push(job);
               }
             }
           }
@@ -1997,7 +2298,22 @@ class ProjectIndexManager extends IndexContextBase {
               model,
               dim: vector.length,
               vector,
+              textHash: job.textHash,
             });
+            for (const duplicate of job.duplicates ?? []) {
+              job.plan.vectors.push({
+                relPath: job.relPath,
+                kind: duplicate.kind,
+                chunkIndex: duplicate.chunkIndex,
+                startLine: duplicate.startLine,
+                endLine: duplicate.endLine,
+                symbolName: duplicate.symbolName,
+                model,
+                dim: vector.length,
+                vector,
+                textHash: job.textHash,
+              });
+            }
           }
         }
       } catch (err) {
@@ -2051,8 +2367,8 @@ class ProjectIndexManager extends IndexContextBase {
         VALUES(?, ?, ?, ?, ?, ?, ?)
       `);
       const insVector = db.prepare(`
-        INSERT INTO vectors(rel_path, kind, chunk_index, start_line, end_line, symbol_name, model, dim, vector)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO vectors(rel_path, kind, chunk_index, start_line, end_line, symbol_name, model, dim, vector, text_hash)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const plan of plans) {
@@ -2076,6 +2392,7 @@ class ProjectIndexManager extends IndexContextBase {
             insVector.run(
               vector.relPath, vector.kind, vector.chunkIndex, vector.startLine, vector.endLine,
               vector.symbolName ?? null, vector.model, vector.dim, vectorToBlob(vector.vector),
+              vector.textHash ?? null,
             );
           }
         } else {
@@ -2095,6 +2412,7 @@ class ProjectIndexManager extends IndexContextBase {
               insVector.run(
                 vector.relPath, vector.kind, vector.chunkIndex, vector.startLine, vector.endLine,
                 vector.symbolName ?? null, vector.model, vector.dim, vectorToBlob(vector.vector),
+                vector.textHash ?? null,
               );
             }
           }
@@ -2150,7 +2468,7 @@ class ProjectIndexManager extends IndexContextBase {
       changed: changedCount,
       reused: reusedCount,
       removed: removedCount,
-      embeddedFiles: new Set(embedJobs.map((job) => job.relPath)).size,
+      embeddedFiles: new Set(plans.filter(plan => plan.embedUpdate).map(plan => plan.relPath)).size,
       truncated,
       embeddingModel: embeddingsRequested && vectorCount > 0 ? model : (vectorCount > 0 ? previousModel : ""),
       embeddingError: null,
@@ -2190,19 +2508,27 @@ class ProjectIndexManager extends IndexContextBase {
   /** Refresh the active project when it is stale. Returns whether it did. */
   async maybeAutoRefresh(active, { embeddingsRequested = false, force = false } = {}) {
     const info = this.verifyActiveRoot(active);
+    active.watchedClean = false;
     const version = active.db.prepare("PRAGMA data_version").get().data_version;
     if (active.dataVersion !== version) {
       active.dataVersion = version;
+      this.watcher?.markDirty(); // another process wrote the index, so our last scan no longer vouches for it
       active.vectors = null;
       active.embeddingsEnabled = this.readStoredOptIn(readMeta(active.db)).value;
       embeddingsRequested = active.embeddingsEnabled;
     }
     const now = this.now();
+    this.ensureWatcher(active);
     const stale = active.refreshedAt === null || now - active.refreshedAt >= this.staleMs;
     const rootChanged = !active.rootSig || active.rootSig.mtimeNs !== info.mtimeNs ||
       active.rootSig.ctimeNs !== info.ctimeNs || active.rootSig.dev !== info.dev || active.rootSig.ino !== info.ino;
-    if (!force && !stale && !rootChanged &&
-        parentScope(this.trustedRoot, active.rootReal).digest === metaValue(readMeta(active.db), "parent_scope")) return false;
+    const parentDigestMatches = parentScope(this.trustedRoot, active.rootReal).digest ===
+      metaValue(readMeta(active.db), "parent_scope");
+    if (!force && this.watcher && await this.watcher.isClean() && !rootChanged && parentDigestMatches) {
+      active.watchedClean = true;
+      return false;
+    }
+    if (!force && !stale && !rootChanged && parentDigestMatches) return false;
     const ctx = this.activeContext();
     const summary = await this.refreshContext(ctx, {
       embeddingsRequested,
@@ -2273,43 +2599,63 @@ class ProjectIndexManager extends IndexContextBase {
       SELECT s.rel_path, s.name, s.kind, s.line, s.column, s.end_line, s.container
       FROM symbols s JOIN files f ON f.rel_path = s.rel_path
     `;
-    const exactCondition = `(s.name = ? COLLATE NOCASE OR (COALESCE(s.container, '') || '.' || s.name) = ? COLLATE NOCASE)`;
+    const query = validated.name;
+    const dot = query.lastIndexOf(".");
+    const qualified = dot > 0 && dot < query.length - 1
+      ? { name: query.slice(dot + 1), container: query.slice(0, dot) }
+      : null;
+    const nameCondition = "s.name = ? COLLATE NOCASE";
+    const qualifiedCondition = qualified
+      ? "(s.name = ? COLLATE NOCASE AND COALESCE(s.container, '') = ? COLLATE NOCASE)" : null;
+    const exactCondition = qualified ? `(${nameCondition} OR ${qualifiedCondition})` : nameCondition;
+    const compareRows = (a, b) =>
+      (a.rel_path < b.rel_path ? -1 : a.rel_path > b.rel_path ? 1 : 0) ||
+      a.line - b.line || a.column - b.column;
+    const rowKey = row => [row.rel_path, row.name, row.kind, row.line, row.column, row.end_line, row.container]
+      .join("\u0000");
     let rows = [];
     let dbTruncated = false;
     try {
       const bounded = finiteLimit(maxRows);
       if (bounded === null) {
-        const exactRows = active.db.prepare(`
-          ${select} WHERE ${exactCondition}
-          ORDER BY s.rel_path, s.line, s.column
-        `).all(validated.name, validated.name);
-        const rest = active.db.prepare(`
-          ${select} WHERE NOT ${exactCondition}
-          ORDER BY s.rel_path, s.line, s.column
-        `).all(validated.name, validated.name);
-        rows = exactRows.concat(rest);
+        rows = active.db.prepare(`${select} ORDER BY s.rel_path, s.line, s.column`).all();
+      } else if (bounded <= 0) {
+        dbTruncated = Boolean(active.db.prepare(`${select} LIMIT 1`).get());
       } else {
-        const exactRows = active.db.prepare(`
-          ${select} WHERE ${exactCondition}
+        const exactRows = new Map();
+        const exactLimit = bounded + 1;
+        const addExact = list => {
+          for (const row of list) exactRows.set(rowKey(row), row);
+        };
+        addExact(active.db.prepare(`
+          ${select} WHERE ${nameCondition}
           ORDER BY s.rel_path, s.line, s.column LIMIT ?
-        `).all(validated.name, validated.name, bounded + 1);
-        if (exactRows.length > bounded) {
-          rows = exactRows.slice(0, bounded);
+        `).all(query, exactLimit));
+        if (qualified) {
+          addExact(active.db.prepare(`
+            ${select} WHERE ${qualifiedCondition}
+            ORDER BY s.rel_path, s.line, s.column LIMIT ?
+          `).all(qualified.name, qualified.container, exactLimit));
+        }
+        const exact = [...exactRows.values()].sort(compareRows);
+        if (exact.length > bounded) {
+          rows = exact.slice(0, bounded);
           dbTruncated = true;
         } else {
-          rows = exactRows;
-          if (rows.length < bounded) {
-            const rest = active.db.prepare(`
-              ${select} WHERE NOT ${exactCondition}
-              ORDER BY s.rel_path, s.line, s.column LIMIT ?
-            `).all(validated.name, validated.name, bounded - rows.length + 1);
-            if (rest.length > bounded - rows.length) dbTruncated = true;
-            rows = rows.concat(rest.slice(0, bounded - rows.length));
+          rows = exact;
+          const remaining = bounded - rows.length;
+          const restArgs = qualified
+            ? [query, qualified.name, qualified.container, remaining + 1]
+            : [query, remaining + 1];
+          const rest = active.db.prepare(`
+            ${select} WHERE NOT ${exactCondition}
+            ORDER BY s.rel_path, s.line, s.column LIMIT ?
+          `).all(...restArgs);
+          if (rest.length > remaining) {
+            dbTruncated = true;
+            rows = rows.concat(rest.slice(0, remaining));
           } else {
-            const more = active.db.prepare(`
-              ${select} WHERE NOT ${exactCondition} LIMIT 1
-            `).get(validated.name, validated.name);
-            if (more) dbTruncated = true;
+            rows = rows.concat(rest);
           }
         }
       }
@@ -2337,7 +2683,7 @@ class ProjectIndexManager extends IndexContextBase {
     return result;
   }
 
-  async querySemantic(ctx, validated, { embeddingsOptIn = false } = {}) {
+  async querySemantic(ctx, validated, { chunkRanges = false, allowed = null } = {}) {
     this.assertOpen();
     const meta = validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash);
     const expectedModel = metaValue(meta, "embedding_model");
@@ -2363,17 +2709,16 @@ class ProjectIndexManager extends IndexContextBase {
     this.assertOpen();
     const model = this.embeddingModel(embedder);
     const gaps = indexGaps(ctx.db, meta);
-    const result = await scoringSearch({
+    const result = await runFilteredSemantic(ctx, validated, {
       graph: loaded.graph ??= vectorGraph(ctx.db, loaded.items, projectFeatures(meta).hnsw, true),
       items: loaded.items,
-      query: validated.query,
       embedder,
       model,
       expectedModel,
-      rootReal: ctx.rootReal,
-      limit: validated.limit,
       truncated: loaded.truncated || gaps.paths,
-      validateQueryVector: makeQueryValidator(this.limits),
+      limits: this.limits,
+      chunkRanges,
+      allowed,
     });
     this.assertOpen();
     return result && !result.error ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded } : result;
@@ -2396,14 +2741,19 @@ class ProjectIndexManager extends IndexContextBase {
       ' Use "." only if that folder is itself the project. If yours is not indexed yet, ask the user before indexing it.';
   }
 
-  activeDriftNote(ctx) {
+  /** Which files a live comparison may name, including the rules of folders above the project. */
+  liveNameFilter(ctx) {
+    return nameFilter(ctx.rootReal, parentScope(this.trustedRoot, ctx.rootReal).rules);
+  }
+
+  activeDriftNote(ctx, freshPaths) {
     let inherited;
     try {
       inherited = parentScope(this.trustedRoot, ctx.rootReal).rules;
     } catch {
       return "";
     }
-    return this.driftNote(ctx, { inherited });
+    return this.driftNote(ctx, { inherited, freshPaths });
   }
 
   async advanced(tool, args) {
@@ -2416,8 +2766,15 @@ class ProjectIndexManager extends IndexContextBase {
           embeddingsRequested: this.active.embeddingsEnabled,
         });
       const ctx = this.activeContext();
-      return this.searchWithNote(ctx, tool, args, query => this.querySemantic(ctx, query),
-        () => refreshed ? "" : this.activeDriftNote(ctx));
+      const chunkRanges = tool === "hybrid_search";
+      const watchedClean = !refreshed && this.active?.watchedClean === true;
+      // Parsing and embedding take time, so only the watcher can say that nothing changed during a refresh.
+      const trusted = watchedClean || (refreshed && Boolean(await this.watcher?.isClean()));
+      const noteDue = !trusted && (!refreshed || this.watcher?.enabled === true);
+      return this.searchWithNote(ctx, tool, args,
+        (request, allowed) => this.querySemantic(ctx, request, { chunkRanges, allowed }),
+        freshPaths => noteDue ? this.activeDriftNote(ctx, freshPaths) : "",
+        { trusted });
     });
     if (typeof result !== "string") throw new Error(result.error); // the queue refuses work once closing
     return result;
@@ -2668,6 +3025,7 @@ class ProjectIndexManager extends IndexContextBase {
       const existing = this.active;
       if (existing && normalizeForCompare(existing.rootReal) === normalizeForCompare(parsed.root) &&
           sameIdentity(rootInfo, existing.identity)) {
+        this.ensureWatcher(existing);
         const previousOptIn = Boolean(existing.embeddingsEnabled);
         const requestedOptIn = embeddings === undefined ? previousOptIn : Boolean(embeddings);
         const summary = await this.refreshContext(this.activeContext(), {
@@ -2683,31 +3041,38 @@ class ProjectIndexManager extends IndexContextBase {
         existing.rootSig = rootInfo;
         existing.summary = summary;
         existing.embeddingError = summary.embeddingError ?? null;
+        existing.watchedClean = false;
         return { text: this.formatStatus(await this.projectStatusObject()) };
       }
       const rootHash = canonicalRootHash(parsed.root);
       const dbPath = path.join(this.stateIndexBase, rootHash, "index.sqlite");
       const storedAllowLarge = allowLarge ? false : await this.readStoredLargeApproval(dbPath, parsed.root, rootHash);
-      let preScanned = null;
-      if (!allowLarge && !storedAllowLarge) {
-        this.assertOpen();
-        const scope = parentScope(this.trustedRoot, parsed.root);
-        const scan = scanSafeProjectFiles(parsed.root, {
-          limits: scanLimitsForApproval(this.limits, false),
-          excludeBase: this.stateIndexBase,
-          inherited: scope.rules,
-        });
-        const threshold = Number.isInteger(this.limits.LARGE_PROJECT_FILE_THRESHOLD)
-          ? this.limits.LARGE_PROJECT_FILE_THRESHOLD
-          : LARGE_PROJECT_FILE_THRESHOLD;
-        if (scan.files.length > threshold) {
-          return { error: largeProjectPauseMessage(this.limits) };
-        }
-        preScanned = { scan, scope };
-      }
       let db;
+      let candidateWatcher = null;
+      const previousWatcher = this.watcher;
       try {
         this.assertOpen();
+        candidateWatcher = this.startWatcher(parsed.root);
+        if (candidateWatcher) this.watcher = candidateWatcher;
+        let preScanned = null;
+        if (!allowLarge && !storedAllowLarge) {
+          const scope = parentScope(this.trustedRoot, parsed.root);
+          candidateWatcher?.markScanStart();
+          const scan = scanSafeProjectFiles(parsed.root, {
+            limits: scanLimitsForApproval(this.limits, false),
+            excludeBase: this.stateIndexBase,
+            inherited: scope.rules,
+          });
+          const threshold = Number.isInteger(this.limits.LARGE_PROJECT_FILE_THRESHOLD)
+            ? this.limits.LARGE_PROJECT_FILE_THRESHOLD
+            : LARGE_PROJECT_FILE_THRESHOLD;
+          if (scan.files.length > threshold) {
+            this.closeWatcher(candidateWatcher);
+            this.watcher = previousWatcher;
+            return { error: largeProjectPauseMessage(this.limits) };
+          }
+          preScanned = { scan, scope };
+        }
         db = await openDatabase(dbPath, { readOnly: false });
         if (reuseOnly && !metaMatchesRoot(readMeta(db), parsed.root, canonicalRootHash(parsed.root))) {
           throw new Error("it was built for a different folder. " +
@@ -2739,6 +3104,8 @@ class ProjectIndexManager extends IndexContextBase {
           old.vectors = null;
         }
         if (old) await this.releaseEmbedder();
+        if (previousWatcher) this.closeWatcher(previousWatcher);
+        this.watcher = candidateWatcher;
         this.active = {
           db,
           dbPath,
@@ -2752,13 +3119,18 @@ class ProjectIndexManager extends IndexContextBase {
           refreshedAt: this.now(),
           summary,
           embeddingError: summary.embeddingError ?? null,
+          watchedClean: false,
+          dataVersion: db.prepare("PRAGMA data_version").get().data_version,
         };
-        return { text: this.formatStatus(await this.projectStatusObject()) };
       } catch (err) {
+        if (candidateWatcher) this.closeWatcher(candidateWatcher);
+        this.watcher = previousWatcher;
         closeDb(db);
         if (!this.active) await this.releaseEmbedder();
         throw err;
       }
+      // Outside the rollback above: the switch is complete, so a status error must not close the new project.
+      return { text: this.formatStatus(await this.projectStatusObject()) };
     } catch (err) {
       return { error: err?.message || "could not activate project." };
     }
@@ -2799,6 +3171,7 @@ class ProjectIndexManager extends IndexContextBase {
         active.rootSig = rootInfo;
         active.summary = summary;
         active.embeddingError = summary.embeddingError ?? null;
+        active.watchedClean = false;
         return this.refreshResult(active);
       } catch (err) {
         return { error: err?.message || "could not refresh project index." };
@@ -2822,8 +3195,12 @@ class ProjectIndexManager extends IndexContextBase {
         closeDb(old.db);
         old.vectors = null;
         await this.releaseEmbedder();
+        this.closeWatcher();
+        this.watcher = null;
         return { text: "Project index deactivated. Disk cache kept." };
       }
+      this.closeWatcher();
+      this.watcher = null;
       await this.releaseEmbedder();
       return { text: "No active project." };
     });
@@ -2839,6 +3216,8 @@ class ProjectIndexManager extends IndexContextBase {
         closeDb(old.db);
         old.vectors = null;
       }
+      this.closeWatcher();
+      this.watcher = null;
       this.memorySymbols = null;
       try {
         await this.releaseEmbedder();
@@ -2926,10 +3305,11 @@ class ProjectIndexManager extends IndexContextBase {
           embeddingsRequested: Boolean(active.embeddingsEnabled),
           force: validated.refresh,
         });
+        const watchedClean = !refreshed && this.active?.watchedClean === true;
         const ctx = this.activeContext();
         const result = await this.querySemantic(ctx, validated);
         if (!result) return { error: "semantic_search failed." };
-        return result.error || refreshed ? result : { ...result, note: this.activeDriftNote(ctx) };
+        return result.error || refreshed || watchedClean ? result : { ...result, note: this.activeDriftNote(ctx) };
       } catch (err) {
         return { error: err?.message || "semantic_search failed." };
       }
@@ -2951,7 +3331,10 @@ class HelperIndex extends IndexContextBase {
       this.verifyRoot();
       const { ctx, error } = await this.readOnlyContext();
       if (!ctx) throw new Error(error || "Activate this workspace on a full hub connection first.");
-      return this.searchWithNote(ctx, tool, args, query => this.searchVectors(query), () => this.helperDriftNote(ctx));
+      const chunkRanges = tool === "hybrid_search";
+      return this.searchWithNote(ctx, tool, args,
+        (request, allowed) => this.searchVectors(request, { chunkRanges, allowed }),
+        freshPaths => this.helperDriftNote(ctx, freshPaths));
     };
     this.searchQueue = (this.searchQueue ?? Promise.resolve()).then(run, run);
     return this.searchQueue;
@@ -3084,12 +3467,14 @@ class HelperIndex extends IndexContextBase {
     const rows = maxDbFiles === null
       ? ctx.db.prepare("SELECT * FROM files WHERE symbols_state = 1").all()
       : ctx.db.prepare("SELECT * FROM files WHERE symbols_state = 1 LIMIT ?").all(maxDbFiles);
-    const symbols = ctx.db.prepare("SELECT * FROM symbols WHERE rel_path = ?");
     const maxSymbolRows = finiteLimit(this.limits.MAX_SYMBOL_QUERY_ROWS);
+    const symbols = ctx.db.prepare(maxSymbolRows === null
+      ? "SELECT * FROM symbols WHERE rel_path = ?"
+      : "SELECT * FROM symbols WHERE rel_path = ? LIMIT ?");
     let remaining = maxSymbolRows === null ? Infinity : maxSymbolRows;
     for (const row of rows) {
       if (remaining <= 0 || !isSafeRelativeFilePath(row.rel_path)) continue;
-      const stored = remaining === Infinity
+      const stored = maxSymbolRows === null
         ? symbols.all(row.rel_path)
         : symbols.all(row.rel_path, remaining + 1);
       if (stored.length > remaining) break;
@@ -3123,18 +3508,25 @@ class HelperIndex extends IndexContextBase {
   }
 
   /** Files a writer's parent ignore rules left out cannot be recognized here, so only admitted paths count. */
-  helperDriftNote(ctx) {
-    return this.driftNote(ctx, { admitted: this.admittedPaths(ctx) });
+  /** A helper cannot read ignore rules above its root, so when there are any it may only name indexed files. */
+  liveNameFilter(ctx) {
+    const admitted = this.admittedPaths(ctx);
+    const isAllowed = nameFilter(ctx.rootReal);
+    return admitted ? name => admitted.has(name) && isAllowed(name) : isAllowed;
+  }
+
+  helperDriftNote(ctx, freshPaths) {
+    return this.driftNote(ctx, { admitted: this.admittedPaths(ctx), freshPaths });
   }
 
   async semanticSearch(args) {
     return this.searchVectors(args, { withNote: true });
   }
 
-  async searchVectors(args, { withNote = false } = {}) {
+  async searchVectors(args, { withNote = false, chunkRanges = false, allowed = null } = {}) {
     try {
       this.verifyRoot();
-      const validated = validateSemanticArgs(args);
+      const validated = validateSemanticArgs(args, chunkRanges ? 100 : undefined);
       if (validated.error) return { error: validated.error };
       const opened = await this.readOnlyContext();
       if (opened.missing) {
@@ -3155,17 +3547,16 @@ class HelperIndex extends IndexContextBase {
       const embedder = await this.getEmbedder();
       const model = this.embeddingModel(embedder);
       const gaps = indexGaps(ctx.db, meta);
-      const result = await scoringSearch({
+      const result = await runFilteredSemantic(ctx, validated, {
         graph: loaded.graph ??= vectorGraph(ctx.db, loaded.items, projectFeatures(meta).hnsw, false),
         items: loaded.items,
-        query: validated.query,
         embedder,
         model,
         expectedModel,
-        rootReal: this.root,
-        limit: validated.limit,
         truncated: loaded.truncated || gaps.paths,
-        validateQueryVector: makeQueryValidator(this.limits),
+        limits: this.limits,
+        chunkRanges,
+        allowed,
       });
       if (!result) return { error: "semantic_search failed." };
       return withNote && !result.error
@@ -3196,10 +3587,6 @@ export function createHelperIndex(options = {}) {
   return new HelperIndex(options);
 }
 
-export { formatSemanticResult, formatStatusText };
-
-function formatStatusText(result) {
-  return result?.text ?? result?.error ?? "";
-}
+export { formatSemanticResult };
 
 export { scoringSearch };

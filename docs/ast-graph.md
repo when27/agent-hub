@@ -91,7 +91,7 @@ Chunks are AST-aligned places suitable for embeddings or context retrieval:
 #### `relations`
 
 ```js
-{ kind: "import" | "call" | "reference", target: "...", caller?: "...", line: 5, column: 12 }
+{ kind: "import" | "call" | "reference", target: "...", via?: "...", caller?: "...", line: 5, column: 12 }
 ```
 
 - `line`/`column` are 1-based locations of the module specifier/import target, call target
@@ -102,6 +102,8 @@ Chunks are AST-aligned places suitable for embeddings or context retrieval:
 - `call` covers function/method calls and constructor calls (`new Foo()` / Python `Class()`). For
   member calls the target is the called member name (`obj.method()` -> `"method"`). Static
   `require`/`import` calls emit `import`, not `call`.
+- `via` is set on calls and says what the call is made on: `""` for a bare call, `"this"` for `this`, `super`,
+  `self` and `cls`, the name for a plain receiver (`list.push()` -> `"list"`), and `"?"` for anything else.
 - `reference` covers identifier/type identifier uses that are not the callee of a call or a
   declaration binding. Local parameter uses may also appear; this is a lightweight lexical index,
   not full scope/type resolution.
@@ -141,17 +143,21 @@ const text = queryGraph(files, "find_callers", { symbol: "helper" });
 ```
 
 `files` uses the `AstIndex` output shape. Symbols need `name`, `kind`, `line`, optional `column`,
-optional `container`; relations need `kind`, `target`, `line`, optional `column`, optional `caller`.
-Inputs are sanitized defensively. No filesystem, network, or process access is used.
+optional `endLine`, optional `container`; relations need `kind`, `target`, `line`, optional `column`,
+optional `caller`. Relations may be the old array of objects or the compact
+`{ strings, tuples }` form stored by `project_index`; malformed relations are ignored without
+failing the query. Inputs are sanitized defensively. No filesystem, network, or process access is used.
+`buildGraph(files)` builds the reusable graph and `queryGraphOnGraph(graph, tool, args)` answers
+queries against it; `project_index` caches that graph on the connection's session.
 
 ### Tools
 
 | tool | required args | behavior |
 | --- | --- | --- |
-| `find_references` | `symbol`, optional `path` | Lists matching definitions and all call/reference sites targeting the symbol. `path` narrows ambiguous definitions to that file. |
-| `find_callers` | `symbol`, optional `path` | Lists matching definitions and call sites only, with caller names and resolved caller definition locations where available. |
-| `find_dependencies` | `path` or `symbol` | Lists import relations for the file (or defining file(s) of a symbol), resolving local imports. `depth` (default `1`) enables transitive file dependencies. (MCP tool requires `path` and bounds `depth` to 1–8.) |
-| `impact_analysis` | `symbol` or `path` | Symbol mode follows reverse call/reference edges transitively through callers. Path-only mode follows reverse local-import edges transitively. Both are depth-bounded and cycle-safe. (MCP bounds `depth` to 1–8, default 3.) |
+| `find_references` | `symbol`, optional `path` | Lists matching definitions and all call/reference sites targeting the symbol, grouped by file and caller. `path` narrows ambiguous definitions to that file. |
+| `find_callers` | `symbol`, optional `path` | Lists matching definitions and call sites only, grouped by file and caller. |
+| `find_dependencies` | `path` or `symbol` | Lists import relations for the file (or defining file(s) of a symbol), resolving local imports, one line per importer with local, external and unresolved imports. `depth` (default `1`) enables transitive file dependencies. (MCP tool requires `path` and bounds `depth` to 1–8.) |
+| `impact_analysis` | `symbol` or `path` | Symbol mode follows reverse call/reference edges transitively through callers, grouped by file and caller. Path-only mode follows reverse local-import edges transitively, one line per importer. Both are depth-bounded and cycle-safe. (MCP bounds `depth` to 1–8, default 3.) |
 
 Arguments:
 
@@ -179,23 +185,47 @@ Resolution is purely against the supplied `files` paths:
 
 ### Output format and disambiguation
 
-- Every result location is `path:line:column` when a column exists, otherwise `path:line`.
-- Definitions look like `src/utils.js:1:17 definition function helper`.
-- Call/reference lines look like
-  `src/app.js:5:10 call helper caller main (src/app.js:3:17)`.
-  `caller <module>` indicates top-level module code.
+- Headers name the tool, symbol and total result count when nonzero, for example
+  `find_callers helper: 2 calls` or `find_references helper: 2 references`.
+- Definition lines use `def path:line kind`; when there is more than one definition, the
+  qualified name is appended so it can be disambiguated (for example
+  `def src/a.js:10 method WorkerPool.run`).
+- Results are grouped by file. Each file heading is followed by indented caller lines:
+  `  <line>[,<line>...] [flags] <caller>`. Several sites in one caller share a line
+  (`  1301,1310 InMemorySymbolIndex.ensureFresh`). `<module>` marks top-level module code.
+- Short flags appear only where needed: `ref` for a reference site, `dN` for an impact depth
+  above 1, and `?` for an ambiguous target. When `?` appears, a trailing note explains
+  `? = ambiguous target`.
 - Multiple definitions with the same name produce an `ambiguous: N definitions; pass path to narrow`
-  header and definition lines for each qualified definition. Per-site resolution uses the defining
-  file, local import resolution, caller class containment, and qualified targets to qualify sites:
-  resolved sites can show `[target Class.method@path]`; unresolved ties show
-  `[ambiguous: ...]`.
-- Dependency lines:
-  `src/app.ts:1:10 import ./utils.js -> src/utils.ts (depth 1)`,
-  with `(external, depth N)` or `(unresolved local, depth N)` otherwise.
-- Impact lines carry `[impacted depth N]` (and `[impacted file path depth N]` for file mode).
-- Results are deterministically sorted. Footer notes in `[agent-hub: ...]` report limit/depth/search
-  truncation. Total output is capped at `GRAPH_LIMITS.MAX_OUTPUT_CHARS` (12000) with an
-  `output truncated` note.
+  header and definition lines with qualified names for each definition. Per-site resolution uses
+  the defining file, local import resolution, caller class containment, and qualified targets.
+  When definitions are ambiguous or the path had no definition, resolved sites end with
+  `-> Qualified@path`.
+- A symbol nested inside a function or method is normally private to its file. For another file's
+  use, non-nested candidates are preferred, but a nested candidate from a file the caller imports
+  stays in the candidate set next to the plain ones so scoring can decide; if scoring ties, the
+  result is ambiguous and lists both. If only nested candidates match and the caller imports
+  none of their files, they are kept as ambiguous (`?`), listed, and never expanded. Class/function
+  container names are resolved by declaration range.
+- The receiver limits what a call can reach. A bare `stop()` is never a method, `this.stop()` is never a plain
+  function, and `list.push()` is not a `push` function of the same file. Without a better candidate the call is
+  still listed, marked `?`.
+- A call on another object is also marked `?` when little more than the name speaks for it: `items.push()` for
+  `Queue.push`, because built-in objects have such a method too, `this.stop()` in a file that does not import the
+  class, `a.b.push()` for a plain function, or a function nested in another one. `queue.push()` is certain because
+  the variable is named after the class, and `pool.refreshPool()` when only one class has that method.
+- A plain reference (not a call) in a file that neither contains nor imports the candidate's file
+  is also ambiguous (`?`), because it is usually a local variable with the same name.
+- `impact_analysis` never expands through an ambiguous match. Ambiguous matches at depth 1 are
+  listed with `?`; deeper ambiguous matches are omitted and counted in one trailing note.
+- `find_dependencies` and file impact print one line per importer, listing resolved paths first,
+  then `external:` and `unresolved:`, with `dN` when depth is above 1. For resolved imports only the
+  line and resolved path are shown; external and unresolved imports keep the specifier. For example:
+  `src/app.ts: 1 src/utils.ts, 2 src/dir/index.ts; external: 3 react; unresolved: 4 ./missing`.
+  Depth 1 never adds a `depth limit 1 reached` note, whether supplied or defaulted.
+- Results are deterministically sorted. Footer notes in `[agent-hub: ...]` keep the counts left
+  out by limits, depth/search truncation and ambiguous omissions. Total output is capped at
+  `GRAPH_LIMITS.MAX_OUTPUT_CHARS` (12000) with an `output truncated` note.
 
 ### Example
 
@@ -217,17 +247,19 @@ const files = [
 ];
 
 console.log(queryGraph(files, "find_callers", { symbol: "helper" }));
-// find_callers helper
-// src/utils.js:1:17 definition function helper
-// src/app.js:3:10 call helper caller main (src/app.js:2:17)
+// find_callers helper: 1 call
+// def src/utils.js:1 function
+// src/app.js
+//   3 main
 
 console.log(queryGraph(files, "find_dependencies", { path: "src/app.js" }));
 // find_dependencies src/app.js
-// src/app.js:1:24 import ./utils -> src/utils.js (depth 1)
+// src/app.js: 1 src/utils.js
 
 console.log(queryGraph(files, "impact_analysis", { symbol: "helper" }));
 // impact_analysis helper
-// src/app.js:3:10 call helper caller main (src/app.js:2:17) [impacted depth 1]
+// src/app.js
+//   3 main
 ```
 
 ## Known limitations

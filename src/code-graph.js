@@ -1,5 +1,14 @@
 // Pure synchronous code-graph queries over pre-indexed files ({path, symbols, relations}).
 // No filesystem, network or process access: import resolution is done against the supplied file set.
+import { EventEmitter } from "node:events";
+import { Readable, Writable } from "node:stream";
+import {
+  checkAddressPathAgreement,
+  isTestFile,
+  parseAddress,
+  resolveAddressDeclaration,
+  suggestSymbols,
+} from "./symbol-map.js";
 
 export const GRAPH_LIMITS = Object.freeze({
   DEFAULT_LIMIT: 25,
@@ -14,6 +23,7 @@ export const GRAPH_LIMITS = Object.freeze({
   MAX_IMPACT_ENTRIES: 500,
 });
 
+const MAX_ADDRESS_LENGTH = GRAPH_LIMITS.MAX_PATH_LENGTH + 32; // "path:start-end"
 const QUERY_TOOLS = new Set(["find_references", "find_callers", "find_dependencies", "impact_analysis"]);
 const JS_RESOLUTION_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
@@ -92,7 +102,7 @@ function addPythonResolutionCandidates(candidates, base) {
   candidates.push(`${base}/__init__.pyi`);
 }
 
-function resolveLocalImport(importerPath, specifier, fileSet) {
+export function resolveLocalImport(importerPath, specifier, fileSet) {
   const raw = String(specifier ?? "").replace(/\\/g, "/").trim();
   if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) return null;
   const importerExtension = extnameGraph(importerPath).toLowerCase();
@@ -142,8 +152,15 @@ function cleanSymbol(raw, filePath) {
     column = parsedColumn;
   }
   const container = cleanGraphString(raw.container, GRAPH_LIMITS.MAX_NAME_LENGTH);
+  const rawEndLine = raw.endLine === undefined || raw.endLine === null ? undefined : Number(raw.endLine);
+  const endLine = Number.isInteger(rawEndLine) && rawEndLine >= line ? rawEndLine : undefined;
+  const startLine = Number.isInteger(raw.startLine) && raw.startLine >= 1 && raw.startLine < line ? raw.startLine : undefined;
   const qualified = container ? `${container}.${name}` : name;
-  return { filePath, name, kind, line, column, container: container || null, qualified };
+  return {
+    filePath, name, kind, line, column, container: container || null, qualified,
+    ...(endLine !== undefined ? { endLine } : {}),
+    ...(startLine !== undefined ? { startLine } : {}), // of its first decorator
+  };
 }
 
 function cleanRelation(raw, filePath) {
@@ -160,7 +177,45 @@ function cleanRelation(raw, filePath) {
     column = parsedColumn;
   }
   const caller = cleanGraphString(raw.caller, GRAPH_LIMITS.MAX_NAME_LENGTH);
-  return { filePath, kind: raw.kind, target, caller: caller || undefined, line, column };
+  const via = raw.via === "" ? "" : cleanGraphString(raw.via, GRAPH_LIMITS.MAX_NAME_LENGTH) || undefined;
+  return { filePath, kind: raw.kind, target, via, caller: caller || undefined, line, column };
+}
+
+function decodeCompactRelations(raw) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.strings) || !Array.isArray(raw.tuples)) return [];
+  const strings = raw.strings;
+  const tuples = raw.tuples;
+  const decoded = [];
+  const width = raw.width === 6 ? 6 : 5; // indexes written before calls carried a receiver have no width
+  for (let i = 0; i + width <= tuples.length; i += width) {
+    const kindIndex = tuples[i];
+    const targetIndex = tuples[i + 1];
+    const callerIndex = tuples[i + 2];
+    const line = tuples[i + 3];
+    const column = tuples[i + 4];
+    if (![kindIndex, targetIndex, callerIndex, line, column].every(Number.isInteger)) continue;
+    if (kindIndex < 0 || kindIndex >= strings.length || targetIndex < 0 || targetIndex >= strings.length) continue;
+    if (callerIndex < -1 || callerIndex >= strings.length || !Number.isInteger(line) || line < 1) continue;
+    if (column < 0 || !Number.isInteger(column)) continue;
+    const kind = strings[kindIndex];
+    const target = strings[targetIndex];
+    const caller = callerIndex >= 0 ? strings[callerIndex] : undefined;
+    if (typeof kind !== "string" || typeof target !== "string") continue;
+    if (caller !== undefined && typeof caller !== "string") continue;
+    decoded.push({
+      kind, target, line,
+      ...(column > 0 ? { column } : {}),
+      ...(caller !== undefined ? { caller } : {}),
+      ...(width === 6 && typeof strings[tuples[i + 5]] === "string" ? { via: strings[tuples[i + 5]] } : {}),
+    });
+  }
+  return decoded;
+}
+
+function normalizeRawRelations(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") return decodeCompactRelations(raw);
+  return [];
 }
 
 function pushMapValue(map, key, value) {
@@ -176,7 +231,7 @@ function targetKeyFor(target) {
 }
 
 function symbolIdentity(symbol) {
-  return `${symbol.filePath}\u0000${symbol.qualified}`;
+  return `${symbol.filePath}\u0000${symbol.qualified}\u0000${symbol.line}`;
 }
 
 function queryMatchesSymbol(symbol, query) {
@@ -197,7 +252,7 @@ function relationTargetMatchesQuery(target, query) {
   return targetKeyFor(target) === targetKeyFor(query);
 }
 
-function buildGraph(files) {
+export function buildGraph(files) {
   const fileMap = new Map();
   for (const rawFile of files) {
     if (!rawFile || typeof rawFile !== "object") continue;
@@ -214,11 +269,9 @@ function buildGraph(files) {
         if (symbol) file.symbols.push(symbol);
       }
     }
-    if (Array.isArray(rawFile.relations)) {
-      for (const rawRelation of rawFile.relations) {
-        const relation = cleanRelation(rawRelation, filePath);
-        if (relation) file.relations.push(relation);
-      }
+    for (const rawRelation of normalizeRawRelations(rawFile.relations)) {
+      const relation = cleanRelation(rawRelation, filePath);
+      if (relation) file.relations.push(relation);
     }
   }
 
@@ -240,6 +293,7 @@ function buildGraph(files) {
     importedPathsByFile: new Map(),
     resolutionCache: new Map(),
     callerCache: new Map(),
+    nestedCache: new Map(),
   };
 
   for (const filePath of filePaths) {
@@ -281,17 +335,9 @@ function buildGraph(files) {
     graph.importsByFile.set(filePath, imports);
     graph.importedPathsByFile.set(filePath, importedPaths);
 
-    for (const relation of file.relations) {
-      if (relation.kind === "import") continue;
-      const record = {
-        filePath,
-        kind: relation.kind,
-        target: relation.target,
-        caller: relation.caller,
-        line: relation.line,
-        column: relation.column,
-      };
-      if (relation.kind === "call") {
+    for (const record of file.relations) {
+      if (record.kind === "import") continue;
+      if (record.kind === "call") {
         graph.callRecords.push(record);
         pushMapValue(graph.callsByTargetKey, targetKeyFor(record.target), record);
       } else {
@@ -353,6 +399,30 @@ function resolveCallerSymbol(graph, record) {
   return result;
 }
 
+function isFileLocalNested(graph, symbol) {
+  if (!symbol.container) return false;
+  if (graph.nestedCache.has(symbol)) return graph.nestedCache.get(symbol);
+  const fileSymbols = graph.symbolsByFile.get(symbol.filePath) ?? [];
+  const candidates = fileSymbols.filter(item => item !== symbol && item.name === symbol.container);
+  let containerSymbol = null;
+  const containing = candidates.filter(item => item.line <= symbol.line &&
+    (item.endLine === undefined || symbol.line <= item.endLine));
+  if (containing.length) {
+    containing.sort((a, b) => b.line - a.line ||
+      ((b.endLine ?? b.line) - (a.endLine ?? a.line)) || a.kind.localeCompare(b.kind));
+    containerSymbol = containing[0];
+  } else {
+    const preceding = candidates.filter(item => item.line <= symbol.line);
+    if (preceding.length) {
+      preceding.sort((a, b) => b.line - a.line || a.kind.localeCompare(b.kind));
+      containerSymbol = preceding[0];
+    }
+  }
+  const nested = Boolean(containerSymbol && (containerSymbol.kind === "function" || containerSymbol.kind === "method"));
+  graph.nestedCache.set(symbol, nested);
+  return nested;
+}
+
 function dedupeSymbols(symbols) {
   const byIdentity = new Map();
   for (const symbol of symbols) {
@@ -362,23 +432,87 @@ function dedupeSymbols(symbols) {
   return [...byIdentity.values()];
 }
 
-function getCalleeCandidates(graph, target) {
+function getCalleeCandidates(graph, target, fromFilePath) {
   const last = targetKeyFor(target);
+  let candidates;
   if (target.includes(".")) {
     const qualified = graph.allSymbols.filter((symbol) =>
       target === symbol.qualified || target.endsWith(`.${symbol.qualified}`));
-    if (qualified.length) return qualified;
-    return graph.symbolsByName.get(last) ?? [];
+    candidates = qualified.length ? qualified : (graph.symbolsByName.get(last) ?? []);
+  } else {
+    candidates = graph.symbolsByName.get(target) ?? [];
   }
-  return graph.symbolsByName.get(target) ?? [];
+  const local = candidates.filter(symbol => symbol.filePath === fromFilePath);
+  const remote = candidates.filter(symbol => symbol.filePath !== fromFilePath);
+  const plainRemote = remote.filter(symbol => !isFileLocalNested(graph, symbol));
+  const nestedRemote = remote.filter(symbol => isFileLocalNested(graph, symbol));
+  const importedPaths = graph.importedPathsByFile.get(fromFilePath);
+  const importedNested = nestedRemote.filter(symbol => importedPaths?.has(symbol.filePath));
+  if (local.length) return { candidates: local.concat(plainRemote, importedNested), nestedOnly: false };
+  if (plainRemote.length || importedNested.length) {
+    return { candidates: plainRemote.concat(importedNested), nestedOnly: false };
+  }
+  if (nestedRemote.length) return { candidates: nestedRemote, nestedOnly: true };
+  return { candidates: [], nestedOnly: false };
+}
+
+const EXPORT_RECEIVERS = new Set(["exports", "module"]);
+const BUILT_INS = [
+  Array, String, Map, Set, Promise, RegExp, Date, Function, Object, Number, Buffer, URL, EventEmitter, Readable, Writable,
+  JSON, Math, console,
+];
+/** Method names of common built-in objects in JavaScript and Python: `items.push()` rarely means a project's own push. */
+const BUILT_IN_METHODS = new Set([
+  ...BUILT_INS.flatMap(item => [...Object.getOwnPropertyNames(item), ...Object.getOwnPropertyNames(item.prototype ?? {})]),
+  "append", "close", "copy", "count", "decode", "encode", "extend", "format", "index", "insert", "items", "lower", "readline",
+  "remove", "setdefault", "strip", "update", "upper",
+]);
+
+/** Whether a variable is named after a class, like `queue` or `jobQueue` for `Queue`. */
+function isNamedAfter(variable, className) {
+  const [a, b] = [variable.toLowerCase(), (className ?? "").toLowerCase()];
+  return a.length > 2 && b.length > 2 && (a.includes(b) || b.includes(a));
+}
+
+/**
+ * Whether a call, as written, can reach a declaration. "no": `go()` to a method, `this.go()` to a plain function, or
+ * `list.push()` to a plain `push` of the same file. "maybe": only the name speaks for it, because the file has no link
+ * to the declaration or built-in objects have a method of that name too. Relations without receiver data
+ * (references, older indexes) always fit.
+ */
+function callShapeFit(graph, record, symbol) {
+  const { via } = record;
+  if (via === undefined) return "yes";
+  const isSameFile = symbol.filePath === record.filePath;
+  const isLinked = isSameFile || Boolean(graph.importedPathsByFile.get(record.filePath)?.has(symbol.filePath));
+  const isLocal = isFileLocalNested(graph, symbol);
+  const isMethod = symbol.kind === "method";
+  const isMember = isMethod || (Boolean(symbol.container) && !isLocal); // also what a namespace or class holds
+  if (via === "") return isMethod || (isMember && !isSameFile) ? "no" : "yes";
+  if (isMember) {
+    const isSupported = via === "this" ? isLinked // its own class or one it may extend
+      : !BUILT_IN_METHODS.has(symbol.name) || isNamedAfter(via, symbol.container);
+    return isSupported ? "yes" : "maybe";
+  }
+  if (via === "this") return "no";
+  if (isLocal || via === "?") return "maybe";
+  if (isSameFile) return EXPORT_RECEIVERS.has(via) ? "yes" : "no";
+  return isLinked && !BUILT_IN_METHODS.has(symbol.name) ? "yes" : "maybe"; // `utils.go()` through a namespace import
 }
 
 function callResolutionFor(graph, record) {
   if (graph.resolutionCache.has(record)) return graph.resolutionCache.get(record);
-  const candidates = dedupeSymbols(getCalleeCandidates(graph, record.target));
+  const { candidates: rawCandidates, nestedOnly } = getCalleeCandidates(graph, record.target, record.filePath);
+  const named = dedupeSymbols(rawCandidates);
+  const byFit = Object.groupBy(named, symbol => callShapeFit(graph, record, symbol));
+  const candidates = byFit.yes ?? byFit.maybe ?? named;
+  // Only the name matches: kept, but marked as a guess.
+  const nameOnly = nestedOnly || !byFit.yes;
   let result;
   if (!candidates.length) {
     result = { status: "none", symbols: [] };
+  } else if (nameOnly) {
+    result = { status: "ambiguous", symbols: candidates, nameOnly };
   } else if (candidates.length === 1) {
     result = { status: "unique", symbols: candidates };
   } else {
@@ -391,6 +525,7 @@ function callResolutionFor(graph, record) {
       if (record.target.includes(".") && (record.target === symbol.qualified || record.target.endsWith(`.${symbol.qualified}`))) {
         score += 4;
       }
+      if (record.via && record.via === symbol.container) score += 4;
       if (callerSymbol && symbol.container) {
         if (callerSymbol.container === symbol.container) score += 2;
         if (callerSymbol.qualified.startsWith(`${symbol.container}.`)) score += 1;
@@ -400,18 +535,32 @@ function callResolutionFor(graph, record) {
     const maxScore = Math.max(...scored.map((item) => item.score));
     if (maxScore > 0) {
       const top = scored.filter((item) => item.score === maxScore).map((item) => item.symbol);
-      result = top.length === 1
-        ? { status: "unique", symbols: top }
-        : { status: "ambiguous", symbols: top };
+      result = { status: top.length === 1 ? "unique" : "ambiguous", symbols: top };
     } else {
       result = { status: "ambiguous", symbols: candidates };
     }
+  }
+  if (result.status !== "none" && record.kind === "reference" && result.symbols.length) {
+    const importedPaths = graph.importedPathsByFile.get(record.filePath);
+    const hasAffinity = symbol => symbol.filePath === record.filePath ||
+      Boolean(importedPaths && importedPaths.has(symbol.filePath));
+    if (!result.symbols.some(hasAffinity)) result = { status: "ambiguous", symbols: result.symbols };
   }
   graph.resolutionCache.set(record, result);
   return result;
 }
 
-function findDefinitionMatches(graph, query, pathFilter) {
+function findDefinitionMatches(graph, query, pathFilter, targetSymbol = null) {
+  if (targetSymbol) {
+    return {
+      matches: [targetSymbol],
+      selected: [targetSymbol],
+      identities: [targetSymbol],
+      identitySet: new Set([symbolIdentity(targetSymbol)]),
+      usedPathFilter: false,
+      pathHadNoDefinition: false,
+    };
+  }
   const matches = graph.allSymbols.filter((symbol) => queryMatchesSymbol(symbol, query));
   let selected = matches;
   let usedPathFilter = false;
@@ -448,7 +597,7 @@ function resolveRelationForSelection(graph, record, defs, query) {
     }
     const matching = resolution.symbols.filter((symbol) => defs.identitySet.has(symbolIdentity(symbol)));
     if (!matching.length) return { include: false };
-    const ambiguous = resolution.status === "ambiguous" && resolution.symbols.length > 1;
+    const ambiguous = resolution.status === "ambiguous";
     return {
       include: true,
       resolution,
@@ -479,40 +628,20 @@ function resolveRelationForSelection(graph, record, defs, query) {
   return { include: false };
 }
 
-function formatLocation(filePath, line, column) {
+function formatLineLocation(filePath, line) {
   const pathText = cleanDisplay(filePath, GRAPH_LIMITS.MAX_PATH_LENGTH);
   const lineNumber = Number.isInteger(line) && line >= 1 ? line : 1;
-  if (Number.isInteger(column) && column >= 1) return `${pathText}:${lineNumber}:${column}`;
   return `${pathText}:${lineNumber}`;
 }
 
-function formatLocationPathless(symbol) {
-  return formatLocation(symbol.filePath, symbol.line, symbol.column);
-}
-
-function callerLabelFor(graph, record) {
+function callerDisplayFor(graph, record) {
   const callerSymbol = resolveCallerSymbol(graph, record);
-  if (callerSymbol) {
-    return `caller ${callerSymbol.qualified} (${formatLocationPathless(callerSymbol)})`;
-  }
-  if (record.caller) return `caller ${record.caller}`;
-  return "caller <module>";
+  if (callerSymbol) return cleanDisplay(callerSymbol.qualified, GRAPH_LIMITS.MAX_NAME_LENGTH);
+  if (record.caller) return cleanDisplay(record.caller, GRAPH_LIMITS.MAX_NAME_LENGTH);
+  return "<module>";
 }
 
-function relationMatchSuffix(match, showTargetQualifier) {
-  if (match.ambiguous) {
-    const candidates = (match.candidates?.length ? match.candidates : [match.targetSymbol].filter(Boolean))
-      .slice(0, 3)
-      .map((symbol) => `${symbol.qualified}@${symbol.filePath}`);
-    return candidates.length ? ` [ambiguous: ${candidates.join(", ")}]` : " [ambiguous]";
-  }
-  if (showTargetQualifier && match.targetSymbol) {
-    return ` [target ${match.targetSymbol.qualified}@${match.targetSymbol.filePath}]`;
-  }
-  return "";
-}
-
-function definitionLines(definitions) {
+function definitionLines(definitions, showQualified = false) {
   const lines = [];
   const seen = new Set();
   for (const symbol of definitions) {
@@ -523,14 +652,67 @@ function definitionLines(definitions) {
       lines.push(`[agent-hub: more definitions not shown]`);
       break;
     }
-    lines.push(`${formatLocationPathless(symbol)} definition ${symbol.kind} ${symbol.qualified}`);
+    lines.push(`def ${formatLineLocation(symbol.filePath, symbol.line)} ${symbol.kind}` +
+      (showQualified ? ` ${symbol.qualified}` : ""));
   }
   return lines;
 }
 
-function formatRelationSite(graph, record, match, showTargetQualifier) {
-  return `${formatLocation(record.filePath, record.line, record.column)} ${record.kind} ${record.target} ` +
-    `${callerLabelFor(graph, record)}${relationMatchSuffix(match, showTargetQualifier)}`;
+function relationItem(graph, record, match, showTargetQualifier) {
+  let targetSuffix = "";
+  if (!match.ambiguous && showTargetQualifier && match.targetSymbol) {
+    targetSuffix = `-> ${cleanDisplay(match.targetSymbol.qualified, GRAPH_LIMITS.MAX_NAME_LENGTH)}` +
+      `@${cleanDisplay(match.targetSymbol.filePath, GRAPH_LIMITS.MAX_PATH_LENGTH)}`;
+  }
+  return {
+    record,
+    caller: callerDisplayFor(graph, record),
+    ambiguous: Boolean(match.ambiguous),
+    depth: 0,
+    targetSuffix,
+  };
+}
+
+function appendGroupedSites(lines, items) {
+  const files = new Map();
+  let hasAmbiguous = false;
+  for (const item of items) {
+    const record = item.record;
+    const file = cleanDisplay(record.filePath, GRAPH_LIMITS.MAX_PATH_LENGTH);
+    const flags = [];
+    if (record.kind === "reference") flags.push("ref");
+    if (item.depth > 1) flags.push(`d${item.depth}`);
+    if (item.ambiguous) {
+      flags.push("?");
+      hasAmbiguous = true;
+    }
+    const suffix = item.targetSuffix ?? "";
+    const key = `${item.caller}\u0000${flags.join(" ")}\u0000${suffix}`;
+    let fileGroups = files.get(file);
+    if (!fileGroups) files.set(file, fileGroups = new Map());
+    let group = fileGroups.get(key);
+    if (!group) {
+      group = { caller: item.caller, flags, suffix, lines: new Set() };
+      fileGroups.set(key, group);
+    }
+    group.lines.add(record.line);
+  }
+  const sortedFiles = [...files].sort((a, b) => a[0].localeCompare(b[0]));
+  for (const [file, groups] of sortedFiles) {
+    lines.push(file);
+    const sortedGroups = [...groups.values()].sort((a, b) =>
+      Math.min(...a.lines) - Math.min(...b.lines) ||
+      a.caller.localeCompare(b.caller) ||
+      a.flags.join(" ").localeCompare(b.flags.join(" ")) ||
+      a.suffix.localeCompare(b.suffix));
+    for (const group of sortedGroups) {
+      const siteText = [...group.lines].sort((a, b) => a - b).join(",");
+      const flagText = group.flags.length ? " " + group.flags.join(" ") : "";
+      const suffixText = group.suffix ? " " + group.suffix : "";
+      lines.push(`  ${siteText}${flagText} ${group.caller}${suffixText}`);
+    }
+  }
+  return hasAmbiguous;
 }
 
 function formatNotes(notes) {
@@ -558,22 +740,14 @@ function capOutput(lines, maxChars = GRAPH_LIMITS.MAX_OUTPUT_CHARS) {
   return `${output}${suffix}`;
 }
 
-function runFindReferences(graph, symbol, pathArg, limit) {
-  const defs = findDefinitionMatches(graph, symbol, pathArg);
-  const lines = [];
-  let header = `find_references ${symbol}`;
-  if (pathArg) header += ` in ${pathArg}`;
-  if (defs.identities.length === 0) header += " (no definition found)";
-  else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
-  lines.push(header);
-  if (defs.pathHadNoDefinition) {
-    lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
-  }
-  for (const line of definitionLines(defs.selected)) lines.push(line);
-
+function runFindReferences(graph, symbol, pathArg, limit, { skipTests = false, targetSymbol = null } = {}) {
+  const defs = findDefinitionMatches(graph, symbol, pathArg, targetSymbol);
+  const displayName = targetSymbol ? targetSymbol.qualified : symbol;
+  const displayPath = targetSymbol ? targetSymbol.filePath : pathArg;
   const matches = [];
   for (const record of graph.usageRecords) {
-    const match = resolveRelationForSelection(graph, record, defs, symbol);
+    if (skipTests && isTestFile(record.filePath)) continue;
+    const match = resolveRelationForSelection(graph, record, defs, displayName);
     if (match.include) matches.push({ record, match });
   }
   matches.sort((a, b) =>
@@ -584,36 +758,102 @@ function runFindReferences(graph, symbol, pathArg, limit) {
     a.record.target.localeCompare(b.record.target));
   const total = matches.length;
   const selected = matches.slice(0, limit);
-  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
-  for (const item of selected) {
-    lines.push(formatRelationSite(graph, item.record, item.match, showTargetQualifier));
-  }
-  if (!total) lines.push(`No references found for "${symbol}".`);
-  const notes = [];
-  if (total > selected.length) notes.push(`showing ${selected.length} of ${total} references (limit ${limit})`);
-  const noteLine = formatNotes(notes);
-  if (noteLine) lines.push(noteLine);
-  return capOutput(lines);
-}
-
-function runFindCallers(graph, symbol, pathArg, limit) {
-  const defs = findDefinitionMatches(graph, symbol, pathArg);
   const lines = [];
-  let header = `find_callers ${symbol}`;
-  if (pathArg) header += ` in ${pathArg}`;
+  let header = `find_references ${displayName}`;
+  if (displayPath) header += ` in ${displayPath}`;
+  if (total) header += `: ${total} ${total === 1 ? "reference" : "references"}`;
   if (defs.identities.length === 0) header += " (no definition found)";
   else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
   lines.push(header);
   if (defs.pathHadNoDefinition) {
     lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
   }
-  for (const line of definitionLines(defs.selected)) lines.push(line);
-
-  const matches = [];
-  for (const record of graph.callRecords) {
-    const match = resolveRelationForSelection(graph, record, defs, symbol);
-    if (match.include) matches.push({ record, match });
+  for (const line of definitionLines(defs.selected, defs.identities.length > 1)) lines.push(line);
+  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
+  const hasAmbiguous = appendGroupedSites(lines,
+    selected.map(item => relationItem(graph, item.record, item.match, showTargetQualifier)));
+  if (!total) {
+    lines.push(`No references found for "${displayName}".`);
+    if (defs.identities.length === 0) {
+      const suggestions = suggestSymbols(graph.allSymbols, symbol, 3);
+      if (suggestions.length) lines.push(`Did you mean: ${suggestions.join(", ")}`);
+    }
   }
+  const notes = [];
+  if (total > selected.length) notes.push(`showing ${selected.length} of ${total} references (limit ${limit})`);
+  if (hasAmbiguous) notes.push("? = ambiguous target");
+  const noteLine = formatNotes(notes);
+  if (noteLine) lines.push(noteLine);
+  return capOutput(lines);
+}
+
+function findMatchingCallRecords(graph, defs, displayName, { skipTests = false, excludeTargetId = null } = {}) {
+  const matches = [];
+  const names = new Set(defs.identities.map(symbol => targetKeyFor(symbol.name)));
+  const records = names.size === 1 ? graph.callsByTargetKey.get([...names][0]) ?? [] : graph.callRecords;
+  for (const record of records) {
+    if (skipTests && isTestFile(record.filePath)) continue;
+    const match = resolveRelationForSelection(graph, record, defs, displayName);
+    if (!match.include) continue;
+    const callerSym = resolveCallerSymbol(graph, record);
+    if (excludeTargetId && callerSym && symbolIdentity(callerSym) === excludeTargetId) continue;
+    matches.push({ record, match, callerSym });
+  }
+  return matches;
+}
+
+function collectGroupedCallers(graph, defs, displayName, { excludeTargetId = null } = {}) {
+  const callersMap = new Map();
+  const testFiles = new Set();
+  let testSiteCount = 0;
+  for (const { record, match, callerSym } of findMatchingCallRecords(graph, defs, displayName, { excludeTargetId })) {
+    if (isTestFile(record.filePath)) {
+      testSiteCount++;
+      testFiles.add(record.filePath);
+      continue;
+    }
+    const key = callerSym ? symbolIdentity(callerSym) : `${record.filePath}\u0000<module>`;
+    let entry = callersMap.get(key);
+    if (!entry) {
+      entry = {
+        callerSym,
+        filePath: record.filePath,
+        callerName: callerDisplayFor(graph, record),
+        ambiguous: Boolean(match.ambiguous),
+        lines: new Set(),
+      };
+      callersMap.set(key, entry);
+    } else if (match.ambiguous) {
+      entry.ambiguous = true;
+    }
+    entry.lines.add(record.line);
+  }
+  const callers = [...callersMap.values()]
+    .map(c => ({ ...c, lines: [...c.lines].sort((a, b) => a - b) }))
+    .sort((a, b) => a.filePath.localeCompare(b.filePath) || (a.lines[0] ?? 0) - (b.lines[0] ?? 0));
+  return { callers, testFileCount: testFiles.size, testSiteCount };
+}
+
+/** Calls to a name that no longer resolve to anything but, at best, an unrelated declaration of the same name. */
+export function unresolvedCallsTo(graph, name) {
+  return (graph.callsByTargetKey.get(targetKeyFor(name)) ?? []).filter(record => {
+    const resolution = callResolutionFor(graph, record);
+    return resolution.status === "none" || resolution.nameOnly;
+  });
+}
+
+/** Collect callers and test call counts for a resolved target symbol, using the same resolution as find_callers and symbol_context. */
+export function collectCallersForTarget(graph, targetSymbol) {
+  const targetId = symbolIdentity(targetSymbol);
+  const defs = findDefinitionMatches(graph, targetSymbol.qualified, targetSymbol.filePath, targetSymbol);
+  return collectGroupedCallers(graph, defs, targetSymbol.qualified, { excludeTargetId: targetId });
+}
+
+function runFindCallers(graph, symbol, pathArg, limit, { skipTests = false, targetSymbol = null } = {}) {
+  const defs = findDefinitionMatches(graph, symbol, pathArg, targetSymbol);
+  const displayName = targetSymbol ? targetSymbol.qualified : symbol;
+  const displayPath = targetSymbol ? targetSymbol.filePath : pathArg;
+  const matches = findMatchingCallRecords(graph, defs, displayName, { skipTests });
   matches.sort((a, b) =>
     a.record.filePath.localeCompare(b.record.filePath) ||
     a.record.line - b.record.line ||
@@ -621,13 +861,30 @@ function runFindCallers(graph, symbol, pathArg, limit) {
     a.record.target.localeCompare(b.record.target));
   const total = matches.length;
   const selected = matches.slice(0, limit);
-  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
-  for (const item of selected) {
-    lines.push(formatRelationSite(graph, item.record, item.match, showTargetQualifier));
+  const lines = [];
+  let header = `find_callers ${displayName}`;
+  if (displayPath) header += ` in ${displayPath}`;
+  if (total) header += `: ${total} ${total === 1 ? "call" : "calls"}`;
+  if (defs.identities.length === 0) header += " (no definition found)";
+  else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
+  lines.push(header);
+  if (defs.pathHadNoDefinition) {
+    lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
   }
-  if (!total) lines.push(`No callers found for "${symbol}".`);
+  for (const line of definitionLines(defs.selected, defs.identities.length > 1)) lines.push(line);
+  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
+  const hasAmbiguous = appendGroupedSites(lines,
+    selected.map(item => relationItem(graph, item.record, item.match, showTargetQualifier)));
+  if (!total) {
+    lines.push(`No callers found for "${displayName}".`);
+    if (defs.identities.length === 0) {
+      const suggestions = suggestSymbols(graph.allSymbols, symbol, 3);
+      if (suggestions.length) lines.push(`Did you mean: ${suggestions.join(", ")}`);
+    }
+  }
   const notes = [];
   if (total > selected.length) notes.push(`showing ${selected.length} of ${total} callers (limit ${limit})`);
+  if (hasAmbiguous) notes.push("? = ambiguous target");
   const noteLine = formatNotes(notes);
   if (noteLine) lines.push(noteLine);
   return capOutput(lines);
@@ -704,7 +961,7 @@ function runFindDependencies(graph, symbol, pathArg, depth, limit) {
     lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
   }
   if (defs) {
-    for (const line of definitionLines(defs.selected)) lines.push(line);
+    for (const line of definitionLines(defs.selected, defs.identities.length > 1)) lines.push(line);
   }
   if (!targetFiles.length) {
     lines.push(`No dependencies found for ${headerLabel}.`);
@@ -718,20 +975,37 @@ function runFindDependencies(graph, symbol, pathArg, depth, limit) {
   const { entries, depthLimited, searchTruncated } = collectDependencyEntries(graph, targetFiles, depth);
   const total = entries.length;
   const selected = entries.slice(0, limit);
+  const groups = new Map();
   for (const entry of selected) {
-    const location = formatLocation(entry.importerPath, entry.relation.line, entry.relation.column);
-    if (entry.resolved) {
-      lines.push(`${location} import ${entry.target} -> ${entry.resolved} (depth ${entry.depth})`);
-    } else if (entry.localSpecifier) {
-      lines.push(`${location} import ${entry.target} (unresolved local, depth ${entry.depth})`);
-    } else {
-      lines.push(`${location} import ${entry.target} (external, depth ${entry.depth})`);
+    const importer = cleanDisplay(entry.importerPath, GRAPH_LIMITS.MAX_PATH_LENGTH);
+    const key = `${importer}\u0000${entry.depth}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { importer, depth: entry.depth, local: [], external: [], unresolved: [] };
+      groups.set(key, group);
     }
+    const line = String(entry.relation.line);
+    if (entry.resolved) {
+      group.local.push(`${line} ${entry.resolved}`);
+    } else if (entry.localSpecifier) {
+      group.unresolved.push(`${line} ${entry.target}`);
+    } else {
+      group.external.push(`${line} ${entry.target}`);
+    }
+  }
+  for (const group of [...groups.values()].sort((a, b) =>
+    a.depth - b.depth || a.importer.localeCompare(b.importer))) {
+    const parts = [];
+    if (group.local.length) parts.push(group.local.join(", "));
+    if (group.external.length) parts.push(`external: ${group.external.join(", ")}`);
+    if (group.unresolved.length) parts.push(`unresolved: ${group.unresolved.join(", ")}`);
+    const depthMark = group.depth > 1 ? ` d${group.depth}` : "";
+    lines.push(`${group.importer}${depthMark}: ${parts.join("; ")}`);
   }
   if (!total) lines.push(`No dependencies found for ${headerLabel}.`);
   const notes = [];
   if (searchTruncated) notes.push("dependency search truncated");
-  if (depthLimited) notes.push(`depth limit ${depth} reached`);
+  if (depthLimited && depth !== 1) notes.push(`depth limit ${depth} reached`);
   if (total > selected.length) notes.push(`showing ${selected.length} of ${total} dependencies (limit ${limit})`);
   const noteLine = formatNotes(notes);
   if (noteLine) lines.push(noteLine);
@@ -777,7 +1051,7 @@ function relationMatchForNode(graph, record, node) {
     }
     return {
       include: true,
-      ambiguous: resolution.status === "ambiguous" && resolution.symbols.length > 1,
+      ambiguous: resolution.status === "ambiguous",
     };
   }
   if (node.type === "query") {
@@ -785,7 +1059,7 @@ function relationMatchForNode(graph, record, node) {
       resolution.symbols.some((symbol) => queryMatchesSymbol(symbol, node.qualified));
     return {
       include,
-      ambiguous: include && resolution.status === "ambiguous" && resolution.symbols.length > 1,
+      ambiguous: include && resolution.status === "ambiguous",
     };
   }
   const matchesPseudo = record.filePath === node.filePath &&
@@ -796,12 +1070,25 @@ function relationMatchForNode(graph, record, node) {
   };
 }
 
-function collectSymbolImpactEntries(graph, rootNodes, depth, pathArg, symbol) {
+function collectSymbolImpactEntries(graph, rootNodes, depth, skipTests = false) {
   const entries = [];
+  const entriesByKey = new Map();
   let searchTruncated = false;
   let depthLimited = false;
-  const visited = new Set(rootNodes.map((node) => node.key));
+  let ambiguousOmitted = 0;
+  const discoveredDepth = new Map(rootNodes.map((node) => [node.key, 0]));
   const queue = rootNodes.map((node) => ({ ...node, depth: 0 }));
+  const addEntry = (entry, site) => {
+    const key = `${entry.callerNode.key}\u0000${entry.depth}`;
+    let existing = entriesByKey.get(key);
+    if (!existing) {
+      existing = { ...entry, sites: [] };
+      entriesByKey.set(key, existing);
+      entries.push(existing);
+    }
+    existing.sites.push(site);
+    return existing;
+  };
   while (queue.length) {
     const node = queue.shift();
     if (node.depth >= depth) {
@@ -810,32 +1097,56 @@ function collectSymbolImpactEntries(graph, rootNodes, depth, pathArg, symbol) {
     }
     const records = graph.usagesByTargetKey.get(node.name) ?? [];
     for (const record of records) {
+      if (skipTests && isTestFile(record.filePath)) continue;
       const match = relationMatchForNode(graph, record, node);
       if (!match.include) continue;
       const callerSymbol = resolveCallerSymbol(graph, record);
       const callerNode = callerNodeForRecord(record, callerSymbol);
-      if (callerNode.key === node.key || visited.has(callerNode.key)) continue;
-      if (entries.length >= GRAPH_LIMITS.MAX_IMPACT_ENTRIES) {
+      if (callerNode.key === node.key) continue;
+      const nextDepth = node.depth + 1;
+      if (match.ambiguous) {
+        if (nextDepth > 1) {
+          ambiguousOmitted += 1;
+          continue;
+        }
+        const key = `${callerNode.key}\u0000${nextDepth}`;
+        if (!entriesByKey.has(key) && entries.length >= GRAPH_LIMITS.MAX_IMPACT_ENTRIES) {
+          searchTruncated = true;
+          break;
+        }
+        addEntry({
+          depth: nextDepth,
+          record,
+          callerNode,
+          callerSymbol,
+          targetNode: node,
+        }, { record, ambiguous: true });
+        continue;
+      }
+      const seenDepth = discoveredDepth.get(callerNode.key);
+      if (seenDepth !== undefined && seenDepth !== nextDepth) continue;
+      const entryKey = `${callerNode.key}\u0000${nextDepth}`;
+      if (!entriesByKey.has(entryKey) && entries.length >= GRAPH_LIMITS.MAX_IMPACT_ENTRIES) {
         searchTruncated = true;
         break;
       }
-      visited.add(callerNode.key);
-      const nextDepth = node.depth + 1;
-      entries.push({
+      if (seenDepth === undefined) {
+        discoveredDepth.set(callerNode.key, nextDepth);
+        if (callerNode.type !== "module") {
+          if (nextDepth < depth) {
+            queue.push({ ...callerNode, depth: nextDepth });
+          } else if ((graph.usagesByTargetKey.get(callerNode.name)?.length ?? 0) > 0) {
+            depthLimited = true;
+          }
+        }
+      }
+      addEntry({
         depth: nextDepth,
         record,
         callerNode,
         callerSymbol,
         targetNode: node,
-        ambiguous: match.ambiguous,
-      });
-      if (callerNode.type !== "module") {
-        if (nextDepth < depth) {
-          queue.push({ ...callerNode, depth: nextDepth });
-        } else if ((graph.usagesByTargetKey.get(callerNode.name)?.length ?? 0) > 0) {
-          depthLimited = true;
-        }
-      }
+      }, { record, ambiguous: match.ambiguous });
     }
     if (searchTruncated) break;
   }
@@ -846,14 +1157,16 @@ function collectSymbolImpactEntries(graph, rootNodes, depth, pathArg, symbol) {
     (a.record.column ?? 0) - (b.record.column ?? 0) ||
     a.record.kind.localeCompare(b.record.kind) ||
     a.record.target.localeCompare(b.record.target));
-  return { entries, searchTruncated, depthLimited };
+  return { entries, searchTruncated, depthLimited, ambiguousOmitted };
 }
 
-function runSymbolImpact(graph, symbol, pathArg, depth, limit) {
-  const defs = findDefinitionMatches(graph, symbol, pathArg);
+function runSymbolImpact(graph, symbol, pathArg, depth, limit, { skipTests = false, targetSymbol = null } = {}) {
+  const defs = findDefinitionMatches(graph, symbol, pathArg, targetSymbol);
+  const displayName = targetSymbol ? targetSymbol.qualified : symbol;
+  const displayPath = targetSymbol ? targetSymbol.filePath : pathArg;
   const lines = [];
-  let header = `impact_analysis ${symbol}`;
-  if (pathArg) header += ` in ${pathArg}`;
+  let header = `impact_analysis ${displayName}`;
+  if (displayPath) header += ` in ${displayPath}`;
   if (defs.identities.length === 0) header += " (no definition found)";
   else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
   lines.push(header);
@@ -861,7 +1174,7 @@ function runSymbolImpact(graph, symbol, pathArg, depth, limit) {
     lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
   }
   if (defs.identities.length > 1) {
-    for (const line of definitionLines(defs.selected)) lines.push(line);
+    for (const line of definitionLines(defs.selected, true)) lines.push(line);
   }
 
   let rootNodes;
@@ -886,33 +1199,49 @@ function runSymbolImpact(graph, symbol, pathArg, depth, limit) {
   }
 
   if (depth === 0) {
-    lines.push(`No impacted dependents found for "${symbol}" (depth 0).`);
+    lines.push(`No impacted dependents found for "${displayName}" (depth 0).`);
     return capOutput(lines);
   }
 
-  const { entries, searchTruncated, depthLimited } = collectSymbolImpactEntries(graph, rootNodes, depth, pathArg, symbol);
+  const { entries, searchTruncated, depthLimited, ambiguousOmitted } =
+    collectSymbolImpactEntries(graph, rootNodes, depth, skipTests);
   const total = entries.length;
   const selected = entries.slice(0, limit);
+  const items = [];
   for (const entry of selected) {
-    const record = entry.record;
-    const location = formatLocation(record.filePath, record.line, record.column);
-    const callerLabel = entry.callerSymbol
-      ? `caller ${entry.callerSymbol.qualified} (${formatLocationPathless(entry.callerSymbol)})`
-      : (record.caller ? `caller ${record.caller}` : "caller <module>");
-    const suffix = entry.ambiguous ? " [ambiguous]" : "";
-    lines.push(`${location} ${record.kind} ${record.target} ${callerLabel} [impacted depth ${entry.depth}]${suffix}`);
+    const caller = entry.callerSymbol
+      ? cleanDisplay(entry.callerSymbol.qualified, GRAPH_LIMITS.MAX_NAME_LENGTH)
+      : (entry.sites[0].record.caller
+        ? cleanDisplay(entry.sites[0].record.caller, GRAPH_LIMITS.MAX_NAME_LENGTH) : "<module>");
+    for (const site of entry.sites) {
+      items.push({
+        record: site.record,
+        caller,
+        ambiguous: site.ambiguous,
+        depth: entry.depth,
+      });
+    }
   }
-  if (!total) lines.push(`No impacted dependents found for "${symbol}".`);
+  const hasAmbiguous = appendGroupedSites(lines, items);
+  if (!total) {
+    lines.push(`No impacted dependents found for "${displayName}".`);
+    if (defs.identities.length === 0) {
+      const suggestions = suggestSymbols(graph.allSymbols, symbol, 3);
+      if (suggestions.length) lines.push(`Did you mean: ${suggestions.join(", ")}`);
+    }
+  }
   const notes = [];
   if (searchTruncated) notes.push("impact search truncated");
   if (depthLimited) notes.push(`depth limit ${depth} reached`);
+  if (ambiguousOmitted) notes.push(`${ambiguousOmitted} ambiguous ${ambiguousOmitted === 1 ? "match" : "matches"} left out`);
   if (total > selected.length) notes.push(`showing ${selected.length} of ${total} impacts (limit ${limit})`);
+  if (hasAmbiguous) notes.push("? = ambiguous target");
   const noteLine = formatNotes(notes);
   if (noteLine) lines.push(noteLine);
   return capOutput(lines);
 }
 
-function runFileImpact(graph, pathArg, depth, limit) {
+function runFileImpact(graph, pathArg, depth, limit, skipTests = false) {
   if (!graph.fileMap.has(pathArg)) return `File not found in graph: ${pathArg}.`;
   const lines = [`impact_analysis ${pathArg}`];
   if (depth === 0) {
@@ -933,6 +1262,7 @@ function runFileImpact(graph, pathArg, depth, limit) {
     const nextDepth = current.depth + 1;
     const edges = graph.reverseImports.get(current.filePath) ?? [];
     for (const edge of edges) {
+      if (skipTests && isTestFile(edge.importerPath)) continue;
       if (entries.length >= GRAPH_LIMITS.MAX_IMPACT_ENTRIES) {
         searchTruncated = true;
         break;
@@ -956,16 +1286,21 @@ function runFileImpact(graph, pathArg, depth, limit) {
     (a.edge.relation.column ?? 0) - (b.edge.relation.column ?? 0));
   const total = entries.length;
   const selected = entries.slice(0, limit);
+  const groups = new Map();
   for (const entry of selected) {
-    const location = formatLocation(
-      entry.edge.importerPath,
-      entry.edge.relation.line,
-      entry.edge.relation.column,
-    );
-    lines.push(
-      `${location} import ${entry.edge.target} -> ${entry.edge.resolved} ` +
-      `[impacted file ${entry.importerPath} depth ${entry.depth}]`,
-    );
+    const importer = cleanDisplay(entry.importerPath, GRAPH_LIMITS.MAX_PATH_LENGTH);
+    const key = `${importer}\u0000${entry.depth}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { importer, depth: entry.depth, sites: [] };
+      groups.set(key, group);
+    }
+    group.sites.push(`${entry.edge.relation.line} ${entry.edge.resolved}`);
+  }
+  for (const group of [...groups.values()].sort((a, b) =>
+    a.depth - b.depth || a.importer.localeCompare(b.importer))) {
+    const depthMark = group.depth > 1 ? ` d${group.depth}` : "";
+    lines.push(`${group.importer}${depthMark}: ${group.sites.join(", ")}`);
   }
   if (!total) lines.push(`No impacted dependents found for ${pathArg}.`);
   const notes = [];
@@ -977,8 +1312,31 @@ function runFileImpact(graph, pathArg, depth, limit) {
   return capOutput(lines);
 }
 
-function runQuery(files, tool, args) {
-  if (!Array.isArray(files)) return "queryGraph failed: files must be an array.";
+function resolveGraphSymbolArg(graph, rawSymbol, rawPath) {
+  if (rawSymbol === undefined || rawSymbol === null) return { symbol: null, targetSymbol: null };
+  if (typeof rawSymbol !== "string") return { error: "symbol must be a string." };
+  const symbol = cleanGraphString(rawSymbol, MAX_ADDRESS_LENGTH);
+  const addr = parseAddress(symbol, p => graph.fileMap.has(p));
+  if (!symbol) return { error: "symbol must be a non-empty string." };
+  if (!addr && symbol.length > GRAPH_LIMITS.MAX_NAME_LENGTH) {
+    return { error: `a symbol name has at most ${GRAPH_LIMITS.MAX_NAME_LENGTH} characters.` };
+  }
+  let targetSymbol = null;
+  if (addr) {
+    checkAddressPathAgreement(addr, rawPath);
+    const file = graph.fileMap.get(addr.path);
+    targetSymbol = resolveAddressDeclaration(file?.symbols, addr.start, addr.end);
+    if (!targetSymbol) {
+      const range = addr.end > addr.start ? `${addr.start}-${addr.end}` : String(addr.start);
+      return {
+        message: `No declaration found at ${addr.path}:${range}. Try file_outline {"path":"${addr.path}"} to see declarations in this file.`,
+      };
+    }
+  }
+  return { symbol, targetSymbol };
+}
+
+function runQuery(graph, tool, args) {
   if (typeof tool !== "string" || !QUERY_TOOLS.has(tool)) {
     return `queryGraph failed: unsupported tool "${cleanDisplay(tool, 80)}". Expected find_references, find_callers, find_dependencies or impact_analysis.`;
   }
@@ -1004,17 +1362,24 @@ function runQuery(files, tool, args) {
     depth = Math.min(rawArgs.depth, GRAPH_LIMITS.MAX_DEPTH);
   }
 
-  let symbol = null;
-  if (rawArgs.symbol !== undefined && rawArgs.symbol !== null) {
-    if (typeof rawArgs.symbol !== "string") return "queryGraph failed: symbol must be a string.";
-    symbol = cleanGraphString(rawArgs.symbol, GRAPH_LIMITS.MAX_NAME_LENGTH);
-    if (!symbol) return "queryGraph failed: symbol must be a non-empty string.";
-  }
   let pathArg = null;
   if (rawArgs.path !== undefined && rawArgs.path !== null) {
     if (typeof rawArgs.path !== "string") return "queryGraph failed: path must be a string.";
     pathArg = normalizeGraphPath(rawArgs.path);
     if (!pathArg) return "queryGraph failed: path must be a non-empty relative path.";
+  }
+
+  let symbol = null;
+  let targetSymbol = null;
+  if (rawArgs.symbol !== undefined && rawArgs.symbol !== null) {
+    const resolved = tool === "find_dependencies"
+      ? { symbol: typeof rawArgs.symbol === "string" ? cleanGraphString(rawArgs.symbol, GRAPH_LIMITS.MAX_NAME_LENGTH) : null, error: typeof rawArgs.symbol !== "string" ? "symbol must be a string." : null }
+      : resolveGraphSymbolArg(graph, rawArgs.symbol, pathArg);
+    if (resolved.error) return `queryGraph failed: ${resolved.error}`;
+    if (resolved.message) return resolved.message;
+    symbol = resolved.symbol;
+    targetSymbol = resolved.targetSymbol;
+    if (!symbol) return "queryGraph failed: symbol must be a non-empty string.";
   }
 
   if ((tool === "find_references" || tool === "find_callers") && !symbol) {
@@ -1023,19 +1388,98 @@ function runQuery(files, tool, args) {
   if ((tool === "find_dependencies" || tool === "impact_analysis") && !symbol && !pathArg) {
     return `queryGraph failed: ${tool} requires args.path or args.symbol.`;
   }
+  if (rawArgs.skip_tests !== undefined && rawArgs.skip_tests !== null && typeof rawArgs.skip_tests !== "boolean") {
+    return "queryGraph failed: skip_tests must be a boolean.";
+  }
+  const skipTests = rawArgs.skip_tests === true;
 
-  const graph = buildGraph(files);
-  if (tool === "find_references") return runFindReferences(graph, symbol, pathArg, limit);
-  if (tool === "find_callers") return runFindCallers(graph, symbol, pathArg, limit);
+  if (tool === "find_references") return runFindReferences(graph, symbol, pathArg, limit, { skipTests, targetSymbol });
+  if (tool === "find_callers") return runFindCallers(graph, symbol, pathArg, limit, { skipTests, targetSymbol });
   if (tool === "find_dependencies") return runFindDependencies(graph, symbol, pathArg, depth, limit);
-  if (symbol) return runSymbolImpact(graph, symbol, pathArg, depth, limit);
-  return runFileImpact(graph, pathArg, depth, limit);
+  if (symbol) return runSymbolImpact(graph, symbol, pathArg, depth, limit, { skipTests, targetSymbol });
+  return runFileImpact(graph, pathArg, depth, limit, skipTests);
+}
+
+/** Structured neighbour data for symbol_context, reusing the same resolution as find_callers. */
+export function getSymbolContextData(graph, rawSymbol, rawPath = null) {
+  const pathArg = rawPath !== undefined && rawPath !== null ? normalizeGraphPath(rawPath) : null;
+  if (rawPath !== undefined && rawPath !== null && !pathArg) {
+    return { error: "path must be a non-empty relative path." };
+  }
+  let resolved;
+  try {
+    resolved = resolveGraphSymbolArg(graph, rawSymbol, pathArg);
+  } catch (err) {
+    return { error: err?.message || "Address disagrees with path." };
+  }
+  if (resolved.error || !resolved.symbol) return { error: resolved.error || "symbol must be a non-empty string." };
+  if (resolved.message) return { error: resolved.message };
+
+  const defs = findDefinitionMatches(graph, resolved.symbol, pathArg, resolved.targetSymbol);
+  if (defs.identities.length === 0) {
+    return { notFound: true, suggestions: suggestSymbols(graph.allSymbols, resolved.symbol, 3) };
+  }
+  if (defs.identities.length > 1) {
+    return { ambiguous: defs.identities };
+  }
+
+  const target = defs.identities[0];
+  const targetId = symbolIdentity(target);
+
+  // Outgoing calls from target
+  const callsMap = new Map();
+  const unclearTargets = new Set();
+  const fileEntry = graph.fileMap.get(target.filePath);
+  for (const record of fileEntry?.relations ?? []) {
+    if (record.kind !== "call") continue;
+    const callerSym = resolveCallerSymbol(graph, record);
+    if (!callerSym || symbolIdentity(callerSym) !== targetId) continue;
+    const resolution = callResolutionFor(graph, record);
+    if (resolution.status === "none" || resolution.nameOnly) continue;
+    if (resolution.status === "unique") {
+      const callee = resolution.symbols[0];
+      const calleeId = symbolIdentity(callee);
+      if (calleeId === targetId) continue;
+      if (!callsMap.has(calleeId)) {
+        callsMap.set(calleeId, { symbol: callee });
+      }
+    } else {
+      const nonSelf = resolution.symbols.filter(s => symbolIdentity(s) !== targetId);
+      if (nonSelf.length) unclearTargets.add(record.target);
+    }
+  }
+
+  // Incoming callers of target
+  const { callers, testFileCount, testSiteCount } = collectGroupedCallers(graph, defs, target.qualified, { excludeTargetId: targetId });
+
+  const calls = [...callsMap.values()].sort((a, b) =>
+    a.symbol.filePath.localeCompare(b.symbol.filePath) || a.symbol.line - b.symbol.line);
+
+  return {
+    target,
+    calls,
+    unclearTargets: [...unclearTargets].sort(),
+    callers,
+    testFileCount,
+    testSiteCount,
+  };
+}
+
+/** Query an already built graph from buildGraph(). */
+export function queryGraphOnGraph(graph, tool, args) {
+  try {
+    return runQuery(graph, tool, args);
+  } catch (error) {
+    const message = cleanDisplay(error?.message ?? error, GRAPH_LIMITS.MAX_NAME_LENGTH);
+    return `queryGraph failed: ${message || "unknown error"}`;
+  }
 }
 
 /** Answer a code-graph query synchronously and return a compact human-readable string. */
 export function queryGraph(files, tool, args) {
   try {
-    return runQuery(files, tool, args);
+    if (!Array.isArray(files)) return "queryGraph failed: files must be an array.";
+    return runQuery(buildGraph(files), tool, args);
   } catch (error) {
     const message = cleanDisplay(error?.message ?? error, GRAPH_LIMITS.MAX_NAME_LENGTH);
     return `queryGraph failed: ${message || "unknown error"}`;

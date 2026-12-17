@@ -26,8 +26,8 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 - **Stop runaway calls.** Helpers can't call other agents through the hub, and a timeout or cancel stops everything a
   helper started.
 - **Share skills.** Put your instructions in [one folder](skills/) and every agent can load them when a task needs them.
-- **Search your code.** Agents can look up files, symbols, callers and meanings in a local index instead of reading
-  whole files.
+- **Search your code.** Agents look up files, symbols, callers and meanings in a local index instead of reading whole
+  files. One call shows a function with everything that calls it, or what your last edit changed and who still uses it.
 - **See what happened.** Every call is logged, and a dashboard shows who asked whom and how long it took.
 
 ## Install

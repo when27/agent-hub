@@ -6,9 +6,6 @@ export const ALLOWED_MODELS = Object.freeze(Object.keys(MODEL_PRICING));
 const ALLOWED_MODEL_SET = new Set(ALLOWED_MODELS);
 const API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_OUTPUT_TOKENS = 4096;
-// Each step resends the whole conversation, so later steps cost more; the monthly budget still caps spend.
-export const DEFAULT_MAX_STEPS = 25;
-export const MAX_STEPS_LIMIT = 50;
 const MAX_TOOL_CALLS_PER_STEP = 6;
 
 const ALLOWED_TOOLS = new Set(["list_files", "read_file", "search_code"]);
@@ -21,10 +18,6 @@ const SYSTEM_PROMPT = [
   "Use list_files, read_file, and search_code to verify facts before answering.",
   "Always cite relative file paths (and line numbers when applicable) for code and behavior you reference.",
 ].join(" ");
-
-// On the last step tools are switched off, so the spend so far ends in an answer rather than an error.
-const FINAL_STEP_NOTE =
-  "This is your last step and tools are now disabled. Answer from what you have already read, and say plainly what you could not check.";
 
 const TOOLS = [
   {
@@ -122,12 +115,8 @@ export async function askGemini({
   signal,
   apiKey,
   budget,
-  maxSteps = DEFAULT_MAX_STEPS,
   fetchImpl = fetch,
 }) {
-  if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > MAX_STEPS_LIMIT) {
-    throw new Error(`Invalid maxSteps: expected an integer from 1 to ${MAX_STEPS_LIMIT}`);
-  }
   if (typeof cwd !== "string" || cwd.trim().length === 0) {
     throw new Error("Invalid cwd: expected a non-empty string");
   }
@@ -165,19 +154,19 @@ export async function askGemini({
 
   const url = `${API_BASE_URL}/${model}:generateContent`;
 
-  for (let step = 0; step < maxSteps; step++) {
+  // No step limit: the model reads until it answers. Each step resends the whole conversation, so later
+  // steps cost more. The caller's signal (timeout or cancel) and the monthly budget end a runaway call.
+  while (true) {
     if (signal?.aborted) {
       throw createAbortError();
     }
 
-    const last = step === maxSteps - 1;
     const payload = {
       systemInstruction: {
-        parts: [{ text: last ? `${SYSTEM_PROMPT} ${FINAL_STEP_NOTE}` : SYSTEM_PROMPT }],
+        parts: [{ text: SYSTEM_PROMPT }],
       },
       contents,
       tools: TOOLS,
-      ...(last && { toolConfig: { functionCallingConfig: { mode: "NONE" } } }),
       generationConfig: {
         maxOutputTokens: MAX_OUTPUT_TOKENS,
       },
@@ -266,12 +255,6 @@ export async function askGemini({
       };
     }
 
-    if (last) {
-      throw new Error(
-        `Gemini agent exceeded maximum steps (${maxSteps}) without a final answer`
-      );
-    }
-
     const responseParts = [];
     for (let i = 0; i < functionCalls.length; i++) {
       const call = functionCalls[i];
@@ -316,8 +299,4 @@ export async function askGemini({
       parts: responseParts,
     });
   }
-
-  throw new Error(
-    `Gemini agent exceeded maximum steps (${maxSteps}) without a final answer`
-  );
 }

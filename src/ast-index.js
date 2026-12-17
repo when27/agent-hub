@@ -590,6 +590,17 @@ function pythonCallTargetNode(callee) {
   return null;
 }
 
+const OWN_RECEIVERS = new Set(["this", "super", "self", "cls"]);
+
+/** What a call is made on: "this" for the caller's own object, a plain name, "?" for anything else, "" for a bare call. */
+function callReceiver(callee) {
+  if (callee.type !== "member_expression" && callee.type !== "attribute") return "";
+  const object = callee.childForFieldName("object");
+  if (!object || object.text.length > 60) return "?";
+  if (OWN_RECEIVERS.has(object.text)) return "this";
+  return object.type === "identifier" ? object.text : "?";
+}
+
 function markJsPattern(node, skipIds) {
   if (!node) return;
   const type = node.type;
@@ -699,7 +710,7 @@ function extractRelations(root, family, limits) {
     imports.push({ kind: "import", target, ...(caller ? { caller } : {}), line, column });
   };
 
-  const addUsage = (kind, targetNode, scope) => {
+  const addUsage = (kind, targetNode, scope, via) => {
     if (!targetNode || usages.length >= maxRelations) return;
     const target = cleanRelationTarget(targetNode.text, limits.MAX_NAME_LENGTH);
     if (!target) return;
@@ -709,7 +720,7 @@ function extractRelations(root, family, limits) {
     const key = `${kind}\0${target}\0${caller ?? ""}\0${line}\0${column}`;
     if (usageKeys.has(key)) return;
     usageKeys.add(key);
-    usages.push({ kind, target, ...(caller ? { caller } : {}), line, column });
+    usages.push({ kind, target, ...(via === undefined ? {} : { via }), ...(caller ? { caller } : {}), line, column });
   };
 
   const emitJsImportStatement = (node, scope) => {
@@ -843,7 +854,7 @@ function extractRelations(root, family, limits) {
         const targetNode = jsCallTargetNode(callee);
         if (targetNode) {
           skipIds.add(targetNode.id);
-          addUsage("call", targetNode, scope);
+          addUsage("call", targetNode, scope, callReceiver(callee));
         }
       }
       for (const child of node.namedChildren) {
@@ -857,7 +868,7 @@ function extractRelations(root, family, limits) {
       const targetNode = pythonCallTargetNode(callee);
       if (targetNode) {
         skipIds.add(targetNode.id);
-        addUsage("call", targetNode, scope);
+        addUsage("call", targetNode, scope, callReceiver(callee));
       }
       for (const child of node.namedChildren) {
         if (child) visit(child, scope);

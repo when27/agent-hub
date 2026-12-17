@@ -159,8 +159,12 @@ test("helper MCP gets find_files scoped to its assigned workspace root only", as
   assert.equal(hub.mode, "skills-only");
   assert.equal(hub.findFiles, true);
   const names = (await hub.client.listTools()).tools.map((tool) => tool.name).sort();
-  assert.deepEqual(names, ["find_callers", "find_dependencies", "find_files", "find_references", "find_symbol", "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "keyword_search", "lsp_lookup", "semantic_search"]);
-  assert.match(hub.client.getInstructions(), /\[agent-hub workspace tools\].*find_files.*find_symbol.*hybrid_search.*lsp_lookup/s);
+  assert.deepEqual(names, [
+    "changed_symbols", "file_outline", "find_callers", "find_dependencies", "find_files", "find_references", "find_symbol",
+    "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "keyword_search", "lsp_lookup",
+    "semantic_search", "symbol_context", "text_search",
+  ]);
+  assert.match(hub.client.getInstructions(), /\[agent-hub workspace tools\].*find_files.*find_symbol.*hybrid_search.*changed_symbols/s);
   assert.doesNotMatch(hub.client.getInstructions(), /project_index \{/);
   assert.match(hub.client.getInstructions(), /read-only workspace tools/);
   assert.doesNotMatch(hub.client.getInstructions(), /inside-target\.js/, "no file manifest in instructions");

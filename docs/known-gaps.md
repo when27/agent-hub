@@ -22,6 +22,8 @@ Things Agent Hub does not do, or that nobody has tested yet.
   fresh process each time.
 - **New files under parent ignore rules.** If a parent folder's `.gitignore` applies to a project, a helper cannot
   tell new files from ignored ones, so its changed-files note leaves new files out until a full connection refreshes.
+- **Calls matched by name.** The call graph reads syntax, not types. A call through a variable whose type is unknown is
+  listed with a `?`, so `find_callers`, `impact_analysis` and `changed_symbols` can show a call that goes elsewhere.
 - **Synced folders.** Git ignores `local/`, but OneDrive, Dropbox and similar do not. In a synced folder, the Gemini
   key and project indexes are uploaded with the rest. Keep the clone outside synced folders to avoid that.
 - **Routing is manual.** Tool descriptions don't say which agent suits which task; you choose the helper.

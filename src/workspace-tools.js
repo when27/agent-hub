@@ -20,10 +20,11 @@ export function createWorkspaceTools({
   limits,
   staleMs,
   now,
+  watch,
 } = {}) {
   const options = { root, env, embeddings, stateBase, limits, staleMs, now };
   if (mode === "full") {
-    return { kind: "full", management: true, manager: createProjectIndex(options) };
+    return { kind: "full", management: true, manager: createProjectIndex({ ...options, watch: watch === true }) };
   }
   return { kind: "helper", management: false, helper: createHelperIndex(options) };
 }
@@ -75,25 +76,22 @@ async function projectIndex(workspace, args) {
 /** Register find_files, find_symbol, semantic_search and (for full connections) project_index. */
 export function registerWorkspaceTools(server, workspace) {
   const needsIndex = workspace.management
-    ? "Requires a project index; an existing one for the startup folder opens automatically."
-    : "Requires an existing index of your assigned folder.";
+    ? "Needs project index (auto-opens)."
+    : "Needs existing workspace index.";
   const allowLargeParam = z.boolean().optional().describe(
-    "Set true only after the user agrees to index a project with more than 10,000 eligible files; approval is saved for that project.",
+    "Set true only after user approves >10,000 eligible files.",
   );
+  const kindFilter = z.string().trim().min(1).max(40).optional().describe("function, class, method, type, ...");
   server.registerTool(
     "find_files",
     {
       title: "Find files by path",
-      description: "Find workspace source files by a partial or fuzzy relative path. Returns a compact ranked list " +
-        "of relative paths, never contents. Skips links, ignored, hidden, private and generated files. Read from the " +
-        "trusted workspace root only; accepts no cwd. When a project_index project is active, searches that project.",
+      description: "Find workspace files by partial/fuzzy relative path (no contents; skips ignored/private/links).",
       inputSchema: {
         query: z.string().min(1).max(INDEX_LIMITS.MAX_QUERY_LENGTH)
-          .describe('Partial or fuzzy relative path, e.g. "runn" or "src test".'),
-        limit: z.number().int().min(1).max(INDEX_LIMITS.MAX_RESULT_LIMIT).optional()
-          .describe(`Maximum paths to return (default ${INDEX_LIMITS.DEFAULT_RESULT_LIMIT}, max ${INDEX_LIMITS.MAX_RESULT_LIMIT}).`),
-        refresh: z.boolean().optional()
-          .describe("Rescan the workspace now instead of reusing or incrementally refreshing the path index."),
+          .describe('Partial/fuzzy path, e.g. "runn".'),
+        limit: z.number().int().min(1).max(INDEX_LIMITS.MAX_RESULT_LIMIT).optional(),
+        refresh: z.boolean().optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
@@ -114,17 +112,13 @@ export function registerWorkspaceTools(server, workspace) {
     "find_symbol",
     {
       title: "Find symbols by name",
-      description: "Find workspace code symbols with file:line:column locations. Returns compact symbol names and " +
-        "kinds, never source contents. Supports JS/TS, Python and common languages. Searches the active project_index " +
-        "project when one is active; otherwise searches the trusted startup workspace.",
+      description: "Find workspace symbols with file:line:col locations (supports Class.method; no contents).",
       inputSchema: {
         name: z.string().min(1).max(PROJECT_INDEX_LIMITS.MAX_SYMBOL_NAME_CHARS)
-          .describe('Symbol name or partial/fuzzy query, e.g. "parseConfig" or "parse".'),
-        kind: z.string().min(1).max(40).optional()
-          .describe("Optional symbol kind filter, e.g. function, class or method."),
-        limit: z.number().int().min(1).max(PROJECT_INDEX_LIMITS.MAX_SYMBOL_RESULT_LIMIT).optional()
-          .describe(`Maximum symbols to return (default ${PROJECT_INDEX_LIMITS.DEFAULT_SYMBOL_LIMIT}, max ${PROJECT_INDEX_LIMITS.MAX_SYMBOL_RESULT_LIMIT}).`),
-        refresh: z.boolean().optional().describe("Refresh the symbol index before searching."),
+          .describe('Symbol name or query, e.g. "parseConfig".'),
+        kind: kindFilter,
+        limit: z.number().int().min(1).max(PROJECT_INDEX_LIMITS.MAX_SYMBOL_RESULT_LIMIT).optional(),
+        refresh: z.boolean().optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
@@ -141,26 +135,31 @@ export function registerWorkspaceTools(server, workspace) {
     },
   );
 
+  const filterPath = z.string().trim().min(1).describe("Relative file or folder.");
+  const skipTests = z.boolean().optional();
+  const includeSource = z.boolean().optional().describe("Append top hit source (<=80 lines).");
+
   server.registerTool(
     "semantic_search",
     {
       title: "Search indexed files by meaning",
-      description: "Search persisted file/chunk embedding vectors with normalized cosine similarity. Returns compact " +
-        "paths with line ranges and scores, never source contents. Uses opt-in local neural embeddings and no external " +
-        "API. Needs embeddings built. " + needsIndex,
+      description: "Search local embedding vectors by cosine similarity. Needs embeddings. " + needsIndex,
       inputSchema: {
-        query: z.string().min(1).max(PROJECT_INDEX_LIMITS.MAX_SEMANTIC_QUERY_CHARS)
-          .describe("Natural-language description of what to find."),
-        limit: z.number().int().min(1).max(PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT).optional()
-          .describe(`Maximum matches to return (default ${PROJECT_INDEX_LIMITS.DEFAULT_SEMANTIC_LIMIT}, max ${PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT}).`),
-        refresh: z.boolean().optional()
-          .describe("Refresh the project index before searching (embeddings update only when active opt-in is on)."),
+        query: z.string().min(1).max(PROJECT_INDEX_LIMITS.MAX_SEMANTIC_QUERY_CHARS),
+        limit: z.number().int().min(1).max(PROJECT_INDEX_LIMITS.MAX_SEMANTIC_LIMIT).optional(),
+        refresh: z.boolean().optional(),
+        path: filterPath.optional(),
+        skip_tests: skipTests,
+        kind: kindFilter,
+        include_source: includeSource,
       },
       annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
-    async ({ query, limit, refresh }) => {
+    async ({ query, limit, refresh, path: pathFilter, skip_tests, kind, include_source }) => {
       try {
-        const result = await semanticSearch(workspace, { query, limit, refresh });
+        const result = await semanticSearch(workspace, {
+          query, limit, refresh, path: pathFilter, skip_tests, kind, include_source,
+        });
         if (result.error) {
           return { isError: true, content: [{ type: "text", text: result.error }] };
         }
@@ -171,23 +170,53 @@ export function registerWorkspaceTools(server, workspace) {
     },
   );
 
-  const path = z.string().trim().min(1).max(1024).describe("Exact indexed project-relative path, using / separators.");
-  const symbol = z.string().trim().min(1).max(200).describe("Symbol name or Class.method.");
+  const path = z.string().trim().min(1).max(1024).describe("Indexed relative path.");
+  const symbol = z.string().trim().min(1).max(1100).describe("Name, Class.method, or path:line.");
   const query = z.string().trim().min(1).max(500);
   const limit = z.number().int().min(1).max(50).optional();
-  const scope = { symbol, path: path.optional(), limit };
+  const searchFilters = { path: filterPath.optional(), skip_tests: skipTests, kind: kindFilter, include_source: includeSource };
+  const scope = { symbol, path: path.optional(), limit, skip_tests: skipTests };
   const tools = {
-    keyword_search: ["Rank indexed passages by BM25 using identifier and text tokens.", { query, limit }],
-    hybrid_search: ["Combine lexical, symbol and available local semantic rankings.", { query, limit }],
-    find_references: ["Locate syntactic references to an indexed symbol.", scope],
-    find_callers: ["Find direct call sites and enclosing callers by symbol.", scope],
-    find_dependencies: ["List imports for an exact indexed path.", { path, depth: z.number().int().min(1).max(8).default(1), limit }],
-    impact_analysis: ["Trace likely affected callers and importers, bounded by depth.", {
-      symbol: symbol.optional(), path: path.optional(), depth: z.number().int().min(1).max(8).default(3), limit,
+    keyword_search: ["Rank indexed passages by BM25.", { query, limit, ...searchFilters }],
+    hybrid_search: ["Fused BM25, symbol and local semantic search.", { query, limit, ...searchFilters }],
+    find_references: ["Locate syntactic uses of a symbol.", scope],
+    find_callers: ["Find direct call sites and callers of a symbol.", scope],
+    find_dependencies: ["List imports for an indexed file.", { path, depth: z.number().int().min(1).max(8).default(1), limit }],
+    impact_analysis: ["Trace transitive callers and reverse importers.", {
+      symbol: symbol.optional(), path: path.optional(), depth: z.number().int().min(1).max(8).default(3), limit, skip_tests: skipTests,
     }],
-    get_symbol_source: ["Read a bounded live AST declaration by symbol, optionally in a specific file.", { symbol, path: path.optional() }],
-    lsp_lookup: ["TypeScript/JavaScript definition or references at a one-based UTF-16 position. Requires features.lsp.", {
-      path, line: z.number().int().positive(), column: z.number().int().positive(),
+    get_symbol_source: ["Read bounded live AST declarations or batch (<=10).", {
+      symbol: symbol.optional(),
+      symbols: z.array(symbol).min(1).max(10).optional(),
+      path: path.optional(),
+      start_line: z.number().int().min(1).optional().describe("1-based line to continue from; with symbol only."),
+      signature_only: z.boolean().optional(),
+    }],
+    file_outline: ["List declarations and signatures in an indexed file.", {
+      path,
+      kind: kindFilter,
+    }],
+    text_search: ["Search live indexed files line by line (exact or regex).", {
+      pattern: z.string().min(1).max(1000),
+      regex: z.boolean().optional(),
+      ignore_case: z.boolean().optional(),
+      path: filterPath.optional(),
+      skip_tests: skipTests,
+      limit: z.number().int().min(1).max(200).optional(),
+    }],
+    symbol_context: ["Read a declaration's source, callees, callers and test count.", {
+      symbol,
+      path: path.optional(),
+      max_tokens: z.number().int().min(300).max(3500).default(1500),
+    }],
+    changed_symbols: ["List added, changed and removed declarations vs a git base and callers.", {
+      base: z.string().trim().min(1).max(200).optional().describe("Git ref/hash (default HEAD)."),
+      path: filterPath.optional(),
+      skip_tests: skipTests,
+      limit: z.number().int().min(1).max(100).optional(),
+    }],
+    lsp_lookup: ["TS/JS definition or references at 1-based UTF-16 position (needs features.lsp).", {
+      path, line: z.number().int().min(1), column: z.number().int().min(1),
       kind: z.enum(["definition", "references"]), limit,
     }],
   };
@@ -199,9 +228,11 @@ export function registerWorkspaceTools(server, workspace) {
     }, async args => {
       try {
         if (name === "impact_analysis" && !args.path && !args.symbol) throw new Error("Supply path or symbol.");
+        if (name === "get_symbol_source" && !args.symbol && !args.symbols?.length) throw new Error("Supply symbol or symbols.");
+        if (args.symbols && args.start_line) throw new Error("start_line continues one declaration: pass it with symbol, not symbols.");
         const target = workspace.manager ?? workspace.helper;
         const text = await target.advanced(name, args);
-        return { content: [{ type: "text", text: text.slice(0, PROJECT_INDEX_LIMITS.MAX_RESPONSE_CHARS) }] };
+        return { content: [{ type: "text", text }] };
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error.message || "Project lookup failed." }] };
       }

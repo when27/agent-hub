@@ -158,6 +158,7 @@ indexed search. See [Project search](project-search.md).
 | `npm run setup:skills` | Installs or refreshes the lifecycle hooks and global instructions for each client | No |
 | `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
 | `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
+| `node bin/benchmark-relevance.js` | Scores hybrid, keyword and semantic search against labelled queries using its own `local/bench` index | No |
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
 | `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
 
@@ -210,6 +211,10 @@ when a check fails.
 | `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
 | `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
 | `src/ast-index.js`, `src/code-graph.js` | Tree-sitter parsing, and the import, call and reference graph |
+| `src/symbol-map.js` | What the lookup tools share: `path:line` addresses, declaration labels, and the `path`, `skip_tests` and `kind` filters |
+| `src/text-search.js`, `src/file-outline.js`, `src/symbol-context.js` | The `text_search`, `file_outline` and `symbol_context` tools |
+| `src/changed-symbols.js`, `src/safe-git.js` | The `changed_symbols` tool, and git reads that run nothing a repository configures |
+| `src/change-watcher.js` | Windows file watcher that lets searches skip rescans |
 | `src/search-store.js`, `src/advanced-search.js`, `src/hnsw.js`, `src/local-lsp.js` | BM25 store, indexed search tools, approximate vector search and the local TypeScript service |
 | `src/local-embeddings.js`, `src/embedding-model.js`, `bin/setup-embeddings.js` | Offline inference and model verification |
 | `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
@@ -225,7 +230,8 @@ when a check fails.
 | `src/config.js` | Config, PATH and environment |
 | `src/gemini*.js` | The Gemini reader and its budget |
 | `bin/hub.js` | Terminal CLI (`list`, `ask`, `panel`) |
-| `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js`, `bin/benchmark-search.js` | Smoke test, dashboard, Gemini setup, vector search benchmark |
+| `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
+| `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |

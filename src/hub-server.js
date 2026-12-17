@@ -20,6 +20,7 @@ export async function createHubServer({
   limits,
   staleMs,
   now,
+  watch = false,
 } = {}) {
   if (!["full", "skills-only"].includes(requested)) {
     throw new Error("AGENT_HUB_MODE must be full or skills-only.");
@@ -37,6 +38,7 @@ export async function createHubServer({
         limits,
         staleMs,
         now,
+        watch,
       })
     : null;
   const instructions = [

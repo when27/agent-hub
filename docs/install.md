@@ -10,6 +10,7 @@ Install it on every computer that should run the hub; the call log, conversation
 - Windows 10 or 11 on x64 or arm64.
 - macOS 13.5 or later.
 - Linux with glibc on x64 or arm64. Alpine and other musl systems are not supported.
+- Optional: Git 2.31 or newer. Only the `changed_symbols` search tool uses it; everything else works without Git.
 
 ## Windows
 
@@ -112,5 +113,5 @@ runtime; the terminal command then runs that Node.
 ## What is tested
 
 [GitHub Actions](https://github.com/when27/agent-hub/actions/workflows/manager.yml) runs the offline tests and a full install
-without Node.js, npm or Git on every push: Windows, macOS and Linux, each on x64 and arm64, plus Debian and Fedora containers.
+without Node.js, npm or Git on every push, including a call to every search tool: Windows, macOS and Linux, each on x64 and arm64, plus Debian and Fedora containers.
 [Known gaps](known-gaps.md) lists what has not been tested.

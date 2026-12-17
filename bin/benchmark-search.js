@@ -11,8 +11,12 @@ const root = realpathSync.native(process.argv[2] || ".");
 const db = new DatabaseSync(indexDatabasePath(root), { readOnly: true });
 let items;
 try {
-  items = db.prepare("SELECT vector FROM vectors WHERE model = ? AND dim = 384 ORDER BY rel_path, kind, chunk_index LIMIT ?")
-    .all(EMBEDDING_MODEL, PROJECT_INDEX_LIMITS.MAX_TOTAL_VECTORS).map(({vector}, id) => ({id, vector:new Float32Array(vector.slice().buffer)}));
+  const select = "SELECT vector FROM vectors WHERE model = ? AND dim = 384 ORDER BY rel_path, kind, chunk_index";
+  const maxVectors = PROJECT_INDEX_LIMITS.MAX_TOTAL_VECTORS;
+  const rows = Number.isFinite(maxVectors)
+    ? db.prepare(select + " LIMIT ?").all(EMBEDDING_MODEL, maxVectors)
+    : db.prepare(select).all(EMBEDDING_MODEL);
+  items = rows.map(({vector}, id) => ({id, vector:new Float32Array(vector.slice().buffer)}));
 } finally {
   db.close();
 }

@@ -271,6 +271,41 @@ function managedHookCommand(hooksFile, rootKey) {
   return null;
 }
 
+const SAMPLE_PROJECT = {
+  "src/greet.ts": [
+    'import { shout } from "./shout";',
+    "export function greetVisitor(name: string) {",
+    "  return shout(name);",
+    "}",
+  ],
+  "src/shout.ts": ["export function shout(text: string) {", "  return text.toUpperCase();", "}"],
+};
+/** Every lookup tool with a call on the sample project and what a working answer holds. */
+const LOOKUP_CALLS = [
+  ["find_files", { query: "greet" }, /src\/greet\.ts/],
+  ["find_symbol", { name: "greetVisitor" }, /src\/greet\.ts:2/],
+  ["keyword_search", { query: "shout" }, /src\/shout\.ts:1-3  shout\(text: string\)/],
+  ["hybrid_search", { query: "greet visitor", include_source: true }, /return shout\(name\)/],
+  ["semantic_search", { query: "greeting" }, /embeddings/i], // the model is an optional download, so this explains it
+  ["text_search", { pattern: "toUpper\\w+", regex: true }, /shout \(1-3\)\n\s+2: return text\.toUpperCase/],
+  ["file_outline", { path: "src/greet.ts" }, /2-4 greetVisitor\(name: string\)/],
+  ["symbol_context", { symbol: "src/greet.ts:2" }, /calls:\n  src\/shout\.ts:1/],
+  ["get_symbol_source", { symbols: ["shout", "greetVisitor"], signature_only: true }, /shout\(text: string\)\n.*greetVisitor/],
+  ["find_references", { symbol: "shout" }, /src\/greet\.ts/],
+  ["find_callers", { symbol: "src/shout.ts:1" }, /3 greetVisitor/],
+  ["find_dependencies", { path: "src/greet.ts" }, /src\/shout\.ts/],
+  ["impact_analysis", { symbol: "shout" }, /greetVisitor/],
+  ["lsp_lookup", { path: "src/greet.ts", line: 3, column: 10, kind: "definition" }, /src\/shout\.ts:1/],
+  ["changed_symbols", {}, /Not a git repository/], // Git is optional, and the sample is no repository
+];
+
+function writeSampleProject(folder) {
+  for (const [name, lines] of Object.entries(SAMPLE_PROJECT)) {
+    fs.mkdirSync(dirname(join(folder, name)), { recursive: true });
+    fs.writeFileSync(join(folder, name), lines.join("\n") + "\n");
+  }
+}
+
 async function runFresh(options) {
   const { home, workDir, launcher, existingHome } = options;
   const base = join(home, ".agent-hub");
@@ -385,7 +420,7 @@ async function runFresh(options) {
     return "Codex and Claude";
   });
 
-  await check("MCP server written in the Codex config lists tools", async () => {
+  const useMcpServer = async (use) => {
     assert.ok(codexServer, "Codex registration is available");
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -399,20 +434,40 @@ async function runFresh(options) {
     const client = new Client({ name: "agent-hub-fresh-test", version: "1" });
     try {
       await client.connect(transport, { timeout: 30000 });
-      const { tools } = await client.listTools(undefined, { timeout: 30000 });
-      const names = tools.map((tool) => tool.name);
-      for (const expected of [
-        "get_skills", "find_files", "find_symbol", "semantic_search",
-        "project_index", "list_agents", "ask_panel", "ask_claude",
-      ]) {
-        assert.ok(names.includes(expected), "missing tool " + expected);
-      }
-      assert.ok(!names.includes("ask_codex"), "Codex must not be offered itself");
-      return names.length + " tools";
+      return await use(client);
     } finally {
       await client.close().catch(() => {});
     }
-  });
+  };
+
+  await check("MCP server written in the Codex config lists tools", () => useMcpServer(async (client) => {
+    const { tools } = await client.listTools(undefined, { timeout: 30000 });
+    const names = tools.map((tool) => tool.name);
+    const lookupTools = LOOKUP_CALLS.map(([name]) => name);
+    const otherTools = ["get_skills", "project_index", "list_agents", "ask_panel", "ask_claude"];
+    for (const expected of [...otherTools, ...lookupTools]) {
+      assert.ok(names.includes(expected), "missing tool " + expected);
+    }
+    const unchecked = names.filter((name) => !name.startsWith("ask_") && ![...otherTools, ...lookupTools].includes(name));
+    assert.deepEqual(unchecked, [], "add new lookup tools to LOOKUP_CALLS: " + unchecked);
+    assert.ok(!names.includes("ask_codex"), "Codex must not be offered itself");
+    return names.length + " tools";
+  }));
+
+  await check("every search tool works on a new project", () => useMcpServer(async (client) => {
+    writeSampleProject(join(home, "sample project"));
+    const call = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 120000 });
+      return result.content.map((part) => part.text ?? "").join("\n");
+    };
+    const activated = await call("project_index", { action: "activate", path: "sample project", features: { lsp: true } });
+    assert.match(activated, /Files: 2; Symbols: 2/);
+    for (const [name, args, expected] of LOOKUP_CALLS) {
+      const answer = await call(name, args);
+      assert.match(answer, expected, name + " answered: " + answer);
+    }
+    return LOOKUP_CALLS.length + " tools used";
+  }));
 
   await check("written hook command runs in every available shell", async () => {
     const codexHook = managedHookCommand(join(home, ".codex", "hooks.json"), "SessionStart");

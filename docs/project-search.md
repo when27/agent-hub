@@ -12,12 +12,16 @@ project_index {"action":"activate","path":"agent-hub","embeddings":true,"feature
 project_index {"action":"status"}
 keyword_search {"query":"WorkerPool","limit":5}
 hybrid_search {"query":"reuse an idle worker process","limit":5}
+text_search {"pattern":"taskkill","path":"src"}
+file_outline {"path":"src/workers.js"}
 find_symbol {"name":"WorkerPool.run"}
+symbol_context {"symbol":"WorkerPool.run"}
 get_symbol_source {"symbol":"WorkerPool.run","path":"src/workers.js"}
 find_callers {"symbol":"createHubServer"}
 find_references {"symbol":"createHubServer"}
 find_dependencies {"path":"src/hub-server.js"}
 impact_analysis {"path":"src/workers.js","depth":2}
+changed_symbols {}
 project_index {"action":"refresh"}
 project_index {"action":"deactivate"}
 ```
@@ -48,7 +52,7 @@ Pass a partial `features` object on `activate` or `refresh`. Both `embeddings` a
 | `graph` | true | Store import, call and reference relationships from the AST. Requires AST for graph queries. |
 | `fts` | true | Build a contentless SQLite FTS5 index for BM25 ranking. |
 | `lsp` | false | Enable local JS and TS language requests. Starts on first use. |
-| `hnsw` | `"auto"` | Use approximate vector search at 512 vectors and above. `"on"` forces it, `"off"` uses exact cosine scoring. |
+| `hnsw` | `"auto"` | Use approximate vector search at 50,000 vectors and above. `"on"` forces it, `"off"` uses exact cosine scoring. |
 | `embeddings` | false unless the environment opts in | Generate vectors for changed files and code ranges with local MiniLM. Disabling generation leaves reusable unchanged vectors on disk. |
 | `allow_large` | false | After the user approves, set to true on `activate` or `refresh`. Omit it on later calls to reuse saved approval. |
 
@@ -60,24 +64,73 @@ For path, symbol and keyword lookup without local model inference on a new proje
 | --- | --- | --- |
 | `find_files` | `query`, optional `limit`, `refresh` | Ranked partial or fuzzy relative paths. |
 | `find_symbol` | `name`, optional `kind`, `limit`, `refresh` | Declaration locations with 1-based identifiers. Try `Class.method`. |
-| `get_symbol_source` | `symbol`, optional `path` | Live declaration lines, capped at 200 lines or 12,000 characters. Normalizes `./` and `\` in `path`. Ambiguous declarations require a path or qualified name. |
-| `keyword_search` | `query`, optional `limit` | BM25-ranked paths and ranges. Terms are combined with OR. |
-| `semantic_search` | `query`, optional `limit`, `refresh` | Best matching file or chunk per path by cosine similarity. Requires stored vectors. |
-| `hybrid_search` | `query`, optional `limit` | Fused paths with contributing ranking methods. Works without embeddings. |
-| `find_references` | `symbol`, optional `path`, `limit` | Syntactic uses of an identifier. |
-| `find_callers` | `symbol`, optional `path`, `limit` | Likely call sites and their callers. |
+| `get_symbol_source` | `symbol` or `symbols` (up to 10), optional `path`, `start_line`, `signature_only` | Live declaration lines (capped at 200 lines or 12,000 characters; shared across `symbols` with omitted addresses listed) or signature only. Accepts symbol names, `Class.method`, or `path:line` / `path:start-end` addresses. `start_line` is an absolute file line inside a single declaration. Normalizes `./` and `\` in `path`. Ambiguous declarations require a path, qualified name, or address. |
+| `file_outline` | `path`, optional `kind` | Compact outline of declarations in an indexed file (`start-end signature`, indented by nesting; up to 120 declarations). |
+| `text_search` | `pattern`, optional `regex`, `ignore_case`, `path`, `skip_tests`, `limit` | Exact or regex search in the files as they are now, line by line, grouped by file and enclosing declaration. Code files come before tests and docs. A regex gets 1 second per file and a call 10 seconds; a note counts files that were skipped or not reached. Default limit 30. |
+| `symbol_context` | `symbol` (name or address), optional `path`, `max_tokens` (300–3,500, default 1,500) | Single-call context: declaration source, project `calls`, `called by`, and test call count within `max_tokens * 4` characters, not counting a freshness note. Callers and calls that do not fit are counted. |
+| `changed_symbols` | optional `base` (default `HEAD`), `path`, `skip_tests`, `limit` | What changed between a git commit and the working tree, untracked files included: changed declarations with their callers, then moved, added and removed ones. Calls to a removed declaration that no longer resolve come first. A branch is compared from its merge base. Up to 100 files. |
+| `keyword_search` | `query`, optional `limit`, `path`, `skip_tests`, `kind`, `include_source` | BM25-ranked passages with declaration labels (`path:start-end  label`). Filters apply before ranking. `include_source` appends the top hit's source (up to 80 lines / 4,000 chars). |
+| `semantic_search` | `query`, optional `limit`, `refresh`, `path`, `skip_tests`, `kind`, `include_source` | Best matching file or chunk per path by cosine similarity, with declaration labels. Uses exact scoring when a filter is set. Requires stored vectors. |
+| `hybrid_search` | `query`, optional `limit`, `path`, `skip_tests`, `kind`, `include_source` | Fused passages with declaration labels (default limit 10). Works without embeddings. |
+| `find_references` | `symbol` (name or address), optional `path`, `limit`, `skip_tests` | Syntactic uses of an identifier or declaration at `path:line`. |
+| `find_callers` | `symbol` (name or address), optional `path`, `limit`, `skip_tests` | Likely call sites and their callers. |
 | `find_dependencies` | `path`, optional `depth` (1–8, default 1), `limit` | Imports from one indexed file. |
-| `impact_analysis` | `path` or `symbol`, optional `depth` (1–8), `limit` | Bounded reverse traversal of related code. Default depth 3. |
+| `impact_analysis` | `path` or `symbol` (name or address), optional `depth` (1–8), `limit`, `skip_tests` | Bounded reverse traversal of related code. Default depth 3. |
 | `lsp_lookup` | `path`, `line`, `column`, `kind` (`definition` or `references`), optional `limit` | Locations resolved by the TypeScript language service. |
 
-The eight advanced tools require a persisted index, which a full connection opens or activates. A hub worker can query a database for its exact assigned root without opening a management connection. Only full clients can change project settings. Explicit standalone skills-only registrations and the Gemini API reader keep their existing tools. Paths are relative to the active project. Tools with limits accept 1–50. New tool responses are capped at 16,384 characters. [AST and graph details](ast-graph.md) describe language support, edge resolution and known ambiguity.
+All tools except `find_files` and `find_symbol` require a persisted index, which a full connection opens or activates. A hub worker can query a database for its exact assigned root without opening a management connection. Only full clients can change project settings. Explicit standalone skills-only registrations and the Gemini API reader keep their existing tools. Paths are relative to the active project. Limits go up to 50, for `text_search` up to 200 and for `changed_symbols` up to 100. Tool responses are capped at 16,384 characters, and a cut is announced at the end. `kind` takes a kind the index has, and an unknown one is answered with the list. [AST and graph details](ast-graph.md) describe language support, edge resolution and known ambiguity.
 
 ### Why use these tools
 
 * **Smaller context:** Prefer `find_files`, `find_symbol`, `hybrid_search` and `get_symbol_source` over full-file reads or broad greps. They return compact locations or only the target declaration body.
-* **Freshness:** A full connection refreshes a stale index (2 seconds) before it answers. Helpers are read-only and never refresh. When files differ from the index, indexed results and errors end with a note such as `[agent-hub: files differ from the index (2 changed, 1 new), so results may be incomplete; check directly: src/a.js, src/b.js, src/c.js]`. It names up to five changed or new files and only counts deleted ones. `find_files` and `find_symbol` carry no note. If a parent folder's `.gitignore` applies to the project, a helper cannot tell new files from ignored ones, so its note leaves new files out. The check walks the project on each helper query: about 20 ms for 90 files and 130 ms for 4,000 on the development machine.
-* **Baseline vs. indexed:** `find_files` and `find_symbol` work immediately at the startup root without activating a project. Once a project is indexed (at the startup folder, an activated subfolder, or a helper's exact assigned folder), use `hybrid_search`, `keyword_search`, `semantic_search`, `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis` and `lsp_lookup`.
-* **Read-only and worker safe:** All 11 lookup tools are read-only and work in read-only mode and for delegated CLI workers. Only `project_index` is restricted to full connections.
+* **Freshness:** A full connection refreshes a stale index (2 seconds) before it answers. Helpers are read-only and never refresh. When files differ from the index, indexed results and errors end with a note such as `[agent-hub: files differ from the index (2 changed, 1 new), so results may be incomplete; check directly: src/a.js, src/b.js, src/c.js]`. It names up to five changed or new files and only counts deleted ones. Files that `text_search` or `changed_symbols` read fresh from disk are not missing from the answer, so the note leaves them out. `find_files` and `find_symbol` carry no note. If a parent folder's `.gitignore` applies to the project, a helper cannot tell new files from ignored ones, so its note leaves new files out. The check walks the project on each helper query: about 20 ms for 90 files and 130 ms for 4,000 on the development machine.
+* **Baseline vs. indexed:** `find_files` and `find_symbol` work immediately at the startup root without activating a project. Once a project is indexed (at the startup folder, an activated subfolder, or a helper's exact assigned folder), use `hybrid_search`, `keyword_search`, `semantic_search`, `text_search`, `file_outline`, `symbol_context`, `get_symbol_source`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis`, `changed_symbols` and `lsp_lookup`.
+* **Read-only and worker safe:** All 15 lookup tools are read-only and work in read-only mode and for delegated CLI workers. Only `project_index` is restricted to full connections.
+
+### Workflow: how the tools work together
+
+1. **Find**: start with `hybrid_search` (or `text_search` for exact/regex strings, `find_files` for paths).
+2. **Read**: pass any printed `path:line` or `path:start-end` address directly into `symbol_context` (source + callees + callers), `file_outline`, or `get_symbol_source`.
+3. **Before editing**: check `find_callers` and `impact_analysis` (with `skip_tests: true` to focus on production callers).
+4. **After editing**: run `changed_symbols` to review changed/removed declarations and any remaining callers.
+
+Worked example (output of `hybrid_search` passed straight into `symbol_context`):
+
+```text
+> hybrid_search {"query":"Service.run","limit":1}
+src/service.ts:2-4  run(x: number)
+
+> symbol_context {"symbol":"src/service.ts:2-4"}
+src/service.ts:2-4
+  run(x: number) {
+    return helperA(x) + helperB(x);
+  }
+
+calls:
+  src/service.ts:6  helperA(n: number)
+  src/service.ts:9  helperB(n: number)
+called by:
+  src/caller.ts:4  entryOne()
+  src/caller.ts:8  entryTwo()
+tests: 1 call in 1 file
+```
+
+`changed_symbols` then shows what an edit touched. Here one function was changed, and another was removed that is still in use:
+
+```text
+> changed_symbols {}
+removed and still called:
+  goneUsed (was in src/a.js): src/b.js:3 callerFn
+src/a.js
+  changed 2-4  keepAndChange(x) <- src/b.js:3 callerFn
+  added 5-7  brandNew()
+  removed goneUsed
+  module code
+```
+
+It compares declarations by their text, so a function that only moved within its file is not reported, and one moved to another file is listed as moved. `?` marks a call that only matches by name. A file whose old or current version cannot be parsed, for example because it is over 512 KB, is listed under `other files`.
+
+The hub runs outside the sandbox of its helpers, and a helper that can edit a project can also write its `.git`. So the comparison runs in a temporary git directory with a copy of the index and its own settings: content filters, hooks, external diff tools and file monitors never run, and the repository is not written. That includes the filters of Git LFS, so an LFS file with changed timestamps can appear under `other files`. The hub refuses a repository whose `.git` leads to another project or that borrows objects from one (`objects/info/alternates`). Linked worktrees and submodules work. Files ignored only through a configured `core.excludesFile` are listed. Git 2.31 or newer is needed.
 
 ## Context injection
 
@@ -94,12 +147,13 @@ Agent Hub injects one full `[agent-hub workspace tools]` guide (listing all tool
 
 ## Search and ranking
 
-* **Keyword search** splits identifiers such as `refreshWorkerPool` into words and retains the whole identifier. Up to 24 query tokens enter the FTS expression as hex digests. Punctuation cannot inject FTS operators. No quoted phrase, regex or prefix syntax is supported. BM25 considers the best 512 passages and keeps the best location per file. AST passages are preferred. Other files use 48-line windows. Each file contributes at most 256 passages and 32,768 tokens.
-* **Hybrid search** combines keyword, symbol and available semantic results. Each path contributes once per method. A path at rank r adds 1/(60+r) to its fused score. The displayed range comes from the first contributing method in keyword, symbol, semantic order. Symbol candidates span the entire index, score qualified `Class.method` names deterministically, and filter allowed paths before taking the top 512 hits. A failed model leaves lexical and symbol results available.
-* **HNSW** builds a hierarchical small-world graph over normalized vectors. The upper layers use greedy descent. The base layer uses a beam of at least 112 candidates or eight times the requested result count. The highest-scoring candidate for each path wins. Approximation can miss a neighbor. Use exact mode for completeness or tiny projects. The graph is built on first semantic use. A full client can save the topology in SQLite. Workers may build in memory but never write it. A fingerprint of ordered vectors protects against stale topology. Changed vectors cause a rebuild on demand. This implementation still loads the stored vectors into memory.
+* **Keyword search** splits identifiers such as `refreshWorkerPool` into words and retains the whole identifier. English stop words are dropped from query terms, except that every token of a whitespace-separated piece with multiple tokens is kept (so `Date.now`, `Array.from`, `Promise.all`, `a.js` and `up.sql` keep their stop-word tokens) and a query with two tokens or fewer drops nothing; a query made only of stop words keeps them. Up to 24 query tokens enter the FTS expression as hex digests. Punctuation cannot inject FTS operators. No quoted phrase, regex or prefix syntax is supported. BM25 ranks the best 512 passages (unbounded when a filter is active); lexical search returns up to 100 matching passages, and the fused output shows at most two ranges per file as `path:start-end  label` lines. AST passages are preferred. Other files use 48-line windows. Each file contributes at most 256 passages and 32,768 tokens.
+* **Hybrid search** combines keyword passages, symbol candidates and available semantic chunk vectors. Hits without line ranges fuse by path. Ranged hits form clusters from narrower ranges first; overlap is checked only against each cluster's first, narrowest range, so a wide range already added to a cluster cannot pull in an unrelated range. Each ranking method adds 1/(60+r) to a result once at its rank r. The displayed range is chosen from well-ranked hit ranges, preferring narrower ranges of at least 3 lines. At most two results per file are returned, and paths that look like tests or docs (`.test.`, `.spec.`, `test/`, `docs/`, `.md`) have their score multiplied by 0.6 unless the query mentions tests or docs. Semantic ranking for hybrid search uses only chunk vectors, while `semantic_search` output still returns the best file or chunk per path. Symbol candidates span the entire index and match identifier words rather than substrings after splitting camelCase, acronyms and snake_case in both names and query terms, deduplicating query terms and lightly stemming words (`ing`, `ed`, `es`, `s` on words over four letters). An exact `name` or `Container.name` scores 12. A query term equal to the name scores 8 only when the name has at least two words or the query has at most two terms; otherwise it is an ordinary word match worth 2. A stemmed word match scores 2, minus 0.1 per name word; a multi-term query needs at least 4 and a single-term query at least 2. Ties prefer fewer unmatched name words, then path and line. Symbol hits carry `end_line`. A failed model leaves lexical and symbol results available.
+* **HNSW** builds a hierarchical small-world graph over normalized vectors at 50,000 vectors and above in `auto` mode; `on` forces it. The upper layers use greedy descent. The base layer uses a beam of at least 112 candidates or eight times the requested result count. The highest-scoring candidate for each path wins in `semantic_search`. Approximation can miss a neighbor. Use exact mode for completeness or tiny projects. The graph is built on first semantic use. A full client can save the topology in SQLite. Workers may build in memory but never write it. A fingerprint of ordered vectors protects against stale topology. Changed vectors cause a rebuild on demand. This implementation still loads the stored vectors into memory.
 * **Vector coverage** has no default project-wide cap. The hub embeds up to 256 chunks per file plus a file-level vector. The MiniLM input window is 256 tokens. A range describes the source unit, even when only part of its text was encoded.
 * **"Truncated" in `status`** names what is missing: files the scan never reached, files over a per-file limit (only partly indexed), or files without vectors. Search results carry the same notes. Any per-file limit sets the second one, so keyword or symbol search can show it when only vectors were cut short.
 * **File names** that suggest credentials are left out of every search, so no result is not proof that a file does not exist. Code files whose names contain `password`, such as `PasswordInput.tsx`, are the exception: local search includes them, while the paid Gemini reader still skips them.
+* **Verification:** each ranker (BM25 passages, symbols and hybrid chunk vectors) verifies files in rank order with a memoised check and keeps its own best 100 verified hits before fusion, so edited or ignored top hits cannot hide valid matches or distort scores. Unverified or changed paths are never shown; if a changed top hit is dropped, the next passing result is returned. Graph tools accept stored rows without per-file disk checks only while the Windows watcher reports no change since the last scan, including during a refresh, and no other process has written the index; otherwise, and always for helpers, they check each file.
 
 ## Language service
 
@@ -114,18 +168,20 @@ The hub runs an in-process JSON-RPC client and a small LSP server backed by Type
 
 ## Storage, privacy and recovery
 
-The hub stores databases at `<state>/local/indexes/<canonical-root-hash>/index.sqlite`. State defaults to Agent Hub and can be overridden by `AGENT_HUB_STATE_DIR`. The full index allows up to 8,000 syntax relationships per file and stages up to 128 MiB of FTS postings in memory. Additional token digests spill to a temporary SQLite table during the refresh. The first full activation after upgrade adds tables and rebuilds affected metadata. Existing SQLite files are reused. Changes commit in the same transaction as file metadata.
+The hub stores databases at `<state>/local/indexes/<canonical-root-hash>/index.sqlite`. State defaults to Agent Hub and can be overridden by `AGENT_HUB_STATE_DIR`. The full index allows up to 8,000 syntax relationships per file and stages up to 128 MiB of FTS postings in memory. Additional token digests spill to a temporary SQLite table during the refresh. The first full activation or refresh after an upgrade adds tables and reads every file again when the symbol format changed, as it did in 0.4.0. Existing SQLite files and unchanged vectors are reused, so there is nothing to delete or set up again. Until then, a helper that reads an older index can also get calls to other declarations of the same name. Changes commit in the same transaction as file metadata.
+
+Analysis relations are stored compactly as a string table plus flat number tuples; readers also accept the older relation object arrays and ignore malformed rows. Each connection caches its built graph on the session, keyed by a hash of every allowed file's stored stamp (size, times and identity), `symbols_state`, `analysis.parsed`, `symbol_version` and the features setting, so edits, deletions, new ignore rules, rewrites from another connection and a file parsed after an earlier read failure are reflected immediately. Turning AST or graph off drops that cached graph. `get_symbol_source` looks up files through the `symbols` table and its name indexes and re-parses the live file; it does not load or parse relations. Exact symbol lookups use a case-insensitive name index.
 
 | Table | Contents |
 | --- | --- |
 | `meta`, `files`, `symbols` | Root identity, settings, version information, file stamps and declaration metadata. |
-| `analysis` | Per-file symbol ranges and relationships. |
+| `analysis` | Per-file symbol ranges and compactly encoded relationships. |
 | `passages`, `terms` | File/line mappings and contentless FTS5 postings over truncated SHA-256 token digests. |
-| `vectors`, `vector_graph` | Local normalized vectors and optional HNSW topology. |
+| `vectors`, `vector_graph` | Local normalized vectors, their embedded-text hashes and optional HNSW topology. |
 
 Treat this directory as private. Token hashes can be guessed, names reveal structure and vectors encode information. Raw source is not stored in the index. AST trees, live language documents and inference inputs may hold code in memory. `get_symbol_source` explicitly returns live code to the caller. As with any file-reading tool, restrict the workspace and ignore files that should not enter agent context.
 
-If results look stale, run a full `project_index` refresh and check `status` for truncation and embedding errors. Workers cannot update SQLite. If a project moves, activate the new path to build its own database. After replacing a workspace directory, deactivate before reopening. For model errors, run `npm run setup:embeddings`. If an existing index does not open, the error gives the reason. For missing tools, restart the MCP process and confirm the registration is full or has an assigned workspace. Test with `npm test` on Node 24. The focused search tests are `node --test src/advanced-search.test.js src/search-store.test.js src/local-lsp.test.js`.
+If results look stale, run a full `project_index` refresh and check `status` for truncation and embedding errors. Workers cannot update SQLite. If a project moves, activate the new path to build its own database. After replacing a workspace directory, deactivate before reopening. For model errors, run `npm run setup:embeddings`. If an existing index does not open, the error gives the reason. For missing tools, restart the MCP process and confirm the registration is full or has an assigned workspace. Test with `npm test` on Node 24. The focused search tests are `node --test src/advanced-search.test.js src/search-store.test.js src/local-lsp.test.js src/symbol-map.test.js src/stage2-tools.test.js src/stage3-tools.test.js src/changed-symbols.test.js src/safe-git.test.js`.
 
 ## Path lookup and refreshes
 
@@ -156,8 +212,24 @@ projects uses the same lifecycle. Inactive `find_files` keeps its original start
 
 Refreshes are incremental across restarts: validated safe files whose size and timestamps did not
 change reuse their persisted symbols and vectors, while changed, removed and newly ignored paths are
-detected and updated in one atomic transaction. Queries revalidate paths and scope even against a
-stale or tampered database, and a mismatched root identity fails closed until refreshed.
+detected and updated in one atomic transaction. Embedded chunk text omits line numbers (it contains
+path, symbol name and body), and each vector row stores a hash of its embedded text. When a file is
+re-embedded, vectors whose path, model and text hash match are reused even if their line ranges moved;
+line ranges and symbol names always come from the new parse. A model change or `chunk_version` bump
+re-embeds everything, and the first refresh after this update rebuilds stored embeddings once because
+the hash column is new and `chunk_version` was bumped. A touched but unchanged file re-embeds nothing.
+Queries revalidate paths and scope even against a stale or tampered database, and a mismatched root
+identity fails closed until refreshed.
+
+On Windows, full connections enable a recursive `fs.watch` watcher for the active project
+(non-persistent, so it does not keep the process alive); helpers never watch, and macOS and other
+platforms scan on each query. The watcher starts before activation's pre-scan, and a scan start is
+recorded only when a scan actually runs. If no event has arrived since the last scan started and that
+scan is under 30 seconds old, indexed queries skip both the automatic rescan and the drift scan.
+`.gitignore` edits and events named `.` or ending in `/.` count as changes, index-folder events are
+ignored, and any watcher error or unsupported platform falls back to scanning on each query. A failed
+refresh marks the watcher dirty so the next query retries. The watcher is closed on deactivate,
+project switch, failed activation and close.
 
 Local neural embeddings are **opt-in** via `project_index` `activate` or `refresh` with `"embeddings": true` (or
 `AGENT_HUB_LOCAL_EMBEDDINGS=1`). The supplied local module returns normalized vectors with no external
