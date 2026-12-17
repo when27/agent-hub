@@ -44,6 +44,16 @@ test("build and release publish the universal payload with checksums and bootstr
   assert.match(workflow, /dist\/agent-hub\.json\.gz/);
   assert.match(workflow, /sha256sum[^\n]*agent-hub\.json\.gz/);
   assert.match(workflow, /gh release create[^\n]*release\/agent-hub\.json\.gz/);
+  assert.match(workflow, /gh release create[^\n]*--notes-file notes\.md/);
+});
+
+test("the change log describes the current version, because releases use that section as their notes", () => {
+  const { version } = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8"));
+  const sections = fs.readFileSync(join(root, "CHANGELOG.md"), "utf8").split(/^## /m).slice(1);
+  const newest = sections[0].replaceAll("\r\n", "\n");
+  assert.ok(newest.startsWith(version + " ("), "CHANGELOG.md must start with a section for " + version);
+  assert.match(newest, /^- \S/m, "the section needs written changes");
+  assert.doesNotMatch(newest, /\/(compare|commits)\//, "describe the changes instead of linking to the commits");
 });
 
 test("Windows launcher separates read and disk errors and extracts paths over MAX_PATH", {

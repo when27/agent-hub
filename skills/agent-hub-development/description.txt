@@ -1,0 +1,1 @@
+Use before changing, testing, documenting or releasing the agent-hub repository itself: its MCP tools, code search, helpers, skills, settings, installer or updater.

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT } from "./config.js";
-import { CORE_LIMIT, coreRules, getSkills } from "./skills.js";
+import { CORE_LIMIT, DESCRIPTION_LIMIT, coreRules, getSkills, rawDescription } from "./skills.js";
 
 test("the index lists every skill but core and never includes skill text", t => {
   const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
@@ -86,9 +86,14 @@ test("an oversized description is ignored and a long one is cut to the index lim
   assert.match(index, new RegExp("^- long: y{180}$", "m"));
 });
 
-test("the installed core rules stay short and programming-principles is indexed with a trigger", () => {
+test("the installed core rules stay short and every shipped skill is indexed with a trigger", () => {
   assert.ok(Buffer.byteLength(coreRules()) <= CORE_LIMIT, "skills/core is over the inline limit");
-  assert.match(getSkills(), /^- programming-principles: Use before \S+/m);
+  for (const name of ["programming-principles", "agent-hub-use", "agent-hub-development"]) {
+    assert.match(getSkills(), new RegExp("^- " + name + ": Use before \\S+", "m"));
+    const { length } = rawDescription(join(HUB_ROOT, "skills"), name);
+    assert.ok(length <= DESCRIPTION_LIMIT, name + " has a description the index would cut: " + length);
+    assert.match(getSkills([name]), new RegExp("^## " + name + "/SKILL\\.md\\n# \\S"));
+  }
   assert.doesNotMatch(getSkills(), /^## /m, "the index must not carry skill text");
 });
 

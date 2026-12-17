@@ -80,6 +80,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: windows-launcher
@@ -95,10 +96,16 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: release/*
+      - name: Take this version's notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v version="${TAG#v}" '$1 == "##" { found = ($2 == version); next } found' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" release/agent-hub.json.gz release/AgentHub.exe release/AgentHub-macOS.tar.gz release/AgentHub-Linux.tar.gz release/AgentHub-Windows.tar.gz release/install.ps1 release/checksums.txt --draft --title "Agent Hub $TAG" --generate-notes
+          gh release create "$TAG" release/agent-hub.json.gz release/AgentHub.exe release/AgentHub-macOS.tar.gz release/AgentHub-Linux.tar.gz release/AgentHub-Windows.tar.gz release/install.ps1 release/checksums.txt --draft --title "Agent Hub $TAG" --notes-file notes.md

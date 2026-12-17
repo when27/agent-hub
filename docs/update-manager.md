@@ -89,9 +89,9 @@ The offline tests run `launch.sh` for real with a stand-in Node.js archive: firs
 ### Publish a release
 
 1. Push the code and wait until every job in the [CI matrix](../.github/workflows/manager.yml) passes.
-2. Set `version` in `package.json`, run `npm install --package-lock-only`, and commit both files.
+2. Set `version` in `package.json` and run `npm install --package-lock-only`. Write a section for that version at the top of [CHANGELOG.md](../CHANGELOG.md), starting with `## <version> (<date>)`. Say in plain words what is new, changed and fixed for someone who uses Agent Hub, and what they have to do to upgrade. Do not point at the commit history instead. Commit all three files. `npm test` fails when the section is missing.
 3. Push a tag with the same version, such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) stops if they differ.
-4. The workflow builds the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with `AgentHub.exe`, `install.ps1`, the three archives, the shared update package `agent-hub.json.gz`, `checksums.txt` and build provenance.
+4. The workflow builds the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with that change log section as its notes, `AgentHub.exe`, `install.ps1`, the three archives, the shared update package `agent-hub.json.gz`, `checksums.txt` and build provenance.
 5. Review the draft on GitHub and publish it. Download links, the PowerShell command and update checks work from then on. They skip drafts and prereleases.
 
 ## Installed copies

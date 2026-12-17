@@ -1,0 +1,1 @@
+Use before asking another agent or panel through agent-hub (ask_codex, ask_claude, ask_panel and others), and before finding, reading or indexing code with its search tools.

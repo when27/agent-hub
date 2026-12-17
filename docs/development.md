@@ -241,6 +241,7 @@ when a check fails.
 | `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
+| `CHANGELOG.md` | What changed in each version; the release workflow uses a version's section as its release notes |
 | `docs/` | Reference pages: agents, skills, configuration, search, AST and graph, update manager, known gaps |
 | `examples/` | Registration for each app |
 | `logs/`, `run/`, `locks/`, `local/` (including `local/indexes/`) | Per-machine state, not in Git |

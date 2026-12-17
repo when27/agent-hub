@@ -14,6 +14,14 @@ not pay for coding guidance.
 | `get_skills` with `{}` | Core rules and the skill index |
 | `get_skills` with `{"names":["programming-principles"]}` | That skill's full text, nothing else |
 
+Agent Hub ships these skills:
+
+| Skill | Load it |
+| --- | --- |
+| `programming-principles` | Before writing, reviewing or testing code |
+| `agent-hub-use` | Before asking another agent or panel, or searching code with the hub's tools |
+| `agent-hub-development` | Before changing, testing or releasing Agent Hub itself |
+
 `optional_only` is still accepted and ignored, so older callers keep working. `core` is never
 loaded by name: it is already in every context. This local tool makes no model calls and grants
 no permission to delegate.

@@ -123,6 +123,7 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 | --- | --- |
 | [How the agents work together](docs/agents.md) | Tools and options, models, read-only mode, panels, permissions, the Gemini reader and its spending cap |
 | [Install guide](docs/install.md) | Every install route, security warnings, checking downloads, file locations |
+| [Change log](CHANGELOG.md) | What is new, changed and fixed in each version |
 | [Update manager](docs/update-manager.md) | Updates, repair, rollback and publishing a release |
 | [Shared skills](docs/skills.md) | Writing skills and how each agent loads them |
 | [Project search](docs/project-search.md) | Search tools, indexing, privacy and troubleshooting |

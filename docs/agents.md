@@ -302,10 +302,8 @@ Notes from testing: `command(...)` allow rules match only the exact command line
 file tools, not its shell. agy's sandbox does block network access (tested: `curl` inside it could not resolve a
 host the machine itself reached), which limits what a misled command could send out. Still prefer read-only
 calls for untrusted repositories. Other files under your home folder that hold secrets, such as a repository's
-`.env`, are readable unless you add a deny rule for them to the templates in [agy/](../agy/). All 11
-read-only [workspace lookup tools](project-search.md) (`find_files`, `find_symbol`, `keyword_search`,
-`hybrid_search`, `semantic_search`, `get_symbol_source`, code graph and `lsp_lookup`) are allowed in
-read-only Antigravity without using a shell.
+`.env`, are readable unless you add a deny rule for them to the templates in [agy/](../agy/). All 15
+read-only [workspace lookup tools](project-search.md) are allowed in read-only Antigravity without using a shell.
 
 When `agy` still refuses something, it sometimes cancels the turn and sometimes reports success with only the
 sentence it wrote before the tool ran. The hub treats both as failures and says what was refused and why: the
