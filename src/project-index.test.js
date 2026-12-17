@@ -891,6 +891,8 @@ test("a watched full project skips rescans while clean and rebuilds after real c
   const base = tempDir(t, "hub-pi-watch-");
   const project = path.join(base, "project");
   writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
+  // A folder read in the same clock tick it was made in looks changed, which costs one harmless extra scan.
+  await new Promise(resolve => setTimeout(resolve, 100));
   let clock = 1000;
   const manager = createProjectIndex({
     root: project, stateBase: base, staleMs: 2000, now: () => clock, watch: true,

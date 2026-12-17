@@ -76,6 +76,12 @@ test("tool description size and workspaceLookupGuide stay within limits", async 
 
 test("MCP changed_symbols handles added, changed, removed-still-called, renames, subfolder, fake git, and errors", async t => {
   const { connect, write, repoRoot, project } = await stage3Fixture(t, { subdir: "pkg" });
+  // Some shells set this, and Windows then never tries the fake git.exe planted below.
+  const currentFolderSetting = process.env.NoDefaultCurrentDirectoryInExePath;
+  delete process.env.NoDefaultCurrentDirectoryInExePath;
+  t.after(() => {
+    if (currentFolderSetting !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = currentFolderSetting;
+  });
 
   // Non-git error before git init
   const { call } = await connect();
@@ -113,6 +119,8 @@ test("MCP changed_symbols handles added, changed, removed-still-called, renames,
   git(repoRoot, ["add", "."]);
   git(repoRoot, ["commit", "-m", "init"]);
 
+  // Before the fake git.exe exists: this helper runs git in the project folder, where Windows would start the fake.
+  git(project, ["mv", "src/renameMe.js", "src/renamed.js"]);
   // Plant a fake git.exe / git.cmd in project folder to verify cwd is NOT project
   write("git.exe", "not an executable");
   write("git.cmd", "@echo fake\r\n@exit /b 99\r\n");
@@ -130,7 +138,6 @@ test("MCP changed_symbols handles added, changed, removed-still-called, renames,
     "  return 3;",
     "}",
   ].join("\n") + "\n");
-  git(project, ["mv", "src/renameMe.js", "src/renamed.js"]);
   write("src/untracked.js", "export function untrackedFn() { return 7; }\n");
   write("notes.md", "# Notes updated\n");
   write("ignored.js", "export function secretIgnored() {}\n");
