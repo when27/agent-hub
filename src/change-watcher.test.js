@@ -167,6 +167,45 @@ test("watcher disables on errors, unsupported platforms and close releases the h
   assert.equal(await closed.isClean(), false);
 });
 
+test("a folder event counts only when the folder itself changed since the last scan", async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hub-watch-folder-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const folder = path.join(dir, "src");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "a.js"), "export const a = 1;\n");
+  const longAgo = new Date(Date.now() - 3600000);
+  fs.utimesSync(folder, longAgo, longAgo); // an access time that was never updated, as Windows can be set to
+  const fake = fakeWatcher();
+  const watcher = start(dir, { platform: "win32", watch: fake.watch });
+  t.after(() => watcher.close());
+  const pause = () => new Promise(resolve => setTimeout(resolve, 100));
+
+  fake.emit("change", "src");
+  watcher.markScanStart();
+  assert.equal(await watcher.isClean(), true);
+  fake.emit("change", "src");
+  assert.equal(await watcher.isClean(), false, "a folder changed right before the scan is checked again");
+
+  await pause();
+  watcher.markScanStart();
+  fake.emit("change", "src");
+  assert.equal(await watcher.isClean(), true, "reading a folder is no change");
+  fake.emit("change", "src\\a.js");
+  assert.equal(await watcher.isClean(), false, "a file event always counts");
+  watcher.markScanStart();
+  fake.emit("rename", "src");
+  assert.equal(await watcher.isClean(), false, "a folder rename always counts");
+  watcher.markScanStart();
+  fake.emit("change", "gone");
+  assert.equal(await watcher.isClean(), false, "a folder that is gone counts");
+
+  watcher.markScanStart();
+  await pause();
+  fs.utimesSync(folder, new Date(Date.now() + 3600000), longAgo); // changed, and read again since
+  fake.emit("change", "src");
+  assert.equal(await watcher.isClean(), false, "a changed folder counts, also when it was read after the change");
+});
+
 test("real filesystem watcher sees a new file and close releases it", {
   skip: process.platform !== "win32",
 }, async t => {

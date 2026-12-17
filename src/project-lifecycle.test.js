@@ -290,8 +290,12 @@ test("exact symbols are prioritized before the SQL row limit and truncation flag
   const activated = await limited.activate(".", { embeddings: false });
   assert.ifError(activated.error);
   assert.match(activated.text, /Truncated: yes/);
-  const result = await limited.findSymbol({ name: "fn0" });
-  assert.ifError(result.error);
-  assert.equal(result.indexTruncated, true);
-  assert.ok(result.matches.some((match) => match.name === "fn0"));
+  let found = 0;
+  for (const name of ["fn0", "fn1", "fn2"]) {
+    const result = await limited.findSymbol({ name });
+    assert.ifError(result.error);
+    assert.equal(result.indexTruncated, true);
+    if (result.matches.some((match) => match.name === name)) found++;
+  }
+  assert.equal(found, 2, "two of the three files fit, and the file system decides which");
 });

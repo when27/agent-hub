@@ -891,8 +891,15 @@ test("a watched full project skips rescans while clean and rebuilds after real c
   const base = tempDir(t, "hub-pi-watch-");
   const project = path.join(base, "project");
   writeFixture(project, "src/a.js", "export function alpha() { return 1; }\n");
-  // A folder read in the same clock tick it was made in looks changed, which costs one harmless extra scan.
-  await new Promise(resolve => setTimeout(resolve, 100));
+  // A folder made right before the scan counts as changed, which costs one harmless extra check.
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const events = [];
+  const originalWatch = fs.watch;
+  t.after(() => { fs.watch = originalWatch; });
+  fs.watch = (root, options, callback) => originalWatch(root, options, (...event) => {
+    events.push(event.join(" "));
+    callback(...event);
+  });
   let clock = 1000;
   const manager = createProjectIndex({
     root: project, stateBase: base, staleMs: 2000, now: () => clock, watch: true,
@@ -915,7 +922,7 @@ test("a watched full project skips rescans while clean and rebuilds after real c
     };
     assert.match(await manager.advanced("keyword_search", { query: "alpha" }), /src\/a\.js/);
     assert.equal(refreshes, 0);
-    assert.equal(driftChecks, 0);
+    assert.equal(driftChecks, 0, "reading the project is no change, but these events counted: " + events.join(", "));
     clock += 10000;
     assert.match(await manager.advanced("keyword_search", { query: "alpha" }), /src\/a\.js/);
     assert.equal(refreshes, 0, "clean watcher skips the stale rescan");

@@ -3,6 +3,7 @@ import path from "node:path";
 import { isBlockedDirName, isBlockedSegment } from "./gemini-files.js";
 
 const DEFAULT_BACKSTOP_MS = 30000;
+const FILE_TIME_MARGIN_MS = 50; // file times advance in steps of up to 16 ms and can lag behind the clock
 
 function normalizeEventPath(root, filename) {
   if (Buffer.isBuffer(filename)) filename = filename.toString("utf8");
@@ -16,12 +17,15 @@ function normalizeEventPath(root, filename) {
   return text.replace(/^\/+/, "");
 }
 
-// Windows recursive fs.watch reports a directory's access-time update from our own scan as a
-// "change" event. Ignore those directory-only access updates, not real content or metadata edits.
-function isDirectoryAccessOnly(root, relative) {
+/**
+ * Windows also reports a directory as changed when our own scan only read it. What is inside reports its own
+ * changes, so the event matters only if the directory itself changed since the last scan began. Its access time
+ * cannot tell, because Windows can be set not to record it.
+ */
+function isUnchangedDirectory(root, relative, scanStartedMs) {
   try {
-    const stat = fs.lstatSync(path.join(root, ...relative.split("/")), { bigint: true });
-    return stat.isDirectory() && stat.atimeNs > stat.ctimeNs && stat.atimeNs > stat.mtimeNs;
+    const stat = fs.lstatSync(path.join(root, ...relative.split("/")));
+    return stat.isDirectory() && Math.max(stat.mtimeMs, stat.ctimeMs) < scanStartedMs - FILE_TIME_MARGIN_MS;
   } catch {
     return false;
   }
@@ -53,6 +57,7 @@ export function start(root, {
   let disabled = false;
   let dirty = false;
   let scanStartedAt = null;
+  let scanStartedMs = 0; // the same moment on the system clock, to compare with file times
 
   let watchRoot = root;
   if (!watch) {
@@ -105,7 +110,7 @@ export function start(root, {
       if (last.toLowerCase() !== ".gitignore" &&
           (isBlockedSegment(last) || isBlockedDirName(last))) return;
       if (ignore && ignore(segments.join("/"))) return;
-      if (eventType === "change" && isDirectoryAccessOnly(watchRoot, relative)) return;
+      if (eventType === "change" && isUnchangedDirectory(watchRoot, relative, scanStartedMs)) return;
       dirty = true;
     } catch {
       disable();
@@ -127,6 +132,7 @@ export function start(root, {
       if (closed || disabled) return;
       dirty = false;
       scanStartedAt = now();
+      scanStartedMs = Date.now();
     },
     markDirty() {
       if (closed || disabled) return;
