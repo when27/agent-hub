@@ -6,6 +6,7 @@ import {
   checkAddressPathAgreement,
   isTestFile,
   parseAddress,
+  parseAddressShape,
   resolveAddressDeclaration,
   suggestSymbols,
 } from "./symbol-map.js";
@@ -720,6 +721,26 @@ function formatNotes(notes) {
   return clean.length ? `[agent-hub: ${clean.join("; ")}]` : null;
 }
 
+function definitionStatusNote(defs, hasSites) {
+  if (!defs) return "";
+  if (defs.identities.length > 1) {
+    return ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
+  }
+  if (defs.identities.length === 0) {
+    return hasSites
+      ? " (not an indexed declaration: a local variable, parameter or external name)"
+      : " (no definition found)";
+  }
+  return "";
+}
+
+function queryHeader(tool, displayName, displayPath, countText, defs, hasSites) {
+  let header = `${tool} ${displayName}`;
+  if (displayPath) header += ` in ${displayPath}`;
+  if (countText) header += countText;
+  return header + definitionStatusNote(defs, hasSites);
+}
+
 function capOutput(lines, maxChars = GRAPH_LIMITS.MAX_OUTPUT_CHARS) {
   const cleanLines = lines
     .filter((line) => typeof line === "string" && line.length > 0)
@@ -759,12 +780,8 @@ function runFindReferences(graph, symbol, pathArg, limit, { skipTests = false, t
   const total = matches.length;
   const selected = matches.slice(0, limit);
   const lines = [];
-  let header = `find_references ${displayName}`;
-  if (displayPath) header += ` in ${displayPath}`;
-  if (total) header += `: ${total} ${total === 1 ? "reference" : "references"}`;
-  if (defs.identities.length === 0) header += " (no definition found)";
-  else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
-  lines.push(header);
+  const countText = total ? `: ${total} ${total === 1 ? "reference" : "references"}` : "";
+  lines.push(queryHeader("find_references", displayName, displayPath, countText, defs, total > 0));
   if (defs.pathHadNoDefinition) {
     lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
   }
@@ -862,12 +879,8 @@ function runFindCallers(graph, symbol, pathArg, limit, { skipTests = false, targ
   const total = matches.length;
   const selected = matches.slice(0, limit);
   const lines = [];
-  let header = `find_callers ${displayName}`;
-  if (displayPath) header += ` in ${displayPath}`;
-  if (total) header += `: ${total} ${total === 1 ? "call" : "calls"}`;
-  if (defs.identities.length === 0) header += " (no definition found)";
-  else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
-  lines.push(header);
+  const countText = total ? `: ${total} ${total === 1 ? "call" : "calls"}` : "";
+  lines.push(queryHeader("find_callers", displayName, displayPath, countText, defs, total > 0));
   if (defs.pathHadNoDefinition) {
     lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
   }
@@ -930,7 +943,7 @@ function collectDependencyEntries(graph, targetFiles, depth) {
   return { entries, depthLimited, searchTruncated };
 }
 
-function runFindDependencies(graph, symbol, pathArg, depth, limit) {
+function runFindDependencies(graph, symbol, pathArg, depth, limit, symbolFile = null) {
   const lines = [];
   let targetFiles = [];
   let headerLabel = "";
@@ -938,20 +951,24 @@ function runFindDependencies(graph, symbol, pathArg, depth, limit) {
   if (pathArg && graph.fileMap.has(pathArg)) {
     targetFiles = [pathArg];
     headerLabel = symbol ? `${symbol} (${pathArg})` : pathArg;
+  } else if (symbolFile && graph.fileMap.has(symbolFile)) {
+    targetFiles = [symbolFile];
+    headerLabel = symbolFile;
   } else if (symbol) {
     defs = findDefinitionMatches(graph, symbol, pathArg);
     targetFiles = [...new Set(defs.identities.map((entry) => entry.filePath))].sort();
     headerLabel = symbol;
   } else if (pathArg) {
     return `File not found in graph: ${pathArg}.`;
+  } else if (symbolFile) {
+    return `File not found in graph: ${symbolFile}.`;
   } else {
     return "find_dependencies requires args.path or args.symbol.";
   }
 
   let header = `find_dependencies ${headerLabel}`;
   if (defs) {
-    if (defs.identities.length === 0) header += " (no definition found)";
-    else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
+    header += definitionStatusNote(defs, false);
   }
   lines.push(header);
   if (symbol && pathArg && !graph.fileMap.has(pathArg)) {
@@ -1165,17 +1182,10 @@ function runSymbolImpact(graph, symbol, pathArg, depth, limit, { skipTests = fal
   const displayName = targetSymbol ? targetSymbol.qualified : symbol;
   const displayPath = targetSymbol ? targetSymbol.filePath : pathArg;
   const lines = [];
-  let header = `impact_analysis ${displayName}`;
-  if (displayPath) header += ` in ${displayPath}`;
-  if (defs.identities.length === 0) header += " (no definition found)";
-  else if (defs.identities.length > 1) header += ` (ambiguous: ${defs.identities.length} definitions; pass path to narrow)`;
-  lines.push(header);
-  if (defs.pathHadNoDefinition) {
-    lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
-  }
-  if (defs.identities.length > 1) {
-    for (const line of definitionLines(defs.selected, true)) lines.push(line);
-  }
+  const pathNote = defs.pathHadNoDefinition
+    ? `No definition found in ${pathArg}; searching definitions elsewhere.`
+    : null;
+  const definitionListing = defs.identities.length > 1 ? definitionLines(defs.selected, true) : [];
 
   let rootNodes;
   if (defs.identities.length) {
@@ -1199,6 +1209,9 @@ function runSymbolImpact(graph, symbol, pathArg, depth, limit, { skipTests = fal
   }
 
   if (depth === 0) {
+    lines.push(queryHeader("impact_analysis", displayName, displayPath, "", defs, false));
+    if (pathNote) lines.push(pathNote);
+    for (const line of definitionListing) lines.push(line);
     lines.push(`No impacted dependents found for "${displayName}" (depth 0).`);
     return capOutput(lines);
   }
@@ -1206,6 +1219,9 @@ function runSymbolImpact(graph, symbol, pathArg, depth, limit, { skipTests = fal
   const { entries, searchTruncated, depthLimited, ambiguousOmitted } =
     collectSymbolImpactEntries(graph, rootNodes, depth, skipTests);
   const total = entries.length;
+  lines.push(queryHeader("impact_analysis", displayName, displayPath, "", defs, total > 0));
+  if (pathNote) lines.push(pathNote);
+  for (const line of definitionListing) lines.push(line);
   const selected = entries.slice(0, limit);
   const items = [];
   for (const entry of selected) {
@@ -1312,7 +1328,17 @@ function runFileImpact(graph, pathArg, depth, limit, skipTests = false) {
   return capOutput(lines);
 }
 
-function resolveGraphSymbolArg(graph, rawSymbol, rawPath) {
+function readFileLines(readLines, relPath) {
+  if (typeof readLines !== "function") return null;
+  try {
+    const lines = readLines(relPath);
+    return Array.isArray(lines) ? lines : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveGraphSymbolArg(graph, rawSymbol, rawPath, readLines = null) {
   if (rawSymbol === undefined || rawSymbol === null) return { symbol: null, targetSymbol: null };
   if (typeof rawSymbol !== "string") return { error: "symbol must be a string." };
   const symbol = cleanGraphString(rawSymbol, MAX_ADDRESS_LENGTH);
@@ -1325,7 +1351,8 @@ function resolveGraphSymbolArg(graph, rawSymbol, rawPath) {
   if (addr) {
     checkAddressPathAgreement(addr, rawPath);
     const file = graph.fileMap.get(addr.path);
-    targetSymbol = resolveAddressDeclaration(file?.symbols, addr.start, addr.end);
+    targetSymbol = resolveAddressDeclaration(
+      file?.symbols, addr.start, addr.end, readFileLines(readLines, addr.path), addr.path);
     if (!targetSymbol) {
       const range = addr.end > addr.start ? `${addr.start}-${addr.end}` : String(addr.start);
       return {
@@ -1336,7 +1363,7 @@ function resolveGraphSymbolArg(graph, rawSymbol, rawPath) {
   return { symbol, targetSymbol };
 }
 
-function runQuery(graph, tool, args) {
+function runQuery(graph, tool, args, readLines = null) {
   if (typeof tool !== "string" || !QUERY_TOOLS.has(tool)) {
     return `queryGraph failed: unsupported tool "${cleanDisplay(tool, 80)}". Expected find_references, find_callers, find_dependencies or impact_analysis.`;
   }
@@ -1365,27 +1392,45 @@ function runQuery(graph, tool, args) {
   let pathArg = null;
   if (rawArgs.path !== undefined && rawArgs.path !== null) {
     if (typeof rawArgs.path !== "string") return "queryGraph failed: path must be a string.";
-    pathArg = normalizeGraphPath(rawArgs.path);
+    const pathAddress = tool === "find_dependencies" ? parseAddressShape(rawArgs.path) : null;
+    pathArg = pathAddress ? pathAddress.path : normalizeGraphPath(rawArgs.path);
     if (!pathArg) return "queryGraph failed: path must be a non-empty relative path.";
   }
 
   let symbol = null;
   let targetSymbol = null;
+  let dependencyFile = null;
   if (rawArgs.symbol !== undefined && rawArgs.symbol !== null) {
-    const resolved = tool === "find_dependencies"
-      ? { symbol: typeof rawArgs.symbol === "string" ? cleanGraphString(rawArgs.symbol, GRAPH_LIMITS.MAX_NAME_LENGTH) : null, error: typeof rawArgs.symbol !== "string" ? "symbol must be a string." : null }
-      : resolveGraphSymbolArg(graph, rawArgs.symbol, pathArg);
-    if (resolved.error) return `queryGraph failed: ${resolved.error}`;
-    if (resolved.message) return resolved.message;
-    symbol = resolved.symbol;
-    targetSymbol = resolved.targetSymbol;
-    if (!symbol) return "queryGraph failed: symbol must be a non-empty string.";
+    if (typeof rawArgs.symbol !== "string") return "queryGraph failed: symbol must be a string.";
+    if (tool === "find_dependencies") {
+      const address = parseAddressShape(rawArgs.symbol);
+      if (address) {
+        checkAddressPathAgreement(address, pathArg);
+        if (!graph.fileMap.has(address.path)) return `File not found in graph: ${address.path}.`;
+        dependencyFile = address.path;
+      } else {
+        const cleaned = cleanGraphString(rawArgs.symbol, GRAPH_LIMITS.MAX_NAME_LENGTH);
+        if (!cleaned) {
+          return rawArgs.symbol.trim().length > GRAPH_LIMITS.MAX_NAME_LENGTH
+            ? `queryGraph failed: a symbol name has at most ${GRAPH_LIMITS.MAX_NAME_LENGTH} characters.`
+            : "queryGraph failed: symbol must be a non-empty string.";
+        }
+        symbol = cleaned;
+      }
+    } else {
+      const resolved = resolveGraphSymbolArg(graph, rawArgs.symbol, pathArg, readLines);
+      if (resolved.error) return `queryGraph failed: ${resolved.error}`;
+      if (resolved.message) return resolved.message;
+      symbol = resolved.symbol;
+      targetSymbol = resolved.targetSymbol;
+      if (!symbol) return "queryGraph failed: symbol must be a non-empty string.";
+    }
   }
 
   if ((tool === "find_references" || tool === "find_callers") && !symbol) {
     return `queryGraph failed: ${tool} requires args.symbol.`;
   }
-  if ((tool === "find_dependencies" || tool === "impact_analysis") && !symbol && !pathArg) {
+  if ((tool === "find_dependencies" || tool === "impact_analysis") && !symbol && !pathArg && !dependencyFile) {
     return `queryGraph failed: ${tool} requires args.path or args.symbol.`;
   }
   if (rawArgs.skip_tests !== undefined && rawArgs.skip_tests !== null && typeof rawArgs.skip_tests !== "boolean") {
@@ -1395,25 +1440,27 @@ function runQuery(graph, tool, args) {
 
   if (tool === "find_references") return runFindReferences(graph, symbol, pathArg, limit, { skipTests, targetSymbol });
   if (tool === "find_callers") return runFindCallers(graph, symbol, pathArg, limit, { skipTests, targetSymbol });
-  if (tool === "find_dependencies") return runFindDependencies(graph, symbol, pathArg, depth, limit);
+  if (tool === "find_dependencies") {
+    return runFindDependencies(graph, symbol, pathArg, depth, limit, dependencyFile);
+  }
   if (symbol) return runSymbolImpact(graph, symbol, pathArg, depth, limit, { skipTests, targetSymbol });
   return runFileImpact(graph, pathArg, depth, limit, skipTests);
 }
 
 /** Structured neighbour data for symbol_context, reusing the same resolution as find_callers. */
-export function getSymbolContextData(graph, rawSymbol, rawPath = null) {
+export function getSymbolContextData(graph, rawSymbol, rawPath = null, readLines = null) {
   const pathArg = rawPath !== undefined && rawPath !== null ? normalizeGraphPath(rawPath) : null;
   if (rawPath !== undefined && rawPath !== null && !pathArg) {
     return { error: "path must be a non-empty relative path." };
   }
   let resolved;
   try {
-    resolved = resolveGraphSymbolArg(graph, rawSymbol, pathArg);
+    resolved = resolveGraphSymbolArg(graph, rawSymbol, pathArg, readLines);
   } catch (err) {
     return { error: err?.message || "Address disagrees with path." };
   }
-  if (resolved.error || !resolved.symbol) return { error: resolved.error || "symbol must be a non-empty string." };
   if (resolved.message) return { error: resolved.message };
+  if (resolved.error || !resolved.symbol) return { error: resolved.error || "symbol must be a non-empty string." };
 
   const defs = findDefinitionMatches(graph, resolved.symbol, pathArg, resolved.targetSymbol);
   if (defs.identities.length === 0) {
@@ -1466,9 +1513,9 @@ export function getSymbolContextData(graph, rawSymbol, rawPath = null) {
 }
 
 /** Query an already built graph from buildGraph(). */
-export function queryGraphOnGraph(graph, tool, args) {
+export function queryGraphOnGraph(graph, tool, args, readLines = null) {
   try {
-    return runQuery(graph, tool, args);
+    return runQuery(graph, tool, args, readLines);
   } catch (error) {
     const message = cleanDisplay(error?.message ?? error, GRAPH_LIMITS.MAX_NAME_LENGTH);
     return `queryGraph failed: ${message || "unknown error"}`;
@@ -1476,10 +1523,10 @@ export function queryGraphOnGraph(graph, tool, args) {
 }
 
 /** Answer a code-graph query synchronously and return a compact human-readable string. */
-export function queryGraph(files, tool, args) {
+export function queryGraph(files, tool, args, readLines = null) {
   try {
     if (!Array.isArray(files)) return "queryGraph failed: files must be an array.";
-    return runQuery(buildGraph(files), tool, args);
+    return runQuery(buildGraph(files), tool, args, readLines);
   } catch (error) {
     const message = cleanDisplay(error?.message ?? error, GRAPH_LIMITS.MAX_NAME_LENGTH);
     return `queryGraph failed: ${message || "unknown error"}`;

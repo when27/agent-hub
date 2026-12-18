@@ -209,7 +209,7 @@ when a check fails.
 | --- | --- |
 | `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
 | `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
-| `src/ast-index.js`, `src/code-graph.js` | Tree-sitter parsing, and the import, call and reference graph |
+| `src/ast-index.js`, `src/powershell.js`, `src/code-graph.js` | Tree-sitter parsing, the PowerShell scanner, and the import, call and reference graph |
 | `src/symbol-map.js` | What the lookup tools share: `path:line` addresses, declaration labels, and the `path`, `skip_tests` and `kind` filters |
 | `src/text-search.js`, `src/file-outline.js`, `src/symbol-context.js` | The `text_search`, `file_outline` and `symbol_context` tools |
 | `src/changed-symbols.js`, `src/safe-git.js` | The `changed_symbols` tool, and git reads that run nothing a repository configures |

@@ -32,6 +32,13 @@ Things Agent Hub does not do, or that nobody has tested yet.
   tell new files from ignored ones, so its changed-files note leaves new files out until a full connection refreshes.
 - **Calls matched by name.** The call graph reads syntax, not types. A call through a variable whose type is unknown is
   listed with a `?`, so `find_callers`, `impact_analysis` and `changed_symbols` can show a call that goes elsewhere.
+- **Comment links.** A comment-only passage links to the declaration directly below it only in C-like, Python, Ruby,
+  shell and PowerShell files. Other languages do not link comment passages, and neither do comments separated from
+  the declaration by a blank line or code: the comment that touches the declaration decides, and blank lines inside
+  a block comment or between comments in the range are fine.
+- **PowerShell and shell scripts.** The PowerShell scanner does not follow modules or dot-sourcing, and it does not
+  see calls inside strings or `$( ... )`. Shell scripts (`.sh`) are still cut into fixed 48-line windows instead of
+  declarations.
 - **Synced folders.** Git ignores `local/`, but OneDrive, Dropbox and similar do not. In a synced folder, the Gemini
   key and project indexes are uploaded with the rest. Keep the clone outside synced folders to avoid that.
 - **Routing is manual.** Tool descriptions don't say which agent suits which task; you choose the helper.

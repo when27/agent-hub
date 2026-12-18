@@ -10,6 +10,75 @@ import {
 
 export const PROJECT_INDEX_ACTIONS = ["status", "list", "activate", "refresh", "deactivate"];
 
+const QUERY_ALIASES = ["pattern", "text", "symbol", "name"];
+const SYMBOL_ALIASES = ["name", "query"];
+const PATH_ALIASES = ["file"];
+const withPath = aliases => ({ path: PATH_ALIASES, ...aliases });
+const queryAliases = withPath({ query: QUERY_ALIASES });
+const symbolAliases = withPath({ symbol: SYMBOL_ALIASES });
+const PARAMETER_ALIASES = {
+  text_search: withPath({ pattern: ["query", "text", "symbol"] }),
+  find_files: { query: QUERY_ALIASES },
+  hybrid_search: queryAliases,
+  keyword_search: queryAliases,
+  semantic_search: queryAliases,
+  find_symbol: { name: ["symbol", "query"] },
+  find_references: symbolAliases,
+  find_callers: symbolAliases,
+  symbol_context: symbolAliases,
+  get_symbol_source: symbolAliases,
+  impact_analysis: symbolAliases,
+  file_outline: withPath({}),
+  lsp_lookup: withPath({}),
+  find_dependencies: symbolAliases,
+  changed_symbols: withPath({}),
+};
+const REQUIRED_PARAMETERS = {
+  text_search: ["pattern"],
+  find_files: ["query"],
+  hybrid_search: ["query"],
+  keyword_search: ["query"],
+  semantic_search: ["query"],
+  find_symbol: ["name"],
+  find_references: ["symbol"],
+  find_callers: ["symbol"],
+  symbol_context: ["symbol"],
+  get_symbol_source: ["symbol", "symbols"],
+  impact_analysis: ["path", "symbol"],
+  find_dependencies: ["path", "symbol"],
+  file_outline: ["path"],
+  lsp_lookup: ["path"],
+};
+const PARAMETER_UNLESS = { get_symbol_source: { symbol: ["symbols"] } };
+
+function hasParameter(args, name) {
+  return Object.hasOwn(args, name) && args[name] !== undefined;
+}
+
+/** Rename familiar parameter aliases before MCP schema validation, without mutating the caller's object. */
+export function applyParameterAliases(toolName, args) {
+  const aliases = PARAMETER_ALIASES[toolName];
+  if (!aliases) return args;
+  if (args === undefined) args = {};
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+  const unless = PARAMETER_UNLESS[toolName] ?? {};
+  let result = args;
+  for (const [realName, aliasNames] of Object.entries(aliases)) {
+    if (hasParameter(result, realName)) continue;
+    if ((unless[realName] ?? []).some(name => hasParameter(result, name))) continue;
+    const alias = aliasNames.find(name => hasParameter(result, name));
+    if (!alias) continue;
+    if (result === args) result = { ...args };
+    result[realName] = result[alias];
+    delete result[alias];
+  }
+  const required = REQUIRED_PARAMETERS[toolName] ?? [];
+  if (required.length && !required.some(name => hasParameter(result, name))) {
+    throw new Error(`${toolName} needs ${required.map(name => `"${name}"`).join(" or ")}`);
+  }
+  return result;
+}
+
 /** Build the per-connection workspace lookup state: full connections manage projects, helpers only query. */
 export function createWorkspaceTools({
   mode,
@@ -75,6 +144,10 @@ async function projectIndex(workspace, args) {
 
 /** Register find_files, find_symbol, semantic_search and (for full connections) project_index. */
 export function registerWorkspaceTools(server, workspace) {
+  const originalValidateToolInput = server.validateToolInput;
+  server.validateToolInput = async function validateToolInput(tool, args, toolName) {
+    return originalValidateToolInput.call(this, tool, applyParameterAliases(toolName, args), toolName);
+  };
   const needsIndex = workspace.management
     ? "Needs project index (auto-opens)."
     : "Needs existing workspace index.";
@@ -181,7 +254,9 @@ export function registerWorkspaceTools(server, workspace) {
     hybrid_search: ["Fused BM25, symbol and local semantic search.", { query, limit, ...searchFilters }],
     find_references: ["Locate syntactic uses of a symbol.", scope],
     find_callers: ["Find direct call sites and callers of a symbol.", scope],
-    find_dependencies: ["List imports for an indexed file.", { path, depth: z.number().int().min(1).max(8).default(1), limit }],
+    find_dependencies: ["List imports of the file at a path, location or symbol.", {
+      path: path.optional(), symbol: symbol.optional(), depth: z.number().int().min(1).max(8).default(1), limit,
+    }],
     impact_analysis: ["Trace transitive callers and reverse importers.", {
       symbol: symbol.optional(), path: path.optional(), depth: z.number().int().min(1).max(8).default(3), limit, skip_tests: skipTests,
     }],
@@ -227,8 +302,6 @@ export function registerWorkspaceTools(server, workspace) {
       annotations: { readOnlyHint: true, openWorldHint: false },
     }, async args => {
       try {
-        if (name === "impact_analysis" && !args.path && !args.symbol) throw new Error("Supply path or symbol.");
-        if (name === "get_symbol_source" && !args.symbol && !args.symbols?.length) throw new Error("Supply symbol or symbols.");
         if (args.symbols && args.start_line) throw new Error("start_line continues one declaration: pass it with symbol, not symbols.");
         const target = workspace.manager ?? workspace.helper;
         const text = await target.advanced(name, args);

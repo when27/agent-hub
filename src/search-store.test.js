@@ -69,6 +69,29 @@ test("rank fusion rewards independent evidence and counts repeated paths once", 
   assert.deepEqual(results[0].sources,["a","b"]);
 });
 
+test("fuse multiplies each list's contribution by its hit strength", () => {
+  const results = fuse({
+    bm25: [{ path: "passage.js", startLine: 1, endLine: 5 }],
+    symbol: [{ path: "name.js", startLine: 1, endLine: 1, strength: 0.5 }],
+  });
+  assert.equal(results[0].path, "passage.js");
+  assert.ok(Math.abs(results[0].score - 1 / 61) < 1e-12);
+  assert.ok(Math.abs(results[1].score - 0.5 / 61) < 1e-12);
+  const defaultStrength = fuse({ symbol: [{ path: "name.js", startLine: 1, endLine: 1 }] });
+  assert.ok(Math.abs(defaultStrength[0].score - 1 / 61) < 1e-12);
+});
+
+test("fuse keeps the strongest contribution when one ranker lists a path twice", () => {
+  const results = fuse({
+    symbol: [
+      { path: "a.js", startLine: 1, endLine: 20, strength: 0.4 },
+      { path: "a.js", startLine: 5, endLine: 10, strength: 1 },
+    ],
+  });
+  assert.equal(results.length, 1);
+  assert.ok(Math.abs(results[0].score - 1 / 62) < 1e-12);
+});
+
 test("fuse merges overlapping ranges, shows the narrowest range of at least 3 lines and counts each ranker once", () => {
   const results = fuse({
     bm25: [{path:"a.js", startLine:10, endLine:50}],

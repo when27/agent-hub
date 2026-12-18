@@ -1,8 +1,10 @@
 # AST index and code graph
 
-`src/ast-index.js` builds bounded, Tree-sitter-backed syntax metadata from source text, and
-`src/code-graph.js` answers synchronous code-graph queries over that metadata. The graph module
-never reads the filesystem or network; it only uses the `files` array it is given.
+`src/ast-index.js` builds bounded syntax metadata from source text, using Tree-sitter for
+JavaScript, TypeScript and Python and a small brace-matching scanner for PowerShell
+(`src/powershell.js`). `src/code-graph.js` answers synchronous code-graph queries over that
+metadata. The graph module never reads the filesystem or network; it only uses the `files` array
+it is given.
 
 ## `AstIndex` (`src/ast-index.js`)
 
@@ -18,16 +20,50 @@ index.close();
 ### Supported languages
 
 The analyzer uses the installed `web-tree-sitter@0.25.10` runtime and grammar files from
-`tree-sitter-wasms`:
+`tree-sitter-wasms` for the first four languages, and a built-in scanner for PowerShell:
 
 - JavaScript / JSX: `.js`, `.jsx`, `.mjs`, `.cjs`
 - TypeScript: `.ts`, `.mts`, `.cts`
 - TSX: `.tsx`
 - Python: `.py`, `.pyi`
+- PowerShell: `.ps1`, `.psm1` (built-in scanner, no Tree-sitter grammar or WASM loading)
 
 For any other extension (for example `.md`, `.json`, `.go`, `.vue`), `analyze` returns `null` so the
 caller can fall back to the line-oriented `extractSymbols` implementation. Paths are only used for
 language selection and keys; the analyzer never opens the file.
+
+### PowerShell scanner (`src/powershell.js`)
+
+`tree-sitter-wasms` ships no PowerShell grammar, so `.ps1` and `.psm1` files use a small scanner
+instead. It masks comments and strings with spaces while keeping offsets and newlines, then finds
+declarations and matches braces:
+
+- Masked constructs: `#` line comments at token starts (`a#b` stays code), `<# #>` block comments,
+  `'single'` strings (`''` escapes), `"double"` strings (backtick and `""` escapes, including
+  `$( ... )` subexpressions that may contain quotes and braces), here-strings `@' ... '@` and
+  `@" ... "@` (the closing mark at the start of a line), backtick escapes outside strings, and
+  `${name}` variables.
+- Declarations (keywords are case-insensitive): `function`, `filter` and `workflow` (reported as
+  `kind: "function"`), with optional scope prefixes such as `global:` or `script:` (the symbol name
+  omits the prefix) and optional dots inside the name (`function Db.Connect`), `class`, `enum`, and
+  class methods (`kind: "method"`, `container` = class name). Parameters may span lines or live in
+  a `param()` block, and the opening `{` may be on the next line. Nested functions use their
+  enclosing declaration as `container`, like JavaScript. An unclosed brace ends its declaration at
+  the end of the file instead of throwing.
+- Symbols have the same fields and limits as other languages (`name`, `kind`, `line`, `column`,
+  `startLine`, `endLine`, optional `container`; `AST_LIMITS` and `SYMBOL_LIMITS`). Chunks reuse
+  `buildAstChunks`, so each function is its own passage and code between functions is separate.
+- Relations are `{ kind: "call", target, caller?, line, column }` (no `via`) for commands in
+  command position (statement start, after `| ; { ( = & && ||` or `return`). A target matches a
+  function declared in the same file case-insensitively (the declared spelling is used) or looks
+  like a Verb-Noun command, including dotted declared names. A word followed by `=`, a declared
+  method's own name in its header, and anything directly inside an `enum` body are not calls.
+  `caller` is the qualified enclosing declaration, as in JavaScript. Dot-sourcing and
+  `Import-Module` are not emitted. Relations respect `MAX_RELATIONS_PER_FILE`.
+- The scanner's work is bounded by the file size, symbol limit and relation limit. It never throws
+  on broken input and respects `MAX_TEXT_CHARS`. PowerShell files create no Tree-sitter tree, load
+  no WASM grammar and do not touch the tree cache. With `features.ast` off, `extractSymbols` keeps
+  using its original regex extractor.
 
 ### Returned contract
 
@@ -156,7 +192,7 @@ queries against it; `project_index` caches that graph on the connection's sessio
 | --- | --- | --- |
 | `find_references` | `symbol`, optional `path` | Lists matching definitions and all call/reference sites targeting the symbol, grouped by file and caller. `path` narrows ambiguous definitions to that file. |
 | `find_callers` | `symbol`, optional `path` | Lists matching definitions and call sites only, grouped by file and caller. |
-| `find_dependencies` | `path` or `symbol` | Lists import relations for the file (or defining file(s) of a symbol), resolving local imports, one line per importer with local, external and unresolved imports. `depth` (default `1`) enables transitive file dependencies. (MCP tool requires `path` and bounds `depth` to 1–8.) |
+| `find_dependencies` | `path` or `symbol` | Lists import relations for the file (or defining file(s) of a symbol), resolving local imports, one line per importer with local, external and unresolved imports. A printed location in either argument means its file. `depth` (default `1`) enables transitive file dependencies. (MCP tool requires `path` or `symbol` and bounds `depth` to 1–8.) |
 | `impact_analysis` | `symbol` or `path` | Symbol mode follows reverse call/reference edges transitively through callers, grouped by file and caller. Path-only mode follows reverse local-import edges transitively, one line per importer. Both are depth-bounded and cycle-safe. (MCP bounds `depth` to 1–8, default 3.) |
 
 Arguments:
@@ -264,9 +300,11 @@ console.log(queryGraph(files, "impact_analysis", { symbol: "helper" }));
 
 ## Known limitations
 
-- Only JavaScript/JSX, TypeScript/TSX, and Python are parsed; other languages return `null` for
-  fallback. JSX/TSX support comes from the installed grammars; Vue/Svelte/Astro single-file
-  components are intentionally unsupported.
+- Only JavaScript/JSX, TypeScript/TSX, Python and PowerShell are analyzed; other languages return
+  `null` for fallback. JSX/TSX support comes from the installed grammars; Vue/Svelte/Astro
+  single-file components are intentionally unsupported. The PowerShell scanner is lexical: it
+  recognizes documented declaration forms and command-position calls, does not resolve modules or
+  dot-sourcing, and masks calls inside strings and `$( ... )` subexpressions.
 - Relations are lexical and bounded: they do not perform type inference, full scope resolution,
   path-alias reading, or cross-file symbol resolution during indexing. Member calls use the final
   member name, so unrelated `foo()`/`obj.foo()` calls can share a target name; the graph qualifies

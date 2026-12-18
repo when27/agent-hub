@@ -31,8 +31,10 @@
   {"query":"load skill markdown files from disk","path":"src/skills.js","symbol":"readSkills"},
   {"query":"lexicalMatches bm25","path":"src/search-store.js","symbol":"lexicalMatches"},
   {"query":"compareVersions","path":"packaging/bootstrap.mjs","symbol":"compareVersions"},
+  {"query":"checksum verification of downloaded archive","path":"packaging/install.ps1","symbol":"Expand-Download"},
   {"query":"WorkerPool makeRoom","path":"src/workers.js","symbol":"makeRoom"},
   {"query":"parentScope digest","path":"src/project-index.js","symbol":"parentScope"},
   {"query":"formatDrift","path":"src/project-index.js","symbol":"formatDrift"},
-  {"query":"validateUsageMetadata tokens","path":"src/gemini-budget.js","symbol":"validateUsageMetadata"}
+  {"query":"validateUsageMetadata tokens","path":"src/gemini-budget.js","symbol":"validateUsageMetadata"},
+  {"query":"compare declarations with a git commit","path":"src/changed-symbols.js","symbol":"runChangedSymbols"}
 ]

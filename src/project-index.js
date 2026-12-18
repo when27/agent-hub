@@ -37,7 +37,7 @@ function resources(db) {
 }
 
 const SCHEMA_VERSION = "1";
-export const SYMBOL_VERSION = "6";
+export const SYMBOL_VERSION = "7";
 export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
 
 export const LARGE_PROJECT_FILE_THRESHOLD = 10000;
@@ -2020,9 +2020,10 @@ class ProjectIndexManager extends IndexContextBase {
       metaValue(meta, "symbol_version") === SYMBOL_VERSION &&
       ["ast", "graph", "fts"].every(key => features[key] === previous[key]);
     const previousModel = rebuild ? "" : metaValue(meta, "embedding_model");
-    const chunkVersion = String(features.ast) + ":4";
-    const forceReembed = embeddingsRequested && (previousModel !== model ||
-      meta.get("chunk_version") !== chunkVersion);
+    const chunkVersion = String(features.ast) + ":5";
+    const modelChanged = embeddingsRequested && previousModel !== model;
+    const chunksChanged = embeddingsRequested && meta.get("chunk_version") !== chunkVersion;
+    const rebuildVectors = modelChanged || chunksChanged;
 
     const plans = [];
     const embedJobs = [];
@@ -2031,7 +2032,7 @@ class ProjectIndexManager extends IndexContextBase {
     let reusedCount = 0;
     let removedCount = rebuild ? prevCount : 0;
     let retainedVectorCount = 0;
-    if (embeddingsRequested && !forceReembed) {
+    if (embeddingsRequested && !rebuildVectors) {
       for (const file of scan.files) {
         const prev = rebuild ? undefined : prevFiles.get(file.relPath);
         if (!prev) continue;
@@ -2044,7 +2045,7 @@ class ProjectIndexManager extends IndexContextBase {
         } else {
           const hasVectors = prev.embedModel === model &&
             (vectorCounts.get(`${file.relPath}\u0000${model}`) ?? 0) > 0;
-          if (!forceReembed && prev.embedState === 1 && hasVectors) willRetain = true;
+          if (prev.embedState === 1 && hasVectors) willRetain = true;
         }
         if (willRetain) retainedVectorCount += totalVectorsByPath.get(file.relPath) ?? 0;
       }
@@ -2067,7 +2068,7 @@ class ProjectIndexManager extends IndexContextBase {
       else reusedCount += 1;
 
       const language = languageForPath(relPath);
-      const needSymbols = replace || !symbolVersionOk || prev.symbolsState === 0;
+      const needSymbols = replace || !symbolVersionOk || prev.symbolsState === 0 || chunksChanged;
       let symbolState = replace ? 0 : prev.symbolsState;
       let embedState = replace ? 0 : prev.embedState;
       let embedModel = replace ? null : prev.embedModel;
@@ -2083,7 +2084,7 @@ class ProjectIndexManager extends IndexContextBase {
         } else {
           const hasVectors = prev.embedModel === model &&
             (vectorCounts.get(`${relPath}\u0000${model}`) ?? 0) > 0;
-          if (!forceReembed && prev.embedState === 1 && hasVectors) {
+          if (!rebuildVectors && prev.embedState === 1 && hasVectors) {
             // Reuse persisted vectors for an unchanged file.
           } else {
             needEmbed = true;
@@ -2199,7 +2200,7 @@ class ProjectIndexManager extends IndexContextBase {
               remainingVectors -= needed;
               embedState = 1;
               embedModel = model;
-              const reusable = forceReembed ? new Map() : readReusableVectors(db, relPath, model);
+              const reusable = modelChanged ? new Map() : readReusableVectors(db, relPath, model);
               const pending = new Map();
               for (const spec of specs) {
                 const textHash = embeddingTextHash(spec.inputText);
@@ -2277,6 +2278,8 @@ class ProjectIndexManager extends IndexContextBase {
     if (embedJobs.length) {
       try {
         if (!embedder || !model) throw new Error("Local embeddings module is unavailable.");
+        // Stable sort by text length so short texts are not padded to the longest one in their batch.
+        embedJobs.sort((a, b) => a.inputText.length - b.inputText.length);
         for (let i = 0; i < embedJobs.length; i += limits.MAX_EMBED_BATCH) {
           this.assertOpen();
           const batch = embedJobs.slice(i, i + limits.MAX_EMBED_BATCH);

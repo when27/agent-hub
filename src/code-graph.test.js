@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GRAPH_LIMITS, queryGraph } from "./code-graph.js";
+import { GRAPH_LIMITS, buildGraph, getSymbolContextData, queryGraph } from "./code-graph.js";
 import { AstIndex } from "./ast-index.js";
 import { encodeRelations } from "./search-store.js";
 
@@ -713,4 +713,112 @@ test("the receiver of a call decides which same-named declarations it can reach,
   const add = queryGraph(files, "find_callers", { symbol: "collect.add" });
   assert.match(add, /^  4 collect$/m);
   assert.match(add, /^  3 \? collect\.add$/m);
+});
+
+test("symbol_context reports a missing declaration instead of a missing symbol string", () => {
+  const graph = buildGraph([{
+    path: "src/a.js",
+    symbols: [{ name: "later", kind: "function", line: 5, column: 1, endLine: 7 }],
+    relations: [],
+  }]);
+  const result = getSymbolContextData(graph, "src/a.js:1");
+  assert.match(result.error, /^No declaration found at src\/a\.js:1\. Try file_outline/);
+  assert.doesNotMatch(result.error, /non-empty string/);
+  assert.match(getSymbolContextData(graph, "").error, /symbol must be a non-empty string/);
+});
+
+test("comment locations resolve to the declaration below in graph queries and symbol_context", () => {
+  const lines = [
+    "// entry points",
+    "// second line",
+    "function check() { return 1; }",
+    "",
+    "function caller() { return check(); }",
+  ];
+  const files = [{
+    path: "src/a.js",
+    symbols: [
+      { name: "check", kind: "function", line: 3, column: 1, endLine: 3 },
+      { name: "caller", kind: "function", line: 5, column: 1, endLine: 5 },
+    ],
+    relations: [
+      { kind: "call", target: "check", caller: "caller", line: 5, column: 28 },
+      { kind: "reference", target: "check", caller: "caller", line: 5, column: 28 },
+    ],
+  }];
+  const readLines = relPath => relPath === "src/a.js" ? lines : null;
+  for (const tool of ["find_callers", "find_references"]) {
+    const out = queryGraph(files, tool, { symbol: "src/a.js:1-2" }, readLines);
+    assert.match(out, /^def src\/a\.js:3 function/m, tool);
+    assert.match(out, /^src\/a\.js$/m, tool);
+  }
+  const impact = queryGraph(files, "impact_analysis", { symbol: "src/a.js:1-2" }, readLines);
+  assert.match(impact, /^impact_analysis check in src\/a\.js$/m);
+  assert.match(impact, /^src\/a\.js$/m);
+  assert.match(queryGraph(files, "find_callers", { symbol: "src/a.js:1-2" }), /No declaration found/);
+  const context = getSymbolContextData(buildGraph(files), "src/a.js:1-2", null, readLines);
+  assert.equal(context.target?.name, "check");
+});
+
+test("find_dependencies accepts a location in path or symbol, even away from a declaration", () => {
+  const files = [
+    {
+      path: "src/app.ts",
+      symbols: [{ name: "main", kind: "function", line: 2, column: 1, endLine: 4 }],
+      relations: [{ kind: "import", target: "./utils", line: 1, column: 1 }],
+    },
+    {
+      path: "src/utils.ts",
+      symbols: [{ name: "parse", kind: "function", line: 1, column: 1, endLine: 2 }],
+      relations: [],
+    },
+  ];
+  for (const args of [{ path: "src/app.ts:4" }, { symbol: "src/app.ts:4" }, { symbol: "main" }]) {
+    const out = queryGraph(files, "find_dependencies", args);
+    assert.match(out, /^src\/app\.ts: 1 src\/utils\.ts$/m, JSON.stringify(args));
+  }
+});
+
+test("find_dependencies checks address path agreement and names unknown location files", () => {
+  const files = [
+    {
+      path: "src/a.ts",
+      symbols: [],
+      relations: [{ kind: "import", target: "./utils", line: 1, column: 1 }],
+    },
+    { path: "src/b.ts", symbols: [], relations: [] },
+    { path: "src/utils.ts", symbols: [], relations: [] },
+  ];
+  const disagree = queryGraph(files, "find_dependencies", { path: "src/a.ts", symbol: "src/b.ts:10" });
+  assert.match(disagree, /disagrees with path/);
+  assert.doesNotMatch(disagree, /^src\/a\.ts/m);
+  const disagreeMissing = queryGraph(files, "find_dependencies", { path: "src/missing.ts", symbol: "src/b.ts:10" });
+  assert.match(disagreeMissing, /disagrees with path/);
+  assert.doesNotMatch(disagreeMissing, /^find_dependencies src\/b\.ts/m);
+  assert.equal(
+    queryGraph(files, "find_dependencies", { symbol: "src/missing.ts:10" }),
+    "File not found in graph: src/missing.ts.",
+  );
+  assert.equal(
+    queryGraph(files, "find_dependencies", { path: "src/missing.ts:10" }),
+    "File not found in graph: src/missing.ts.",
+  );
+});
+
+test("unresolved graph targets with sites say they are not indexed declarations", () => {
+  const files = [{
+    path: "src/a.js",
+    symbols: [{ name: "run", kind: "function", line: 1, column: 1, endLine: 5 }],
+    relations: [
+      { kind: "call", target: "reportMessage", caller: "run", line: 2, column: 3 },
+      { kind: "reference", target: "reportMessage", caller: "run", line: 3, column: 3 },
+    ],
+  }];
+  for (const tool of ["find_callers", "find_references", "impact_analysis"]) {
+    const out = queryGraph(files, tool, { symbol: "reportMessage" });
+    assert.match(out, /\(not an indexed declaration: a local variable, parameter or external name\)/, tool);
+  }
+  const missing = queryGraph(files, "find_callers", { symbol: "absentName" });
+  assert.match(missing, /\(no definition found\)/);
+  assert.doesNotMatch(missing, /not an indexed declaration/);
 });

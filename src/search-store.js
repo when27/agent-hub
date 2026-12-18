@@ -212,22 +212,30 @@ function chooseRange(ranges) {
   return best;
 }
 
-function addRank(cluster, source, rank) {
+function rankScore(entry) {
+  return entry.strength / (60 + entry.rank);
+}
+
+function addRank(cluster, source, rank, strength = 1) {
   const current = cluster.ranks.get(source);
-  if (current === undefined || rank < current) cluster.ranks.set(source, rank);
+  const next = { rank, strength };
+  if (!current || rankScore(next) > rankScore(current) ||
+    (rankScore(next) === rankScore(current) && rank < current.rank)) {
+    cluster.ranks.set(source, next);
+  }
 }
 
 function clusterScore(cluster) {
   let score = 0;
-  for (const rank of cluster.ranks.values()) score += 1 / (60 + rank);
+  for (const entry of cluster.ranks.values()) score += rankScore(entry);
   return score;
 }
 
 function betterCluster(a, b) {
   const scoreDiff = clusterScore(a) - clusterScore(b);
   if (scoreDiff !== 0) return scoreDiff > 0 ? a : b;
-  const aRank = Math.min(...a.ranks.values());
-  const bRank = Math.min(...b.ranks.values());
+  const aRank = Math.min(...[...a.ranks.values()].map(entry => entry.rank));
+  const bRank = Math.min(...[...b.ranks.values()].map(entry => entry.rank));
   if (aRank !== bRank) return aRank < bRank ? a : b;
   return a;
 }
@@ -241,11 +249,12 @@ export function fuse(lists, { query = "" } = {}) {
       const hit = matches[index];
       if (!hit || typeof hit.path !== "string") continue;
       const rank = index + 1;
+      const strength = hit.strength ?? 1;
       const range = normalizeRange(hit);
       let entry = byPath.get(hit.path);
       if (!entry) byPath.set(hit.path, entry = {ranged: [], plain: []});
-      if (range) entry.ranged.push({path: hit.path, startLine: range.startLine, endLine: range.endLine, source, rank});
-      else entry.plain.push({path: hit.path, source, rank});
+      if (range) entry.ranged.push({path: hit.path, startLine: range.startLine, endLine: range.endLine, source, rank, strength});
+      else entry.plain.push({path: hit.path, source, rank, strength});
     }
   }
   for (const entry of byPath.values()) {
@@ -263,7 +272,7 @@ export function fuse(lists, { query = "" } = {}) {
         cluster = overlapping.reduce(betterCluster);
       }
       cluster.ranges.push(hit);
-      addRank(cluster, hit.source, hit.rank);
+      addRank(cluster, hit.source, hit.rank, hit.strength);
     }
     if (entry.plain.length) {
       let cluster = clusters.length
@@ -273,7 +282,7 @@ export function fuse(lists, { query = "" } = {}) {
         cluster = {path: entry.plain[0].path, ranges: [], ranks: new Map()};
         clusters.push(cluster);
       }
-      for (const hit of entry.plain) addRank(cluster, hit.source, hit.rank);
+      for (const hit of entry.plain) addRank(cluster, hit.source, hit.rank, hit.strength);
     }
     entry.clusters = clusters;
   }

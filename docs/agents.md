@@ -52,7 +52,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `find_symbol` | `{"name":"..."}`: compact symbol locations (`path:line:column kind name`). Optional `kind`, `limit` (default 20, max 50) and `refresh`. No file contents. |
 | `semantic_search` | `{"query":"..."}`: ranked paths with line ranges and cosine scores from opt-in local embeddings. Optional `limit` (default 10, max 50) and `refresh`. No file contents. |
 | `keyword_search`, `hybrid_search` | BM25 keyword lookup and multi-method ranking by `query`. |
-| `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports and the possible effects of a change. |
+| `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports (of the file at a path, symbol or printed location) and the possible effects of a change. |
 | `get_symbol_source`, `file_outline`, `symbol_context` | Read bounded live AST declarations (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source + callees + callers (all 15 lookup tools work in read-only mode and for workers). |
 | `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |

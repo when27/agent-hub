@@ -7,8 +7,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "./hub-server.js";
 import { PROJECT_INDEX_LIMITS, indexDatabasePath } from "./project-index.js";
-import { runSearch } from "./advanced-search.js";
+import { createFileLabeler, runSearch } from "./advanced-search.js";
 import { passageTokens, searchSchema, storeAnalysis } from "./search-store.js";
+import { applyParameterAliases } from "./workspace-tools.js";
 
 test("late files remain visible to hybrid, AST and LSP searches", async t => {
   const { DatabaseSync } = await import("node:sqlite");
@@ -67,12 +68,14 @@ async function fixture(t) {
     const client = new Client({name:"search-tests", version:"1"});
     await Promise.all([hub.server.connect(a),client.connect(b)]);
     clients.push({hub,client});
-    return async (name, args, fail=false) => {
+    const call = async (name, args, fail=false) => {
       const result = await client.callTool({name,arguments:args});
       const text = result.content[0].text;
       assert.equal(Boolean(result.isError),fail,name + " " + text);
       return text;
     };
+    call.client = client;
+    return call;
   };
   t.after(async () => {
     for (const {hub,client} of clients.reverse()) {
@@ -331,6 +334,36 @@ test("symbol scoring splits query words and acronyms, dedupes terms and avoids p
   assert.match(deduped, /^src\/alphaGamma\.js:1/m);
 });
 
+test("a short symbol name covering half a query no longer outranks a passage matching all of it", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE files(rel_path TEXT PRIMARY KEY, truncated INTEGER DEFAULT 0);
+    CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);
+  `);
+  searchSchema(db);
+  const query = "compare declarations with a git commit";
+  db.prepare("INSERT INTO files(rel_path) VALUES(?)").run("src/commit.js");
+  db.prepare("INSERT INTO symbols VALUES(?, ?, 'function', 1, 1, 5, NULL)").run("src/commit.js", "gitCommit");
+  db.prepare("INSERT INTO files(rel_path) VALUES(?)").run("src/passages.js");
+  storeAnalysis(db, [{
+    relPath: "src/passages.js",
+    symbolUpdate: true,
+    parsed: true,
+    symbols: [],
+    relations: [],
+    passages: passageTokens("src/passages.js", "compare declarations with a git commit"),
+  }]);
+  const meta = new Map([["features", JSON.stringify({ ast:true, graph:true, fts:true, lsp:false, hnsw:"off" })]]);
+  const result = await runSearch({
+    db, meta, session: {}, allowed: () => true, read: () => "",
+  }, "hybrid_search", { query, limit: 5 });
+  assert.match(result.split("\n")[0], /^src\/passages\.js:/);
+  assert.match(result, /^src\/commit\.js:/m);
+});
+
 test("MCP find_dependencies never prints the depth-1 note, even when zod supplies depth 1", async t => {
   const { connect, write } = await fixture(t);
   write("a.ts", "import './b';\n");
@@ -480,4 +513,242 @@ test("MCP Stage 1: labels, filters, include_source, get_symbol_source batch/sign
   const goErr = await call("get_symbol_source", { symbol: "main.go:2" }, true);
   assert.match(goErr, /no AST support/i);
   assert.match(goErr, /main\.go:2/);
+});
+
+test("MCP parameter aliases work without changing published schemas", async t => {
+  const { connect, write } = await fixture(t);
+  write("alias.ts", "export function aliasTarget() {\n  return \"aliasAlpha\";\n}\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one", embeddings: true, features: { lsp: true } });
+
+  const { tools } = await call.client.listTools();
+  const inputSchema = name => tools.find(tool => tool.name === name).inputSchema;
+  assert.deepEqual(Object.keys(inputSchema("text_search").properties).sort(),
+    ["ignore_case", "limit", "path", "pattern", "regex", "skip_tests"]);
+  assert.deepEqual(inputSchema("text_search").required, ["pattern"]);
+  assert.deepEqual(Object.keys(inputSchema("find_files").properties).sort(), ["limit", "query", "refresh"]);
+  assert.deepEqual(inputSchema("find_files").required, ["query"]);
+  assert.deepEqual(Object.keys(inputSchema("find_symbol").properties).sort(), ["kind", "limit", "name", "refresh"]);
+  assert.deepEqual(inputSchema("find_symbol").required, ["name"]);
+  assert.ok(!Object.keys(inputSchema("get_symbol_source").properties).includes("name"));
+  assert.ok(!Object.keys(inputSchema("lsp_lookup").properties).includes("file"));
+  const dependencySchema = inputSchema("find_dependencies");
+  assert.deepEqual(Object.keys(dependencySchema.properties).sort(), ["depth", "limit", "path", "symbol"]);
+  assert.ok(!dependencySchema.required?.includes("path"));
+
+  assert.match(await call("text_search", { query: "aliasAlpha" }), /alias\.ts/);
+  const conflict = await call("text_search", { pattern: "aliasAlpha", query: "identity" });
+  assert.match(conflict, /alias\.ts/);
+  assert.doesNotMatch(conflict, /lib\.ts/);
+  assert.match(await call("find_files", { pattern: "alias" }), /^alias\.ts$/m);
+  assert.match(await call("find_symbol", { symbol: "aliasTarget" }), /alias\.ts:1:/);
+  assert.match(await call("hybrid_search", { pattern: "aliasAlpha" }), /^alias\.ts:/m);
+  assert.match(await call("semantic_search", { pattern: "identity" }), /lib\.ts|alias\.ts/);
+  assert.match(await call("find_dependencies", { file: "main.ts" }), /lib\.ts/);
+  assert.match(await call("file_outline", { file: "main.ts" }), /run\(\)/);
+  assert.match(await call("symbol_context", { name: "aliasTarget" }), /return "aliasAlpha"/);
+  assert.match(await call("get_symbol_source", { name: "aliasTarget" }), /return "aliasAlpha"/);
+  assert.match(await call("find_callers", { name: "identity" }), /main\.ts/);
+  assert.match(await call("find_references", { name: "identity" }), /main\.ts/);
+  assert.match(await call("impact_analysis", { query: "identity" }), /main\.ts/);
+  assert.match(await call("impact_analysis", { path: "lib.ts", name: "identity" }), /^impact_analysis identity/m);
+  assert.match(
+    await call("lsp_lookup", { file: "main.ts", line: 3, column: 12, kind: "definition" }),
+    /lib\.ts:1:17/,
+  );
+  assert.match(await call("text_search", {}, true), /text_search needs "pattern"/);
+  assert.match(await call("find_files", {}, true), /find_files needs "query"/);
+  assert.match(await call("find_dependencies", {}, true), /find_dependencies needs "path" or "symbol"/);
+});
+
+test("applyParameterAliases never mutates arguments or overwrites real names", () => {
+  const aliased = { query: "alpha" };
+  const renamed = applyParameterAliases("text_search", aliased);
+  assert.deepEqual(renamed, { pattern: "alpha" });
+  assert.deepEqual(aliased, { query: "alpha" });
+
+  const conflict = { pattern: "real", query: "alias" };
+  assert.deepEqual(applyParameterAliases("text_search", conflict), conflict);
+  const blockedSource = { name: "foo", symbols: ["bar"] };
+  applyParameterAliases("get_symbol_source", blockedSource);
+  assert.equal("symbol" in blockedSource, false);
+  const impactWithPath = { path: "a.js", name: "foo" };
+  assert.deepEqual(applyParameterAliases("impact_analysis", impactWithPath), { path: "a.js", symbol: "foo" });
+  assert.deepEqual(impactWithPath, { path: "a.js", name: "foo" });
+  const otherTool = { query: "x" };
+  assert.equal(applyParameterAliases("get_skills", otherTool), otherTool);
+  assert.throws(() => applyParameterAliases("find_dependencies", {}),
+    /find_dependencies needs "path" or "symbol"/);
+});
+
+test("parameter alias checks keep values for schema validation and treat missing args as empty", async t => {
+  assert.deepEqual(applyParameterAliases("text_search", { pattern: "\t" }), { pattern: "\t" });
+  assert.throws(() => applyParameterAliases("find_dependencies"),
+    /find_dependencies needs "path" or "symbol"/);
+  assert.throws(() => applyParameterAliases("impact_analysis"),
+    /impact_analysis needs "path" or "symbol"/);
+  const { connect, write } = await fixture(t);
+  write("tabs.ts", "export const tabbed = \"a\tb\";\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+  assert.match(await call("text_search", { pattern: "\t" }), /tabs\.ts/);
+  const result = await call.client.callTool({ name: "find_dependencies" });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /find_dependencies needs "path" or "symbol"/);
+});
+
+test("file aliases to path for workspace path tools without making path required", async t => {
+  const cases = {
+    text_search: { pattern: "identity", file: "lib.ts" },
+    hybrid_search: { query: "identity", file: "main.ts" },
+    keyword_search: { query: "identity", file: "main.ts" },
+    semantic_search: { query: "identity", file: "lib.ts" },
+    find_references: { symbol: "identity", file: "main.ts" },
+    find_callers: { symbol: "identity", file: "main.ts" },
+    symbol_context: { symbol: "identity", file: "lib.ts" },
+    get_symbol_source: { symbol: "identity", file: "lib.ts" },
+    changed_symbols: { file: "lib.ts" },
+    impact_analysis: { symbol: "identity", file: "lib.ts" },
+    find_dependencies: { file: "main.ts" },
+    file_outline: { file: "lib.ts" },
+    lsp_lookup: { file: "main.ts", line: 3, column: 12, kind: "definition" },
+  };
+  for (const [tool, args] of Object.entries(cases)) {
+    assert.equal(applyParameterAliases(tool, args).path, args.file, tool);
+  }
+  assert.equal(applyParameterAliases("changed_symbols", {}).path, undefined);
+  assert.equal(applyParameterAliases("hybrid_search", { query: "identity" }).path, undefined);
+  const projectArgs = { action: "status", file: "x" };
+  assert.equal(applyParameterAliases("project_index", projectArgs), projectArgs);
+
+  const { connect } = await fixture(t);
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+  assert.match(await call("impact_analysis", { file: "main.ts" }), /^impact_analysis main\.ts$/m);
+  const search = await call("text_search", { pattern: "export", file: "main.ts" });
+  assert.match(search, /main\.ts/);
+  assert.doesNotMatch(search, /lib\.ts/);
+});
+
+test("MCP comment locations resolve in all five tools and include_source shows the comment", async t => {
+  const { connect, write } = await fixture(t);
+  write("src/safe.js", [
+    "// Refuse a repository that belongs to another project.",
+    "// Second comment line.",
+    "export function checkOwnership(location, workTree) {",
+    "  return location + workTree;",
+    "}",
+    "export function callerFn() {",
+    "  return checkOwnership(1, 2);",
+    "}",
+  ].join("\n") + "\n");
+  write("src/use.js", [
+    "import { checkOwnership } from './safe.js';",
+    "export function entry() {",
+    "  return checkOwnership(3, 4);",
+    "}",
+  ].join("\n") + "\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+
+  const search = await call("hybrid_search", {
+    query: "Refuse a repository that belongs to another project",
+    include_source: true,
+  });
+  assert.match(search, /^src\/safe\.js:1-2  above checkOwnership\(location, workTree\)$/m);
+  assert.match(search, /\/\/ Refuse a repository that belongs to another project\./);
+  assert.match(search, /export function checkOwnership/);
+
+  for (const tool of ["get_symbol_source", "symbol_context"]) {
+    const text = await call(tool, { symbol: "src/safe.js:1-2" });
+    assert.match(text, /checkOwnership/, tool);
+  }
+  const callers = await call("find_callers", { symbol: "src/safe.js:1-2" });
+  assert.match(callers, /^def src\/safe\.js:3 function$/m);
+  assert.match(callers, /src\/use\.js/);
+  const references = await call("find_references", { symbol: "src/safe.js:1-2" });
+  assert.match(references, /src\/use\.js/);
+  const impact = await call("impact_analysis", { symbol: "src/safe.js:1-2" });
+  assert.match(impact, /src\/use\.js/);
+  const noDeclaration = await call("symbol_context", { symbol: "src/use.js:1" }, true);
+  assert.match(noDeclaration, /No declaration found at src\/use\.js:1\. Try file_outline/);
+  assert.doesNotMatch(noDeclaration, /non-empty string/);
+
+  for (const args of [{ path: "src/use.js:1" }, { symbol: "src/use.js:1" }]) {
+    assert.match(await call("find_dependencies", args), /^src\/use\.js: 1 src\/safe\.js$/m,
+      JSON.stringify(args));
+  }
+  assert.match(await call("file_outline", { path: "src/safe.js:4" }), /3-5 checkOwnership/);
+});
+
+test("search labels quote a passage snippet without a declaration, but text_search does not", async t => {
+  const { connect, write } = await fixture(t);
+  write("docs/guide.md", "# Guide\n\n## Read-only mode\n\nUniqueness marker identity here.\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one", embeddings: true });
+  for (const tool of ["keyword_search", "hybrid_search"]) {
+    assert.match(await call(tool, { query: "Uniqueness marker identity" }),
+      /^docs\/guide\.md:\d+-\d+  "# Guide"$/m, tool);
+  }
+  const semantic = await call("semantic_search", { query: "identity" });
+  assert.match(semantic, /  docs\/guide\.md:\d+-\d+  "# Guide"$/m);
+  const plain = await call("text_search", { pattern: "Uniqueness" });
+  assert.match(plain, /Uniqueness marker identity here\./);
+  assert.doesNotMatch(plain, /"# Guide"/);
+});
+
+test("file labeler snippet fallback covers Markdown headings, meaningful lines and 80-char limits", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);");
+  const files = {
+    "docs/configuration.md": ["# Config", "", "## Read-only mode", "", "Some explanation.", "", "## Other", "More text."],
+    "docs/plain.md": ["", "Plain paragraph with\u0007 control chars.", "Next line."],
+    "config.js": ["", "{", "}", "//", "/*", "*/", "  const value = 1;  ", "next"],
+    "long.js": ["  " + "x".repeat(120)],
+  };
+  const labeler = createFileLabeler(db, relPath => files[relPath]?.join("\n"));
+  assert.equal(labeler.describe("docs/configuration.md", 4, 4).label, '"## Read-only mode"');
+  assert.equal(labeler.describe("docs/configuration.md", 3, 5).label, '"## Read-only mode"');
+  assert.equal(labeler.describe("docs/configuration.md", 4, 7).label, '"## Other"');
+  assert.equal(labeler.describe("docs/plain.md", 2, 2).label, '"Plain paragraph with control chars."');
+  assert.equal(labeler.describe("config.js", 1, 7).label, '"const value = 1;"');
+  const longLabel = labeler.describe("long.js", 1, 1).label;
+  assert.equal(longLabel.length, 80);
+  assert.ok(longLabel.startsWith('"') && longLabel.endsWith('\u2026"'));
+  assert.equal(labeler.describe("missing.js", 1, 1).label, "");
+});
+
+test("Markdown heading snippets ignore headings inside fenced code blocks", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);");
+  const files = {
+    "docs/fence.md": [
+      "# Title",
+      "```sh",
+      "# not a heading",
+      "```",
+      "## Real heading",
+      "text here",
+      "~~~",
+      "# tilde comment",
+      "~~~",
+      "body text",
+    ],
+    "docs/fence-only.md": [
+      "# Intro",
+      "```",
+      "# hidden",
+      "```",
+      "code line",
+    ],
+  };
+  const labeler = createFileLabeler(db, relPath => files[relPath]?.join("\n"));
+  assert.equal(labeler.describe("docs/fence.md", 3, 3).label, '"# Title"');
+  assert.equal(labeler.describe("docs/fence.md", 3, 7).label, '"## Real heading"');
+  assert.equal(labeler.describe("docs/fence.md", 8, 8).label, '"## Real heading"');
+  assert.equal(labeler.describe("docs/fence-only.md", 5, 5).label, '"# Intro"');
 });

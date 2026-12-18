@@ -2,6 +2,30 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.4.2 (2026-12-17)
+
+### New
+
+- **Comments belong to the declaration below them.** A comment directly above a declaration is shown as `above <signature>` in search results. Its location opens the declaration in `get_symbol_source`, `symbol_context`, `find_callers`, `find_references` and `impact_analysis`, and `include_source` shows the comment with the declaration. This works for `//` and `/* */` comments in C-like files, `#` in Python, Ruby, shell and PowerShell, and `<# #>` in PowerShell. The comment that touches the declaration decides: blank lines between comments in a quoted range and blank lines inside a block comment are fine, but a blank line or an import between the last comment and the declaration breaks the link. A Python docstring stays inside its function.
+- **Labels for hits without a declaration.** Search results for top-level code, constants, config, Markdown and header comments show a short quoted snippet instead of no label. Markdown uses a heading and other files use the first meaningful line, at most 80 characters.
+- **PowerShell files are split by function.** `.ps1` and `.psm1` files now have declarations, calls and passages per function, so they work in all search tools and the call graph.
+- **Familiar parameter aliases work.** Wrong guesses such as `query` for `text_search`'s `pattern` or `file` for `path` on every workspace tool that takes a path (not `project_index`) are renamed before validation. Published tool schemas do not change, and a value you supplied for the real parameter is never overwritten. A missing required name now names the parameter to use, for example `text_search needs "pattern"`.
+
+### Changed
+
+- **`find_dependencies` takes a file or a symbol.** Pass either `path` or `symbol`, and a printed location such as `src/app.js:10` means its file. Results stay grouped per file. `file_outline` also accepts a printed location in `path`.
+- **Clearer caller headers.** When a call or reference name is not an indexed declaration, the header says it is a local variable, parameter or external name instead of `(no definition found)`. A search with no results still says `(no definition found)`.
+- **Better ranking in `hybrid_search`.** When your question has three or more words, a function name that is neither exact nor strong counts for the share of the words it covers, so covering two of four words counts half as much as covering all four.
+- **Faster first meaning search.** Texts are sorted by length before they are sent in batches, so short texts are not padded to the length of the longest one in the batch.
+- **`symbol_context` for a location without a declaration.** It now answers `No declaration found at path:line. Try file_outline ...` instead of `symbol must be a non-empty string.`
+- Updated the search documentation, skills, known gaps and fresh-install check for these changes.
+
+### Upgrading from 0.4.1
+
+- Restart your agent apps after installing.
+- Each project is read again once, the first time you search it.
+- Stored meaning-search data is reused for passages that did not change.
+
 ## 0.4.1 (2026-12-17)
 
 ### New

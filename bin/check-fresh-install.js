@@ -293,7 +293,7 @@ const LOOKUP_CALLS = [
   ["get_symbol_source", { symbols: ["shout", "greetVisitor"], signature_only: true }, /shout\(text: string\)\n.*greetVisitor/],
   ["find_references", { symbol: "shout" }, /src\/greet\.ts/],
   ["find_callers", { symbol: "src/shout.ts:1" }, /3 greetVisitor/],
-  ["find_dependencies", { path: "src/greet.ts" }, /src\/shout\.ts/],
+  ["find_dependencies", { symbol: "src/greet.ts:4" }, /src\/shout\.ts/],
   ["impact_analysis", { symbol: "shout" }, /greetVisitor/],
   ["lsp_lookup", { path: "src/greet.ts", line: 3, column: 10, kind: "definition" }, /src\/shout\.ts:1/],
   ["changed_symbols", {}, /Not a git repository/], // Git is optional, and the sample is no repository

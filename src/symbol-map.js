@@ -1,6 +1,13 @@
 const MAX_SIGNATURE_CHARS = 120;
 const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
 const PYTHON_EXT_RE = /\.pyi?$/i;
+const C_LIKE_EXTENSIONS = new Set([
+  ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".astro",
+  ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".groovy", ".gradle", ".cs",
+  ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".php", ".swift", ".dart", ".zig", ".v",
+]);
+const HASH_EXTENSIONS = new Set([".py", ".pyi", ".rb", ".sh", ".bash", ".zsh"]);
+const POWERSHELL_EXTENSIONS = new Set([".ps1", ".psm1"]);
 
 /** Split camelCase, acronyms, and snake_case into lowercase identifier words. */
 export function identifierWords(text) {
@@ -91,20 +98,35 @@ export function buildFilters(args = {}, hasAnyMatchingFile = null) {
   return { pathMatcher, skipTests, kind, hasFilter, fileAllowed };
 }
 
-/** Parse "path:line" or "path:start-end" only when the path matches an indexed file. */
-export function parseAddress(input, isIndexedFile) {
+function matchAddress(input) {
   if (typeof input !== "string") return null;
   const trimmed = input.trim();
   const match = trimmed.match(/^(.+):(\d+)(?:-(\d+))?$/);
   if (!match) return null;
-  const candidatePath = normalizeRelPath(match[1]);
-  if (!candidatePath || !isIndexedFile(candidatePath)) return null;
-  const start = Number(match[2]);
-  const end = match[3] !== undefined ? Number(match[3]) : start;
+  const path = normalizeRelPath(match[1]);
+  return path ? { path, startText: match[2], endText: match[3] } : null;
+}
+
+function addressFromMatch(match, input) {
+  const start = Number(match.startText);
+  const end = match.endText !== undefined ? Number(match.endText) : start;
   if (!Number.isInteger(start) || start < 1 || !Number.isInteger(end) || end < start) {
     throw new Error(`Invalid line range in address "${input}".`);
   }
-  return { path: candidatePath, start, end };
+  return { path: match.path, start, end };
+}
+
+/** Split "path:line" or "path:start-end" even when the path is not an indexed file. */
+export function parseAddressShape(input) {
+  const match = matchAddress(input);
+  return match ? addressFromMatch(match, input) : null;
+}
+
+/** Parse "path:line" or "path:start-end" only when the path matches an indexed file. */
+export function parseAddress(input, isIndexedFile) {
+  const match = matchAddress(input);
+  if (!match || !isIndexedFile(match.path)) return null;
+  return addressFromMatch(match, input);
 }
 
 /** Ensure an address symbol and an explicit path argument do not disagree. */
@@ -123,9 +145,168 @@ function declBounds(decl) {
   return { start, end };
 }
 
+function commentStyleForPath(relPath) {
+  const base = String(relPath ?? "").replaceAll("\\", "/").split("/").pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot).toLowerCase() : "";
+  if (C_LIKE_EXTENSIONS.has(ext)) return { line: ["//"], blocks: [["/*", "*/"]] };
+  if (HASH_EXTENSIONS.has(ext)) return { line: ["#"], blocks: [] };
+  if (POWERSHELL_EXTENSIONS.has(ext)) return { line: ["#"], blocks: [["<#", "#>"]] };
+  return null;
+}
+
+function trimmedLine(lines, lineNo) {
+  return String(lines[lineNo - 1] ?? "").trim();
+}
+
+function blockOpenBefore(lines, lineNo, block) {
+  if (!block) return false;
+  const [open, close] = block;
+  for (let line = lineNo - 1; line >= 1; line -= 1) {
+    const text = trimmedLine(lines, line);
+    if (text.startsWith(open)) return !text.slice(open.length).includes(close);
+    if (text.includes(close)) return false;
+  }
+  return false;
+}
+
+/** Classify one line as "comment", "blank" or "code" and update the block-comment state. */
+function classifyCommentLine(lines, lineNo, style, block, insideBlock) {
+  const trimmed = trimmedLine(lines, lineNo);
+  if (insideBlock) {
+    if (!trimmed) return { kind: "comment", insideBlock: true };
+    if (!trimmed.includes(block[1])) return { kind: "comment", insideBlock: true };
+    return trimmed.endsWith(block[1])
+      ? { kind: "comment", insideBlock: false }
+      : { kind: "code", insideBlock: false };
+  }
+  if (!trimmed) return { kind: "blank", insideBlock: false };
+  if (style.line.some(marker => trimmed.startsWith(marker))) return { kind: "comment", insideBlock: false };
+  if (block && trimmed.startsWith(block[0])) {
+    const afterOpen = trimmed.slice(block[0].length);
+    if (!afterOpen.includes(block[1])) return { kind: "comment", insideBlock: true };
+    return afterOpen.trimEnd().endsWith(block[1])
+      ? { kind: "comment", insideBlock: false }
+      : { kind: "code", insideBlock: false };
+  }
+  return { kind: "code", insideBlock: false };
+}
+
+function decoratorEndLine(lines, startLine) {
+  let depth = 0;
+  const maxLine = Math.min(lines.length, startLine + 40);
+  for (let lineNo = startLine; lineNo <= maxLine; lineNo += 1) {
+    const text = String(lines[lineNo - 1] ?? "");
+    let quote = null;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === "\\") i += 1;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    }
+    if (depth === 0) return lineNo;
+  }
+  return null;
+}
+
+function decoratorStartLine(lines, endLine) {
+  const minLine = Math.max(1, endLine - 40);
+  for (let candidate = endLine; candidate >= minLine; candidate -= 1) {
+    if (!String(lines[candidate - 1] ?? "").trim().startsWith("@")) continue;
+    if (decoratorEndLine(lines, candidate) === endLine) return candidate;
+  }
+  return null;
+}
+
+/** The first line of a declaration, including its export keyword and decorators. */
+function declarationStartLine(decl, lines) {
+  const nameLine = Number(decl.line);
+  const startLine = Number(decl.startLine);
+  if (Number.isInteger(startLine) && startLine >= 1 && (!Number.isInteger(nameLine) || startLine <= nameLine)) {
+    return startLine;
+  }
+  if (!Number.isInteger(nameLine) || nameLine < 1 || nameLine > lines.length) return null;
+  let top = nameLine;
+  while (top > 1) {
+    const previous = String(lines[top - 2] ?? "").trim();
+    if (!previous) break;
+    if (previous.startsWith("@") && decoratorEndLine(lines, top - 1) === top - 1) {
+      top -= 1;
+      continue;
+    }
+    if (/^export(?:\s+(?:default|declare|abstract|async))*$/.test(previous)) {
+      top -= 1;
+      continue;
+    }
+    const decoratorStart = decoratorStartLine(lines, top - 1);
+    if (decoratorStart !== null) {
+      top = decoratorStart;
+      continue;
+    }
+    break;
+  }
+  return top;
+}
+
+/**
+ * Resolve a comment-only range directly above a declaration to that declaration.
+ * Returns null for other languages, ranges holding code, blank-separated comments,
+ * trailing comments, docstrings and file headers.
+ */
+export function declarationAfterComment(declarations, lines, relPath, start, end) {
+  if (!Array.isArray(declarations) || !declarations.length || !Array.isArray(lines) || !lines.length) return null;
+  const style = commentStyleForPath(relPath);
+  if (!style) return null;
+  if (!Number.isInteger(start) || start < 1 || start > lines.length) return null;
+  const rawEnd = Number.isInteger(end) && end >= start ? end : start;
+  if (rawEnd > lines.length) return null;
+  const block = style.blocks[0] ?? null;
+  let insideBlock = blockOpenBefore(lines, start, block);
+  for (let lineNo = start; lineNo <= rawEnd; lineNo += 1) {
+    const line = classifyCommentLine(lines, lineNo, style, block, insideBlock);
+    insideBlock = line.insideBlock;
+    if (line.kind !== "comment" && (line.kind !== "blank" || lineNo === rawEnd)) return null;
+  }
+  let nextLine = rawEnd + 1;
+  let nextKind = "";
+  while (nextLine <= lines.length) {
+    const line = classifyCommentLine(lines, nextLine, style, block, insideBlock);
+    if (line.kind !== "comment") {
+      nextKind = line.kind;
+      break;
+    }
+    insideBlock = line.insideBlock;
+    nextLine += 1;
+  }
+  if (nextKind !== "code") return null;
+  const candidates = declarations.filter(decl => declarationStartLine(decl, lines) === nextLine);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const aBounds = declBounds(a);
+    const bBounds = declBounds(b);
+    return (aBounds.end - aBounds.start) - (bBounds.end - bBounds.start) ||
+      aBounds.start - bBounds.start;
+  });
+  return candidates[0];
+}
+
 /** Resolve an address (start, end) to the innermost containing declaration or first starting inside. */
-export function resolveAddressDeclaration(declarations, start, end) {
+export function resolveAddressDeclaration(declarations, start, end, lines = null, relPath = null) {
   if (!Array.isArray(declarations) || !declarations.length) return null;
+  const rangeEnd = Number.isInteger(end) && end >= start ? end : start;
+  if (Array.isArray(lines) && lines.length) {
+    const commentDecl = declarationAfterComment(
+      declarations, lines, relPath ?? declarations[0]?.filePath ?? "", start, rangeEnd);
+    if (commentDecl) return commentDecl;
+  }
   const containing = [];
   const starting = [];
   for (const decl of declarations) {
@@ -133,7 +314,7 @@ export function resolveAddressDeclaration(declarations, start, end) {
     if (!Number.isInteger(bounds.start) || bounds.start < 1) continue;
     if (bounds.start <= start && start <= bounds.end) {
       containing.push({ decl, ...bounds });
-    } else if (bounds.start >= start && bounds.start <= end) {
+    } else if (bounds.start >= start && bounds.start <= rangeEnd) {
       starting.push({ decl, ...bounds });
     }
   }
@@ -285,7 +466,8 @@ export function formatSignature(decl, lines, relPath, maxChars = MAX_SIGNATURE_C
   let sigStart = bounds.start;
   const maxScan = Math.min(lines.length, bounds.end);
   while (sigStart < maxScan && (lines[sigStart - 1] ?? "").trim().startsWith("@")) {
-    sigStart++;
+    const decoratorEnd = decoratorEndLine(lines, sigStart);
+    sigStart = decoratorEnd === null ? sigStart + 1 : decoratorEnd + 1;
   }
   const firstLine = lines[sigStart - 1] ?? "";
   if (!firstLine.includes(name)) return cutLabel(qualified, maxChars);
@@ -379,6 +561,19 @@ export function describeRange(
     const shown = ranked.slice(0, 3).map(item => item.qualified);
     const extra = ranked.length > 3 ? ` +${ranked.length - 3}` : "";
     return { label: cutLabel(shown.join(", ") + extra, maxLabelChars), kind: null, decl: null };
+  }
+
+  const commentDecl = declarationAfterComment(decls, lines, relPath, startLine, end);
+  if (commentDecl) {
+    const qualified = commentDecl.qualified ??
+      (commentDecl.container ? `${commentDecl.container}.${commentDecl.name}` : commentDecl.name);
+    const signature = formatSignature(
+      { ...commentDecl, qualified }, lines, relPath, Math.max(1, maxLabelChars - "above ".length));
+    return {
+      label: cutLabel(`above ${signature}`, maxLabelChars),
+      kind: commentDecl.kind ? String(commentDecl.kind).toLowerCase() : null,
+      decl: commentDecl,
+    };
   }
 
   const containing = items.filter(item => item.start < startLine && startLine <= item.end);

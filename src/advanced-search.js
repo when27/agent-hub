@@ -3,6 +3,7 @@ import { fuse, lexicalMatches, projectFeatures, queryTokens } from "./search-sto
 import {
   buildFilters,
   checkAddressPathAgreement,
+  declarationAfterComment,
   describeRange,
   formatSignature,
   checkIndexedKind,
@@ -22,6 +23,7 @@ const INCLUDE_SOURCE_MAX_CHARS = 4000;
 const MAX_BATCH_SYMBOLS = 10;
 const RANKER_LIMIT = 100;
 const DEFAULT_SEARCH_LIMIT = 10;
+const SNIPPET_MAX_CHARS = 80;
 
 async function getAst(session) {
   const state = session ?? {};
@@ -65,6 +67,7 @@ function scoreSymbol(row, cleanQuery, terms) {
   let base = exact ? 12 : 0;
   if (strongName) base += 8;
   const matched = new Set();
+  let matchedTerms = 0;
   for (const term of terms) {
     if (strongName && term.lower === name) continue;
     const indices = [];
@@ -85,13 +88,16 @@ function scoreSymbol(row, cleanQuery, terms) {
     }
     if (allMatched) {
       base += 2;
+      matchedTerms += 1;
       for (const index of indices) matched.add(index);
     }
   }
   if (!base || base < (terms.length > 1 ? 4 : 2)) return null;
   const unmatched = exact || strongName
     ? 0 : words.reduce((count, _, i) => count + (matched.has(i) ? 0 : 1), 0);
-  return { weight: base - 0.1 * words.length, unmatched };
+  // Ranks alone let a name that matches two of four words beat a passage that matches all four.
+  const strength = exact || strongName || terms.length < 3 ? 1 : matchedTerms / terms.length;
+  return { weight: base - 0.1 * words.length, unmatched, strength };
 }
 
 /** Stored-only range kind filter, memoized per path (touches no files on disk). */
@@ -146,11 +152,71 @@ export function createFileLabeler(db, read) {
     linesFor,
     describe(relPath, startLine, endLine, query = "", kind = null, maxLabelChars = 80) {
       const decls = declsFor(relPath);
-      if (!decls.length) return { label: "", kind: null, decl: null };
       const lines = linesFor(relPath);
-      return describeRange(decls, lines, relPath, startLine, endLine, { query, kind, maxLabelChars });
+      let info = { label: "", kind: null, decl: null };
+      if (decls.length) {
+        info = describeRange(decls, lines, relPath, startLine, endLine, { query, kind, maxLabelChars });
+      }
+      if (info.label) return info;
+      const snippet = passageSnippet(lines, relPath, startLine, endLine, maxLabelChars);
+      return snippet ? { ...info, label: `"${snippet}"` } : info;
     },
   };
+}
+
+function cleanSnippetLine(rawLine) {
+  return String(rawLine ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function markdownHeading(rawLine) {
+  const trimmed = String(rawLine ?? "").trim();
+  return /^#{1,6}\s+\S/.test(trimmed) ? trimmed : null;
+}
+
+function isSkippableSnippetLine(rawLine) {
+  const compact = String(rawLine ?? "").trim().replace(/\s+/g, "");
+  if (!compact) return true;
+  return /^[()\[\]{};,/*#<>'"`~\-=+_.:|\\]+$/.test(compact);
+}
+
+function cutSnippet(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  return text.slice(0, Math.max(1, maxChars - 1)) + "\u2026";
+}
+
+function passageSnippet(lines, relPath, startLine, endLine, maxLabelChars) {
+  if (!Array.isArray(lines) || !Number.isInteger(startLine) || startLine < 1 || startLine > lines.length) return "";
+  const end = Math.min(lines.length, Number.isInteger(endLine) && endLine >= startLine ? endLine : startLine);
+  const contentMax = Math.max(1, Math.min(SNIPPET_MAX_CHARS, maxLabelChars) - 2);
+  if (/\.(?:md|markdown|mdx)$/i.test(relPath)) {
+    let fence = null;
+    let lastAbove = null;
+    for (let lineNo = 1; lineNo <= end; lineNo += 1) {
+      const rawLine = String(lines[lineNo - 1] ?? "");
+      const trimmed = rawLine.trim();
+      const fenceMark = trimmed.match(/^(`{3,}|~{3,})/);
+      if (!fence && fenceMark) {
+        fence = fenceMark[1][0];
+        continue;
+      }
+      if (fence) {
+        if (fenceMark && fenceMark[1][0] === fence && !trimmed.slice(fenceMark[1].length).trim()) fence = null;
+        continue;
+      }
+      const heading = markdownHeading(rawLine);
+      if (!heading) continue;
+      if (lineNo >= startLine) return cutSnippet(cleanSnippetLine(heading), contentMax);
+      lastAbove = heading;
+    }
+    if (lastAbove) return cutSnippet(cleanSnippetLine(lastAbove), contentMax);
+  }
+  for (let lineNo = startLine; lineNo <= end; lineNo += 1) {
+    const rawLine = String(lines[lineNo - 1] ?? "");
+    if (isSkippableSnippetLine(rawLine)) continue;
+    const cleaned = cleanSnippetLine(rawLine);
+    if (cleaned) return cutSnippet(cleaned, contentMax);
+  }
+  return "";
 }
 
 /** Render a bounded line slice of a file or declaration, shared by get_symbol_source and include_source. */
@@ -203,16 +269,20 @@ export async function renderHitSource(hit, read, session, labeler) {
   if (!hit?.path || !Number.isInteger(hit.startLine)) return "";
   const text = labeler ? labeler.textFor(hit.path) : read(hit.path);
   if (typeof text !== "string") return "";
+  const lines = text.split(/\r?\n/);
   const ast = await getAst(session);
   const fresh = await ast.analyze(hit.path, text);
   const decls = fresh?.symbols?.length ? fresh.symbols : (labeler ? labeler.declsFor(hit.path) : []);
-  const decl = resolveAddressDeclaration(decls, hit.startLine, hit.endLine ?? hit.startLine);
+  const hitEnd = hit.endLine ?? hit.startLine;
+  const commentDecl = declarationAfterComment(decls, lines, hit.path, hit.startLine, hitEnd);
+  const decl = commentDecl ?? resolveAddressDeclaration(decls, hit.startLine, hitEnd);
   let first = hit.startLine;
-  let last = hit.endLine ?? hit.startLine;
+  let last = hitEnd;
   let start = hit.startLine;
   if (decl) {
-    first = decl.startLine ?? decl.line;
-    last = decl.endLine ?? decl.end_line ?? first;
+    const declFirst = decl.startLine ?? decl.line;
+    first = commentDecl ? Math.min(declFirst, hit.startLine) : declFirst;
+    last = decl.endLine ?? decl.end_line ?? declFirst;
     start = last - first + 1 <= INCLUDE_SOURCE_MAX_LINES
       ? first
       : Math.max(first, Math.min(hit.startLine, last));
@@ -302,13 +372,14 @@ async function resolveDeclaration(db, rawSymbol, rawPath, allowed, read, session
   if (addr) {
     if (!allowed(addr.path)) throw new Error("File outside the current snapshot.");
     const text = read(addr.path);
+    const lines = text.split(/\r?\n/);
     const ast = await getAst(session);
     const fresh = await ast.analyze(addr.path, text);
     if (!fresh) {
       const stored = db.prepare(
         "SELECT name, kind, line, end_line, container FROM symbols WHERE rel_path = ? ORDER BY line, end_line",
       ).all(addr.path);
-      const storedDecl = resolveAddressDeclaration(stored, addr.start, addr.end);
+      const storedDecl = resolveAddressDeclaration(stored, addr.start, addr.end, lines, addr.path);
       if (storedDecl) {
         const end = storedDecl.end_line >= storedDecl.line ? storedDecl.end_line : storedDecl.line;
         const qual = storedDecl.container ? `${storedDecl.container}.${storedDecl.name}` : storedDecl.name;
@@ -318,7 +389,7 @@ async function resolveDeclaration(db, rawSymbol, rawPath, allowed, read, session
       }
       throw new Error(`Language for "${addr.path}" has no AST support; read ${addr.path}:${addr.start} directly.`);
     }
-    const decl = resolveAddressDeclaration(fresh.symbols, addr.start, addr.end);
+    const decl = resolveAddressDeclaration(fresh.symbols, addr.start, addr.end, lines, addr.path);
     if (!decl) {
       const range = addr.end > addr.start ? `${addr.start}-${addr.end}` : String(addr.start);
       throw new Error(
@@ -495,6 +566,7 @@ async function runHybridSearch({ db, meta, session, allowed, read, semantic }, a
       endLine: Number.isInteger(endLine) && endLine >= startLine ? endLine : startLine,
       weight: scored.weight,
       unmatched: scored.unmatched,
+      strength: scored.strength,
     });
   }
   symbolHits.sort(compare);
@@ -601,6 +673,14 @@ export function loadGraphFiles(db, paths) {
 async function runGraphTool(context, tool, args) {
   const { db, session, allowed, graphAllowed, read } = context;
   const checkGraphFile = graphAllowed ?? allowed;
+  const readLines = relPath => {
+    try {
+      if (!allowed(relPath)) return null;
+      return read(relPath).split(/\r?\n/);
+    } catch {
+      return null;
+    }
+  };
   const { buildGraph, queryGraphOnGraph } = await import("./code-graph.js");
   const metaRows = db.prepare("SELECT key, value FROM meta WHERE key IN ('symbol_version', 'features')").all();
   const metaValues = new Map(metaRows.map(row => [String(row.key), String(row.value)]));
@@ -638,6 +718,7 @@ async function runGraphTool(context, tool, args) {
       labeler: createFileLabeler(db, read),
       renderSourceSlice,
       getAst,
+      readLines,
     });
   }
   if (tool === "changed_symbols") {
@@ -652,7 +733,7 @@ async function runGraphTool(context, tool, args) {
     };
     return runChangedSymbols({ ...context, getGraph, buildGraphWith }, args, { getAst, AstIndex });
   }
-  return queryGraphOnGraph(getGraph(), tool, args);
+  return queryGraphOnGraph(getGraph(), tool, args, readLines);
 }
 
 const SEARCH_FILTER_TOOLS = new Set(["keyword_search", "hybrid_search"]);

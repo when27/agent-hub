@@ -23,7 +23,7 @@ function assertRelationShape(relations) {
   }
 }
 
-test("unsupported paths return null and language mapping covers JS/TS/TSX/Python", async () => {
+test("unsupported paths return null and language mapping covers JS/TS/TSX/Python/PowerShell", async () => {
   const index = new AstIndex();
   try {
     assert.equal(astLanguageForPath("src/app.js"), "javascript");
@@ -31,11 +31,44 @@ test("unsupported paths return null and language mapping covers JS/TS/TSX/Python
     assert.equal(astLanguageForPath("src/app.tsx"), "tsx");
     assert.equal(astLanguageForPath("src/app.ts"), "typescript");
     assert.equal(astLanguageForPath("pkg/service.py"), "python");
+    assert.equal(astLanguageForPath("tools/build.ps1"), "powershell");
+    assert.equal(astLanguageForPath("tools/module.psm1"), "powershell");
     assert.equal(astLanguageForPath("README.md"), null);
     assert.equal(await index.analyze("README.md", "export function notCode() {}"), null);
     assert.equal(await index.analyze("main.go", "func main() {}"), null);
     const empty = await index.analyze("src/empty.ts", "");
     assert.deepEqual(empty, { symbols: [], chunks: [], relations: [] });
+  } finally {
+    index.close();
+  }
+});
+
+test("PowerShell files analyze without a Tree-sitter grammar or WASM loading", async () => {
+  const index = new AstIndex();
+  try {
+    const result = await index.analyze("tools/mod.psm1", "function Get-Thing {\n  return 1\n}\n");
+    assert.deepEqual(result.symbols, [
+      { name: "Get-Thing", kind: "function", line: 1, column: 10, startLine: 1, endLine: 3 },
+    ]);
+    assert.deepEqual(result.chunks.map((chunk) => [chunk.startLine, chunk.endLine, chunk.symbolName]), [
+      [1, 3, "Get-Thing"],
+    ]);
+    assert.match(result.chunks[0].text, /return 1/);
+    assert.deepEqual(result.relations, []);
+    const stats = index.stats();
+    assert.equal(stats.languages, 0);
+    assert.equal(stats.parses, 0);
+    assert.equal(stats.cachedTrees, 0);
+    assert.equal(stats.cachedChars, 0);
+
+    const tiny = new AstIndex({ maxTextChars: 10 });
+    try {
+      assert.equal(await tiny.analyze("tools/build.ps1", "function Get-Thing {}"), null);
+      assert.equal(tiny.stats().parses, 0);
+      assert.equal(tiny.stats().languages, 0);
+    } finally {
+      tiny.close();
+    }
   } finally {
     index.close();
   }

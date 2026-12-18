@@ -1,10 +1,12 @@
-// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX and Python.
+// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX and Python, plus a small
+// brace-matching scanner for PowerShell files, which have no Tree-sitter grammar.
 // Parses files in-process from supplied text only; no filesystem reads of project sources.
 // Returns bounded symbol metadata, AST-aligned chunks and lightweight relations (no raw relation text).
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
 import { SYMBOL_LIMITS } from "./symbols.js";
+import { extractPowerShell } from "./powershell.js";
 
 export const AST_LIMITS = Object.freeze({
   MAX_CACHED_TREES: 32,
@@ -38,6 +40,8 @@ const EXTENSION_LANGUAGES = new Map([
   [".tsx", "tsx"],
   [".py", "python"],
   [".pyi", "python"],
+  [".ps1", "powershell"],
+  [".psm1", "powershell"],
 ]);
 
 const JS_FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "generator_function"]);
@@ -911,6 +915,13 @@ function extractDocument(root, text, relPath, languageId, limits) {
   return { symbols, chunks, relations };
 }
 
+function extractPowerShellDocument(text, relPath, limits) {
+  const { symbols, rootBlocks, relations } = extractPowerShell(text, limits);
+  const lines = splitTextLines(text);
+  const chunks = buildAstChunks(lines, relPath, rootBlocks, limits);
+  return { symbols, chunks, relations };
+}
+
 function pointAtText(text, index) {
   let row = 0;
   let lineStart = 0;
@@ -1077,6 +1088,9 @@ export class AstIndex {
     if (!languageId || source.length > this.limits.MAX_TEXT_CHARS) {
       this.removeCachedEntry(key);
       return null;
+    }
+    if (languageId === "powershell") {
+      return extractPowerShellDocument(source, key, this.limits);
     }
     await ensureTreeSitter();
     if (this.closed) throw new Error("AstIndex is closed.");

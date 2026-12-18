@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -822,6 +823,177 @@ test("a model change re-embeds every vector", async t => {
     assert.deepEqual(rows.map(row => row.model), ["model-two"]);
   } finally {
     await changed.close();
+  }
+});
+
+test("an old chunk version rebuilds PowerShell passages while unchanged passages keep their vectors", async t => {
+  const base = tempDir(t, "hub-pi-ps-chunks-");
+  const project = path.join(base, "project");
+  const psText = [
+    "function Expand-Download {",
+    "    Write-Note 'Checking...'",
+    "    if ((Get-Sha256 $archive) -ne $Sha256) {",
+    "        throw 'checksum mismatch'",
+    "    }",
+    "}",
+    "function Install-Runtime {",
+    "    Expand-Download",
+    "}",
+  ].join("\n") + "\n";
+  writeFixture(project, "packaging/install.ps1", psText);
+  writeFixture(project, "src/stable.js", "export function stable() {\n  return 1;\n}\n");
+  const { module: embeddings, state: embedState } = mockEmbeddings();
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await manager.activate(".", { embeddings: true });
+    const db = manager.active.db;
+    const oldPassages = db.prepare(
+      "SELECT first_line, last_line FROM passages WHERE rel_path = ? ORDER BY first_line, last_line",
+    ).all("packaging/install.ps1");
+    assert.deepEqual(oldPassages.map((row) => [row.first_line, row.last_line]), [[1, 6], [7, 9]]);
+
+    // Simulate an index written before PowerShell AST chunks existed.
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'chunk_version'").run("true:4");
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'symbol_version'").run("6");
+    db.prepare("DELETE FROM passages WHERE rel_path = ?").run("packaging/install.ps1");
+    db.prepare("INSERT INTO passages(rel_path, first_line, last_line) VALUES(?, ?, ?)")
+      .run("packaging/install.ps1", 1, 48);
+    db.prepare("DELETE FROM vectors WHERE rel_path = ? AND kind = 'chunk'").run("packaging/install.ps1");
+
+    const beforeTexts = embedState.texts.length;
+    const refreshed = await manager.refresh(undefined, { embeddings: true });
+    assert.equal(refreshed.error, undefined);
+    const newTexts = embedState.texts.slice(beforeTexts);
+    assert.ok(newTexts.some((text) => text.startsWith("packaging/install.ps1 Expand-Download\n")));
+    assert.ok(newTexts.some((text) => text.startsWith("packaging/install.ps1 Install-Runtime\n")));
+    assert.equal(newTexts.some((text) => text.includes("src/stable.js")), false);
+    assert.equal(newTexts.some((text) => text.startsWith("packaging/install.ps1\n")), false,
+      "the unchanged file-level vector is reused by hash");
+
+    const passages = db.prepare(
+      "SELECT first_line, last_line FROM passages WHERE rel_path = ? ORDER BY first_line, last_line",
+    ).all("packaging/install.ps1");
+    assert.deepEqual(passages.map((row) => [row.first_line, row.last_line]), [[1, 6], [7, 9]]);
+    const chunkRows = db.prepare(`
+      SELECT chunk_index, start_line, end_line, symbol_name FROM vectors
+      WHERE rel_path = ? AND kind = 'chunk' ORDER BY chunk_index
+    `).all("packaging/install.ps1");
+    assert.deepEqual(chunkRows.map((row) => [row.start_line, row.end_line, row.symbol_name]), [
+      [1, 6, "Expand-Download"],
+      [7, 9, "Install-Runtime"],
+    ]);
+    const symbols = db.prepare(
+      "SELECT name, kind, line, end_line FROM symbols WHERE rel_path = ? ORDER BY line",
+    ).all("packaging/install.ps1");
+    assert.deepEqual(symbols.map((row) => [row.name, row.kind, row.line, row.end_line]), [
+      ["Expand-Download", "function", 1, 6],
+      ["Install-Runtime", "function", 7, 9],
+    ]);
+  } finally {
+    await manager.close();
+  }
+});
+
+test("chunk version rebuild does not count old vectors as retained against the vector budget", async t => {
+  const base = tempDir(t, "hub-pi-ps-budget-");
+  const project = path.join(base, "project");
+  writeFixture(project, "a.ps1", "function Alpha-One {\n  return 1\n}\n");
+  writeFixture(project, "b.ps1", "function Beta-Two {\n  return 2\n}\n");
+  const { module: embeddings, state: embedState } = mockEmbeddings();
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, limits: { MAX_TOTAL_VECTORS: 4 },
+    staleMs: 60000, now: () => 1000,
+  });
+  try {
+    const activated = await manager.activate(".", { embeddings: true });
+    assert.equal(activated.error, undefined);
+    assert.match(activated.text, /Truncated: no$/m);
+    const db = manager.active.db;
+    assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM vectors").get().n), 4);
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'chunk_version'").run("true:4");
+    const beforeTexts = embedState.texts.length;
+    const refreshed = await manager.refresh(undefined, { embeddings: true });
+    assert.equal(refreshed.error, undefined);
+    assert.match(refreshed.text, /Truncated: no$/m);
+    assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM vectors").get().n), 4);
+    assert.equal(embedState.texts.length, beforeTexts, "unchanged chunk texts reuse stored vectors");
+  } finally {
+    await manager.close();
+  }
+});
+
+test("sorted embedding batches still store every vector on its own chunk and duplicate", async t => {
+  const base = tempDir(t, "hub-pi-order-");
+  const project = path.join(base, "project");
+  for (let fileIndex = 0; fileIndex < 6; fileIndex += 1) {
+    const lines = [];
+    for (let lineIndex = 0; lineIndex < 2 + fileIndex * 4; lineIndex += 1) {
+      lines.push(`  const value${lineIndex} = ${lineIndex};`);
+    }
+    writeFixture(project, `src/f${fileIndex}.js`,
+      `export function fn${fileIndex}() {\n${lines.join("\n")}\n  return ${fileIndex};\n}\n`);
+  }
+  writeFixture(project, "src/dup.js",
+    "export function dup() { return 1; }\nexport function dup() { return 1; }\n");
+  const seenTexts = [];
+  const deriveVector = (digest) => {
+    const vector = new Float32Array(8);
+    let norm = 0;
+    for (let i = 0; i < 8; i += 1) {
+      vector[i] = (digest[i] + 1) / 256;
+      norm += vector[i] * vector[i];
+    }
+    const inverse = 1 / Math.sqrt(norm);
+    for (let i = 0; i < 8; i += 1) vector[i] *= inverse;
+    return vector;
+  };
+  const embeddings = {
+    EMBEDDING_MODEL: "mock-order-v1",
+    async embedTexts(texts) {
+      seenTexts.push(...texts);
+      return texts.map((text) => deriveVector(createHash("sha256").update(text).digest()));
+    },
+  };
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, limits: { MAX_EMBED_BATCH: 3 },
+    staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await manager.activate(".", { embeddings: true });
+    assert.ok(seenTexts.length > 6, "fixture spans several batches");
+    for (let i = 1; i < seenTexts.length; i += 1) {
+      assert.ok(seenTexts[i - 1].length <= seenTexts[i].length, "batches are ordered by input length");
+    }
+    const rows = manager.active.db.prepare(`
+      SELECT rel_path, kind, chunk_index, start_line, end_line, symbol_name, dim, vector, text_hash
+      FROM vectors ORDER BY rel_path, kind, chunk_index
+    `).all();
+    const textsByHash = new Map(seenTexts.map((text) => [
+      createHash("sha256").update(text).digest("hex"), text,
+    ]));
+    for (const row of rows) {
+      const inputText = textsByHash.get(row.text_hash);
+      assert.ok(inputText, `no embedded input matches ${row.rel_path} ${row.kind} ${row.chunk_index}`);
+      const prefix = `${row.rel_path}${row.kind === "chunk" && row.symbol_name ? " " + row.symbol_name : ""}\n`;
+      assert.ok(inputText.startsWith(prefix), `${row.rel_path} ${row.kind} has another chunk's text`);
+      const expected = deriveVector(Buffer.from(row.text_hash, "hex"));
+      const bytes = Buffer.from(row.vector);
+      assert.equal(row.dim, expected.length);
+      for (let i = 0; i < expected.length; i += 1) {
+        assert.ok(Math.abs(bytes.readFloatLE(i * 4) - expected[i]) < 1e-6,
+          `vector mismatch at ${row.rel_path} ${row.kind} ${row.chunk_index}`);
+      }
+    }
+    const duplicates = rows.filter((row) => row.rel_path === "src/dup.js" && row.kind === "chunk");
+    assert.equal(duplicates.length, 2);
+    assert.equal(duplicates[0].text_hash, duplicates[1].text_hash);
+    assert.equal(Buffer.from(duplicates[0].vector).toString("hex"),
+      Buffer.from(duplicates[1].vector).toString("hex"));
+    assert.equal(rows.length, seenTexts.length + 1, "only the duplicate chunk was not embedded twice");
+  } finally {
+    await manager.close();
   }
 });
 

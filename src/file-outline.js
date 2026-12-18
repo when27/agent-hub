@@ -1,4 +1,11 @@
-import { checkIndexedKind, formatSignature, normalizeRelPath, parsePathFilter, splitLines } from "./symbol-map.js";
+import {
+  checkIndexedKind,
+  formatSignature,
+  normalizeRelPath,
+  parseAddress,
+  parsePathFilter,
+  splitLines,
+} from "./symbol-map.js";
 
 const MAX_OUTLINE_DECLS = 120;
 const MAX_OUTLINE_CHARS = 12000;
@@ -23,7 +30,9 @@ function assignNesting(decls) {
 
 export function runFileOutline({ db, allowed, read }, args = {}) {
   parsePathFilter(args.path);
-  const relPath = normalizeRelPath(args.path).replace(/\/+$/, "");
+  const indexedFile = db.prepare("SELECT 1 FROM files WHERE rel_path = ?");
+  const address = parseAddress(args.path, relPath => Boolean(indexedFile.get(relPath)));
+  const relPath = address ? address.path : normalizeRelPath(args.path).replace(/\/+$/, "");
   if (!relPath || relPath === ".") {
     throw new Error('Supply a file path. Try find_files to locate indexed files.');
   }

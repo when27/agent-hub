@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildFilters,
   checkAddressPathAgreement,
+  declarationAfterComment,
   describeRange,
   formatSignature,
   isTestFile,
@@ -146,7 +147,7 @@ test("formatSignature formats JS/TS, Python, arrow functions, methods, long sign
   assert.ok(longSig.endsWith("\u2026"));
 });
 
-test("describeRange handles single, inside, multiple, and no declaration", () => {
+test("describeRange handles single, inside, multiple, and a comment above a declaration", () => {
   const lines = [
     "// header",
     "function alpha(x) {",
@@ -170,7 +171,215 @@ test("describeRange handles single, inside, multiple, and no declaration", () =>
     describeRange(decls, lines, "a.js", 2, 9, { query: "search" }).label,
     "betaSearch, alpha, gamma +1",
   );
-  assert.deepEqual(describeRange(decls, lines, "a.js", 1, 1), { label: "", kind: null, decl: null });
+  assert.deepEqual(describeRange(decls, lines, "a.js", 1, 1), {
+    label: "above alpha(x)",
+    kind: "function",
+    decl: decls[0],
+  });
+});
+
+test("comment-only ranges link to the declaration directly below them", () => {
+  const jsLines = [
+    "// header comment",
+    "",
+    "/**",
+    " * above check",
+    " */",
+    "export function checkOwnership(a, b) {",
+    "}",
+    "/* block",
+    " * more",
+    " */",
+    "function nextOne() {}",
+    "// trailing",
+    "const x = 1; // code line",
+  ];
+  const decls = [
+    { name: "checkOwnership", kind: "function", line: 6, endLine: 7 },
+    { name: "nextOne", kind: "function", line: 11, endLine: 11 },
+  ];
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 3, 5).name, "checkOwnership");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 4, 4).name, "checkOwnership");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 3, 3).name, "checkOwnership");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 8, 10).name, "nextOne");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 1, 1), null, "comment followed by blank line");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 12, 12), null, "comment at end of file");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 13, 13), null, "range holds code");
+  assert.equal(declarationAfterComment(decls, jsLines, "a.js", 2, 2), null, "blank last line");
+
+  const header = ["// license header", "import { x } from './x.js';", "function fn() {}"];
+  assert.equal(declarationAfterComment([{ name: "fn", line: 3, endLine: 3 }], header, "a.js", 1, 1), null);
+
+  const stringLine = ['const s = "/*";', "// above fn", "function fn() {}"];
+  assert.equal(
+    declarationAfterComment([{ name: "fn", line: 3, endLine: 3 }], stringLine, "a.js", 2, 2).name,
+    "fn",
+  );
+  const multiplication = ["const area = a", " * b;", "// above fn", "function fn() {}"];
+  assert.equal(declarationAfterComment([{ name: "fn", line: 4, endLine: 4 }], multiplication, "a.js", 1, 3), null);
+  assert.equal(declarationAfterComment([{ name: "fn", line: 4, endLine: 4 }], multiplication, "a.js", 2, 3), null);
+  assert.equal(
+    declarationAfterComment([{ name: "fn", line: 4, endLine: 4 }], multiplication, "a.js", 3, 3).name,
+    "fn",
+  );
+});
+
+test("comment linking resolves any comment line and ignores regex, string and multiplication text", () => {
+  const declsAt = line => [{ name: "fn", kind: "function", line, endLine: line }];
+  const slashLines = ["// first", "// second", "// third", "function fn() {}"];
+  for (const line of [1, 2, 3]) {
+    assert.equal(declarationAfterComment(declsAt(4), slashLines, "a.js", line, line).name, "fn");
+  }
+  const hashLines = ["# first", "# second", "def fn():"];
+  for (const line of [1, 2]) {
+    assert.equal(declarationAfterComment(declsAt(3), hashLines, "a.py", line, line).name, "fn");
+  }
+  const blockLines = ["/**", " * middle", " */", "function fn() {}"];
+  for (const line of [1, 2, 3]) {
+    assert.equal(declarationAfterComment(declsAt(4), blockLines, "a.js", line, line).name, "fn");
+  }
+
+  const regexLines = [
+    'const quoteRe = /[`\'"]/;',
+    "const blockRe = /[/*]/;",
+    "// above fn",
+    "function fn() {}",
+  ];
+  assert.equal(declarationAfterComment(declsAt(4), regexLines, "a.js", 3, 3).name, "fn");
+  assert.equal(declarationAfterComment(declsAt(4), regexLines, "a.js", 1, 2), null);
+
+  const multiplyLines = ["const area = a", " * b;", "// above fn", "function fn() {}"];
+  assert.equal(declarationAfterComment(declsAt(4), multiplyLines, "a.js", 2, 2), null);
+  assert.equal(declarationAfterComment(declsAt(4), multiplyLines, "a.js", 3, 3).name, "fn");
+  assert.equal(declarationAfterComment(declsAt(4), multiplyLines, "a.js", 2, 3), null);
+
+  const globLines = ['const glob = "src/**/*.js";', "// above fn", "function fn() {}"];
+  assert.equal(declarationAfterComment(declsAt(3), globLines, "a.js", 2, 2).name, "fn");
+  assert.equal(declarationAfterComment(declsAt(3), globLines, "a.js", 1, 1), null);
+});
+
+test("blank lines inside block comments still link every comment line and long blocks scan once", () => {
+  const psLines = ["<#", ".SYNOPSIS", "Foo", "", ".DESCRIPTION", "Bar", "#>", "function Foo-Bar {", "}"];
+  const psDecls = [{ name: "Foo-Bar", kind: "function", line: 8, endLine: 9 }];
+  for (let line = 1; line <= 7; line += 1) {
+    assert.equal(
+      declarationAfterComment(psDecls, psLines, "a.ps1", line, line)?.name, "Foo-Bar",
+      `PowerShell line ${line}`,
+    );
+  }
+  const jsLines = ["/*", " * doc", " *", "", " */", "function Foo-Bar() {}"];
+  const jsDecls = [{ name: "Foo-Bar", kind: "function", line: 6, endLine: 6 }];
+  for (let line = 1; line <= 5; line += 1) {
+    assert.equal(
+      declarationAfterComment(jsDecls, jsLines, "a.js", line, line)?.name, "Foo-Bar",
+      `JS line ${line}`,
+    );
+  }
+  const spaced = ["// file header", "", "// above fn", "function fn() {}"];
+  assert.equal(declarationAfterComment([{ name: "fn", line: 4, endLine: 4 }], spaced, "a.js", 1, 3).name, "fn");
+  assert.equal(
+    declarationAfterComment([{ name: "fn", line: 2, endLine: 2 }], ["# note", "def fn(): return 1"], "a.pyi", 1, 1).name,
+    "fn",
+  );
+
+  const lines = ["/*"];
+  for (let index = 0; index < 30000; index += 1) lines.push(` * line ${index}`);
+  lines.push(" */", "function fn() {}");
+  const decls = [{ name: "fn", line: lines.length, endLine: lines.length }];
+  const started = performance.now();
+  assert.equal(declarationAfterComment(decls, lines, "a.js", 1, lines.length - 1).name, "fn");
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 100, `30,000-line block comment scan took ${elapsed}ms`);
+});
+
+test("comment linking handles decorators, export, class methods and nested functions", () => {
+  const lines = [
+    "// docs",
+    "@sealed",
+    "@decorator(",
+    "  { a: 1 }",
+    ")",
+    "export class Box {}",
+    "class Outer {",
+    "  // above method",
+    "  @first",
+    "  @second(",
+    "    'x'",
+    "  )",
+    "  method() {}",
+    "  run() {",
+    "    // above nested",
+    "    function inner() {}",
+    "  }",
+    "}",
+  ];
+  const fresh = [
+    { name: "Box", kind: "class", line: 6, startLine: 2, endLine: 6 },
+    { name: "Outer", kind: "class", line: 7, startLine: 7, endLine: 18 },
+    { name: "method", kind: "method", container: "Outer", line: 13, startLine: 9, endLine: 13 },
+    { name: "run", kind: "method", container: "Outer", line: 14, startLine: 14, endLine: 17 },
+    { name: "inner", kind: "function", container: "run", line: 16, startLine: 16, endLine: 16 },
+  ];
+  const stored = fresh.map(({ startLine: _ignored, ...decl }) => decl);
+  for (const decls of [fresh, stored]) {
+    assert.equal(declarationAfterComment(decls, lines, "a.ts", 1, 1).name, "Box");
+    assert.equal(declarationAfterComment(decls, lines, "a.ts", 8, 8).name, "method");
+    assert.equal(declarationAfterComment(decls, lines, "a.ts", 15, 15).name, "inner");
+    assert.equal(resolveAddressDeclaration(decls, 8, 8, lines, "a.ts").name, "method");
+    assert.equal(resolveAddressDeclaration(decls, 15, 15, lines, "a.ts").name, "inner");
+  }
+  const describe = (startLine, relPath, fullLines, decls) =>
+    describeRange(decls, fullLines, relPath, startLine, startLine).label;
+  assert.equal(describe(8, "a.ts", lines, fresh), "above Outer.method()");
+  assert.equal(describe(15, "a.ts", lines, fresh), "above run.inner()");
+});
+
+test("comment linking supports Python, Ruby, shell and PowerShell and skips docstrings", () => {
+  const pyLines = [
+    "# comment",
+    "def foo():",
+    '    """docstring',
+    "    # not a comment",
+    '    """',
+    "    return 1",
+    "",
+    "class A:",
+    "    # above method",
+    "    def bar(self):",
+    "        pass",
+  ];
+  const pyDecls = [
+    { name: "foo", kind: "function", line: 2, endLine: 6 },
+    { name: "A", kind: "class", line: 8, endLine: 11 },
+    { name: "bar", kind: "method", container: "A", line: 10, endLine: 11 },
+  ];
+  assert.equal(declarationAfterComment(pyDecls, pyLines, "app.py", 1, 1).name, "foo");
+  assert.equal(declarationAfterComment(pyDecls, pyLines, "app.py", 3, 4), null);
+  assert.equal(declarationAfterComment(pyDecls, pyLines, "app.py", 4, 4), null);
+  assert.equal(declarationAfterComment(pyDecls, pyLines, "app.py", 9, 9).name, "bar");
+  assert.equal(resolveAddressDeclaration(pyDecls, 3, 4, pyLines, "app.py").name, "foo");
+  assert.equal(resolveAddressDeclaration(pyDecls, 9, 9, pyLines, "app.py").name, "bar");
+
+  assert.equal(
+    declarationAfterComment([{ name: "run", line: 2, endLine: 2 }], ["# note", "def run", ""].slice(0, 2), "a.rb", 1, 1).name,
+    "run",
+  );
+  assert.equal(
+    declarationAfterComment([{ name: "run", line: 2, endLine: 2 }], ["# note", "run() {"], "a.sh", 1, 1).name,
+    "run",
+  );
+  assert.equal(
+    declarationAfterComment([{ name: "Run", line: 4, endLine: 4 }], ["<#", "block", "#>", "function Run {}"], "a.ps1", 1, 3).name,
+    "Run",
+  );
+  assert.equal(
+    declarationAfterComment([{ name: "Run", line: 2, endLine: 2 }], ["# note", "function Run {}"], "a.ps1", 1, 1).name,
+    "Run",
+  );
+  assert.equal(
+    declarationAfterComment([{ name: "fn", line: 2, endLine: 2 }], ["// comment", "function fn() {}"], "a.lua", 1, 1),
+    null,
+  );
 });
 
 test("type braces, decorators, lazy allowed, rangeMatchesKind, 80-char label cap", () => {

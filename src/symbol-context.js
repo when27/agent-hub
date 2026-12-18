@@ -48,7 +48,7 @@ export async function runSymbolContext(
   { allowed, read, session },
   graph,
   args,
-  { labeler, renderSourceSlice, getAst },
+  { labeler, renderSourceSlice, getAst, readLines = null },
 ) {
   let maxTokens = DEFAULT_MAX_TOKENS;
   if (args.max_tokens !== undefined && args.max_tokens !== null) {
@@ -59,7 +59,7 @@ export async function runSymbolContext(
   }
   const totalBudget = maxTokens * CHARS_PER_TOKEN;
 
-  const data = getSymbolContextData(graph, args.symbol, args.path);
+  const data = getSymbolContextData(graph, args.symbol, args.path, readLines);
   if (data.error) throw new Error(data.error);
   if (data.notFound) {
     const hint = data.suggestions?.length ? " Did you mean: " + data.suggestions.join(", ") : "";
