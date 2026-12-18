@@ -17,6 +17,7 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 
 - **Search source notes.** When a long declaration is cut to the lines around a hit, the output now says `[agent-hub: showing lines A-B of X-Y]` even if only the beginning is missing, and a Markdown hit no longer suggests `get_symbol_source`.
 - **A config file at another path.** If `AGENT_HUB_CONFIG` points to your settings, helpers now read the same file. For Codex, run the installer once more so that its registration passes the path on.
+- **Installing with a saved DeepSeek provider.** The DeepSeek (DSH) app can save its own settings, such as a provider, between the marker comments Agent Hub uses in the profile file. Installing, updating, repairing, uninstalling and `agent-hub doctor` then stopped with `Refusing to change unrelated YAML entries`. The installer now moves its closing marker above those settings and leaves them as they are.
 
 ## 0.4.2 (2026-12-17)
 

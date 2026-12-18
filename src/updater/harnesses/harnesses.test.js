@@ -952,6 +952,115 @@ test("does not rewrite semantically equal DeepSeek desktop YAML", async () => {
   }
 });
 
+for (const eol of ["\n", "\r\n"]) {
+  test(`keeps entries the DeepSeek app saved inside our block (${eol === "\n" ? "LF" : "CRLF"})`, async () => {
+    const ws = makeWorkspace();
+    try {
+      const desktopPath = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+      const pluginUrl = pathToFileURL(join(ws.root, "dsh", "skills.js")).href;
+      const provider = [
+        "# my provider",
+        "- id: llm-pi-ai",
+        '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+        "  config:",
+        "    providers:",
+        "      my-provider:",
+        "        apiKeyEnv: MY_KEY   # only the name of the variable",
+        "        models:",
+        "          - id: some-model",
+      ];
+      const own = ["# agent-hub:skills", "- insert:", "    - id: agent-hub-skills", `      name: "${pluginUrl}"`];
+      write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+      write(desktopPath, ["# top", "- id: first", "", ...own, ...provider, "", "# /agent-hub:skills", ""].join(eol));
+      const plan = options => planHarnesses({
+        home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+        pointer, edit: ws.edit, report: ws.report, only: "deepseek", ...options,
+      });
+
+      await plan();
+      const installed = read(desktopPath);
+      assert(installed.includes([...own, "# /agent-hub:skills", ...provider].join(eol)));
+      assert.equal(installed.split("# /agent-hub:skills").length - 1, 1);
+      assert.equal(installed.replaceAll("\r\n", "").includes("\r"), false);
+      if (eol === "\r\n") assert.equal(/[^\r]\n/.test(installed.slice(0, installed.indexOf("some-model"))), false);
+
+      await plan();
+      assert.equal(read(desktopPath), installed, "a second run changes nothing");
+
+      await plan({ uninstall: true });
+      const removed = read(desktopPath);
+      assert(removed.includes(provider.join(eol)) && removed.includes("- id: first"));
+      assert(!removed.includes("agent-hub"));
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("moves saved DeepSeek entries out of our block exactly as they were", async () => {
+  const ws = makeWorkspace();
+  try {
+    const desktopPath = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+    const own = ["# agent-hub:skills", "- insert:", "    - id: agent-hub-skills", "      name: file:///old/dsh/skills.js"];
+    const end = "# /agent-hub:skills";
+    const saved = [
+      ["      # an indented comment", "- id: someone-else"],
+      ["- id: someone-else", "  prompt: |+", "    hello   ", "", ""],
+      ["- id: someone-else", "  prompt: |", "    # /agent-hub is only text here", "# last comment"],
+    ];
+    write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+    const run = async (lines, uninstall) => {
+      write(desktopPath, lines.join("\n"));
+      await planHarnesses({
+        home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+        pointer, edit: ws.edit, report: ws.report, only: "deepseek", uninstall,
+      });
+      return read(desktopPath);
+    };
+    for (const lines of saved) {
+      const rest = lines.join("\n") + "\n";
+      assert((await run([...own, ...lines, end, ""], false)).includes(`${end}\n${rest}`));
+      assert.equal(await run([...own, ...lines, end, ""], true), rest);
+      assert.equal(await run([...own, ...lines, end], true), rest, "no newline at the end of the file");
+    }
+
+    const twice = [...own, ...own.slice(1), end, ""];
+    assert.equal((await run(twice, false)).split("id: agent-hub-skills").length - 1, 1);
+    assert(!(await run(twice, true)).includes("agent-hub-skills"));
+    const tagged = ["%TAG !u! tag:yaml.org,2002:", "---", ...own.slice(0, 3), '      name: !u!str "file:///old/dsh/skills.js"', end, ""];
+    assert((await run(tagged, false)).includes("- id: agent-hub-skills"));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("still refuses a DeepSeek block whose own entry is mixed with another one", async () => {
+  const ws = makeWorkspace();
+  try {
+    const desktopPath = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+    const ownLines = ["- insert:", "    - id: agent-hub-skills", "      name: file:///old/dsh/skills.js"];
+    const layouts = [
+      ["- id: someone-else", ...ownLines],
+      [...ownLines, "    - id: someone-else", "      name: other"],
+      ["- insert: []", "- id: someone-else"],
+      ["- insert:", "    - id: &own agent-hub-skills", ownLines[2], "- id: someone-else", "  ref: *own"],
+      [...ownLines, "- id: someone-else", "# /agent-hub:skills (note)", "- id: third"],
+    ];
+    write(join(ws.home, ".dsh", "AGENTS.md"), "# dsh\n");
+    for (const lines of layouts) {
+      const original = ["# agent-hub:skills", ...lines, "# /agent-hub:skills", ""].join("\n");
+      write(desktopPath, original);
+      await assert.rejects(planHarnesses({
+        home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+        pointer, edit: ws.edit, report: ws.report, only: "deepseek",
+      }), /Refusing to change unrelated YAML entries|Malformed managed block/);
+      assert.equal(read(desktopPath), original);
+    }
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
 test("preserves foreign MCP server.js registrations and foreign Antigravity hook groups", async () => {
   const ws = makeWorkspace();
   try {

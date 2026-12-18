@@ -288,6 +288,23 @@ function lifecycleBlockSemanticallyMatches(blockText, profile, root, path) {
   return isDeepStrictEqual(doc.toJS(), expected);
 }
 
+// Our block as the installer writes it (1), then whatever was saved before the closing marker (2).
+const BLOCK_WITH_REST = new RegExp(
+  `^(${DSH_START}[ \\t]*\\r?\\n- insert:[ \\t]*\\r?\\n +- id: agent-hub-skills[ \\t]*\\r?\\n` +
+  ` +name: (?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^\\s"'&*!]\\S*)[ \\t]*\\r?\\n)([\\s\\S]*?)^${DSH_END}[ \\t]*(?:\\r?\\n|$(?![\\s\\S]))`, "gm");
+// Blank lines and comments, then a new entry of the top-level list.
+const STARTS_WITH_ENTRY = /^(?:[ \t]*(?:#.*)?\r?\n)*- /;
+
+/**
+ * The DSH app appends its own entries before our closing marker. Move that marker up to
+ * directly below our entry, so replacing or removing the block leaves the others alone.
+ * Any other layout stays as it is, and the caller refuses it if something would be lost.
+ */
+function releaseForeignEntries(text) {
+  return text.replace(BLOCK_WITH_REST, (block, own, rest) =>
+    STARTS_WITH_ENTRY.test(rest) && !/agent-hub[-:]skills/.test(rest) ? own + DSH_END + eolOf(text) + rest : block);
+}
+
 function hubRootFromDshName(name) {
   let normalized = slashPath(name);
   if (normalized.startsWith("file://")) {
@@ -336,9 +353,10 @@ export function createDshProfileTransform({
   path, profile, mcp, includeMcp, root, knownRoots, nodeCommand, projectsDir, uninstall, id, report,
 }) {
   const context = { root, knownRoots };
-  return text => {
-    const originalDoc = parseYamlList(text, path);
+  return originalText => {
+    const originalDoc = parseYamlList(originalText, path);
     const beforeNormalized = stripManagedDsh(yamlJs(originalDoc), mcp, profile, context);
+    const text = releaseForeignEntries(originalText);
     const eol = eolOf(text);
     const block = lifecycleBlock(profile, root, eol);
     let markerResult = applyManagedBlock(text, {
