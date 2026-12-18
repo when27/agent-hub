@@ -24,6 +24,12 @@ Per agent:
 | `notes` | For people reading the config |
 | `provider`, `monthlyUsd` | The Gemini reader only |
 
+The DeepSeek agents pass `dsh/lean.patch.yml` after `dsh/headless.patch.yml` to turn off DSH tools that helpers never
+used (the entries `tool-workflow`, `tool-subagent`, `tool-subagent-fork`, `tool-subagent-control`, `tool-goal` and
+`mcp-resources`). To turn them back on, remove the `--patch` and `{hubRoot}/dsh/lean.patch.yml` pair from that agent's
+`args` in `agents.config.json` and restart. The hub follows that switch when it builds arguments itself, including
+saved DSH routes and ACP workers.
+
 Top level:
 
 | Key | Default | Meaning |

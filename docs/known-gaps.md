@@ -21,6 +21,10 @@ Things Agent Hub does not do, or that nobody has tested yet.
   commands, not those servers (not verified: whether grants in your global agy settings add to the hub's settings file).
 - **DeepSeek read-only workers.** dsh's ACP profile has no permission modes, so read-only DeepSeek calls start a
   fresh process each time.
+- **Tests in the DSH sandbox on Windows.** DeepSeek's Windows sandbox blocks child processes, so `node --test` and
+  `npm test` fail with `EPERM`. With Node 24 or newer, `node --test --test-isolation=none <file>` works for tests that
+  do not start other programs. Tests that start other programs still cannot run there. A prompt note tells DeepSeek,
+  Qwen and GLM helpers about this.
 - **Alibaba routes.** `ask_qwen`, `ask_glm` and `ask_deepseek` with `alibaba: true` are one-shot only, so they start a
   new `dsh` process per call and have no persistent worker. A helper started this way reports itself to nested hub calls as `deepseek`.
 - **Saved DSH providers.** `ask_deepseek` with `provider` and `model` is one-shot only and has no persistent worker.

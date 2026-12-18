@@ -22,6 +22,7 @@ import {
   helperToolsError,
   hubEnv,
   hubArgument,
+  leanPatchArgs,
   modelAliasEntries,
 } from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
@@ -269,6 +270,7 @@ export async function askAgent(config, agentName, {
     } catch {
       throw new HubRefusal("Could not prepare the generated DSH route patch.");
     }
+    const leanArgs = leanPatchArgs(agent);
     agent = {
       ...agent,
       model: chosenModel,
@@ -280,6 +282,7 @@ export async function askAgent(config, agentName, {
       args: [
         "--profile", "headless",
         "--patch", join(HUB_ROOT, "dsh", "headless.patch.yml"),
+        ...leanArgs,
         "--patch", paths.providerPath,
         "--patch", paths.modelPath,
         "{mode}", "--json", "{session}", "-",

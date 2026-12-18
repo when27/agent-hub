@@ -287,35 +287,75 @@ On the Agent Hub repository itself (`1,120` MiniLM vectors across `89` files), `
 ## Measuring whole tasks
 
 `node bin/benchmark-tasks.js` checks its tasks for free. With `--run` it gives a DeepSeek helper the same tasks in
-several ways, which costs quota: `plain` (only its own file tools), `all` (every lookup tool) and `few` (the tools in the
-shipped `helperTools` setting). The tasks are four questions about the code and five planted bugs that must be fixed from
-a description. A fix is right when the original test file passes.
+several ways, which costs quota. The tasks are four questions about the code and five planted bugs that must be fixed
+from a description. A fix is right when the original test file passes.
 
-Measured on this repository in December 2026, with DeepSeek through Alibaba at high effort, 9 tasks twice each way:
+| Way | What the helper gets |
+|---|---|
+| `plain` | Only its own file tools |
+| `all` | Every lookup tool |
+| `few` | The five lookup tools in the shipped `helperTools` setting |
+| `lean` | `few`, with the DSH tools nobody uses turned off (`dsh/lean.patch.yml`) |
+| `tips` | `lean`, plus the short `promptNote` for DSH helpers. This is what hub helpers get now |
+
+Every run works on the same fixed commit of this project (`--commit REF` picks another one), so results from different
+days can be compared. The work folder is a Git repository with a single commit that already contains the planted bug,
+and all files have the same date, so neither Git nor the dates give it away. Helpers get a copy of `node_modules` and a
+temporary folder of their own, and their sandbox cannot write to the copy. A fix is judged in a separate clean folder
+with the original test files. The result file also records test commands and how they ended, failed Git commands, reads
+of whole files, calls that mention the real repository, and the tokens up to the request that starts the first test.
+
+### Results
+
+Measured on 2026-12-18 with DeepSeek through Alibaba (`deepseek-v4.1-flash-1214`) at high effort, 9 tasks twice each way:
+
+| Average per run | `plain` | `few` | `lean` | `tips` |
+|---|---:|---:|---:|---:|
+| Right | 18 of 18 | 18 of 18 | 18 of 18 | 18 of 18 |
+| First request, in tokens | 7,638 | 9,485 | 6,473 | 6,535 |
+| Total tokens, cached ones included | 151,772 | 148,989 | 127,845 | 93,729 |
+| New input tokens | 18,432 | 14,368 | 17,728 | 14,501 |
+| Requests | 7.3 | 7.8 | 7.4 | 6.2 |
+| Seconds (median) | 30 | 31 | 25 | 25 |
+
+Each change compared with the step before it, counting every task equally (95% range in brackets):
+
+| | Total tokens | New input tokens | Requests |
+|---|---:|---:|---:|
+| Five lookup tools (`few` against `plain`) | -1% (-30% to +35%) | -24% (-40% to -4%) | +8% (-11% to +30%) |
+| Unused tools off (`lean` against `few`) | -10% (-31% to +25%) | +29% (+6% to +67%) | -3% (-21% to +22%) |
+| Prompt note (`tips` against `lean`) | -28% (-46% to -9%) | -25% (-45% to -3%) | -16% (-29% to -1%) |
+| **Both changes (`tips` against `few`)** | **-35% (-43% to -26%)** | -3% (-17% to +16%) | **-19% (-28% to -9%)** |
+
+What this shows:
+
+- With both changes, helpers used about a third fewer tokens in total and a fifth fewer requests than with the setup of
+  0.4.3. New, uncached input stayed about the same, so how much money this saves depends on the price of cached tokens.
+- Turning off the unused tools makes every request about 3,000 tokens smaller. That part is certain. Its effect on a
+  whole task is smaller than the differences between runs.
+- In the bug fixes, most of the note's gain comes after the first test. Without it, the first test command was blocked in
+  all 30 runs and helpers had to find another way. With it, no test command was blocked, and the part after the first
+  test took 43,113 tokens instead of 87,978 to 116,935.
+- The advice to read fewer lines and to send lookups together was not measured on its own. Up to the first test,
+  `tips` and `lean` used about the same number of tokens, and helpers sent no more lookups per request than before.
+- The five lookup tools did not lower the total. They did lower the number of new input tokens.
+
+What it does not show: any difference in time (the provider was slow for the first minutes, and the ranges include
+zero), any difference in quality (every run was right), or how this works out in larger projects or with other models.
+The same task can use several times as many tokens from one run to the next, so do not read much into a single task.
+
+### The measurement for 0.4.3
+
+The first measurement, on 2026-12-17, had a flaw: helpers had no packages and no Git repository. The first test command
+was blocked in 39 of the 40 bug-fix runs, only 17 of the 40 ever saw a test pass, and 57% of their tokens came after the first
+test. Its numbers do not compare the lookup tools fairly and cannot be compared with the table above:
 
 | Average per run | Own file tools only | All 15 lookup tools | The five in `helperTools` |
 |---|---:|---:|---:|
-| Right | 18 of 18 | 18 of 18 | 18 of 18 |
 | First request, in tokens | 7,637 | 11,536 | 9,484 |
 | Total tokens, cached ones included | 197,300 | 225,268 | 217,569 |
 | New input tokens | 22,764 | 21,391 | 18,383 |
-| Seconds | 41.4 | 44.8 | 49.6 |
 
-Compared with a helper's own file tools, counting every task equally (95% range in brackets):
-
-| | All 15 lookup tools | The five in `helperTools` |
-|---|---:|---:|
-| Total tokens | +15% (-3% to +37%) | +6% (-10% to +24%) |
-| New input tokens | -14% (-30% to +7%) | -27% (-42% to -9%) |
-| Seconds | +12% (-4% to +30%) | +18% (+7% to +31%) |
-
-The tool descriptions and the guide are sent with every request. Five tools add about half as much to it as all 15, which
-is why helpers get five. The lookup tools did not lower the total number of tokens in this repository. They did lower the
-number of new, uncached ones. An earlier measurement of `all` against `plain` gave a similar result.
-
-Adding the best hit's code to every helper search was measured too. It made no clear difference, so it was left out; pass
-`include_source: true` to get it.
-
-The same task can use several times as many tokens from one run to the next, so do not read much into a single task.
-Every run was right, so these tasks cannot show whether the tools improve the result. Larger projects and other agents
-were not measured.
+One result still holds, because it does not depend on the tests: five tools add about half as much to every request as
+all 15. That is why helpers get five. Adding the best hit's code to every helper search made no clear difference, so it
+was left out; pass `include_source: true` to get it.

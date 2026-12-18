@@ -10,7 +10,7 @@
 // Permission policy: no adapter ever approves a request from the agent. Every approval or permission
 // request is declined, and any other request the hub does not implement gets an error reply.
 import { join } from "node:path";
-import { HUB_ROOT, effortArgs, hubArgument } from "./config.js";
+import { HUB_ROOT, effortArgs, hubArgument, leanPatchArgs } from "./config.js";
 import { redact } from "./progress.js";
 
 const CLIENT_INFO = { name: "agent-hub", title: "agent-hub", version: "0.1.0" };
@@ -36,6 +36,7 @@ export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly 
       .map((item) => hubArgument(item, { helperEnv }));
   };
   const ctx = {
+    agent,
     cwd: cwd || process.cwd(), model: model || undefined, sessionId: sessionId || undefined,
     // Already checked against agents.config.json efforts by the runner.
     effort: effort || undefined, effortFlags: effort ? effortArgs(agent, effort) : [],
@@ -476,7 +477,7 @@ function modelValue(option, model) {
   return fallback;
 }
 
-function acpProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fail }) {
+function acpProtocol({ agent, cwd, model, effort, sessionId, readOnly, send, done, fail }) {
   const wantedMode = readOnly ? READ_ONLY_MODE : WORKSPACE_WRITE_MODE;
   const s = turnState({ done, fail });
   let acpSession = null;
@@ -579,6 +580,7 @@ function acpProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fail
     args: [
       "--profile", "acp",
       "--patch", join(HUB_ROOT, "dsh", "headless.patch.yml"),
+      ...leanPatchArgs(agent),
     ],
     start() {
       rpc.request("initialize", {

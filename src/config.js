@@ -9,6 +9,16 @@ import { realHome } from "./updater/platform.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
+export const LEAN_PATCH_ARG = "{hubRoot}/dsh/lean.patch.yml";
+export const LEAN_PATCH_PATH = join(HUB_ROOT, "dsh", "lean.patch.yml");
+
+/** Args that add the lean patch layer, only when this agent's args still configure it. */
+export function leanPatchArgs(agent) {
+  const args = Array.isArray(agent?.args) ? agent.args : [];
+  const configured = [LEAN_PATCH_ARG, LEAN_PATCH_PATH, LEAN_PATCH_PATH.replaceAll("\\", "/")];
+  const listed = args.some((arg, index) => arg === "--patch" && configured.includes(args[index + 1]));
+  return listed ? ["--patch", LEAN_PATCH_PATH] : [];
+}
 
 export const LOOKUP_TOOL_NAMES = Object.freeze([
   "find_files", "find_symbol", "hybrid_search", "keyword_search", "semantic_search", "text_search",

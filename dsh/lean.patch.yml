@@ -1,0 +1,19 @@
+# Extra patch layer agent-hub passes to `dsh --profile headless --patch <this file>`.
+# It only affects helpers the hub starts; your own dsh profiles stay untouched.
+#
+# These 12 tools (workflow, subagents, messages, goals and MCP resources) were never used in
+# 104 real helper sessions, yet their texts (about 3,000 tokens) were sent with every request.
+# `todo_write` stays on because helpers do use it. The hub's own lookup tools keep working.
+# To get the tools back, remove this `--patch` pair from the agent's `args` in agents.config.json.
+- id: tool-workflow
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: mcp-resources
+  disabled: true

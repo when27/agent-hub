@@ -206,10 +206,17 @@ The tools run these commands (one-shot path; persistent workers use the same fla
 | `ask_claude` | `claude -p --permission-mode acceptEdits --output-format stream-json --verbose` (prompt on stdin) |
 | `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
 | `ask_antigravity` | `agy --mode accept-edits --settings <expanded agy/edit.settings.json> --input-format stream-json --output-format stream-json` (prompt on stdin as one JSON line) |
-| `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
-| `ask_deepseek` saved route | `dsh --profile headless --patch dsh/headless.patch.yml --patch <generated provider layer> --patch <generated model/effort layer> --permission-mode workspace-write --json -` (prompt on stdin) |
-| `ask_qwen`, `ask_glm` | `dsh --profile headless --patch dsh/alibaba.patch.yml --patch <generated model layer> --permission-mode workspace-write --json -` (prompt on stdin). `ask_deepseek` with `alibaba: true` runs the same with `deepseek-v4.1-flash-1214` |
+| `ask_deepseek` | `dsh --profile headless --patch dsh/headless.patch.yml --patch dsh/lean.patch.yml --permission-mode workspace-write --json -` (prompt on stdin) |
+| `ask_deepseek` saved route | `dsh --profile headless --patch dsh/headless.patch.yml --patch dsh/lean.patch.yml --patch <generated provider layer> --patch <generated model/effort layer> --permission-mode workspace-write --json -` (prompt on stdin) |
+| `ask_qwen`, `ask_glm` | `dsh --profile headless --patch dsh/headless.patch.yml --patch dsh/lean.patch.yml --patch dsh/alibaba.patch.yml --patch <generated model layer> --permission-mode workspace-write --json -` (prompt on stdin). `ask_deepseek` with `alibaba: true` runs the same with `deepseek-v4.1-flash-1214` |
 | `ask_gemini` | Gemini Developer API, read-only source investigation |
+
+Hub helpers get `dsh/lean.patch.yml` on top of the headless patch. It turns off 12 DSH tools that helpers never
+used: workflows, subagents and messages to them, goals, and MCP resources. `todo_write` stays on. To get the tools
+back, remove the lean `--patch` pair from the agent's `args` in `agents.config.json` and restart. DeepSeek, Qwen and
+GLM helpers also get a short prompt note: read only the lines you need, send independent lookups together, and, when
+editing on Windows, run `node --test --test-isolation=none <file>` because the sandbox blocks child processes. The
+shared guide does not change.
 
 ## Read-only calls
 

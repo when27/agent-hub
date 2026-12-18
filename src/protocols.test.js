@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
+import { parse } from "yaml";
 import { createProtocol } from "./protocols.js";
 import { HUB_ROOT, loadConfig } from "./config.js";
 import { askAgent, buildArgs } from "./runner.js";
@@ -347,9 +349,40 @@ test("DeepSeek's configured model leaves the native headless command unchanged; 
   assert.equal(agent.model, "deepseek-flash");
   assert.equal(agent.modelArgs, undefined);
   assert.deepEqual(buildArgs(agent, "q", undefined, agent.model, true), [
-    "--profile", "headless", "--patch", HUB_ROOT + "/dsh/headless.patch.yml", "--permission-mode", "read-only", "--json", "-",
+    "--profile", "headless", "--patch", HUB_ROOT + "/dsh/headless.patch.yml",
+    "--patch", HUB_ROOT + "/dsh/lean.patch.yml", "--permission-mode", "read-only", "--json", "-",
   ]);
   await assert.rejects(askAgent(config, "deepseek", { prompt: "q", model: "other" }), /Pass provider and model together/);
+});
+
+test("the shipped lean patch disables exactly the entries of the unused tools", () => {
+  const source = readFileSync(join(HUB_ROOT, "dsh", "lean.patch.yml"), "utf8");
+  const parsed = parse(source);
+  assert.ok(Array.isArray(parsed));
+  assert.deepEqual(parsed.map(entry => entry.id), [
+    "tool-workflow", "tool-subagent", "tool-subagent-fork", "tool-subagent-control", "tool-goal",
+    "mcp-resources",
+  ]);
+  for (const entry of parsed) assert.equal(entry.disabled, true, entry.id);
+  assert.match(source, /104 real helper sessions/);
+  assert.match(source, /todo_write/);
+  assert.match(source, /agents\.config\.json/);
+});
+
+test("DeepSeek ACP workers add the lean patch only when the configured agent has it", () => {
+  const shipped = loadConfig().agents.deepseek;
+  const headless = join(HUB_ROOT, "dsh", "headless.patch.yml");
+  const lean = join(HUB_ROOT, "dsh", "lean.patch.yml");
+  const withLean = createProtocol({
+    agent: shipped, cwd: process.cwd(), send() {}, done() {}, fail() {},
+  });
+  assert.deepEqual(withLean.args, ["--profile", "acp", "--patch", headless, "--patch", lean]);
+  const withoutLeanArgs = shipped.args.filter((arg, index, args) =>
+    !(args[index - 1] === "--patch" && arg === "{hubRoot}/dsh/lean.patch.yml"));
+  const withoutLean = createProtocol({
+    agent: { ...shipped, args: withoutLeanArgs }, cwd: process.cwd(), send() {}, done() {}, fail() {},
+  });
+  assert.deepEqual(withoutLean.args, ["--profile", "acp", "--patch", headless]);
 });
 
 test("DeepSeek workers set effort as a session option, and leave the session alone without one", () => {

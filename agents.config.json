@@ -30,20 +30,24 @@
       "command": "dsh",
       "responseFormat": "dsh",
       "model": "deepseek-flash",
-      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "{effort}", "{mode}", "--json", "{session}", "-"],
+      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
         "read": ["--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",
+      "promptNote": {
+        "read": "Read only the lines you need: pass offset and limit around a search hit instead of opening whole files. Send independent lookups together in one request.",
+        "edit": "Read only the lines you need: pass offset and limit around a search hit instead of opening whole files. Send independent lookups together in one request. On Windows your sandbox blocks child processes, so `node --test` and `npm test` fail with EPERM. With Node 24 or newer, run `node --test --test-isolation=none <file>` instead; tests that start other programs still fail there."
+      },
       "effortArgs": ["--patch", "{hubRoot}/dsh/effort/{effort}.patch.yml"],
       "efforts": ["low", "high", "max"],
       "dynamicRoutes": true,
       "notes": "ACP workers select this model per session. Keep it in sync with the headless profile default and dsh/effort/*.patch.yml. One-shot dsh has no model flag, so omit modelArgs; a call with provider and model resolves a safe saved llm-pi-ai entry on every call and runs one-shot with generated hash-named patch layers. dsh/headless.patch.yml enables the local credentials store for the key saved on the Models page (DeepSeek API). The alibaba block is laid over this agent when a call passes alibaba: true (see src/dsh-route.js); that route never uses ACP workers.",
       "alibaba": {
         "model": "deepseek-v4.1-flash-1214",
-        "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:deepseek-v4.1-flash-1214}", "{effort}", "{mode}", "--json", "{session}", "-"],
+        "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:deepseek-v4.1-flash-1214}", "{effort}", "{mode}", "--json", "{session}", "-"],
         "effortArgs": ["--patch", "{dshRoute:deepseek-v4.1-flash-1214:{effort}}"],
         "efforts": ["low", "medium", "high", "max"]
       }
@@ -55,13 +59,17 @@
       "command": "dsh",
       "responseFormat": "dsh",
       "model": "qwen4-max",
-      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:qwen4-max}", "{effort}", "{mode}", "--json", "{session}", "-"],
+      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:qwen4-max}", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
         "read": ["--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",
+      "promptNote": {
+        "read": "Read only the lines you need: pass offset and limit around a search hit instead of opening whole files. Send independent lookups together in one request.",
+        "edit": "Read only the lines you need: pass offset and limit around a search hit instead of opening whole files. Send independent lookups together in one request. On Windows your sandbox blocks child processes, so `node --test` and `npm test` fail with EPERM. With Node 24 or newer, run `node --test --test-isolation=none <file>` instead; tests that start other programs still fail there."
+      },
       "effortArgs": ["--patch", "{dshRoute:qwen4-max:{effort}}"],
       "efforts": ["low", "medium", "high", "max"],
       "oneShot": true,
@@ -75,13 +83,17 @@
       "command": "dsh",
       "responseFormat": "dsh",
       "model": "glm-5.4",
-      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:glm-5.4}", "{effort}", "{mode}", "--json", "{session}", "-"],
+      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:glm-5.4}", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
         "read": ["--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",
+      "promptNote": {
+        "read": "Read only the lines you need: pass offset and limit around a search hit instead of opening whole files. Send independent lookups together in one request.",
+        "edit": "Read only the lines you need: pass offset and limit around a search hit instead of opening whole files. Send independent lookups together in one request. On Windows your sandbox blocks child processes, so `node --test` and `npm test` fail with EPERM. With Node 24 or newer, run `node --test --test-isolation=none <file>` instead; tests that start other programs still fail there."
+      },
       "effortArgs": ["--patch", "{dshRoute:glm-5.4:{effort}}"],
       "efforts": ["low", "medium", "high", "max"],
       "oneShot": true,

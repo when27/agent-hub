@@ -440,6 +440,27 @@ test("shipped descriptions omit hardcoded model lists, Claude opus/sonnet pass t
   assert.deepEqual(await argvOf({ ...custom, model: "claude-sonnet-5-5" }, {}), ["--rw", "--model", "claude-sonnet-5-5", "--json"]);
 });
 
+test("DeepSeek, Qwen and GLM share one prompt note; no other agent has that text", async () => {
+  const { loadConfig } = await import("./config.js");
+  const agents = loadConfig(join(import.meta.dirname, "..", "agents.config.json")).agents;
+  const notes = ["deepseek", "qwen", "glm"].map(name => agents[name].promptNote);
+  for (const note of notes) {
+    assert.equal(typeof note, "object");
+    assert.match(note.read, /^Read only the lines you need: pass offset and limit/);
+    assert.match(note.read, /Send independent lookups together in one request\.$/);
+    assert.doesNotMatch(note.read, /test|EPERM|Node 24/i);
+    assert.ok(note.edit.startsWith(note.read + " "));
+    assert.match(note.edit, /EPERM/);
+    assert.match(note.edit, /--test-isolation=none/);
+  }
+  assert.deepEqual(notes[1], notes[0]);
+  assert.deepEqual(notes[2], notes[0]);
+  for (const [name, agent] of Object.entries(agents)) {
+    if (["deepseek", "qwen", "glm"].includes(name)) continue;
+    assert.doesNotMatch(JSON.stringify(agent), /Read only the lines you need/, name);
+  }
+});
+
 test("DeepSeek effort is a patch layer per level, each setting that level on the default model", async () => {
   const { loadConfig, effortArgs } = await import("./config.js");
   const root = join(import.meta.dirname, "..");
@@ -616,6 +637,38 @@ test("a saved DSH provider/model route runs one-shot with generated hash-named s
   assert.deepEqual(read.argv.slice(-4), ["--permission-mode", "read-only", "--json", "-"]);
   assert.equal(read.readOnly, "1");
   assert.ok(!read.editToken);
+});
+
+test("saved DSH routes add the lean patch only when the configured agent has it", async t => {
+  useDshHome(t, DSH_PROFILES_TEXT);
+  const base = {
+    model: "deepseek-flash",
+    modeArgs: { edit: ["--permission-mode", "workspace-write"], read: ["--permission-mode", "read-only"] },
+    sessionArgs: ["--session-id", "{sessionId}"],
+    efforts: ["low", "high", "max"],
+    dynamicRoutes: true,
+  };
+  const argsWith = ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml",
+    "--patch", "{hubRoot}/dsh/lean.patch.yml", "{effort}", "{mode}", "--json", "{session}", "-"];
+  const argsWithout = ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml",
+    "{effort}", "{mode}", "--json", "{session}", "-"];
+  const leanPath = join(import.meta.dirname, "..", "dsh", "lean.patch.yml");
+  const without = JSON.parse(await askAgent(config(dynamicAgent({ ...base, args: argsWithout })), "fake", {
+    prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a", fresh: true,
+  }));
+  assert.equal(without.argv.some(arg => arg === leanPath), false);
+  const withLean = JSON.parse(await askAgent(config(dynamicAgent({ ...base, args: argsWith })), "fake", {
+    prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a", fresh: true,
+  }));
+  const leanAt = withLean.argv.indexOf(leanPath);
+  assert.ok(leanAt > 0, "lean patch missing");
+  assert.equal(withLean.argv[leanAt - 1], "--patch");
+  const headlessAt = withLean.argv.indexOf(join(import.meta.dirname, "..", "dsh", "headless.patch.yml"));
+  assert.ok(headlessAt > 0 && headlessAt < leanAt, "lean patch comes after the headless patch");
+  const patchArgs = withLean.argv.flatMap((arg, i) => (arg === "--patch" ? [withLean.argv[i + 1]] : []));
+  assert.equal(patchArgs[0], join(import.meta.dirname, "..", "dsh", "headless.patch.yml"));
+  assert.equal(patchArgs[1], leanPath);
+  assert.equal(patchArgs.length, 4, "headless, lean, provider and model layers");
 });
 
 test("saved DSH route calls share the folder lock and keep read-only calls out of it", async t => {

@@ -2,11 +2,28 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.5.0 (2026-12-18)
+
+### New
+
+- **A prompt note for DeepSeek, Qwen and GLM helpers.** It tells them to read only the lines they need, to send independent lookups together and, when they may edit, how to run Node tests on Windows. Their sandbox there blocks `node --test` and `npm test`, and helpers lost many requests finding a way around that. The note is the `promptNote` setting of each agent in `agents.config.json`.
+- **Switch for unused DeepSeek Harness tools.** The new file `dsh/lean.patch.yml` turns off 12 tools that helpers never used in 104 real sessions: workflows, subagents and messages to them, goals, and MCP resources. It applies only to helpers the hub starts. Your own DeepSeek Harness profiles do not change. To get the tools back, see [Configuration](https://github.com/when27/agent-hub/blob/main/docs/configuration.md).
+
+### Changed
+
+- **Helpers use fewer tokens.** Every request of a DeepSeek, Qwen or GLM helper is about 3,000 tokens smaller. In our benchmark, DeepSeek helpers used 35% fewer tokens in total (95% range 26% to 43%) and 19% fewer requests than with 0.4.3, and every task still came out right. Most of the saved tokens are cached ones, so how much money this saves depends on their price. This was measured with one model on this repository. See [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks).
+- **Fairer whole-task benchmark.** In `node bin/benchmark-tasks.js`, helpers now get the packages, a Git repository that does not give the planted bug away, and a temporary folder of their own. Every run uses the same fixed commit, and fixes are judged in a separate clean folder. The new ways `lean` and `tips` measure the two changes above.
+
+### Upgrading from 0.4.3
+
+- Restart your agent apps after installing.
+- If you changed `agents.config.json`, the installer keeps your file and saves the new one as `agents.config.json.new`. To get the savings, copy two things from it for `deepseek`, `qwen` and `glm`: the `--patch` and `{hubRoot}/dsh/lean.patch.yml` pair in `args` (also in the `alibaba` block of `deepseek`) and the `promptNote` setting. Without them, helpers work as before.
+
 ## 0.4.3 (2026-12-17)
 
 ### New
 
-- **Whole-task benchmark.** `node bin/benchmark-tasks.js` asks DeepSeek reading and bug-fix tasks with and without the lookup tools and compares correctness, tokens, tool calls and time. Checking the tasks is free; only `--run` spends quota. In this repository the lookup tools did not lower the total number of tokens, but they did lower the number of new, uncached ones. See [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks).
+- **Whole-task benchmark.** `node bin/benchmark-tasks.js` asks DeepSeek reading and bug-fix tasks with and without the lookup tools and compares correctness, tokens, tool calls and time. Checking the tasks is free; only `--run` spends quota. In this repository the lookup tools did not lower the total number of tokens, but they did lower the number of new, uncached ones. Correction (2026-12-18): helpers in that measurement had no packages and no Git repository, so most of them could not test their fixes, and the numbers do not compare the lookup tools fairly. A corrected measurement is described in the guide. See [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks).
 
 ### Changed
 

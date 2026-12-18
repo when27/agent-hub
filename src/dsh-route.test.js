@@ -69,8 +69,9 @@ test("shipped config: each Alibaba route layers provider, then model, then effor
     assert.equal(agent.model, model, name);
     assert.deepEqual(agent.efforts, ALIBABA_EFFORTS, name);
     const layers = agent.args.flatMap((arg, i) => (agent.args[i - 1] === "--patch" ? [arg] : []));
-    assert.deepEqual(layers.slice(0, 2).map((layer) => layer.replace("{hubRoot}/", "")), ["dsh/headless.patch.yml", "dsh/alibaba.patch.yml"], name);
-    assert.equal(layers[2], `{dshRoute:${model}}`, name);
+    assert.deepEqual(layers.slice(0, 3).map((layer) => layer.replace("{hubRoot}/", "")),
+      ["dsh/headless.patch.yml", "dsh/lean.patch.yml", "dsh/alibaba.patch.yml"], name);
+    assert.equal(layers[3], `{dshRoute:${model}}`, name);
     assert.ok(agent.args.includes("{effort}") && agent.args.includes("{mode}"), name);
     for (const level of agent.efforts) {
       const [flag, file] = effortArgs(agent, level);
@@ -103,6 +104,9 @@ test("shipped config: the native DeepSeek route is untouched and the Alibaba rou
   assert.equal(shipped.agents.deepseek.dynamicRoutes, true);
   assert.deepEqual(efforts, ["low", "high", "max"]);
   assert.ok(!args.some((arg) => /alibaba|dshRoute/.test(arg)), args.join(" "));
+  const nativeLayers = args.flatMap((arg, i) => (args[i - 1] === "--patch" ? [arg] : []));
+  assert.deepEqual(nativeLayers.slice(0, 2).map((layer) => layer.replace("{hubRoot}/", "")),
+    ["dsh/headless.patch.yml", "dsh/lean.patch.yml"]);
   assert.equal(shipped.agents.deepseek.oneShot, undefined, "native DeepSeek keeps its persistent worker");
   for (const name of ["qwen", "glm"]) {
     assert.equal(shipped.agents[name].oneShot, true, name);
