@@ -47,3 +47,11 @@ Things Agent Hub does not do, or that nobody has tested yet.
   key and project indexes are uploaded with the rest. Keep the clone outside synced folders to avoid that.
 - **Routing is manual.** The job table only suggests a helper when the user names none. Tool descriptions still
   don't pick an agent, model or effort for you; you choose them, and a helper the user names always wins.
+- **Sub-helper searches.** The optional `subHelper` feature is deliberately narrow: one level deep, the same
+  agent only, read-only, one fixed model/effort from config, one search at a time and five per helper connection,
+  with answers cut at 6000 characters. It is not available to the Gemini API reader or DSH agents (DeepSeek
+  Harness has its own subagent tool). A busy search or reached limit returns an error telling the helper to do
+  the search itself; nothing waits or queues. Allow and forwarding rules must match the installed client config
+  (Antigravity and Claude templates allow `delegate_search`; Codex must forward `AGENT_HUB_SUB_HELPER` in
+  `env_vars`). Restart apps after changing `subHelper` or the config, since running servers and workers keep
+  the value they started with.

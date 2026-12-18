@@ -135,8 +135,8 @@ no floor). Avoid pasting skill content into the prompt if it should stay out of 
 
 | Helper | Can it use the hub's skills and path lookup through MCP? |
 | --- | --- |
-| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH`, `AGENT_HUB_WORKSPACE_ROOT` and `AGENT_HUB_CONFIG`. |
-| Claude Code | Both modes receive a skills-only registration and allow `get_skills` and the [workspace lookup tools](project-search.md) the helper connection lists. Read-only also uses strict MCP configuration. |
-| Antigravity | Uses the installed hub registration. Both print-mode settings allow `get_skills` and the [workspace lookup tools](project-search.md) the helper connection lists. |
+| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH`, `AGENT_HUB_WORKSPACE_ROOT`, `AGENT_HUB_CONFIG` and `AGENT_HUB_SUB_HELPER`. |
+| Claude Code | Both modes receive a skills-only registration and allow `get_skills`, `delegate_search` and the [workspace lookup tools](project-search.md) the helper connection lists. Read-only also uses strict MCP configuration. |
+| Antigravity | Uses the installed hub registration. Both print-mode settings allow `get_skills`, `delegate_search` and the [workspace lookup tools](project-search.md) the helper connection lists. |
 | DeepSeek | The hub adds a skills-only MCP client to the headless and ACP profiles for the duration of the call; its workspace lookup tools are scoped to the call's workspace. |
 | Gemini API reader | Its tool set only supports file listing, reading, and search. |

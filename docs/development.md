@@ -74,8 +74,8 @@ example `project_index {"action":"activate","path":"my-project"}`, so mention th
 with `{"action":"status"}` and read "Trusted startup folder".
 
 Codex passes only listed variables to MCP servers, so keep the `env_vars` line from
-[codex.md](../examples/codex.md). Without it, depth, read-only, the edit lock and the helper
-workspace lookup root stop working through Codex.
+[codex.md](../examples/codex.md), including `AGENT_HUB_SUB_HELPER` for sub-helper searches. Without it,
+depth, read-only, the edit lock and the helper workspace lookup root stop working through Codex.
 
 ### 4. Install shared skill instructions
 
@@ -229,6 +229,7 @@ when a check fails.
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
+| `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
 | `src/gemini*.js` | The Gemini reader and its budget |
 | `bin/hub.js` | Terminal CLI (`list`, `models`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |

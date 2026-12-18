@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { WORKSPACE_ROOT_ENV, loadConfig } from "./config.js";
+import { SUB_HELPER_ENV, WORKSPACE_ROOT_ENV, loadConfig } from "./config.js";
 import { WorkerPool, liveChildCount } from "./workers.js";
 
 function fixture(t, options = {}) {
@@ -119,6 +120,38 @@ test("a changed assigned workspace root in helper env restarts the worker instea
   const changed = await run("three", { sessionId: first.id, env: { ...process.env, [WORKSPACE_ROOT_ENV]: "/workspace/b" } });
   assert.equal(changed.reused, false);
   assert.notEqual(changed.pid, first.pid);
+});
+
+test("a changed sub-helper signal in helper env restarts the worker in either direction", async t => {
+  const { run } = fixture(t);
+  const first = await run("one", { env: { ...process.env, [SUB_HELPER_ENV]: "" } });
+  const same = await run("two", { sessionId: first.id, env: { ...process.env, [SUB_HELPER_ENV]: "" } });
+  assert.equal(same.reused, true);
+  const changed = await run("three", { sessionId: first.id, env: { ...process.env, [SUB_HELPER_ENV]: "claude" } });
+  assert.equal(changed.reused, false);
+  assert.notEqual(changed.pid, first.pid);
+  const sameOn = await run("four", { sessionId: changed.id, env: { ...process.env, [SUB_HELPER_ENV]: "claude" } });
+  assert.equal(sameOn.reused, true);
+  const off = await run("five", { sessionId: changed.id, env: { ...process.env, [SUB_HELPER_ENV]: "" } });
+  assert.equal(off.reused, false);
+  assert.notEqual(off.pid, changed.pid);
+});
+
+test("a stop signal runs every shutdown callback once and then ends the process", () => {
+  // Emitted inside the child because Windows cannot deliver these signals. The interval stands for an
+  // MCP connection that stays open; the shortened timer only saves the test ten seconds.
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (run, ms, ...args) => realSetTimeout(run, Math.min(ms, 200), ...args);
+    const { onShutdown } = await import(${JSON.stringify(new URL("./workers.js", import.meta.url).href)});
+    onShutdown(() => { console.log("first"); throw new Error("ignored"); });
+    onShutdown(() => console.log("second"));
+    setInterval(() => {}, 1000);
+    process.emit("SIGTERM");
+    process.emit("SIGINT");
+  `], { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(child.status, 0, child.stderr || String(child.error ?? child.signal));
+  assert.equal(child.stdout, "first\nsecond\n");
 });
 
 function isAlive(pid) {

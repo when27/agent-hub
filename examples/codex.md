@@ -29,7 +29,7 @@ absolute path to your clone, with forward slashes on Windows.
 command = "node"
 args = ["<path-to-agent-hub>/src/server.js"]
 env = { AGENT_HUB_CALLER = "codex" }
-env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN", "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_STATE_DIR", "AGENT_HUB_CONFIG"]
+env_vars = ["AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN", "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_STATE_DIR", "AGENT_HUB_CONFIG", "AGENT_HUB_SUB_HELPER"]
 tool_timeout_sec = 900
 ```
 

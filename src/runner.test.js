@@ -33,7 +33,7 @@ process.stdin.on("end", () => {
     mode: process.env.AGENT_HUB_MODE, server: process.env.AGENT_HUB_SKILL_SERVER,
     readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
     sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
-    workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT,
+    workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT, subHelper: process.env.AGENT_HUB_SUB_HELPER,
   }));
   if (input.includes("DSH-FINAL")) {
     console.log(JSON.stringify({
@@ -43,7 +43,7 @@ process.stdin.on("end", () => {
         mode: process.env.AGENT_HUB_MODE, server: process.env.AGENT_HUB_SKILL_SERVER,
         readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
         sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
-        workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT,
+        workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT, subHelper: process.env.AGENT_HUB_SUB_HELPER,
       }),
     }));
   }
@@ -59,6 +59,7 @@ process.env[pathKey] = bin + delimiter + (process.env[pathKey] || "");
 process.env.HUBFAKE_PIDS = join(root, "pids.json");
 delete process.env.AGENT_HUB_READ_ONLY;
 delete process.env.AGENT_HUB_EDIT_TOKEN;
+delete process.env.AGENT_HUB_SUB_HELPER;
 
 const { HubRefusal, askAgent, buildArgs: buildArgsSync } = await import("./runner.js");
 const { takeEditLock, isAlive } = await import("./locks.js");
@@ -106,6 +107,7 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   assert.equal(readEnv.AGENT_HUB_READ_ONLY, "1");
   assert.equal(readEnv.AGENT_HUB_SHARED_SKILLS, "0");
   assert.equal(readEnv.AGENT_HUB_EDIT_TOKEN, "");
+  assert.equal(readEnv.AGENT_HUB_SUB_HELPER, "");
   assert.equal(readEnv.AGENT_HUB_PARENT_CALL, "call-read");
   const editEnv = helperEnvVars({
     depth: 0, callId: "call-edit", scope: "scope", readOnly: false,
@@ -115,6 +117,7 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   assert.equal(editEnv.AGENT_HUB_READ_ONLY, "");
   assert.equal(editEnv.AGENT_HUB_SHARED_SKILLS, "1");
   assert.equal(editEnv.AGENT_HUB_EDIT_TOKEN, "outer,inner");
+  assert.equal(editEnv.AGENT_HUB_SUB_HELPER, "");
 
   // The inline Claude MCP config gets the non-secret context find_files needs, never the edit token.
   const claude = {
@@ -127,6 +130,11 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_DEPTH, "1");
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_WORKSPACE_ROOT, work);
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_EDIT_TOKEN, undefined);
+  assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_SUB_HELPER, "");
+  const subArgs = buildArgs(claude, "q", undefined, undefined, false, undefined,
+    { ...editEnv, AGENT_HUB_SUB_HELPER: "fake" });
+  const subMcp = JSON.parse(subArgs[subArgs.indexOf("--mcp-config") + 1]);
+  assert.equal(subMcp.mcpServers["agent-hub"].env.AGENT_HUB_SUB_HELPER, "fake");
   process.env.AGENT_HUB_CONFIG = join(root, "custom-agents.json");
   const withConfig = helperEnvVars({
     depth: 1, callId: "call-config", scope: "scope", readOnly: false,
@@ -136,6 +144,109 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   const configArgs = buildArgs(claude, "q", undefined, undefined, false, undefined, withConfig);
   const configMcp = JSON.parse(configArgs[configArgs.indexOf("--mcp-config") + 1]);
   assert.equal(configMcp.mcpServers["agent-hub"].env.AGENT_HUB_CONFIG, process.env.AGENT_HUB_CONFIG);
+});
+
+test("subHelper marks only a depth-0 call with a valid setting, and empties its signal otherwise", async (t) => {
+  const saved = {
+    subHelper: process.env.AGENT_HUB_SUB_HELPER,
+    depth: process.env.AGENT_HUB_DEPTH,
+    caller: process.env.AGENT_HUB_CALLER,
+  };
+  t.after(() => {
+    for (const [key, value] of [
+      ["AGENT_HUB_SUB_HELPER", saved.subHelper],
+      ["AGENT_HUB_DEPTH", saved.depth],
+      ["AGENT_HUB_CALLER", saved.caller],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  delete process.env.AGENT_HUB_SUB_HELPER;
+  delete process.env.AGENT_HUB_DEPTH;
+  delete process.env.AGENT_HUB_CALLER;
+  const agent = fake({
+    subHelper: { model: "cheap-model", effort: "low" },
+    args: ["{mode}", "{model}", "{effort}", "--json"],
+    modelArgs: ["--model", "{model}"],
+    effortArgs: ["--effort", "{effort}"],
+    efforts: ["low", "high"],
+  });
+  const on = JSON.parse(await askAgent(config(agent), "fake", { prompt: "q", cwd: work }));
+  assert.equal(on.subHelper, "fake");
+  assert.deepEqual(on.argv, ["--rw", "--json"], "subHelper settings apply only to the delegated call");
+  assert.match(on.stdin, /If you expect to open more than five files before you can start, give that search to delegate_search once and check the places it returns\. Do small lookups yourself\./);
+
+  const off = JSON.parse(await askAgent(config(fake()), "fake", { prompt: "q", cwd: work }));
+  assert.equal(off.subHelper, "");
+  assert.doesNotMatch(off.stdin, /delegate_search/);
+
+  // An invalid setting turns the feature off without refusing the main call.
+  const invalid = JSON.parse(await askAgent(config(fake({ subHelper: { model: "cheap-model" } })), "fake", {
+    prompt: "q", cwd: work,
+  }));
+  assert.equal(invalid.subHelper, "");
+  assert.doesNotMatch(invalid.stdin, /delegate_search/);
+
+  // A stale value in this process is explicitly emptied for ordinary calls and nested helpers.
+  process.env.AGENT_HUB_SUB_HELPER = "stale";
+  const stale = JSON.parse(await askAgent(config(fake()), "fake", { prompt: "q", cwd: work }));
+  assert.equal(stale.subHelper, "");
+  process.env.AGENT_HUB_SUB_HELPER = "fake";
+  process.env.AGENT_HUB_DEPTH = "1";
+  const nested = JSON.parse(await askAgent(config(agent), "fake", { prompt: "q", cwd: work }));
+  assert.equal(nested.subHelper, "");
+  assert.equal(nested.depth, "2");
+  assert.equal(nested.workspaceRoot, realpathSync.native(work));
+  assert.doesNotMatch(nested.stdin, /delegate_search/);
+});
+
+test("self-calls stay refused except the internal depth-1 read-only option", async (t) => {
+  const saved = { caller: process.env.AGENT_HUB_CALLER, depth: process.env.AGENT_HUB_DEPTH };
+  t.after(() => {
+    if (saved.caller === undefined) delete process.env.AGENT_HUB_CALLER;
+    else process.env.AGENT_HUB_CALLER = saved.caller;
+    if (saved.depth === undefined) delete process.env.AGENT_HUB_DEPTH;
+    else process.env.AGENT_HUB_DEPTH = saved.depth;
+  });
+  process.env.AGENT_HUB_CALLER = "fake";
+  process.env.AGENT_HUB_DEPTH = "1";
+  const cfg = { ...config(fake()), agents: { fake: fake(), other: fake() } };
+  await assert.rejects(askAgent(cfg, "fake", { prompt: "q", cwd: work, readOnly: true }),
+    (err) => err instanceof HubRefusal && /cannot call itself/.test(err.message));
+  await assert.rejects(askAgent(cfg, "other", { prompt: "q", cwd: work, readOnly: true, allowSelfCall: true }),
+    (err) => err instanceof HubRefusal && /Self-delegation can only call the same agent\./.test(err.message));
+  await assert.rejects(askAgent(cfg, "fake", { prompt: "q", cwd: work, allowSelfCall: true }),
+    (err) => err instanceof HubRefusal && /read-only/.test(err.message));
+  await assert.rejects(askAgent(cfg, "fake", { prompt: "q", cwd: work, readOnly: true, allowSelfCall: "yes" }),
+    (err) => err instanceof HubRefusal && /allowSelfCall must be true or false/.test(err.message));
+  const allowed = JSON.parse(await askAgent(cfg, "fake", {
+    prompt: "q", cwd: work, readOnly: true, allowSelfCall: true,
+  }));
+  assert.deepEqual(allowed.argv, ["--ro", "--json"]);
+  assert.equal(allowed.depth, "2");
+  assert.equal(allowed.subHelper, "");
+  process.env.AGENT_HUB_DEPTH = "0";
+  await assert.rejects(askAgent(cfg, "fake", { prompt: "q", cwd: work, readOnly: true, allowSelfCall: true }),
+    (err) => err instanceof HubRefusal && /depth-1/.test(err.message));
+});
+
+test("a self-delegated call ignores a persistent worker pool and runs one-shot", async (t) => {
+  const saved = { caller: process.env.AGENT_HUB_CALLER, depth: process.env.AGENT_HUB_DEPTH };
+  t.after(() => {
+    if (saved.caller === undefined) delete process.env.AGENT_HUB_CALLER;
+    else process.env.AGENT_HUB_CALLER = saved.caller;
+    if (saved.depth === undefined) delete process.env.AGENT_HUB_DEPTH;
+    else process.env.AGENT_HUB_DEPTH = saved.depth;
+  });
+  process.env.AGENT_HUB_CALLER = "fake";
+  process.env.AGENT_HUB_DEPTH = "1";
+  const sessions = { maxCalls: 12, idleMinutes: 20, maxMinutes: 90 };
+  const pool = { run() { throw new Error("the pool must not be used"); } };
+  const answer = await askAgent({ ...config(fake({ responseFormat: "claude" })), sessions }, "fake", {
+    prompt: "EVENTS", cwd: work, readOnly: true, allowSelfCall: true, pool, scope: "self-pool-test",
+  });
+  assert.equal(answer, "done");
 });
 
 test("a second editor on a busy folder is refused, a reader is not", async t => {

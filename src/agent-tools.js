@@ -5,10 +5,11 @@ import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./run
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
 import { formatModelCatalog, listModels } from "./models.js";
-import { WorkerPool, killAllChildren } from "./workers.js";
+import { WorkerPool, callSignal, killAllChildren, onShutdown } from "./workers.js";
 import { askPanel, formatPanel, panelMembers } from "./panel.js";
 import { agentStatus, panelStatus, startProgress } from "./progress.js";
 import { helperJobsError, helperJobsGuide } from "./helper-jobs.js";
+import { subHelperError, subHelperNote } from "./sub-helper.js";
 
 import { skillNames } from "./skill-server.js";
 
@@ -38,29 +39,16 @@ export function registerAgentTools(server) {
   const reader = new GeminiReader();
   // Aborted on shutdown, so panels stop starting members and running calls stop their helpers.
   const stopping = new AbortController();
-  let shuttingDown = false;
-  function shutdown() {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  const shutdown = onShutdown(() => {
     stopping.abort();
     reader.close();
     pool?.close(); // stdin EOF now, forced tree kill after a grace period
     // One-shot helpers may be mid-edit; with the hub gone their folder lock would be cleared while
     // they keep writing, so they stop now.
     killAllChildren();
-    // Exit once the workers are gone; leave anyway if something keeps the loop alive.
-    setTimeout(() => process.exit(0), 10000).unref();
-  }
-  process.stdin.on("end", shutdown);
-  process.stdin.on("close", shutdown);
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, shutdown);
+  });
 
   const skills = skillNames.describe("Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.");
-
-  // A tool call ends when the client cancels it (notifications/cancelled) or the hub shuts down.
-  function callSignal(extra) {
-    return extra?.signal ? AbortSignal.any([stopping.signal, extra.signal]) : stopping.signal;
-  }
 
   server.registerTool(
     "list_agents",
@@ -77,11 +65,18 @@ export function registerAgentTools(server) {
         if (agent.enabled && agent.provider !== "gemini" && !commandExists(agent.command)) reasons.push(`"${agent.command}" not on PATH`);
         if (inheritedReadOnly() && !supportsReadOnly(agent)) reasons.push("no read-only mode, and you were started read-only");
         const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
-        return `- ${name} (${agent.title || name}): ${status}`;
+        const subHelper = subHelperNote(agent, name);
+        return `- ${name} (${agent.title || name}): ${status}${subHelper ? `; ${subHelper}` : ""}`;
       });
       if (currentDepth() === 0) lines.push("- ask_panel: ask several of these at once, read-only, answers side by side");
       lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${config.maxDepth}.`);
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
+      const subHelperProblems = Object.entries(config.agents)
+        .map(([name, agent]) => subHelperError(agent, name))
+        .filter(Boolean);
+      if (subHelperProblems.length) {
+        lines.push("", `[agent-hub subHelper] Left out: ${subHelperProblems.join(" ")}`);
+      }
       const jobsProblem = helperJobsError(config);
       if (jobsProblem) {
         lines.push("", `[agent-hub helper jobs] Left out: ${jobsProblem}`);
@@ -221,7 +216,7 @@ export function registerAgentTools(server) {
             activity,
             pool,
             reader,
-            signal: callSignal(extra),
+            signal: callSignal(stopping.signal, extra),
           });
           return { content: [{ type: "text", text: answer || `(${name} returned no output)` }] };
         } catch (err) {
@@ -265,7 +260,7 @@ export function registerAgentTools(server) {
         try {
           const results = await askPanel(config, {
             prompt, agents, skills, cwd, scope, fresh, timeoutSec: timeout_sec, pool, reader, caller, activity,
-            signal: callSignal(extra),
+            signal: callSignal(stopping.signal, extra),
           });
           const text = formatPanel(results);
           return { ...(results.every((r) => r.answer === undefined) && { isError: true }), content: [{ type: "text", text }] };

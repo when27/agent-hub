@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
   HUB_ROOT,
+  SUB_HELPER_ENV,
   commandExists,
   currentCaller,
   currentDepth,
@@ -27,6 +28,7 @@ import {
   supportsReadOnly,
 } from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
+import { SUB_HELPER_PROMPT_NOTE, subHelperSettings } from "./sub-helper.js";
 
 export { supportsReadOnly };
 
@@ -113,7 +115,7 @@ export function promptNoteFor(agent, readOnly) {
 
 /** Environment variables for one hub-started helper. The workspace root scopes its find_files tool. */
 export function helperEnvVars({
-  depth, callId, scope, readOnly, sharedSkills, editTokens = [], workspaceRoot,
+  depth, callId, scope, readOnly, sharedSkills, editTokens = [], workspaceRoot, subHelper = "",
 }) {
   return {
     AGENT_HUB_MODE: "skills-only",
@@ -131,6 +133,9 @@ export function helperEnvVars({
     // Lets helpers this call starts edit inside the folders held by this call and the calls above
     // it, which are all waiting on them. Read-only calls hold nothing and pass nothing on.
     AGENT_HUB_EDIT_TOKEN: readOnly ? "" : editTokens.filter(Boolean).join(","),
+    // Only a depth-0 call to an agent with a valid subHelper sets the agent name; every other call
+    // empties it so a nested process can never inherit an enabled signal.
+    [SUB_HELPER_ENV]: subHelper || "",
   };
 }
 
@@ -163,7 +168,8 @@ export function resolveModel(agent, model) {
  * `activity` ({ last }) is updated whenever the helper prints something, for progress reports.
  */
 export async function askAgent(config, agentName, {
-  prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly, activity = {}, signal,
+  prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly,
+  activity = {}, signal, allowSelfCall,
 } = {}) {
   const baseAgent = config.agents[agentName];
   const caller = currentCaller();
@@ -183,11 +189,23 @@ export async function askAgent(config, agentName, {
   }
   let agent = routedAgent(baseAgent, alibaba);
   if (!agent.enabled) throw new HubRefusal(`${agent.title || agentName} is disabled in agents.config.json.`);
-  if (agentName === caller) throw new HubRefusal(`${agentName} cannot call itself through the hub.`);
+  const api = agent.provider === "gemini";
+  const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
+  if (allowSelfCall !== undefined && typeof allowSelfCall !== "boolean") {
+    throw new HubRefusal("allowSelfCall must be true or false.");
+  }
+  if (allowSelfCall === true) {
+    if (agentName !== caller) throw new HubRefusal("Self-delegation can only call the same agent.");
+    if (depth !== 1) throw new HubRefusal("Self-delegation is only allowed from a depth-1 helper.");
+    if (!readOnlyCall) throw new HubRefusal("Self-delegation is only allowed for read-only calls.");
+  }
+  if (agentName === caller && allowSelfCall !== true) {
+    throw new HubRefusal(`${agentName} cannot call itself through the hub.`);
+  }
+  const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
 
-  const api = agent.provider === "gemini";
   let dynamicRoute, dynamicEffort;
   if (dynamicRequested) {
     if (provider === undefined || model === undefined) {
@@ -217,7 +235,6 @@ export async function askAgent(config, agentName, {
   if (skills?.length && api) throw new HubRefusal("The Gemini API reader does not accept skills; it gets the core rules only.");
   if (skills?.length && !config.includeSharedSkills) throw new HubRefusal("Shared skills are disabled in the hub configuration.");
   // A read-only helper must not get edits done by asking someone else.
-  const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
   if (readOnlyCall && !supportsReadOnly(agent)) {
     throw new HubRefusal(
       `${agent.title || agentName} has no read-only mode in agents.config.json (needs "{mode}" in args and modeArgs.read)` +
@@ -245,6 +262,7 @@ export async function askAgent(config, agentName, {
     promptNoteFor(agent, readOnlyCall),
     helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles }),
     findFiles ? workspaceLookupGuide({ management: false, tools: helperTools }) : undefined,
+    subHelper ? SUB_HELPER_PROMPT_NOTE : undefined,
     readOnlyCall && !api ? config.readOnlyNote : undefined,
   ].filter(Boolean);
   const fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;
@@ -319,7 +337,8 @@ export async function askAgent(config, agentName, {
     // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
     // A worker that cannot be started read-only (DeepSeek's ACP profile) leaves read-only calls to the
     // one-shot CLI, whose read-only preset is enforced.
-    pooled = Boolean(!api && pool && session.slot && agent.responseFormat && !agent.oneShot && (!readOnlyCall || workerSupportsReadOnly(agent)));
+    pooled = Boolean(!api && allowSelfCall !== true && pool && session.slot && agent.responseFormat && !agent.oneShot
+      && (!readOnlyCall || workerSupportsReadOnly(agent)));
 
     // Guard 3: one editing helper per folder tree, so two agents never overwrite each other's work.
     if (!readOnlyCall && config.editLocks !== false) {
@@ -347,6 +366,7 @@ export async function askAgent(config, agentName, {
       sharedSkills: Boolean(config.includeSharedSkills),
       editTokens: [...inheritedTokens(), editLock?.token],
       workspaceRoot: folder,
+      subHelper: subHelper ? agentName : "",
     }));
 
     // Cancelled while waiting for the locks: stop before anything runs (finally releases them).

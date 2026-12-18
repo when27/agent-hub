@@ -4,6 +4,7 @@
   "permissions": {
     "allow": [
       "mcp(agent-hub/get_skills)",
+      "mcp(agent-hub/delegate_search)",
       "mcp(agent-hub/find_files)",
       "mcp(agent-hub/find_symbol)",
       "mcp(agent-hub/semantic_search)",

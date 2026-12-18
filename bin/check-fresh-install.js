@@ -380,7 +380,7 @@ async function runFresh(options) {
     assert.equal(marker.version, manifest.version);
     assert.ok(fs.existsSync(join(appDir, "bin", "agent-hub.js")));
     assert.ok(fs.existsSync(join(appDir, "node_modules", "@modelcontextprotocol", "sdk")));
-    for (const path of ["src/models.js", "src/dsh-models.js", "src/dsh-route.js", "dsh/alibaba.patch.yml",
+    for (const path of ["src/models.js", "src/dsh-models.js", "src/dsh-route.js", "src/sub-helper.js", "dsh/alibaba.patch.yml",
       "dsh/headless.patch.yml", "dsh/lean.patch.yml", "docs/agents.md", "docs/configuration.md", "skills/agent-hub-use/SKILL.md",
       "skills/agent-hub-development/SKILL.md"]) {
       assert.ok(fs.existsSync(join(appDir, path)), "missing installed file " + path);
@@ -389,6 +389,8 @@ async function runFresh(options) {
       const settings = readJson(join(appDir, "agy", mode + ".settings.json"));
       assert.equal(settings.toolPermission, "always-proceed");
       assert.equal(settings.enableTerminalSandbox, false);
+      assert.ok(settings.permissions.allow.includes("mcp(agent-hub/delegate_search)"),
+        "missing delegate_search allow rule in " + mode + " settings");
       if (mode === "read-only") assert.ok(settings.permissions.deny.includes("write_file"));
     }
     const wrapper = join(base, "bin", isWindows ? "agent-hub.cmd" : "agent-hub");
@@ -410,6 +412,7 @@ async function runFresh(options) {
       normalizePath(slashPath(join(appDir, "src", "server.js"))),
     );
     assert.equal(codex.env?.AGENT_HUB_CALLER, "codex");
+    assert.ok(codex.env_vars?.includes("AGENT_HUB_SUB_HELPER"), "Codex must forward AGENT_HUB_SUB_HELPER");
     codexServer = codex;
     const claudeConfig = readJson(join(home, ".claude.json"));
     const claude = claudeConfig.mcpServers?.["agent-hub"];
@@ -463,6 +466,7 @@ async function runFresh(options) {
     const unchecked = names.filter((name) => !name.startsWith("ask_") && ![...otherTools, ...lookupTools].includes(name));
     assert.deepEqual(unchecked, [], "add new lookup tools to LOOKUP_CALLS: " + unchecked);
     assert.ok(!names.includes("ask_codex"), "Codex must not be offered itself");
+    assert.ok(!names.includes("delegate_search"), "delegate_search must not be offered at depth zero");
     const fields = tools.find(tool => tool.name === "ask_deepseek").inputSchema.properties;
     for (const key of ["provider", "model", "profile", "alibaba", "effort"]) {
       assert.ok(fields[key], "missing ask_deepseek field " + key);

@@ -9,6 +9,7 @@ import { realHome } from "./updater/platform.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
+export const SUB_HELPER_ENV = "AGENT_HUB_SUB_HELPER";
 export const LEAN_PATCH_ARG = "{hubRoot}/dsh/lean.patch.yml";
 export const LEAN_PATCH_PATH = join(HUB_ROOT, "dsh", "lean.patch.yml");
 
@@ -77,6 +78,8 @@ export function hubArgument(value, { helperEnv } = {}) {
     if (helperEnv?.[WORKSPACE_ROOT_ENV]) env[WORKSPACE_ROOT_ENV] = helperEnv[WORKSPACE_ROOT_ENV];
     if (helperEnv?.AGENT_HUB_STATE_DIR) env.AGENT_HUB_STATE_DIR = helperEnv.AGENT_HUB_STATE_DIR;
     if (helperEnv?.AGENT_HUB_CONFIG) env.AGENT_HUB_CONFIG = helperEnv.AGENT_HUB_CONFIG;
+    // Always explicit: an empty value keeps a nested process from inheriting an enabled signal.
+    env[SUB_HELPER_ENV] = helperEnv?.[SUB_HELPER_ENV] ?? "";
     return JSON.stringify({ mcpServers: { "agent-hub": {
       command: process.execPath, args: [join(HUB_ROOT, "src", "server.js")],
       env,

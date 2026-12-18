@@ -269,6 +269,7 @@ async function mcpChecks() {
         "list_agents", "list_models", "ask_panel", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);
+      if (names.includes("delegate_search")) throw new Error("delegate_search must not be offered at depth zero");
       const noReadOnly = agents.filter((a) => supportsReadOnly(config.agents[a]) && !tools.find((t) => t.name === `ask_${a}`)?.inputSchema?.properties?.read_only);
       if (noReadOnly.length) throw new Error(`no read_only option on: ${noReadOnly.join(", ")}`);
       return names.join(", ");

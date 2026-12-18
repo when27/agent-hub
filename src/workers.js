@@ -4,7 +4,7 @@ import { spawn } from "cross-spawn";
 import { spawnSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
-import { WORKSPACE_ROOT_ENV } from "./config.js";
+import { SUB_HELPER_ENV, WORKSPACE_ROOT_ENV } from "./config.js";
 import { createProtocol, protocolKind } from "./protocols.js";
 import { noteEvent } from "./progress.js";
 
@@ -128,6 +128,54 @@ export function liveChildCount() {
 export function killAllChildren() {
   for (const child of live) killTree(child);
   live.clear();
+}
+
+// Process-wide shutdown callbacks, installed on first use so test servers do not pile up listeners.
+const SHUTDOWN_EXIT_MS = 10000;
+const shutdownCallbacks = new Set();
+let shutdownInstalled = false;
+let shuttingDown = false;
+
+function runAllShutdownCallbacks() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const callback of [...shutdownCallbacks]) {
+    try { callback(); } catch { /* shutdown must continue for the others */ }
+  }
+  shutdownCallbacks.clear();
+  // Handling a signal turns off Node's own exit, so leave once the helpers had time to stop.
+  setTimeout(() => process.exit(0), SHUTDOWN_EXIT_MS).unref();
+}
+
+/**
+ * Run `callback` once when the MCP client closes this process (stdin end/close) or the process
+ * gets SIGINT, SIGTERM or SIGHUP. Returns an idempotent trigger for an earlier connection close.
+ */
+export function onShutdown(callback) {
+  let active = true;
+  const trigger = () => {
+    if (!active) return;
+    active = false;
+    shutdownCallbacks.delete(trigger);
+    try { callback(); } catch { /* shutdown must still stop the process */ }
+  };
+  if (shuttingDown) {
+    trigger();
+    return trigger;
+  }
+  shutdownCallbacks.add(trigger);
+  if (!shutdownInstalled) {
+    shutdownInstalled = true;
+    process.stdin.on("end", runAllShutdownCallbacks);
+    process.stdin.on("close", runAllShutdownCallbacks);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, runAllShutdownCallbacks);
+  }
+  return trigger;
+}
+
+/** Signal for one tool call: the hub's stop signal, plus the client's cancel signal when present. */
+export function callSignal(stoppingSignal, extra) {
+  return extra?.signal ? AbortSignal.any([stoppingSignal, extra.signal]) : stoppingSignal;
 }
 
 function tail(text, n = TAIL) {
@@ -310,7 +358,7 @@ export class WorkerPool {
     const signature = JSON.stringify([
       agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd,
       model ?? null, effort ?? null, Boolean(readOnly), env?.[WORKSPACE_ROOT_ENV] ?? null,
-      env?.AGENT_HUB_STATE_DIR ?? null,
+      env?.AGENT_HUB_STATE_DIR ?? null, env?.[SUB_HELPER_ENV] ?? null,
     ]);
     let worker = this.workers.get(scope);
     if (worker?.busy) throw new Error("worker for this conversation is already busy.");

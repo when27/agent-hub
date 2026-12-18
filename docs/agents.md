@@ -10,6 +10,7 @@ helper may do, and what stops a call from going wrong. To install Agent Hub or t
 - [From a terminal](#from-a-terminal)
 - [How a call works](#how-a-call-works)
 - [Read-only calls](#read-only-calls)
+- [Sub-helper searches](#sub-helper-searches)
 - [One editor per folder](#one-editor-per-folder)
 - [Panels](#panels)
 - [Conversations and persistent workers](#conversations-and-persistent-workers)
@@ -27,13 +28,16 @@ Restart existing clients after upgrading. No second hub registration is needed.
 | Mode | When used | Tools |
 | --- | --- | --- |
 | `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `list_agents`, `list_models`, eligible `ask_<agent>` tools and `ask_panel` |
-| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default) |
+| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default), plus `delegate_search` only when its agent is enabled, its connection's `AGENT_HUB_CALLER` is that same agent, its `subHelper` setting is valid and the runner turned the feature on |
 
 To give a standalone client just skill access, add `"AGENT_HUB_MODE": "skills-only"` to
 its MCP server environment. Unknown modes stop startup. A positive `AGENT_HUB_DEPTH` always
 selects skills-only, even if the client explicitly sets `full`. Skills-only skips agent
-configuration, worker pools and the Gemini reader; a helper with an assigned workspace root
-still reads `helperTools`. It cannot call a helper or panel.
+configuration (apart from checking the optional `subHelper` setting and enabled state when the runner signalled a
+matching caller),
+worker pools and the Gemini reader; a helper with an assigned workspace root still reads
+`helperTools`. It cannot call a helper or panel, except for the narrow read-only `delegate_search`
+tool described in [Sub-helper searches](#sub-helper-searches).
 Only a hub-started helper (depth above zero) with `AGENT_HUB_WORKSPACE_ROOT` assigned by the
 hub gets the [workspace lookup tools](project-search.md) listed in `helperTools` alongside `get_skills`, and those tools are
 restricted to the assigned folder. Helpers never get `project_index` management tools. A deliberate
@@ -62,6 +66,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `list_models` | Lists available models, defaults, aliases and effort levels for an agent (on-demand CLI discovery when supported), including saved DSH providers that `ask_deepseek` can call |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
+| `delegate_search` | Helper connections only, when enabled: `{"question":"..."}` hands one broad search to a cheaper read-only helper of the same agent. It answers with `file:line` places in at most 300 words; one call at a time and at most five per helper connection |
 
 `ask_<agent>` options:
 
@@ -250,6 +255,62 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 DeepSeek Harness or Antigravity may still write files. See [Antigravity permissions](#antigravity-permissions)
 for how Turbo applies to those tools.
 
+## Sub-helper searches
+
+Helpers normally have no `ask_` tools, so they cannot delegate. The optional per-agent `subHelper` setting adds one
+narrow, read-only exception: a helper may hand one broad search to a cheaper, fixed call of its own agent. The shipped
+configuration leaves the setting out, so the feature is off everywhere by default.
+
+```json
+"antigravity": {
+  "subHelper": { "model": "gemini-helium-low", "effort": "low" }
+}
+```
+
+`subHelper` is a plain object with only `model` and/or `effort`; at least one is needed. `model` requires the agent to
+have a non-empty `modelArgs` and `{model}` in `args`; `effort` must be one of that agent's `efforts` (with non-empty
+`effortArgs` and `{effort}` in `args`). The agent must also have a read-only mode. It is not allowed for the Gemini API
+reader or for DSH agents (`responseFormat: "dsh"`), because DeepSeek Harness has its own subagent tool. An invalid
+setting only turns the feature off: the main call to that agent still works, and `list_agents` reports the problem.
+A valid setting adds a short note such as
+`can hand searches to gemini-helium-low` to that agent's `list_agents` line.
+
+How it works:
+
+- For a depth-zero call to an agent with a valid `subHelper`, the runner sets `AGENT_HUB_SUB_HELPER` to that agent's
+  name for the helper process. Every other call sets it to an empty value, so a nested process never inherits it. It is
+  an internal signal, never a tool input.
+- The helper's skills-only MCP connection registers `delegate_search` only when it is restricted, at depth exactly 1,
+  has an assigned `AGENT_HUB_WORKSPACE_ROOT`, was signalled by the runner, the connection's `AGENT_HUB_CALLER` is that
+  same agent, the agent is enabled, and the agent's `subHelper` setting is valid when checked again in the config file.
+  The server reads the model and effort from the config file, never from the environment.
+- `delegate_search` takes one `question` string of 1 to 4000 characters; a whitespace-only question is refused without
+  using one of the five calls. It calls the same agent through the hub with the assigned workspace root as `cwd`,
+  read-only mode, `fresh`, one-shot execution (no persistent worker), no assigned skills (the normal core rules and
+  skill index still arrive), the configured fixed model and effort, and a timeout of at most 300 seconds. A short fixed
+  instruction asks for only `file:line` places with one sentence each, at most 300 words, no plan and no edits before
+  the question. The answer is cut at 6000 characters.
+- The nested call runs at depth 2. Its child gets neither `delegate_search` nor any `ask_` tool, and its
+  `AGENT_HUB_SUB_HELPER` is emptied.
+- One `delegate_search` may run at a time, and each helper connection may use it at most five times. If another
+  search is already running, the hub's in-flight cap has no free slot, or the five-call limit is reached, the tool
+  returns an error telling the helper to do the search itself. Nothing waits or queues, so it cannot deadlock.
+- Cancelling the tool call, closing the connection, or shutting down the hub stops the nested helper's whole process
+  tree, like any other hub call.
+
+The nested call uses an internal option in `askAgent` that allows a read-only self-call at depth 1 for the same agent
+only. It is not exposed through any MCP tool input, the CLI or the environment. A normal self-call or a self-delegation
+to another agent is still refused, and every other guard still applies to the nested call: `maxDepth`, read-only
+inheritance, the in-flight cap, folder locks (not taken for read-only calls) and the call log. Persistent workers fix
+their environment at start; the worker identity
+includes `AGENT_HUB_SUB_HELPER`, so a worker started with the feature on is not reused without it, or the other way
+round. The nested delegate call itself is always one-shot.
+
+When the feature is on for a call, the helper's prompt gets one extra sentence: "If you expect to open more than five
+files before you can start, give that search to delegate_search once and check the places it returns. Do small lookups
+yourself." Both Antigravity settings templates and Claude's `allowedTools` lists allow `delegate_search`; the rule is
+harmless where the tool is not registered. Codex forwards `AGENT_HUB_SUB_HELPER` through its `env_vars` list.
+
 ## One editor per folder
 
 Two agents editing the same files overwrite each other's work, so only one editing call may work in a folder
@@ -298,6 +359,10 @@ DeepSeek uses ACP. A server keeps up to four workers, closes one after 10 idle m
 the app closes (`workers` settings). The terminal CLI, explicit session ids and overlapping calls on the same
 conversation use one-shot processes.
 
+A persistent worker keeps the environment it was started with. The pool compares `AGENT_HUB_SUB_HELPER` as part of
+the worker identity, so a worker started with the sub-helper feature on is never reused for a call with it off (or
+the reverse). The nested [`delegate_search`](#sub-helper-searches) call is always one-shot.
+
 ## Progress
 
 MCP clients that send a `progressToken` get a progress note every 15 seconds: elapsed time, what the helper is
@@ -322,8 +387,9 @@ panel from starting further members. Helpers also stop when the app disconnects 
 
 Agents calling agents could loop (A asks B, B asks A, ...) and burn quota. The main guard is structural: a helper's
 own hub connection is [skills-only](#mcp-modes), so through MCP only the agent you run yourself can start helpers,
-and a helper cannot start another. A helper can still run `node bin/hub.js ask` or `panel` from its shell if its
-permissions allow commands, so two more guards cover that path:
+and a helper cannot start another except the narrow read-only [`delegate_search`](#sub-helper-searches) exception.
+A helper can still run `node bin/hub.js ask` or `panel` from its shell if its permissions allow commands, so two more
+guards cover that path:
 
 1. **Depth.** Every helper gets `AGENT_HUB_DEPTH` one higher than its caller. A hub at `maxDepth` (2) refuses.
 2. **In-flight cap.** Each running call leaves a file in `run/`. When `maxInFlight` (3) calls are running on the
@@ -356,6 +422,7 @@ credential denies cover agy's file tools, not its shell. Still prefer read-only 
 Other files under your home folder that hold secrets, such as a repository's `.env`, are readable unless you add a
 deny rule for them to the templates in [agy/](../agy/). All 15 read-only [workspace lookup tools](project-search.md)
 are allowed in read-only Antigravity without using a shell; a helper connection still registers only its `helperTools` list.
+Both templates also allow `delegate_search`, which is harmless when the tool is not registered.
 
 When `agy` still refuses something, it sometimes cancels the turn and sometimes reports success with only the
 sentence it wrote before the tool ran. The hub treats both as failures and says what was refused and why: the

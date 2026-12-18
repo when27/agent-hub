@@ -2,6 +2,7 @@
 
 - Ask another agent only when the user wants one involved. Each CLI helper uses that agent's own plan, a panel costs one call per member, and `ask_gemini` is billed against a monthly cap. `list_agents` shows who can be called and why not.
 - If your connection has no `ask_` tools, you are a helper. Finish the assignment yourself and report back.
+- If your connection lists `delegate_search`, use it at most once for one broad search before opening many files; it asks a cheaper read-only helper of your own agent and returns file:line places in at most 300 words. Do small lookups yourself.
 - Write prompts that stand alone. The helper cannot see your chat or ask questions, so give it the goal, the files involved, the limits, what was already tried and what to report.
 - Always pass `cwd` as an absolute path. Pass `read_only: true` for questions, reviews and audits.
 - Only one helper may edit a folder at a time, and the hub cannot see your own edits. Leave that folder alone until the helper returns.

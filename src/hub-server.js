@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { currentDepth, readHelperSettings } from "./config.js";
+import { SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { readHelperJobsGuide } from "./helper-jobs.js";
 import { delegationGuide, discoveryGuide, workspaceBrief } from "./skill-context.js";
@@ -61,6 +61,32 @@ export async function createHubServer({
   const server = new McpServer({ name: "agent-hub", version: "0.1.0" }, { instructions });
   registerSkills(server);
   if (workspace) registerWorkspaceTools(server, workspace);
+  if (restricted && depth === 1 && findRoot) {
+    const subHelperAgent = env[SUB_HELPER_ENV];
+    if (typeof subHelperAgent === "string" && subHelperAgent && subHelperAgent === caller) {
+      try {
+        // Loaded only for a helper the runner tagged; ordinary helper connections stay lightweight.
+        const subHelper = await import("./sub-helper.js");
+        const loadedConfig = config ?? loadConfig(env.AGENT_HUB_CONFIG || undefined);
+        const agents = loadedConfig?.agents;
+        const agent = agents && typeof agents === "object" && !Array.isArray(agents)
+          && Object.hasOwn(agents, subHelperAgent) ? agents[subHelperAgent] : undefined;
+        const setting = agent && agent.enabled
+          ? subHelper.subHelperSettings(agent, subHelperAgent)
+          : undefined;
+        if (setting) {
+          await subHelper.registerDelegateSearch(server, {
+            agentName: subHelperAgent,
+            setting,
+            workspaceRoot: findRoot,
+            config: loadedConfig,
+          });
+        }
+      } catch {
+        // A missing config, invalid setting or import failure only turns the feature off.
+      }
+    }
+  }
   if (!restricted) {
     let register = registerAgentTools;
     if (!register) {
