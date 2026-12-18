@@ -2,6 +2,17 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### New
+
+- **A helper job table.** `agents.config.json` now has a `jobs` table that advises main agents which helper suits which job when the user names none. A helper the user names always wins, and the table is advice, not permission to call one. The guide appears in full MCP instructions, lifecycle hooks and `list_agents`; helpers never see it. An invalid table is left out without stopping the hub, a hook or a call, and `list_agents` says why. The shipped table lists `find`, `implement`, `small-edit` and `second-opinion`. See [Configuration](https://github.com/when27/agent-hub/blob/main/docs/configuration.md#helper-jobs).
+
+### Upgrading from 0.5.0
+
+- Restart your agent apps after installing.
+- If you edited `agents.config.json`, the installer keeps your file and saves the new one as `agents.config.json.new`. Copy the `jobs` setting from `agents.config.json.new` into your file, then restart your apps.
+
 ## 0.5.0 (2026-12-18)
 
 ### New

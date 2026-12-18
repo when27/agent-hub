@@ -228,6 +228,7 @@ when a check fails.
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
+| `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/gemini*.js` | The Gemini reader and its budget |
 | `bin/hub.js` | Terminal CLI (`list`, `models`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |

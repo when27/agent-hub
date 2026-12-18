@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { currentDepth, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
+import { readHelperJobsGuide } from "./helper-jobs.js";
 import { delegationGuide, discoveryGuide, workspaceBrief } from "./skill-context.js";
 import { registerSkills } from "./skill-server.js";
 import { closeWorkspace, createWorkspaceTools, registerWorkspaceTools } from "./workspace-tools.js";
@@ -28,6 +29,7 @@ export async function createHubServer({
   }
   // A nested registration may inherit a full-mode setting from the main client.
   const restricted = requested === "skills-only" || depth > 0;
+  const caller = String(env.AGENT_HUB_CALLER || "unknown").toLowerCase();
   const findRoot = findFilesRoot({ mode: requested, depth, cwd, env });
   const helperTools = restricted && findRoot ? readHelperSettings(config) : null;
   const workspace = findRoot
@@ -49,6 +51,7 @@ export async function createHubServer({
     restricted
       ? (findRoot ? "This connection only serves skills and the read-only workspace tools." : "This connection only serves skills.")
       : delegationGuide,
+    restricted ? undefined : readHelperJobsGuide(config, { caller }),
     findRoot
       ? workspaceBrief(helperTools
         ? { management: false, tools: helperTools }

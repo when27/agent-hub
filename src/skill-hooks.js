@@ -32,10 +32,10 @@ function helperProcess() {
   return currentDepth() > 0;
 }
 
-function contextFor(source) {
-  if (!helperProcess()) return skillContext(source);
+function contextFor(source, caller) {
+  if (!helperProcess()) return skillContext(source, { caller });
   if (source !== "compact") return null;
-  if (process.env.AGENT_HUB_SHARED_SKILLS !== "0") return skillContext("compact");
+  if (process.env.AGENT_HUB_SHARED_SKILLS !== "0") return skillContext("compact", { caller });
   if (!findFilesAvailable()) return null;
   return workspaceCompactContext({ management: false, tools: readHelperSettings() });
 }
@@ -57,7 +57,7 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
     if (existsSync(claim)) return {};
     // Build before claiming, so a read error leaves the checkpoint for the next turn.
-    const message = contextFor("compact");
+    const message = contextFor("compact", "antigravity");
     if (!message) return {};
     mkdirSync(state, { recursive: true });
     try {
@@ -69,7 +69,7 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     return inject(message);
   }
   if (event.hookEventName === "SessionStart") {
-    const message = contextFor("startup");
+    const message = contextFor("startup", "antigravity");
     return message ? inject(message) : {};
   }
   return {};

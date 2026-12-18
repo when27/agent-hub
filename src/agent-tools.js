@@ -8,6 +8,7 @@ import { formatModelCatalog, listModels } from "./models.js";
 import { WorkerPool, killAllChildren } from "./workers.js";
 import { askPanel, formatPanel, panelMembers } from "./panel.js";
 import { agentStatus, panelStatus, startProgress } from "./progress.js";
+import { helperJobsError, helperJobsGuide } from "./helper-jobs.js";
 
 import { skillNames } from "./skill-server.js";
 
@@ -81,6 +82,16 @@ export function registerAgentTools(server) {
       if (currentDepth() === 0) lines.push("- ask_panel: ask several of these at once, read-only, answers side by side");
       lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${config.maxDepth}.`);
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
+      const jobsProblem = helperJobsError(config);
+      if (jobsProblem) {
+        lines.push("", `[agent-hub helper jobs] Left out: ${jobsProblem}`);
+      } else {
+        const jobs = helperJobsGuide(config, {
+          caller,
+          isInstalled: (agent) => agent?.provider === "gemini" || Boolean(agent?.command && commandExists(agent.command)),
+        });
+        if (jobs) lines.push("", jobs);
+      }
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
   );

@@ -7,6 +7,12 @@
   "includeSharedSkills": true,
   "helperSkills": { "edit": ["programming-principles"], "read": [] },
   "helperTools": ["hybrid_search", "text_search", "find_files", "get_symbol_source", "find_callers"],
+  "jobs": {
+    "find": { "use": "Find or explain code", "agent": "gemini" },
+    "implement": { "use": "Write or change code", "agent": "deepseek", "alibaba": true, "effort": "max" },
+    "small-edit": { "use": "A small, clearly described change", "agent": "deepseek", "alibaba": true, "effort": "low" },
+    "second-opinion": { "use": "Review a plan, or audit a finished change", "agent": "antigravity", "model": "gemini-4-neon-high", "effort": "high", "readOnly": true }
+  },
   "maxDepth": 2,
   "maxInFlight": 3,
   "editLocks": true,

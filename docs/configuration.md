@@ -37,6 +37,7 @@ Top level:
 | `includeSharedSkills` | true in this checkout | Include the core rules, the index and preloaded skill text in helper prompts. If false or absent, the hub rejects explicit skill selections, omits the shared block, ignores `helperSkills`, and keeps skill hooks quiet (compaction hooks still re-inject the workspace tools guide when an assigned workspace root is present). |
 | `helperSkills` | `{"edit":["programming-principles"],"read":[]}` | Skills [preloaded](skills.md#skills-for-delegated-helpers) for every CLI helper in that mode, on top of the caller's picks. Not used for the Gemini reader. |
 | `helperTools` | `["hybrid_search","text_search","find_files","get_symbol_source","find_callers"]` | Lookup tools registered on a helper's skills-only connection. Use `"all"` to give helpers all 15 lookup tools again. `get_skills` is always included and is not part of this list. An invalid value is refused before a helper starts; a broken config falls back to this default on the helper server. |
+| `jobs` | `find`, `implement`, `small-edit`, `second-opinion` in this checkout | Helper choices by job when the user names no helper, shown in main-agent instructions, hooks and `list_agents`. Without the setting no table is shown. A named helper wins and the table is advice only. See [Helper jobs](#helper-jobs). |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine |
 | `defaultTimeoutSec` | 600 | Per-call timeout |
@@ -69,6 +70,36 @@ Environment variables:
 | `AGENT_HUB_NODE` | you, launchers, tests | Path or command for a Node.js 24+ executable to use instead of the private runtime. `install.ps1` itself always runs the private runtime. If it points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
 | `AGENT_HUB_ROOT` | you, launchers, tests | Path to a developer checkout. The launcher runs that checkout in checkout mode instead of installing the app |
 | `DSH_HOME` | you, tests | DeepSeek Harness home folder; defaults to `~/.dsh`. The hub reads `profiles/desktop/cordis.patch.yml` and `profiles/headless/cordis.patch.yml` there |
+
+## Helper jobs
+
+When the user wants a helper but names none, the main agent can pick by the optional `jobs` table in
+`agents.config.json`. A helper the user names always wins. The table never gives permission to call a helper and
+never refuses a call: a mistake in it only hides the guide, and `list_agents` says what is wrong.
+
+```json
+"jobs": {
+  "find": { "use": "Find or explain code", "agent": "gemini" },
+  "implement": { "use": "Write or change code", "agent": "deepseek", "alibaba": true, "effort": "max" }
+}
+```
+
+Each job needs `use` (one line, 1 to 100 characters) and `agent` (an agent in `agents.config.json`). Optional
+fields are `model`, `effort`, `alibaba` and `readOnly`; any other key is a mistake. `effort` must be one the agent
+offers on the chosen route (the Alibaba list when `alibaba` is true), `alibaba` needs an `alibaba` block, `model`
+needs `modelArgs` (or one of the Gemini reader's allowed models), and `readOnly` needs a read-only mode. The Gemini
+reader accepts `readOnly` but its guide omits it because `ask_gemini` has no such argument.
+
+Names are lowercase letters, digits or hyphens, starting with a letter, up to 30 characters. The table has at most
+6 jobs, and the guide with every job listed must be at most 700 characters. Jobs for disabled agents are allowed
+but not shown. The caller's own agent is left out in full connections, `list_agents`, DeepSeek's context and
+Antigravity's hooks; Claude Code and Codex hooks do not know the caller and may list its own agent (the guide
+header tells the agent to skip a job whose tool it does not have). `list_agents` also leaves out programs that are
+not installed. The guide appears in full connections' MCP instructions, in main-agent lifecycle context and at the
+end of `list_agents`. Helpers never see it. Restart apps after changing `agents.config.json`.
+
+The shipped `implement` and `small-edit` jobs use the Alibaba route. Without a saved Alibaba key the call fails with
+`MISSING_CREDENTIAL` and a message naming `ALIBABA_DEEPSEEK_API_KEY`; change those two jobs if you do not use Alibaba.
 
 ## DeepSeek Harness model discovery
 

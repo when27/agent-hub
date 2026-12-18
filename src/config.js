@@ -103,13 +103,33 @@ export function effortArgs(agent, effort) {
   return (agent.effortArgs || []).map((arg) => hubArgument(arg.replaceAll("{effort}", () => effort)));
 }
 
+function routeEfforts(candidate) {
+  return Array.isArray(candidate?.effortArgs) && candidate.effortArgs.length
+    && candidate.args?.includes("{effort}") && Array.isArray(candidate.efforts)
+    ? candidate.efforts.filter((value) => typeof value === "string" && value) : [];
+}
+
+/** The effort values of exactly this route. For Alibaba, pass the agent with its alibaba block laid over it. */
+export function effortOptionsFor(agent) {
+  const values = routeEfforts(agent);
+  return values.length ? values : undefined;
+}
+
 /** The effort values a tool offers for this agent, or undefined when it has no effort setting. */
 export function effortOptions(agent) {
-  const own = (candidate) => Array.isArray(candidate.effortArgs) && candidate.effortArgs.length && candidate.args?.includes("{effort}") && Array.isArray(candidate.efforts)
-    ? candidate.efforts.filter((value) => typeof value === "string" && value) : [];
   // The Alibaba route may take more levels than the native one; the runner checks the one in use.
-  const values = [...new Set([...own(agent), ...(agent.alibaba ? own({ ...agent, ...agent.alibaba }) : [])])];
+  const values = [...new Set([
+    ...routeEfforts(agent),
+    ...(agent?.alibaba ? routeEfforts({ ...agent, ...agent.alibaba }) : []),
+  ])];
   return values.length ? values : undefined;
+}
+
+/** True when this agent can be started in a no-edit mode. Gemini is always read-only. */
+export function supportsReadOnly(agent) {
+  if (agent?.provider === "gemini") return true;
+  const read = agent?.modeArgs?.read;
+  return Boolean(agent?.args?.includes("{mode}") && Array.isArray(read) && read.length);
 }
 
 /** Model aliases from agents.config.json, e.g. { opus: { id: "claude-opus-5-5", name: "Opus 5.5" } }. Invalid entries are ignored. */

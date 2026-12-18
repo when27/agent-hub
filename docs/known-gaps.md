@@ -45,4 +45,5 @@ Things Agent Hub does not do, or that nobody has tested yet.
   declarations.
 - **Synced folders.** Git ignores `local/`, but OneDrive, Dropbox and similar do not. In a synced folder, the Gemini
   key and project indexes are uploaded with the rest. Keep the clone outside synced folders to avoid that.
-- **Routing is manual.** Tool descriptions don't say which agent suits which task; you choose the helper.
+- **Routing is manual.** The job table only suggests a helper when the user names none. Tool descriptions still
+  don't pick an agent, model or effort for you; you choose them, and a helper the user names always wins.

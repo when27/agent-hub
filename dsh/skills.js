@@ -26,7 +26,7 @@ export function apply(ctx) {
     interpolate: false,
     text() {
       try {
-        return currentDepth() > 0 ? helperText() : skillContext("always");
+        return currentDepth() > 0 ? helperText() : skillContext("always", { caller: "deepseek" });
       } catch {
         return "Shared skills unavailable. Retry agent-hub get_skills before working.";
       }

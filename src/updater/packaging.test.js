@@ -50,10 +50,15 @@ test("build and release publish the universal payload with checksums and bootstr
 test("the change log describes the current version, because releases use that section as their notes", () => {
   const { version } = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8"));
   const sections = fs.readFileSync(join(root, "CHANGELOG.md"), "utf8").split(/^## /m).slice(1);
-  const newest = sections[0].replaceAll("\r\n", "\n");
-  assert.ok(newest.startsWith(version + " ("), "CHANGELOG.md must start with a section for " + version);
-  assert.match(newest, /^- \S/m, "the section needs written changes");
-  assert.doesNotMatch(newest, /\/(compare|commits)\//, "describe the changes instead of linking to the commits");
+  const currentIndex = sections.findIndex((section) => section.startsWith(version + " ("));
+  assert.ok(currentIndex >= 0, "CHANGELOG.md must have a section for " + version);
+  assert.ok(
+    sections.slice(0, currentIndex).every((section) => /^Unreleased\b/.test(section)),
+    "only unreleased sections may come before " + version,
+  );
+  const current = sections[currentIndex].replaceAll("\r\n", "\n");
+  assert.match(current, /^- \S/m, "the section needs written changes");
+  assert.doesNotMatch(current, /\/(compare|commits)\//, "describe the changes instead of linking to the commits");
 });
 
 test("Windows launcher separates read and disk errors and extracts paths over MAX_PATH", {

@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { coreRules, readSkills, skillIndex } from "./skills.js";
-import { currentDepth, readHelperSettings } from "./config.js";
+import { currentCaller, currentDepth, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
+import { readHelperJobsGuide } from "./helper-jobs.js";
 import { indexDatabasePath } from "./project-index.js";
 
 // Index in context, text on demand. The rules below keep loading reliable: triggers
@@ -169,7 +170,9 @@ export function findFilesAvailable() {
 }
 
 /** Lifecycle context. Hooks may run before MCP connects, so they use the same reader as the tool. */
-export function skillContext(source = "startup", { findFiles = findFilesAvailable(), config } = {}) {
+export function skillContext(source = "startup", {
+  findFiles = findFilesAvailable(), config, caller = currentCaller(),
+} = {}) {
   const helper = skillsOnly();
   const helperTools = helper && findFiles ? readHelperSettings(config) : null;
   return [
@@ -179,6 +182,7 @@ export function skillContext(source = "startup", { findFiles = findFilesAvailabl
     helper
       ? (findFiles ? "Use this hub for skills and the read-only workspace tools only." : "Use this hub for skills only.")
       : delegationGuide,
+    helper ? undefined : readHelperJobsGuide(config, { caller }),
     findFiles
       ? workspaceLookupGuide(helper
         ? { management: false, tools: helperTools }

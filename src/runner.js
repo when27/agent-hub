@@ -24,8 +24,11 @@ import {
   hubArgument,
   leanPatchArgs,
   modelAliasEntries,
+  supportsReadOnly,
 } from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
+
+export { supportsReadOnly };
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
 export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
@@ -46,13 +49,6 @@ export class HubRefusal extends Error {
     super(message);
     if (code) this.code = code;
   }
-}
-
-/** True when this agent can be started in a no-edit mode. Gemini is always read-only. */
-export function supportsReadOnly(agent) {
-  if (agent?.provider === "gemini") return true;
-  const read = agent?.modeArgs?.read;
-  return Boolean(agent?.args?.includes("{mode}") && Array.isArray(read) && read.length);
 }
 
 /** True when a hub above this one was started read-only, so everything below it must be too. */

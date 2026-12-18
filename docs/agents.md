@@ -58,7 +58,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
-| `list_agents` | Shows who can be called from here, and why not |
+| `list_agents` | Shows who can be called from here, why not, and the helper job guide. It leaves out jobs for disabled or uninstalled programs and your own agent, and reports an invalid job table. |
 | `list_models` | Lists available models, defaults, aliases and effort levels for an agent (on-demand CLI discovery when supported), including saved DSH providers that `ask_deepseek` can call |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
@@ -158,7 +158,8 @@ identity for a saved route, puts the core rules,
 skill index, preloaded skills and the agent's mode note before the prompt, and runs the helper: a warm worker
 for calls from the MCP server, a one-shot process from the terminal CLI. The answer comes back to the caller, and
 the call is logged to `logs/calls.jsonl` (`npm run dashboard` renders it). Routing stays manual: you choose the
-helper, route and effort.
+helper, route and effort. The optional `jobs` table in `agents.config.json` only suggests a helper when the user
+names none; a named helper always wins, and the table is advice, not permission to call one.
 
 ## From a terminal
 
