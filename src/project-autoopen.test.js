@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHelperIndex, createProjectIndex, formatSemanticResult, indexDatabasePath } from "./project-index.js";
 import { skillContext, workspaceBrief, workspaceLookupGuide } from "./skill-context.js";
+import { readHelperSettings } from "./config.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
 const options = { skip: !sqlite };
@@ -305,7 +306,7 @@ test("with parent ignore rules, helpers report edits but cannot vouch for new fi
   assert.doesNotMatch(full, /secret/);
 });
 
-test("MCP instructions carry a short pointer while hooks carry the full guide", t => {
+test("MCP instructions carry a short pointer while hooks carry the guide", t => {
   const env = { ...process.env };
   t.after(() => {
     for (const key of ["AGENT_HUB_DEPTH", "AGENT_HUB_MODE"]) {
@@ -313,17 +314,38 @@ test("MCP instructions carry a short pointer while hooks carry the full guide", 
       else process.env[key] = env[key];
     }
   });
-  for (const management of [true, false]) {
-    process.env.AGENT_HUB_DEPTH = management ? "0" : "1";
-    process.env.AGENT_HUB_MODE = management ? "full" : "skills-only";
-    const brief = workspaceBrief({ management });
-    const full = workspaceLookupGuide({ management });
-    assert.ok(brief.length < full.length / 2, `${brief.length} vs ${full.length}`);
-    const tools = full.match(/\b(?:find|get|keyword|semantic|hybrid|impact|lsp|file|text|symbol|changed)_[a-z_]+/g);
-    for (const name of new Set(tools)) assert.ok(brief.includes(name), name);
-    assert.equal(brief.includes("project_index"), management);
-    const context = skillContext("startup", { findFiles: true });
-    assert.ok(context.includes(full));
-    assert.equal(context.includes("allow_large"), management);
-  }
+  process.env.AGENT_HUB_DEPTH = "0";
+  process.env.AGENT_HUB_MODE = "full";
+  const fullBrief = workspaceBrief({ management: true });
+  const fullGuide = workspaceLookupGuide({ management: true });
+  assert.ok(fullBrief.length < fullGuide.length / 2, `${fullBrief.length} vs ${fullGuide.length}`);
+  const fullTools = fullGuide.match(/\b(?:find|get|keyword|semantic|hybrid|impact|lsp|file|text|symbol|changed)_[a-z_]+/g);
+  for (const name of new Set(fullTools)) assert.ok(fullBrief.includes(name), name);
+  assert.ok(fullBrief.includes("project_index"));
+  const fullContext = skillContext("startup", { findFiles: true });
+  assert.ok(fullContext.includes(fullGuide));
+  assert.ok(fullContext.includes("allow_large"));
+
+  process.env.AGENT_HUB_DEPTH = "1";
+  process.env.AGENT_HUB_MODE = "skills-only";
+  const helperTools = readHelperSettings();
+  const helperBrief = workspaceBrief({
+    management: false,
+    tools: helperTools,
+  });
+  const helperGuide = workspaceLookupGuide({
+    management: false,
+    tools: helperTools,
+  });
+  assert.ok(helperGuide.length <= 900, `expected <= 900 chars for the shipped helper guide, got ${helperGuide.length}`);
+  const namedTools = helperGuide.match(/\b(?:find|get|keyword|semantic|hybrid|impact|lsp|file|text|symbol|changed)_[a-z_]+/g);
+  for (const name of new Set(namedTools)) assert.ok(helperBrief.includes(name), name);
+  assert.ok(!helperBrief.includes("project_index") && !helperGuide.includes("project_index"));
+  const helperContext = skillContext("startup", { findFiles: true });
+  assert.ok(helperContext.includes(helperGuide));
+  assert.ok(!helperContext.includes("allow_large"));
+
+  const allGuide = workspaceLookupGuide({ management: false, tools: "all" });
+  assert.ok(allGuide.includes("lsp_lookup") && allGuide.includes("find_symbol"));
+  assert.equal(workspaceLookupGuide({ management: false }), allGuide);
 });

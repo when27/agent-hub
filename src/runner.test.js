@@ -87,12 +87,19 @@ test("edit calls get edit flags and an edit token; read-only calls get neither",
   assert.ok(!read.editToken);
 });
 
-test("helper environment scopes find_files to the assigned workspace and keeps isolation flags", async () => {
+test("helper environment scopes find_files to the assigned workspace and keeps isolation flags", async t => {
   const { buildArgs, helperEnvVars } = await import("./runner.js");
+  const savedConfig = process.env.AGENT_HUB_CONFIG;
+  t.after(() => {
+    if (savedConfig === undefined) delete process.env.AGENT_HUB_CONFIG;
+    else process.env.AGENT_HUB_CONFIG = savedConfig;
+  });
+  delete process.env.AGENT_HUB_CONFIG;
   const readEnv = helperEnvVars({
     depth: 1, callId: "call-read", scope: "scope", readOnly: true,
     sharedSkills: false, editTokens: ["outer"], workspaceRoot: work,
   });
+  assert.equal(Object.hasOwn(readEnv, "AGENT_HUB_CONFIG"), false);
   assert.equal(readEnv.AGENT_HUB_MODE, "skills-only");
   assert.equal(readEnv.AGENT_HUB_DEPTH, "2");
   assert.equal(readEnv.AGENT_HUB_WORKSPACE_ROOT, work);
@@ -120,6 +127,15 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_DEPTH, "1");
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_WORKSPACE_ROOT, work);
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_EDIT_TOKEN, undefined);
+  process.env.AGENT_HUB_CONFIG = join(root, "custom-agents.json");
+  const withConfig = helperEnvVars({
+    depth: 1, callId: "call-config", scope: "scope", readOnly: false,
+    sharedSkills: true, workspaceRoot: work,
+  });
+  assert.equal(withConfig.AGENT_HUB_CONFIG, process.env.AGENT_HUB_CONFIG);
+  const configArgs = buildArgs(claude, "q", undefined, undefined, false, undefined, withConfig);
+  const configMcp = JSON.parse(configArgs[configArgs.indexOf("--mcp-config") + 1]);
+  assert.equal(configMcp.mcpServers["agent-hub"].env.AGENT_HUB_CONFIG, process.env.AGENT_HUB_CONFIG);
 });
 
 test("a second editor on a busy folder is refused, a reader is not", async t => {
@@ -168,7 +184,7 @@ test("over-long command-line prompts are refused on Windows", { skip: process.pl
 
 test("read-only calls carry the read-only note and agents their own note", async () => {
   const cfg = { ...config(fake({ promptNote: "AGENT-NOTE" })), preamble: "PRE {caller}", readOnlyNote: "RO-NOTE" };
-  const helperToolsPattern = /\[agent-hub workspace tools\].*find_files.*find_symbol.*hybrid_search.*changed_symbols.*read-only/s;
+  const helperToolsPattern = /\[agent-hub workspace tools\].*read-only.*hybrid_search.*text_search.*find_files.*get_symbol_source.*find_callers/s;
   const edit = JSON.parse(await askAgent(cfg, "fake", { prompt: "q", cwd: work }));
   assert.match(edit.stdin, new RegExp(`^PRE \\S+\\n\\nAGENT-NOTE\\n\\n${helperToolsPattern.source}.*\\n\\nq$`, "s"));
   assert.doesNotMatch(edit.stdin, /project_index/);
@@ -194,7 +210,7 @@ test("helpers get the index, plus text for the mode's floor and the caller's pic
   assert.match(edit.stdin, /load every skill whose description matches/);
   assert.match(edit.stdin, /Keep a line naming the agent-hub skills you have loaded/);
   assert.match(edit.stdin, /Use this hub for skills and the read-only workspace tools only\./);
-  assert.match(edit.stdin, /\[agent-hub workspace tools\] Use only the workspace tools your connection lists/);
+  assert.match(edit.stdin, /\[agent-hub workspace tools\] These read-only tools are scoped to your assigned folder/);
   assert.equal(edit.workspaceRoot, realpathSync.native(work));
 
   // A read-only helper gets no edit floor; it can still load the skill itself.
@@ -247,8 +263,37 @@ test("with shared skills off, helpers get no index or skill text and their hooks
     "fake", { prompt: "q", cwd: work }));
   assert.doesNotMatch(result.stdin, /agent-hub skills|Skill index|## programming-principles/);
   assert.equal(result.sharedSkills, "0");
-  assert.match(result.stdin, /\[agent-hub workspace tools\] Use only the workspace tools your connection lists/, "find_files hint is independent of shared skills");
+  assert.match(result.stdin, /\[agent-hub workspace tools\] These read-only tools are scoped to your assigned folder/, "find_files hint is independent of shared skills");
   assert.equal(result.workspaceRoot, realpathSync.native(work));
+});
+
+test("helper tool settings shape the guide and bad values are refused before the helper starts", async () => {
+  const { helperSettings } = await import("./config.js");
+  const { workspaceLookupGuide } = await import("./skill-context.js");
+  const cfg = { ...config(), helperTools: ["text_search", "hybrid_search"] };
+  const guideFor = settings => workspaceLookupGuide({
+    management: false,
+    tools: helperSettings({ ...config(), ...settings }),
+  });
+  const guide = guideFor(cfg);
+  assert.match(guide, /\[agent-hub workspace tools\]/);
+  assert.match(guide, /hybrid_search/);
+  assert.match(guide, /text_search/);
+  assert.doesNotMatch(guide, /find_files|find_symbol|get_symbol_source|find_callers|lsp_lookup/);
+  const all = guideFor({ helperTools: "all" });
+  assert.match(all, /Use only the workspace tools your connection lists/);
+  assert.match(all, /lsp_lookup/);
+
+  const missingAgent = fake({ command: "definitely-missing-agent-xyz" });
+  for (const [settings, pattern] of [
+    [{ helperTools: "bad" }, /helperTools/],
+    [{ helperTools: [] }, /helperTools/],
+    [{ helperTools: ["text_search", "not_a_tool"] }, /helperTools.*not_a_tool/],
+  ]) {
+    const badConfig = { ...config(missingAgent), ...settings };
+    await assert.rejects(askAgent(badConfig, "fake", { prompt: "q", cwd: work }),
+      err => err instanceof HubRefusal && pattern.test(err.message), JSON.stringify(settings));
+  }
 });
 
 test("the Gemini API reader gets the core rules only and refuses skills", async t => {

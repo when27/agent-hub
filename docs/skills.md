@@ -113,6 +113,9 @@ questions, panels) start from the index and load what they need. `helperSkills` 
 whose only keys are `edit` and `read`, each an array of skill names; anything else, or an unknown
 name, is refused before the helper starts.
 
+The helper's skills-only connection exposes only the lookup tools listed in `helperTools` (five by
+default; `"all"` gives all 15), described in [configuration](configuration.md).
+
 For each authorized helper or panel call, pass the names that match the assignment in `skills`.
 Repeat the selection on resumed calls. Loading a skill in the caller does not select it for a
 helper. For example, a caller can send this to `ask_deepseek` or `ask_panel`:
@@ -132,8 +135,8 @@ no floor). Avoid pasting skill content into the prompt if it should stay out of 
 
 | Helper | Can it use the hub's skills and path lookup through MCP? |
 | --- | --- |
-| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH` and `AGENT_HUB_WORKSPACE_ROOT`. |
-| Claude Code | Both modes receive a skills-only registration and allow `get_skills` and the [workspace lookup tools](project-search.md). Read-only also uses strict MCP configuration. |
-| Antigravity | Uses the installed hub registration. Both print-mode settings allow `get_skills` and the [workspace lookup tools](project-search.md). |
-| DeepSeek | The hub adds a skills-only MCP client to the headless and ACP profiles for the duration of the call; workspace lookup tools are scoped to the call's workspace. |
+| Codex | Uses its installed registration with forwarded `AGENT_HUB_DEPTH`, `AGENT_HUB_WORKSPACE_ROOT` and `AGENT_HUB_CONFIG`. |
+| Claude Code | Both modes receive a skills-only registration and allow `get_skills` and the [workspace lookup tools](project-search.md) the helper connection lists. Read-only also uses strict MCP configuration. |
+| Antigravity | Uses the installed hub registration. Both print-mode settings allow `get_skills` and the [workspace lookup tools](project-search.md) the helper connection lists. |
+| DeepSeek | The hub adds a skills-only MCP client to the headless and ACP profiles for the duration of the call; its workspace lookup tools are scoped to the call's workspace. |
 | Gemini API reader | Its tool set only supports file listing, reading, and search. |

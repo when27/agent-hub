@@ -803,7 +803,7 @@ test("reconciles Codex MCP sub-tables, approvals and noncontiguous layout", asyn
     assert(entry.env_vars.includes("EXTRA_VAR"));
     for (const name of [
       "AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY",
-      "AGENT_HUB_EDIT_TOKEN", "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_STATE_DIR",
+      "AGENT_HUB_EDIT_TOKEN", "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_STATE_DIR", "AGENT_HUB_CONFIG",
     ]) {
       assert(entry.env_vars.includes(name), `keeps required env var ${name}`);
     }
@@ -850,7 +850,7 @@ test("does not rewrite semantically equivalent Codex TOML", async () => {
     const envVars = [
       "EXTRA_VAR", "AGENT_HUB_STATE_DIR", "AGENT_HUB_DEPTH", "AGENT_HUB_SCOPE",
       "AGENT_HUB_PARENT_CALL", "AGENT_HUB_READ_ONLY", "AGENT_HUB_EDIT_TOKEN",
-      "AGENT_HUB_WORKSPACE_ROOT",
+      "AGENT_HUB_WORKSPACE_ROOT", "AGENT_HUB_CONFIG",
     ];
     const original = [
       "# equivalent formatting",

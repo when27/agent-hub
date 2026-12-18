@@ -234,8 +234,8 @@ async function nestedCheck() {
       cwd: dir, scope: `smoke-${runId}-nested`, readOnly: true, fresh: true, timeoutSec,
       prompt: "List only the tool names exposed by the agent-hub MCP server. Call its get_skills tool with {} and append every skill name listed in its skill index. Do nothing else.",
     });
-    if (!/get_skills/.test(answer) || !/find_files/.test(answer) || !/find_symbol/.test(answer) ||
-        !/semantic_search/.test(answer) || !/programming-principles/.test(answer) ||
+    if (!/get_skills/.test(answer) || !/find_files/.test(answer) || !/hybrid_search/.test(answer) ||
+        !/get_symbol_source/.test(answer) || !/find_callers/.test(answer) || !/programming-principles/.test(answer) ||
         /project_index|ask_|list_agents/.test(answer)) {
       throw new Error("Unexpected nested tool list, missing workspace lookup tools, or programming-principles missing from the skill index");
     }

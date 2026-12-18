@@ -6,6 +6,7 @@
   "workers": { "enabled": true, "idleMinutes": 10, "maxWorkers": 4 },
   "includeSharedSkills": true,
   "helperSkills": { "edit": ["programming-principles"], "read": [] },
+  "helperTools": ["hybrid_search", "text_search", "find_files", "get_symbol_source", "find_callers"],
   "maxDepth": 2,
   "maxInFlight": 3,
   "editLocks": true,

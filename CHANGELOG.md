@@ -2,6 +2,22 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.4.3 (2026-12-17)
+
+### New
+
+- **Whole-task benchmark.** `node bin/benchmark-tasks.js` asks DeepSeek reading and bug-fix tasks with and without the lookup tools and compares correctness, tokens, tool calls and time. Checking the tasks is free; only `--run` spends quota. In this repository the lookup tools did not lower the total number of tokens, but they did lower the number of new, uncached ones. See [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks).
+
+### Changed
+
+- **Helpers get five lookup tools instead of 15.** The descriptions of all tools were sent with every request, while helpers used only a few of them. A helper now gets `hybrid_search`, `text_search`, `find_files`, `get_symbol_source` and `find_callers`, which adds about half as many tokens to each request. Your own chats keep every tool. To choose other tools, change the new `helperTools` setting in `agents.config.json`; `"all"` brings back all 15. If your config file has no such setting, the five tools apply.
+- **Better ranking in `hybrid_search`.** Keyword and meaning matches now count how well they cover your question, not only how high they ranked. A keyword passage is weighed by the share of your question's words it contains, and a meaning match by its score against the best match in that list. Symbol names already worked this way, so two very good matches can now beat three middling ones.
+
+### Fixed
+
+- **Search source notes.** When a long declaration is cut to the lines around a hit, the output now says `[agent-hub: showing lines A-B of X-Y]` even if only the beginning is missing, and a Markdown hit no longer suggests `get_symbol_source`.
+- **A config file at another path.** If `AGENT_HUB_CONFIG` points to your settings, helpers now read the same file. For Codex, run the installer once more so that its registration passes the path on.
+
 ## 0.4.2 (2026-12-17)
 
 ### New

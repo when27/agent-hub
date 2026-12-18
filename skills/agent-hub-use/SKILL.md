@@ -14,6 +14,7 @@
 - Treat an answer as a report, not proof. Read the changes and run the tests before telling the user it is done.
 - Never put secrets in a prompt. `ask_gemini` sends your question and the code it reads to Google.
 - Search in this order: `hybrid_search` for an idea, `text_search` for an exact string or regex, `find_files` for a path. Then read with `symbol_context`, `file_outline` or `get_symbol_source` instead of opening whole files.
+- Helpers may have only some of the lookup tools, so use the ones the connection lists.
 - Any printed location, such as `src/a.js:10-24`, can be passed as `symbol` to the next tool; a comment above a declaration resolves to it. `file_outline` and `find_dependencies` also take a location in `path`. Narrow a search with `path`, `kind` and `skip_tests`.
 - Before editing, check `find_callers` and `impact_analysis`. After editing, run `changed_symbols` to see what changed and which callers still use something you removed.
 - A `?` marks a call that matches by name only, so check it. If a note says files differ from the index, read those files directly. Files whose names suggest credentials are left out of every search.

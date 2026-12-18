@@ -11,7 +11,19 @@ import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { HUB_ROOT, commandExists, currentCaller, currentDepth, dshPatchDir, effortArgs, hubEnv, hubArgument, modelAliasEntries } from "./config.js";
+import {
+  HUB_ROOT,
+  commandExists,
+  currentCaller,
+  currentDepth,
+  dshPatchDir,
+  effortArgs,
+  helperSettings,
+  helperToolsError,
+  hubEnv,
+  hubArgument,
+  modelAliasEntries,
+} from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
@@ -118,6 +130,7 @@ export function helperEnvVars({
     AGENT_HUB_SHARED_SKILLS: sharedSkills ? "1" : "0",
     [WORKSPACE_ROOT_ENV]: workspaceRoot,
     ...(process.env.AGENT_HUB_STATE_DIR ? { AGENT_HUB_STATE_DIR: process.env.AGENT_HUB_STATE_DIR } : {}),
+    ...(process.env.AGENT_HUB_CONFIG ? { AGENT_HUB_CONFIG: process.env.AGENT_HUB_CONFIG } : {}),
     // Lets helpers this call starts edit inside the folders held by this call and the calls above
     // it, which are all waiting on them. Read-only calls hold nothing and pass nothing on.
     AGENT_HUB_EDIT_TOKEN: readOnly ? "" : editTokens.filter(Boolean).join(","),
@@ -160,6 +173,8 @@ export async function askAgent(config, agentName, {
   const depth = currentDepth();
 
   if (!baseAgent) throw new HubRefusal(`Unknown agent "${agentName}".`);
+  const helperToolsProblem = helperToolsError(config);
+  if (helperToolsProblem) throw new HubRefusal(helperToolsProblem);
   if (alibaba !== undefined && typeof alibaba !== "boolean") throw new HubRefusal("alibaba must be true or false.");
   const dynamicCapable = Boolean(baseAgent.dynamicRoutes);
   if (!dynamicCapable && (provider !== undefined || profile !== undefined)) {
@@ -227,11 +242,12 @@ export async function askAgent(config, agentName, {
 
   // Preamble, then the agent's own note (e.g. agy cannot get approvals), then the read-only note.
   const findFiles = !api;
+  const helperTools = findFiles ? helperSettings(config) : null;
   const notes = [
     config.preamble?.replaceAll("{caller}", caller),
     promptNoteFor(agent, readOnlyCall),
     helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles }),
-    findFiles ? workspaceLookupGuide({ management: false }) : undefined,
+    findFiles ? workspaceLookupGuide({ management: false, tools: helperTools }) : undefined,
     readOnlyCall && !api ? config.readOnlyNote : undefined,
   ].filter(Boolean);
   const fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;

@@ -376,6 +376,7 @@ test("helpers query existing indexes for their exact assigned root and get no ma
     requested: "skills-only",
     depth: 1,
     cwd: other,
+    config: { helperTools: "all" },
     env: { [WORKSPACE_ROOT_ENV]: project, AGENT_HUB_STATE_DIR: state },
     embeddings,
     staleMs: 60000,

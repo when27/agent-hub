@@ -90,12 +90,18 @@ export function createWorkspaceTools({
   staleMs,
   now,
   watch,
+  tools,
 } = {}) {
   const options = { root, env, embeddings, stateBase, limits, staleMs, now };
   if (mode === "full") {
     return { kind: "full", management: true, manager: createProjectIndex({ ...options, watch: watch === true }) };
   }
-  return { kind: "helper", management: false, helper: createHelperIndex(options) };
+  return {
+    kind: "helper",
+    management: false,
+    helper: createHelperIndex(options),
+    tools: Array.isArray(tools) ? new Set(tools) : null,
+  };
 }
 
 async function findFiles(workspace, args) {
@@ -155,7 +161,14 @@ export function registerWorkspaceTools(server, workspace) {
     "Set true only after user approves >10,000 eligible files.",
   );
   const kindFilter = z.string().trim().min(1).max(40).optional().describe("function, class, method, type, ...");
-  server.registerTool(
+  const wanted = name => !workspace.tools || workspace.tools.has(name);
+  const registerTool = (name, definition, handler) => {
+    if (wanted(name)) server.registerTool(name, definition, handler);
+  };
+  const replyText = text => wanted("file_outline") ? text
+    : text.replace(/ Try file_outline \{.*?\} to see declarations in this file\./g, " Read those lines directly.");
+
+  registerTool(
     "find_files",
     {
       title: "Find files by path",
@@ -181,7 +194,7 @@ export function registerWorkspaceTools(server, workspace) {
     },
   );
 
-  server.registerTool(
+  registerTool(
     "find_symbol",
     {
       title: "Find symbols by name",
@@ -212,7 +225,7 @@ export function registerWorkspaceTools(server, workspace) {
   const skipTests = z.boolean().optional();
   const includeSource = z.boolean().optional().describe("Append top hit source (<=80 lines).");
 
-  server.registerTool(
+  registerTool(
     "semantic_search",
     {
       title: "Search indexed files by meaning",
@@ -296,7 +309,7 @@ export function registerWorkspaceTools(server, workspace) {
     }],
   };
   for (const [name, [description, inputSchema]] of Object.entries(tools)) {
-    server.registerTool(name, {
+    registerTool(name, {
       description: description + " " + needsIndex,
       inputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -305,9 +318,9 @@ export function registerWorkspaceTools(server, workspace) {
         if (args.symbols && args.start_line) throw new Error("start_line continues one declaration: pass it with symbol, not symbols.");
         const target = workspace.manager ?? workspace.helper;
         const text = await target.advanced(name, args);
-        return { content: [{ type: "text", text }] };
+        return { content: [{ type: "text", text: replyText(text) }] };
       } catch (error) {
-        return { isError: true, content: [{ type: "text", text: error.message || "Project lookup failed." }] };
+        return { isError: true, content: [{ type: "text", text: replyText(error.message || "Project lookup failed.") }] };
       }
     });
   }

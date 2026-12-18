@@ -27,14 +27,15 @@ Restart existing clients after upgrading. No second hub registration is needed.
 | Mode | When used | Tools |
 | --- | --- | --- |
 | `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `list_agents`, `list_models`, eligible `ask_<agent>` tools and `ask_panel` |
-| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) |
+| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default) |
 
 To give a standalone client just skill access, add `"AGENT_HUB_MODE": "skills-only"` to
 its MCP server environment. Unknown modes stop startup. A positive `AGENT_HUB_DEPTH` always
 selects skills-only, even if the client explicitly sets `full`. Skills-only skips agent
-configuration, worker pools and the Gemini reader. It cannot call a helper or panel.
+configuration, worker pools and the Gemini reader; a helper with an assigned workspace root
+still reads `helperTools`. It cannot call a helper or panel.
 Only a hub-started helper (depth above zero) with `AGENT_HUB_WORKSPACE_ROOT` assigned by the
-hub gets the [workspace lookup tools](project-search.md) alongside `get_skills`, and those tools are
+hub gets the [workspace lookup tools](project-search.md) listed in `helperTools` alongside `get_skills`, and those tools are
 restricted to the assigned folder. Helpers never get `project_index` management tools. A deliberate
 skills-only registration at depth zero never gets workspace lookup tools, even if a root variable
 happens to be present.
@@ -53,7 +54,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `semantic_search` | `{"query":"..."}`: ranked paths with line ranges and cosine scores from opt-in local embeddings. Optional `limit` (default 10, max 50) and `refresh`. No file contents. |
 | `keyword_search`, `hybrid_search` | BM25 keyword lookup and multi-method ranking by `query`. |
 | `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports (of the file at a path, symbol or printed location) and the possible effects of a change. |
-| `get_symbol_source`, `file_outline`, `symbol_context` | Read bounded live AST declarations (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source + callees + callers (all 15 lookup tools work in read-only mode and for workers). |
+| `get_symbol_source`, `file_outline`, `symbol_context` | Read bounded live AST declarations (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source + callees + callers (all 15 lookup tools work in read-only mode and for workers; helpers get the `helperTools` subset). |
 | `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
@@ -338,7 +339,7 @@ settings through files it expands from [agy/](../agy/) (`{home}` and `{hubRoot}`
 | Credential stores | Denied to agy's file tools: `.ssh`, `.aws`, `.azure`, `.config`, `.docker`, `.kube`, `.gnupg`, `.git-credentials`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.terraform.d`, Cargo, Maven and Gradle credentials, `.claude.json`, `.claude/.credentials.json`, `.codex/auth.json`, `.dsh/.credentials.yaml`, `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, all of `AppData/Roaming` and `AppData/LocalLow`, the Google, Microsoft, Brave, Mozilla and Store-app folders under `AppData/Local`, and the hub's `local/` (Gemini key). A deny beats the allow rules. **Shell commands are not covered** (see below). | Same, and there is no shell |
 | Edit files | Workspace edits auto-approved | Denied by explicit write and edit deny rules |
 | Shell commands | Run without approval (Turbo, no terminal sandbox) | Denied by explicit command deny rules |
-| MCP tools | Run without approval; the hub supplies `get_skills` and the [workspace lookup tools](project-search.md) (assigned workspace for lookup) | The hub lookup tools are allowed; other MCP tools are not covered by the read-only deny rules |
+| MCP tools | Run without approval; the hub supplies `get_skills` and the [workspace lookup tools](project-search.md) its `helperTools` setting lists (assigned workspace for lookup) | The hub lookup tools are allowed; other MCP tools are not covered by the read-only deny rules |
 
 Notes from testing: `command(...)` allow rules match only the exact command line (`command(node)` does not allow
 `node --version`), so edit mode does not try to list allowed commands. Without a terminal sandbox, shell commands
@@ -346,7 +347,7 @@ run with your full account permissions: they can *read* anything your account ca
 credential denies cover agy's file tools, not its shell. Still prefer read-only calls for untrusted repositories.
 Other files under your home folder that hold secrets, such as a repository's `.env`, are readable unless you add a
 deny rule for them to the templates in [agy/](../agy/). All 15 read-only [workspace lookup tools](project-search.md)
-are allowed in read-only Antigravity without using a shell.
+are allowed in read-only Antigravity without using a shell; a helper connection still registers only its `helperTools` list.
 
 When `agy` still refuses something, it sometimes cancels the turn and sometimes reports success with only the
 sentence it wrote before the tool ran. The hub treats both as failures and says what was refused and why: the

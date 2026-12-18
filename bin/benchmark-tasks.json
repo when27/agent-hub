@@ -1,0 +1,83 @@
+[
+  {
+    "id": "callers",
+    "prompt": "Which functions call resolveAddressDeclaration directly? Leave out tests. End with one line that says 'Answer:' followed by only the names of the calling functions, separated by commas.",
+    "answer": [
+      "Answer:.*\\brenderHitSource\\b",
+      "Answer:.*\\bresolveDeclaration\\b",
+      "Answer:.*\\bresolveGraphSymbolArg\\b",
+      "Answer:(?:\\W*(?:renderHitSource|resolveDeclaration|resolveGraphSymbolArg)\\b(?:\\(\\))?){3}\\W*$"
+    ]
+  },
+  {
+    "id": "call-loop",
+    "prompt": "A helper that the hub started can ask another helper, which can ask another one. What stops this from going on forever? Name the setting that limits it, the value used when the setting is missing, and the function that reads how deep the current call already is. End with one line in the form 'Answer: setting, value, function'.",
+    "answer": [
+      "Answer:\\W*(?:config\\.)?maxDepth\\W+(?:2|two)\\W+currentDepth\\b"
+    ]
+  },
+  {
+    "id": "old-lock",
+    "prompt": "An editing helper leaves a lock behind so that no second helper edits the same folder. After how much time is such a lock treated as abandoned even though a process with its ID is still running, and which function decides that? End with one line in the form 'Answer: number of hours, function'.",
+    "answer": [
+      "Answer:\\W*(?:2|two)(?: ?h(?:ours?|rs?)?)?\\W+stale\\b"
+    ]
+  },
+  {
+    "id": "new-conversation",
+    "prompt": "A second call to the same helper normally continues the earlier conversation. With the settings shipped in this project, after how many idle minutes, after how many calls and after how many minutes in total does it start a new one, and which function checks these limits? End with one line in the form 'Answer: idle minutes, calls, total minutes, function'.",
+    "answer": [
+      "Answer:\\W*20\\b\\D*\\b12\\b\\D*\\b90\\b\\D*\\bopenSession\\b"
+    ]
+  },
+  {
+    "id": "folder-filter",
+    "prompt": "Bug report: limiting a search to the folder src/up also returns files from src/updater. Only files inside the given folder should be returned. Find the cause and fix it.",
+    "bug": {
+      "path": "src/symbol-map.js",
+      "find": "relPath.startsWith(normalized + \"/\")",
+      "replace": "relPath.startsWith(normalized)"
+    },
+    "test": "src/symbol-map.test.js"
+  },
+  {
+    "id": "default-panel",
+    "prompt": "Bug report: asking the panel without naming any agents also calls Qwen and GLM, although the configuration leaves them out of the default panel. Find the cause and fix it.",
+    "bug": {
+      "path": "src/panel.js",
+      "find": "agent.provider !== \"gemini\" && agent.defaultPanel !== false && supportsReadOnly(agent)",
+      "replace": "agent.provider !== \"gemini\" && supportsReadOnly(agent)"
+    },
+    "test": "src/panel.test.js"
+  },
+  {
+    "id": "context-size",
+    "prompt": "Bug report: long Antigravity conversations are continued for too long. When a resumed conversation reports more cached tokens than input tokens, the hub's estimate of the conversation size leaves the cached part out. Find the cause and fix it.",
+    "bug": {
+      "path": "src/sessions.js",
+      "find": "cached > input ? total + cached : total;",
+      "replace": "cached > input ? total : total;"
+    },
+    "test": "src/sessions.test.js"
+  },
+  {
+    "id": "new-file-note",
+    "prompt": "Bug report: when the project has a new file that is not in the search index yet, the note under search results says '1 new' but no longer names the file to check. Changed files are still named. Find the cause and fix it.",
+    "bug": {
+      "path": "src/project-index.js",
+      "find": "const paths = [...changed, ...added];",
+      "replace": "const paths = [...changed];"
+    },
+    "test": "src/project-autoopen.test.js"
+  },
+  {
+    "id": "tests-first",
+    "prompt": "Bug report: an exact text search lists matches in tests and documentation before matches in the code itself. Code should come first. Find the cause and fix it.",
+    "bug": {
+      "path": "src/text-search.js",
+      "find": "codeFiles.concat(testDocFiles)",
+      "replace": "testDocFiles.concat(codeFiles)"
+    },
+    "test": "src/stage2-tools.test.js"
+  }
+]

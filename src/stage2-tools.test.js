@@ -32,6 +32,7 @@ async function stage2Fixture(t) {
       stateBase: base,
       env: helper ? { AGENT_HUB_DEPTH: "1", AGENT_HUB_WORKSPACE_ROOT: root } : {},
       registerAgentTools: () => {},
+      ...(helper ? { config: { helperTools: "all" } } : {}),
     });
     const client = new Client({ name: "stage2-test", version: "1.0.0" });
     const [ct, st] = InMemoryTransport.createLinkedPair();

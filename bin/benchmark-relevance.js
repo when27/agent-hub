@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { createProjectIndex, formatSemanticResult, indexDatabasePath } from "../src/project-index.js";
+import { declarationAfterComment } from "../src/symbol-map.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const stateBase = join(root, "local", "bench");
@@ -22,10 +23,27 @@ if (activated.error) throw new Error(activated.error);
 const db = new DatabaseSync(indexDatabasePath(root, { stateBase }), { readOnly: true });
 const declaration = db.prepare(
   "SELECT line, end_line FROM symbols WHERE rel_path = ? AND name = ? ORDER BY end_line - line DESC LIMIT 1");
+const declarations = db.prepare("SELECT name, line, end_line FROM symbols WHERE rel_path = ? ORDER BY line, end_line");
+const fileLines = new Map();
+const linesFor = relPath => {
+  if (!fileLines.has(relPath)) fileLines.set(relPath, readFileSync(join(root, relPath), "utf8").split(/\r?\n/));
+  return fileLines.get(relPath);
+};
 const targets = queries.map(({ query, path, symbol }) => {
   const row = declaration.get(path, symbol);
   if (!row) throw new Error(`The benchmark target ${symbol} is no longer in ${path}. Update ${queryFile}.`);
-  return { query, path, first: row.line, last: row.end_line ?? row.line };
+  const last = row.end_line ?? row.line;
+  const lines = linesFor(path);
+  const decls = declarations.all(path);
+  let first = row.line;
+  for (let start = first - 1; start >= 1; start -= 1) {
+    if (!String(lines[start - 1] ?? "").trim()) break;
+    const commentDecl = declarationAfterComment(decls, lines, path, start, first - 1);
+    if (!commentDecl || commentDecl.name !== symbol || commentDecl.line !== row.line ||
+        (commentDecl.end_line ?? commentDecl.line) !== last) break;
+    first = start;
+  }
+  return { query, path, first, last };
 });
 db.close();
 

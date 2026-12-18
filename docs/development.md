@@ -158,7 +158,8 @@ indexed search. See [Project search](project-search.md).
 | `npm run setup:skills` | Installs or refreshes the lifecycle hooks and global instructions for each client | No |
 | `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
 | `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
-| `node bin/benchmark-relevance.js` | Scores hybrid, keyword and semantic search against labelled queries using its own `local/bench` index | No |
+| `node bin/benchmark-relevance.js` | Scores hybrid, keyword and semantic search against labelled queries using its own `local/bench` index; a comment directly above a target counts as a hit | No |
+| `node bin/benchmark-tasks.js` | Checks task answers and planted bugs, then with `--run` compares DeepSeek across `--ways` (no tools, all tools or the shipped few) | Only with `--run` |
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
 | `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
 
@@ -231,6 +232,7 @@ when a check fails.
 | `bin/hub.js` | Terminal CLI (`list`, `models`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
+| `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`), its tests and task list |
 | `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |

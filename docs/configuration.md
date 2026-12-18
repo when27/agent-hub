@@ -30,6 +30,7 @@ Top level:
 | --- | --- | --- |
 | `includeSharedSkills` | true in this checkout | Include the core rules, the index and preloaded skill text in helper prompts. If false or absent, the hub rejects explicit skill selections, omits the shared block, ignores `helperSkills`, and keeps skill hooks quiet (compaction hooks still re-inject the workspace tools guide when an assigned workspace root is present). |
 | `helperSkills` | `{"edit":["programming-principles"],"read":[]}` | Skills [preloaded](skills.md#skills-for-delegated-helpers) for every CLI helper in that mode, on top of the caller's picks. Not used for the Gemini reader. |
+| `helperTools` | `["hybrid_search","text_search","find_files","get_symbol_source","find_callers"]` | Lookup tools registered on a helper's skills-only connection. Use `"all"` to give helpers all 15 lookup tools again. `get_skills` is always included and is not part of this list. An invalid value is refused before a helper starts; a broken config falls back to this default on the helper server. |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine |
 | `defaultTimeoutSec` | 600 | Per-call timeout |
@@ -52,7 +53,7 @@ Environment variables:
 | `AGENT_HUB_EDIT_TOKEN` | the hub, for helpers | Edit-lock tokens of the editing calls above |
 | `AGENT_HUB_WORKSPACE_ROOT` | the hub, for helpers | Canonical folder assigned to that helper call; scopes its [workspace lookup tools](project-search.md). Honored only at depth above zero, never as a tool argument |
 | `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations, optional for Codex | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
-| `AGENT_HUB_CONFIG` | you | Use another config file |
+| `AGENT_HUB_CONFIG` | you; forwarded to helpers | Use another config file |
 | `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/`, `local/indexes/` and generated `local/dsh/` route patches somewhere else |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |

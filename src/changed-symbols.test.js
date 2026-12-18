@@ -41,6 +41,7 @@ async function changedSymbolsFixture(t) {
       stateBase: base,
       env: helper ? { AGENT_HUB_DEPTH: "1", AGENT_HUB_WORKSPACE_ROOT: repoRoot } : {},
       registerAgentTools: () => {},
+      ...(helper ? { config: { helperTools: "all" } } : {}),
     });
     const client = new Client({ name: "changed-symbols-test", version: "1.0.0" });
     const [ct, st] = InMemoryTransport.createLinkedPair();

@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "./hub-server.js";
 import { PROJECT_INDEX_LIMITS, indexDatabasePath } from "./project-index.js";
-import { createFileLabeler, runSearch } from "./advanced-search.js";
+import { createFileLabeler, renderHitSource, runSearch, withMeaningStrength } from "./advanced-search.js";
 import { passageTokens, searchSchema, storeAnalysis } from "./search-store.js";
 import { applyParameterAliases } from "./workspace-tools.js";
 
@@ -59,10 +59,11 @@ async function fixture(t) {
   const embeddings = { EMBEDDING_MODEL: "fixture", embedTexts: async texts =>
     texts.map(text => new Float32Array(text.includes("identity") ? [1,0] : [0,1])) };
   const clients = [];
-  const connect = async (helper = false) => {
+  const connect = async (helper = false, config) => {
     const hub = await createHubServer({
       env: helper ? {AGENT_HUB_DEPTH:"1", AGENT_HUB_WORKSPACE_ROOT:project} : {},
       cwd:root, stateBase:base, registerAgentTools:()=>{}, embeddings, staleMs:60000,
+      config: config ?? (helper ? { helperTools: "all" } : undefined),
     });
     const [a,b] = InMemoryTransport.createLinkedPair();
     const client = new Client({name:"search-tests", version:"1"});
@@ -261,6 +262,67 @@ test("get_symbol_source stops before an overlong line after earlier lines fill t
   assert.match(second, /showing lines 3-3 of 1-5; continue with start_line 4/);
 });
 
+test("include_source notes the shown lines for hits at the start, middle and end of a long declaration", async t => {
+  const { connect, write } = await fixture(t);
+  const lines = ["export function longHitTarget() {"];
+  for (let i = 2; i <= 249; i += 1) {
+    lines.push(i === 5 ? "  const startHitMarker = 1;"
+      : i === 130 ? "  const middleHitMarker = 1;"
+        : i === 245 ? "  const endHitMarker = 1;"
+          : `  const lineValue${i} = ${i};`);
+  }
+  lines.push("}");
+  write("long-hits.ts", lines.join("\n") + "\n");
+  const call = await connect();
+  await call("project_index", { action: "activate", path: "one" });
+
+  const start = await call("keyword_search", { query: "startHitMarker", include_source: true });
+  assert.match(start, /long-hits\.ts:1-250\n/);
+  assert.match(start, /\[agent-hub: showing lines 1-80 of 1-250; continue with get_symbol_source start_line 81\]/);
+
+  const middle = await call("keyword_search", { query: "middleHitMarker", include_source: true });
+  assert.match(middle, /long-hits\.ts:1-250\n/);
+  assert.match(middle, /\[agent-hub: showing lines 121-200 of 1-250; continue with get_symbol_source start_line 201\]/);
+
+  const end = await call("keyword_search", { query: "endHitMarker", include_source: true });
+  assert.match(end, /long-hits\.ts:1-250\n/);
+  assert.match(end, /\[agent-hub: showing lines 241-250 of 1-250\]/);
+  assert.doesNotMatch(end, /continue with/);
+});
+
+test("renderHitSource does not suggest get_symbol_source for a long Markdown passage", async () => {
+  const text = Array.from({ length: 120 }, (_, index) =>
+    index === 99 ? "markdown passage marker" : `markdown line ${index + 1}`).join("\n");
+  const output = await renderHitSource(
+    { path: "docs/guide.md", startLine: 1, endLine: 120 },
+    () => text,
+    { ast: { analyze: async () => null } },
+    null,
+  );
+  assert.match(output, /^docs\/guide\.md:1-120\n/);
+  assert.match(output, /\[agent-hub: showing lines 1-80 of 1-120\]/);
+  assert.doesNotMatch(output, /get_symbol_source|continue with/);
+});
+
+test("missing declaration hints name file_outline only when the connection has it", async t => {
+  const { connect, write } = await fixture(t);
+  write("src/use.js", "import { identity } from './lib';\nexport function entry() { return identity(1); }\n");
+  const full = await connect();
+  await full("project_index", { action: "activate", path: "one" });
+  const shipped = await connect(true, {});
+  const all = await connect(true);
+  for (const [label, call, hasOutline] of [["shipped helper", shipped, false], ["all helper", all, true], ["full", full, true]]) {
+    const source = await call("get_symbol_source", { symbol: "src/use.js:1" }, true);
+    assert.match(source, /No declaration found at src\/use\.js:1\./, label);
+    assert.equal(source.includes("Try file_outline"), hasOutline, label);
+    assert.equal(source.includes("Read those lines directly."), !hasOutline, label);
+    const callers = await call("find_callers", { symbol: "src/use.js:1" });
+    assert.match(callers, /No declaration found at src\/use\.js:1\./, label);
+    assert.equal(callers.includes("Try file_outline"), hasOutline, label);
+    assert.equal(callers.includes("Read those lines directly."), !hasOutline, label);
+  }
+});
+
 test("keyword and symbol rankers verify before filling their top 100", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(":memory:");
@@ -362,6 +424,56 @@ test("a short symbol name covering half a query no longer outranks a passage mat
   }, "hybrid_search", { query, limit: 5 });
   assert.match(result.split("\n")[0], /^src\/passages\.js:/);
   assert.match(result, /^src\/commit\.js:/m);
+});
+
+test("meaning strength scales scores against the best score in the list", () => {
+  assert.deepEqual(
+    withMeaningStrength([{ path: "a", score: 4 }, { path: "b", score: 1 }, { path: "c", score: -2 }])
+      .map(hit => hit.strength),
+    [1, 0.25, 0],
+  );
+  assert.deepEqual(
+    withMeaningStrength([{ path: "a", score: -1 }, { path: "b", score: 0 }]).map(hit => hit.strength),
+    [1, 1],
+  );
+  assert.deepEqual(withMeaningStrength([]), []);
+});
+
+test("hybrid_search: two full matches beat three half matches", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE files(rel_path TEXT PRIMARY KEY, truncated INTEGER DEFAULT 0);
+    CREATE TABLE symbols(rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT);
+  `);
+  searchSchema(db);
+  for (const relPath of ["src/good.js", "src/middling.js", "src/meaning.js"]) {
+    db.prepare("INSERT INTO files(rel_path) VALUES(?)").run(relPath);
+  }
+  for (const [relPath, body] of [["src/good.js", "alpha beta gamma delta"], ["src/middling.js", "alpha beta"]]) {
+    storeAnalysis(db, [{ relPath, symbolUpdate: true, parsed: true, symbols: [], relations: [],
+      passages: passageTokens(relPath, body) }]);
+  }
+  const addSymbol = db.prepare("INSERT INTO symbols VALUES(?, ?, 'function', ?, 1, ?, NULL)");
+  addSymbol.run("src/good.js", "alphaBetaGammaDelta", 1, 5);
+  addSymbol.run("src/middling.js", "alphaBeta", 1, 5);
+  const meta = new Map([
+    ["features", JSON.stringify({ ast: true, graph: true, fts: true, lsp: false, hnsw: "off" })],
+    ["embedding_model", "fixture"],
+  ]);
+  const result = await runSearch({
+    db, meta, session: {}, allowed: () => true, read: () => "",
+    semantic: async () => ({ matches: [
+      { path: "src/meaning.js", startLine: 1, endLine: 5, score: 1 },
+      { path: "src/middling.js", startLine: 1, endLine: 5, score: 0.5 },
+    ] }),
+  }, "hybrid_search", { query: "alpha beta gamma delta", limit: 5 });
+  const lines = result.split("\n");
+  assert.match(lines[0], /^src\/good\.js:/);
+  assert.ok(lines.findIndex(line => line.startsWith("src/good.js:")) <
+    lines.findIndex(line => line.startsWith("src/middling.js:")));
 });
 
 test("MCP find_dependencies never prints the depth-1 note, even when zod supplies depth 1", async t => {

@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { HUB_ROOT, currentDepth } from "./config.js";
+import { HUB_ROOT, currentDepth, readHelperSettings } from "./config.js";
 import { findFilesAvailable, skillContext, workspaceCompactContext } from "./skill-context.js";
 
 // Antigravity has no compact event. Inspect only recent step metadata, never
@@ -36,7 +36,8 @@ function contextFor(source) {
   if (!helperProcess()) return skillContext(source);
   if (source !== "compact") return null;
   if (process.env.AGENT_HUB_SHARED_SKILLS !== "0") return skillContext("compact");
-  return findFilesAvailable() ? workspaceCompactContext({ management: false }) : null;
+  if (!findFilesAvailable()) return null;
+  return workspaceCompactContext({ management: false, tools: readHelperSettings() });
 }
 
 export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpoints")) {

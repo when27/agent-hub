@@ -160,12 +160,12 @@ test("helper MCP gets find_files scoped to its assigned workspace root only", as
   assert.equal(hub.findFiles, true);
   const names = (await hub.client.listTools()).tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
-    "changed_symbols", "file_outline", "find_callers", "find_dependencies", "find_files", "find_references", "find_symbol",
-    "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "keyword_search", "lsp_lookup",
-    "semantic_search", "symbol_context", "text_search",
+    "find_callers", "find_files", "get_skills", "get_symbol_source", "hybrid_search", "text_search",
   ]);
-  assert.match(hub.client.getInstructions(), /\[agent-hub workspace tools\].*find_files.*find_symbol.*hybrid_search.*changed_symbols/s);
+  assert.match(hub.client.getInstructions(),
+    /\[agent-hub workspace tools\].*find_files.*hybrid_search.*text_search.*get_symbol_source.*find_callers/s);
   assert.doesNotMatch(hub.client.getInstructions(), /project_index \{/);
+  assert.doesNotMatch(hub.client.getInstructions(), /find_symbol|lsp_lookup|changed_symbols/);
   assert.match(hub.client.getInstructions(), /read-only workspace tools/);
   assert.doesNotMatch(hub.client.getInstructions(), /inside-target\.js/, "no file manifest in instructions");
 
@@ -177,6 +177,74 @@ test("helper MCP gets find_files scoped to its assigned workspace root only", as
     arguments: { query: "outside-target", cwd: cwd },
   });
   assert.doesNotMatch(textOf(outside), /outside-target\.js/);
+});
+
+test("helper tools follow the config list, and unregistered tools fail", async (t) => {
+  const assigned = tempDir(t, "hub-find-mcp-config-");
+  writeFixture(assigned, "target.js");
+  clearFileIndexes();
+  const options = {
+    requested: "skills-only",
+    depth: 1,
+    cwd: assigned,
+    env: { [WORKSPACE_ROOT_ENV]: assigned },
+  };
+  const one = await connectHub(t, {
+    ...options,
+    config: { helperTools: ["text_search"] },
+  });
+  assert.deepEqual((await one.client.listTools()).tools.map((tool) => tool.name).sort(), ["get_skills", "text_search"]);
+  const missing = await one.client.callTool({ name: "hybrid_search", arguments: { query: "target" } }).catch(error => error);
+  assert.ok(missing instanceof Error || missing.isError === true);
+  assert.match(one.client.getInstructions(), /text_search/);
+  assert.doesNotMatch(one.client.getInstructions(), /hybrid_search|find_files|get_symbol_source|find_callers/);
+
+  const all = await connectHub(t, { ...options, config: { helperTools: "all" } });
+  const allNames = (await all.client.listTools()).tools.map((tool) => tool.name).sort();
+  assert.equal(allNames.length, 16);
+  assert.ok(allNames.includes("get_skills") && allNames.includes("lsp_lookup") && allNames.includes("changed_symbols"));
+  assert.ok(!allNames.includes("project_index"));
+
+  const full = await connectHub(t, { requested: "full", depth: 0, cwd: assigned, env: {}, config: { helperTools: ["text_search"] } });
+  const fullNames = (await full.client.listTools()).tools.map((tool) => tool.name).sort();
+  assert.equal(fullNames.length, 17);
+  assert.ok(fullNames.includes("project_index") && fullNames.includes("find_symbol") && fullNames.includes("get_skills"));
+});
+
+test("broken helper settings fall back to the shipped tools and still start", async (t) => {
+  const assigned = tempDir(t, "hub-find-mcp-broken-");
+  writeFixture(assigned, "target.js");
+  clearFileIndexes();
+  const shipped = ["find_callers", "find_files", "get_skills", "get_symbol_source", "hybrid_search", "text_search"];
+  for (const config of [
+    { helperTools: "bad" },
+    { helperTools: [] },
+    { helperTools: ["text_search", "not_a_tool"] },
+  ]) {
+    const hub = await connectHub(t, {
+      requested: "skills-only",
+      depth: 1,
+      cwd: assigned,
+      env: { [WORKSPACE_ROOT_ENV]: assigned },
+      config,
+    });
+    assert.deepEqual((await hub.client.listTools()).tools.map((tool) => tool.name).sort(), shipped);
+    assert.match(hub.client.getInstructions(), /hybrid_search/);
+  }
+  const previous = process.env.AGENT_HUB_CONFIG;
+  process.env.AGENT_HUB_CONFIG = path.join(assigned, "missing-config.json");
+  try {
+    const hub = await connectHub(t, {
+      requested: "skills-only",
+      depth: 1,
+      cwd: assigned,
+      env: { [WORKSPACE_ROOT_ENV]: assigned },
+    });
+    assert.deepEqual((await hub.client.listTools()).tools.map((tool) => tool.name).sort(), shipped);
+  } finally {
+    if (previous === undefined) delete process.env.AGENT_HUB_CONFIG;
+    else process.env.AGENT_HUB_CONFIG = previous;
+  }
 });
 
 test("explicit skills-only and unassigned or invalid helper roots keep only get_skills", async (t) => {

@@ -155,12 +155,12 @@ export function storeAnalysis(db, plans, readStaged) {
   }
 }
 
-export function lexicalMatches(db, query, allowed, limit = 100, { filtered = false } = {}) {
+export function lexicalMatches(db, query, allowed, limit = 100, { filtered = false, withStrength = true } = {}) {
   const text = queryTokens(query).join(" ");
   const words = [...new Set(hashes(text, 24))];
   if (!words.length) return [];
   const sql = `
-    SELECT p.rel_path, p.first_line, p.last_line, bm25(terms) AS score
+    SELECT p.id, p.rel_path, p.first_line, p.last_line, bm25(terms) AS score
     FROM terms JOIN passages p ON p.id = terms.rowid
     WHERE terms MATCH ? ORDER BY score, p.id${filtered ? "" : " LIMIT 512"}
   `;
@@ -170,10 +170,20 @@ export function lexicalMatches(db, query, allowed, limit = 100, { filtered = fal
   const found = [];
   for (const row of rows) {
     if (!allowed(row.rel_path, row.first_line, row.last_line)) continue;
-    found.push({path: row.rel_path, startLine: row.first_line, endLine: row.last_line});
+    found.push({ id: row.id, path: row.rel_path, startLine: row.first_line, endLine: row.last_line });
     if (found.length >= limit) break;
   }
-  return found;
+  if (withStrength && found.length) {
+    const ids = JSON.stringify(found.map(hit => hit.id));
+    const counts = new Map();
+    const marked = db.prepare(
+      "SELECT rowid AS id FROM terms WHERE terms MATCH ? AND rowid IN (SELECT value FROM json_each(?))");
+    for (const word of words) {
+      for (const row of marked.all(word, ids)) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
+    }
+    for (const hit of found) hit.strength = (counts.get(hit.id) ?? 0) / words.length;
+  }
+  return found.map(({ id, ...hit }) => hit);
 }
 
 // isTestOrDoc imported from symbol-map.js
@@ -212,6 +222,9 @@ function chooseRange(ranges) {
   return best;
 }
 
+// Every list scales its contribution by strength, not just rank: keyword by the share of query
+// words in the passage, symbol by the share of query terms the name covers, and meaning by its
+// score against the best score. Ranks alone let three middling matches beat two very good ones.
 function rankScore(entry) {
   return entry.strength / (60 + entry.rank);
 }

@@ -10,6 +10,49 @@ import { realHome } from "./updater/platform.js";
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
 
+export const LOOKUP_TOOL_NAMES = Object.freeze([
+  "find_files", "find_symbol", "hybrid_search", "keyword_search", "semantic_search", "text_search",
+  "file_outline", "symbol_context", "get_symbol_source", "find_references", "find_callers",
+  "find_dependencies", "impact_analysis", "lsp_lookup", "changed_symbols",
+]);
+
+export const DEFAULT_HELPER_TOOLS = Object.freeze([
+  "hybrid_search", "text_search", "find_files", "get_symbol_source", "find_callers",
+]);
+
+/** Why helperTools is invalid, or undefined when it is valid. */
+export function helperToolsError(config) {
+  const value = config?.helperTools;
+  if (value === undefined || value === "all") return undefined;
+  if (!Array.isArray(value) || !value.length) {
+    return 'helperTools in agents.config.json must be "all" or a non-empty list of lookup tool names.';
+  }
+  const invalid = value.find((name) => typeof name !== "string" || !LOOKUP_TOOL_NAMES.includes(name));
+  if (invalid !== undefined) {
+    return `helperTools in agents.config.json has ${JSON.stringify(invalid)}, which is not a lookup tool. ` +
+      `Use "all" or any of: ${LOOKUP_TOOL_NAMES.join(", ")}.`;
+  }
+  return undefined;
+}
+
+/** Valid lookup tools for helpers; broken or missing values use the shipped defaults. */
+export function helperSettings(config) {
+  const value = config?.helperTools;
+  return helperToolsError(config) || value === undefined
+    ? [...DEFAULT_HELPER_TOOLS]
+    : value === "all" ? "all" : [...new Set(value)];
+}
+
+/** Read the config for helper hooks or a server that was not given one; never throws. */
+export function readHelperSettings(config) {
+  if (config !== undefined) return helperSettings(config);
+  try {
+    return helperSettings(loadConfig());
+  } catch {
+    return helperSettings(null);
+  }
+}
+
 /** Where generated DSH route patches live. Names are content hashes, never model or provider names. */
 export function dshPatchDir() {
   return join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "dsh");
@@ -23,6 +66,7 @@ export function hubArgument(value, { helperEnv } = {}) {
     if (helperEnv?.AGENT_HUB_DEPTH) env.AGENT_HUB_DEPTH = helperEnv.AGENT_HUB_DEPTH;
     if (helperEnv?.[WORKSPACE_ROOT_ENV]) env[WORKSPACE_ROOT_ENV] = helperEnv[WORKSPACE_ROOT_ENV];
     if (helperEnv?.AGENT_HUB_STATE_DIR) env.AGENT_HUB_STATE_DIR = helperEnv.AGENT_HUB_STATE_DIR;
+    if (helperEnv?.AGENT_HUB_CONFIG) env.AGENT_HUB_CONFIG = helperEnv.AGENT_HUB_CONFIG;
     return JSON.stringify({ mcpServers: { "agent-hub": {
       command: process.execPath, args: [join(HUB_ROOT, "src", "server.js")],
       env,

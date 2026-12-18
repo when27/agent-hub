@@ -13,6 +13,7 @@ const REQUIRED_ENV_VARS = [
   "AGENT_HUB_EDIT_TOKEN",
   "AGENT_HUB_WORKSPACE_ROOT",
   "AGENT_HUB_STATE_DIR",
+  "AGENT_HUB_CONFIG",
 ];
 const MANAGED_PATH = ["mcp_servers", "agent-hub"];
 const ENV_PATH = [...MANAGED_PATH, "env"];

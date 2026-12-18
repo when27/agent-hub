@@ -5,8 +5,7 @@ export const name = "agent-hub-skills";
 export const inject = ["systemPrompt"];
 
 const HELPER_WORKSPACE_REMINDER = "[agent-hub workspace tools] Prefer the read-only workspace tools in your prompt " +
-  "(find_files, find_symbol, hybrid_search, keyword_search, semantic_search, get_symbol_source, file_outline, " +
-  "text_search, symbol_context, find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup, changed_symbols) over full-file reads.";
+  "over broad greps and full-file reads.";
 
 // A hub helper already has the index and full workspace tool guide in its prompt; repeat only the concise reminders.
 function helperText() {

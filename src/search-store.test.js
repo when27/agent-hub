@@ -62,6 +62,32 @@ test("contentless BM25 handles compounds, filtering, replacement and deletion", 
   assert.equal(db.prepare("SELECT count(*) n FROM terms").get().n, 0);
 });
 
+test("keyword strength is the share of query words the passage contains", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE files(rel_path TEXT PRIMARY KEY, truncated INTEGER DEFAULT 0);");
+  searchSchema(db);
+  for (const [relPath, body] of [
+    ["full.txt", "alpha beta gamma delta"],
+    ["partial.txt", "alpha beta"],
+    ["camel.txt", "refreshWorkerPool"],
+    ["split.txt", "alpha beta"],
+  ]) {
+    db.prepare("INSERT INTO files(rel_path) VALUES(?)").run(relPath);
+    storeAnalysis(db, [{ relPath, symbolUpdate: true, parsed: true, symbols: [], relations: [],
+      passages: passageTokens(relPath, body) }]);
+  }
+  const strengths = (query, { withStrength = true } = {}) => Object.fromEntries(
+    lexicalMatches(db, query, () => true, 100, { withStrength }).map(hit => [hit.path, hit.strength]));
+  assert.equal(strengths("alpha beta gamma delta")["full.txt"], 1);
+  assert.equal(strengths("alpha beta gamma delta")["partial.txt"], 0.5);
+  assert.equal(strengths("refresh worker pool")["camel.txt"], 1);
+  assert.equal(strengths("refreshWorkerPool")["camel.txt"], 1);
+  assert.equal(strengths("alphaBeta")["split.txt"], 2 / 3);
+  assert.equal(strengths("alpha", { withStrength: false })["full.txt"], undefined);
+});
+
 test("rank fusion rewards independent evidence and counts repeated paths once", () => {
   const shared = { path:"shared" };
   const results = fuse({ a:[{path:"single"},shared,shared], b:[shared] });

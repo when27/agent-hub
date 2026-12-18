@@ -10,6 +10,7 @@ const config = {
   agents: {
     claude: cli(), codex: cli(), deepseek: cli(), antigravity: cli(),
     gemini: { enabled: true, provider: "gemini" },
+    qwen: cli({ defaultPanel: false }),
     oldcli: cli({ modeArgs: { edit: ["--rw"] } }), // no read-only mode
     off: cli({ enabled: false }),
   },
@@ -19,6 +20,8 @@ delete process.env.AGENT_HUB_DEPTH;
 
 test("default panel: other subscription agents with a read-only mode, never the paid API reader", () => {
   assert.deepEqual(panelMembers(config, "claude").map((m) => m.name), ["codex", "deepseek", "antigravity"]);
+  assert.ok(!panelMembers(config, "claude").some((m) => m.name === "qwen"), "defaultPanel false is left out");
+  assert.deepEqual(panelMembers(config, "claude", ["qwen"]), [{ name: "qwen" }]);
   assert.deepEqual(panelMembers(config, "claude", ["gemini", "codex", "codex", "claude", "oldcli", "off", "nobody"]), [
     { name: "gemini" }, { name: "codex" },
     { name: "claude", problem: "that is you" }, { name: "oldcli", problem: "has no read-only mode" },

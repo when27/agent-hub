@@ -35,8 +35,8 @@ installed copy.
 
 Pass [relevant skills](../docs/skills.md#skills-for-delegated-helpers) in `skills` for each helper
 or panel call except `ask_gemini`. Claude helpers also get a [skills-only](../docs/agents.md#mcp-modes)
-MCP registration for independent skill reads and the 15 assigned-workspace lookup tools,
-including in read-only mode.
+MCP registration for independent skill reads and the assigned-workspace lookup tools its
+`helperTools` setting lists (five by default), including in read-only mode.
 
 ## Project search
 

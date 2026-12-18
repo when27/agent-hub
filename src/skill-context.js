@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { coreRules, readSkills, skillIndex } from "./skills.js";
-import { currentDepth } from "./config.js";
+import { currentDepth, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { indexDatabasePath } from "./project-index.js";
 
@@ -39,20 +39,68 @@ export const projectIndexGuide = "Use project_index to manage persisted per-proj
   '(e.g. {"action":"activate","path":"agent-hub"}). The active project controls find_files, find_symbol and ' +
   'semantic_search; refresh with embeddings:true opts into local neural embeddings. ' + largeIndexGuide;
 
+const LOOKUP_TOOL_LINES = {
+  find_files: "find_files: workspace paths matching a partial or fuzzy name.",
+  find_symbol: "find_symbol: declaration locations by name.",
+  hybrid_search: "hybrid_search: mixed keyword, symbol and meaning search; start here.",
+  keyword_search: "keyword_search: BM25-ranked passages.",
+  semantic_search: "semantic_search: best chunks or files by meaning (needs embeddings).",
+  text_search: "text_search: exact or regex search in the live files.",
+  file_outline: "file_outline: declarations in one indexed file.",
+  symbol_context: "symbol_context: a declaration with its callees, callers and test count.",
+  get_symbol_source: "get_symbol_source: read up to 10 live declarations or only signatures.",
+  find_references: "find_references: syntactic uses of a symbol.",
+  find_callers: "find_callers: direct call sites and callers.",
+  find_dependencies: "find_dependencies: imports of a file or symbol.",
+  impact_analysis: "impact_analysis: transitive callers and reverse importers.",
+  lsp_lookup: "lsp_lookup: JS/TS definition or references at a file position.",
+  changed_symbols: "changed_symbols: declarations changed or removed since a git base, with callers.",
+};
+
+// Guide lines follow the workflow: find, read, then check callers.
+const TOOL_ORDER = [
+  "hybrid_search", "keyword_search", "semantic_search", "text_search", "find_files", "find_symbol", "lsp_lookup",
+  "get_symbol_source", "symbol_context", "file_outline",
+  "find_callers", "find_references", "find_dependencies", "impact_analysis", "changed_symbols",
+];
+
+const ALL_LOOKUP_TOOLS = Object.freeze(Object.keys(LOOKUP_TOOL_LINES));
+
+function shortHelperGuide(tools) {
+  const available = new Set(tools);
+  const lines = [
+    "[agent-hub workspace tools] These read-only tools are scoped to your assigned folder; prefer them over broad " +
+      "greps and whole-file reads. Any printed location (path:line or path:start-end) can be passed as symbol. " +
+      "Indexed results note changed files; indexed tools need an existing index, otherwise normal reads are fine.",
+  ];
+  for (const name of TOOL_ORDER) {
+    if (available.has(name)) lines.push(`- ${LOOKUP_TOOL_LINES[name]}`);
+  }
+  return lines.join("\n");
+}
+
 /**
  * Short pointer for MCP instructions and the global instruction files. The full guide below arrives
  * through lifecycle hooks and helper prompts, and each tool describes itself, so do not repeat it here.
  */
-export function workspaceBrief({ management = false } = {}) {
-  return "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
-    "find_files, find_symbol, hybrid_search (start here), keyword_search, semantic_search, text_search, file_outline, " +
-    "symbol_context, get_symbol_source, find_references, find_callers, find_dependencies, impact_analysis, lsp_lookup, changed_symbols. " + (management
-    ? 'Use project_index {"action":"activate","path":"<project folder>"}. Ask before creating an index. Only set allow_large:true after the user approves exceeding 10,000 files.'
-    : "They are read-only and cover only your assigned folder.");
+export function workspaceBrief({ management = false, tools } = {}) {
+  const selected = management ? "all" : (tools ?? "all");
+  const names = ALL_LOOKUP_TOOLS
+    .filter(name => selected === "all" || selected.includes(name))
+    .map(name => name === "hybrid_search" ? "hybrid_search (start here)" : name);
+  const sentence = "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
+    `${names.join(", ")}. `;
+  if (management) {
+    return sentence +
+      'Use project_index {"action":"activate","path":"<project folder>"}. Ask before creating an index. Only set allow_large:true after the user approves exceeding 10,000 files.';
+  }
+  return sentence + "They are read-only and cover only your assigned folder.";
 }
 
 /** Combined usage hint for all workspace lookup tools, plus project management on full connections. */
-export function workspaceLookupGuide({ management = false } = {}) {
+export function workspaceLookupGuide({ management = false, tools } = {}) {
+  const selected = management ? "all" : (tools ?? "all");
+  if (selected !== "all") return shortHelperGuide(selected);
   const lines = [
     "[agent-hub workspace tools] Use only the workspace tools your connection lists; they return compact locations, targeted source, and call/import graphs. Any printed location (path:line or path:start-end) can be passed as symbol. Indexed results note changed files to check directly.",
     "Baseline (always ready): find_files (path match), find_symbol (declaration locations).",
@@ -69,9 +117,9 @@ export function workspaceLookupGuide({ management = false } = {}) {
   return lines.join("\n");
 }
 
-export function workspaceCompactContext({ management = false } = {}) {
+export function workspaceCompactContext({ management = false, tools } = {}) {
   return "[agent-hub workspace tools] Context was compacted.\n\n" +
-    workspaceLookupGuide({ management }).replace("[agent-hub workspace tools] ", "");
+    workspaceLookupGuide({ management, tools }).replace("[agent-hub workspace tools] ", "");
 }
 
 /**
@@ -121,8 +169,9 @@ export function findFilesAvailable() {
 }
 
 /** Lifecycle context. Hooks may run before MCP connects, so they use the same reader as the tool. */
-export function skillContext(source = "startup", { findFiles = findFilesAvailable() } = {}) {
+export function skillContext(source = "startup", { findFiles = findFilesAvailable(), config } = {}) {
   const helper = skillsOnly();
+  const helperTools = helper && findFiles ? readHelperSettings(config) : null;
   return [
     headers[source] ?? headers.startup,
     discoveryGuide,
@@ -130,7 +179,11 @@ export function skillContext(source = "startup", { findFiles = findFilesAvailabl
     helper
       ? (findFiles ? "Use this hub for skills and the read-only workspace tools only." : "Use this hub for skills only.")
       : delegationGuide,
-    findFiles ? workspaceLookupGuide({ management: !helper }) : undefined,
+    findFiles
+      ? workspaceLookupGuide(helper
+        ? { management: false, tools: helperTools }
+        : { management: true })
+      : undefined,
     findFiles && indexQuestionNeeded(source) ? indexQuestionGuide : undefined,
     skillIndex(),
   ].filter(Boolean).join("\n\n");

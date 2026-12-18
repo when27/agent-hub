@@ -42,6 +42,15 @@ function stemWord(word) {
   return word.length > 4 ? word.replace(/(?:ing|ed|es|s)$/, "") : word;
 }
 
+/** Meaning scores relative to the best score in the list, kept in 0..1; 1 when none is positive. */
+export function withMeaningStrength(matches) {
+  const best = Math.max(...matches.map(hit => hit.score));
+  return matches.map(hit => ({
+    ...hit,
+    strength: best > 0 ? Math.min(1, Math.max(0, hit.score / best)) : 1,
+  }));
+}
+
 /** Unique query terms, each with the words it is made of. Built once per query, not once per symbol. */
 function symbolTerms(query) {
   const terms = new Map();
@@ -256,10 +265,13 @@ export function renderSourceSlice(
   }
   let output = filePath + ":" + first + "-" + last + "\n" + shown.join("\n");
   if (clippedLine !== null) output += "\n[agent-hub: line " + clippedLine + " clipped]";
-  if (lineNumber <= end) {
-    const contPrefix = continueTool ? continueTool + " " : "";
-    output += "\n[agent-hub: showing lines " + start + "-" + (lineNumber - 1) + " of " + first + "-" + last +
-      "; continue with " + contPrefix + "start_line " + lineNumber + "]";
+  if (start > first || lineNumber <= end) {
+    output += "\n[agent-hub: showing lines " + start + "-" + (lineNumber - 1) + " of " + first + "-" + last;
+    if (lineNumber <= end && continueTool !== null) {
+      const contPrefix = continueTool ? continueTool + " " : "";
+      output += "; continue with " + contPrefix + "start_line " + lineNumber;
+    }
+    output += "]";
   }
   return output;
 }
@@ -290,7 +302,7 @@ export async function renderHitSource(hit, read, session, labeler) {
   return renderSourceSlice(text, hit.path, first, last, start, {
     maxLines: INCLUDE_SOURCE_MAX_LINES,
     maxChars: INCLUDE_SOURCE_MAX_CHARS,
-    continueTool: "get_symbol_source",
+    continueTool: decl ? "get_symbol_source" : null,
   });
 }
 
@@ -534,7 +546,8 @@ async function runKeywordSearch({ db, session, allowed, read }, args, filters, l
     ? (relPath, startLine, endLine) =>
       filters.fileAllowed(relPath) && kindAllowed(relPath, startLine, endLine) && allowed(relPath)
     : allowed;
-  const bm25 = lexicalMatches(db, args.query, rankerAllowed, RANKER_LIMIT, { filtered: filters.hasFilter });
+  const bm25 = lexicalMatches(db, args.query, rankerAllowed, RANKER_LIMIT,
+    { filtered: filters.hasFilter, withStrength: false });
   const results = fuse({ bm25 }, { query: args.query });
   const labeler = createFileLabeler(db, read);
   const formatted = formatSearchHits(results, limit, labeler, args.query, filters.kind);
@@ -598,9 +611,9 @@ async function runHybridSearch({ db, meta, session, allowed, read, semantic }, a
         kind: args.kind,
       }, relPath => filters.fileAllowed(relPath) && allowed(relPath));
       if (result?.matches) {
-        lists.semantic = result.matches.filter(hit =>
+        lists.semantic = withMeaningStrength(result.matches.filter(hit =>
           hit?.path && (!filters.kind || kindAllowed(hit.path, hit.startLine, hit.endLine)) &&
-          filters.fileAllowed(hit.path) && allowed(hit.path));
+          filters.fileAllowed(hit.path) && allowed(hit.path)));
       } else {
         note = "\n[Semantic ranking unavailable]";
       }
