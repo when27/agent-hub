@@ -18,6 +18,7 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 
 ## What it does
 
+- **Find available models.** Use `list_models` with an agent name. For [DeepSeek Harness](docs/agents.md#finding-models-saved-in-deepseek-harness), the listing includes saved providers and model IDs, and `ask_deepseek` can call a saved pair with `provider` and `model`.
 - **Ask another agent.** Tell the agent you're chatting with "ask Codex to run the tests" and it does. Follow-up
   questions continue the same conversation.
 - **Ask several at once.** "Get a panel's opinion on this design" sends one question to several agents and puts their

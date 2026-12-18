@@ -16,10 +16,18 @@ Things Agent Hub does not do, or that nobody has tested yet.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).
 - **Foreign MCP servers.** Read-only cannot stop MCP servers configured inside Codex or DeepSeek from writing.
-  Antigravity refuses every MCP tool except `get_skills` and the [workspace lookup tools](project-search.md)
-  in print mode (not verified: whether grants in your global agy settings add to the hub's settings file).
+  Antigravity runs in Turbo mode (`toolPermission: "always-proceed"`), so tools not denied by the hub's settings
+  proceed without approval, including other MCP servers; its read-only deny rules cover file writes and shell
+  commands, not those servers (not verified: whether grants in your global agy settings add to the hub's settings file).
 - **DeepSeek read-only workers.** dsh's ACP profile has no permission modes, so read-only DeepSeek calls start a
   fresh process each time.
+- **Alibaba routes.** `ask_qwen`, `ask_glm` and `ask_deepseek` with `alibaba: true` are one-shot only, so they start a
+  new `dsh` process per call and have no persistent worker. A helper started this way reports itself to nested hub calls as `deepseek`.
+- **Saved DSH providers.** `ask_deepseek` with `provider` and `model` is one-shot only and has no persistent worker.
+  It supports literal `llm-pi-ai` entries matching the documented shape. Other entries may appear as discovery only.
+  Discovery reads local profiles without verifying remote access. Calling a saved route sends the prompt to that
+  endpoint through DSH. The generated layers leave saved profiles unchanged. Native `ask_deepseek` and `alibaba: true` keep their existing paths.
+  See [DSH limits](configuration.md#deepseek-harness-model-discovery).
 - **New files under parent ignore rules.** If a parent folder's `.gitignore` applies to a project, a helper cannot
   tell new files from ignored ones, so its changed-files note leaves new files out until a full connection refreshes.
 - **Calls matched by name.** The call graph reads syntax, not types. A call through a variable whose type is unknown is

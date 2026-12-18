@@ -166,7 +166,7 @@ for (const env of [
     env: { ...env, AGENT_HUB_CONFIG: join(HUB_ROOT, "absent-config.json") },
   }));
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["get_skills"]);
-  for (const name of ["ask_panel", "list_agents", "ask_codex"]) {
+  for (const name of ["ask_panel", "list_agents", "list_models", "ask_codex"]) {
     const result = await client.callTool({ name, arguments: {} });
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /not found|unknown tool/i);

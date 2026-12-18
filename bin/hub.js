@@ -4,12 +4,14 @@
 //
 //   node bin/hub.js list
 //   node bin/hub.js ask deepseek "Explain what src/runner.js does" [--cwd <dir>] [--session <id>] [--as claude] [--read-only]
+//   node bin/hub.js ask deepseek --provider lab --model example/v1 "Compare these files"
 //   echo "long prompt" | node bin/hub.js ask deepseek -
 //   node bin/hub.js panel "Review src/locks.js for races" [--agents codex,deepseek] [--cwd <dir>]
 import { callableAgents, commandExists, currentCaller, loadConfig } from "../src/config.js";
 import { HubRefusal, askAgent } from "../src/runner.js";
 import { killAllChildren } from "../src/workers.js";
 import { askPanel, formatPanel } from "../src/panel.js";
+import { formatModelCatalog, listModels } from "../src/models.js";
 import { agentStatus, panelStatus } from "../src/progress.js";
 
 // Ctrl+C (or a kill) must take the helper with it: its edit lock dies with this process, and a
@@ -61,14 +63,29 @@ if (command === "list") {
     const state = callable.has(name) ? "callable" : name === currentCaller() ? "self" : "disabled";
     console.log(`${name.padEnd(12)} ${state.padEnd(9)} ${agent.command ?? agent.title} (${onPath})`);
   }
+} else if (command === "models") {
+  const [agentName] = rest;
+  if (!agentName || rest.length > 1) {
+    console.error("Usage: node bin/hub.js models <agent>");
+    process.exit(2);
+  }
+  try {
+    console.log(formatModelCatalog(await listModels(config, agentName)));
+  } catch (err) {
+    console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
+    process.exit(1);
+  }
 } else if (command === "ask") {
   const as = flag("--as");
   if (as) process.env.AGENT_HUB_CALLER = as;
   const cwd = flag("--cwd");
   const fresh = takeSwitch("--fresh");
   const readOnly = takeSwitch("--read-only");
+  const alibaba = takeSwitch("--alibaba") || undefined;
   const sessionId = flag("--session");
   const model = flag("--model");
+  const provider = flag("--provider");
+  const profile = flag("--profile");
   const effort = flag("--effort");
   const timeout = flag("--timeout");
   const timeoutSec = timeout ? Number(timeout) : undefined;
@@ -77,13 +94,13 @@ if (command === "list") {
   if (prompt === "-" || (!prompt && !process.stdin.isTTY)) prompt = await readStdin();
 
   if (!agentName || !prompt.trim()) {
-    console.error('Usage: node bin/hub.js ask <agent> "<prompt>" [--skills a,b] [--cwd <dir>] [--session <id>] [--as <caller>]');
+    console.error('Usage: node bin/hub.js ask <agent> "<prompt>" [--skills a,b] [--cwd <dir>] [--model <name>] [--provider <id>] [--profile <desktop|headless>] [--session <id>] [--as <caller>]');
     process.exit(2);
   }
   const activity = { started: Date.now() };
   const stop = showProgress(() => agentStatus(agentName, activity, { cli: config.agents[agentName]?.provider !== "gemini" }));
   try {
-    console.log(await askAgent(config, agentName, { prompt, skills, cwd, fresh, sessionId, model, effort, timeoutSec, readOnly, activity }));
+    console.log(await askAgent(config, agentName, { prompt, skills, cwd, fresh, sessionId, model, effort, alibaba, provider, profile, timeoutSec, readOnly, activity }));
   } catch (err) {
     console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
     process.exit(1);
@@ -123,13 +140,17 @@ if (command === "list") {
   console.log(`agent-hub CLI
 
   node bin/hub.js list                         show agents and whether they can be called
+  node bin/hub.js models <agent>               show available models, defaults and efforts for an agent
   node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
       --cwd <dir>       folder the agent works in
       --fresh           start a new conversation
       --read-only       run the agent in its no-edit mode (skips the folder edit lock)
+      --alibaba         run deepseek on the Alibaba route (deepseek-v4.1-flash-1214) instead of native DeepSeek
       --skills a,b      preload skills from the index by name (not for the Gemini API)
       --session <id>    continue an earlier session
-      --model <name>    use this model instead of the agent's default (agents with modelArgs)
+      --model <name>    use this model instead of the agent's default (agents with modelArgs), or with --provider for a saved DSH route
+      --provider <id>   saved DSH provider ID from list_models (deepseek; requires --model)
+      --profile <name>  saved DSH profile desktop or headless when the provider/model pair is ambiguous
       --effort <level>  reasoning effort, one of the agent's efforts in agents.config.json
       --as <caller>     who is asking (default: $AGENT_HUB_CALLER or "unknown")
       --timeout <sec>   give up after this many seconds

@@ -11,9 +11,14 @@ Per agent:
 | `title`, `description` | Shown in the tool list |
 | `command`, `args` | The CLI and its arguments. Placeholders: `{mode}` (from `modeArgs`), `{session}` (from `sessionArgs` when resuming), `{model}` (from `modelArgs` when a model is set), `{effort}` (from `effortArgs` when an effort is set), `{prompt}`, `{hubRoot}`, and in `modeArgs` `{agySettings:edit}` / `{agySettings:read-only}` (expanded Antigravity settings files) |
 | `modeArgs` | `edit` and `read` flags. An agent without a non-empty `read` cannot be called read-only |
-| `sessionArgs`, `modelArgs`, `model` | How to resume a session, how to pick a model, and the default model. DeepSeek workers select `deepseek-flash` through ACP before setting effort. One-shot calls use the headless profile default. Keep both defaults and the [effort patches](../dsh/effort/) in sync. Since dsh has no one-shot model flag, DeepSeek has no `modelArgs`, `ask_deepseek` omits `model`, and the CLI rejects `--model` |
+| `sessionArgs`, `modelArgs`, `model` | How to resume a session, how to pick a model, and the default model. DeepSeek workers select `deepseek-flash` through ACP before setting effort. One-shot calls use the headless profile default. Keep both defaults and the [effort patches](../dsh/effort/) in sync. Since dsh has no one-shot model flag, DeepSeek has no `modelArgs`; `ask_deepseek` omits `model` for the native route and uses `provider` + `model` for a saved DSH route |
+| `modelAliases` | Optional short `model` names mapped to full model IDs or `{ "id", "name" }`. Both MCP and CLI resolve them; other full IDs pass through unchanged (for example Claude's `opus` and `sonnet` pass through to the CLI unless pinned here). The MCP model field lists any configured aliases |
 | `effortArgs`, `efforts`, `effort` | How to pass reasoning effort (`{effort}` is replaced; `args` must contain `{effort}`), the values callers may choose, and an optional default. Persistent workers use the same flags, except Codex's app-server, which gets effort on each turn, and DeepSeek's ACP worker, which sets the session's `reasoning_effort` option. DeepSeek offers `low`, `high` and `max`. One-shot calls add a patch from [dsh/effort/](../dsh/effort/) that sets both model and effort because a patch replaces the whole model config. Each effort level keeps its own conversation, as each model does: Codex stores effort in the thread, so resuming a high-effort thread without an effort would stay at high. Codex leaves out `ultra` (automatic delegation) and `persistent` (24-hour budget) on purpose; add them to `efforts` if you want them |
 | `promptVia` | `stdin`, `stdin-json` (one JSON message from the `stdinJson` template) or `arg` (refused on Windows past the command-line limit) |
+| `alibaba` | A block of overrides (`model`, `args`, `effortArgs`, `efforts`) laid over the agent when a call passes `alibaba: true`. Only `deepseek` has one. `{dshRoute:<model>}` and `{dshRoute:<model>:{effort}}` in `args` and `effortArgs` expand to a generated patch layer for that Alibaba model and effort |
+| `dynamicRoutes` | `true` lets `provider` + `model` (optional `profile`) select a safe saved DSH `llm-pi-ai` provider/model pair. Only `deepseek` has it. Saved routes always run one-shot with generated hash-named layers; native DeepSeek stays pooled |
+| `oneShot` | `true` never uses a persistent worker for this agent (`qwen`, `glm` and the Alibaba route) |
+| `defaultPanel` | `false` leaves the agent out of the default `ask_panel`; it still joins when named |
 | `responseFormat` | How to read the reply and which worker protocol to use: `claude`, `agy`, `codex` or `dsh` |
 | `promptNote` | Extra text put before every prompt to this agent: a string, or `{ "edit": …, "read": … }` per mode |
 | `notes` | For people reading the config |
@@ -48,7 +53,7 @@ Environment variables:
 | `AGENT_HUB_WORKSPACE_ROOT` | the hub, for helpers | Canonical folder assigned to that helper call; scopes its [workspace lookup tools](project-search.md). Honored only at depth above zero, never as a tool argument |
 | `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations, optional for Codex | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
 | `AGENT_HUB_CONFIG` | you | Use another config file |
-| `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/` and `local/indexes/` somewhere else |
+| `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/`, `local/indexes/` and generated `local/dsh/` route patches somewhere else |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
@@ -56,3 +61,39 @@ Environment variables:
 | `AGENT_HUB_PAYLOAD_ARCHIVE` | you, `install.ps1` | Path to a local copy of `AgentHub-Windows.tar.gz` from the same release, for offline installation with PowerShell. The same SHA-256 check applies |
 | `AGENT_HUB_NODE` | you, launchers, tests | Path or command for a Node.js 24+ executable to use instead of the private runtime. `install.ps1` itself always runs the private runtime. If it points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
 | `AGENT_HUB_ROOT` | you, launchers, tests | Path to a developer checkout. The launcher runs that checkout in checkout mode instead of installing the app |
+| `DSH_HOME` | you, tests | DeepSeek Harness home folder; defaults to `~/.dsh`. The hub reads `profiles/desktop/cordis.patch.yml` and `profiles/headless/cordis.patch.yml` there |
+
+## DeepSeek Harness model discovery
+
+The hub reads `profiles/desktop/cordis.patch.yml` and `profiles/headless/cordis.patch.yml` under
+`DSH_HOME` (default `~/.dsh`). Use an absolute path for a custom home. Each DSH listing reads these files
+again, independently of the working project. The same files are reread on every `ask_deepseek` call that
+passes `provider` and `model`, so a newly saved provider or model becomes callable without code changes.
+
+The hub accepts only safe literal `config.providers` entries from `llm-pi-ai` patches matching
+[`dsh/alibaba.patch.yml`](../dsh/alibaba.patch.yml): `apiKeyEnv` as an environment variable name reference,
+`api`, `baseURL` that is either HTTPS or loopback HTTP (`localhost`, `127.x.x.x` or `::1`), and models with
+`id`, optional `name` and `reasoningEfforts`. The hub preserves context and output limits, text and image
+input settings, and provider defaults for those fields. It accepts a provider display name. Settings that
+require extra headers, inline keys, YAML tags, aliases or unsupported fields cannot be routed. Where the
+reader can extract literal IDs, it labels unsupported entries as discovery only. No secret value, endpoint URL or raw YAML error is
+returned by discovery or route resolution, and the request cannot supply a URL, path or secret.
+
+`list_models` reports provider IDs and model IDs with declared reasoning levels only; it omits endpoint URLs
+and authentication settings. Providers with an empty `models` list still appear as a saved provider, but a
+saved route requires an explicit model. `ask_deepseek` resolves the pair across both profiles on every call. When
+the same provider and model appear in both profiles, pass `profile: "desktop"` or `profile: "headless"`;
+missing, malformed, ambiguous or unsafe profiles and pairs are refused rather than falling back to native
+DeepSeek. The selected model's declared `reasoningEfforts` keys are the only accepted efforts.
+
+Saved route calls build their own generated patch layers under `local/dsh/` (or under
+`AGENT_HUB_STATE_DIR` when set). Filenames are content hashes only, values are safely serialized, and only the
+selected safe provider and model are copied; desktop patches are never passed to dsh wholesale. These calls
+always run one-shot with the headless profile, preserve read-only, skills and edit-lock behavior, and include
+the endpoint identity (profile, provider, credential reference, API and base URL) in their conversation key.
+
+Missing patches are normal. If a patch is malformed, unreadable or larger than 4 MiB, that profile is flagged
+as unavailable. The reader skips disabled entries and does not execute YAML expressions, resolve aliases or
+load plugins. It cannot enumerate models supplied only at runtime. Native DeepSeek, `alibaba: true`,
+`ask_qwen` and `ask_glm` keep their existing routes. See
+[the model guide](agents.md#finding-models-saved-in-deepseek-harness).

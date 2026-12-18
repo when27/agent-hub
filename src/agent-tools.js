@@ -1,20 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { callableAgents, commandExists, currentCaller, currentDepth, loadConfig } from "./config.js";
+import { callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries } from "./config.js";
 import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
+import { formatModelCatalog, listModels } from "./models.js";
 import { WorkerPool, killAllChildren } from "./workers.js";
 import { askPanel, formatPanel, panelMembers } from "./panel.js";
 import { agentStatus, panelStatus, startProgress } from "./progress.js";
 
 import { skillNames } from "./skill-server.js";
 
-/** The effort values a tool offers for this agent, or undefined when it has no effort setting. */
-export function effortOptions(agent) {
-  const values = Array.isArray(agent.effortArgs) && agent.effortArgs.length && agent.args?.includes("{effort}") && Array.isArray(agent.efforts)
-    ? agent.efforts.filter((value) => typeof value === "string" && value) : [];
-  return values.length ? values : undefined;
+export { effortOptions };
+
+/** The MCP model field's description, naming any short aliases and their full IDs. */
+export function modelFieldDescription(agent) {
+  const base = `Model to use${agent.model ? ` instead of the default, ${agent.model}` : ""}.`;
+  const aliases = modelAliasEntries(agent);
+  if (!aliases.length) return base;
+  const choices = aliases.map(({ alias, id, name }) => `${name ? `${name} (${alias})` : alias} -> ${id}`).join(", ");
+  return `${base} Short aliases: ${choices}. ` +
+    "Other full model IDs and omitting the field also work.";
 }
 
 export function registerAgentTools(server) {
@@ -79,9 +85,33 @@ export function registerAgentTools(server) {
     },
   );
 
+  const modelAgents = Object.keys(config.agents);
+  server.registerTool(
+    "list_models",
+    {
+      title: "List agent models",
+      description: "List available models, defaults, aliases and effort levels for an agent. Queries supported CLIs on demand. DSH shows hub routes and saved profile models; ask_deepseek can call a saved provider/model pair by passing provider and model. Gemini uses the hub allowlist.",
+      inputSchema: {
+        agent: (modelAgents.length ? z.enum(modelAgents) : z.string().min(1))
+          .describe("Agent name from agents.config.json (for example codex, claude, antigravity, deepseek, qwen, glm, gemini)."),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ agent }) => {
+      try {
+        const catalog = await listModels(config, agent);
+        return { content: [{ type: "text", text: formatModelCatalog(catalog) }] };
+      } catch (err) {
+        const prefix = err instanceof HubRefusal ? "" : `agent-hub could not list models for ${agent}: `;
+        return { isError: true, content: [{ type: "text", text: prefix + err.message }] };
+      }
+    },
+  );
+
   for (const [name, agent] of callableAgents(config, caller)) {
     const api = agent.provider === "gemini";
     const canReadOnly = !api && supportsReadOnly(agent);
+    const dynamic = !api && Boolean(agent.dynamicRoutes);
     // Under a read-only parent only read-only helpers are offered, and they always run read-only.
     if (inheritedReadOnly() && !api && !canReadOnly) continue;
     const editNote = inheritedReadOnly()
@@ -95,9 +125,11 @@ export function registerAgentTools(server) {
       {
         title: `Ask ${agent.title || name}`,
         description:
-          api ? `${agent.description} Recent calls share history in this MCP connection. Use fresh to start over.` : `${agent.description} ` +
+          (api ? `${agent.description} Recent calls share history in this MCP connection. Use fresh to start over. ` : `${agent.description} ` +
           editNote + "Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: " +
-          "it cannot see this conversation and cannot ask you questions. It may take several minutes.",
+          "it cannot see this conversation and cannot ask you questions. It may take several minutes. ") +
+          `Call list_models with agent "${name}" for available models, defaults and effort levels.` +
+          (dynamic ? " For a saved DSH route, pass provider and model (and profile when both profiles define the pair)." : ""),
         inputSchema: {
           prompt: z.string().min(1).describe("The full question or task, with all the context the other agent needs."),
           ...(!api && { skills }),
@@ -117,15 +149,38 @@ export function registerAgentTools(server) {
             .optional()
             .describe("Continue an earlier session with this agent, if it supports sessions.") }),
           timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up after this many seconds."),
-          ...(api ? { model: z.enum(ALLOWED_MODELS).optional().describe(`Default ${agent.model}`) } : agent.modelArgs
+          ...(api ? { model: z.enum(ALLOWED_MODELS).optional().describe(`Default ${agent.model}`) } : dynamic
+            ? {
+                provider: z.string()
+                  .optional()
+                  .describe("Saved DSH provider ID from list_models. Pass it with model; omit provider, model and alibaba for the default route."),
+                model: z.string()
+                  .optional()
+                  .describe("Saved DSH model ID from list_models, passed with provider. Omit for the default route."),
+                profile: z.enum(["desktop", "headless"])
+                  .optional()
+                  .describe("Saved DSH profile to read the provider from when provider and model appear in both desktop and headless profiles."),
+              }
+            : agent.modelArgs
             ? {
                 model: z
                   .string()
                   .optional()
-                  .describe(`Model to use${agent.model ? ` instead of the default, ${agent.model}` : ""}.`),
+                  .describe(modelFieldDescription(agent)),
               }
             : {}),
-          ...(effortOptions(agent) && {
+          ...(agent.alibaba && {
+            alibaba: z
+              .boolean()
+              .optional()
+              .describe(`true runs ${agent.alibaba.model} on Alibaba (one-shot, effort ${agent.alibaba.efforts?.join(", ")}). false or omitted keeps native ${agent.model}. Cannot be combined with provider, model or profile.`),
+          }),
+          ...(dynamic ? {
+            effort: z.string()
+              .min(1)
+              .optional()
+              .describe("Reasoning effort. Native and alibaba routes use their configured levels; a saved DSH route accepts only efforts declared by its model in list_models."),
+          } : effortOptions(agent) && {
             effort: z
               .enum(effortOptions(agent))
               .optional()
@@ -134,7 +189,7 @@ export function registerAgentTools(server) {
         },
         annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
       },
-      async ({ prompt, skills, cwd, fresh, session_id, model, effort, timeout_sec, read_only }, extra) => {
+      async ({ prompt, skills, cwd, fresh, session_id, model, effort, alibaba, provider, profile, timeout_sec, read_only }, extra) => {
         const activity = { started: Date.now() };
         const stopProgress = startProgress(extra, () => agentStatus(name, activity, { cli: !api }));
         try {
@@ -147,6 +202,9 @@ export function registerAgentTools(server) {
             sessionId: session_id,
             model,
             effort,
+            alibaba,
+            provider,
+            profile,
             timeoutSec: timeout_sec,
             readOnly: read_only,
             activity,

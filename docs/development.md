@@ -115,8 +115,8 @@ npm test
 npm run smoke -- --quick
 ```
 
-`list` should show every installed agent as callable. `npm test` is free. The quick smoke test makes about 13
-short real calls with all four agents.
+`list` should show every installed agent as callable. `npm test` is free. The quick smoke test uses real quota. By default it includes Qwen and GLM when `dsh` is installed.
+Use `npm run smoke -- --quick --agents codex,claude` to limit it to those two agents.
 
 ### 8. Index your projects (optional)
 
@@ -187,12 +187,11 @@ caller and mode. It is one file that loads nothing from the network. Prompts are
 
 ## Smoke test
 
-`npm run smoke` runs the real agents through the hub and checks what the offline tests can't. With all four
-agents it makes about 20 short calls. For each agent on PATH:
+`npm run smoke` runs the real agents through the hub and checks what the offline tests can't. The number of calls depends on which agents you enable. For each selected CLI helper on PATH, it checks that
 
-- a read-only question is answered;
-- a read-only request to create a file leaves no file, one-shot and as a worker;
-- an editing request creates the file and leaves no folder lock behind.
+- the helper answers a read-only question
+- a read-only request to create a file leaves no file, including when a worker pool is available
+- an editing request creates the file and leaves no folder lock behind
 
 Then, once: a second editor on a locked folder is refused before anything runs; a timed-out call stops every
 process in the agent's tree; a read-only Codex helper sees only `get_skills` and the assigned-workspace
@@ -227,9 +226,9 @@ when a check fails.
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
-| `src/config.js` | Config, PATH and environment |
+| `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/gemini*.js` | The Gemini reader and its budget |
-| `bin/hub.js` | Terminal CLI (`list`, `ask`, `panel`) |
+| `bin/hub.js` | Terminal CLI (`list`, `models`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
@@ -238,9 +237,11 @@ when a check fails.
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
-| `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (home-folder reads, credential denies, edit-mode sandbox, read-only denies) and their expansion |
+| `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (allow rules, Turbo `always-proceed`, credential denies, read-only write/shell denies) and their expansion |
+| `src/dsh-models.js` | Local DSH profile reading, safe literal `llm-pi-ai` validation and formatting for `list_models` and saved routes |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
+| `dsh/alibaba.patch.yml`, `src/dsh-route.js` | The `alibaba-deepseek` provider and Alibaba shortcuts, safe serialization and hash-named generated layers for Alibaba and saved DSH provider/model routes |
 | `CHANGELOG.md` | What changed in each version; the release workflow uses a version's section as its release notes |
 | `docs/` | Reference pages: agents, skills, configuration, search, AST and graph, update manager, known gaps |
 | `examples/` | Registration for each app |

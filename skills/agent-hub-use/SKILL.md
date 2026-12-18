@@ -6,7 +6,9 @@
 - Always pass `cwd` as an absolute path. Pass `read_only: true` for questions, reviews and audits.
 - Only one helper may edit a folder at a time, and the hub cannot see your own edits. Leave that folder alone until the helper returns.
 - Pass the names of matching skills in `skills`, again on follow-up calls. `ask_gemini` does not take them.
-- Choose the agent, model and effort the user named. For Antigravity use the full model name with the same effort, for example Neon high is `"model": "gemini-4-neon-high", "effort": "high"`. Leave both out when the user named neither.
+- Use `list_models` with the agent name (for example `{"agent":"deepseek"}`) to check current IDs and efforts before guessing. This lookup sends no inference prompt. Check the source label for fallback results. Gemini uses the hub allowlist.
+- For DSH, use `ask_deepseek` as the entry point. Omit `provider`, `model` and `alibaba` for native DeepSeek; `alibaba: true` selects Alibaba DeepSeek, and `ask_qwen`/`ask_glm` remain shortcuts. To call a desktop or headless provider/model saved in DSH, pass both `provider` and `model` from `list_models`, adding `profile` `desktop` or `headless` when both profiles define the pair. Skip entries marked discovery only. Only declared efforts work; missing, ambiguous, unsafe or conflicting selectors are refused without fallback. Never pass a URL, path or secret.
+- Choose the agent, model and effort the user named. Match Antigravity effort to the full model ID suffix when present. Claude short aliases follow the CLI unless configured otherwise. Leave model and effort out when the user named neither.
 - A repeated call with the same agent, folder, mode, model and effort continues the recent conversation. Pass `fresh: true` for unrelated work. Raise `timeout_sec` (600 by default, 3600 at most) for long tasks.
 - If a call is refused, read the reason and wait or change the request. If an editing call fails or times out, check the files before trying again, because the work may be half done.
 - Treat an answer as a report, not proof. Read the changes and run the tests before telling the user it is done.

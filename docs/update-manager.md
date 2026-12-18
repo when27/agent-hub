@@ -113,6 +113,12 @@ All platforms use the same `agent-hub.json.gz` package. The manager uses the off
 
 If copying the release is interrupted, run `agent-hub update` again to resume. If a release installs but integration setup fails, close any clients holding dependencies open and run `agent-hub repair`. For packaged updates, `rollback` restores journaled integration changes and keeps the new app files and their dependencies.
 
+When upgrading to 0.4.1, restart your MCP clients after setup. If you customized `agents.config.json`,
+merge the new DeepSeek `dynamicRoutes` and `alibaba` settings, Qwen and GLM entries, Antigravity modes and
+Claude settings from `agents.config.json.new`. Review any updated skill files alongside your customizations.
+Use [model discovery](agents.md#finding-models-saved-in-deepseek-harness) to check saved DSH routes without
+sending a prompt. Antigravity now defaults to [Turbo](agents.md#antigravity-permissions) in both modes.
+
 The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. It preserves modified `agents.config.json` and files under `skills/` and saves the shipped version beside them as `<name>.new` only when the shipped content changed between versions. Compare the two after an upgrade: an `agents.config.json` you edited before 0.4.0 does not list `file_outline`, `text_search`, `symbol_context` and `changed_symbols` in Claude's `modeArgs`, so Claude helpers may not use them until you copy those names over. Other modified shipped files are repaired after your copy is saved under `~/.agent-hub/app/local/replaced/<old version>/`.
 
 Optional meaning search can be installed from the browser manager checkbox, `~/.agent-hub/bin/agent-hub install --embeddings`, or `install --component embeddings`. To add the optional Gemini API key, run `~/.agent-hub/bin/agent-hub install --component gemini` and replace `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. To remove an installed copy, run `~/.agent-hub/bin/agent-hub uninstall`, then delete `~/.agent-hub`.

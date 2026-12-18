@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,6 +35,18 @@ process.stdin.on("end", () => {
     sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
     workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT,
   }));
+  if (input.includes("DSH-FINAL")) {
+    console.log(JSON.stringify({
+      type: "final", sessionId: "dsh-session",
+      text: JSON.stringify({
+        argv: process.argv.slice(2), stdin: input,
+        mode: process.env.AGENT_HUB_MODE, server: process.env.AGENT_HUB_SKILL_SERVER,
+        readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
+        sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
+        workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT,
+      }),
+    }));
+  }
 });
 `);
 if (process.platform === "win32") {
@@ -351,6 +363,38 @@ test("the shipped config only offers efforts each CLI accepts", async () => {
   }
 });
 
+test("shipped descriptions omit hardcoded model lists, Claude opus/sonnet pass through, and custom modelAliases still resolve", async () => {
+  const { loadConfig } = await import("./config.js");
+  const { modelFieldDescription } = await import("./agent-tools.js");
+  const agents = loadConfig(join(import.meta.dirname, "..", "agents.config.json")).agents;
+  assert.equal(agents.claude.modelAliases, undefined);
+  assert.deepEqual(agents.claude.efforts, ["low", "medium", "high", "xhigh", "max"]);
+  assert.doesNotMatch(agents.claude.description, /claude-opus-5-5|claude-sonnet-5-5|Opus 5\.5|Sonnet 5\.5/);
+  assert.doesNotMatch(agents.antigravity.description, /Hydrogen|Carbon|gemini-4-neon-xhigh/);
+  assert.doesNotMatch(agents.codex.description, /gpt-6\.3-astra|GPT-6\.3 Astra/);
+  assert.equal(modelFieldDescription(fake()), "Model to use.");
+
+  const custom = fake({
+    args: ["{mode}", "{model}", "--json"], modelArgs: ["--model", "{model}"],
+    modelAliases: { opus: { id: "claude-opus-5-5", name: "Opus 5.5" }, sonnet: "claude-sonnet-5-5", broken: 42 },
+  });
+  const field = modelFieldDescription(custom);
+  assert.match(field, /Opus 5\.5 \(opus\) -> claude-opus-5-5/);
+  assert.match(field, /sonnet -> claude-sonnet-5-5/);
+  assert.match(field, /other full model IDs and omitting the field/i);
+
+  const argvOf = async (conf, options) => JSON.parse(await askAgent(config(conf), "fake", { prompt: "q", cwd: work, ...options })).argv;
+  // Without shipped modelAliases, opus and sonnet pass through to the CLI untouched.
+  assert.deepEqual(await argvOf(fake({ args: ["{mode}", "{model}", "--json"], modelArgs: ["--model", "{model}"] }), { model: "opus" }), ["--rw", "--model", "opus", "--json"]);
+  assert.deepEqual(await argvOf(custom, { model: "opus" }), ["--rw", "--model", "claude-opus-5-5", "--json"]);
+  assert.deepEqual(await argvOf(custom, { model: "sonnet" }), ["--rw", "--model", "claude-sonnet-5-5", "--json"]);
+  assert.deepEqual(await argvOf(custom, { model: "claude-opus-4-6" }), ["--rw", "--model", "claude-opus-4-6", "--json"]);
+  assert.deepEqual(await argvOf(custom, { model: "toString" }), ["--rw", "--model", "toString", "--json"]);
+  assert.deepEqual(await argvOf(custom, { model: "broken" }), ["--rw", "--model", "broken", "--json"]);
+  assert.deepEqual(await argvOf(custom, {}), ["--rw", "--json"]);
+  assert.deepEqual(await argvOf({ ...custom, model: "claude-sonnet-5-5" }, {}), ["--rw", "--model", "claude-sonnet-5-5", "--json"]);
+});
+
 test("DeepSeek effort is a patch layer per level, each setting that level on the default model", async () => {
   const { loadConfig, effortArgs } = await import("./config.js");
   const root = join(import.meta.dirname, "..");
@@ -376,6 +420,227 @@ test("DeepSeek effort is a patch layer per level, each setting that level on the
   const at = withEffort.findIndex((arg) => arg.endsWith("dsh/effort/high.patch.yml"));
   assert.ok(at > withEffort.findIndex((arg) => arg.endsWith("dsh/headless.patch.yml")), "the effort layer must come after the hub's headless patch");
   assert.equal(withEffort[at - 1], "--patch");
+});
+
+const withAlibaba = (extra = {}) => fake({
+  model: "native-model", args: ["{effort}", "{mode}", "--json"], effortArgs: ["--effort", "{effort}"], efforts: ["low", "high"],
+  alibaba: { model: "alibaba-model", args: ["--route", "{effort}", "{mode}", "--json"], effortArgs: ["--effort", "{effort}"], efforts: ["low", "medium", "high", "max"] },
+  ...extra,
+});
+
+test("alibaba true runs the agent's Alibaba route, false or omitted stays native", async () => {
+  const { routedAgent } = await import("./runner.js");
+  const agent = withAlibaba();
+  const argvOf = async (options) => JSON.parse(await askAgent(config(agent), "fake", { prompt: "q", cwd: work, ...options })).argv;
+  assert.deepEqual(await argvOf({}), ["--rw", "--json"]);
+  assert.deepEqual(await argvOf({ alibaba: false }), ["--rw", "--json"]);
+  assert.deepEqual(await argvOf({ alibaba: true }), ["--route", "--rw", "--json"]);
+  assert.deepEqual(await argvOf({ alibaba: true, readOnly: true, effort: "medium" }), ["--route", "--effort", "medium", "--ro", "--json"]);
+  assert.equal(routedAgent(agent, false), agent);
+  assert.equal(routedAgent(agent, undefined), agent);
+  assert.equal(routedAgent(agent, true).model, "alibaba-model");
+  assert.equal(routedAgent(agent, true).oneShot, true);
+  assert.equal(lastLog().alibaba, true);
+});
+
+test("each route accepts only its own efforts", async () => {
+  const agent = withAlibaba();
+  const ask = (options) => askAgent(config(agent), "fake", { prompt: "q", cwd: work, ...options });
+  // medium exists on the Alibaba route only.
+  await assert.rejects(ask({ effort: "medium" }), (err) => err instanceof HubRefusal && /does not take effort "medium"/.test(err.message));
+  await assert.rejects(ask({ alibaba: true, effort: "xhigh" }), (err) => err instanceof HubRefusal && /does not take effort "xhigh"/.test(err.message));
+  assert.deepEqual(JSON.parse(await ask({ effort: "high" })).argv, ["--effort", "high", "--rw", "--json"]);
+  assert.deepEqual(JSON.parse(await ask({ alibaba: true, effort: "max" })).argv, ["--route", "--effort", "max", "--rw", "--json"]);
+});
+
+test("alibaba must be a real boolean, and an agent without an Alibaba route refuses it", async () => {
+  for (const alibaba of ["true", "false", 1, 0, null, {}]) {
+    await assert.rejects(askAgent(config(withAlibaba()), "fake", { prompt: "q", cwd: work, alibaba }),
+      (err) => err instanceof HubRefusal && /alibaba must be true or false/.test(err.message), String(alibaba));
+  }
+  await assert.rejects(askAgent(config(fake()), "fake", { prompt: "q", cwd: work, alibaba: true }),
+    (err) => err instanceof HubRefusal && /has no alibaba option/.test(err.message));
+  // false is harmless on any agent.
+  assert.ok(JSON.parse(await askAgent(config(fake()), "fake", { prompt: "q", cwd: work, alibaba: false })).argv);
+});
+
+test("the MCP tool offers alibaba only on agents that have the route, with every effort of both routes", async () => {
+  const { effortOptions } = await import("./agent-tools.js");
+  assert.deepEqual(effortOptions(withAlibaba()), ["low", "high", "medium", "max"]);
+  assert.deepEqual(effortOptions(fake({ args: ["{effort}"], effortArgs: ["--e", "{effort}"], efforts: ["low"] })), ["low"]);
+});
+
+test("an Alibaba call never uses a persistent worker, even when a pool and a tracked session exist", async () => {
+  const pool = { run() { throw new Error("the pool must not be used"); } };
+  const sessions = { maxCalls: 12, idleMinutes: 20, maxMinutes: 90 };
+  const agent = withAlibaba({ responseFormat: "claude" });
+  const answer = await askAgent({ ...config(agent), sessions }, "fake", { prompt: "EVENTS", cwd: work, alibaba: true, pool, scope: "alibaba-pool-test" });
+  assert.equal(answer, "done");
+});
+
+const dynamicAgent = (extra = {}) => fake({
+  responseFormat: "dsh",
+  model: "deepseek-flash",
+  args: ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "{effort}", "{mode}", "--json", "{session}", "-"],
+  modeArgs: { edit: ["--permission-mode", "workspace-write"], read: ["--permission-mode", "read-only"] },
+  sessionArgs: ["--session-id", "{sessionId}"],
+  effortArgs: ["--patch", "{hubRoot}/dsh/effort/{effort}.patch.yml"],
+  efforts: ["low", "high", "max"],
+  dynamicRoutes: true,
+  ...extra,
+});
+
+function saveDshProfile(home, profile, text) {
+  const dir = join(home, "profiles", profile);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "cordis.patch.yml"), text);
+}
+
+function useDshHome(t, text) {
+  const home = mkdtempSync(join(root, "dsh-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+  });
+  if (text) saveDshProfile(home, "desktop", text);
+  return home;
+}
+
+const DSH_PROFILES_TEXT = `- id: llm-pi-ai
+  config:
+    providers:
+      lab:
+        apiKeyEnv: LAB_KEY
+        api: openai-responses
+        baseURL: https://lab.invalid/v1
+        models:
+          - id: model-a
+            name: Model A
+            reasoningEfforts: { low: low, turbo: Turbo }
+          - id: noeff
+            name: No Effort
+      unsafe:
+        apiKey: INLINE_SECRET_SHOULD_NOT_LEAK
+        api: openai-responses
+        baseURL: https://unsafe.invalid/v1
+        models:
+          - id: forbidden
+      shared:
+        apiKeyEnv: SHARED_KEY
+        api: openai-responses
+        baseURL: https://desktop-shared.invalid/v1
+        models:
+          - id: both
+            name: Both
+            reasoningEfforts: { low: low }
+`;
+
+test("a saved DSH provider/model route runs one-shot with generated hash-named safe patch layers", async t => {
+  useDshHome(t, DSH_PROFILES_TEXT);
+  const sessions = { maxCalls: 12, idleMinutes: 20, maxMinutes: 90 };
+  const cfg = { ...config(dynamicAgent()), sessions };
+  const pool = { run() { throw new Error("the pool must not be used"); } };
+  const result = JSON.parse(await askAgent(cfg, "fake", {
+    prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a", effort: "turbo", pool, scope: "dsh-route-test",
+  }));
+  const patchArgs = result.argv.flatMap((arg, i) => (arg === "--patch" ? [result.argv[i + 1]] : []));
+  assert.equal(patchArgs.length, 3);
+  assert.equal(patchArgs[0], join(import.meta.dirname, "..", "dsh", "headless.patch.yml"));
+  for (const file of patchArgs.slice(1)) {
+    assert.match(file.split(/[\\/]/).at(-1), /^[a-f0-9]{64}\.patch\.yml$/);
+    assert.ok(existsSync(file), file);
+  }
+  const providerPatch = readFileSync(patchArgs[1], "utf8");
+  assert.match(providerPatch, /apiKeyEnv: LAB_KEY/);
+  assert.match(providerPatch, /baseURL: "https:\/\/lab\.invalid\/v1"/);
+  assert.match(providerPatch, /- id: model-a/);
+  assert.match(providerPatch, /reasoningEfforts:/);
+  assert.doesNotMatch(providerPatch, /INLINE_SECRET_SHOULD_NOT_LEAK|unsafe\.invalid|shared\.invalid|desktop-shared/);
+  const modelPatch = readFileSync(patchArgs[2], "utf8");
+  assert.match(modelPatch, /provider: lab/);
+  assert.match(modelPatch, /model: model-a/);
+  assert.match(modelPatch, /reasoningEffort: turbo/);
+  assert.deepEqual(result.argv.slice(-4), ["--permission-mode", "workspace-write", "--json", "-"]);
+
+  const read = JSON.parse(await askAgent(cfg, "fake", {
+    prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a", readOnly: true, fresh: true, pool, scope: "dsh-route-test",
+  }));
+  assert.deepEqual(read.argv.slice(-4), ["--permission-mode", "read-only", "--json", "-"]);
+  assert.equal(read.readOnly, "1");
+  assert.ok(!read.editToken);
+});
+
+test("saved DSH route calls share the folder lock and keep read-only calls out of it", async t => {
+  useDshHome(t, DSH_PROFILES_TEXT);
+  const cfg = config(dynamicAgent());
+  const holder = await takeEditLock({ lockDir: join(root, "state", "locks"), folder: work, info: { caller: "claude", agent: "codex" } });
+  t.after(() => holder.release());
+  await assert.rejects(askAgent(cfg, "fake", { prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a" }),
+    (err) => err instanceof HubRefusal && /has been editing/.test(err.message));
+  const read = JSON.parse(await askAgent(cfg, "fake", {
+    prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a", readOnly: true,
+  }));
+  assert.deepEqual(read.argv.slice(-4), ["--permission-mode", "read-only", "--json", "-"]);
+});
+
+test("native DeepSeek still pools while saved DSH routes stay one-shot", async t => {
+  useDshHome(t, DSH_PROFILES_TEXT);
+  const sessions = { maxCalls: 12, idleMinutes: 20, maxMinutes: 90 };
+  const cfg = { ...config(dynamicAgent()), sessions };
+  const calls = [];
+  const pool = { async run(args) { calls.push(args); return { id: "pooled-session", text: "pooled-native", pid: 123, reused: false }; } };
+  assert.equal(await askAgent(cfg, "fake", { prompt: "hello", cwd: work, pool, scope: "native-vs-dynamic" }), "pooled-native");
+  assert.equal(calls.length, 1);
+  const answer = await askAgent(cfg, "fake", {
+    prompt: "DSH-FINAL", cwd: work, provider: "lab", model: "model-a", pool, scope: "native-vs-dynamic",
+  });
+  assert.equal(JSON.parse(answer).argv.includes("--profile"), true);
+  assert.equal(calls.length, 1, "the saved route must not use the pool");
+});
+
+test("saved DSH route selectors fail closed on missing, conflicting, ambiguous, unsafe and unsupported choices", async t => {
+  const home = useDshHome(t, DSH_PROFILES_TEXT);
+  saveDshProfile(home, "headless", `- id: llm-pi-ai
+  config:
+    providers:
+      shared:
+        apiKeyEnv: SHARED_KEY
+        api: openai-responses
+        baseURL: https://headless-shared.invalid/v1
+        models:
+          - id: both
+            name: Both
+            reasoningEfforts: { low: low }
+`);
+  const cfg = config(dynamicAgent());
+  const askD = (options) => askAgent(cfg, "fake", { prompt: "DSH-FINAL", cwd: work, ...options });
+  for (const options of [{ model: "model-a" }, { provider: "lab" }, { profile: "desktop" }]) {
+    await assert.rejects(askD(options), (err) => err instanceof HubRefusal && /Pass provider and model together/.test(err.message), JSON.stringify(options));
+  }
+  await assert.rejects(askD({ provider: "lab", model: "model-a", profile: "acp" }), /profile must be "desktop" or "headless"/);
+  await assert.rejects(askD({ provider: "lab\nx", model: "model-a" }), /Invalid DSH provider or model selector/);
+  for (const alibaba of [true, false]) {
+    await assert.rejects(askD({ provider: "lab", model: "model-a", alibaba }), /Choose either alibaba or provider\/model\/profile selectors/);
+  }
+  await assert.rejects(askD({ provider: "lab", model: "model-a", effort: "xhigh" }),
+    (err) => err instanceof HubRefusal && /does not declare effort "xhigh"/.test(err.message) && /low, turbo/.test(err.message));
+  await assert.rejects(askD({ provider: "lab", model: "noeff", effort: "low" }),
+    (err) => err instanceof HubRefusal && /does not declare effort "low"/.test(err.message) && /Omit effort/.test(err.message));
+  await assert.rejects(askD({ provider: "unsafe", model: "forbidden" }),
+    (err) => err instanceof HubRefusal && /not supported for routing/.test(err.message) && !/INLINE_SECRET/.test(err.message));
+  await assert.rejects(askD({ provider: "missing", model: "model-a" }), /No saved DSH provider\/model pair/);
+  await assert.rejects(askD({ provider: "shared", model: "both" }), /ambiguous/);
+  const resolved = JSON.parse(await askD({ provider: "shared", model: "both", profile: "desktop", fresh: true }));
+  const patch = resolved.argv.flatMap((arg, i) => (arg === "--patch" ? [resolved.argv[i + 1]] : [])).at(1);
+  assert.match(readFileSync(patch, "utf8"), /baseURL: "https:\/\/desktop-shared\.invalid\/v1"/);
+
+  await assert.rejects(askAgent(config(fake()), "fake", { prompt: "q", cwd: work, provider: "lab" }),
+    /does not accept provider or profile selectors/);
+  await assert.rejects(askAgent(config(fake()), "fake", { prompt: "q", cwd: work, provider: "lab", model: "model-a" }),
+    /does not accept provider or profile selectors/);
 });
 
 test("effort is refused, and not offered, when args has no {effort} to put it in", async () => {

@@ -156,17 +156,20 @@ test("CLI worker settings allow skill reads without approving other MCP tools", 
       assert.ok(settings.permissions.deny.includes(`read_file(${home}/${secret})`), secret);
     }
     assert.ok(settings.permissions.deny.some((rule) => /^read_file\(.*\/local\)$/.test(rule)), "hub local/ (Gemini key) not denied");
+    // Both modes run agy in Turbo without a terminal sandbox; deny rules still apply.
+    assert.equal(agy.includes("--sandbox"), false, "no terminal sandbox");
+    assert.equal(settings.toolPermission, "always-proceed");
+    assert.equal(settings.enableTerminalSandbox, false);
     if (readOnly) {
-      // Read-only: no sandbox, shell commands and writes denied outright.
-      assert.equal(agy.includes("--sandbox"), false);
-      assert.equal(settings.toolPermission, undefined);
+      // Read-only: shell commands and writes are denied outright.
       for (const rule of ["command", "command(*)", "run_command", "write_file(*)", "edit_file(*)"]) {
         assert.ok(settings.permissions.deny.includes(rule), rule);
       }
     } else {
-      // Edit: commands run without approval, but only inside agy's terminal sandbox.
-      assert.equal(agy.includes("--sandbox"), true);
-      assert.equal(settings.toolPermission, "proceed-in-sandbox");
+      // Edit: shell commands and edits are not denied; credential denies above still apply.
+      for (const rule of ["command", "write_file(*)", "edit_file(*)"]) {
+        assert.equal(settings.permissions.deny.includes(rule), false, rule);
+      }
     }
   }
 });
@@ -179,7 +182,9 @@ test("read-only workers start each agent in its no-edit mode", () => {
   assert.equal(agy[agy.indexOf("--mode") + 1], "plan");
   assert.ok(!agy.includes("accept-edits"));
   const settings = agy[agy.indexOf("--settings") + 1];
-  assert.ok(JSON.parse(readFileSync(settings, "utf8")).permissions.deny.includes("write_file"), "deny rules are what stop agy writing");
+  const readSettings = JSON.parse(readFileSync(settings, "utf8"));
+  assert.equal(readSettings.toolPermission, "always-proceed");
+  assert.ok(readSettings.permissions.deny.includes("write_file"), "deny rules are what stop agy writing");
   const claudeRead = claude[claude.indexOf("--disallowedTools") + 1];
   assert.match(claudeRead, /Edit/);
   assert.ok(claude.includes("--strict-mcp-config"));
@@ -336,7 +341,7 @@ test("ACP still supports session/set_model for agents advertising models", () =>
   assert.equal(sent.at(-1).method, "session/prompt");
 });
 
-test("DeepSeek's configured model leaves the headless command unchanged and cannot be overridden", async () => {
+test("DeepSeek's configured model leaves the native headless command unchanged; model alone needs a provider", async () => {
   const config = loadConfig();
   const agent = config.agents.deepseek;
   assert.equal(agent.model, "deepseek-flash");
@@ -344,7 +349,7 @@ test("DeepSeek's configured model leaves the headless command unchanged and cann
   assert.deepEqual(buildArgs(agent, "q", undefined, agent.model, true), [
     "--profile", "headless", "--patch", HUB_ROOT + "/dsh/headless.patch.yml", "--permission-mode", "read-only", "--json", "-",
   ]);
-  await assert.rejects(askAgent(config, "deepseek", { prompt: "q", model: "other" }), /has no model option; it always runs deepseek-flash/);
+  await assert.rejects(askAgent(config, "deepseek", { prompt: "q", model: "other" }), /Pass provider and model together/);
 });
 
 test("DeepSeek workers set effort as a session option, and leave the session alone without one", () => {

@@ -1,5 +1,6 @@
 {
-  "toolPermission": "proceed-in-sandbox",
+  "toolPermission": "always-proceed",
+  "enableTerminalSandbox": false,
   "permissions": {
     "allow": [
       "mcp(agent-hub/get_skills)",

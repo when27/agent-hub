@@ -182,7 +182,7 @@ export function nextContext(previous, { contextTokens, chars = 0 } = {}, policy 
 // is its own conversation too, like each model: Codex stores effort in the thread, so resuming a "high"
 // thread without an effort would keep running at high instead of the user's default (verified live).
 export function openSession({
-  policy, caller, agentName, model, effort, cwd, scope = process.env.AGENT_HUB_SCOPE || "cli",
+  policy, caller, agentName, model, effort, endpoint, cwd, scope = process.env.AGENT_HUB_SCOPE || "cli",
   sessionId, fresh, readOnly = false, dir = directory, now = Date.now,
 }) {
   const standalone = { id: sessionId, scope: randomUUID(), finish() {}, abandon() {} };
@@ -192,6 +192,7 @@ export function openSession({
     scope, caller, agentName, model, process.platform === "win32" ? folder.toLowerCase() : folder,
     ...(readOnly ? ["read-only"] : []),
     ...(effort ? ["effort", effort] : []), // absent when unset, so existing conversations keep their keys
+    ...(endpoint ? ["endpoint", endpoint] : []), // absent for existing routes, so their conversations keep their keys
   ])).digest("hex");
   const file = join(dir, key + ".json");
   const lock = join(dir, key + ".lock");

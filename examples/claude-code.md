@@ -28,7 +28,7 @@ Run `npm run setup:skills` in a developer checkout, or `~/.agent-hub/bin/agent-h
 installed copy, and restart Claude Code. It then gets `get_skills`,
 `find_files`, `find_symbol`, `semantic_search`, `keyword_search`, `hybrid_search`,
 `get_symbol_source`, `file_outline`, `text_search`, `symbol_context`, `changed_symbols`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis`,
-`lsp_lookup`, `project_index`, `list_agents`, `ask_panel`, `ask_gemini`, `ask_deepseek`,
+`lsp_lookup`, `project_index`, `list_agents`, `list_models`, `ask_panel`, `ask_gemini`, `ask_deepseek`, `ask_qwen`, `ask_glm`,
 `ask_antigravity` and `ask_codex`.
 Remove it with `claude mcp remove agent-hub --scope user`, or run `~/.agent-hub/bin/agent-hub uninstall` on an
 installed copy.

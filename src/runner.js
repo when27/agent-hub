@@ -11,7 +11,8 @@ import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { HUB_ROOT, commandExists, currentCaller, currentDepth, effortArgs, hubEnv, hubArgument } from "./config.js";
+import { HUB_ROOT, commandExists, currentCaller, currentDepth, dshPatchDir, effortArgs, hubEnv, hubArgument, modelAliasEntries } from "./config.js";
+import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
 export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
@@ -129,27 +130,76 @@ function inheritedTokens() {
 }
 
 /**
+ * The agent as this call runs it. alibaba: true layers the agent's "alibaba" block (model, efforts, args,
+ * effortArgs) over it; false or omitted keeps the native route. Alibaba calls always run one-shot.
+ */
+export function routedAgent(agent, alibaba) {
+  if (alibaba !== undefined && typeof alibaba !== "boolean") throw new HubRefusal("alibaba must be true or false.");
+  if (!alibaba) return agent;
+  if (!agent.alibaba) throw new HubRefusal(`${agent.title || "This agent"} has no alibaba option.`);
+  return { ...agent, ...agent.alibaba, oneShot: true };
+}
+
+/** The model this call runs: a configured short alias resolves to its full ID; other IDs pass through. */
+export function resolveModel(agent, model) {
+  if (!model) return model;
+  const match = modelAliasEntries(agent).find((entry) => entry.alias === model);
+  return match ? match.id : model;
+}
+
+/**
  * Ask `agentName` the prompt and resolve with its answer.
  * Throws HubRefusal when a guard says no, and Error when the CLI fails.
  * `activity` ({ last }) is updated whenever the helper prints something, for progress reports.
  */
 export async function askAgent(config, agentName, {
-  prompt, skills, cwd, sessionId, fresh, scope, model, effort, timeoutSec, pool, reader, readOnly, activity = {}, signal,
+  prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly, activity = {}, signal,
 } = {}) {
-  const agent = config.agents[agentName];
+  const baseAgent = config.agents[agentName];
   const caller = currentCaller();
   const depth = currentDepth();
 
-  if (!agent) throw new HubRefusal(`Unknown agent "${agentName}".`);
+  if (!baseAgent) throw new HubRefusal(`Unknown agent "${agentName}".`);
+  if (alibaba !== undefined && typeof alibaba !== "boolean") throw new HubRefusal("alibaba must be true or false.");
+  const dynamicCapable = Boolean(baseAgent.dynamicRoutes);
+  if (!dynamicCapable && (provider !== undefined || profile !== undefined)) {
+    throw new HubRefusal(`${baseAgent.title || agentName} does not accept provider or profile selectors.`);
+  }
+  const dynamicRequested = dynamicCapable && (provider !== undefined || profile !== undefined || model !== undefined);
+  if (dynamicRequested && alibaba !== undefined) {
+    throw new HubRefusal("Choose either alibaba or provider/model/profile selectors, not both.");
+  }
+  let agent = routedAgent(baseAgent, alibaba);
   if (!agent.enabled) throw new HubRefusal(`${agent.title || agentName} is disabled in agents.config.json.`);
   if (agentName === caller) throw new HubRefusal(`${agentName} cannot call itself through the hub.`);
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
 
   const api = agent.provider === "gemini";
+  let dynamicRoute, dynamicEffort;
+  if (dynamicRequested) {
+    if (provider === undefined || model === undefined) {
+      throw new HubRefusal("Pass provider and model together to call a saved DSH route.");
+    }
+    if (profile !== undefined && profile !== "desktop" && profile !== "headless") {
+      throw new HubRefusal('profile must be "desktop" or "headless".');
+    }
+    const resolution = await resolveDshRoute({ provider, model, profile });
+    if (!resolution.ok) throw new HubRefusal(resolution.message);
+    dynamicRoute = resolution.route;
+    dynamicEffort = effort ?? agent.effort;
+    if (dynamicEffort !== undefined && !dynamicRoute.model.efforts.includes(dynamicEffort)) {
+      const requested = typeof dynamicEffort === "string" ? dynamicEffort : String(dynamicEffort).slice(0, 64);
+      const allowed = dynamicRoute.model.efforts;
+      throw new HubRefusal(
+        `Saved DSH model "${dynamicRoute.provider.provider}/${dynamicRoute.model.id}" does not declare effort ${JSON.stringify(requested)}. ` +
+        (allowed.length ? `Choose one of: ${allowed.join(", ")}.` : "Omit effort."),
+      );
+    }
+  }
   // Same rule as the MCP schema: a CLI agent takes a model choice only through modelArgs. Without them a
   // one-shot call would silently run its default (DeepSeek: dsh has no model flag; its model is config).
-  if (model && !api && !agent.modelArgs?.length) {
+  if (model && !api && !agent.modelArgs?.length && !dynamicRoute) {
     throw new HubRefusal(`${agent.title || agentName} has no model option; it always runs ${agent.model || "its CLI's default model"}.`);
   }
   if (skills?.length && api) throw new HubRefusal("The Gemini API reader does not accept skills; it gets the core rules only.");
@@ -192,8 +242,37 @@ export async function askAgent(config, agentName, {
   } catch {
     throw new HubRefusal(`The folder ${cwd || process.cwd()} does not exist. Pass an existing cwd.`);
   }
-  const chosenModel = model || agent.model;
-  const chosenEffort = effortFor(agent, agentName, effort);
+  let chosenModel, chosenEffort, routeEndpoint;
+  if (dynamicRoute) {
+    chosenModel = dynamicRoute.model.id;
+    chosenEffort = dynamicEffort;
+    routeEndpoint = dynamicRoute.endpoint;
+    let paths;
+    try {
+      paths = dshSavedRoutePaths(dynamicRoute, chosenEffort, dshPatchDir());
+    } catch {
+      throw new HubRefusal("Could not prepare the generated DSH route patch.");
+    }
+    agent = {
+      ...agent,
+      model: chosenModel,
+      modelArgs: undefined,
+      effort: undefined,
+      effortArgs: undefined,
+      efforts: dynamicRoute.model.efforts,
+      oneShot: true,
+      args: [
+        "--profile", "headless",
+        "--patch", join(HUB_ROOT, "dsh", "headless.patch.yml"),
+        "--patch", paths.providerPath,
+        "--patch", paths.modelPath,
+        "{mode}", "--json", "{session}", "-",
+      ],
+    };
+  } else {
+    chosenModel = resolveModel(agent, model || agent.model);
+    chosenEffort = effortFor(agent, agentName, effort);
+  }
   const timeoutMs = (timeoutSec ?? config.defaultTimeoutSec) * 1000;
   const callId = randomUUID();
   const started = Date.now();
@@ -215,14 +294,17 @@ export async function askAgent(config, agentName, {
   let editLock, session, result, reply, worker, failure, refusal, pooled = false;
   try {
     session = openSession({
-      policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller, agentName,
+      policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller,
+      // The Alibaba route is its own conversation: it never resumes, or is resumed by, the native one.
+      agentName: alibaba ? `${agentName}:alibaba` : agentName,
+      endpoint: routeEndpoint,
       cwd: folder, model: chosenModel, effort: chosenEffort, fresh, sessionId, readOnly: readOnlyCall,
     });
     // Persistent workers only for tracked conversations in an MCP server that opted in. The standalone
     // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
     // A worker that cannot be started read-only (DeepSeek's ACP profile) leaves read-only calls to the
     // one-shot CLI, whose read-only preset is enforced.
-    pooled = Boolean(!api && pool && session.slot && agent.responseFormat && (!readOnlyCall || workerSupportsReadOnly(agent)));
+    pooled = Boolean(!api && pool && session.slot && agent.responseFormat && !agent.oneShot && (!readOnlyCall || workerSupportsReadOnly(agent)));
 
     // Guard 3: one editing helper per folder tree, so two agents never overwrite each other's work.
     if (!readOnlyCall && config.editLocks !== false) {
@@ -317,6 +399,7 @@ export async function askAgent(config, agentName, {
       cwd: folder,
       readOnly: readOnlyCall,
       ...(chosenEffort ? { effort: chosenEffort } : {}),
+      ...(alibaba ? { alibaba: true } : {}),
       ms: Date.now() - started,
       exitCode: result ? result.exitCode : null,
       timedOut: result ? result.timedOut : Boolean(failure?.timedOut),

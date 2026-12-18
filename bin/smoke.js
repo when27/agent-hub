@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Live smoke test: drives the real agent CLIs through the hub and checks its guarantees end to end.
-// It spends each agent's own quota: about 20 short calls with all four agents, fewer with --quick.
+// It uses each selected agent’s quota, including Qwen and GLM when dsh is on PATH. Use --agents to limit calls.
 //
 //   npm run smoke                                  every enabled CLI agent that is on PATH
 //   npm run smoke -- --agents codex,claude         only these agents
@@ -125,7 +125,7 @@ const SLEEP_PROMPT = "Run this shell command and wait for it to finish before re
   ". Then reply DONE.";
 
 // Something that keeps the helper busy past the abort or timeout. Read-only Antigravity cannot run shell
-// commands (in edit mode they run in its sandbox); read-only Claude has no Bash, so it gets a long essay.
+// commands (edit mode runs without a terminal sandbox); read-only Claude has no Bash, so it gets a long essay.
 function longTask(name) {
   if (name === "antigravity") return { readOnly: false, prompt: SLEEP_PROMPT };
   if (name === "claude") return { readOnly: true, prompt: "Think carefully, then write a 1500-word essay on the history of version control systems." };
@@ -266,7 +266,7 @@ async function mcpChecks() {
       const expected = ["get_skills", "find_files", "find_symbol", "semantic_search", "project_index",
         "keyword_search", "hybrid_search", "find_references", "find_callers", "find_dependencies", "impact_analysis", "get_symbol_source",
         "file_outline", "text_search", "symbol_context", "changed_symbols", "lsp_lookup",
-        "list_agents", "ask_panel", ...agents.map((a) => `ask_${a}`)];
+        "list_agents", "list_models", "ask_panel", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);
       const noReadOnly = agents.filter((a) => supportsReadOnly(config.agents[a]) && !tools.find((t) => t.name === `ask_${a}`)?.inputSchema?.properties?.read_only);

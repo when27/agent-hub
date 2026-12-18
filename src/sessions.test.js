@@ -276,3 +276,18 @@ test("each effort level is its own conversation, and no effort keeps the old key
   assert.equal(open().id, "chat-default", "dropping the effort must not resume the high-effort thread");
   assert.equal(open({ effort: "high" }).id, "chat-high");
 });
+
+test("a saved DSH endpoint keeps an equal model ID on another provider apart", t => {
+  const { open } = fixture(t);
+  const native = open();
+  native.finish("chat-native", { chars: 1 });
+  const desktop = open({ endpoint: "route-desktop" });
+  assert.equal(desktop.id, undefined, "a saved route must not resume the native conversation");
+  desktop.finish("chat-desktop", { chars: 1 });
+  const headless = open({ endpoint: "route-headless" });
+  assert.equal(headless.id, undefined, "two endpoints must not share a conversation");
+  headless.finish("chat-headless", { chars: 1 });
+  assert.equal(open().id, "chat-native");
+  assert.equal(open({ endpoint: "route-desktop" }).id, "chat-desktop");
+  assert.equal(open({ endpoint: "route-headless" }).id, "chat-headless");
+});

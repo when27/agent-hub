@@ -33,7 +33,8 @@ Run `npm run setup:skills` in a developer checkout, or
 `mcp__agent-hub__semantic_search`, `mcp__agent-hub__keyword_search`, `mcp__agent-hub__hybrid_search`,
 `mcp__agent-hub__get_symbol_source`, `mcp__agent-hub__file_outline`, `mcp__agent-hub__text_search`, `mcp__agent-hub__symbol_context`, `mcp__agent-hub__changed_symbols`, `mcp__agent-hub__find_references`, `mcp__agent-hub__find_callers`,
 `mcp__agent-hub__find_dependencies`, `mcp__agent-hub__impact_analysis`, `mcp__agent-hub__lsp_lookup`,
-`mcp__agent-hub__project_index`, `mcp__agent-hub__list_agents`, `mcp__agent-hub__ask_panel`,
+`mcp__agent-hub__project_index`, `mcp__agent-hub__list_agents`, `mcp__agent-hub__list_models`, `mcp__agent-hub__ask_panel`,
+`mcp__agent-hub__ask_qwen`, `mcp__agent-hub__ask_glm`,
 `mcp__agent-hub__ask_gemini`, `mcp__agent-hub__ask_antigravity`, `mcp__agent-hub__ask_claude` and
 `mcp__agent-hub__ask_codex`.
 

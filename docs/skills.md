@@ -19,8 +19,10 @@ Agent Hub ships these skills:
 | Skill | Load it |
 | --- | --- |
 | `programming-principles` | Before writing, reviewing or testing code |
-| `agent-hub-use` | Before asking another agent or panel, or searching code with the hub's tools |
+| `agent-hub-use` | Before listing models, delegating or using workspace search |
 | `agent-hub-development` | Before changing, testing or releasing Agent Hub itself |
+
+Every feature addition or behavior change must update the relevant shared skills and documentation together. For example, `agent-hub-use` explains how to call a saved DSH provider/model pair through `ask_deepseek` (with `profile` when both profiles define it) from [model discovery](agents.md#finding-models-saved-in-deepseek-harness).
 
 `optional_only` is still accepted and ignored, so older callers keep working. `core` is never
 loaded by name: it is already in every context. This local tool makes no model calls and grants

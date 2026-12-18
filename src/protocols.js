@@ -181,8 +181,8 @@ function claudeProtocol({ model, effortFlags, sessionId, readOnly, modeFlags, se
 // --- Antigravity: agy with stream-json in and out ---
 
 // agy reports SUCCESS for a finished turn. Any other status, including ones this hub has never seen,
-// is a failure, and so is a turn with no reply: in print mode agy denies a tool that needs approval
-// (a shell command, say) and cancels the turn, which used to come back as an empty "answer".
+// is a failure, and so is a turn with no reply: in print mode agy cannot ask anyone for approval, so a
+// tool denied by the hub's settings cancels the turn, which used to come back as an empty "answer".
 const AGY_OK = new Set(["success", "succeeded", "completed", "done", "ok"]);
 
 /** Why an agy result is not a usable answer, or null when it is. */
@@ -196,8 +196,9 @@ export function agyProblem(result) {
   if (typeof result?.response !== "string" || !result.response.trim()) {
     return `agy ended the turn without a reply${status ? ` (status ${result.status})` : ""}. ` +
       (denied ? `agy denied: ${denied}. ` : "") +
-      "In print mode agy refuses tools that need approval (shell commands outside its sandbox, MCP tools other than " +
-      "get_skills and the workspace lookup tools, files outside the allowed folders), and that cancels the turn.";
+      "In print mode agy cannot ask anyone for approval, so a tool denied by the hub's settings cancels the turn. " +
+      "Use the hub's get_skills and the workspace lookup tools (and files inside the allowed folders), and avoid " +
+      "MCP tools and paths the settings deny.";
   }
   return null;
 }
@@ -219,12 +220,12 @@ function toolError(step) {
 
 // agy's plan mode is only a prompt: it still writes files. The deny rules in the read-only settings
 // are what actually stop it (verified live: write_file and edit_file fail with "Matches user-configured
-// deny rule"). Edit mode runs shell commands in agy's terminal sandbox, which can write only inside the
-// workspace and temp folders (verified live: a write to Documents failed with EPERM). Both settings files
-// are expanded from agy/*.settings.json templates (src/agy-settings.js).
+// deny rule"). Both modes use Turbo (toolPermission: "always-proceed"): tools run without approval
+// unless a deny rule matches, and edit mode has no terminal sandbox.
+// Both settings files are expanded from agy/*.settings.json templates (src/agy-settings.js).
 const AGY_FALLBACK = {
   read: ["--mode", "plan", "--settings", "{agySettings:read-only}"],
-  edit: ["--mode", "accept-edits", "--sandbox", "--settings", "{agySettings:edit}"],
+  edit: ["--mode", "accept-edits", "--settings", "{agySettings:edit}"],
 };
 
 /**
@@ -257,8 +258,9 @@ export function agyTurnTracker() {
       if (!toolsSinceReply) return null;
       return refused.length
         ? `agy stopped after ${[...new Set(refused)].slice(0, 3).join("; ")} was refused or failed, without writing a final answer. ` +
-          "In read-only mode shell commands are blocked; in edit mode they run in agy's sandbox. MCP tools other than " +
-          "get_skills and the workspace lookup tools, and files outside the allowed folders, need approval agy cannot get here."
+          "In read-only mode shell commands and writes are blocked by the hub's deny rules; in edit mode tools run " +
+          "without approval (Turbo). Credential stores and anything else matched by a deny rule are refused. " +
+          "Use get_skills and the workspace lookup tools."
         : "agy stopped after a tool call without writing a final answer.";
     },
   };

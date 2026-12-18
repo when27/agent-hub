@@ -2,6 +2,26 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.4.1 (2026-12-17)
+
+### New
+
+- Use `list_models` or `node bin/hub.js models <agent>` to see model IDs, aliases, defaults and effort levels without sending a prompt. Claude Code, Codex and Antigravity report their CLI catalogs on demand. If a CLI is unavailable, the hub labels the fallback. Gemini keeps its configured allowlist.
+- Use `ask_deepseek` with a saved `provider` and `model` from DeepSeek Harness (DSH). If the same pair appears twice, pass `profile` as `desktop` or `headless`. On the command line use `--provider`, `--model` and optional `--profile`. The hub rereads the profiles on each call. Unsupported entries may appear as discovery only.
+- Use `ask_qwen` for `qwen4-max`, `ask_glm` for `glm-5.4`, or `ask_deepseek` with `alibaba: true` for `deepseek-v4.1-flash-1214`. These Alibaba routes accept low, medium, high and max effort. With no saved route selected, omitting `alibaba` or setting it to false keeps native DeepSeek.
+
+### Changed
+
+- **Antigravity now defaults to Turbo in both modes.** Edit commands run without a terminal sandbox and can use your account permissions. Read mode still denies file edits and shell commands. Turbo can approve third-party MCP tools in both modes, including tools that make changes. Review your connected tools before using untrusted projects.
+- Saved DSH routes and Alibaba calls run in separate headless processes. Automatic conversations stay separate by endpoint. Qwen and GLM only join a panel when explicitly named.
+- Claude's `opus` and `sonnet` aliases follow Claude Code. You can still pass a full model ID or configure custom aliases.
+- Updated shared skills, client examples and the fresh-install checks for model discovery, routing options and permissions.
+
+### Upgrading from 0.4.0
+
+- Restart your MCP clients after installing. If you customized `agents.config.json`, compare it with `agents.config.json.new` and merge the new DeepSeek `dynamicRoutes` and `alibaba` settings, Qwen and GLM entries, and updated Antigravity and Claude settings. Review any `.new` files alongside customized skills.
+- For the Alibaba shortcuts, use your saved DSH credential or set `ALIBABA_DEEPSEEK_API_KEY` in the environment that starts the hub. For other saved providers, configure credentials in DSH. Use `list_models` to check which routes are available.
+
 ## 0.4.0 (2026-12-16)
 
 This version is about searching code. Agents find the right place with fewer calls and read much less text to get there, which saves tokens. The Gemini reader also no longer stops halfway through a long question.

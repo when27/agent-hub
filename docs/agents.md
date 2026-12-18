@@ -26,7 +26,7 @@ Restart existing clients after upgrading. No second hub registration is needed.
 
 | Mode | When used | Tools |
 | --- | --- | --- |
-| `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `list_agents`, eligible `ask_<agent>` tools and `ask_panel` |
+| `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `list_agents`, `list_models`, eligible `ask_<agent>` tools and `ask_panel` |
 | `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) |
 
 To give a standalone client just skill access, add `"AGENT_HUB_MODE": "skills-only"` to
@@ -58,6 +58,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
 | `list_agents` | Shows who can be called from here, and why not |
+| `list_models` | Lists available models, defaults, aliases and effort levels for an agent (on-demand CLI discovery when supported), including saved DSH providers that `ask_deepseek` can call |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
 
@@ -71,31 +72,60 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `read_only` | Run in the agent's no-edit mode. Use it for questions and reviews. |
 | `fresh` | Start a new conversation instead of resuming the recent one. |
 | `session_id` | Continue a specific earlier session. |
-| `model` | Use another model (Claude, Codex, Antigravity, Gemini). DeepSeek has no model choice: it always runs `deepseek-flash`. |
-| `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek). Only the values in the agent's `efforts` are offered. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
+| `model` | Use another model (Claude, Codex, Antigravity, Gemini). For `ask_deepseek`, pass it with `provider` to call a saved DSH provider/model pair; omit both for native `deepseek-flash`. Qwen and GLM have no model choice: each always runs its own model (`qwen4-max`, `glm-5.4`). |
+| `provider` | `ask_deepseek` only. Saved DSH provider ID from `list_models`; must be passed with `model`. CLI: `--provider`. |
+| `profile` | `ask_deepseek` only, with `provider` and `model`. Saved DSH profile `desktop` or `headless` when both profiles define the pair. CLI: `--profile`. |
+| `alibaba` | `ask_deepseek` only. `true` runs `deepseek-v4.1-flash-1214` on Alibaba, one-shot. `false` or omitted keeps native `deepseek-flash`. Anything but a real boolean is refused, and it cannot be combined with `provider`, `model` or `profile`. CLI: `--alibaba`. |
+| `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek, Qwen, GLM). Configured agents offer the values in `efforts`; a saved DSH route accepts only the efforts declared by its model in `list_models`. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
 | `timeout_sec` | Give up after this many seconds (default 600). |
 
 `ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh` and `timeout_sec`.
 
 ## Model and effort values
 
-Use these strings for `model` and `effort` in a single-agent call, or for `--model` and `--effort` on the CLI.
+Call `list_models` with `{"agent": "<name>"}` (or `node bin/hub.js models <agent>` from a terminal) to see the
+current models, default, aliases, and effort levels for an agent. Live CLI discovery runs on demand when supported
+(`codex`, `claude`, `antigravity`) and falls back to configured defaults if a CLI is unavailable. `gemini` lists its
+configured `ALLOWED_MODELS`. Discovery sends no inference prompt.
+
+### Finding models saved in DeepSeek Harness
+
+Call `list_models` with `{"agent":"deepseek"}` or run `node bin/hub.js models deepseek`. The first section
+shows the routes the command can use. The next section groups saved models and their declared reasoning
+levels by DSH profile and provider ID. The same inventory appears under `qwen` and `glm`.
+
+Save a provider or change its model list in DSH, then repeat the lookup. Agent Hub rereads the desktop
+and headless profile patches on every `list_models` and ask request. No restart or code change is needed.
+Entries marked discovery only cannot receive prompts through the hub.
+Call a saved pair through `ask_deepseek` by passing both `provider` and `model`, plus `profile`
+(`desktop` or `headless`) when both profiles define the same pair. The hub refuses a missing, invalid,
+ambiguous or unsafe pair, conflicting selectors, and an effort the model does not declare. It never falls
+back silently to native DeepSeek.
+
+Saved routes use only safe literal `llm-pi-ai` settings matching
+[`dsh/alibaba.patch.yml`](../dsh/alibaba.patch.yml): an `apiKeyEnv` reference, `api`, an HTTPS or local HTTP
+`baseURL`, and explicit model IDs. Model names, reasoning levels, input types and token limits are optional.
+The hub refuses routes that depend on YAML tags, aliases, custom headers or inline credentials. The request cannot supply a URL, path or secret. A saved route
+runs one-shot with generated hash-named patch layers under `local/dsh/`, respects read-only mode, skills and
+the folder edit lock, and keeps its conversation separate by endpoint identity. Native DeepSeek stays pooled;
+the Alibaba, Qwen and GLM routes below are unchanged. See
+[configuration](configuration.md#deepseek-harness-model-discovery) for file locations and limits.
 
 | Tool | `model` | `effort` |
 | --- | --- | --- |
-| `ask_codex` | `gpt-6.3-astra` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `ask_claude` | `sonnet` or `opus` (latest versions) | `low`, `medium`, `high`, `xhigh`, `max` |
-| `ask_deepseek` | Omit the field. dsh runs `deepseek-flash`. | `low`, `high`, `max` |
+| `ask_codex` | Any ID from `list_models` (or omit for the CLI default) | `low`, `medium`, `high`, `xhigh`, `max` |
+| `ask_claude` | `opus`, `sonnet`, or any ID from `list_models` (omit for the CLI default) | `low`, `medium`, `high`, `xhigh`, `max` |
+| `ask_antigravity` | Any ID from `list_models` (default `gemini-4-neon-low`) | `none`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `ask_deepseek` | Omit for native `deepseek-flash`; pass `provider` + `model` for a saved DSH pair; `alibaba: true` runs `deepseek-v4.1-flash-1214`. | native `low`, `high`, `max`; with `alibaba: true` `low`, `medium`, `high`, `max`; saved routes: declared by that model |
+| `ask_qwen` | Omit the field. dsh runs `qwen4-max` on Alibaba. | `low`, `medium`, `high`, `max` |
+| `ask_glm` | Omit the field. dsh runs `glm-5.4` on Alibaba. | `low`, `medium`, `high`, `max` |
 
-For `ask_antigravity`, copy the full `model` ID from the table and use the column heading as `effort`.
-The default model is `gemini-4-neon-low`. The CLI also accepts `none` and `max` as effort flags,
-but `agy models` lists no matching variants for these three families.
-
-| Family | `low` | `medium` | `high` | `xhigh` |
-| --- | --- | --- | --- | --- |
-| Neon | `gemini-4-neon-low` | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-xhigh` |
-| Hydrogen | `gemini-4-hydrogen-low` | `gemini-4-hydrogen-medium` | `gemini-4-hydrogen-high` | `gemini-4-hydrogen-xhigh` |
-| Carbon | `gemini-4-carbon-low` | `gemini-4-carbon-medium` | `gemini-4-carbon-high` | Unavailable |
+The Alibaba routes (`ask_qwen`, `ask_glm` and `ask_deepseek` with `alibaba: true`) use the Alibaba key saved in DSH.
+You can also set `ALIBABA_DEEPSEEK_API_KEY` in the environment that starts the hub. Restart the app to load the new tools.
+[`dsh/alibaba.patch.yml`](../dsh/alibaba.patch.yml) adds the `alibaba-deepseek` provider to the headless profile, and a
+small generated patch layer under `local/dsh/` selects the model and effort. They always run one-shot (no ACP worker),
+so each call starts a new `dsh` process. Each route keeps its own conversation, separate from native DeepSeek.
+`ask_qwen` and `ask_glm` are not in the default `ask_panel`; name them in `agents` to include them.
 
 Examples of what an agent sends:
 
@@ -103,7 +133,6 @@ Examples of what an agent sends:
 ask_codex {
   "prompt": "npm test fails in src/sessions.test.js with ENOENT on Windows. Find the cause, fix it, run npm test, and report what changed.",
   "cwd": "C:/path/to/repo",
-  "model": "gpt-6.3-astra",
   "effort": "medium",
   "skills": ["programming-principles"]
 }
@@ -115,16 +144,20 @@ ask_antigravity { "prompt": "Review src/protocols.js for error-handling gaps, wi
 
 ask_deepseek { "prompt": "What does src/locks.js do? Short answer.", "cwd": "C:/path/to/repo", "read_only": true, "effort": "low" }
 
+ask_deepseek { "prompt": "Compare these two designs.", "cwd": "C:/path/to/repo", "provider": "lab",
+               "model": "model-a", "profile": "desktop", "effort": "high" }
+
 ask_panel { "prompt": "Is this retry logic safe? ...", "agents": ["codex", "claude", "deepseek"], "cwd": "C:/path/to/repo" }
 ```
 
 Each call is checked first: the effort must be one the agent offers, nesting depth is capped, a read-only helper
 can only start read-only helpers, and an editing call takes the folder's edit lock. The hub then continues the
-recent conversation for that caller, agent, folder, mode, model and effort (unless `fresh`), puts the core rules,
+recent conversation for that caller, agent, folder, mode, model and effort (unless `fresh`), plus the DSH endpoint
+identity for a saved route, puts the core rules,
 skill index, preloaded skills and the agent's mode note before the prompt, and runs the helper: a warm worker
 for calls from the MCP server, a one-shot process from the terminal CLI. The answer comes back to the caller, and
 the call is logged to `logs/calls.jsonl` (`npm run dashboard` renders it). Routing stays manual: you choose the
-helper and the effort.
+helper, route and effort.
 
 ## From a terminal
 
@@ -132,10 +165,12 @@ These commands are for a checkout. On an installed copy, use `~/.agent-hub/bin/a
 the same options.
 
 ```powershell
+node bin/hub.js models codex
 node bin/hub.js ask deepseek "Say hello in one sentence."
+node bin/hub.js ask deepseek --provider lab --model model-a --effort high "Compare these two designs."
 node bin/hub.js ask codex "Review src/locks.js" --read-only --cwd C:/path/to/project
 echo "a long prompt" | node bin/hub.js ask antigravity -
-node bin/hub.js ask codex --model gpt-6.3-astra --effort medium --skills programming-principles --cwd C:/path/to/project "Fix the failing test and run npm test"
+node bin/hub.js ask codex --effort medium --skills programming-principles --cwd C:/path/to/project "Fix the failing test and run npm test"
 node bin/hub.js ask antigravity --read-only --model gemini-4-neon-high --effort high "Audit src/protocols.js"
 node bin/hub.js panel --agents codex,claude,deepseek "Is this retry logic safe?"
 node bin/hub.js panel "What does src/locks.js protect against?" --agents codex,claude
@@ -144,8 +179,10 @@ node bin/hub.js panel "What does src/locks.js protect against?" --agents codex,c
 For either command, add `--skills testing,code-review` if those folders exist.
 Direct Gemini calls and Gemini-only panels reject a nonempty skill selection.
 
-`ask` options: `--cwd <dir>`, `--skills a,b`, `--read-only`, `--fresh`, `--session <id>`, `--model <name>`, `--timeout <sec>`,
-`--effort <level>`, `--as <caller>`. `panel` options: `--agents a,b`, `--skills a,b`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt
+`ask` options: `--cwd <dir>`, `--skills a,b`, `--read-only`, `--fresh`, `--session <id>`, `--model <name>`, `--provider <id>`,
+`--profile <desktop|headless>`, `--timeout <sec>`, `--effort <level>`, `--alibaba`, `--as <caller>`. `--model` with `--provider`
+selects a saved DSH route on `deepseek`; `--profile` is optional when both profiles define the pair. `panel` options:
+`--agents a,b`, `--skills a,b`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt
 to read it from stdin. On a terminal, the CLI prints progress to stderr every 15 seconds, and Ctrl+C stops the
 helper.
 
@@ -167,8 +204,10 @@ The tools run these commands (one-shot path; persistent workers use the same fla
 | --- | --- |
 | `ask_claude` | `claude -p --permission-mode acceptEdits --output-format stream-json --verbose` (prompt on stdin) |
 | `ask_codex` | `codex exec --approve-for-me --json --skip-git-repo-check -` (prompt on stdin) |
-| `ask_antigravity` | `agy --mode accept-edits --sandbox --settings <expanded agy/edit.settings.json> --input-format stream-json --output-format stream-json` (prompt on stdin as one JSON line) |
+| `ask_antigravity` | `agy --mode accept-edits --settings <expanded agy/edit.settings.json> --input-format stream-json --output-format stream-json` (prompt on stdin as one JSON line) |
 | `ask_deepseek` | `dsh --profile headless --permission-mode workspace-write --json -` (prompt on stdin) |
+| `ask_deepseek` saved route | `dsh --profile headless --patch dsh/headless.patch.yml --patch <generated provider layer> --patch <generated model/effort layer> --permission-mode workspace-write --json -` (prompt on stdin) |
+| `ask_qwen`, `ask_glm` | `dsh --profile headless --patch dsh/alibaba.patch.yml --patch <generated model layer> --permission-mode workspace-write --json -` (prompt on stdin). `ask_deepseek` with `alibaba: true` runs the same with `deepseek-v4.1-flash-1214` |
 | `ask_gemini` | Gemini Developer API, read-only source investigation |
 
 ## Read-only calls
@@ -178,7 +217,7 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 | Agent | Edit mode | Read-only mode |
 | --- | --- | --- |
 | Claude | `--permission-mode acceptEdits` | `--permission-mode plan --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,Bash --strict-mcp-config` |
-| Antigravity | `--mode accept-edits --sandbox --settings agy/edit.settings.json` | `--mode plan --settings agy/read-only.settings.json` |
+| Antigravity | `--mode accept-edits --settings agy/edit.settings.json` | `--mode plan --settings agy/read-only.settings.json` |
 | Codex | `--approve-for-me` (app-server: workspace-write sandbox) | `--sandbox read-only` (app-server: read-only sandbox, approvals `never`) |
 | DeepSeek | `--permission-mode workspace-write` | `--permission-mode read-only` (always one-shot, see below) |
 
@@ -189,7 +228,8 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 - **Claude** loses its edit and shell tools and loads only the skills-only MCP registration in read-only mode.
 - **Codex** can still run commands that only read, which makes it the helper to ask for test runs.
 - **DeepSeek's** persistent worker (ACP) has no permission modes, so read-only DeepSeek calls always run the
-  one-shot CLI, where the read-only preset is enforced.
+  one-shot CLI, where the read-only preset is enforced. Saved DSH routes are one-shot too and use the same
+  permission modes, skills and edit lock.
 - **Read-only is inherited.** A read-only helper gets `AGENT_HUB_READ_ONLY=1`. The hub inside it makes every
   further call read-only and hides agents that have no read-only mode, so a read-only helper cannot get edits
   made by asking someone else.
@@ -197,9 +237,9 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
   conversation an editing call is using.
 - The prompt also gets `readOnlyNote`, which asks for a direct answer instead of a plan waiting for approval.
 
-`npm run smoke` checks that every agent refuses to write in read-only mode, both one-shot and as a worker.
-MCP servers you configured *inside* Codex or DeepSeek run outside their sandboxes, so a read-only helper could
-still write through one of those.
+`npm run smoke` checks for file writes in read-only mode. Third-party MCP servers configured inside Codex,
+DeepSeek Harness or Antigravity may still write files. See [Antigravity permissions](#antigravity-permissions)
+for how Turbo applies to those tools.
 
 ## One editor per folder
 
@@ -225,7 +265,7 @@ outside its `cwd` by absolute path.
 `ask_panel` (CLI `panel`) sends one question to several agents at once and returns one section per agent:
 answers first, then anyone who could not answer and why. Members always run read-only, so a panel never
 edits files. Without `agents`, the panel is every other agent with a read-only mode; the Gemini reader joins
-only when named, because it bills per call. A panel costs one call per member.
+only when named, because it bills per call, and so do agents with `"defaultPanel": false` (`qwen`, `glm`). A panel costs one call per member.
 One [skill selection](skills.md#skills-for-delegated-helpers) applies to every non-Gemini member.
 
 Up to `maxInFlight` members run at once (set `panel.concurrency` to lower it). A member refused only because
@@ -239,6 +279,9 @@ server. Separate apps start independently, and CLI calls share one CLI conversat
 original chat. Conversations rotate after 20 idle minutes, 90 minutes in total or 12 calls (`sessions`
 settings). Use `fresh` to start over sooner, or `session_id` to pick a specific one. A failed call clears the
 saved pointer, and the hub never retries a prompt on its own, because a half-finished edit may already exist.
+
+Saved DSH route calls are always one-shot and include the endpoint identity (profile, provider, API and base URL)
+in their conversation key, so the same model ID on different providers or profiles never shares history.
 
 Inside an MCP server, helpers run as persistent workers: a second call in the same conversation goes to the
 running process. Claude and Antigravity workers use streaming JSON over stdin, Codex uses its app-server, and
@@ -284,26 +327,26 @@ The hub passes the mode and depth to helper processes. A client that drops them 
 
 ## Antigravity permissions
 
-In print mode `agy` cannot ask anyone for approval, so anything not allowed up front is refused. The hub gives it
-what the other helpers already have, through settings it expands from [agy/](../agy/) (`{home}` and `{hubRoot}`
-become real paths in `local/agy/`). Every row below was checked with live `agy` runs:
+In print mode `agy` cannot ask anyone for approval. The hub starts it in agy's Turbo permission mode
+(`toolPermission: "always-proceed"`), with `enableTerminalSandbox: false` for each session.
+Explicit ask and deny rules still apply. The hub supplies the
+settings through files it expands from [agy/](../agy/) (`{home}` and `{hubRoot}` become real paths in `local/agy/`):
 
 | | Edit mode | Read-only mode |
 | --- | --- | --- |
-| Read files | Anywhere in your home folder | Same |
-| Credential stores | Denied to agy's file tools: `.ssh`, `.aws`, `.azure`, `.config`, `.docker`, `.kube`, `.gnupg`, `.git-credentials`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.terraform.d`, Cargo, Maven and Gradle credentials, `.claude.json`, `.claude/.credentials.json`, `.codex/auth.json`, `.dsh/.credentials.yaml`, `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, all of `AppData/Roaming` and `AppData/LocalLow`, the Google, Microsoft, Brave, Mozilla and Store-app folders under `AppData/Local`, and the hub's `local/` (Gemini key). A deny beats the home-folder allow. **Shell commands are not covered** (see below). | Same, and there is no shell |
-| Edit files | The workspace | Denied |
-| Shell commands | Run without approval inside agy's terminal sandbox (`--sandbox` with `toolPermission: proceed-in-sandbox`), which can write only to the workspace and temp folders: a write to `Documents` fails with `EPERM` | Denied |
-| MCP tools | `agent-hub` `get_skills` and the [workspace lookup tools](project-search.md) only (assigned workspace for lookup) | Same |
+| Read files | Home folder access with explicit credential exclusions | Same |
+| Credential stores | Denied to agy's file tools: `.ssh`, `.aws`, `.azure`, `.config`, `.docker`, `.kube`, `.gnupg`, `.git-credentials`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.terraform.d`, Cargo, Maven and Gradle credentials, `.claude.json`, `.claude/.credentials.json`, `.codex/auth.json`, `.dsh/.credentials.yaml`, `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, all of `AppData/Roaming` and `AppData/LocalLow`, the Google, Microsoft, Brave, Mozilla and Store-app folders under `AppData/Local`, and the hub's `local/` (Gemini key). A deny beats the allow rules. **Shell commands are not covered** (see below). | Same, and there is no shell |
+| Edit files | Workspace edits auto-approved | Denied by explicit write and edit deny rules |
+| Shell commands | Run without approval (Turbo, no terminal sandbox) | Denied by explicit command deny rules |
+| MCP tools | Run without approval; the hub supplies `get_skills` and the [workspace lookup tools](project-search.md) (assigned workspace for lookup) | The hub lookup tools are allowed; other MCP tools are not covered by the read-only deny rules |
 
 Notes from testing: `command(...)` allow rules match only the exact command line (`command(node)` does not allow
-`node --version`), which is why edit mode uses the sandbox instead of a command list. Sandboxed commands can still
-*read* anything your account can, like Codex's workspace-write sandbox, so the credential denies cover agy's
-file tools, not its shell. agy's sandbox does block network access (tested: `curl` inside it could not resolve a
-host the machine itself reached), which limits what a misled command could send out. Still prefer read-only
-calls for untrusted repositories. Other files under your home folder that hold secrets, such as a repository's
-`.env`, are readable unless you add a deny rule for them to the templates in [agy/](../agy/). All 15
-read-only [workspace lookup tools](project-search.md) are allowed in read-only Antigravity without using a shell.
+`node --version`), so edit mode does not try to list allowed commands. Without a terminal sandbox, shell commands
+run with your full account permissions: they can *read* anything your account can and reach the network, so the
+credential denies cover agy's file tools, not its shell. Still prefer read-only calls for untrusted repositories.
+Other files under your home folder that hold secrets, such as a repository's `.env`, are readable unless you add a
+deny rule for them to the templates in [agy/](../agy/). All 15 read-only [workspace lookup tools](project-search.md)
+are allowed in read-only Antigravity without using a shell.
 
 When `agy` still refuses something, it sometimes cancels the turn and sometimes reports success with only the
 sentence it wrote before the tool ran. The hub treats both as failures and says what was refused and why: the

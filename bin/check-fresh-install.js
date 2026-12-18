@@ -380,6 +380,17 @@ async function runFresh(options) {
     assert.equal(marker.version, manifest.version);
     assert.ok(fs.existsSync(join(appDir, "bin", "agent-hub.js")));
     assert.ok(fs.existsSync(join(appDir, "node_modules", "@modelcontextprotocol", "sdk")));
+    for (const path of ["src/models.js", "src/dsh-models.js", "src/dsh-route.js", "dsh/alibaba.patch.yml",
+      "dsh/headless.patch.yml", "docs/agents.md", "docs/configuration.md", "skills/agent-hub-use/SKILL.md",
+      "skills/agent-hub-development/SKILL.md"]) {
+      assert.ok(fs.existsSync(join(appDir, path)), "missing installed file " + path);
+    }
+    for (const mode of ["edit", "read-only"]) {
+      const settings = readJson(join(appDir, "agy", mode + ".settings.json"));
+      assert.equal(settings.toolPermission, "always-proceed");
+      assert.equal(settings.enableTerminalSandbox, false);
+      if (mode === "read-only") assert.ok(settings.permissions.deny.includes("write_file"));
+    }
     const wrapper = join(base, "bin", isWindows ? "agent-hub.cmd" : "agent-hub");
     assert.ok(fs.existsSync(wrapper), "missing " + wrapper);
     if (!isWindows) assert.notEqual(fs.statSync(wrapper).mode & 0o111, 0);
@@ -444,13 +455,26 @@ async function runFresh(options) {
     const { tools } = await client.listTools(undefined, { timeout: 30000 });
     const names = tools.map((tool) => tool.name);
     const lookupTools = LOOKUP_CALLS.map(([name]) => name);
-    const otherTools = ["get_skills", "project_index", "list_agents", "ask_panel", "ask_claude"];
+    const otherTools = ["get_skills", "project_index", "list_agents", "list_models", "ask_panel", "ask_claude",
+      "ask_antigravity", "ask_gemini", "ask_deepseek", "ask_qwen", "ask_glm"];
     for (const expected of [...otherTools, ...lookupTools]) {
       assert.ok(names.includes(expected), "missing tool " + expected);
     }
     const unchecked = names.filter((name) => !name.startsWith("ask_") && ![...otherTools, ...lookupTools].includes(name));
     assert.deepEqual(unchecked, [], "add new lookup tools to LOOKUP_CALLS: " + unchecked);
     assert.ok(!names.includes("ask_codex"), "Codex must not be offered itself");
+    const fields = tools.find(tool => tool.name === "ask_deepseek").inputSchema.properties;
+    for (const key of ["provider", "model", "profile", "alibaba", "effort"]) {
+      assert.ok(fields[key], "missing ask_deepseek field " + key);
+    }
+    // These catalogs never start a model or need credentials.
+    for (const agent of ["deepseek", "glm", "qwen", "gemini"]) {
+      const result = await client.callTool({ name: "list_models", arguments: { agent } });
+      assert.ok(!result.isError, "could not list models for " + agent);
+      const catalog = result.content[0].text;
+      assert.match(catalog, /Default model: /);
+      if (agent === "deepseek") assert.match(catalog, /alibaba: true/);
+    }
     return names.length + " tools";
   }));
 

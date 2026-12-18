@@ -25,7 +25,7 @@
     "deepseek": {
       "enabled": true,
       "title": "DeepSeek Harness",
-      "description": "Ask DeepSeek through dsh in headless mode. Always runs deepseek-flash. Omit model and choose effort low, high or max.",
+      "description": "Ask DeepSeek through dsh in headless mode. Omit provider, model and alibaba for native DeepSeek. Pass provider and model from list_models for a saved DSH route (optional profile), or set alibaba to true for Alibaba.",
       "command": "dsh",
       "responseFormat": "dsh",
       "model": "deepseek-flash",
@@ -38,17 +38,64 @@
       "promptVia": "stdin",
       "effortArgs": ["--patch", "{hubRoot}/dsh/effort/{effort}.patch.yml"],
       "efforts": ["low", "high", "max"],
-      "notes": "ACP workers select this model per session. Keep it in sync with the headless profile default and dsh/effort/*.patch.yml. One-shot dsh has no model flag, so omit modelArgs. dsh/headless.patch.yml enables the local credentials store for the key saved on the Models page (DeepSeek API)."
+      "dynamicRoutes": true,
+      "notes": "ACP workers select this model per session. Keep it in sync with the headless profile default and dsh/effort/*.patch.yml. One-shot dsh has no model flag, so omit modelArgs; a call with provider and model resolves a safe saved llm-pi-ai entry on every call and runs one-shot with generated hash-named patch layers. dsh/headless.patch.yml enables the local credentials store for the key saved on the Models page (DeepSeek API). The alibaba block is laid over this agent when a call passes alibaba: true (see src/dsh-route.js); that route never uses ACP workers.",
+      "alibaba": {
+        "model": "deepseek-v4.1-flash-1214",
+        "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:deepseek-v4.1-flash-1214}", "{effort}", "{mode}", "--json", "{session}", "-"],
+        "effortArgs": ["--patch", "{dshRoute:deepseek-v4.1-flash-1214:{effort}}"],
+        "efforts": ["low", "medium", "high", "max"]
+      }
+    },
+    "qwen": {
+      "enabled": true,
+      "title": "Qwen (Alibaba via dsh)",
+      "description": "Ask Qwen on Alibaba through dsh in headless mode. Omit model.",
+      "command": "dsh",
+      "responseFormat": "dsh",
+      "model": "qwen4-max",
+      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:qwen4-max}", "{effort}", "{mode}", "--json", "{session}", "-"],
+      "modeArgs": {
+        "edit": ["--permission-mode", "workspace-write"],
+        "read": ["--permission-mode", "read-only"]
+      },
+      "sessionArgs": ["--session-id", "{sessionId}"],
+      "promptVia": "stdin",
+      "effortArgs": ["--patch", "{dshRoute:qwen4-max:{effort}}"],
+      "efforts": ["low", "medium", "high", "max"],
+      "oneShot": true,
+      "defaultPanel": false,
+      "notes": "One-shot only, no ACP worker. dsh/alibaba.patch.yml adds the alibaba-deepseek provider; a generated patch layer (src/dsh-route.js) selects the model and effort. Left out of the default panel; name it in ask_panel agents to include it."
+    },
+    "glm": {
+      "enabled": true,
+      "title": "GLM (Alibaba via dsh)",
+      "description": "Ask GLM on Alibaba through dsh in headless mode. Omit model.",
+      "command": "dsh",
+      "responseFormat": "dsh",
+      "model": "glm-5.4",
+      "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:glm-5.4}", "{effort}", "{mode}", "--json", "{session}", "-"],
+      "modeArgs": {
+        "edit": ["--permission-mode", "workspace-write"],
+        "read": ["--permission-mode", "read-only"]
+      },
+      "sessionArgs": ["--session-id", "{sessionId}"],
+      "promptVia": "stdin",
+      "effortArgs": ["--patch", "{dshRoute:glm-5.4:{effort}}"],
+      "efforts": ["low", "medium", "high", "max"],
+      "oneShot": true,
+      "defaultPanel": false,
+      "notes": "One-shot only, no ACP worker. dsh/alibaba.patch.yml adds the alibaba-deepseek provider; a generated patch layer (src/dsh-route.js) selects the model and effort. Left out of the default panel; name it in ask_panel agents to include it."
     },
     "antigravity": {
       "enabled": true,
       "title": "Google Antigravity",
-      "description": "Ask Google Antigravity through agy using the Antigravity subscription quota. Choose a model ID and match effort to its suffix. Neon (default gemini-4-neon-low) supports gemini-4-neon-low, gemini-4-neon-medium, gemini-4-neon-high, gemini-4-neon-xhigh. Hydrogen supports gemini-4-hydrogen-low, gemini-4-hydrogen-medium, gemini-4-hydrogen-high, gemini-4-hydrogen-xhigh. Carbon supports gemini-4-carbon-low, gemini-4-carbon-medium, gemini-4-carbon-high.",
+      "description": "Ask Google Antigravity through agy using the Antigravity subscription quota. Match effort to the model suffix when present.",
       "command": "agy",
       "responseFormat": "agy",
       "args": ["{mode}", "--input-format", "stream-json", "--output-format", "stream-json", "{session}", "{model}", "{effort}"],
       "modeArgs": {
-        "edit": ["--mode", "accept-edits", "--sandbox", "--settings", "{agySettings:edit}"],
+        "edit": ["--mode", "accept-edits", "--settings", "{agySettings:edit}"],
         "read": ["--mode", "plan", "--settings", "{agySettings:read-only}"]
       },
       "sessionArgs": ["--conversation", "{sessionId}"],
@@ -59,15 +106,15 @@
       "promptVia": "stdin-json",
       "stdinJson": { "event": "user", "message": { "content": "{prompt}" } },
       "promptNote": {
-        "edit": "You can read files anywhere in the user's home folder except credential stores, and edit files in the workspace. Shell commands run without approval in your terminal sandbox, which can write only inside the workspace and temp folders. MCP tools other than agent-hub get_skills and the workspace lookup tools need approval you cannot get, so avoid them.",
-        "read": "You can read files anywhere in the user's home folder except credential stores. Shell commands, edits and MCP tools other than agent-hub get_skills and the workspace lookup tools are blocked here. Use the workspace lookup tools (find_files, find_symbol, hybrid_search, keyword_search, semantic_search, get_symbol_source, graph and lsp_lookup tools) and read targeted files by path."
+        "edit": "Turbo is on. Shell commands run with your account permissions and no terminal sandbox. Keep edits within the requested scope. Never access credentials. Use agent-hub lookup tools for targeted reads.",
+        "read": "Turbo is on for read-only research. File edits and shell commands are denied. Use read-only tools and targeted file reads. Never access credentials or make changes through MCP tools."
       },
-      "notes": "agy 1.5.27. The prompt goes over stdin as one stream-json message, so long prompts avoid the Windows command-line limit. `model` is the default; a call can pass another. List models with `agy models`; `agy usage` shows the quota left (Gemini and Claude/GPT have separate buckets)."
+      "notes": "agy 1.6.0. Both modes use agy's Turbo permission mode (toolPermission always-proceed): tools run without approval unless a deny rule matches, and edit mode passes no --sandbox. The prompt goes over stdin as one stream-json message, so long prompts avoid the Windows command-line limit. `model` is the default; a call can pass another. List models with `agy models`; `agy usage` shows the quota left (Gemini and Claude/GPT have separate buckets)."
     },
     "claude": {
       "enabled": true,
       "title": "Claude Code",
-      "description": "Ask Claude Code using the signed-in Claude plan. Set model to sonnet or opus for the latest version of each. Both accept effort low, medium, high, xhigh or max.",
+      "description": "Ask Claude Code using the signed-in Claude plan. Pass opus, sonnet, or a full model ID, or omit model for the CLI's default.",
       "command": "claude",
       "responseFormat": "claude",
       "args": ["-p", "{mode}", "--output-format", "stream-json", "--verbose", "{session}", "{model}", "{effort}"],
@@ -80,12 +127,12 @@
       "effortArgs": ["--effort", "{effort}"],
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "promptVia": "stdin",
-      "notes": "Claude Code CLI 2.1.346. Needs a one-time sign-in: run `claude auth login`. Without a model it uses the CLI's default."
+      "notes": "Claude Code CLI 2.1.346. Needs a one-time sign-in: run `claude auth login`. opus, sonnet and full model IDs pass through to the CLI unless mapped via modelAliases; without a model it uses the CLI's default."
     },
     "codex": {
       "enabled": true,
       "title": "OpenAI Codex",
-      "description": "Ask OpenAI Codex for a review, an explanation, or a workspace edit using the CLI's signed-in account. For GPT-6.3 Astra, set model to gpt-6.3-astra and effort to low, medium, high, xhigh or max.",
+      "description": "Ask OpenAI Codex for a review, an explanation, or a workspace edit using the CLI's signed-in account. Omit model for the CLI default.",
       "command": "codex",
       "responseFormat": "codex",
       "args": ["exec", "{mode}", "--json", "--skip-git-repo-check", "{model}", "{effort}", "{session}", "-"],

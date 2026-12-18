@@ -1,0 +1,24 @@
+# Extra patch layer agent-hub passes to `dsh --profile headless` for the Alibaba routes (ask_qwen, ask_glm and
+# ask_deepseek with alibaba: true). It adds the alibaba-deepseek provider to the llm-pi-ai plugin, matching the
+# provider in the DeepSeek Harness desktop app. DSH looks up ALIBABA_DEEPSEEK_API_KEY
+# in its local credential store first, then in the environment.
+# Native DeepSeek calls do not use this file. agent-hub adds a second, generated layer after it that selects the
+# model and effort (see src/dsh-route.js). Keep the models in step with ALIBABA_MODELS there.
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      alibaba-deepseek:
+        apiKeyEnv: ALIBABA_DEEPSEEK_API_KEY
+        api: openai-responses
+        baseURL: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+        models:
+          - id: qwen4-max
+            name: qwen4-max
+            reasoningEfforts: { low: low, medium: medium, high: high, max: max }
+          - id: glm-5.4
+            name: glm-5.4
+            reasoningEfforts: { low: low, medium: medium, high: high, max: max }
+          - id: deepseek-v4.1-flash-1214
+            name: deepseek-v4.1-flash-1214
+            reasoningEfforts: { low: low, medium: medium, high: high, max: max }

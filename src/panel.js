@@ -16,7 +16,7 @@ export function panelMembers(config, caller, requested) {
   const callable = new Map(callableAgents(config, caller));
   if (!requested?.length) {
     return [...callable]
-      .filter(([, agent]) => agent.provider !== "gemini" && supportsReadOnly(agent))
+      .filter(([, agent]) => agent.provider !== "gemini" && agent.defaultPanel !== false && supportsReadOnly(agent))
       .map(([name]) => ({ name }));
   }
   return [...new Set(requested)].map((name) => {

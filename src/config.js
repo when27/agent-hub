@@ -4,10 +4,16 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
+import { dshRoutePath, parseRoutePlaceholder } from "./dsh-route.js";
 import { realHome } from "./updater/platform.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
+
+/** Where generated DSH route patches live. Names are content hashes, never model or provider names. */
+export function dshPatchDir() {
+  return join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "dsh");
+}
 
 export function hubArgument(value, { helperEnv } = {}) {
   if (value === "{skillsMcp}") {
@@ -28,6 +34,12 @@ export function hubArgument(value, { helperEnv } = {}) {
     if (!agy) throw new Error(`Malformed agy settings placeholder "${value}". Use {agySettings:edit} or {agySettings:read-only}.`);
     return agySettingsPath(agy[1], { hubRoot: HUB_ROOT, outDir: join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "agy") });
   }
+  if (value.startsWith("{dshRoute")) {
+    // Fail closed: a typo would otherwise start dsh with no model layer and run its native default.
+    const route = parseRoutePlaceholder(value);
+    if (!route) throw new Error(`Malformed dsh route placeholder "${value}". Use {dshRoute:<model>} or {dshRoute:<model>:<effort>}.`);
+    return dshRoutePath(route.model, route.effort, dshPatchDir());
+  }
   return value.replaceAll("{hubRoot}", HUB_ROOT);
 }
 
@@ -35,6 +47,28 @@ export function hubArgument(value, { helperEnv } = {}) {
 export function effortArgs(agent, effort) {
   // hubArgument expands {hubRoot}, for agents that take effort as a file (DeepSeek's patch layers).
   return (agent.effortArgs || []).map((arg) => hubArgument(arg.replaceAll("{effort}", () => effort)));
+}
+
+/** The effort values a tool offers for this agent, or undefined when it has no effort setting. */
+export function effortOptions(agent) {
+  const own = (candidate) => Array.isArray(candidate.effortArgs) && candidate.effortArgs.length && candidate.args?.includes("{effort}") && Array.isArray(candidate.efforts)
+    ? candidate.efforts.filter((value) => typeof value === "string" && value) : [];
+  // The Alibaba route may take more levels than the native one; the runner checks the one in use.
+  const values = [...new Set([...own(agent), ...(agent.alibaba ? own({ ...agent, ...agent.alibaba }) : [])])];
+  return values.length ? values : undefined;
+}
+
+/** Model aliases from agents.config.json, e.g. { opus: { id: "claude-opus-5-5", name: "Opus 5.5" } }. Invalid entries are ignored. */
+export function modelAliasEntries(agent) {
+  const aliases = agent?.modelAliases;
+  if (!aliases || typeof aliases !== "object" || Array.isArray(aliases)) return [];
+  return Object.entries(aliases).flatMap(([alias, value]) => {
+    if (typeof alias !== "string" || !alias) return [];
+    const id = typeof value === "string" ? value : value?.id;
+    if (typeof id !== "string" || !id) return [];
+    const name = value && typeof value === "object" && typeof value.name === "string" && value.name ? value.name : undefined;
+    return [{ alias, id, name }];
+  });
 }
 
 export function loadConfig(path = process.env.AGENT_HUB_CONFIG || join(HUB_ROOT, "agents.config.json")) {

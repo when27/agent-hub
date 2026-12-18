@@ -7,11 +7,11 @@ import { agySettingsPath, expandAgySettings } from "./agy-settings.js";
 
 test("templates expand {home} and {hubRoot} in every string, with forward slashes", () => {
   const out = expandAgySettings(
-    { toolPermission: "proceed-in-sandbox", permissions: { allow: ["read_file({home})"], deny: ["read_file({hubRoot}/local)", "command"] }, n: 1 },
+    { toolPermission: "always-proceed", permissions: { allow: ["read_file({home})"], deny: ["read_file({hubRoot}/local)", "command"] }, n: 1 },
     { home: "C:\\Users\\me\\", hubRoot: "D:\\hub" },
   );
   assert.deepEqual(out, {
-    toolPermission: "proceed-in-sandbox",
+    toolPermission: "always-proceed",
     permissions: { allow: ["read_file(C:/Users/me)"], deny: ["read_file(D:/hub/local)", "command"] }, n: 1,
   });
 });
