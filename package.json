@@ -38,5 +38,8 @@
     "web-tree-sitter": "^0.25.10",
     "yaml": "2.9.1",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "adm-zip": "^0.6.1"
   }
 }

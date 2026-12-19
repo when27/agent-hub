@@ -2,6 +2,16 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### New
+
+- **Guide for a second machine.** The install guide explains how to [use the same setup on another machine](https://github.com/when27/agent-hub/blob/main/docs/install.md#use-the-same-setup-on-another-machine): what comes with the release, which keys and settings to enter again, and what not to copy.
+
+### Fixed
+
+- **Replaced a package with known vulnerabilities.** `adm-zip` is now 0.6.1. Only the install script of `onnxruntime-node` uses it, to unpack a download on 64-bit Linux. The installer and updater never run that script, but a plain `npm ci` in a source checkout can. There, pull and run `npm ci` again.
+
 ## 0.5.1 (2026-12-18)
 
 ### New

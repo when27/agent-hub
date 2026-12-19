@@ -110,6 +110,48 @@ runtime; the terminal command then runs that Node.
 - Optionally add meaning search: choose **Include meaning search** in the manager, or run
   `~/.agent-hub/bin/agent-hub install --component embeddings`.
 
+## Use the same setup on another machine
+
+Most of a setup comes with the release: the agents, the [helper job table](configuration.md#helper-jobs), read-only rules
+and prompt notes. Only a few things are yours, and you set those up again by hand. You never need to push them to Git.
+
+1. **Install Agent Hub** on the new machine as described above. Pick the same agents, and the folder that holds your
+   projects there. The version should be the same or newer.
+2. **Sign in and enter your keys again.** They are not part of the release, so never put them in a file you share.
+
+   | For | On the new machine |
+   | --- | --- |
+   | Claude, Codex, Antigravity | Sign in as in [After installing](#after-installing) |
+   | DeepSeek | Save the key on the DeepSeek Harness Models page |
+   | Alibaba (`ask_qwen`, `ask_glm`, `alibaba: true`) | Save the key for the `alibaba-deepseek` provider in DeepSeek Harness, or set `ALIBABA_DEEPSEEK_API_KEY` in the environment that starts the hub. The shipped jobs `implement` and `small-edit` need it |
+   | Other models saved in DeepSeek Harness | Add the provider and its models there again |
+   | Gemini reader | Run the `gemini` component and fill in `local/.env` as in [After installing](#after-installing) |
+
+3. **Repeat your own settings.** On the old machine, compare your `agents.config.json` with the one of the same release;
+   in a checkout, `git diff agents.config.json` shows just your changes. Type those lines into the file on the new
+   machine: `~/.agent-hub/app/agents.config.json`, or the one in your checkout. Don't copy the whole file between
+   different versions, because you would lose newer settings. For example, to let Antigravity helpers hand
+   [broad searches](configuration.md#sub-helper-searches) to a cheaper model, add one line:
+
+   ```json
+   "antigravity": {
+     "subHelper": { "model": "gemini-helium-low", "effort": "low" },
+   ```
+
+   Do the same with skills you added or changed in `skills/`, rules you added to `agy/*.settings.json`, and your own text
+   in the [global instruction files](development.md#4-install-shared-skill-instructions) of your agents.
+4. **Turn on optional parts** you use: meaning search, as in [After installing](#after-installing).
+5. **Restart the agent apps**, then check. `agent-hub doctor` and `agent-hub list` cost nothing; the second shows which
+   agents can be called. Ask your main agent to run `list_agents`: it shows the job table, agents that can hand over
+   searches, and any setting that was left out because of a mistake.
+
+Don't copy `local/`, `logs/`, `run/` or `locks/`. They hold keys, generated files and state of the old machine. Project
+indexes belong to a folder path, so let the new machine build its own.
+
+An installed copy keeps your edited `agents.config.json` when it updates. In a source checkout, `agent-hub update` leaves
+a changed tree alone, so there it is better to keep your settings in a file of your own and point
+[`AGENT_HUB_CONFIG`](configuration.md) at it.
+
 ## What is tested
 
 [GitHub Actions](https://github.com/when27/agent-hub/actions/workflows/manager.yml) runs the offline tests and a full install

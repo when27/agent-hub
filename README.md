@@ -68,7 +68,8 @@ A setup page opens in your browser. Pick your agents and your projects folder an
 
 The app isn't signed, so you may get a security warning. On Windows, click **More info**, then **Run anyway**. If Smart App
 Control blocks it, use the PowerShell command instead. The [install guide](docs/install.md) covers the other warnings,
-how to check your download and where the files go.
+how to check your download, where the files go and how to
+[use the same setup on another machine](docs/install.md#use-the-same-setup-on-another-machine).
 
 To run it from source, see [Running Agent Hub from source](docs/development.md).
 
@@ -80,7 +81,8 @@ Chat with your main agent as usual and say who should help:
 - "Have Claude review `src/locks.js`, read-only."
 - "Get a panel's opinion on this design."
 
-You choose the helper; the hub never picks one for you. You can also name a model or effort level, see
+The helper you name is the one that runs. If you ask for a helper without naming one, your agent can pick from the
+[helper job table](docs/configuration.md#helper-jobs). You can also name a model or effort level, see
 [model and effort values](docs/agents.md#model-and-effort-values).
 
 The first time you work in a project, your agent asks whether to index it for search. The index stays on your computer.
