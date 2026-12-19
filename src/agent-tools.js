@@ -1,16 +1,60 @@
 import { randomUUID } from "node:crypto";
+import { setMaxListeners } from "node:events";
 import { z } from "zod";
-import { callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError } from "./config.js";
+import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError } from "./config.js";
 import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
 import { formatModelCatalog, listModels } from "./models.js";
-import { WorkerPool, callSignal, killAllChildren, onShutdown } from "./workers.js";
-import { askPanel, formatPanel, panelMembers } from "./panel.js";
+import { WorkerPool, killAllChildren, onShutdown } from "./workers.js";
+import {
+  MAX_ANTIGRAVITY_RPC_SEC,
+  createJobRegistry,
+  defaultWaitSec,
+  defaultYieldAfterSec,
+  formatCancelResult,
+  formatStatusResult,
+  formatWaitResult,
+  formatYieldedJob,
+  resolveWaitMs,
+  resolveYieldMs,
+} from "./async-jobs.js";
+import { askBlindBillboard, askPanel, formatBlindBillboardStatus, formatPanel, panelMembers } from "./panel.js";
 import { agentStatus, panelStatus, startProgress } from "./progress.js";
 import { helperJobsError, helperJobsGuide } from "./helper-jobs.js";
 import { subHelperError, subHelperNote } from "./sub-helper.js";
 import { ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
+import { readSettings, saveSettings } from "./harness-hub/settings.js";
+import { PRESET_ROLE_SETTING_MAP, presetOverridesFromSettings } from "./pipeline/presets.js";
+import {
+  BILLBOARD_SLOTS,
+  PRESETS,
+  PRESET_IDS,
+  SEVERITIES,
+  VERDICT_DECISIONS,
+  acquireFolderLock,
+  compileRun,
+  formatPresetGuide,
+  getPreset,
+  getRunStatus,
+  heartbeatFolderLock,
+  initRun,
+  listRuns,
+  normalizePreset,
+  normalizeRoleOverride,
+  readBillboardContext,
+  readBillboardNotes,
+  readLocks,
+  registerProjectRoot,
+  releaseFolderLock,
+  resolvePreset,
+  resolveRunDir,
+  roleOverrideError,
+  startPatchCycle,
+  submitBillboardNote,
+  submitFinalVerdict,
+  submitWorkerReport,
+} from "./pipeline/index.js";
 
 import { skillNames } from "./skill-server.js";
 
@@ -61,6 +105,23 @@ export function callOrigin(caller, extra, env = process.env, parentPid = process
 
 const roleField = z.enum(ROLES).optional().describe("Label only.");
 
+const PIPELINE_ROLE_PARAMS = [
+  ["worker", "worker"],
+  ["reader", "reader"],
+  ["auditor", "auditor"],
+  ["architect", "architect"],
+  ["orchestrator", "orchestrator"],
+  ["compiler", "compiler"],
+  ["billboard_glm", "billboardGlm"],
+  ["billboard_qwen", "billboardQwen"],
+  ["billboard_opus", "billboardOpus"],
+  ["billboard_neon", "billboardNeon"],
+];
+
+function presetRoleSettings(settings) {
+  return Object.fromEntries(Object.values(PRESET_ROLE_SETTING_MAP).map((key) => [key, settings?.[key] ?? null]));
+}
+
 export function registerAgentTools(server) {
   const config = loadConfig();
   // Separate MCP clients, but preserve the parent conversation on nested calls.
@@ -75,8 +136,14 @@ export function registerAgentTools(server) {
   const reader = new GeminiReader();
   // Aborted on shutdown, so panels stop starting members and running calls stop their helpers.
   const stopping = new AbortController();
+  try { setMaxListeners(0, stopping.signal); } catch { /* older Node fallback */ }
+  const jobRegistry = createJobRegistry({ stoppingSignal: stopping.signal });
+  const defaultYieldSec = defaultYieldAfterSec(caller);
+  const waitSecDefault = defaultWaitSec(caller);
+  const maxRpcSec = caller === "antigravity" ? MAX_ANTIGRAVITY_RPC_SEC : null;
   const shutdown = onShutdown(() => {
     stopping.abort();
+    jobRegistry.close();
     reader.close();
     pool?.close(); // stdin EOF now, forced tree kill after a grace period
     // One-shot helpers may be mid-edit; with the hub gone their folder lock would be cleared while
@@ -85,6 +152,21 @@ export function registerAgentTools(server) {
   });
 
   const skills = skillNames.describe("Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.");
+  const backgroundField = z
+    .boolean()
+    .optional()
+    .describe("If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.");
+  const yieldAfterField = z
+    .number()
+    .int()
+    .positive()
+    .max(3600)
+    .optional()
+    .describe(
+      defaultYieldSec
+        ? `Yield a background job_id if still running after this many seconds so the host MCP client does not time out (default ${defaultYieldSec}s${maxRpcSec ? `, clamped to ${maxRpcSec}s` : ""} for ${caller}).`
+        : "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+    );
 
   server.registerTool(
     "list_agents",
@@ -104,8 +186,17 @@ export function registerAgentTools(server) {
         const subHelper = subHelperNote(agent, name);
         return `- ${name} (${agent.title || name}): ${status}${subHelper ? `; ${subHelper}` : ""}`;
       });
-      if (currentDepth() === 0) lines.push("- ask_panel: ask several of these at once, read-only, answers side by side");
+      if (currentDepth() === 0) {
+        lines.push("- ask_panel: ask several of these at once, read-only, answers side by side (or blind_billboard for High preset)");
+        lines.push("- pipeline: operation presets (low/medium/high) and High DevOps pipeline locks, diff gate, blind billboard and verdict");
+      }
+      lines.push("- wait_jobs: long-poll, inspect, or cancel backgrounded or auto-yielded ask_* and ask_panel jobs");
       lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${config.maxDepth}.`);
+      const savedSettings = readSettings(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
+      if (savedSettings.preset) {
+        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings));
+        if (presetGuide) lines.push("", `[agent-hub operation preset] ${presetGuide}`);
+      }
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
       const subHelperProblems = Object.entries(config.agents)
         .map(([name, agent]) => subHelperError(agent, name))
@@ -195,6 +286,8 @@ export function registerAgentTools(server) {
             .optional()
             .describe("Continue an earlier session with this agent, if it supports sessions.") }),
           timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up after this many seconds."),
+          background: backgroundField,
+          yield_after_sec: yieldAfterField,
           ...(api ? { model: z.enum(ALLOWED_MODELS).optional().describe(`Default ${agent.model}`) } : dynamic
             ? {
                 provider: z.string()
@@ -236,36 +329,55 @@ export function registerAgentTools(server) {
         },
         annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
       },
-      async ({ prompt, skills, cwd, fresh, session_id, model, effort, alibaba, provider, profile, timeout_sec, read_only, role }, extra) => {
+      async ({ prompt, skills, cwd, fresh, session_id, model, effort, alibaba, provider, profile, timeout_sec, background, yield_after_sec, read_only, role }, extra) => {
         const activity = { started: Date.now() };
-        const stopProgress = startProgress(extra, () => agentStatus(name, activity, { cli: !api }));
+        const describe = () => agentStatus(name, activity, { cli: !api });
+        const stopProgress = startProgress(extra, describe);
         const origin = callOrigin(caller, extra);
+        const yieldMs = resolveYieldMs({ background, yieldAfterSec: yield_after_sec, defaultYieldSec, maxYieldSec: maxRpcSec });
         try {
-          const answer = await askAgent(config, name, {
-            prompt,
-            skills,
-            cwd,
-            scope,
-            fresh,
-            sessionId: session_id,
-            model,
-            effort,
-            alibaba,
-            provider,
-            profile,
-            timeoutSec: timeout_sec,
-            readOnly: read_only,
-            role,
-            origin,
-            activity,
-            pool,
-            reader,
-            signal: callSignal(stopping.signal, extra),
+          const outcome = await jobRegistry.startAndAwait({
+            label: `ask_${name}`,
+            describeStatus: describe,
+            yieldMs,
+            requestSignal: extra?.signal,
+            run: async (signal) => {
+              try {
+                const answer = await askAgent(config, name, {
+                  prompt,
+                  skills,
+                  cwd,
+                  scope,
+                  fresh,
+                  sessionId: session_id,
+                  model,
+                  effort,
+                  alibaba,
+                  provider,
+                  profile,
+                  timeoutSec: timeout_sec,
+                  readOnly: read_only,
+                  role,
+                  origin,
+                  activity,
+                  pool,
+                  reader,
+                  signal,
+                });
+                return { isError: false, text: answer || `(${name} returned no output)` };
+              } catch (err) {
+                const prefix = err instanceof HubRefusal ? "" : `agent-hub could not get an answer from ${name}: `;
+                return { isError: true, text: prefix + err.message };
+              }
+            },
           });
-          return { content: [{ type: "text", text: answer || `(${name} returned no output)` }] };
-        } catch (err) {
-          const prefix = err instanceof HubRefusal ? "" : `agent-hub could not get an answer from ${name}: `;
-          return { isError: true, content: [{ type: "text", text: prefix + err.message }] };
+          if (outcome.yielded) {
+            return { content: [{ type: "text", text: formatYieldedJob(outcome.job) }] };
+          }
+          return {
+            ...(outcome.result.isError && { isError: true }),
+            content: [{ type: "text", text: outcome.result.text }],
+          };
         } finally {
           stopProgress();
         }
@@ -295,27 +407,382 @@ export function registerAgentTools(server) {
           cwd: z.string().optional().describe("Absolute path of the folder the agents should look at. Defaults to the hub's working folder."),
           fresh: z.boolean().optional().describe("Start new conversations instead of resuming each member's recent read-only one."),
           timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up on a member after this many seconds."),
+          background: backgroundField,
+          yield_after_sec: yieldAfterField,
           role: roleField,
+          blind_billboard: z.boolean().optional().describe("Run the High-preset 4-family Blind Billboard (GLM-5.4, Qwen4-Max, Opus 5.5 xhigh, Neon high) into run_id without revealing notes until all 4 lock."),
+          run_id: z.string().optional().describe("Pipeline run ID under temporary/ (e.g. run_01) when blind_billboard is true."),
         },
-        annotations: { openWorldHint: true, readOnlyHint: true },
+        annotations: { openWorldHint: true, readOnlyHint: false },
       },
-      async ({ prompt, agents, skills, cwd, fresh, timeout_sec, role }, extra) => {
+      async ({ prompt, agents, skills, cwd, fresh, timeout_sec, background, yield_after_sec, role, blind_billboard, run_id }, extra) => {
         const activity = {};
-        const stopProgress = startProgress(extra, () => panelStatus(activity));
+        const describe = () => panelStatus(activity);
+        const stopProgress = startProgress(extra, describe);
         const origin = callOrigin(caller, extra);
+        const yieldMs = resolveYieldMs({ background, yieldAfterSec: yield_after_sec, defaultYieldSec, maxYieldSec: maxRpcSec });
         try {
-          const results = await askPanel(config, {
-            prompt, agents, skills, cwd, scope, fresh, timeoutSec: timeout_sec, pool, reader, caller, activity,
-            role, origin,
-            signal: callSignal(stopping.signal, extra),
+          const outcome = await jobRegistry.startAndAwait({
+            label: blind_billboard ? "ask_panel_billboard" : "ask_panel",
+            describeStatus: describe,
+            yieldMs,
+            requestSignal: extra?.signal,
+            run: async (signal) => {
+              try {
+                if (blind_billboard) {
+                  if (inheritedReadOnly()) {
+                    throw new HubRefusal("Blind billboard panels write run state and cannot run in a read-only connection.");
+                  }
+                  const report = await askBlindBillboard(config, {
+                    projectRoot: cwd || process.cwd(),
+                    runId: run_id,
+                    prompt,
+                    skills,
+                    fresh,
+                    timeoutSec: timeout_sec,
+                    pool,
+                    reader,
+                    caller,
+                    activity,
+                    role: role ?? "auditor",
+                    origin,
+                    signal,
+                  });
+                  const failed = report.attemptedCount > 0 && report.newlyLockedCount === 0 && !report.unlocked;
+                  return { isError: failed, text: formatBlindBillboardStatus(report) };
+                }
+                const results = await askPanel(config, {
+                  prompt, agents, skills, cwd, scope, fresh, timeoutSec: timeout_sec, pool, reader, caller, activity,
+                  role, origin, signal,
+                });
+                const text = formatPanel(results);
+                return { isError: results.every((r) => r.answer === undefined), text };
+              } catch (err) {
+                const prefix = err instanceof HubRefusal ? "" : "agent-hub could not run the panel: ";
+                return { isError: true, text: prefix + err.message };
+              }
+            },
           });
-          const text = formatPanel(results);
-          return { ...(results.every((r) => r.answer === undefined) && { isError: true }), content: [{ type: "text", text }] };
-        } catch (err) {
-          const prefix = err instanceof HubRefusal ? "" : "agent-hub could not run the panel: ";
-          return { isError: true, content: [{ type: "text", text: prefix + err.message }] };
+          if (outcome.yielded) {
+            return { content: [{ type: "text", text: formatYieldedJob(outcome.job) }] };
+          }
+          return {
+            ...(outcome.result.isError && { isError: true }),
+            content: [{ type: "text", text: outcome.result.text }],
+          };
         } finally {
           stopProgress();
+        }
+      },
+    );
+  }
+
+  server.registerTool(
+    "wait_jobs",
+    {
+      title: "Wait for or manage background hub jobs",
+      description:
+        "Long-poll, inspect status, or cancel backgrounded or auto-yielded ask_* and ask_panel jobs in this connection. " +
+        "Returns immediately when matching jobs finish (up to wait_sec). Waiting on a single finished job returns its output directly.",
+      inputSchema: {
+        job_ids: z.array(z.string().min(1)).optional().describe("Specific job IDs to target. Omit to target all running or unretrieved jobs."),
+        action: z.enum(["wait", "status", "cancel"]).optional().describe('What to do: "wait" (default, long-poll until done), "status" (non-blocking summary), or "cancel" (stop running jobs).'),
+        mode: z.enum(["any", "all"]).optional().describe('For action "wait": return as soon as "any" target finishes (default) or wait until "all" finish.'),
+        wait_sec: z.number().int().positive().max(3600).optional().describe(`Maximum seconds to wait before returning running status again (default ${waitSecDefault}s).`),
+      },
+      annotations: { readOnlyHint: false },
+    },
+    async ({ job_ids, action = "wait", mode = "any", wait_sec }, extra) => {
+      if (action === "status") {
+        const formatted = formatStatusResult(jobRegistry.listStatus({ jobIds: job_ids }));
+        return { ...(formatted.isError && { isError: true }), content: [{ type: "text", text: formatted.text }] };
+      }
+      if (action === "cancel") {
+        const formatted = formatCancelResult(await jobRegistry.cancelJobs({ jobIds: job_ids }));
+        return { ...(formatted.isError && { isError: true }), content: [{ type: "text", text: formatted.text }] };
+      }
+      const stopProgress = startProgress(extra, () => jobRegistry.describeWaitProgress(job_ids));
+      try {
+        const waitMs = resolveWaitMs({ waitSec: wait_sec, defaultSec: waitSecDefault, maxWaitSec: maxRpcSec });
+        const res = await jobRegistry.waitJobs({
+          jobIds: job_ids,
+          mode,
+          waitMs,
+          requestSignal: extra?.signal,
+        });
+        const formatted = formatWaitResult({ ...res, requestedIds: job_ids });
+        return { ...(formatted.isError && { isError: true }), content: [{ type: "text", text: formatted.text }] };
+      } finally {
+        stopProgress();
+      }
+    },
+  );
+
+  // Operation presets and High single-branch multi-model DevOps pipeline controller (depth 0 only).
+  if (currentDepth() === 0) {
+    const pipelineFinding = z.object({
+      location: z.string().min(1),
+      issue: z.string().min(1),
+      severity: z.enum(SEVERITIES),
+      evidence: z.string().min(1),
+    });
+    const pipelineDecision = z.object({
+      id: z.string().optional(),
+      sourceSlot: z.enum(BILLBOARD_SLOTS).optional(),
+      location: z.string().optional(),
+      severity: z.enum(SEVERITIES).optional(),
+      decision: z.enum(VERDICT_DECISIONS),
+      rationale: z.string().optional(),
+      hasEvidence: z.boolean().optional(),
+    });
+    const pipelineAssignment = z.object({
+      workerId: z.string().min(1),
+      paths: z.array(z.string().min(1)).min(1),
+      task: z.string().optional(),
+      owner: z.string().optional(),
+    });
+    const roleOverrideSchema = z.union([
+      z.enum(["default", "none"]),
+      z.object({
+        agent: z.string().min(1),
+        model: z.string().optional(),
+        effort: z.string().optional(),
+        alibaba: z.boolean().optional(),
+        provider: z.string().optional(),
+        profile: z.enum(["desktop", "headless"]).optional(),
+        label: z.string().optional(),
+      }).strict(),
+    ]);
+    const READ_ONLY_PIPELINE_ACTIONS = new Set(["preset_info", "status", "list", "lock_list", "billboard_context", "read_billboard"]);
+    server.registerTool(
+      "pipeline",
+      {
+        title: "Operation presets and DevOps pipeline",
+        description:
+          "Manage operation presets (low/medium/high, unset by default) and the High single-branch DevOps pipeline under temporary/: " +
+          "non-overlapping folder locks with TTL/heartbeat, worker reports, safe-git combined.diff gate, 4-family blind billboard " +
+          "(blocked until all 4 lock), Opus verdict reconciliation, and hard 2-cycle patch cap.",
+        inputSchema: {
+          action: z.enum([
+            "preset_info", "set_preset", "init", "status", "list",
+            "lock_acquire", "lock_heartbeat", "lock_release", "lock_list",
+            "submit_report", "compile", "billboard_context", "submit_note",
+            "read_billboard", "submit_verdict", "start_patch_cycle",
+          ]).describe("Pipeline or preset action to run."),
+          cwd: z.string().optional().describe("Absolute project root folder. Defaults to the hub's working folder."),
+          preset: z.enum([...PRESET_IDS, "none"]).optional().describe("Preset name for preset_info, set_preset, or init."),
+          worker: roleOverrideSchema.optional().describe('Preferred worker model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'),
+          reader: roleOverrideSchema.optional().describe('Preferred reader model override for set_preset, or "default" to reset.'),
+          auditor: roleOverrideSchema.optional().describe('Preferred auditor model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'),
+          architect: roleOverrideSchema.optional().describe('Preferred architect/planner model override for set_preset, or "default" to reset.'),
+          orchestrator: roleOverrideSchema.optional().describe('Preferred High orchestrator model override for set_preset, or "default" to reset.'),
+          compiler: roleOverrideSchema.optional().describe('Preferred High compiler/gate model override for set_preset, or "default" to reset.'),
+          billboard_glm: roleOverrideSchema.optional().describe('High Blind Billboard GLM slot model override for set_preset, or "default" to reset.'),
+          billboard_qwen: roleOverrideSchema.optional().describe('High Blind Billboard Qwen slot model override for set_preset, or "default" to reset.'),
+          billboard_opus: roleOverrideSchema.optional().describe('High Blind Billboard Opus slot model override for set_preset, or "default" to reset.'),
+          billboard_neon: roleOverrideSchema.optional().describe('High Blind Billboard Neon slot model override for set_preset, or "default" to reset.'),
+          run_id: z.string().optional().describe("Run ID under temporary/ (e.g. run_01). Auto-assigned by init if omitted."),
+          task_spec: z.string().optional().describe("Master task spec Markdown for init."),
+          assignments: z.array(pipelineAssignment).optional().describe("Worker folder ownership assignments for init."),
+          worker_id: z.string().optional().describe("Worker ID (worker_01..worker_06) for locks or reports."),
+          owner: z.string().optional().describe("Optional lock owner label."),
+          paths: z.array(z.string().min(1)).optional().describe("Relative non-overlapping paths for lock_acquire."),
+          ttl_ms: z.number().int().positive().optional().describe("Lock TTL in milliseconds (stale-lock timeout)."),
+          files_touched: z.array(z.string()).optional().describe("Files modified by the worker for submit_report."),
+          requirements_met: z.array(z.string()).optional().describe("Requirements completed for submit_report."),
+          requirements_skipped: z.array(z.string()).optional().describe("Requirements skipped for submit_report."),
+          commands: z.array(z.object({ command: z.string(), exitCode: z.number().int().optional(), note: z.string().optional() })).optional().describe("Commands run with exit codes for submit_report."),
+          assumptions: z.array(z.string()).optional().describe("Known assumptions for submit_report."),
+          notes: z.string().optional().describe("Extra notes for submit_report."),
+          release_lock: z.boolean().optional().describe("Release worker folder lock on submit_report (default true)."),
+          compiled_brief: z.string().optional().describe("Helium compiled_brief.md content for compile."),
+          test_output: z.string().optional().describe("Test/typecheck output summary for compile."),
+          discrepancies: z.array(z.string()).optional().describe("Worker claim vs diff discrepancies flagged by Helium."),
+          base_ref: z.string().optional().describe("Git base ref for compile (default HEAD). Raw combined.diff is always captured via safe-git."),
+          slot: z.enum(BILLBOARD_SLOTS).optional().describe("Blind billboard slot: glm, qwen, neon, or opus."),
+          model: z.string().optional().describe("Reviewer model label for submit_note."),
+          summary: z.string().optional().describe("Summary for submit_note or submit_verdict."),
+          findings: z.array(pipelineFinding).optional().describe("Evidence-gated findings for submit_note."),
+          decisions: z.array(pipelineDecision).optional().describe("Reconciliation decisions (accept/reject/defer) for submit_verdict."),
+          approve_push: z.boolean().optional().describe("Clear final push in submit_verdict (refused if accepted blockers remain)."),
+          reason: z.string().optional().describe("Reason for start_patch_cycle."),
+          blockers: z.array(z.string()).optional().describe("Remaining blocking issues for start_patch_cycle / escalation."),
+        },
+      },
+      async (args) => {
+        const stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+        const root = args.cwd || process.cwd();
+        const needRunDir = () => {
+          if (!args.run_id) throw new HubRefusal("Pass run_id (e.g. run_01).");
+          return resolveRunDir(root, args.run_id);
+        };
+        try {
+          if (inheritedReadOnly() && !READ_ONLY_PIPELINE_ACTIONS.has(args.action)) {
+            throw new HubRefusal(`pipeline action "${args.action}" writes state and cannot run in a read-only connection.`);
+          }
+          let payload;
+          switch (args.action) {
+            case "preset_info": {
+              const saved = readSettings(stateDir);
+              const active = saved.preset ?? null;
+              const overrides = presetOverridesFromSettings(saved);
+              const roleSettings = presetRoleSettings(saved);
+              if (args.preset && args.preset !== "none") {
+                payload = {
+                  active,
+                  ...roleSettings,
+                  preset: resolvePreset(args.preset, overrides),
+                  guide: formatPresetGuide(args.preset, overrides),
+                };
+              } else {
+                payload = {
+                  active,
+                  ...roleSettings,
+                  resolvedPreset: active ? resolvePreset(active, overrides) : null,
+                  guide: active ? formatPresetGuide(active, overrides) : null,
+                  presets: PRESETS,
+                };
+              }
+              break;
+            }
+            case "set_preset": {
+              if (args.preset === undefined && PIPELINE_ROLE_PARAMS.every(([param]) => args[param] === undefined)) {
+                throw new HubRefusal('Pass preset ("low", "medium", "high", or "none") and/or role overrides.');
+              }
+              const patch = {};
+              if (args.preset !== undefined) {
+                const normalized = normalizePreset(args.preset);
+                if (normalized === undefined) throw new HubRefusal("preset must be low, medium, high, or none.");
+                patch.preset = normalized;
+              }
+              for (const [param, role] of PIPELINE_ROLE_PARAMS) {
+                const supplied = args[param];
+                if (supplied === undefined) continue;
+                const raw = supplied === "default" || supplied === "none" ? null : supplied;
+                const err = roleOverrideError(raw, param);
+                if (err) throw new HubRefusal(err);
+                patch[PRESET_ROLE_SETTING_MAP[role]] = normalizeRoleOverride(raw);
+              }
+              const saved = saveSettings(stateDir, patch);
+              const overrides = presetOverridesFromSettings(saved);
+              payload = {
+                preset: saved.preset,
+                ...presetRoleSettings(saved),
+                resolvedPreset: saved.preset ? resolvePreset(saved.preset, overrides) : null,
+                guide: saved.preset ? formatPresetGuide(saved.preset, overrides) : null,
+              };
+              break;
+            }
+            case "init": {
+              if (args.preset === "none") throw new HubRefusal('Choose preset "low", "medium", or "high" to initialize a run.');
+              const chosenPreset = args.preset ?? readSettings(stateDir).preset;
+              if (!chosenPreset) {
+                throw new HubRefusal('No active preset is set. Pass preset ("low", "medium", or "high") or call set_preset first.');
+              }
+              payload = initRun(root, {
+                runId: args.run_id,
+                preset: chosenPreset,
+                taskSpec: args.task_spec,
+                assignments: args.assignments ?? [],
+                lockTtlMs: args.ttl_ms,
+              });
+              try { registerProjectRoot(stateDir, root); } catch { /* discovery hint is best-effort */ }
+              break;
+            }
+            case "status": {
+              if (!args.run_id) throw new HubRefusal("Pass run_id for status.");
+              payload = getRunStatus(root, args.run_id);
+              break;
+            }
+            case "list": {
+              payload = { runs: listRuns(root) };
+              break;
+            }
+            case "lock_acquire": {
+              payload = acquireFolderLock(needRunDir(), {
+                workerId: args.worker_id,
+                paths: args.paths,
+                owner: args.owner ?? "",
+                ...(args.ttl_ms !== undefined && { ttlMs: args.ttl_ms }),
+              });
+              break;
+            }
+            case "lock_heartbeat": {
+              payload = heartbeatFolderLock(needRunDir(), {
+                workerId: args.worker_id,
+                ...(args.ttl_ms !== undefined && { ttlMs: args.ttl_ms }),
+              });
+              break;
+            }
+            case "lock_release": {
+              payload = releaseFolderLock(needRunDir(), { workerId: args.worker_id });
+              break;
+            }
+            case "lock_list": {
+              payload = readLocks(needRunDir());
+              break;
+            }
+            case "submit_report": {
+              if (!args.run_id) throw new HubRefusal("Pass run_id for submit_report.");
+              payload = submitWorkerReport(root, args.run_id, {
+                workerId: args.worker_id,
+                filesTouched: args.files_touched ?? [],
+                requirementsMet: args.requirements_met ?? [],
+                requirementsSkipped: args.requirements_skipped ?? [],
+                commands: args.commands ?? [],
+                assumptions: args.assumptions ?? [],
+                notes: args.notes ?? "",
+                releaseLock: args.release_lock ?? true,
+              });
+              break;
+            }
+            case "compile": {
+              if (!args.run_id) throw new HubRefusal("Pass run_id for compile.");
+              payload = await compileRun(root, args.run_id, {
+                compiledBrief: args.compiled_brief,
+                testOutput: args.test_output ?? "",
+                discrepancies: args.discrepancies ?? [],
+                baseRef: args.base_ref ?? "HEAD",
+              });
+              try { registerProjectRoot(stateDir, root); } catch { /* discovery hint is best-effort */ }
+              break;
+            }
+            case "billboard_context": {
+              payload = readBillboardContext(needRunDir());
+              break;
+            }
+            case "submit_note": {
+              payload = submitBillboardNote(needRunDir(), {
+                slot: args.slot,
+                model: args.model ?? "",
+                summary: args.summary ?? "",
+                findings: args.findings ?? [],
+              });
+              break;
+            }
+            case "read_billboard": {
+              payload = readBillboardNotes(needRunDir());
+              break;
+            }
+            case "submit_verdict": {
+              payload = submitFinalVerdict(needRunDir(), {
+                summary: args.summary ?? "",
+                decisions: args.decisions ?? [],
+                approvePush: Boolean(args.approve_push),
+              });
+              break;
+            }
+            case "start_patch_cycle": {
+              payload = startPatchCycle(needRunDir(), {
+                reason: args.reason ?? "",
+                blockers: args.blockers ?? [],
+              });
+              break;
+            }
+          }
+          return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+        } catch (err) {
+          return { isError: true, content: [{ type: "text", text: err?.message || String(err) }] };
         }
       },
     );

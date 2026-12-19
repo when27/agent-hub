@@ -204,9 +204,14 @@ test("every response has the security headers; wrong Host and unknown routes are
   assert.equal((await fetch(`${ctx.base}/settings`, { method: "POST" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/clear`, { method: "POST" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/changelog`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/pipeline`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/models`)).status, 403);
   assert.equal((await fetch(`${ctx.base}/feed`, { method: "GET" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/session`, { method: "GET" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/show`, { method: "GET" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/update`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/update`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/restart`, { method: "POST" })).status, 403);
   const wrongMethod = await rawRequest(ctx.port, { method: "PUT", path: "/", headers: { Host: ctx.host } });
   assert.equal(wrongMethod.status, 403);
 });
@@ -349,6 +354,10 @@ test("stream hello and snapshots; feed v2 calls match chats; origin and transcri
     settings: {
       open: "prompt", reopen: "new-chat", theme: "system", show: "task",
       closeWithHarnesses: true, alwaysOnTop: false, minimap: true,
+      preset: null,
+      presetWorker: null, presetReader: null, presetAuditor: null,
+      presetOrchestrator: null, presetArchitect: null, presetCompiler: null,
+      presetBillboardGlm: null, presetBillboardQwen: null, presetBillboardOpus: null, presetBillboardNeon: null,
     },
     canPin: true,
   });
@@ -908,4 +917,470 @@ test("a request still arriving when the window closes is refused instead of gett
   });
   assert.equal(response, 410);
   assert.equal(ctx.hubWindow.runningCount(), 1, "only the earlier call exists, the late one was not taken");
+});
+
+test("preset setting defaults to null, validates choices, and /pipeline returns sanitized runs without leaking blind notes", async (t) => {
+  const { initRun, compileRun } = await import("../pipeline/run.js");
+  const { submitBillboardNote } = await import("../pipeline/billboard.js");
+  const projectDir = mkdtempSync(join(tmpdir(), "hub-pipeline-proj-"));
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+
+  initRun(projectDir, {
+    runId: "run_01",
+    preset: "high",
+    taskSpec: "Build feature X",
+    assignments: [{ workerId: "worker_01", paths: ["src/a"], task: "Task A" }],
+  });
+  await compileRun(projectDir, "run_01", {
+    compiledBrief: "Compiled brief",
+    diffText: "diff --git a/src/a.js b/src/a.js\n+export const x = 1;\n",
+  });
+  submitBillboardNote(join(projectDir, "temporary", "run_01"), {
+    slot: "glm",
+    model: "glm-5.4",
+    summary: "SECRET_BLIND_NOTE_TEXT",
+    findings: [{
+      location: "src/a.js:1",
+      issue: "SECRET_FINDING_ISSUE",
+      severity: "minor",
+      evidence: "Calling x without guard throws ReferenceError on startup.",
+    }],
+  });
+
+  const ctx = await withCookie(t, { projectRoots: [projectDir] });
+  assert.equal(ctx.hubWindow.settings().preset, null);
+
+  const badPreset = await fetch(`${ctx.base}/settings`, {
+    method: "POST",
+    headers: { Cookie: ctx.cookie, Origin: ctx.base, "Content-Type": "application/json" },
+    body: JSON.stringify({ preset: "ultra" }),
+  });
+  assert.equal(badPreset.status, 400);
+
+  const setHigh = await fetch(`${ctx.base}/settings`, {
+    method: "POST",
+    headers: { Cookie: ctx.cookie, Origin: ctx.base, "Content-Type": "application/json" },
+    body: JSON.stringify({ preset: "high" }),
+  });
+  assert.equal(setHigh.status, 200);
+  assert.equal((await setHigh.json()).settings.preset, "high");
+
+  const pipeRes = await fetch(`${ctx.base}/pipeline`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(pipeRes.status, 200);
+  const pipeText = await pipeRes.text();
+  assert.doesNotMatch(pipeText, /SECRET_BLIND_NOTE_TEXT|SECRET_FINDING_ISSUE/, "blind notes never leak over /pipeline");
+  const pipeData = JSON.parse(pipeText);
+  assert.equal(pipeData.preset, "high");
+  assert.equal(pipeData.presetWorker, null);
+  assert.equal(pipeData.presetReader, null);
+  assert.equal(pipeData.presetAuditor, null);
+  assert.equal(pipeData.presetOrchestrator, null);
+  assert.equal(pipeData.presetArchitect, null);
+  assert.equal(pipeData.presetCompiler, null);
+  assert.equal(pipeData.presetBillboardGlm, null);
+  assert.equal(pipeData.presetBillboardQwen, null);
+  assert.equal(pipeData.presetBillboardOpus, null);
+  assert.equal(pipeData.presetBillboardNeon, null);
+  assert.equal(pipeData.runs.length, 1);
+  assert.equal(pipeData.runs[0].id, "run_01");
+  assert.equal(pipeData.runs[0].billboard.unlocked, false);
+  assert.equal(pipeData.runs[0].billboard.lockedCount, 1);
+  assert.equal(pipeData.runs[0].billboard.slots[0].findingCount, null, "findingCount stays hidden while blind");
+  assert.equal(pipeData.runs[0].billboard.slots[0].blockingCount, null, "blockingCount stays hidden while blind");
+
+  const unset = await fetch(`${ctx.base}/settings`, {
+    method: "POST",
+    headers: { Cookie: ctx.cookie, Origin: ctx.base, "Content-Type": "application/json" },
+    body: JSON.stringify({ preset: null }),
+  });
+  assert.equal(unset.status, 200);
+  assert.equal((await unset.json()).settings.preset, null);
+});
+
+test("presetWorker/presetAuditor settings validate and /models caches and refreshes discovered models", async (t) => {
+  let calls = 0;
+  const ctx = await withCookie(t, {
+    discoverModels: async () => {
+      calls += 1;
+      return {
+        generatedAt: 1000 + calls,
+        workers: [{ key: "deepseek::alibaba", agent: "deepseek", alibaba: true, efforts: ["low", "high", "max"], label: "DeepSeek Alibaba", override: { agent: "deepseek", alibaba: true } }],
+        auditors: [{ key: "codex::model:gpt-6.3-astra", agent: "codex", model: "gpt-6.3-astra", efforts: ["high"], label: "GPT-6.3 Astra", override: { agent: "codex", model: "gpt-6.3-astra" } }],
+        agents: [{ agent: "deepseek", source: "configured", fallback: false, count: 1 }],
+      };
+    },
+  });
+
+  const m1 = await fetch(`${ctx.base}/models`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(m1.status, 200);
+  assert.equal((await m1.json()).workers.length, 1);
+  assert.equal(calls, 1);
+
+  // Cached on second request
+  const m2 = await fetch(`${ctx.base}/models`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(m2.status, 200);
+  assert.equal(calls, 1);
+
+  // ?refresh=1 forces fresh discovery
+  const m3 = await fetch(`${ctx.base}/models?refresh=1`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(m3.status, 200);
+  assert.equal(calls, 2);
+
+  // Invalid override rejected (alibaba + model conflict)
+  const badOverride = await fetch(`${ctx.base}/settings`, {
+    method: "POST",
+    headers: { Cookie: ctx.cookie, Origin: ctx.base, "Content-Type": "application/json" },
+    body: JSON.stringify({ presetWorker: { agent: "deepseek", alibaba: true, model: "foo" } }),
+  });
+  assert.equal(badOverride.status, 400);
+
+  // Valid worker + auditor overrides saved and persisted
+  const goodOverride = await fetch(`${ctx.base}/settings`, {
+    method: "POST",
+    headers: { Cookie: ctx.cookie, Origin: ctx.base, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      presetWorker: { agent: "deepseek", alibaba: true, effort: "max" },
+      presetAuditor: { agent: "qwen", effort: "high" },
+    }),
+  });
+  assert.equal(goodOverride.status, 200);
+  const saved = (await goodOverride.json()).settings;
+  assert.deepEqual(saved.presetWorker, { agent: "deepseek", alibaba: true, effort: "max" });
+  assert.deepEqual(saved.presetAuditor, { agent: "qwen", effort: "high" });
+
+  const pipelineRes = await fetch(`${ctx.base}/pipeline`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(pipelineRes.status, 200);
+  const pipelineData = await pipelineRes.json();
+  assert.deepEqual(pipelineData.presetWorker, { agent: "deepseek", alibaba: true, effort: "max" });
+  assert.deepEqual(pipelineData.presetAuditor, { agent: "qwen", effort: "high" });
+});
+
+test("all preset role override settings validate, persist, and update /pipeline billboard slot labels", async (t) => {
+  const { initRun, compileRun } = await import("../pipeline/run.js");
+  const { PRESET_OVERRIDE_SETTING_KEYS } = await import("../pipeline/presets.js");
+  const projectDir = mkdtempSync(join(tmpdir(), "hub-pipeline-proj-"));
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+
+  initRun(projectDir, {
+    runId: "run_01",
+    preset: "high",
+    taskSpec: "Build feature X",
+    assignments: [{ workerId: "worker_01", paths: ["src/a"], task: "Task A" }],
+  });
+  await compileRun(projectDir, "run_01", {
+    compiledBrief: "Compiled brief",
+    diffText: "diff --git a/src/a.js b/src/a.js\n+export const x = 1;\n",
+  });
+
+  const ctx = await withCookie(t, { projectRoots: [projectDir] });
+  assert.equal(PRESET_OVERRIDE_SETTING_KEYS.length, 10);
+  for (const key of PRESET_OVERRIDE_SETTING_KEYS) {
+    assert.equal(ctx.hubWindow.settings()[key], null, `${key} defaults to null`);
+    assert.equal(readSettings(ctx.stateDir)[key], null, `${key} stored default is null`);
+  }
+  const defaultPipe = await (await fetch(`${ctx.base}/pipeline`, { headers: { Cookie: ctx.cookie } })).json();
+  for (const key of PRESET_OVERRIDE_SETTING_KEYS) {
+    assert.equal(defaultPipe[key], null, `/pipeline ${key} defaults to null`);
+  }
+
+  for (const key of ["presetReader", "presetArchitect", "presetBillboardGlm"]) {
+    const invalid = await fetch(`${ctx.base}/settings`, {
+      method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ [key]: { agent: "Bad Agent!" } }),
+    });
+    assert.equal(invalid.status, 400, key);
+    assert.ok((await invalid.json()).error, key);
+  }
+
+  const changes = {
+    presetReader: { agent: "gemini", model: "gemini-2.5-pro", effort: "high" },
+    presetArchitect: { agent: "codex", model: "gpt-6.3-astra", effort: "xhigh" },
+    presetOrchestrator: { agent: "claude", model: "opus", effort: "high" },
+    presetCompiler: { agent: "antigravity", model: "gemini-helium-high", effort: "high" },
+    presetBillboardGlm: { agent: "glm", model: "glm-9", effort: "high" },
+    presetBillboardQwen: { agent: "qwen", model: "qwen5-max", effort: "high", label: "Qwen Custom" },
+    presetBillboardOpus: { agent: "claude", model: "opus-5.6", effort: "xhigh" },
+    presetBillboardNeon: { agent: "antigravity", model: "gemini-4-neon-max", effort: "high", label: "Neon Custom" },
+  };
+  const saved = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify(changes),
+  });
+  assert.equal(saved.status, 200);
+  const savedSettings = (await saved.json()).settings;
+  for (const [key, value] of Object.entries(changes)) {
+    assert.deepEqual(savedSettings[key], value, key);
+    assert.deepEqual(readSettings(ctx.stateDir)[key], value, key);
+    assert.deepEqual(ctx.hubWindow.settings()[key], value, key);
+  }
+  assert.equal(savedSettings.presetWorker, null, "untouched override stays null");
+  assert.equal(savedSettings.presetAuditor, null, "untouched override stays null");
+
+  const pipeRes = await fetch(`${ctx.base}/pipeline`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(pipeRes.status, 200);
+  const pipeData = await pipeRes.json();
+  for (const key of PRESET_OVERRIDE_SETTING_KEYS) {
+    if (Object.hasOwn(changes, key)) assert.deepEqual(pipeData[key], changes[key], key);
+    else assert.equal(pipeData[key], null, key);
+  }
+  assert.equal(pipeData.runs.length, 1);
+  const labels = Object.fromEntries(pipeData.runs[0].billboard.slots.map((slot) => [slot.slot, slot.model]));
+  assert.equal(labels.glm, "glm / glm-9 (high)");
+  assert.equal(labels.qwen, "Qwen Custom (high)");
+  assert.equal(labels.opus, "claude / opus-5.6 (xhigh)");
+  assert.equal(labels.neon, "Neon Custom (high)");
+
+  const cleared = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ presetBillboardGlm: null }),
+  });
+  assert.equal(cleared.status, 200);
+  const clearedPipe = await (await fetch(`${ctx.base}/pipeline`, { headers: { Cookie: ctx.cookie } })).json();
+  const restored = clearedPipe.runs[0].billboard.slots.find((slot) => slot.slot === "glm");
+  assert.equal(restored.model, "GLM-5.4", "unsetting a billboard override restores the preset label");
+});
+
+test("/models does not cache an empty discovery result, so the next request retries", async (t) => {
+  let calls = 0;
+  const ctx = await withCookie(t, {
+    discoverModels: async () => {
+      calls += 1;
+      if (calls === 1) return { workers: [], auditors: [], agents: [] };
+      return {
+        generatedAt: 2000,
+        workers: [{
+          key: "deepseek::alibaba",
+          agent: "deepseek",
+          alibaba: true,
+          efforts: ["low", "high"],
+          label: "DeepSeek Alibaba",
+          override: { agent: "deepseek", alibaba: true },
+        }],
+        auditors: [],
+        agents: [{ agent: "deepseek", source: "configured", fallback: false, count: 1 }],
+      };
+    },
+  });
+
+  const first = await fetch(`${ctx.base}/models`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { workers: [], auditors: [], agents: [] });
+  assert.equal(calls, 1);
+
+  const second = await fetch(`${ctx.base}/models`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(second.status, 200);
+  const secondData = await second.json();
+  assert.equal(calls, 2, "an empty catalog is not cached");
+  assert.equal(secondData.workers.length, 1);
+});
+
+test("launch update check broadcasts on the stream, shows in hello, caches, and refresh re-runs", async (t) => {
+  let checks = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const ctx = await withCookie(t, {
+    checkUpdateOnLaunch: true,
+    checkUpdate: async ({ force }) => {
+      checks += 1;
+      if (checks === 1) await gate;
+      return {
+        checkedAt: 1000 + checks,
+        currentVersion: "9.9.9",
+        latestVersion: "10.0.0",
+        latestTag: "v10.0.0",
+        available: true,
+        packaged: true,
+        releaseUrl: "https://example.test/release",
+        message: "Update available.",
+        warning: null,
+        forced: force,
+      };
+    },
+  });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const hello = await stream.waitFor((line) => line.type === "hello");
+  assert.equal(hello.type, "hello");
+  assert.equal(Object.hasOwn(hello, "update"), false, "hello has no update before the check finishes");
+  assert.equal(checks, 1, "the launch check started on listen");
+
+  release();
+  const updateLine = await stream.waitFor((line) => line.type === "update");
+  assert.equal(updateLine.update.available, true);
+  assert.equal(updateLine.update.latestTag, "v10.0.0");
+  assert.equal(updateLine.update.forced, false);
+
+  const second = openStream(t, ctx.port, ctx.viewToken);
+  const secondHello = await second.waitFor((line) => line.type === "hello");
+  assert.equal(secondHello.update.latestVersion, "10.0.0");
+  assert.equal(secondHello.update.available, true);
+
+  const cached = await fetch(`${ctx.base}/update`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(cached.status, 200);
+  assert.equal((await cached.json()).latestVersion, "10.0.0");
+  assert.equal(checks, 1, "GET /update returns the cached result");
+
+  const refreshed = await fetch(`${ctx.base}/update?refresh=1`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(refreshed.status, 200);
+  const refreshedBody = await refreshed.json();
+  assert.equal(checks, 2, "refresh=1 re-runs checkUpdate");
+  assert.equal(refreshedBody.forced, true);
+  assert.equal(refreshedBody.latestVersion, "10.0.0");
+});
+
+test("GET /update reports checkUpdate failures and non-object results as a 200 warning", async (t) => {
+  let calls = 0;
+  const throwing = await withCookie(t, {
+    checkUpdate: async () => { calls += 1; throw new Error("network down"); },
+  });
+  const failed = await fetch(`${throwing.base}/update`, { headers: { Cookie: throwing.cookie } });
+  assert.equal(failed.status, 200);
+  const failedBody = await failed.json();
+  assert.equal(failedBody.warning, "Could not check for updates.");
+  assert.equal(failedBody.message, "Up to date");
+  assert.equal(failedBody.available, false);
+  assert.equal(failedBody.currentVersion, "9.9.9");
+  assert.equal(calls, 1);
+
+  let oddCalls = 0;
+  const odd = await withCookie(t, {
+    checkUpdate: async () => { oddCalls += 1; return "not an object"; },
+  });
+  const oddResponse = await fetch(`${odd.base}/update`, { headers: { Cookie: odd.cookie } });
+  assert.equal(oddResponse.status, 200);
+  const oddBody = await oddResponse.json();
+  assert.equal(oddBody.warning, "Could not check for updates.");
+  assert.equal(oddBody.available, false);
+  assert.equal(oddCalls, 1);
+
+  const missing = await withCookie(t);
+  const unavailable = await fetch(`${missing.base}/update`, { headers: { Cookie: missing.cookie } });
+  assert.equal(unavailable.status, 200);
+  assert.deepEqual(await unavailable.json(), {
+    checkedAt: null,
+    currentVersion: "9.9.9",
+    latestVersion: null,
+    latestTag: null,
+    available: false,
+    packaged: false,
+    releaseUrl: null,
+    message: "Update checks are unavailable.",
+    warning: null,
+  });
+});
+
+test("POST /restart needs cookie and origin, rejects concurrency, and reports 501/500/409/200", async (t) => {
+  const noHandler = await withCookie(t);
+  const missing = await fetch(`${noHandler.base}/restart`, {
+    method: "POST", headers: pageHeaders(noHandler), body: "{}",
+  });
+  assert.equal(missing.status, 501);
+  assert.deepEqual(await missing.json(), { ok: false, error: "Restart is not available." });
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let restarts = 0;
+  const ctx = await withCookie(t, {
+    onRestart: async () => {
+      restarts += 1;
+      await gate;
+      return true;
+    },
+  });
+  assert.equal((await fetch(`${ctx.base}/restart`, {
+    method: "POST", headers: { Origin: ctx.base, "Content-Type": "application/json" }, body: "{}",
+  })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/restart`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: `ah_view=${ctx.hubWindow.hubToken}`, Origin: ctx.base },
+    body: "{}",
+  })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/restart`, {
+    method: "POST", headers: pageHeaders(ctx, { Origin: "http://evil.example" }), body: "{}",
+  })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/restart`, {
+    method: "POST", headers: pageHeaders(ctx), body: "not json",
+  })).status, 400);
+  assert.equal((await fetch(`${ctx.base}/restart`, {
+    method: "POST", headers: pageHeaders(ctx), body: "[]",
+  })).status, 400);
+  assert.equal(restarts, 0);
+
+  const first = fetch(`${ctx.base}/restart`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  await waitFor(() => restarts === 1, 2000, "the restart handler to start");
+  const second = await fetch(`${ctx.base}/restart`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  assert.equal(second.status, 409);
+  assert.deepEqual(await second.json(), { ok: false, error: "A restart or update is already in progress." });
+  release();
+  const okResponse = await first;
+  assert.equal(okResponse.status, 200);
+  assert.deepEqual(await okResponse.json(), { ok: true, restarting: true });
+  assert.equal(restarts, 1);
+
+  let attempts = 0;
+  const retry = await withCookie(t, {
+    onRestart: async () => { attempts += 1; return attempts > 1; },
+  });
+  const failed = await fetch(`${retry.base}/restart`, { method: "POST", headers: pageHeaders(retry), body: "{}" });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(await failed.json(), { ok: false, error: "Could not restart Harness Hub." });
+  const retried = await fetch(`${retry.base}/restart`, { method: "POST", headers: pageHeaders(retry), body: "{}" });
+  assert.equal(retried.status, 200);
+  assert.deepEqual(await retried.json(), { ok: true, restarting: true });
+  assert.equal(attempts, 2);
+});
+
+test("POST /update needs cookie and origin, rejects concurrency, and reports 501/500/409/200", async (t) => {
+  const noHandler = await withCookie(t);
+  const missing = await fetch(`${noHandler.base}/update`, {
+    method: "POST", headers: pageHeaders(noHandler), body: "{}",
+  });
+  assert.equal(missing.status, 501);
+  assert.deepEqual(await missing.json(), { ok: false, error: "Updates are not available." });
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let updates = 0;
+  const ctx = await withCookie(t, {
+    onUpdate: async () => {
+      updates += 1;
+      if (updates === 1) return { ok: false };
+      if (updates === 2) throw new Error("Download failed.");
+      await gate;
+      return { ok: true, restarting: true };
+    },
+  });
+  assert.equal((await fetch(`${ctx.base}/update`, {
+    method: "POST", headers: { Origin: ctx.base, "Content-Type": "application/json" }, body: "{}",
+  })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/update`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: `ah_view=${ctx.hubWindow.hubToken}`, Origin: ctx.base },
+    body: "{}",
+  })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/update`, {
+    method: "POST", headers: pageHeaders(ctx, { Origin: "http://evil.example" }), body: "{}",
+  })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/update`, {
+    method: "POST", headers: pageHeaders(ctx), body: "not json",
+  })).status, 400);
+  assert.equal((await fetch(`${ctx.base}/update`, {
+    method: "POST", headers: pageHeaders(ctx), body: "[]",
+  })).status, 400);
+  assert.equal(updates, 0);
+
+  const fallback = await fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  assert.equal(fallback.status, 500);
+  assert.deepEqual(await fallback.json(), { ok: false, error: "Update failed." });
+  const thrown = await fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  assert.equal(thrown.status, 500);
+  assert.deepEqual(await thrown.json(), { ok: false, error: "Download failed." });
+  assert.equal(updates, 2, "a failed update allows a retry");
+
+  const first = fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  await waitFor(() => updates === 3, 2000, "the update handler to start");
+  const second = await fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  assert.equal(second.status, 409);
+  assert.deepEqual(await second.json(), { ok: false, error: "An update or restart is already in progress." });
+  release();
+  const okResponse = await first;
+  assert.equal(okResponse.status, 200);
+  assert.deepEqual(await okResponse.json(), { ok: true, restarting: true });
+  assert.equal(updates, 3);
 });

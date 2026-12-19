@@ -190,6 +190,31 @@ test("sendReport starts a --report window on prompts only when the settings allo
   }
 });
 
+test("a started window keeps home and config env vars but strips secrets", async (t) => {
+  const dir = tempDir(t);
+  const captured = [];
+  const spawnImpl = (command, args, opts) => {
+    captured.push(opts.env);
+    return fakeChild();
+  };
+  const options = { config: CONFIG, spawnImpl, script: "fake-window.js" };
+  await withEnv({
+    DSH_HOME: "C:\\dsh-home",
+    CODEX_HOME: "C:\\codex-home",
+    CLAUDE_CONFIG_DIR: "C:\\claude-config",
+    AGENT_HUB_CONFIG: "C:\\hub\\agents.config.json",
+    GEMINI_API_KEY: "secret-gemini-key",
+    OPENAI_API_KEY: "secret-openai-key",
+  }, () => sendReport(dir, report(), options));
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].DSH_HOME, "C:\\dsh-home");
+  assert.equal(captured[0].CODEX_HOME, "C:\\codex-home");
+  assert.equal(captured[0].CLAUDE_CONFIG_DIR, "C:\\claude-config");
+  assert.equal(captured[0].AGENT_HUB_CONFIG, "C:\\hub\\agents.config.json");
+  assert.equal(captured[0].GEMINI_API_KEY, undefined);
+  assert.equal(captured[0].OPENAI_API_KEY, undefined);
+});
+
 test("sendReport respects open, none, closedFor, enabled, window off and depth", async (t) => {
   for (const open of ["helpers", "never"]) {
     const dir = tempDir(t);

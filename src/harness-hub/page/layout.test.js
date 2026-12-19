@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   NODE_H,
   NODE_W,
+  computeAlignmentGuides,
   computeBounds,
   computeEdges,
   computeFitTransform,
@@ -275,5 +276,172 @@ describe("layout", () => {
       { x: 100, y: 100 },
     ]);
     assert.match(d, /Q 100 0/);
+  });
+});
+
+describe("alignment guides", () => {
+  const other = { x: 100, y: 100, w: 100, h: 100 };
+  const positionsOf = (...rects) => new Map(rects.map((rect, index) => [`n${index}`, rect]));
+
+  it("snaps left, right, and center edges along X", () => {
+    const left = computeAlignmentGuides("moving", { x: 104, y: 300, w: 60, h: 100 }, positionsOf(other));
+    assert.deepEqual(left, {
+      x: 100,
+      y: 300,
+      snappedX: true,
+      snappedY: false,
+      guides: [{ orientation: "x", pos: 100, kind: "edge", start: 84, end: 416, marks: [350, 150] }],
+    });
+
+    const center = computeAlignmentGuides("moving", { x: 112, y: 300, w: 80, h: 100 }, positionsOf(other));
+    assert.equal(center.x, 110, "centre aligns with the other node's centre");
+    assert.equal(center.snappedX, true);
+    assert.equal(center.y, 300);
+    assert.equal(center.guides.length, 1);
+    assert.equal(center.guides[0].orientation, "x");
+    assert.equal(center.guides[0].pos, 150);
+    assert.equal(center.guides[0].kind, "center");
+
+    const rightRight = computeAlignmentGuides("moving", { x: 136, y: 300, w: 60, h: 100 }, positionsOf(other));
+    assert.equal(rightRight.x, 140);
+    assert.equal(rightRight.snappedX, true);
+    assert.equal(rightRight.guides[0].pos, 200);
+
+    const leftToRight = computeAlignmentGuides("moving", { x: 204, y: 300, w: 60, h: 100 }, positionsOf(other));
+    assert.equal(leftToRight.x, 200);
+    assert.equal(leftToRight.snappedX, true);
+    assert.equal(leftToRight.guides[0].pos, 200);
+
+    const rightToLeft = computeAlignmentGuides("moving", { x: 36, y: 300, w: 60, h: 100 }, positionsOf(other));
+    assert.equal(rightToLeft.x, 40);
+    assert.equal(rightToLeft.snappedX, true);
+    assert.equal(rightToLeft.guides[0].pos, 100);
+  });
+
+  it("snaps top, middle, and bottom edges along Y", () => {
+    const otherY = { x: 500, y: 100, w: 100, h: 100 };
+    const top = computeAlignmentGuides("moving", { x: 1000, y: 104, w: 100, h: 60 }, positionsOf(otherY));
+    assert.equal(top.y, 100);
+    assert.equal(top.x, 1000);
+    assert.equal(top.snappedY, true);
+    assert.equal(top.snappedX, false);
+    assert.equal(top.guides.length, 1);
+    assert.deepEqual(top.guides[0], { orientation: "y", pos: 100, kind: "edge", start: 484, end: 1116, marks: [1050, 550] });
+
+    const middle = computeAlignmentGuides("moving", { x: 1000, y: 120, w: 100, h: 60 }, positionsOf(otherY));
+    assert.equal(middle.y, 120);
+    assert.equal(middle.snappedY, true);
+    assert.equal(middle.guides[0].pos, 150);
+    assert.equal(middle.guides[0].kind, "center");
+
+    const bottom = computeAlignmentGuides("moving", { x: 1000, y: 136, w: 100, h: 60 }, positionsOf(otherY));
+    assert.equal(bottom.y, 140);
+    assert.equal(bottom.snappedY, true);
+    assert.equal(bottom.guides[0].pos, 200);
+
+    const topToBottom = computeAlignmentGuides("moving", { x: 1000, y: 204, w: 100, h: 60 }, positionsOf(otherY));
+    assert.equal(topToBottom.y, 200);
+    assert.equal(topToBottom.snappedY, true);
+    assert.equal(topToBottom.guides[0].pos, 200);
+
+    const bottomToTop = computeAlignmentGuides("moving", { x: 1000, y: 36, w: 100, h: 60 }, positionsOf(otherY));
+    assert.equal(bottomToTop.y, 40);
+    assert.equal(bottomToTop.snappedY, true);
+    assert.equal(bottomToTop.guides[0].pos, 100);
+  });
+
+  it("returns guides without moving the rect when snap is false", () => {
+    const result = computeAlignmentGuides(
+      "moving",
+      { x: 104, y: 300, w: 60, h: 100 },
+      positionsOf(other),
+      { snap: false }
+    );
+    assert.equal(result.x, 104);
+    assert.equal(result.y, 300);
+    assert.equal(result.snappedX, false);
+    assert.equal(result.snappedY, false);
+    assert.equal(result.guides.length, 1);
+    assert.equal(result.guides[0].orientation, "x");
+    assert.equal(result.guides[0].pos, 100);
+    assert.equal(result.guides[0].kind, "edge");
+  });
+
+  it("does not snap or show guides when nothing is within the threshold", () => {
+    const far = computeAlignmentGuides("moving", { x: 110, y: 300, w: 60, h: 100 }, positionsOf(other));
+    assert.deepEqual(far, { x: 110, y: 300, snappedX: false, snappedY: false, guides: [] });
+
+    const tight = computeAlignmentGuides(
+      "moving",
+      { x: 104, y: 300, w: 60, h: 100 },
+      positionsOf(other),
+      { threshold: 3 }
+    );
+    assert.deepEqual(tight, { x: 104, y: 300, snappedX: false, snappedY: false, guides: [] });
+  });
+
+  it("merges the span and marks of several nodes on the same guide", () => {
+    const top = { x: 100, y: 100, w: 100, h: 100 };
+    const bottom = { x: 100, y: 400, w: 100, h: 100 };
+    const result = computeAlignmentGuides(
+      "moving",
+      { x: 104, y: 250, w: 60, h: 100 },
+      positionsOf(top, bottom)
+    );
+    assert.equal(result.x, 100);
+    assert.equal(result.y, 250);
+    assert.equal(result.snappedX, true);
+    assert.equal(result.snappedY, false);
+    assert.deepEqual(result.guides, [
+      { orientation: "x", pos: 100, kind: "edge", start: 84, end: 516, marks: [300, 150, 450] },
+    ]);
+  });
+
+  it("ignores the moving node itself and accepts a plain object of positions", () => {
+    const positions = new Map([
+      ["moving", { x: 100, y: 100, w: 100, h: 100 }],
+      ["far", { x: 1000, y: 1000, w: 100, h: 100 }],
+    ]);
+    const result = computeAlignmentGuides("moving", { x: 100, y: 100, w: 100, h: 100 }, positions);
+    assert.deepEqual(result, { x: 100, y: 100, snappedX: false, snappedY: false, guides: [] });
+
+    const plain = computeAlignmentGuides("moving", { x: 104, y: 300, w: 60, h: 100 }, { target: other, moving: other });
+    assert.equal(plain.x, 100);
+    assert.equal(plain.snappedX, true);
+    assert.equal(plain.guides[0].pos, 100);
+  });
+
+  it("handles malformed inputs safely", () => {
+    assert.deepEqual(computeAlignmentGuides("moving", null, null), {
+      x: 0, y: 0, snappedX: false, snappedY: false, guides: [],
+    });
+    assert.deepEqual(computeAlignmentGuides("moving", { x: 50, y: 60, w: 10, h: 10 }, null), {
+      x: 50, y: 60, snappedX: false, snappedY: false, guides: [],
+    });
+    assert.deepEqual(computeAlignmentGuides("moving", { x: 50, y: 60, w: 10, h: 10 }, new Map()), {
+      x: 50, y: 60, snappedX: false, snappedY: false, guides: [],
+    });
+    assert.deepEqual(computeAlignmentGuides("moving", { x: 50, y: 60, w: 10, h: 10 }, {}), {
+      x: 50, y: 60, snappedX: false, snappedY: false, guides: [],
+    });
+    assert.deepEqual(computeAlignmentGuides("moving", { x: 50, y: 60 }, {}), {
+      x: 50, y: 60, snappedX: false, snappedY: false, guides: [],
+    });
+    assert.deepEqual(computeAlignmentGuides("moving", { x: NaN, y: 5, w: 10, h: 10 }, positionsOf(other)), {
+      x: 0, y: 5, snappedX: false, snappedY: false, guides: [],
+    });
+    const badPositions = new Map([
+      ["null", null],
+      ["nan", { x: NaN, y: 0, w: 10, h: 10 }],
+      ["partial", { x: 0, y: 0 }],
+      ["infinite", { x: Infinity, y: 0, w: 10, h: 10 }],
+      ["moving", { x: 0, y: 0, w: 10, h: 10 }],
+    ]);
+    assert.deepEqual(computeAlignmentGuides("moving", { x: 0, y: 0, w: 10, h: 10 }, badPositions), {
+      x: 0, y: 0, snappedX: false, snappedY: false, guides: [],
+    });
+    const nullOptions = computeAlignmentGuides("moving", { x: 104, y: 300, w: 60, h: 100 }, positionsOf(other), null);
+    assert.equal(nullOptions.x, 100);
+    assert.equal(nullOptions.snappedX, true);
   });
 });

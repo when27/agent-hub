@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonFile } from "./protocol.js";
+import { PRESET_OVERRIDE_SETTING_KEYS, normalizeRoleOverride, roleOverrideError } from "../pipeline/presets.js";
 
 const CHOICES = Object.freeze({
   open: ["prompt", "helpers", "never"], // what opens the window
@@ -12,11 +13,18 @@ const CHOICES = Object.freeze({
   closeWithHarnesses: [true, false],
   alwaysOnTop: [true, false],
   minimap: [true, false],
+  preset: [null, "low", "medium", "high"], // operation scale preset (unset by default)
 });
+
+const OVERRIDE_KEYS = PRESET_OVERRIDE_SETTING_KEYS;
+const DEFAULT_OVERRIDES = Object.freeze(
+  Object.fromEntries(OVERRIDE_KEYS.map((key) => [key, null])),
+);
 
 export const DEFAULT_SETTINGS = Object.freeze({
   open: "prompt", reopen: "new-chat", theme: "system", show: "task",
   closeWithHarnesses: true, alwaysOnTop: false, minimap: true,
+  preset: null, ...DEFAULT_OVERRIDES,
 });
 
 export function settingsPath(stateDir) {
@@ -27,6 +35,11 @@ export function settingsPath(stateDir) {
 export function settingsError(change) {
   if (change === null || typeof change !== "object" || Array.isArray(change)) return "Settings must be an object.";
   for (const [key, value] of Object.entries(change)) {
+    if (OVERRIDE_KEYS.includes(key)) {
+      const err = roleOverrideError(value, key);
+      if (err) return err;
+      continue;
+    }
     if (!Object.hasOwn(CHOICES, key)) return "Unknown setting.";
     if (!CHOICES[key].includes(value)) return `Invalid value for ${key}.`;
   }
@@ -42,6 +55,11 @@ export function readSettings(stateDir) {
   for (const key of Object.keys(CHOICES)) {
     if (Object.hasOwn(saved, key) && CHOICES[key].includes(saved[key])) out[key] = saved[key];
   }
+  for (const key of OVERRIDE_KEYS) {
+    if (!Object.hasOwn(saved, key)) continue;
+    const normalized = normalizeRoleOverride(saved[key]);
+    if (normalized !== undefined) out[key] = normalized;
+  }
   return out;
 }
 
@@ -49,7 +67,11 @@ export function readSettings(stateDir) {
 export function saveSettings(stateDir, change) {
   const error = settingsError(change);
   if (error) throw new Error(error);
-  const next = { ...readSettings(stateDir), ...change };
+  const sanitized = { ...change };
+  for (const key of OVERRIDE_KEYS) {
+    if (Object.hasOwn(sanitized, key)) sanitized[key] = normalizeRoleOverride(sanitized[key]);
+  }
+  const next = { ...readSettings(stateDir), ...sanitized };
   writeJsonFile(settingsPath(stateDir), next);
   return next;
 }

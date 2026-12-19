@@ -208,7 +208,7 @@ when a check fails.
 
 | Path | Contents |
 | --- | --- |
-| `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js` | Mode selection, shared skill tool and full-mode delegation tools |
+| `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js`, `src/async-jobs.js` | Mode selection, shared skill tool, full-mode delegation tools and auto-yield background job registry (`wait_jobs`) |
 | `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
 | `src/ast-index.js`, `src/powershell.js`, `src/code-graph.js` | Tree-sitter parsing, the PowerShell scanner, and the import, call and reference graph |
 | `src/symbol-map.js` | What the lookup tools share: `path:line` addresses, declaration labels, and the `path`, `skip_tests` and `kind` filters |
@@ -227,6 +227,7 @@ when a check fails.
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
+| `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, folder locks, blind billboard, run state and the `pipeline` tool (`presets.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js`, `src/helper-role.js` | Turning hook events into chat reports; the role label of a helper |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, opens the browser, ends by the closing rules. `npm run window` runs it |
@@ -239,7 +240,7 @@ when a check fails.
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |
-| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
+| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI and Harness Hub GitHub release check (`release-check.js`) |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
@@ -253,9 +254,9 @@ when a check fails.
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
 | `dsh/alibaba.patch.yml`, `src/dsh-route.js` | The `alibaba-deepseek` provider and Alibaba shortcuts, safe serialization and hash-named generated layers for Alibaba and saved DSH provider/model routes |
 | `CHANGELOG.md` | What changed in each version; the release workflow uses a version's section as its release notes |
-| `docs/` | Reference pages: agents, skills, configuration, search, AST and graph, update manager, known gaps |
+| `docs/` | Reference pages: agents, skills, configuration, search, pipeline, AST and graph, update manager, known gaps |
 | `examples/` | Registration for each app |
-| `logs/`, `run/`, `locks/`, `local/` (including `local/indexes/`) | Per-machine state, not in Git |
+| `logs/`, `run/`, `locks/`, `temporary/`, `local/` (including `local/indexes/`) | Per-machine state and pipeline run artifacts, not in Git |
 
 ## Removing a checkout
 

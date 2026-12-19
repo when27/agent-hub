@@ -6,8 +6,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAlive } from "../locks.js";
 import { LIMITS, applyItem, cut, normalizeEnd, normalizeInfo } from "../live-transcript.js";
-import { HARNESSES, WINDOW_VERSION, normalizeSession } from "./protocol.js";
+import { HARNESSES, WINDOW_VERSION, folderLabel, normalizeSession } from "./protocol.js";
 import { DEFAULT_SETTINGS, readSettings, saveSettings, settingsError } from "./settings.js";
+import { loadConfig } from "../config.js";
+import { listRuns, readProjectRoots } from "../pipeline/run.js";
+import { PRESETS, PRESET_OVERRIDE_SETTING_KEYS, presetOverridesFromSettings, resolvePreset } from "../pipeline/presets.js";
+import { discoverSelectableModels } from "../pipeline/models-catalog.js";
 import { readModel as probeModel } from "./model-probe.js";
 import { createSessions, rememberRecent } from "./sessions.js";
 
@@ -166,6 +170,13 @@ export function createWindowServer({
   onExit,
   onPageConnected,
   onCheck,
+  projectRoots,
+  discoverModels,
+  modelsCacheTtlMs = 5 * 60 * 1000,
+  checkUpdate,
+  checkUpdateOnLaunch = false,
+  onRestart,
+  onUpdate,
 } = {}) {
   const loadedPages = pages ?? loadPageFiles(pageDir);
   let settings = stateDir ? readSettings(stateDir) : { ...DEFAULT_SETTINGS };
@@ -197,6 +208,68 @@ export function createWindowServer({
   let lastProbeRun = 0;
   let exitHookRunning = false;
   let bounds;
+  let cachedModels = null;
+  let cachedModelsAt = 0;
+  let cachedModelsSeq = 0;
+  let modelsDiscoverySeq = 0;
+  let modelsPending = null;
+  let modelsPendingForced = false;
+  let updateStatus = null;
+  let updateCheckPending = null;
+  let updateCheckPendingForced = false;
+  let updateCheckSeq = 0;
+  let updateStatusSeq = 0;
+  let updateInFlight = false;
+  let restarting = false;
+
+  function defaultUpdateStatus(overrides = {}) {
+    return {
+      checkedAt: null,
+      currentVersion: observedVersion,
+      latestVersion: null,
+      latestTag: null,
+      available: false,
+      packaged: false,
+      releaseUrl: null,
+      message: "Update checks are unavailable.",
+      warning: null,
+      ...overrides,
+    };
+  }
+
+  async function runUpdateCheck(force = false) {
+    if (typeof checkUpdate !== "function") return defaultUpdateStatus();
+    if (!force && updateStatus && !updateStatus.warning) return updateStatus;
+    if (updateCheckPending && (!force || updateCheckPendingForced)) return updateCheckPending;
+    const seq = ++updateCheckSeq;
+    const pending = Promise.resolve()
+      .then(() => checkUpdate({ force }))
+      .then((result) => (isPlainObject(result)
+        ? result
+        : defaultUpdateStatus({ checkedAt: now(), message: "Up to date", warning: "Could not check for updates." })))
+      .catch(() => defaultUpdateStatus({
+        checkedAt: now(),
+        message: "Up to date",
+        warning: "Could not check for updates.",
+      }))
+      .then((nextStatus) => {
+        if (seq >= updateStatusSeq) {
+          updateStatus = nextStatus;
+          updateStatusSeq = seq;
+          if (!serverClosing && !exiting) broadcast({ type: "update", update: updateStatus });
+        }
+        return nextStatus;
+      })
+      .finally(() => {
+        if (updateCheckPending === pending) {
+          updateCheckPending = null;
+          updateCheckPendingForced = false;
+        }
+      });
+    updateCheckPending = pending;
+    updateCheckPendingForced = Boolean(force);
+    return pending;
+  }
 
   function headers(res) {
     res.setHeader("Cache-Control", "no-store");
@@ -429,6 +502,7 @@ export function createWindowServer({
   }
 
   function canEnd(reason) {
+    if (updateInFlight) return false;
     if (reason === "window-closed") {
       if (windowClosed) return true;
       return pageConnected && streams.size === 0 && streamEmptySince !== null && now() - streamEmptySince >= windowCloseMs;
@@ -578,6 +652,7 @@ export function createWindowServer({
       lastPingAt = t;
       outbox.push({ type: "ping" });
     }
+    syncSettingsFromDisk(outbox);
     try { onCheck?.(); } catch { /* an extra look never breaks the window */ }
     broadcastAll(outbox);
     evaluateExits();
@@ -722,6 +797,165 @@ export function createWindowServer({
     return sendPage(res, 200, file.body, file.type);
   }
 
+  function billboardSlotLabels() {
+    const billboard = resolvePreset("high", presetOverridesFromSettings(settings))?.billboard ?? PRESETS.high.billboard;
+    return Object.fromEntries(billboard.map((entry) => [entry.slot, entry.label]));
+  }
+
+  function syncSettingsFromDisk(outbox) {
+    if (!stateDir) return;
+    const disk = readSettings(stateDir);
+    if (JSON.stringify(disk) === JSON.stringify(settings)) return;
+    settings = disk;
+    if (!settings.closeWithHarnesses) harnessQuietSince = null;
+    if (outbox) outbox.push({ type: "settings", settings });
+    else broadcast({ type: "settings", settings });
+  }
+
+  function collectPipelineRoots() {
+    const roots = new Set();
+    if (Array.isArray(projectRoots)) {
+      for (const root of projectRoots) {
+        if (typeof root === "string" && isAbsolute(root)) roots.add(root);
+      }
+    }
+    if (stateDir) {
+      for (const root of readProjectRoots(stateDir)) {
+        if (typeof root === "string" && isAbsolute(root)) roots.add(root);
+      }
+    }
+    for (const session of store.sessions()) {
+      if (typeof session.folder === "string" && isAbsolute(session.folder)) roots.add(session.folder);
+    }
+    for (const call of calls) {
+      if (typeof call.info?.folder === "string" && isAbsolute(call.info.folder)) roots.add(call.info.folder);
+    }
+    if (typeof hubRoot === "string" && isAbsolute(hubRoot)) roots.add(hubRoot);
+    return [...roots];
+  }
+
+  function formatRunForPage(run, root) {
+    const activeLocks = Array.isArray(run?.locks?.active) ? run.locks.active : [];
+    const expiredLocks = Array.isArray(run?.locks?.expired) ? run.locks.expired : [];
+    const locks = [
+      ...activeLocks.map((lock) => ({
+        worker: lock.workerId,
+        paths: Array.isArray(lock.paths) ? lock.paths : [],
+        expiresAt: lock.expiresAt,
+        expired: false,
+      })),
+      ...expiredLocks.map((lock) => ({
+        worker: lock.workerId,
+        paths: Array.isArray(lock.paths) ? lock.paths : [],
+        expiresAt: lock.expiresAt,
+        expired: true,
+      })),
+    ];
+    const unlocked = Boolean(run?.billboard?.unlocked);
+    const rawSlots = run?.billboard?.slots ?? {};
+    const slots = Object.entries(billboardSlotLabels()).map(([slotKey, label]) => {
+      const entry = rawSlots[slotKey] ?? {};
+      return {
+        slot: slotKey,
+        model: label,
+        status: entry.status ?? "pending",
+        locked: entry.status === "locked",
+        findingCount: unlocked ? Number(entry.findingCount ?? 0) : null,
+        blockingCount: unlocked ? Number(entry.blockingCount ?? 0) : null,
+      };
+    });
+    const folder = folderLabel(root);
+    return {
+      key: `${folder}:${run.runId}`,
+      id: run.runId,
+      runId: run.runId,
+      folder,
+      preset: run.preset,
+      stage: run.stage,
+      status: run.status,
+      patchCycle: run.patchCycle ?? 0,
+      maxPatchCycles: run.maxPatchCycles ?? 0,
+      escalated: run.status === "escalated" || run.stage === "escalated",
+      locks,
+      billboard: {
+        unlocked,
+        lockedCount: Number(run?.billboard?.completedCount ?? 0),
+        slots,
+      },
+      verdict: run.verdict ?? null,
+    };
+  }
+
+  function pipelineRoute(res, req) {
+    if (req.method !== "GET") return reply(res, 403);
+    if (!cookieOk(req)) return reply(res, 403);
+    syncSettingsFromDisk();
+    const runs = [];
+    const seen = new Set();
+    for (const root of collectPipelineRoots()) {
+      let found = [];
+      try { found = listRuns(root, { now }); } catch { found = []; }
+      for (const run of found) {
+        const key = `${root}:${run.runId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        runs.push(formatRunForPage(run, root));
+      }
+    }
+    const overrides = Object.fromEntries(
+      PRESET_OVERRIDE_SETTING_KEYS.map((key) => [key, settings[key] ?? null]),
+    );
+    return json(res, 200, {
+      preset: settings.preset ?? null,
+      ...overrides,
+      runs,
+      activeRunId: runs[0]?.key ?? runs[0]?.id ?? null,
+    });
+  }
+
+  function hasDiscoveredModels(catalog) {
+    return (Array.isArray(catalog?.workers) && catalog.workers.length > 0)
+      || (Array.isArray(catalog?.auditors) && catalog.auditors.length > 0);
+  }
+
+  async function loadAvailableModels(force = false) {
+    const t = now();
+    if (!force && cachedModels && t - cachedModelsAt < modelsCacheTtlMs) return cachedModels;
+    if (modelsPending && (!force || modelsPendingForced)) return modelsPending;
+    const seq = ++modelsDiscoverySeq;
+    const runner = typeof discoverModels === "function"
+      ? () => discoverModels({ now })
+      : () => discoverSelectableModels(loadConfig(), { now });
+    const pending = Promise.resolve()
+      .then(() => runner())
+      .then((catalog) => {
+        if (hasDiscoveredModels(catalog) && seq >= cachedModelsSeq) {
+          cachedModels = catalog;
+          cachedModelsAt = now();
+          cachedModelsSeq = seq;
+        }
+        return catalog;
+      })
+      .finally(() => {
+        if (modelsPending === pending) {
+          modelsPending = null;
+          modelsPendingForced = false;
+        }
+      });
+    modelsPending = pending;
+    modelsPendingForced = Boolean(force);
+    return pending;
+  }
+
+  function modelsRoute(res, req, url) {
+    if (req.method !== "GET") return reply(res, 403);
+    if (!cookieOk(req)) return reply(res, 403);
+    const force = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+    return loadAvailableModels(force)
+      .then((catalog) => json(res, 200, catalog))
+      .catch(() => json(res, 500, { error: "Could not list models." }));
+  }
+
   function changelogRoute(res, req) {
     if (req.method !== "GET") return reply(res, 403);
     if (!cookieOk(req)) return reply(res, 403);
@@ -757,6 +991,7 @@ export function createWindowServer({
       platform,
       settings,
       canPin,
+      ...(updateStatus ? { update: updateStatus } : {}),
     });
     writeLine(res, { type: "harnesses", open: harnessesOpen });
     for (const session of store.sessions()) writeLine(res, { type: "session", session });
@@ -842,16 +1077,98 @@ export function createWindowServer({
     });
   }
 
+  function updateRoute(res, req, url) {
+    if (req.method === "GET") {
+      if (!cookieOk(req)) return reply(res, 403);
+      const force = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+      return runUpdateCheck(force).then((status) => json(res, 200, status));
+    }
+    if (req.method === "POST") {
+      if (!cookieOk(req)) return reply(res, 403);
+      const port = server.address()?.port;
+      if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
+      return readBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
+        if (error) return reply(res, 400);
+        if (tooLarge) return reply(res, 413);
+        if (text.trim()) {
+          try {
+            const body = JSON.parse(text);
+            if (!isPlainObject(body)) return reply(res, 400);
+          } catch {
+            return reply(res, 400);
+          }
+        }
+        if (exiting) return json(res, 410, { exiting: true });
+        if (typeof onUpdate !== "function") return json(res, 501, { ok: false, error: "Updates are not available." });
+        if (updateInFlight || restarting) {
+          return json(res, 409, { ok: false, error: "An update or restart is already in progress." });
+        }
+        updateInFlight = true;
+        try {
+          const result = await onUpdate();
+          if (result && result.ok === true) {
+            if (result.restarting) restarting = true;
+            return json(res, 200, { ok: true, restarting: Boolean(result.restarting) });
+          }
+          const message = typeof result?.error === "string" && result.error ? result.error : "Update failed.";
+          return json(res, 500, { ok: false, error: message });
+        } catch (err) {
+          return json(res, 500, { ok: false, error: err?.message || "Update failed." });
+        } finally {
+          updateInFlight = false;
+        }
+      });
+    }
+    return reply(res, 403);
+  }
+
+  function restartRoute(res, req) {
+    if (req.method !== "POST") return reply(res, 403);
+    if (!cookieOk(req)) return reply(res, 403);
+    const port = server.address()?.port;
+    if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
+    return readBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
+      if (error) return reply(res, 400);
+      if (tooLarge) return reply(res, 413);
+      if (text.trim()) {
+        try {
+          const body = JSON.parse(text);
+          if (!isPlainObject(body)) return reply(res, 400);
+        } catch {
+          return reply(res, 400);
+        }
+      }
+      if (exiting) return json(res, 410, { exiting: true });
+      if (typeof onRestart !== "function") return json(res, 501, { ok: false, error: "Restart is not available." });
+      if (restarting || updateInFlight) {
+        return json(res, 409, { ok: false, error: "A restart or update is already in progress." });
+      }
+      restarting = true;
+      try {
+        const ok = await onRestart();
+        if (ok === false) {
+          restarting = false;
+          return json(res, 500, { ok: false, error: "Could not restart Harness Hub." });
+        }
+        return json(res, 200, { ok: true, restarting: true });
+      } catch (err) {
+        restarting = false;
+        return json(res, 500, { ok: false, error: err?.message || "Could not restart Harness Hub." });
+      }
+    });
+  }
+
   const server = http.createServer((req, res) => {
     headers(res);
     const port = server.address()?.port;
     if (req.headers.host !== `127.0.0.1:${port}`) return reply(res, 403);
-    let pathname;
+    let url;
     try {
-      pathname = new URL(req.url, "http://127.0.0.1").pathname;
+      url = new URL(req.url, "http://127.0.0.1");
     } catch {
       return reply(res, 403);
     }
+    const pathname = url.pathname;
     let pending;
     try {
       if (pathname === "/feed") pending = feed(res, req);
@@ -865,6 +1182,10 @@ export function createWindowServer({
       else if (pathname === "/settings") pending = settingsRoute(res, req);
       else if (pathname === "/clear") pending = clearRoute(res, req);
       else if (pathname === "/changelog") pending = changelogRoute(res, req);
+      else if (pathname === "/pipeline") pending = pipelineRoute(res, req);
+      else if (pathname === "/models") pending = modelsRoute(res, req, url);
+      else if (pathname === "/update") pending = updateRoute(res, req, url);
+      else if (pathname === "/restart") pending = restartRoute(res, req);
       else pending = reply(res, 404);
     } catch {
       if (!res.headersSent) reply(res, 400);
@@ -895,6 +1216,9 @@ export function createWindowServer({
             try { check(); } catch { /* one failed check never stops the clock */ }
           }, checkMs);
           checkTimer.unref?.();
+        }
+        if (checkUpdateOnLaunch && typeof checkUpdate === "function") {
+          void runUpdateCheck(false);
         }
         resolvePromise(server.address());
       };

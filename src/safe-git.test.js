@@ -223,3 +223,30 @@ test("old versions over the size limit stop with advice and leave no folder behi
   await assert.rejects(readChanges(folder), /exceed 16 MB\. Narrow the comparison with path/);
   assert.deepEqual(listPrivateFolders(), foldersBefore);
 });
+
+test("unifiedDiff captures tracked and untracked changes while excluding temporary artifacts and sensitive files", async t => {
+  const base = tempFolder(t);
+  const folder = createRepository(base, "diff-repo", {
+    "src/a.js": "export const a = 1;\n",
+    "config.env": "OLD=1\n",
+  });
+  write(folder, "src/a.js", "export const a = 2;\n");
+  write(folder, "src/new.js", "export const b = 3;\n");
+  write(folder, "config.env", "API_KEY=SUPER_SECRET_123\n");
+  write(folder, "secret-token.txt", "TOP_SECRET_UNTRACKED\n");
+  write(folder, "temporary/run_01/task_spec.md", "SECRET_TEMP_ARTIFACT\n");
+
+  const repo = await openRepository(folder);
+  try {
+    const diff = await repo.unifiedDiff("HEAD", { exclude: ["temporary"] });
+    assert.match(diff, /diff --git a\/src\/a\.js b\/src\/a\.js/);
+    assert.match(diff, /\+export const a = 2;/);
+    assert.match(diff, /diff --git a\/src\/new\.js b\/src\/new\.js/);
+    assert.match(diff, /\+export const b = 3;/);
+    assert.doesNotMatch(diff, /SECRET_TEMP_ARTIFACT|temporary\/run_01/);
+    assert.doesNotMatch(diff, /SUPER_SECRET_123|TOP_SECRET_UNTRACKED|config\.env|secret-token\.txt/);
+    await assert.rejects(repo.unifiedDiff("HEAD", { exclude: ["../outside"] }), /Invalid exclude path/);
+  } finally {
+    repo.close();
+  }
+});

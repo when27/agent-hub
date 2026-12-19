@@ -267,7 +267,7 @@ async function mcpChecks() {
       const expected = ["get_skills", "find_files", "find_symbol", "semantic_search", "project_index",
         "keyword_search", "hybrid_search", "find_references", "find_callers", "find_dependencies", "impact_analysis", "get_symbol_source",
         "file_outline", "text_search", "symbol_context", "changed_symbols", "lsp_lookup",
-        "list_agents", "list_models", "ask_panel", ...agents.map((a) => `ask_${a}`)];
+        "list_agents", "list_models", "ask_panel", "pipeline", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);
       if (names.includes("delegate_search")) throw new Error("delegate_search must not be offered at depth zero");

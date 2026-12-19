@@ -2,7 +2,7 @@
 // The Harness Hub window process: claims the window record, serves the page on 127.0.0.1,
 // opens the browser at once, and ends by the rules of the window lifecycle.
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import {
 } from "../src/harness-hub/protocol.js";
 import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
+import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -558,6 +559,92 @@ function leaveWhenReplaced() {
   void finishExit(0);
 }
 
+async function spawnReplacementWindow() {
+  let previousRecord = null;
+  let started = false;
+  try {
+    await withMutex(lockDir, () => {
+      if (shuttingDown || finishing) return;
+      const current = readWindowRecord(stateDir);
+      if (current && current.id === id) previousRecord = current;
+      shuttingDown = true;
+      removeRecordIfOurs();
+      started = true;
+    });
+  } catch {
+    started = false;
+  }
+  if (!started) return false;
+
+  const restoreOnFailure = async () => {
+    try {
+      await withMutex(lockDir, () => {
+        if (finishing) return;
+        const current = readAnyRecord(stateDir);
+        if (!current && previousRecord) writeWindowRecord(stateDir, previousRecord);
+        shuttingDown = false;
+      });
+    } catch {
+      if (!finishing) shuttingDown = false;
+    }
+  };
+
+  const nextId = randomUUID();
+  const scriptPath = fileURLToPath(import.meta.url);
+  const nextArgs = [scriptPath, "--state", stateDir, "--id", nextId, "--force"];
+  if (page) nextArgs.push("--page", page);
+  let child;
+  try {
+    child = spawn(process.execPath, nextArgs, {
+      cwd: tmpdir(),
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: process.env,
+    });
+  } catch {
+    await restoreOnFailure();
+    return false;
+  }
+
+  const spawned = await new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(ok);
+    };
+    const timer = setTimeout(() => finish(Boolean(child.pid)), 2000);
+    timer.unref?.();
+    child.once("spawn", () => finish(true));
+    child.once("error", () => finish(false));
+  });
+  if (!spawned) {
+    await restoreOnFailure();
+    return false;
+  }
+  child.on("error", () => {});
+  child.unref?.();
+  hubWindow?.markExiting();
+  setTimeout(() => { void finishExit(0); }, 150).unref?.();
+  return true;
+}
+
+async function performUpdateAndRestart() {
+  if (testContext) return { ok: false, error: "Updates are disabled during tests." };
+  const result = await runUpdateSubprocess({ hubRoot: HUB_ROOT });
+  if (!result.ok) return { ok: false, error: result.error || "Update failed." };
+  const restarted = await spawnReplacementWindow();
+  if (!restarted) {
+    return {
+      ok: false,
+      error: "Update finished, but Harness Hub could not restart automatically. Please reopen Harness Hub.",
+    };
+  }
+  return { ok: true, restarting: true };
+}
+
 try {
   hubWindow = createWindowServer({
     pageDir,
@@ -617,6 +704,10 @@ try {
       return allow;
     },
     onExit: () => { void finishExit(0); },
+    checkUpdate: testContext ? undefined : () => checkGitHubRelease({ hubRoot: HUB_ROOT }),
+    checkUpdateOnLaunch: !testContext,
+    onRestart: () => spawnReplacementWindow(),
+    onUpdate: () => performUpdateAndRestart(),
   });
 } catch {
   await removeStartingIfOurs();

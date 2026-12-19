@@ -30,6 +30,17 @@ export const DEFAULT_SETTINGS = Object.freeze({
   closeWithHarnesses: true,
   alwaysOnTop: false,
   minimap: true,
+  preset: null,
+  presetWorker: null,
+  presetReader: null,
+  presetAuditor: null,
+  presetArchitect: null,
+  presetOrchestrator: null,
+  presetCompiler: null,
+  presetBillboardGlm: null,
+  presetBillboardQwen: null,
+  presetBillboardOpus: null,
+  presetBillboardNeon: null,
 });
 
 const SETTING_CHOICES = Object.freeze({
@@ -40,6 +51,74 @@ const SETTING_CHOICES = Object.freeze({
   closeWithHarnesses: [true, false],
   alwaysOnTop: [true, false],
   minimap: [true, false],
+  preset: [null, "low", "medium", "high"],
+});
+
+export const OPERATION_PRESETS = Object.freeze({
+  low: Object.freeze({
+    id: "low",
+    label: "Low",
+    summary: "Small, focused task with two DeepSeek workers and one auditor.",
+    workers: 2,
+    reader: "Gemini / Helium",
+    auditor: "GPT-6.3 Astra",
+    billboard: false,
+    maxPatchCycles: 0,
+    roster: Object.freeze([
+      Object.freeze({ role: "Architect", model: "User's harness", count: 1, notes: "Plans the task and reviews the result." }),
+      Object.freeze({ role: "Implementor", model: "DeepSeek", count: 2, notes: "Focused workers on scoped files." }),
+      Object.freeze({ role: "Reader", model: "Gemini / Helium", count: 1, notes: "Read-only research and context gathering." }),
+      Object.freeze({ role: "Auditor", model: "GPT-6.3 Astra", count: 1, notes: "Audits the changes before hand-off." }),
+    ]),
+  }),
+  medium: Object.freeze({
+    id: "medium",
+    label: "Medium",
+    summary: "Standard feature work with six DeepSeek workers and an independent audit.",
+    workers: 6,
+    reader: "Gemini / Helium",
+    auditor: "GPT-6.3 Astra",
+    billboard: false,
+    maxPatchCycles: 0,
+    roster: Object.freeze([
+      Object.freeze({ role: "Architect", model: "User's harness", count: 1, notes: "Plans the task and reviews the result." }),
+      Object.freeze({ role: "Implementor", model: "DeepSeek", count: 6, notes: "Parallel workers divided by area." }),
+      Object.freeze({ role: "Reader", model: "Gemini / Helium", count: 1, notes: "Read-only research and context gathering." }),
+      Object.freeze({ role: "Auditor", model: "GPT-6.3 Astra", count: 1, notes: "Audits the changes before hand-off." }),
+    ]),
+  }),
+  high: Object.freeze({
+    id: "high",
+    label: "High",
+    summary: "Single-branch multi-model DevOps pipeline with a blind billboard and an Opus judge.",
+    workers: 6,
+    reader: "Gemini Helium (high)",
+    auditor: "Opus 5.5 (xhigh)",
+    billboard: true,
+    maxPatchCycles: 2,
+    stages: Object.freeze([
+      "Plan & Lock",
+      "6× Workers",
+      "Compile & Diff",
+      "Blind Billboard",
+      "Opus Judge",
+      "Re-Verify & Push",
+    ]),
+    billboardSlots: Object.freeze([
+      "GLM-5.4",
+      "Qwen4-Max",
+      "Neon (high)",
+      "Opus 5.5 (xhigh)",
+    ]),
+    roster: Object.freeze([
+      Object.freeze({ role: "Orchestrator", model: "Normal Claude (ultracode off)", count: 1, notes: "Coordinates the single-branch run." }),
+      Object.freeze({ role: "Architect (Planner)", model: "GPT-6.3 Astra (temporary) → Opus 5.5 (xhigh)", count: 1, notes: "Plans, then locks the implementation directories." }),
+      Object.freeze({ role: "Implementation", model: "DeepSeek workers (Alibaba, locked directories)", count: 6, notes: "Each writes report.md and scratch/ in its locked directory." }),
+      Object.freeze({ role: "Compiler / Gate", model: "Gemini Helium (high)", count: 1, notes: "Verifies reports against raw combined.diff and test output." }),
+      Object.freeze({ role: "Blind Billboard", model: "GLM-5.4 · Qwen4-Max · Opus 5.5 (xhigh) · Neon (high)", count: 4, notes: "Read-isolated model families until all 4 slots lock in." }),
+      Object.freeze({ role: "Final Judge", model: "Opus 5.5 (xhigh)", count: 1, notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles." }),
+    ]),
+  }),
 });
 
 const END_STATUSES = new Set(["done", "failed", "timeout", "cancelled", "stopped"]);
@@ -48,9 +127,91 @@ const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
 const ITEM_STATES = new Set(["running", "done", "failed"]);
 const MAX_ITEMS = 400;
 const ORPHAN_SESSION_PREFIX = "orphan:";
+const ROLE_OVERRIDE_KEYS = Object.freeze(["agent", "model", "effort", "alibaba", "provider", "profile", "label"]);
+const ROLE_OVERRIDE_KEY_SET = new Set(ROLE_OVERRIDE_KEYS);
+export const ROLE_OVERRIDE_SETTINGS = Object.freeze([
+  "presetWorker",
+  "presetReader",
+  "presetAuditor",
+  "presetArchitect",
+  "presetOrchestrator",
+  "presetCompiler",
+  "presetBillboardGlm",
+  "presetBillboardQwen",
+  "presetBillboardOpus",
+  "presetBillboardNeon",
+]);
+const ROLE_AGENT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+const ROLE_EFFORT_PATTERN = /^[a-z0-9_-]{1,32}$/i;
+const ROLE_PROFILES = new Set(["desktop", "headless"]);
+const ROLE_TEXT_MAX = 120;
+const ROLE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isPlainRecord(value) {
+  if (!isPlainObject(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isSafeRoleText(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= ROLE_TEXT_MAX && !ROLE_CONTROL_PATTERN.test(value);
+}
+
+/**
+ * Validate and normalize a role override (preferred worker or auditor) to the backend contract.
+ * Returns null for "preset default", the canonical object when valid, or undefined when invalid.
+ */
+export function normalizeRoleOverride(value) {
+  if (value === null) return null;
+  if (!isPlainRecord(value)) return undefined;
+  for (const key of Object.keys(value)) {
+    if (!ROLE_OVERRIDE_KEY_SET.has(key)) return undefined;
+  }
+
+  const out = {};
+  if (!Object.hasOwn(value, "agent") || typeof value.agent !== "string" || !ROLE_AGENT_PATTERN.test(value.agent)) {
+    return undefined;
+  }
+  out.agent = value.agent;
+  if (Object.hasOwn(value, "model")) {
+    if (!isSafeRoleText(value.model) || /\s/.test(value.model)) return undefined;
+    out.model = value.model;
+  }
+  if (Object.hasOwn(value, "effort")) {
+    if (typeof value.effort !== "string" || !ROLE_EFFORT_PATTERN.test(value.effort)) return undefined;
+    out.effort = value.effort;
+  }
+  if (Object.hasOwn(value, "alibaba")) {
+    if (typeof value.alibaba !== "boolean") return undefined;
+    out.alibaba = value.alibaba;
+  }
+  if (Object.hasOwn(value, "provider")) {
+    if (typeof value.provider !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(value.provider)) return undefined;
+    out.provider = value.provider;
+  }
+  if (Object.hasOwn(value, "profile")) {
+    if (!ROLE_PROFILES.has(value.profile)) return undefined;
+    out.profile = value.profile;
+  }
+  if (Object.hasOwn(value, "label")) {
+    if (typeof value.label !== "string" || value.label.length > ROLE_TEXT_MAX || ROLE_CONTROL_PATTERN.test(value.label)) return undefined;
+    const label = value.label.trim();
+    if (!label) return undefined;
+    out.label = label;
+  }
+
+  if (out.alibaba === true && (Object.hasOwn(out, "provider") || Object.hasOwn(out, "model") || Object.hasOwn(out, "profile"))) {
+    return undefined;
+  }
+  if (Object.hasOwn(out, "provider") && !Object.hasOwn(out, "model")) return undefined;
+  if (Object.hasOwn(out, "profile") && (!Object.hasOwn(out, "provider") || !Object.hasOwn(out, "model"))) {
+    return undefined;
+  }
+  return out;
 }
 
 export function createState() {
@@ -58,10 +219,13 @@ export function createState() {
     connected: false,
     closed: false,
     hello: null,
+    update: null,
     settings: { ...DEFAULT_SETTINGS },
     openHarnesses: null,
     sessions: new Map(),
     calls: new Map(),
+    pipeline: { runs: [], activeRunId: null },
+    models: { loading: false, error: null, workers: [], auditors: [], agents: [], generatedAt: null },
     callSeq: 0,
     lastEventAt: 0,
   };
@@ -79,7 +243,179 @@ export function mergeSettings(target, incoming) {
       changed = true;
     }
   }
+  for (const key of ROLE_OVERRIDE_SETTINGS) {
+    if (!Object.hasOwn(incoming, key)) continue;
+    const next = normalizeRoleOverride(incoming[key]);
+    if (next === undefined) continue;
+    const current = normalizeRoleOverride(target[key] ?? null);
+    if (JSON.stringify(current) !== JSON.stringify(next)) {
+      target[key] = next;
+      changed = true;
+    }
+  }
   return changed;
+}
+
+/** Short label for a role override, e.g. "GPT-6.3 Astra (high)" or "deepseek (alibaba, max)". */
+export function formatRoleOverrideLabel(override) {
+  const clean = normalizeRoleOverride(override ?? null);
+  if (!clean) return "Preset default";
+  let base = clean.label || "";
+  if (!base) {
+    if (clean.alibaba === true) base = clean.agent || "alibaba";
+    else if (clean.provider && clean.model) base = `${clean.provider}/${clean.model}`;
+    else base = clean.model || clean.agent || clean.provider || "Custom override";
+  }
+  const details = [];
+  if (clean.alibaba === true && !/alibaba/i.test(base)) details.push("alibaba");
+  if (clean.effort) details.push(clean.effort);
+  return details.length > 0 ? `${base} (${details.join(", ")})` : base;
+}
+
+/**
+ * Display labels for the four Blind Billboard slots in [glm, qwen, opus, neon] order.
+ * `OPERATION_PRESETS.high.billboardSlots` stores them as [glm, qwen, neon, opus], so match by slot.
+ */
+export function resolveBillboardSlotLabels(overrides = {}) {
+  const source = isPlainRecord(overrides) ? overrides : {};
+  const defaults = OPERATION_PRESETS.high.billboardSlots;
+  const defaultAt = (index, fallback) => (
+    typeof defaults?.[index] === "string" && defaults[index] ? defaults[index] : fallback
+  );
+  const labelFor = (key, fallback) => {
+    const clean = normalizeRoleOverride(source[key] ?? null);
+    return clean ? formatRoleOverrideLabel(clean) : fallback;
+  };
+  return [
+    labelFor("presetBillboardGlm", defaultAt(0, "GLM-5.4")),
+    labelFor("presetBillboardQwen", defaultAt(1, "Qwen4-Max")),
+    labelFor("presetBillboardOpus", defaultAt(3, "Opus 5.5 (xhigh)")),
+    labelFor("presetBillboardNeon", defaultAt(2, "Neon (high)")),
+  ];
+}
+
+/**
+ * The preset's roster rows reflecting every valid preset role override.
+ * Never mutates the frozen presets.
+ */
+export function resolvePresetRoster(presetId, overrides = {}) {
+  const preset = typeof presetId === "string" && Object.hasOwn(OPERATION_PRESETS, presetId)
+    ? OPERATION_PRESETS[presetId]
+    : null;
+  if (!preset) return [];
+  const source = isPlainRecord(overrides) ? overrides : {};
+  const labelFor = (key) => {
+    const clean = normalizeRoleOverride(source[key] ?? null);
+    return clean ? formatRoleOverrideLabel(clean) : "";
+  };
+  const workerLabel = labelFor("presetWorker");
+  const readerLabel = labelFor("presetReader");
+  const auditorLabel = labelFor("presetAuditor");
+  const architectLabel = labelFor("presetArchitect");
+  const orchestratorLabel = labelFor("presetOrchestrator");
+  const compilerLabel = labelFor("presetCompiler");
+  const billboardActive = ["presetBillboardGlm", "presetBillboardQwen", "presetBillboardOpus", "presetBillboardNeon"]
+    .some((key) => Boolean(normalizeRoleOverride(source[key] ?? null)));
+  const billboardLabel = billboardActive ? resolveBillboardSlotLabels(source).join(" · ") : "";
+  return preset.roster.map((row) => {
+    let model = "";
+    if (workerLabel && (row.role === "Implementor" || row.role === "Implementation")) model = workerLabel;
+    else if (readerLabel && row.role === "Reader") model = readerLabel;
+    else if (auditorLabel && (row.role === "Auditor" || row.role === "Final Judge")) model = auditorLabel;
+    else if (architectLabel && (row.role === "Architect" || row.role === "Architect (Planner)")) model = architectLabel;
+    else if (orchestratorLabel && row.role === "Orchestrator") model = orchestratorLabel;
+    else if (compilerLabel && row.role === "Compiler / Gate") model = compilerLabel;
+    else if (billboardLabel && row.role === "Blind Billboard") model = billboardLabel;
+    return model ? { ...row, model } : { ...row };
+  });
+}
+
+/**
+ * Concise built-in default label for a preset role override setting.
+ * Low and Medium keep their own defaults; High (and any unknown preset) uses the high defaults.
+ */
+export function presetDefaultRoleLabel(presetId, settingKey) {
+  const lowOrMedium = presetId === "low" || presetId === "medium";
+  switch (settingKey) {
+    case "presetWorker":
+      return "DeepSeek Alibaba · high";
+    case "presetReader":
+      return "Gemini / Helium";
+    case "presetAuditor":
+      return lowOrMedium ? "GPT-6.3 Astra · high" : "Opus 5.5 · xhigh";
+    case "presetArchitect":
+      return lowOrMedium ? "User's harness" : "GPT-6.3 Astra → Opus 5.5 · xhigh";
+    case "presetOrchestrator":
+      return "Normal Claude · ultracode off";
+    case "presetCompiler":
+      return "Gemini Helium · high";
+    case "presetBillboardGlm":
+      return "GLM-5.4 · high";
+    case "presetBillboardQwen":
+      return "Qwen4-Max · high";
+    case "presetBillboardOpus":
+      return "Opus 5.5 · xhigh";
+    case "presetBillboardNeon":
+      return "Neon · high";
+    default:
+      return "";
+  }
+}
+
+const PIPELINE_STAGE_IDS = Object.freeze([
+  "plan",
+  "implement",
+  "compile",
+  "billboard",
+  "reconcile",
+  "verify_push",
+]);
+const PIPELINE_FINISHED_VALUES = new Set([
+  "ready_to_push",
+  "completed",
+  "complete",
+  "done",
+  "finished",
+  "success",
+  "succeeded",
+  "passed",
+]);
+const PIPELINE_FAILED_VALUES = new Set(["escalated", "failed", "error", "errored", "timeout"]);
+
+/**
+ * Map the backend pipeline stage id and run status to the six display stages.
+ * Uses exact stage ids so "implement", "reconcile" and "escalated" never match a label by accident.
+ */
+export function resolvePipelineStages(stage, status) {
+  const stageId = typeof stage === "string" ? stage.trim().toLowerCase() : "";
+  const runStatus = typeof status === "string" ? status.trim().toLowerCase() : "";
+  if (PIPELINE_FINISHED_VALUES.has(stageId) || PIPELINE_FINISHED_VALUES.has(runStatus)) {
+    return PIPELINE_STAGE_IDS.map(() => "done");
+  }
+  if (PIPELINE_FAILED_VALUES.has(stageId) || PIPELINE_FAILED_VALUES.has(runStatus)) {
+    const knownIndex = PIPELINE_STAGE_IDS.indexOf(stageId);
+    const failedIndex = knownIndex >= 0 ? knownIndex : PIPELINE_STAGE_IDS.length - 1;
+    return PIPELINE_STAGE_IDS.map((_, index) => {
+      if (index < failedIndex) return "done";
+      if (index === failedIndex) return "failed";
+      return "pending";
+    });
+  }
+  const knownIndex = PIPELINE_STAGE_IDS.indexOf(stageId);
+  const activeIndex = knownIndex >= 0 ? knownIndex : 0;
+  return PIPELINE_STAGE_IDS.map((_, index) => {
+    if (index < activeIndex) return "done";
+    if (index === activeIndex) return "active";
+    return "pending";
+  });
+}
+
+/** Unique selection key for a pipeline run across project folders. */
+export function pipelineRunKey(run) {
+  if (!isPlainObject(run)) return "";
+  if (typeof run.key === "string" && run.key) return run.key;
+  if (typeof run.id !== "string" || !run.id) return "";
+  return typeof run.folder === "string" && run.folder ? `${run.folder}:${run.id}` : run.id;
 }
 
 export function harnessLabel(harness) {
@@ -180,6 +516,21 @@ function normalizeSessionPayload(raw) {
     startedAt: Number.isFinite(raw.startedAt) ? raw.startedAt : Date.now(),
     updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
     implicit: Boolean(raw.implicit),
+  };
+}
+
+function normalizeUpdateStatus(raw) {
+  if (!isPlainObject(raw)) return null;
+  return {
+    available: Boolean(raw.available),
+    currentVersion: typeof raw.currentVersion === "string" ? raw.currentVersion : "",
+    latestVersion: typeof raw.latestVersion === "string" && raw.latestVersion ? raw.latestVersion : null,
+    latestTag: typeof raw.latestTag === "string" && raw.latestTag ? raw.latestTag : null,
+    releaseUrl: typeof raw.releaseUrl === "string" && raw.releaseUrl ? raw.releaseUrl : null,
+    packaged: Boolean(raw.packaged),
+    checkedAt: Number.isFinite(raw.checkedAt) ? raw.checkedAt : null,
+    message: typeof raw.message === "string" ? raw.message : "",
+    warning: typeof raw.warning === "string" && raw.warning ? raw.warning : null,
   };
 }
 
@@ -395,11 +746,20 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
         platform: typeof msg.platform === "string" ? msg.platform : "",
         canPin: Boolean(msg.canPin),
       };
+      if (Object.hasOwn(msg, "update")) {
+        state.update = normalizeUpdateStatus(msg.update);
+      }
       mergeSettings(state.settings, msg.settings);
       // Every chat and call follows: what is not sent again after a reconnect no longer exists.
       state.sessions.clear();
       state.calls.clear();
       return { changed: true, kind: "hello" };
+    }
+    case "update": {
+      const next = normalizeUpdateStatus(msg.update);
+      const changed = JSON.stringify(next) !== JSON.stringify(state.update);
+      state.update = next;
+      return { changed, kind: "update" };
     }
     case "harnesses": {
       if (msg.open === null) {
@@ -439,6 +799,16 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
     case "settings": {
       const changed = mergeSettings(state.settings, msg.settings);
       return { changed, kind: "settings" };
+    }
+    case "pipeline": {
+      if (!Array.isArray(msg.runs)) return { changed: false, kind: "pipeline" };
+      const runs = msg.runs.filter((run) => isPlainObject(run) && typeof run.id === "string" && run.id);
+      const changed = JSON.stringify(runs) !== JSON.stringify(state.pipeline.runs);
+      state.pipeline.runs = runs;
+      if (state.pipeline.activeRunId && !runs.some((run) => pipelineRunKey(run) === state.pipeline.activeRunId)) {
+        state.pipeline.activeRunId = null;
+      }
+      return { changed, kind: "pipeline" };
     }
     case "synced":
       return { changed: true, kind: "synced" };
@@ -535,6 +905,7 @@ export function buildSessionNode(session, callsForSession) {
     folder: folderShort(session.folder),
     folderFull: session.folder || "",
     doing: stepText,
+    prompt: session.prompt || "",
     steps: session.turn > 0 ? session.turn : 0,
     stepsLabel: session.turn === 1 ? "1 task" : `${session.turn} tasks`,
     startedAt: session.turnAt || session.startedAt || 0,
@@ -577,6 +948,7 @@ export function buildCallNode(call, parentNodeId, sessionKey) {
     folder: folderShort(call.info.folder),
     folderFull: call.info.folder || "",
     doing,
+    prompt: call.info.prompt || "",
     steps: stepCount,
     stepsLabel: stepCount === 1 ? "1 step" : `${stepCount} steps`,
     startedAt: call.info.started || 0,
@@ -720,4 +1092,165 @@ export function hasHiddenLastText(call) {
   const a = last.text.trim();
   const b = call.end.answer.trim();
   return Boolean(a && a === b);
+}
+
+/** Whether a canvas node matches the live search and role/status filters. */
+export function matchesNodeFilter(node, { query = "", roleFilter = "all", statusFilter = "all" } = {}) {
+  if (!isPlainObject(node)) return false;
+  const text = typeof query === "string" ? query.trim().toLowerCase() : "";
+  const roleWant = typeof roleFilter === "string" && roleFilter ? roleFilter.toLowerCase() : "all";
+  const statusWant = typeof statusFilter === "string" && statusFilter ? statusFilter.toLowerCase() : "all";
+  const role = typeof node.role === "string" ? node.role.toLowerCase() : "";
+  const status = typeof node.status === "string" ? node.status.toLowerCase() : "";
+
+  if (roleWant !== "all") {
+    if (roleWant === "panel") {
+      if (node.subtitle !== "panel") return false;
+    } else if (role !== roleWant) {
+      return false;
+    }
+  }
+
+  if (statusWant !== "all") {
+    const running = Boolean(node.running) || status === "working" || status === "running";
+    const failed = status === "failed" || status === "timeout";
+    if (statusWant === "running" && !running) return false;
+    if (statusWant === "failed" && !failed) return false;
+    if (statusWant === "done" && status !== "done") return false;
+    if (!["running", "failed", "done"].includes(statusWant)) return false;
+  }
+
+  if (!text) return true;
+  const haystack = [
+    node.title,
+    node.subtitle,
+    node.role,
+    node.model,
+    node.effort,
+    node.folder,
+    node.doing,
+    node.statusText,
+    node.prompt,
+  ]
+    .filter((value) => typeof value === "string" && value)
+    .join("\n")
+    .toLowerCase();
+  return haystack.includes(text);
+}
+
+/**
+ * Drop the descendants of every collapsed node so the layout only places visible boxes.
+ * A collapsed node is annotated with `hiddenChildrenCount` (and `collapsed: true`) for its +N badge.
+ */
+export function filterTreesWithCollapse(trees, collapsedIds) {
+  if (!Array.isArray(trees)) return [];
+  const collapsed = collapsedIds instanceof Set
+    ? collapsedIds
+    : new Set(Array.isArray(collapsedIds) ? collapsedIds : []);
+  return trees.map((tree) => {
+    const nodes = Array.isArray(tree?.nodes) ? tree.nodes : [];
+    if (collapsed.size === 0 || nodes.length === 0) return { ...tree, nodes };
+
+    const byId = new Map();
+    const children = new Map();
+    for (const node of nodes) {
+      if (!isPlainObject(node)) continue;
+      byId.set(node.id, node);
+      children.set(node.id, []);
+    }
+    for (const node of nodes) {
+      if (!isPlainObject(node)) continue;
+      if (node.parentId && byId.has(node.parentId) && node.parentId !== node.id) {
+        children.get(node.parentId).push(node.id);
+      }
+    }
+
+    const hidden = new Set();
+    for (const node of nodes) {
+      if (!isPlainObject(node)) continue;
+      const seen = new Set([node.id]);
+      let parentId = node.parentId;
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        if (collapsed.has(parentId)) {
+          hidden.add(node.id);
+          break;
+        }
+        parentId = byId.get(parentId)?.parentId ?? null;
+      }
+    }
+
+    const descendantCount = (id) => {
+      let count = 0;
+      const seen = new Set([id]);
+      const stack = [...(children.get(id) ?? [])];
+      while (stack.length > 0) {
+        const childId = stack.pop();
+        if (!childId || seen.has(childId)) continue;
+        seen.add(childId);
+        count += 1;
+        for (const grandChild of children.get(childId) ?? []) stack.push(grandChild);
+      }
+      return count;
+    };
+
+    const nextNodes = [];
+    for (const node of nodes) {
+      if (!isPlainObject(node)) continue;
+      if (hidden.has(node.id)) continue;
+      if (collapsed.has(node.id)) {
+        nextNodes.push({ ...node, collapsed: true, hiddenChildrenCount: descendantCount(node.id) });
+      } else {
+        nextNodes.push(node);
+      }
+    }
+    return { ...tree, nodes: nextNodes };
+  });
+}
+
+/** Counters for the live canvas HUD. */
+export function collectCanvasStats(trees) {
+  const stats = { total: 0, running: 0, done: 0, failed: 0, panels: 0 };
+  if (!Array.isArray(trees)) return stats;
+  const panelGroups = new Set();
+  for (const tree of trees) {
+    for (const node of tree?.nodes ?? []) {
+      if (!isPlainObject(node)) continue;
+      stats.total += 1;
+      const status = typeof node.status === "string" ? node.status : "";
+      if (node.running || status === "working" || status === "running") stats.running += 1;
+      if (status === "done") stats.done += 1;
+      if (status === "failed" || status === "timeout") stats.failed += 1;
+      if (node.subtitle === "panel") panelGroups.add(node.call?.info?.panel || node.panel || node.id);
+    }
+  }
+  stats.panels = panelGroups.size;
+  return stats;
+}
+
+/**
+ * Ordered siblings for Inspector prev/next stepping. Panel members stay inside their panel;
+ * other calls stay with their parent (or at the top level of the same session).
+ */
+export function getSiblingCallIds(state, callId) {
+  const call = state?.calls?.get(callId);
+  if (!call) return [];
+  const panel = call.info?.panel;
+  const list = [];
+  if (typeof panel === "string" && panel) {
+    for (const other of state.calls.values()) {
+      if (other.info?.panel === panel) list.push(other);
+    }
+  } else {
+    const sessionKey = resolveSessionKey(state, call);
+    const parentId = safeParentId(state.calls, call);
+    for (const other of state.calls.values()) {
+      if (resolveSessionKey(state, other) !== sessionKey) continue;
+      const otherParent = safeParentId(state.calls, other);
+      if (parentId === null ? otherParent !== null : otherParent !== parentId) continue;
+      list.push(other);
+    }
+  }
+  list.sort((a, b) => a.order - b.order);
+  return list.map((other) => other.id);
 }

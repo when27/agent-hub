@@ -171,7 +171,7 @@ export function resolveModel(agent, model) {
  */
 export async function askAgent(config, agentName, {
   prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly,
-  activity = {}, signal, allowSelfCall, panel, role, origin,
+  activity = {}, signal, allowSelfCall, panel, role, origin, blind = false,
 } = {}) {
   const baseAgent = config.agents[agentName];
   const caller = currentCaller();
@@ -387,7 +387,7 @@ export async function askAgent(config, agentName, {
       }
     }
 
-    live = openLiveCall(config, {
+    const rawLive = openLiveCall(config, {
       callId,
       caller,
       agent: agentName,
@@ -400,10 +400,19 @@ export async function askAgent(config, agentName, {
       panel: panel ?? null,
       started,
       resumed: Boolean(session.id),
-      prompt,
+      prompt: blind ? "(blind billboard review — hidden until 4/4 unlock)" : prompt,
       role: callRole,
       origin,
     });
+    // Blind billboard calls never stream thinking/text/tool details or answers to Harness Hub.
+    live = blind
+      ? {
+          doing() { rawLive.doing("Blind review in progress (hidden until 4/4 lock)"); },
+          item() {},
+          end: (payload) => rawLive.end(payload),
+        }
+      : rawLive;
+    if (blind) rawLive.doing("Blind review in progress (hidden until 4/4 lock)");
     activity.live = live;
 
     const geminiSteps = { seq: 0, lastKey: null };
@@ -492,8 +501,14 @@ export async function askAgent(config, agentName, {
         live.end({
           status,
           at: Date.now(),
-          ...(answer !== undefined ? { answer } : {}),
-          ...(error !== undefined ? { error } : {}),
+          ...(blind
+            ? (status === "done"
+                ? { answer: "(blind note locked — hidden until 4/4 unlock)" }
+                : { error: `Blind review ${status}.` })
+            : {
+                ...(answer !== undefined ? { answer } : {}),
+                ...(error !== undefined ? { error } : {}),
+              }),
         });
       }
     } catch { /* the window must never break a call */ }
@@ -526,10 +541,10 @@ export async function askAgent(config, agentName, {
   }
 
   if (refusal) throw refusal;
-  if (failure) throw new Error(`${agentName} ${failure?.message ?? failure}`);
-  if (result?.timedOut) throw new Error(`${agentName} timed out after ${timeoutMs / 1000}s.\n${tail(result.stderr)}`);
+  if (failure) throw new Error(blind ? `${agentName} blind review failed.` : `${agentName} ${failure?.message ?? failure}`);
+  if (result?.timedOut) throw new Error(blind ? `${agentName} timed out after ${timeoutMs / 1000}s.` : `${agentName} timed out after ${timeoutMs / 1000}s.\n${tail(result.stderr)}`);
   if (result && result.exitCode !== 0) {
-    throw new Error(`${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
+    throw new Error(blind ? `${agentName} exited with code ${result.exitCode}.` : `${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
   }
   return truncate(reply.text.trim(), config.maxOutputChars);
 }

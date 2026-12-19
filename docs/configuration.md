@@ -40,7 +40,7 @@ Top level:
 | `helperTools` | `["hybrid_search","text_search","find_files","get_symbol_source","find_callers"]` | Lookup tools registered on a helper's skills-only connection. Use `"all"` to give helpers all 15 lookup tools again. `get_skills` is always included and is not part of this list. An invalid value is refused before a helper starts; a broken config falls back to this default on the helper server. |
 | `jobs` | `find`, `implement`, `small-edit`, `second-opinion` in this checkout | Helper choices by job when the user names no helper, shown in main-agent instructions, hooks and `list_agents`. Without the setting no table is shown. A named helper wins and the table is advice only. See [Helper jobs](#helper-jobs). |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
-| `maxInFlight` | 3 | Calls running at once on the machine |
+| `maxInFlight` | 3 | Calls running at once on the machine. The shipped `agents.config.json` sets `6` to accommodate 6 parallel workers; `3` is the fallback when the setting is omitted |
 | `defaultTimeoutSec` | 600 | Per-call timeout |
 | `maxOutputChars` | 60000 | Longer answers are cut |
 | `editLocks` | true | One editor per folder |
@@ -127,6 +127,24 @@ end of `list_agents`. Helpers never see it. Restart apps after changing `agents.
 
 The shipped `implement` and `small-edit` jobs use the Alibaba route. Without a saved Alibaba key the call fails with
 `MISSING_CREDENTIAL` and a message naming `ALIBABA_DEEPSEEK_API_KEY`; change those two jobs if you do not use Alibaba.
+
+## Harness Hub settings
+
+The [Harness Hub window](agents.md#harness-hub) keeps its page settings in `local/harness-hub.json` (or under
+`AGENT_HUB_STATE_DIR` when set). `preset` is the [Operation Preset](pipeline.md#operation-presets) orchestration scale:
+`null` by default (unset), `"low"`, `"medium"` or `"high"`. Any other value is ignored. No preset is chosen until the
+user picks one in the window or with `pipeline {"action":"set_preset"}`. This is not thinking effort; each model's
+`effort` setting stays separate. See [Pipeline and operation presets](pipeline.md).
+
+The same file holds the Preset Role Models: `presetWorker`, `presetReader`, `presetAuditor`, `presetArchitect`,
+`presetOrchestrator`, `presetCompiler`, `presetBillboardGlm`, `presetBillboardQwen`, `presetBillboardOpus` and
+`presetBillboardNeon`. Each is `null` (use the preset default) or an object with `agent` plus optional `model`,
+`effort`, `alibaba`, `provider`, `profile` (`desktop` or `headless`) and `label`. `alibaba: true` cannot be combined
+with `provider`, `model` or `profile`; `profile` requires `provider` and `model`. `presetReader` is the dedicated
+read-only Reader selection, and the four `presetBillboard*` keys override the corresponding High Blind Billboard slots,
+including for `ask_panel` with `blind_billboard: true`. An invalid saved value is ignored and treated as unset. The
+window's per-role **Reset** and **Reset all** actions clear them to `null`, and `pipeline {"action":"set_preset"}` can
+set or reset them too.
 
 ## DeepSeek Harness model discovery
 

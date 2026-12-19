@@ -1,1 +1,1 @@
-Use before listing models, asking agents, panels or saved DSH provider/model routes through agent-hub, or finding, reading or indexing code with its search tools.
+Use before listing models, asking agents, panels, presets/pipelines or saved DSH provider/model routes through agent-hub, or finding, reading or indexing code.

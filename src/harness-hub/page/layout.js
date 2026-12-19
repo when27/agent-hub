@@ -282,7 +282,7 @@ export function computeEdges(trees, positions) {
         if (!childRect) continue;
         const obstacles = [];
         for (const [id, rect] of positions) if (id !== parentId && id !== childId) obstacles.push(rect);
-        const isBelow = childRect.y >= parentRect.y + parentRect.h + 24;
+        const isBelow = childRect.y >= parentRect.y + parentRect.h + 16;
         const pts = isBelow
           ? routeDown(parentRect, childRect, obstacles)
           : routeFreeEdge(parentRect, childRect, obstacles);
@@ -490,5 +490,157 @@ export function zoomAtPoint(transform, nextScale, pointX, pointY) {
     x: pointX - worldX * scale,
     y: pointY - worldY * scale,
     scale,
+  };
+}
+
+const GUIDE_SPAN_PAD = 16;
+const GUIDE_MATCH_EPS = 0.5;
+
+/** Candidate alignment offsets for the X axis: edges and centres of a moving rect against another. */
+function xCandidates(rect, other) {
+  return [
+    { delta: other.x - rect.x, pos: other.x, kind: "edge" }, // left to left
+    { delta: (other.x + other.w / 2) - (rect.x + rect.w / 2), pos: other.x + other.w / 2, kind: "center" },
+    { delta: (other.x + other.w) - (rect.x + rect.w), pos: other.x + other.w, kind: "edge" }, // right to right
+    { delta: (other.x + other.w) - rect.x, pos: other.x + other.w, kind: "edge" }, // left to right
+    { delta: other.x - (rect.x + rect.w), pos: other.x, kind: "edge" }, // right to left
+  ];
+}
+
+/** Candidate alignment offsets for the Y axis: edges and centres of a moving rect against another. */
+function yCandidates(rect, other) {
+  return [
+    { delta: other.y - rect.y, pos: other.y, kind: "edge" }, // top to top
+    { delta: (other.y + other.h / 2) - (rect.y + rect.h / 2), pos: other.y + other.h / 2, kind: "center" },
+    { delta: (other.y + other.h) - (rect.y + rect.h), pos: other.y + other.h, kind: "edge" }, // bottom to bottom
+    { delta: (other.y + other.h) - rect.y, pos: other.y + other.h, kind: "edge" }, // top to bottom
+    { delta: other.y - (rect.y + rect.h), pos: other.y, kind: "edge" }, // bottom to top
+  ];
+}
+
+/** The closest candidate within the threshold, preferring a centre alignment on ties. */
+function pickBestCandidate(candidates, threshold) {
+  let best = null;
+  for (const candidate of candidates) {
+    const distance = Math.abs(candidate.delta);
+    if (distance > threshold) continue;
+    if (!best) {
+      best = candidate;
+      continue;
+    }
+    const bestDistance = Math.abs(best.delta);
+    if (distance < bestDistance || (distance === bestDistance && candidate.kind === "center" && best.kind !== "center")) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/** Valid rects of every other node, from a Map or a plain object keyed by node id. */
+function collectOtherRects(movingId, positions) {
+  if (!positions || typeof positions !== "object") return [];
+  let entries;
+  if (positions instanceof Map) entries = positions.entries();
+  else if (!Array.isArray(positions)) entries = Object.entries(positions);
+  else return [];
+  const others = [];
+  for (const [id, rect] of entries) {
+    if (id === movingId || !rect) continue;
+    if (!Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.w) || !Number.isFinite(rect.h)) continue;
+    others.push(rect);
+  }
+  return others;
+}
+
+function uniqueNumbers(values) {
+  const seen = new Set();
+  const out = [];
+  for (const value of values) {
+    const key = Math.round(value * 100);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
+/**
+ * Guides for one axis relative to `finalRect`, with every other node that matches within `matchEps`.
+ * Orientation "x" draws vertical lines at a shared x; orientation "y" draws horizontal lines at a shared y.
+ */
+function buildAlignmentGuides(orientation, finalRect, others, matchEps) {
+  const vertical = orientation === "x";
+  const spanStart = (other) => (vertical ? Math.min(finalRect.y, other.y) : Math.min(finalRect.x, other.x)) - GUIDE_SPAN_PAD;
+  const spanEnd = (other) => (vertical
+    ? Math.max(finalRect.y + finalRect.h, other.y + other.h)
+    : Math.max(finalRect.x + finalRect.w, other.x + other.w)) + GUIDE_SPAN_PAD;
+  const midOf = (rect) => (vertical ? rect.y + rect.h / 2 : rect.x + rect.w / 2);
+
+  const byKey = new Map();
+  for (const other of others) {
+    const candidates = vertical ? xCandidates(finalRect, other) : yCandidates(finalRect, other);
+    for (const candidate of candidates) {
+      if (Math.abs(candidate.delta) > matchEps) continue;
+      const key = `${orientation}:${Math.round(candidate.pos * 2)}`;
+      let guide = byKey.get(key);
+      if (!guide) {
+        guide = {
+          orientation,
+          pos: candidate.pos,
+          kind: candidate.kind,
+          start: spanStart(other),
+          end: spanEnd(other),
+          matched: [other],
+        };
+        byKey.set(key, guide);
+        continue;
+      }
+      guide.start = Math.min(guide.start, spanStart(other));
+      guide.end = Math.max(guide.end, spanEnd(other));
+      if (candidate.kind === "center") guide.kind = "center";
+      if (!guide.matched.includes(other)) guide.matched.push(other);
+    }
+  }
+
+  return [...byKey.values()].map(({ matched, ...guide }) => ({
+    ...guide,
+    marks: uniqueNumbers([midOf(finalRect), ...matched.map(midOf)]),
+  }));
+}
+
+/**
+ * Alignment guides and snapping for a dragged node. Accepts positions as a Map or a plain object of
+ * node id to `{ x, y, w, h }`. Returns the snapped position, which axes snapped, and the guide lines.
+ */
+export function computeAlignmentGuides(movingId, draftRect, positions, options = {}) {
+  const { threshold = 6, snap = true } = options ?? {};
+  const fallbackX = Number.isFinite(draftRect?.x) ? draftRect.x : 0;
+  const fallbackY = Number.isFinite(draftRect?.y) ? draftRect.y : 0;
+  const empty = { x: fallbackX, y: fallbackY, snappedX: false, snappedY: false, guides: [] };
+  if (!draftRect || !Number.isFinite(draftRect.x) || !Number.isFinite(draftRect.y)) return empty;
+  if (!Number.isFinite(draftRect.w) || !Number.isFinite(draftRect.h)) return empty;
+
+  const others = collectOtherRects(movingId, positions);
+  if (others.length === 0) return empty;
+
+  const limit = Number.isFinite(threshold) ? Math.max(0, threshold) : 6;
+  const shouldSnap = Boolean(snap);
+  const rect = { x: draftRect.x, y: draftRect.y, w: draftRect.w, h: draftRect.h };
+  const bestX = pickBestCandidate(others.flatMap((other) => xCandidates(rect, other)), limit);
+  const bestY = pickBestCandidate(others.flatMap((other) => yCandidates(rect, other)), limit);
+  const nextX = shouldSnap && bestX ? Math.round(rect.x + bestX.delta) : rect.x;
+  const nextY = shouldSnap && bestY ? Math.round(rect.y + bestY.delta) : rect.y;
+  const finalRect = { x: nextX, y: nextY, w: rect.w, h: rect.h };
+  const matchEps = shouldSnap ? GUIDE_MATCH_EPS : limit;
+  const guides = [
+    ...buildAlignmentGuides("x", finalRect, others, matchEps),
+    ...buildAlignmentGuides("y", finalRect, others, matchEps),
+  ];
+  return {
+    x: nextX,
+    y: nextY,
+    snappedX: Boolean(shouldSnap && bestX),
+    snappedY: Boolean(shouldSnap && bestY),
+    guides,
   };
 }

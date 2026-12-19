@@ -62,3 +62,7 @@ Things Agent Hub does not do, or that nobody has tested yet.
   (Antigravity and Claude templates allow `delegate_search`; Codex must forward `AGENT_HUB_SUB_HELPER` in
   `env_vars`). Restart apps after changing `subHelper` or the config, since running servers and workers keep
   the value they started with.
+- **Pipeline presets.** Operation presets are opt-in: `preset` stays `null` in `local/harness-hub.json` until the
+  user chooses `low`, `medium` or `high`. The High preset's blind billboard relies on the configured CLI agents
+  (GLM-5.4, Qwen4-Max, Neon and Opus 5.5) being installed and signed in, so a slot that cannot answer fails that
+  note. Run artifacts under `temporary/` stay local until they are cleaned up.

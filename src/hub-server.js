@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { readHelperJobsGuide } from "./helper-jobs.js";
-import { delegationGuide, discoveryGuide, workspaceBrief } from "./skill-context.js";
+import { delegationGuide, discoveryGuide, readOperationPresetGuide, workspaceBrief } from "./skill-context.js";
 import { registerSkills } from "./skill-server.js";
 import { closeWorkspace, createWorkspaceTools, registerWorkspaceTools } from "./workspace-tools.js";
 
@@ -52,6 +52,7 @@ export async function createHubServer({
       ? (findRoot ? "This connection only serves skills and the read-only workspace tools." : "This connection only serves skills.")
       : delegationGuide,
     restricted ? undefined : readHelperJobsGuide(config, { caller }),
+    restricted ? undefined : readOperationPresetGuide(env.AGENT_HUB_STATE_DIR || undefined),
     findRoot
       ? workspaceBrief(helperTools
         ? { management: false, tools: helperTools }

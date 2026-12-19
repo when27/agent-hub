@@ -7,15 +7,21 @@ import {
   effectiveSessionStatus,
   formatCallTitle,
   formatElapsed,
+  getSiblingCallIds,
   getSessionHelpers,
   getVisibleTrees,
   harnessLabel,
   hasHiddenLastText,
+  resolveSessionKey,
   roleForCall,
+  safeParentId,
+  sessionNodeId,
   statusLabel,
 } from "./model.js";
 
 const STICK_BOTTOM_PX = 40;
+const MIN_INSPECTOR_W = 300;
+const MAX_INSPECTOR_W = 720;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -35,22 +41,120 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+function bindCopyButton(button, getText) {
+  const idleLabel = button.textContent;
+  let timer = null;
+  button.addEventListener("click", async () => {
+    if (timer !== null) clearTimeout(timer);
+    const text = getText();
+    if (!text) {
+      button.textContent = "Empty";
+    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Failed";
+      }
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (button.isConnected) button.textContent = idleLabel;
+    }, 1200);
+  });
+}
+
+function stepMatchesFilter(item, toolState, filterText, kind) {
+  if (kind === "tool" && item.kind !== "tool") return false;
+  if (kind === "thinking" && item.kind !== "thinking") return false;
+  if (kind === "error") {
+    const isError = item.kind === "error" || (item.kind === "tool" && toolState === "failed");
+    if (!isError) return false;
+  }
+  if (!filterText) return true;
+  const haystack = `${item.text || ""}\n${item.detail || ""}`.toLowerCase();
+  return haystack.includes(filterText);
+}
+
+function buildCallMarkdown(call) {
+  const lines = [];
+  lines.push(`# ${formatCallTitle(call)}`, "");
+  lines.push(`- Role: ${roleForCall(call)}`);
+  lines.push(`- Status: ${statusLabel(callStatus(call))}`);
+  if (call.info.model) lines.push(`- Model: ${call.info.model}`);
+  if (call.info.effort) lines.push(`- Effort: ${call.info.effort}`);
+  const access = accessLabel(call.info.readOnly);
+  if (access) lines.push(`- Access: ${access}`);
+  if (call.info.caller) lines.push(`- Asked by: ${harnessLabel(call.info.caller)}`);
+  if (call.info.folder) lines.push(`- Folder: ${call.info.folder}`);
+  lines.push(`- Elapsed: ${formatElapsed(call.info.started, call.end?.at)}`);
+  if (call.info.prompt) lines.push("", "## Prompt", "", call.info.prompt);
+  if (call.end?.answer) lines.push("", "## Answer", "", call.end.answer);
+  if (call.end?.error) lines.push("", "## Error", "", call.end.error);
+  return lines.join("\n");
+}
+
+function buildSessionMarkdown(state, session) {
+  const helpers = getSessionHelpers(state, session.key);
+  const status = effectiveSessionStatus(session, helpers);
+  const lines = [
+    "# The Architect",
+    "",
+    `- Harness: ${session.title || harnessLabel(session.harness)}`,
+    `- Model: ${session.model || "—"}`,
+    `- Effort: ${session.effort || "—"}`,
+    `- Folder: ${session.folder || "—"}`,
+    `- Status: ${statusLabel(status)}`,
+    `- Tasks: ${session.turn || 0}`,
+  ];
+  if (session.prompt) lines.push("", "## Last prompt", "", session.prompt);
+  if (helpers.length > 0) {
+    lines.push("", "## Helpers", "");
+    for (const helper of helpers) {
+      lines.push(`- ${formatCallTitle(helper)} (${roleForCall(helper)}, ${statusLabel(callStatus(helper))})`);
+    }
+  }
+  return lines.join("\n");
+}
+
 export class InspectorController {
-  constructor({ panelEl, roleEl, titleEl, scrollEl, jumpBtn, closeBtn, onSelectNode }) {
+  constructor({
+    panelEl,
+    roleEl,
+    titleEl,
+    scrollEl,
+    jumpBtn,
+    closeBtn,
+    toolbarEl,
+    resizeHandleEl,
+    onSelectNode,
+    onLocateNode,
+    onResetNodePos,
+  }) {
     this.panelEl = panelEl;
     this.roleEl = roleEl;
     this.titleEl = titleEl;
     this.scrollEl = scrollEl;
     this.jumpBtn = jumpBtn;
     this.closeBtn = closeBtn;
+    this.toolbarEl = toolbarEl ?? panelEl.querySelector("#inspector-toolbar");
+    this.resizeHandleEl = resizeHandleEl ?? panelEl.querySelector("#inspector-resize-handle");
     this.onSelectNode = onSelectNode;
+    this.onLocateNode = onLocateNode;
+    this.onResetNodePos = onResetNodePos;
 
     this.nodeId = null;
+    this.state = null;
     this.stickToBottom = true;
     this.thinkingOpen = new Map();
+    this.thinkingAllOpen = false;
+    this.stepFilterText = "";
+    this.stepKindFilter = "all";
     this.lastSig = "";
     this.call = null;
     this.callView = null;
+    this.toolbarButtons = new Map();
+    this.toolbarTargets = { parentId: null, prevId: null, nextId: null };
 
     this.scrollEl.addEventListener("scroll", () => {
       const dist = this.scrollEl.scrollHeight - this.scrollEl.scrollTop - this.scrollEl.clientHeight;
@@ -63,6 +167,165 @@ export class InspectorController {
       this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
       this.updateJumpBtn();
     });
+
+    this.initToolbar();
+    this.initResize();
+  }
+
+  initToolbar() {
+    if (!this.toolbarEl) return;
+    for (const button of this.toolbarEl.querySelectorAll("button[data-inspector-action]")) {
+      this.toolbarButtons.set(button.dataset.inspectorAction, button);
+    }
+    this.toolbarEl.addEventListener("click", (e) => {
+      const button = e.target.closest("button[data-inspector-action]");
+      if (!button || button.disabled) return;
+      this.handleToolbarAction(button.dataset.inspectorAction, button);
+    });
+  }
+
+  async handleToolbarAction(action, button) {
+    if (action === "parent" && this.toolbarTargets.parentId) {
+      if (this.onSelectNode) this.onSelectNode(this.toolbarTargets.parentId);
+      return;
+    }
+    if (action === "prev" && this.toolbarTargets.prevId) {
+      if (this.onSelectNode) this.onSelectNode(this.toolbarTargets.prevId);
+      return;
+    }
+    if (action === "next" && this.toolbarTargets.nextId) {
+      if (this.onSelectNode) this.onSelectNode(this.toolbarTargets.nextId);
+      return;
+    }
+    if (action === "locate" && this.nodeId && this.onLocateNode) {
+      this.onLocateNode(this.nodeId);
+      return;
+    }
+    if (action === "reset-pos" && this.nodeId && this.onResetNodePos) {
+      this.onResetNodePos(this.nodeId);
+      return;
+    }
+    if (action === "copy-md") await this.copyMarkdown(button);
+  }
+
+  initResize() {
+    if (!this.resizeHandleEl) return;
+    this.resizeHandleEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const handle = e.currentTarget;
+      const startX = e.clientX;
+      const startWidth = this.panelEl.getBoundingClientRect().width || 380;
+      this.panelEl.classList.add("is-resizing");
+      const onMove = (moveEvent) => {
+        const width = Math.round(Math.min(
+          MAX_INSPECTOR_W,
+          Math.max(MIN_INSPECTOR_W, startWidth - (moveEvent.clientX - startX))
+        ));
+        this.panelEl.style.setProperty("--inspector-w", `${width}px`);
+      };
+      const onEnd = () => {
+        this.panelEl.classList.remove("is-resizing");
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onEnd);
+        handle.removeEventListener("pointercancel", onEnd);
+        handle.removeEventListener("lostpointercapture", onEnd);
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onEnd);
+      handle.addEventListener("pointercancel", onEnd);
+      handle.addEventListener("lostpointercapture", onEnd);
+      try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    });
+    this.resizeHandleEl.addEventListener("dblclick", () => {
+      this.panelEl.style.removeProperty("--inspector-w");
+    });
+  }
+
+  async copyMarkdown(button) {
+    const markdown = this.buildMarkdown();
+    if (!markdown) {
+      button.textContent = "Empty";
+      setTimeout(() => { if (button.isConnected) button.textContent = "Copy MD"; }, 1200);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(markdown);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Failed";
+    }
+    setTimeout(() => { if (button.isConnected) button.textContent = "Copy MD"; }, 1200);
+  }
+
+  buildMarkdown() {
+    const state = this.state;
+    const nodeId = this.nodeId;
+    if (!state || !nodeId) return "";
+    if (nodeId.startsWith("session:")) {
+      const sessionKey = nodeId.slice("session:".length);
+      const session = state.sessions.get(sessionKey)
+        ?? getVisibleTrees(state, "all").find((tree) => tree.key === sessionKey)?.session;
+      return session ? buildSessionMarkdown(state, session) : "";
+    }
+    if (nodeId.startsWith("call:")) {
+      const call = state.calls.get(nodeId.slice("call:".length));
+      return call ? buildCallMarkdown(call) : "";
+    }
+    return "";
+  }
+
+  updateToolbar() {
+    if (this.toolbarButtons.size === 0) return;
+    const state = this.state;
+    const nodeId = this.nodeId;
+    let parentId = null;
+    let prevId = null;
+    let nextId = null;
+
+    if (state && nodeId?.startsWith("call:")) {
+      const call = state.calls.get(nodeId.slice("call:".length));
+      if (call) {
+        const parentCallId = safeParentId(state.calls, call);
+        if (parentCallId) {
+          parentId = callNodeId(parentCallId);
+        } else {
+          const sessionKey = call.info.session || resolveSessionKey(state, call);
+          if (sessionKey) parentId = sessionNodeId(sessionKey);
+        }
+        const siblings = getSiblingCallIds(state, call.id);
+        const index = siblings.indexOf(call.id);
+        if (index > 0) prevId = callNodeId(siblings[index - 1]);
+        if (index >= 0 && index < siblings.length - 1) nextId = callNodeId(siblings[index + 1]);
+      }
+    }
+    this.toolbarTargets = { parentId, prevId, nextId };
+
+    const setButton = (action, enabled, title) => {
+      const button = this.toolbarButtons.get(action);
+      if (!button) return;
+      button.disabled = !enabled;
+      if (title) button.title = title;
+    };
+    setButton("parent", Boolean(parentId), parentId ? "Open parent node" : "No parent node");
+    setButton("prev", Boolean(prevId), prevId ? "Previous sibling ([)" : "No previous sibling");
+    setButton("next", Boolean(nextId), nextId ? "Next sibling (])" : "No next sibling");
+    const hasNode = Boolean(nodeId);
+    setButton("locate", hasNode, "Center on node");
+    setButton("reset-pos", hasNode, "Reset node position");
+    setButton("copy-md", hasNode, "Copy Markdown summary");
+  }
+
+  stepSibling(delta) {
+    if (!this.state || !this.nodeId?.startsWith("call:")) return false;
+    const callId = this.nodeId.slice("call:".length);
+    const siblings = getSiblingCallIds(this.state, callId);
+    const index = siblings.indexOf(callId);
+    if (index < 0) return false;
+    const targetId = siblings[index + delta];
+    if (!targetId) return false;
+    if (this.onSelectNode) this.onSelectNode(callNodeId(targetId));
+    return true;
   }
 
   updateJumpBtn() {
@@ -86,11 +349,14 @@ export class InspectorController {
     this.nodeId = null;
     this.lastSig = "";
     this.callView = null;
+    this.call = null;
     this.panelEl.classList.add("hidden");
+    this.updateToolbar();
   }
 
   render(state) {
     if (!this.nodeId) return;
+    this.state = state;
     if (this.nodeId.startsWith("session:")) {
       const sessionKey = this.nodeId.slice("session:".length);
       // Calls without a known chat hang below a node that only the tree knows.
@@ -101,6 +367,7 @@ export class InspectorController {
         return;
       }
       this.renderSession(state, session);
+      this.updateToolbar();
     } else if (this.nodeId.startsWith("call:")) {
       const callId = this.nodeId.slice("call:".length);
       const call = state.calls.get(callId);
@@ -109,6 +376,9 @@ export class InspectorController {
         return;
       }
       this.renderCall(call);
+      this.updateToolbar();
+    } else {
+      this.updateToolbar();
     }
   }
 
@@ -130,6 +400,7 @@ export class InspectorController {
     if (sig === this.lastSig) return;
     this.lastSig = sig;
     this.callView = null;
+    this.call = null;
 
     this.roleEl.dataset.role = "architect";
     this.roleEl.textContent = "«architect»";
@@ -181,22 +452,80 @@ export class InspectorController {
   /** The fixed parts of a call's panel. Later changes only touch what changed, so selections and clicks survive. */
   buildCallView(call) {
     this.scrollEl.textContent = "";
+    this.stepFilterText = "";
+    this.stepKindFilter = "all";
+    this.thinkingAllOpen = false;
     const grid = el("div", "insp-meta-grid");
     const meta = {};
     for (const label of ["Role", "Status", "Model", "Effort", "Access", "Asked by", "Folder", "Elapsed"]) {
       meta[label] = addMetaRow(grid, label, "—");
     }
     const prompt = el("section", "insp-section hidden");
-    prompt.appendChild(el("div", "insp-section-label", "Prompt"));
+    const promptHead = prompt.appendChild(el("div", "insp-section-head"));
+    promptHead.appendChild(el("div", "insp-section-label", "Prompt"));
+    const promptCopyBtn = promptHead.appendChild(el("button", "copy-btn", "Copy"));
+    promptCopyBtn.type = "button";
+    bindCopyButton(promptCopyBtn, () => this.call?.info?.prompt || "");
     const promptBox = prompt.appendChild(el("div", "insp-box"));
     const steps = el("section", "insp-section");
     const stepsLabel = steps.appendChild(el("div", "insp-section-label"));
+    const filterBar = el("div", "step-filter-bar");
+    const filterInput = document.createElement("input");
+    filterInput.type = "search";
+    filterInput.className = "step-filter-input";
+    filterInput.placeholder = "Filter steps…";
+    filterInput.setAttribute("aria-label", "Filter steps");
+    filterInput.value = this.stepFilterText;
+    filterInput.addEventListener("input", () => {
+      this.stepFilterText = filterInput.value;
+      this.applyStepFilter();
+    });
+    const kindPills = el("div", "step-kind-pills");
+    kindPills.setAttribute("role", "group");
+    kindPills.setAttribute("aria-label", "Filter step kind");
+    const kindButtons = new Map();
+    for (const [kind, label] of [["all", "All"], ["tool", "Tools"], ["thinking", "Thinking"], ["error", "Errors"]]) {
+      const pill = el("button", "step-kind-btn" + (this.stepKindFilter === kind ? " is-active" : ""), label);
+      pill.type = "button";
+      pill.dataset.stepKind = kind;
+      pill.setAttribute("aria-pressed", this.stepKindFilter === kind ? "true" : "false");
+      pill.addEventListener("click", () => {
+        this.stepKindFilter = kind;
+        for (const [otherKind, otherButton] of kindButtons) {
+          const active = otherKind === kind;
+          otherButton.classList.toggle("is-active", active);
+          otherButton.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+        this.applyStepFilter();
+      });
+      kindButtons.set(kind, pill);
+      kindPills.appendChild(pill);
+    }
+    const thinkingToggle = el("button", "step-thinking-toggle", "Expand thinking");
+    thinkingToggle.type = "button";
+    thinkingToggle.addEventListener("click", () => this.toggleAllThinking());
+    filterBar.append(filterInput, kindPills, thinkingToggle);
+    steps.appendChild(filterBar);
     const stepsEmpty = steps.appendChild(el("div", "insp-box"));
     const stepsList = steps.appendChild(el("div", "insp-steps"));
     const result = el("section", "insp-section hidden");
     this.scrollEl.append(grid, prompt, steps, result);
     this.callView = {
-      id: call.id, meta, prompt, promptBox, stepsLabel, stepsEmpty, stepsList, result, stepEls: new Map(), endRev: -1,
+      id: call.id,
+      meta,
+      prompt,
+      promptBox,
+      promptCopyBtn,
+      stepsLabel,
+      filterBar,
+      filterInput,
+      kindButtons,
+      thinkingToggle,
+      stepsEmpty,
+      stepsList,
+      result,
+      stepEls: new Map(),
+      endRev: -1,
     };
   }
 
@@ -242,9 +571,6 @@ export class InspectorController {
   renderSteps(call) {
     const view = this.callView;
     const items = hasHiddenLastText(call) ? call.items.slice(0, -1) : call.items;
-    setText(view.stepsLabel, `Steps (${call.items.length})`);
-    view.stepsEmpty.classList.toggle("hidden", items.length > 0);
-    setText(view.stepsEmpty, call.end ? "No steps recorded." : "Waiting for steps…");
 
     const current = new Set(items.map((item) => item.key));
     for (const [key, step] of view.stepEls) {
@@ -257,17 +583,88 @@ export class InspectorController {
       const toolState = item.state === "running" && call.end ? "done" : (item.state || "done");
       const drawn = [item.kind, item.kind === "tool" ? toolState : "", item.text, item.detail].join("\n");
       const step = view.stepEls.get(item.key);
-      if (step?.drawn === drawn) return;
+      if (step?.drawn === drawn) {
+        step.item = item;
+        step.toolState = toolState;
+        return;
+      }
       if (step?.body && step.kind === item.kind) {
         setText(step.body, item.text);
         step.drawn = drawn;
+        step.item = item;
+        step.toolState = toolState;
         return;
       }
-      const made = { ...this.buildStep(call, item, toolState), kind: item.kind, drawn };
+      const made = { ...this.buildStep(call, item, toolState), kind: item.kind, drawn, item, toolState };
       if (step) step.node.replaceWith(made.node);
       else view.stepsList.insertBefore(made.node, view.stepsList.children[index] ?? null);
       view.stepEls.set(item.key, made);
     });
+    this.applyStepFilter(call);
+    this.updateThinkingToggle();
+  }
+
+  isThinkingOpen(key) {
+    if (this.thinkingOpen.has(key)) return Boolean(this.thinkingOpen.get(key));
+    return this.thinkingAllOpen;
+  }
+
+  updateThinkingToggle() {
+    const toggle = this.callView?.thinkingToggle;
+    if (!toggle) return;
+    const call = this.call;
+    const thinkingItems = call ? call.items.filter((item) => item.kind === "thinking") : [];
+    const allOpen = thinkingItems.length > 0
+      && thinkingItems.every((item) => this.isThinkingOpen(`${call.id}:${item.key}`));
+    toggle.disabled = thinkingItems.length === 0;
+    setText(toggle, allOpen ? "Collapse thinking" : "Expand thinking");
+    toggle.title = allOpen ? "Collapse all thinking steps" : "Expand all thinking steps";
+    toggle.setAttribute("aria-pressed", allOpen ? "true" : "false");
+  }
+
+  toggleAllThinking() {
+    const call = this.call;
+    if (!call) return;
+    const thinkingItems = call.items.filter((item) => item.kind === "thinking");
+    if (thinkingItems.length === 0) return;
+    const allOpen = thinkingItems.every((item) => this.isThinkingOpen(`${call.id}:${item.key}`));
+    const next = !allOpen;
+    this.thinkingAllOpen = next;
+    for (const item of call.items) {
+      if (item.kind === "thinking") this.thinkingOpen.set(`${call.id}:${item.key}`, next);
+    }
+    if (this.callView) {
+      for (const step of this.callView.stepEls.values()) {
+        if (step.showThinking) step.showThinking();
+      }
+    }
+    this.updateThinkingToggle();
+  }
+
+  applyStepFilter(call = this.call) {
+    const view = this.callView;
+    if (!view) return;
+    const items = call ? (hasHiddenLastText(call) ? call.items.slice(0, -1) : call.items) : [];
+    const filterText = this.stepFilterText.trim().toLowerCase();
+    const kind = this.stepKindFilter;
+    const active = filterText !== "" || kind !== "all";
+    let visible = 0;
+    for (const step of view.stepEls.values()) {
+      const matches = !active || (step.item ? stepMatchesFilter(step.item, step.toolState, filterText, kind) : true);
+      step.node.classList.toggle("hidden", active && !matches);
+      if (matches) visible += 1;
+    }
+    const total = items.length;
+    if (total === 0) {
+      view.stepsEmpty.classList.remove("hidden");
+      setText(view.stepsEmpty, call?.end ? "No steps recorded." : "Waiting for steps…");
+    } else if (visible === 0) {
+      view.stepsEmpty.classList.remove("hidden");
+      setText(view.stepsEmpty, "No steps match the filter.");
+    } else {
+      view.stepsEmpty.classList.add("hidden");
+    }
+    setText(view.stepsLabel, active ? `Steps (${visible} of ${total})` : `Steps (${total})`);
   }
 
   /** One step. `body` is set for kinds whose text grows in place. */
@@ -279,17 +676,18 @@ export class InspectorController {
       const body = node.appendChild(el("div", "step-thinking-body", item.text));
       button.type = "button";
       const show = () => {
-        const isOpen = Boolean(this.thinkingOpen.get(key));
+        const isOpen = this.isThinkingOpen(key);
         button.setAttribute("aria-expanded", String(isOpen));
         button.textContent = isOpen ? "▾ Thinking" : "▸ Thinking";
         body.classList.toggle("hidden", !isOpen);
       };
       button.addEventListener("click", () => {
-        this.thinkingOpen.set(key, !this.thinkingOpen.get(key));
+        this.thinkingOpen.set(key, !this.isThinkingOpen(key));
         show();
+        this.updateThinkingToggle();
       });
       show();
-      return { node, body };
+      return { node, body, showThinking: show };
     }
     if (item.kind === "tool") {
       const node = el("div", toolState === "failed" ? "step-tool is-failed" : "step-tool");
@@ -317,15 +715,7 @@ export class InspectorController {
       const copyBtn = head.appendChild(el("button", "copy-btn", "Copy"));
       copyBtn.type = "button";
       const { answer } = call.end;
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(answer);
-          copyBtn.textContent = "Copied";
-        } catch {
-          copyBtn.textContent = "Failed";
-        }
-        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-      });
+      bindCopyButton(copyBtn, () => call.end?.answer ?? answer);
       result.appendChild(el("div", "insp-box is-answer", answer));
     } else if (failed) {
       result.appendChild(el("div", "insp-section-label", statusLabel(status)));

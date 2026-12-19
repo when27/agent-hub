@@ -2,20 +2,26 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
-## Unreleased
+## 0.6.0 (2026-12-19)
 
 ### New
 
 - **Harness Hub: a window that shows your agents as a tree.** It opens when you prompt Claude Code, Codex, Antigravity or DeepSeek Harness. Each chat is a node called the architect, with its model, effort and folder. Every helper it asks through the hub becomes a node below it, marked as reader, planner, implementor or auditor, with its status and what it is doing. Drag the nodes, zoom, and click one to see its prompt, its steps as they happen and its answer. The sidebar lists your chats and leads to this changelog and the settings. See [Harness Hub](https://github.com/when27/agent-hub/blob/main/docs/agents.md#harness-hub).
 - **The window stays until you are done.** It closes when you close it, or ten seconds after all your harnesses are closed. After you close it, it stays closed for that chat and opens again with a new one. Closing it never stops a helper. `npm run window` opens it by hand.
 - **Helpers can be given a role.** The `ask_` tools and `ask_panel` take an optional `role` (`reader`, `planner`, `implementor` or `auditor`). It only labels the node. Without it, the hub picks a label from the access mode and the prompt.
+- **Operation presets (`low`, `medium`, `high`) and the High single-branch DevOps pipeline.** Choose a preset in the Harness Hub topbar, Settings, or via the new `pipeline` MCP tool (unset by default; switches take effect on the very next prompt in Claude Code, Codex, and Antigravity without interrupting in-flight tasks). `low` runs 1 architect, 2 Alibaba DeepSeek workers, 1 Gemini/Helium reader, and 1 GPT-6.3 Astra auditor; `medium` scales to 6 parallel DeepSeek workers; `high` runs the 6-stage single-branch multi-model DevOps pipeline under `temporary/` (gitignored) with non-overlapping folder locks and TTL heartbeats (`locks.json`), raw `combined.diff` diff-over-prose gating via `safe-git`, a 4-family Blind Billboard (`GLM-5.4`, `Qwen4-Max`, `Opus 5.5 xhigh`, `Neon high` — sealed in a hub vault until all 4 slots lock), evidence-gated findings, Opus verdict reconciliation, and a hard 2-cycle patch cap before escalation. `ask_panel` also accepts `blind_billboard: true` with `run_id`.
+- **Full preset role model customization.** In the **Presets & Pipeline** view (or via `pipeline {"action":"set_preset"}`), you can override the model and thinking effort for every preset role — **Preferred Worker**, dedicated **Preferred Reader**, **Preferred Auditor**, **Architect**, **Orchestrator**, **Compiler / Gate**, and all four **High Blind Billboard** slots — populated automatically via `list_models` (`GET /models`). Each role dropdown shows the active preset's built-in model and effort inline on its `Preset default (<model · effort>)` option, with per-role **Reset** and **Reset all** actions.
+- **Canvas positioning guides and tree interaction.** Dragging or keyboard-nudging a node displays alignment guide lines and cross tick marks against neighboring node edges and centers (`Alt+drag` bypasses snapping; `Shift+drag` snaps to the 20 px grid). Also added canvas search and role/status filter pills, a live bottom-right HUD, node failure highlights, panel badges, subtree collapse/expand, zoom reset (`0`), a resizable Inspector with parent/sibling navigation, prompt copy, Markdown export, live step filtering, and a `?` keyboard shortcuts modal.
+- **Restart and launch GitHub release checks in Harness Hub.** Harness Hub checks GitHub releases asynchronously on launch (`GET /update`). Settings includes an **App & Updates** card with **Check for updates** and a **Restart** button (`POST /restart`). Whenever a newer stable release is published, an **Update & Restart** button (`POST /update`) appears in both Settings and the sidebar footer.
+- **Long-poll background jobs (`wait_jobs`) and automatic yielding.** `ask_*` and `ask_panel` now accept optional `background: true` and `yield_after_sec`. On Antigravity, calls automatically yield a background `job_id` after 150 seconds (clamped at 165s) so Antigravity's 3-minute MCP RPC ceiling never cancels long-running workers, panels, or Opus audits; callers continue waiting, check status, or cancel with `wait_jobs`.
+- **Higher parallel capacity.** Shipped `agents.config.json` raises `maxInFlight` from `3` to `6` to support 6 simultaneous workers.
 
 The window uses Microsoft Edge, Chrome, Brave or Chromium with a temporary profile. Without one of them nothing changes. Prompts, steps and answers stay in memory on your machine. Turn the window off with `"enabled": false` in the new `harnessHub` setting of `agents.config.json`.
 
 ### Upgrading from 0.5.2
 
 - The installer adds two hooks, for a new prompt and for the end of a turn, next to the existing one in Claude Code, Codex and Antigravity. In a developer checkout, run `npm run setup:skills`.
-- Restart your agent apps. In Codex, open `/hooks` and trust the new hooks, or the window opens only when a helper runs.
+- Restart your agent apps so they load the updated MCP tools (`pipeline`, `wait_jobs`) and hooks. In Codex, open `/hooks` and trust the new hooks, or the window opens only when a helper runs.
 - If you edited `agents.config.json`, the installer keeps your file, and without the `harnessHub` setting the window stays off. To turn it on, copy the setting from `agents.config.json.new` into your file and restart your apps.
 
 ## 0.5.2 (2026-12-18)

@@ -2,7 +2,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeF
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { HUB_ROOT, currentDepth, readHelperSettings } from "./config.js";
-import { findFilesAvailable, skillContext, workspaceCompactContext } from "./skill-context.js";
+import { findFilesAvailable, readOperationPresetGuide, skillContext, workspaceCompactContext } from "./skill-context.js";
 
 // Antigravity has no compact event. Inspect only recent step metadata, never
 // echo transcript text, and claim each completed checkpoint once. Accept any
@@ -48,25 +48,41 @@ export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpo
     if (!message) return {};
     return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: message } };
   }
+  if (event.hook_event_name === "UserPromptSubmit") {
+    if (helperProcess() || process.env.AGENT_HUB_MODE === "skills-only") return {};
+    const note = readOperationPresetGuide();
+    if (!note) return {};
+    return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } };
+  }
   if (event.hookEventName === "PreInvocation") {
-    let step;
-    try { step = latestCheckpoint(event.transcriptPath); } catch { return {}; }
-    if (step === undefined) return {};
-    const key = createHash("sha256").update(JSON.stringify([event.transcriptPath, event.conversationId, step])).digest("hex");
-    const claim = join(state, key);
-    // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
-    if (existsSync(claim)) return {};
-    // Build before claiming, so a read error leaves the checkpoint for the next turn.
-    const message = contextFor("compact", "antigravity");
-    if (!message) return {};
-    mkdirSync(state, { recursive: true });
-    try {
-      writeFileSync(claim, "", { flag: "wx" });
-    } catch (err) {
-      if (err.code === "EEXIST") return {};
-      throw err;
+    const parts = [];
+    if (!helperProcess() && process.env.AGENT_HUB_MODE !== "skills-only" && event.invocationNum === 0) {
+      const presetNote = readOperationPresetGuide();
+      if (presetNote) parts.push(presetNote);
     }
-    return inject(message);
+    let step;
+    try { step = latestCheckpoint(event.transcriptPath); } catch { step = undefined; }
+    if (step !== undefined) {
+      const key = createHash("sha256").update(JSON.stringify([event.transcriptPath, event.conversationId, step])).digest("hex");
+      const claim = join(state, key);
+      // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
+      if (!existsSync(claim)) {
+        // Build before claiming, so a read error leaves the checkpoint for the next turn.
+        const message = contextFor("compact", "antigravity");
+        if (message) {
+          mkdirSync(state, { recursive: true });
+          let claimed = true;
+          try {
+            writeFileSync(claim, "", { flag: "wx" });
+          } catch (err) {
+            if (err.code === "EEXIST") claimed = false;
+            else throw err;
+          }
+          if (claimed) parts.push(message);
+        }
+      }
+    }
+    return parts.length ? inject(parts.join("\n\n")) : {};
   }
   if (event.hookEventName === "SessionStart") {
     const message = contextFor("startup", "antigravity");

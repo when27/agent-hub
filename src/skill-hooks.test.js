@@ -13,6 +13,7 @@ import { apply as applyHelper } from "../dsh/helper-skills.js";
 import { hookOutput } from "./skill-hooks.js";
 import { HUB_ROOT } from "./config.js";
 import { writeWindowRecord } from "./harness-hub/protocol.js";
+import { saveSettings } from "./harness-hub/settings.js";
 import { getSkills } from "./skills.js";
 import { indexDatabasePath } from "./project-index.js";
 import { indexQuestionGuide, largeIndexGuide } from "./skill-context.js";
@@ -446,4 +447,91 @@ test("a hook never waits more than its limit for a hanging window", async (t) =>
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {});
   assert.ok(elapsed < 1500, `hook took ${elapsed}ms`);
+});
+
+test("mid-chat UserPromptSubmit and Antigravity PreInvocation inject the active operation preset on the next prompt", async (t) => {
+  const fixture = await reportFixture(t);
+  const { saveSettings } = await import("./harness-hub/settings.js");
+  saveSettings(fixture.dir, {
+    preset: "medium",
+    presetWorker: { agent: "deepseek", alibaba: true, effort: "max" },
+    presetAuditor: { agent: "qwen", effort: "high" },
+  });
+
+  // Claude Code / Codex UserPromptSubmit gets the active preset guide + overrides on the next prompt
+  const prompt = await runHookEvent({
+    hook_event_name: "UserPromptSubmit",
+    session_id: "claude-chat",
+    cwd: "C:\\work\\repo",
+    prompt: "next task",
+  }, fixture.env);
+  assert.equal(prompt.status, 0, prompt.stderr);
+  const promptOut = JSON.parse(prompt.stdout);
+  assert.equal(promptOut.hookSpecificOutput?.hookEventName, "UserPromptSubmit");
+  assert.match(promptOut.hookSpecificOutput?.additionalContext || "", /\[agent-hub operation preset\] Medium preset.*qwen/i);
+
+  // Antigravity PreInvocation invocationNum 0 gets the active preset guide, invocationNum 1 stays quiet
+  const agy0 = await runHookEvent({
+    hookEventName: "PreInvocation",
+    conversationId: "agy-chat",
+    transcriptPath: join(fixture.dir, "missing-transcript.jsonl"),
+    cwd: "/work/repo",
+    lastUserInput: "next task",
+    invocationNum: 0,
+  }, fixture.env);
+  assert.equal(agy0.status, 0, agy0.stderr);
+  const agyOut0 = JSON.parse(agy0.stdout);
+  assert.match(agyOut0.injectSteps?.[0]?.systemMessage?.systemMessage || "", /\[agent-hub operation preset\] Medium preset/i);
+
+  const agy1 = await runHookEvent({
+    hookEventName: "PreInvocation",
+    conversationId: "agy-chat",
+    transcriptPath: join(fixture.dir, "missing-transcript.jsonl"),
+    cwd: "/work/repo",
+    lastUserInput: "next task",
+    invocationNum: 1,
+  }, fixture.env);
+  assert.equal(agy1.status, 0, agy1.stderr);
+  assert.deepEqual(JSON.parse(agy1.stdout), {});
+
+  // Helpers (depth 1) never receive the main-agent preset guide
+  const helperPrompt = await runHookEvent({
+    hook_event_name: "UserPromptSubmit",
+    session_id: "helper-chat",
+    cwd: "C:\\work\\repo",
+    prompt: "subtask",
+  }, { ...fixture.env, AGENT_HUB_DEPTH: "1" });
+  assert.equal(helperPrompt.status, 0, helperPrompt.stderr);
+  assert.deepEqual(JSON.parse(helperPrompt.stdout), {});
+});
+
+test("the injected operation preset guide reflects saved reader and other role overrides", t => {
+  const stateDir = mkdtempSync(join(tmpdir(), "hub-preset-overrides-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  saveSettings(stateDir, {
+    preset: "medium",
+    presetReader: { agent: "claude", model: "opus", effort: "xhigh" },
+    presetWorker: { agent: "deepseek", alibaba: true, effort: "max" },
+    presetAuditor: { agent: "qwen", model: "qwen4-max", effort: "high" },
+    presetArchitect: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+  });
+
+  const prompt = runHook({
+    hook_event_name: "UserPromptSubmit",
+    session_id: "claude-chat",
+    cwd: "C:\\work\\repo",
+    prompt: "next task",
+  }, { AGENT_HUB_STATE_DIR: stateDir });
+  const promptContext = prompt.hookSpecificOutput?.additionalContext || "";
+  const antigravity = withEnv({ AGENT_HUB_STATE_DIR: stateDir }, () =>
+    hookOutput({ hookEventName: "PreInvocation", conversationId: "agy-chat", invocationNum: 0 }));
+  const antigravityContext = antigravity.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+
+  for (const text of [promptContext, antigravityContext]) {
+    assert.match(text, /\[agent-hub operation preset\] Medium preset/);
+    assert.match(text, /reader: claude \/ opus \(xhigh\)/);
+    assert.match(text, /workers: deepseek \(alibaba, max\)/);
+    assert.match(text, /auditor: qwen \/ qwen4-max \(high\)/);
+    assert.match(text, /codex \/ gpt-6\.3-astra \(high\)/);
+  }
 });

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { isWithinRoot, normalizeForCompare } from "./gemini-files.js";
+import { isBlockedDirName, isSensitiveFileName, isWithinRoot, normalizeForCompare } from "./gemini-files.js";
 
 const execFileAsync = promisify(execFile);
 const TIMEOUT_MS = 10000;
@@ -58,10 +58,10 @@ function gitOptions(extraEnv) {
   };
 }
 
-async function runGit(folder, args, { env = {}, base = "" } = {}) {
+async function runGit(folder, args, { env = {}, base = "", maxBuffer = MAX_LIST_BYTES } = {}) {
   try {
     const { stdout } = await execFileAsync("git", ["-C", folder, "-c", "core.fsmonitor=false", ...args], {
-      ...gitOptions(env), timeout: TIMEOUT_MS, maxBuffer: MAX_LIST_BYTES, encoding: "utf8",
+      ...gitOptions(env), timeout: TIMEOUT_MS, maxBuffer, encoding: "utf8",
     });
     return stdout;
   } catch (err) {
@@ -311,6 +311,99 @@ export async function openRepository(rootReal) {
 
     readFiles(ref, paths) {
       return readBlobs(rootReal, privateEnv(), ref, paths);
+    },
+
+    /** Unified diff between a commit and the working tree (tracked + untracked), excluding named folders. */
+    async unifiedDiff(rawRef = "HEAD", { exclude = [] } = {}) {
+      const ref = validateBase(rawRef);
+      const resolvedRef = await commitHash(ref);
+      const env = privateEnv();
+      const cleanExcludes = [];
+      for (const raw of Array.isArray(exclude) ? exclude : []) {
+        if (typeof raw !== "string") continue;
+        const normalized = raw.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "").trim();
+        if (!normalized || normalized.startsWith("-") || normalized.includes("..") || /[:\r\n\0]/.test(normalized)) {
+          throw new Error(`Invalid exclude path "${raw}".`);
+        }
+        cleanExcludes.push(normalized);
+      }
+      const pathspecs = [".", ...cleanExcludes.map((dir) => `:(exclude)${dir}`)];
+      const isSensitivePath = (relPath) => {
+        const segments = String(relPath || "").replaceAll("\\", "/").split("/").filter(Boolean);
+        if (!segments.length) return false;
+        const base = segments[segments.length - 1];
+        if (isSensitiveFileName(base)) return true;
+        return segments.slice(0, -1).some((seg) => isBlockedDirName(seg));
+      };
+      const isWin = process.platform === "win32";
+      const cmp = (value) => (isWin ? value.toLowerCase() : value);
+      const excludeKeys = cleanExcludes.map(cmp);
+      const isExcluded = (relPath) => {
+        const key = cmp(String(relPath || "").replaceAll("\\", "/"));
+        return excludeKeys.some((dir) => key === dir || key.startsWith(`${dir}/`));
+      };
+
+      const changed = await runGit(rootReal, [
+        "diff", "--name-status", "-z", "-M", "--relative", "--ignore-submodules=all",
+        "--no-ext-diff", "--no-textconv", resolvedRef, "--", ...pathspecs,
+      ], { env });
+      const sensitiveTracked = new Set();
+      for (const entry of parseNameStatus(changed)) {
+        for (const p of [entry.oldPath, entry.newPath]) {
+          if (p && (isExcluded(p) || isSensitivePath(p))) sensitiveTracked.add(p);
+        }
+      }
+      const diffPathspecs = [
+        ...pathspecs,
+        ...[...sensitiveTracked].map((p) => `:(exclude,literal)${p}`),
+      ];
+      const [trackedDiff, untracked] = await Promise.all([
+        runGit(rootReal, [
+          "diff", "-M", "--relative", "--ignore-submodules=all", "--no-ext-diff", "--no-textconv",
+          resolvedRef, "--", ...diffPathspecs,
+        ], { env, maxBuffer: MAX_CONTENT_BYTES }),
+        runGit(rootReal, ["ls-files", "--others", "--exclude-standard", "-z"], { env }),
+      ]);
+
+      const parts = [];
+      let totalBytes = 0;
+      if (trackedDiff) {
+        parts.push(trackedDiff.endsWith("\n") ? trackedDiff : trackedDiff + "\n");
+        totalBytes += Buffer.byteLength(parts[0], "utf8");
+      }
+
+      for (const name of untracked.split("\0")) {
+        if (!name || name.endsWith("/") || isExcluded(name) || isSensitivePath(name)) continue;
+        if (/[\r\n]/.test(name)) continue;
+        const full = path.join(rootReal, name);
+        const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+        if (!stat?.isFile() || stat.isSymbolicLink() || !isWithinRoot(realPath(rootReal), realPath(full))) continue;
+        if (stat.size > MAX_CONTENT_BYTES) {
+          throw new Error("The combined diff exceeds 16 MB.");
+        }
+        const buf = fs.readFileSync(full);
+        let block;
+        if (buf.includes(0)) {
+          block = `diff --git a/${name} b/${name}\nnew file mode 100644\nBinary files /dev/null and b/${name} differ\n`;
+        } else {
+          const text = buf.toString("utf8").replace(/\r\n/g, "\n");
+          const lines = text.length === 0 ? [] : (text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n"));
+          const header = `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n`;
+          const body = lines.length
+            ? `@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join("\n")}\n` +
+              (text.endsWith("\n") ? "" : "\\ No newline at end of file\n")
+            : "";
+          block = header + body;
+        }
+        const blockBytes = Buffer.byteLength(block, "utf8");
+        if (totalBytes + blockBytes > MAX_CONTENT_BYTES) {
+          throw new Error("The combined diff exceeds 16 MB.");
+        }
+        parts.push(block);
+        totalBytes += blockBytes;
+      }
+
+      return parts.join("");
     },
 
     close() {

@@ -469,7 +469,7 @@ async function runFresh(options) {
     const { tools } = await client.listTools(undefined, { timeout: 30000 });
     const names = tools.map((tool) => tool.name);
     const lookupTools = LOOKUP_CALLS.map(([name]) => name);
-    const otherTools = ["get_skills", "project_index", "list_agents", "list_models", "ask_panel", "ask_claude",
+    const otherTools = ["get_skills", "project_index", "list_agents", "list_models", "ask_panel", "pipeline", "wait_jobs", "ask_claude",
       "ask_antigravity", "ask_gemini", "ask_deepseek", "ask_qwen", "ask_glm"];
     for (const expected of [...otherTools, ...lookupTools]) {
       assert.ok(names.includes(expected), "missing tool " + expected);

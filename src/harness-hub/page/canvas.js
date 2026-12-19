@@ -4,6 +4,7 @@ import {
   NODE_H,
   NODE_W,
   clampScale,
+  computeAlignmentGuides,
   computeBounds,
   computeEdges,
   computeFitTransform,
@@ -53,6 +54,17 @@ export function createIcon(name) {
     case "settings":
       add("circle", { cx: 8, cy: 8, r: 2.3 });
       add("path", { d: "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" });
+      break;
+    case "presets":
+      add("path", { d: "M2.5 4.5h11M2.5 8h11M2.5 11.5h11" });
+      add("circle", { cx: 5.5, cy: 4.5, r: 1.4, fill: "currentColor", stroke: "none" });
+      add("circle", { cx: 10.5, cy: 8, r: 1.4, fill: "currentColor", stroke: "none" });
+      add("circle", { cx: 6.5, cy: 11.5, r: 1.4, fill: "currentColor", stroke: "none" });
+      break;
+    case "help":
+      add("circle", { cx: 8, cy: 8, r: 6 });
+      add("path", { d: "M6.2 6.2a1.9 1.9 0 1 1 3 1.5c-.7.5-1.2.9-1.2 1.8" });
+      add("circle", { cx: 8, cy: 11.4, r: 0.6, fill: "currentColor", stroke: "none" });
       break;
     case "sidebar":
       add("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 });
@@ -118,12 +130,17 @@ export class CanvasController {
     worldEl,
     edgesSvg,
     nodesEl,
+    guidesSvg,
     emptyEl,
     minimapEl,
     minimapSvg,
     zoomLabel,
     onSelectNode,
     onTransformChange,
+    onResetPosition,
+    onDoubleClickNode,
+    onToggleCollapse,
+    onFollowChange,
   }) {
     this.viewport = viewport;
     this.gridSvg = gridSvg;
@@ -136,11 +153,18 @@ export class CanvasController {
     this.zoomLabel = zoomLabel;
     this.onSelectNode = onSelectNode;
     this.onTransformChange = onTransformChange;
+    this.onResetPosition = onResetPosition;
+    this.onDoubleClickNode = onDoubleClickNode;
+    this.onToggleCollapse = onToggleCollapse;
+    this.onFollowChange = onFollowChange;
+    this.guidesSvg = guidesSvg ?? viewport?.querySelector("#canvas-guides") ?? null;
 
     this.trees = [];
     this.nodeMap = new Map();
     this.nodeEls = new Map();
     this.edgeEls = new Map();
+    this.childCounts = new Map();
+    this.filterMatch = null;
     this.placed = new Map();
     this.sizes = new Map();
     this.positions = new Map();
@@ -151,6 +175,10 @@ export class CanvasController {
     this.selectedId = null;
     this.following = true; // keep the whole tree in view until the user moves the view
     this.fittedBounds = "";
+    this.pendingFit = false;
+    this.needsRemeasure = false;
+    this.lastNodeKeySig = "";
+    this.guideHideTimer = null;
     this.showMinimap = true;
     this.transform = { x: 0, y: 0, scale: 1 };
 
@@ -163,9 +191,23 @@ export class CanvasController {
     this.bindEvents();
     this.applyTransform();
     new ResizeObserver(() => {
-      if (this.selectedId) this.reveal(this.selectedId); // the inspector opened next to it
-      else if (this.following && this.nodeMap.size > 0) this.fit();
-      else this.scheduleMinimap();
+      if (!this.isViewportVisible()) return;
+      if (this.needsRemeasure && this.positions.size > 0) {
+        this.needsRemeasure = false;
+        this.layOut();
+      }
+      if (this.dragState) {
+        this.scheduleMinimap();
+      } else if (this.pendingFit && this.following && !this.selectedId && this.nodeMap.size > 0) {
+        this.pendingFit = false;
+        this.fit();
+      } else if (this.selectedId) {
+        this.reveal(this.selectedId); // the inspector opened next to it
+      } else if (this.following && this.nodeMap.size > 0) {
+        this.fit();
+      } else {
+        this.scheduleMinimap();
+      }
     }).observe(this.viewport);
   }
 
@@ -197,18 +239,25 @@ export class CanvasController {
   bindEvents() {
     // Wheel: non-passive so preventDefault works for pan and Ctrl+wheel zoom.
     this.viewport.addEventListener("wheel", (e) => {
+      if (this.dragState || this.positions.size === 0) return;
+      if (e.target.closest(".canvas-overlay, #empty-presets")) return;
       e.preventDefault();
-      this.following = false;
+      const deltaScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (this.viewport.clientHeight || 600) : 1;
+      const deltaX = e.deltaX * deltaScale;
+      const deltaY = e.deltaY * deltaScale;
       if (e.ctrlKey || e.metaKey) {
+        if (deltaY === 0) return;
+        this.setFollowing(false);
         const rect = this.viewport.getBoundingClientRect();
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
-        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        const factor = Math.min(1.18, Math.max(0.85, Math.exp(-deltaY * 0.002)));
         this.transform = zoomAtPoint(this.transform, this.transform.scale * factor, px, py);
       } else {
+        this.setFollowing(false);
         this.transform = {
-          x: this.transform.x - e.deltaX,
-          y: this.transform.y - e.deltaY,
+          x: this.transform.x - deltaX,
+          y: this.transform.y - deltaY,
           scale: this.transform.scale,
         };
       }
@@ -218,8 +267,9 @@ export class CanvasController {
 
     // Background pan
     this.viewport.addEventListener("pointerdown", (e) => {
+      if (this.panState || this.dragState || this.positions.size === 0) return;
       if (e.button !== 0 && e.button !== 1) return;
-      if (e.target.closest(".uml-node") || e.target.closest(".minimap")) return;
+      if (e.target.closest(".uml-node, .minimap, .canvas-overlay, #empty-presets")) return;
       e.preventDefault();
       this.panState = {
         pointerId: e.pointerId,
@@ -227,17 +277,24 @@ export class CanvasController {
         startY: e.clientY,
         originX: this.transform.x,
         originY: this.transform.y,
+        moved: false,
       };
-      this.viewport.classList.add("is-panning");
       try { this.viewport.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     });
 
     this.viewport.addEventListener("pointermove", (e) => {
       if (this.panState && e.pointerId === this.panState.pointerId) {
-        this.following = false;
+        const dx = e.clientX - this.panState.startX;
+        const dy = e.clientY - this.panState.startY;
+        if (!this.panState.moved) {
+          if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+          this.panState.moved = true;
+          this.setFollowing(false);
+          this.viewport.classList.add("is-panning");
+        }
         this.transform = {
-          x: this.panState.originX + (e.clientX - this.panState.startX),
-          y: this.panState.originY + (e.clientY - this.panState.startY),
+          x: this.panState.originX + dx,
+          y: this.panState.originY + dy,
           scale: this.transform.scale,
         };
         this.applyTransform();
@@ -252,6 +309,7 @@ export class CanvasController {
     };
     this.viewport.addEventListener("pointerup", endPan);
     this.viewport.addEventListener("pointercancel", endPan);
+    this.viewport.addEventListener("lostpointercapture", endPan);
 
     // Minimap click / drag to navigate
     this.minimapEl.addEventListener("pointerdown", (e) => {
@@ -268,7 +326,7 @@ export class CanvasController {
 
   panFromMinimap(e) {
     if (!this.minimapMeta) return;
-    this.following = false;
+    this.setFollowing(false);
     const rect = this.minimapEl.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -288,12 +346,14 @@ export class CanvasController {
 
   applyTransform() {
     const { x, y, scale } = this.transform;
-    this.worldEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+    const px = Math.round(x);
+    const py = Math.round(y);
+    this.worldEl.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${scale})`;
     const step = Math.max(8, GRID_STEP * scale);
     this.gridPattern.setAttribute("width", String(step));
     this.gridPattern.setAttribute("height", String(step));
-    this.gridPattern.setAttribute("x", String(((x % step) + step) % step));
-    this.gridPattern.setAttribute("y", String(((y % step) + step) % step));
+    this.gridPattern.setAttribute("x", String(((px % step) + step) % step));
+    this.gridPattern.setAttribute("y", String(((py % step) + step) % step));
     this.zoomLabel.textContent = `${Math.round(scale * 100)}%`;
     if (this.onTransformChange) this.onTransformChange(this.transform);
   }
@@ -302,6 +362,73 @@ export class CanvasController {
     this.showMinimap = Boolean(visible);
     this.minimapEl.classList.toggle("hidden", !this.showMinimap || this.nodeMap.size === 0);
     if (this.showMinimap) this.scheduleMinimap();
+  }
+
+  setFollowing(value) {
+    const next = Boolean(value);
+    if (this.following === next) return;
+    this.following = next;
+    if (this.onFollowChange) this.onFollowChange(next);
+  }
+
+  isFollowing() {
+    return this.following;
+  }
+
+  isViewportVisible() {
+    return this.viewport.clientWidth > 0 && this.viewport.clientHeight > 0;
+  }
+
+  clearGuides() {
+    if (this.guideHideTimer !== null) {
+      clearTimeout(this.guideHideTimer);
+      this.guideHideTimer = null;
+    }
+    if (this.guidesSvg) this.guidesSvg.textContent = "";
+  }
+
+  renderGuides(guides) {
+    if (!this.guidesSvg) return;
+    if (this.guideHideTimer !== null) {
+      clearTimeout(this.guideHideTimer);
+      this.guideHideTimer = null;
+    }
+    this.guidesSvg.textContent = "";
+    for (const guide of guides ?? []) {
+      const vertical = guide.orientation === "x";
+      this.guidesSvg.appendChild(createSvgEl("line", {
+        class: `guide-line${guide.kind === "center" ? " is-center" : ""}`,
+        x1: vertical ? guide.pos : guide.start,
+        y1: vertical ? guide.start : guide.pos,
+        x2: vertical ? guide.pos : guide.end,
+        y2: vertical ? guide.end : guide.pos,
+      }));
+      for (const mark of guide.marks ?? []) {
+        const cx = vertical ? guide.pos : mark;
+        const cy = vertical ? mark : guide.pos;
+        this.guidesSvg.appendChild(createSvgEl("path", {
+          class: "guide-mark",
+          d: `M ${cx - 3.5} ${cy - 3.5} L ${cx + 3.5} ${cy + 3.5} M ${cx + 3.5} ${cy - 3.5} L ${cx - 3.5} ${cy + 3.5}`,
+        }));
+      }
+    }
+  }
+
+  /** Highlight matches and dim every other box; pass null to clear the filter. */
+  setFilterMatch(matchingIds) {
+    if (matchingIds instanceof Set) this.filterMatch = new Set(matchingIds);
+    else if (Array.isArray(matchingIds)) this.filterMatch = new Set(matchingIds);
+    else this.filterMatch = null;
+    this.applyFilterMatch();
+  }
+
+  applyFilterMatch() {
+    const active = this.filterMatch instanceof Set;
+    for (const [id, entry] of this.nodeEls.entries()) {
+      const match = !active || this.filterMatch.has(id);
+      entry.el.classList.toggle("is-match", active && match);
+      entry.el.classList.toggle("is-dimmed", active && !match);
+    }
   }
 
   setSelected(nodeId) {
@@ -316,6 +443,7 @@ export class CanvasController {
   }
 
   reveal(nodeId) {
+    if (!this.isViewportVisible()) return;
     const rect = this.positions.get(nodeId);
     if (!rect) return;
     this.transform = revealTransform(this.transform, rect, this.viewport.clientWidth, this.viewport.clientHeight);
@@ -324,13 +452,23 @@ export class CanvasController {
   }
 
   update(trees) {
+    if (!this.isViewportVisible()) this.needsRemeasure = true;
     this.trees = Array.isArray(trees) ? trees : [];
     const nextNodes = new Map();
+    const childCounts = new Map();
     for (const tree of this.trees) {
       for (const node of tree.nodes) {
         nextNodes.set(node.id, node);
       }
     }
+    // Nodes can arrive before their parent in a tree list: count children after the map is complete.
+    childCounts.clear();
+    for (const node of nextNodes.values()) {
+      if (node.parentId && nextNodes.has(node.parentId) && node.parentId !== node.id) {
+        childCounts.set(node.parentId, (childCounts.get(node.parentId) ?? 0) + 1);
+      }
+    }
+    this.childCounts = childCounts;
 
     // Remove DOM entries for vanished nodes
     for (const [id, entry] of this.nodeEls.entries()) {
@@ -342,9 +480,26 @@ export class CanvasController {
     }
 
     this.nodeMap = nextNodes;
+    if (this.selectedId && !this.nodeMap.has(this.selectedId)) this.selectedId = null;
     const hasNodes = nextNodes.size > 0;
     this.emptyEl.classList.toggle("hidden", hasNodes);
     this.minimapEl.classList.toggle("hidden", !this.showMinimap || !hasNodes);
+
+    // Keep anchors only for current nodes so a removed tree leaves no permanent gap.
+    for (const key of [...this.anchors.keys()]) {
+      if (!nextNodes.has(key)) this.anchors.delete(key);
+    }
+
+    // A drag owns its node while the tree streams in: keep its live spot and never fit mid-drag.
+    if (this.dragState) {
+      if (!nextNodes.has(this.dragState.nodeId)) {
+        this.dragState = null;
+        this.clearGuides();
+      } else if (this.dragState.moved) {
+        const liveRect = this.positions.get(this.dragState.nodeId);
+        if (liveRect) this.placed.set(this.dragState.nodeId, { x: liveRect.x, y: liveRect.y });
+      }
+    }
 
     // Create or update UML node boxes
     for (const node of nextNodes.values()) {
@@ -366,13 +521,19 @@ export class CanvasController {
     }
 
     this.layOut();
+    this.applyFilterMatch();
 
     // Not while the user reads a node in the inspector: closing it catches up.
-    const grown = JSON.stringify(this.bounds) !== this.fittedBounds;
-    if (hasNodes && this.following && !this.selectedId && grown) this.fit();
+    const nodeKeySig = [...nextNodes.keys()].sort().join(",");
+    const visibleNodesChanged = nodeKeySig !== this.lastNodeKeySig;
+    const shouldFit = hasNodes && this.following && !this.selectedId && !this.dragState
+      && (visibleNodesChanged || this.pendingFit || this.isBoundsOutsideViewport());
+    this.lastNodeKeySig = nodeKeySig;
+    if (shouldFit) this.fit();
   }
 
   layOut() {
+    if (!this.isViewportVisible()) this.needsRemeasure = true;
     const laid = computeLayout(this.trees, this.placed, this.sizes, this.anchors);
     this.positions = laid.positions;
     this.edges = laid.edges;
@@ -387,21 +548,33 @@ export class CanvasController {
   }
 
   createNodeEntry(nodeId) {
-    const el = document.createElement("button");
-    el.type = "button";
+    const el = document.createElement("div");
+    el.setAttribute("role", "button");
+    el.tabIndex = 0;
     el.className = "uml-node";
     el.dataset.nodeId = nodeId;
 
     // Compartment 1: name
     const nameSec = document.createElement("div");
     nameSec.className = "uml-section uml-name";
+    const nameTop = document.createElement("div");
+    nameTop.className = "uml-name-top";
     const stereotype = document.createElement("div");
     stereotype.className = "uml-stereotype";
+    const panelBadge = document.createElement("span");
+    panelBadge.className = "uml-panel-badge hidden";
+    panelBadge.textContent = "panel";
+    const collapseBtn = document.createElement("button");
+    collapseBtn.type = "button";
+    collapseBtn.className = "uml-collapse-btn hidden";
     const title = document.createElement("div");
     title.className = "uml-title";
     const subtitle = document.createElement("div");
     subtitle.className = "uml-subtitle hidden";
-    nameSec.appendChild(stereotype);
+    nameTop.appendChild(stereotype);
+    nameTop.appendChild(panelBadge);
+    nameTop.appendChild(collapseBtn);
+    nameSec.appendChild(nameTop);
     nameSec.appendChild(title);
     nameSec.appendChild(subtitle);
 
@@ -445,6 +618,8 @@ export class CanvasController {
     // Dragging & click selection
     el.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      if (this.dragState || this.panState) return;
+      if (e.target.closest(".uml-collapse-btn")) return;
       e.stopPropagation();
       const rect = this.positions.get(nodeId);
       if (!rect) return;
@@ -468,18 +643,36 @@ export class CanvasController {
       if (!ds.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       if (!ds.moved) {
         ds.moved = true;
-        this.following = false;
+        this.setFollowing(false);
         el.classList.add("is-dragging");
       }
-      const nextX = Math.round(ds.originX + dx / this.transform.scale);
-      const nextY = Math.round(ds.originY + dy / this.transform.scale);
+      let nextX = ds.originX + dx / this.transform.scale;
+      let nextY = ds.originY + dy / this.transform.scale;
+      if (e.shiftKey) {
+        nextX = Math.round(nextX / GRID_STEP) * GRID_STEP;
+        nextY = Math.round(nextY / GRID_STEP) * GRID_STEP;
+      } else {
+        nextX = Math.round(nextX);
+        nextY = Math.round(nextY);
+      }
       const current = this.positions.get(nodeId);
+      const curW = current?.w ?? NODE_W;
+      const curH = current?.h ?? NODE_H;
+      const aligned = computeAlignmentGuides(
+        nodeId,
+        { x: nextX, y: nextY, w: curW, h: curH },
+        this.positions,
+        { threshold: Math.max(4, 7 / this.transform.scale), snap: !e.altKey && !e.shiftKey },
+      );
+      nextX = aligned.x;
+      nextY = aligned.y;
       if (current) {
         current.x = nextX;
         current.y = nextY;
       }
       this.placed.set(nodeId, { x: nextX, y: nextY });
       el.style.transform = `translate3d(${nextX}px, ${nextY}px, 0)`;
+      this.renderGuides(aligned.guides);
       this.scheduleEdges();
     });
 
@@ -487,6 +680,7 @@ export class CanvasController {
       const ds = this.dragState;
       if (!ds || ds.nodeId !== nodeId || e.pointerId !== ds.pointerId) return;
       this.dragState = null;
+      this.clearGuides();
       el.classList.remove("is-dragging");
       if (!ds.moved) {
         this.setSelected(nodeId);
@@ -498,9 +692,37 @@ export class CanvasController {
     };
     el.addEventListener("pointerup", endDrag);
     el.addEventListener("pointercancel", endDrag);
+    el.addEventListener("lostpointercapture", endDrag);
+    el.addEventListener("blur", () => this.clearGuides());
 
     el.addEventListener("focus", () => {
       if (el.matches(":focus-visible")) this.reveal(nodeId); // reached with the Tab key
+    });
+
+    el.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".uml-collapse-btn")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.setSelected(nodeId);
+      this.focusNode(nodeId);
+      if (this.onDoubleClickNode) this.onDoubleClickNode(nodeId);
+    });
+
+    collapseBtn.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+    });
+    collapseBtn.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+    });
+    collapseBtn.addEventListener("keydown", (e) => {
+      // Keep Enter/Space from bubbling to the node selection handler; the button's
+      // native activation still fires its click handler and toggles collapse.
+      if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+    });
+    collapseBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.onToggleCollapse) this.onToggleCollapse(nodeId);
     });
 
     // Keyboard: arrows move focused node, Enter opens inspector
@@ -511,7 +733,7 @@ export class CanvasController {
         const step = e.shiftKey ? 50 : 10;
         const rect = this.positions.get(nodeId);
         if (!rect) return;
-        this.following = false;
+        this.setFollowing(false);
         if (e.key === "ArrowLeft") rect.x -= step;
         if (e.key === "ArrowRight") rect.x += step;
         if (e.key === "ArrowUp") rect.y -= step;
@@ -521,6 +743,9 @@ export class CanvasController {
         this.bounds = computeBounds(this.positions);
         this.scheduleEdges();
         this.scheduleMinimap();
+        const aligned = computeAlignmentGuides(nodeId, rect, this.positions, { threshold: 2, snap: false });
+        this.renderGuides(aligned.guides);
+        this.guideHideTimer = setTimeout(() => this.clearGuides(), 800);
       } else if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         this.setSelected(nodeId);
@@ -542,6 +767,8 @@ export class CanvasController {
       status,
       statusIconSlot,
       statusText,
+      panelBadge,
+      collapseBtn,
       lastStatusKey: "",
     };
   }
@@ -550,6 +777,8 @@ export class CanvasController {
     entry.el.dataset.role = node.role;
     entry.el.classList.toggle("is-selected", node.id === this.selectedId);
     entry.el.classList.toggle("is-finished", !node.running && node.kind === "call");
+    entry.el.classList.toggle("is-failed", node.status === "failed");
+    entry.el.classList.toggle("is-timeout", node.status === "timeout");
     entry.el.setAttribute("aria-label", `${node.role} ${node.title}, ${node.statusText}`);
 
     const stereo = `«${node.role}»`;
@@ -559,7 +788,9 @@ export class CanvasController {
       entry.title.title = node.title;
     }
 
-    if (node.subtitle) {
+    const isPanel = node.subtitle === "panel";
+    entry.panelBadge.classList.toggle("hidden", !isPanel);
+    if (node.subtitle && !isPanel) {
       entry.subtitle.classList.remove("hidden");
       if (entry.subtitle.textContent !== node.subtitle) {
         entry.subtitle.textContent = node.subtitle;
@@ -567,6 +798,21 @@ export class CanvasController {
       }
     } else {
       entry.subtitle.classList.add("hidden");
+    }
+
+    const childCount = this.childCounts.get(node.id) ?? 0;
+    const collapsed = Boolean(node.collapsed);
+    const hasChildren = collapsed || childCount > 0;
+    entry.collapseBtn.classList.toggle("hidden", !hasChildren);
+    if (hasChildren) {
+      const label = collapsed ? `▸ +${node.hiddenChildrenCount ?? 0}` : "▾";
+      if (entry.collapseBtn.textContent !== label) entry.collapseBtn.textContent = label;
+      const title = collapsed
+        ? `Expand ${node.hiddenChildrenCount ?? 0} hidden ${(node.hiddenChildrenCount ?? 0) === 1 ? "helper" : "helpers"}`
+        : `Collapse ${childCount} ${childCount === 1 ? "helper" : "helpers"}`;
+      entry.collapseBtn.title = title;
+      entry.collapseBtn.setAttribute("aria-label", title);
+      entry.collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
     }
 
     const setRow = (rowObj, value, tooltip) => {
@@ -719,7 +965,12 @@ export class CanvasController {
   }
 
   fit() {
-    this.following = true;
+    this.setFollowing(true);
+    if (!this.isViewportVisible()) {
+      this.pendingFit = true;
+      return;
+    }
+    this.pendingFit = false;
     this.fittedBounds = JSON.stringify(this.bounds);
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
@@ -729,6 +980,7 @@ export class CanvasController {
   }
 
   centerOnTree(sessionKey) {
+    if (!this.isViewportVisible()) return;
     const tree = this.trees.find((t) => t.key === sessionKey);
     if (!tree) return;
     const subset = new Map();
@@ -737,7 +989,7 @@ export class CanvasController {
       if (r) subset.set(node.id, r);
     }
     if (subset.size === 0) return;
-    this.following = false;
+    this.setFollowing(false);
     const b = computeBounds(subset);
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
@@ -749,17 +1001,82 @@ export class CanvasController {
   autoArrange() {
     this.placed.clear();
     this.anchors.clear();
+    this.clearGuides();
     this.layOut();
     this.fit();
   }
 
   zoomBy(factor) {
-    this.following = false;
+    if (!this.isViewportVisible()) return;
+    this.setFollowing(false);
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
     const next = clampScale(this.transform.scale * factor);
     this.transform = zoomAtPoint(this.transform, next, viewW / 2, viewH / 2);
     this.applyTransform();
     this.scheduleMinimap();
+  }
+
+  /** Reset zoom to 100% around the center of the viewport. */
+  resetZoom() {
+    if (!this.isViewportVisible()) return;
+    const viewW = this.viewport.clientWidth || 800;
+    const viewH = this.viewport.clientHeight || 600;
+    this.setFollowing(false);
+    this.transform = zoomAtPoint(this.transform, 1, viewW / 2, viewH / 2);
+    this.applyTransform();
+    this.scheduleMinimap();
+  }
+
+  /** Forget a dragged position and put the node back where the layout wants it. */
+  resetNodePosition(nodeId) {
+    this.clearGuides();
+    const hadPlacement = this.placed.delete(nodeId);
+    this.layOut();
+    if (this.onResetPosition) this.onResetPosition(nodeId);
+    return hadPlacement;
+  }
+
+  /** Center the viewport on one node without changing the zoom level. */
+  focusNode(nodeId) {
+    if (!this.isViewportVisible()) return;
+    const rect = this.positions.get(nodeId);
+    if (!rect) return;
+    this.setFollowing(false);
+    const viewW = this.viewport.clientWidth || 800;
+    const viewH = this.viewport.clientHeight || 600;
+    this.transform = {
+      x: viewW / 2 - (rect.x + rect.w / 2) * this.transform.scale,
+      y: viewH / 2 - (rect.y + rect.h / 2) * this.transform.scale,
+      scale: this.transform.scale,
+    };
+    this.applyTransform();
+    this.scheduleMinimap();
+  }
+
+  /** Move keyboard focus to a node's DOM element. */
+  focusNodeElement(nodeId) {
+    const entry = this.nodeEls.get(nodeId);
+    if (!entry) return false;
+    entry.el.focus();
+    return true;
+  }
+
+  isBoundsOutsideViewport() {
+    if (this.positions.size === 0 || !this.isViewportVisible()) return false;
+    const viewW = this.viewport.clientWidth;
+    const viewH = this.viewport.clientHeight;
+    const { x, y, scale } = this.transform;
+    const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    const margin = 16 / safeScale;
+    const left = -x / safeScale;
+    const top = -y / safeScale;
+    const right = left + viewW / safeScale;
+    const bottom = top + viewH / safeScale;
+    const b = this.bounds;
+    return b.minX < left + margin
+      || b.minY < top + margin
+      || b.maxX > right - margin
+      || b.maxY > bottom - margin;
   }
 }

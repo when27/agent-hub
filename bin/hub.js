@@ -7,6 +7,7 @@
 //   node bin/hub.js ask deepseek --provider lab --model example/v1 "Compare these files"
 //   echo "long prompt" | node bin/hub.js ask deepseek -
 //   node bin/hub.js panel "Review src/locks.js for races" [--agents codex,deepseek] [--cwd <dir>]
+//   node bin/hub.js presets [low|medium|high]
 import { callableAgents, commandExists, currentCaller, loadConfig } from "../src/config.js";
 import { HubRefusal, askAgent } from "../src/runner.js";
 import { killAllChildren } from "../src/workers.js";
@@ -90,6 +91,31 @@ if (command === "list") {
     console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
     process.exit(1);
   }
+} else if (command === "presets") {
+  const [presetName, ...extra] = rest;
+  if (extra.length) {
+    console.error("Usage: node bin/hub.js presets [low|medium|high]");
+    process.exit(2);
+  }
+  try {
+    const { PRESETS, getPreset, formatPresetGuide } = await import("../src/pipeline/presets.js");
+    const names = Array.isArray(PRESETS) ? PRESETS.map((preset) => preset.id ?? preset.name) : Object.keys(PRESETS);
+    if (!presetName) {
+      for (const name of names) {
+        const preset = getPreset(name);
+        const summary = preset?.summary ?? preset?.label ?? "";
+        console.log(`${name.padEnd(8)} ${summary}`.trimEnd());
+      }
+    } else if (!names.includes(presetName)) {
+      console.error(`Unknown preset ${JSON.stringify(presetName)}. Choose one of: ${names.join(", ")}.`);
+      process.exit(2);
+    } else {
+      console.log(formatPresetGuide(getPreset(presetName)));
+    }
+  } catch (err) {
+    console.error(err instanceof HubRefusal ? err.message : `Error: ${err.message}`);
+    process.exit(1);
+  }
 } else if (command === "ask") {
   const as = flag("--as");
   if (as) process.env.AGENT_HUB_CALLER = as;
@@ -162,6 +188,7 @@ if (command === "list") {
 
   node bin/hub.js list                         show agents and whether they can be called
   node bin/hub.js models <agent>               show available models, defaults and efforts for an agent
+  node bin/hub.js presets [low|medium|high]    show the pipeline operation presets or one preset's details
   node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
       --cwd <dir>       folder the agent works in
       --fresh           start a new conversation

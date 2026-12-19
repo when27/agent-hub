@@ -25,6 +25,10 @@
 
         <div id="sidebar-chats" class="sidebar-chats" aria-label="Open chats"></div>
 
+        <button id="nav-presets" class="nav-item" type="button" data-view="presets" title="Presets &amp; Pipeline">
+          <span class="icon-slot" aria-hidden="true"></span>
+          <span class="sidebar-text">Presets &amp; Pipeline</span>
+        </button>
         <button id="nav-changelog" class="nav-item" type="button" data-view="changelog" title="Changelog">
           <span class="icon-slot" aria-hidden="true"></span>
           <span class="sidebar-text">Changelog</span>
@@ -37,6 +41,7 @@
 
       <div class="sidebar-footer">
         <div id="open-harnesses" class="open-harnesses" aria-label="Open harnesses"></div>
+        <button id="sidebar-update-btn" class="sidebar-update-btn hidden" type="button" title="Update and restart Harness Hub"></button>
         <div id="sidebar-version" class="sidebar-version sidebar-text">v—</div>
       </div>
     </aside>
@@ -51,6 +56,16 @@
 
         <div class="topbar-spacer"></div>
 
+        <div class="preset-switcher">
+          <span class="preset-switcher-label" aria-hidden="true">Preset</span>
+          <div id="preset-switcher" class="segmented" role="group" aria-label="Operation preset">
+            <button type="button" class="seg-btn preset-btn is-active" data-preset="" aria-pressed="true">None</button>
+            <button type="button" class="seg-btn preset-btn" data-preset="low" aria-pressed="false">Low</button>
+            <button type="button" class="seg-btn preset-btn" data-preset="medium" aria-pressed="false">Medium</button>
+            <button type="button" class="seg-btn preset-btn" data-preset="high" aria-pressed="false">High</button>
+          </div>
+        </div>
+
         <div id="canvas-controls" class="topbar-controls">
           <div class="segmented" role="group" aria-label="Show helpers">
             <button type="button" class="seg-btn" data-show="task">Current task</button>
@@ -62,7 +77,7 @@
           <button id="fit-btn" class="topbar-btn" type="button" title="Fit tree to view (F)">Fit</button>
           <div class="zoom-group" role="group" aria-label="Zoom">
             <button id="zoom-out-btn" class="icon-btn" type="button" title="Zoom out (-)" aria-label="Zoom out"></button>
-            <span id="zoom-label" class="zoom-label">100%</span>
+            <button id="zoom-label" class="zoom-label" type="button" title="Reset zoom to 100% (0)">100%</button>
             <button id="zoom-in-btn" class="icon-btn" type="button" title="Zoom in (+)" aria-label="Zoom in"></button>
           </div>
         </div>
@@ -75,12 +90,42 @@
             <div id="canvas-world" class="canvas-world">
               <svg id="canvas-edges" class="canvas-edges" aria-hidden="true"></svg>
               <div id="canvas-nodes" class="canvas-nodes" role="region" aria-label="Agent nodes"></div>
+              <svg id="canvas-guides" class="canvas-guides" aria-hidden="true"></svg>
+            </div>
+
+            <div id="canvas-filter-bar" class="canvas-filter-bar canvas-overlay" role="search" aria-label="Filter nodes">
+              <div class="canvas-search-wrap">
+                <input id="canvas-search" class="canvas-search" type="search" placeholder="Filter nodes… (/)" aria-label="Filter nodes" autocomplete="off" spellcheck="false" />
+                <button id="canvas-search-clear" class="icon-btn canvas-search-clear hidden" type="button" title="Clear search" aria-label="Clear search"></button>
+              </div>
+              <div class="filter-pills" role="group" aria-label="Filter by role or status">
+                <button type="button" class="filter-pill is-active" data-role-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-pill" data-role-filter="implementor" aria-pressed="false">Implementor</button>
+                <button type="button" class="filter-pill" data-role-filter="reader" aria-pressed="false">Reader</button>
+                <button type="button" class="filter-pill" data-role-filter="planner" aria-pressed="false">Planner</button>
+                <button type="button" class="filter-pill" data-role-filter="auditor" aria-pressed="false">Auditor</button>
+                <button type="button" class="filter-pill" data-role-filter="panel" aria-pressed="false">Panel</button>
+                <button type="button" class="filter-pill" data-role-filter="failed" aria-pressed="false">Failed</button>
+              </div>
+              <span id="canvas-match-count" class="canvas-match-count" aria-live="polite"></span>
             </div>
 
             <div id="canvas-empty" class="canvas-empty">
               <div id="empty-icon" class="empty-icon" aria-hidden="true"></div>
               <h2 class="empty-title">Waiting for a harness</h2>
               <p class="empty-body">Prompt Claude Code, OpenAI Codex, Google Antigravity, or DeepSeek Harness to see its architect and helper tree here.</p>
+              <div id="empty-presets" class="empty-presets" role="group" aria-label="Quick presets">
+                <button type="button" class="empty-preset-btn" data-empty-preset="low">Low (2 workers)</button>
+                <button type="button" class="empty-preset-btn" data-empty-preset="medium">Medium (6 workers)</button>
+                <button type="button" class="empty-preset-btn" data-empty-preset="high">High (Blind Billboard)</button>
+              </div>
+            </div>
+
+            <div id="canvas-hud" class="canvas-hud canvas-overlay" aria-label="Canvas status">
+              <span id="hud-stats" class="hud-stats"></span>
+              <span id="hud-preset" class="hud-preset" title="Operation preset">No preset</span>
+              <button id="hud-follow-btn" class="hud-btn is-active" type="button" aria-pressed="true" title="Auto-fit tree to view">Auto-fit</button>
+              <button id="hud-shortcuts-btn" class="hud-btn hud-shortcuts" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
             </div>
 
             <div id="minimap" class="minimap hidden" aria-label="Canvas minimap">
@@ -89,6 +134,7 @@
           </div>
 
           <aside id="inspector" class="inspector hidden" aria-label="Node details">
+            <div id="inspector-resize-handle" class="inspector-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize inspector"></div>
             <div class="inspector-head">
               <div class="inspector-head-text">
                 <div id="inspector-role" class="inspector-role"></div>
@@ -96,9 +142,21 @@
               </div>
               <button id="inspector-close-btn" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close inspector"></button>
             </div>
+            <div id="inspector-toolbar" class="inspector-toolbar" role="toolbar" aria-label="Inspector navigation">
+              <button type="button" class="insp-tool-btn" data-inspector-action="parent" title="Open parent node" disabled>↑ Parent</button>
+              <button type="button" class="insp-tool-btn" data-inspector-action="prev" title="Previous sibling ([)" disabled>← Prev</button>
+              <button type="button" class="insp-tool-btn" data-inspector-action="next" title="Next sibling (])" disabled>Next →</button>
+              <button type="button" class="insp-tool-btn" data-inspector-action="locate" title="Center on node" disabled>Locate</button>
+              <button type="button" class="insp-tool-btn" data-inspector-action="reset-pos" title="Reset node position" disabled>Reset pos</button>
+              <button type="button" class="insp-tool-btn" data-inspector-action="copy-md" title="Copy Markdown summary" disabled>Copy MD</button>
+            </div>
             <div id="inspector-scroll" class="inspector-scroll"></div>
             <button id="inspector-jump-btn" class="jump-btn hidden" type="button">Jump to latest</button>
           </aside>
+        </section>
+
+        <section id="view-presets" class="view view-scroll hidden" aria-label="Presets and Pipeline">
+          <div id="presets-root" class="page-panel"></div>
         </section>
 
         <section id="view-changelog" class="view view-scroll hidden" aria-label="Changelog">
@@ -109,6 +167,34 @@
           <div id="settings-root" class="page-panel"></div>
         </section>
       </main>
+    </div>
+
+    <div id="shortcuts-modal" class="shortcuts-modal hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+      <div class="shortcuts-card">
+        <div class="modal-head">
+          <h2 id="shortcuts-title" class="modal-title">Keyboard shortcuts</h2>
+          <button id="shortcuts-close-btn" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close keyboard shortcuts"></button>
+        </div>
+        <div class="shortcuts-list">
+          <div class="shortcut-row"><span>Focus node search</span><span class="shortcut-keys"><kbd>/</kbd></span></div>
+          <div class="shortcut-row"><span>Reset zoom to 100%</span><span class="shortcut-keys"><kbd>0</kbd></span></div>
+          <div class="shortcut-row"><span>Show current task helpers</span><span class="shortcut-keys"><kbd>1</kbd></span></div>
+          <div class="shortcut-row"><span>Show running helpers</span><span class="shortcut-keys"><kbd>2</kbd></span></div>
+          <div class="shortcut-row"><span>Show all helpers</span><span class="shortcut-keys"><kbd>3</kbd></span></div>
+          <div class="shortcut-row"><span>Fit tree to view</span><span class="shortcut-keys"><kbd>F</kbd></span></div>
+          <div class="shortcut-row"><span>Auto-arrange nodes</span><span class="shortcut-keys"><kbd>A</kbd></span></div>
+          <div class="shortcut-row"><span>Zoom in / out</span><span class="shortcut-keys"><kbd>+</kbd><kbd>-</kbd></span></div>
+          <div class="shortcut-row"><span>Open Presets &amp; Pipeline</span><span class="shortcut-keys"><kbd>P</kbd></span></div>
+          <div class="shortcut-row"><span>Previous / next sibling in inspector</span><span class="shortcut-keys"><kbd>[</kbd><kbd>]</kbd></span></div>
+          <div class="shortcut-row"><span>Toggle this shortcuts dialog</span><span class="shortcut-keys"><kbd>?</kbd></span></div>
+          <div class="shortcut-row"><span>Close dialog, clear search, or close inspector</span><span class="shortcut-keys"><kbd>Esc</kbd></span></div>
+          <div class="shortcut-row"><span>Toggle sidebar</span><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>B</kbd></span></div>
+          <div class="shortcut-row"><span>Move focused node (Shift moves 50px)</span><span class="shortcut-keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span></div>
+          <div class="shortcut-row"><span>Snap node to 20px grid while dragging</span><span class="shortcut-keys"><kbd>Shift</kbd><kbd>drag</kbd></span></div>
+          <div class="shortcut-row"><span>Disable alignment snap while dragging</span><span class="shortcut-keys"><kbd>Alt</kbd><kbd>drag</kbd></span></div>
+          <div class="shortcut-row"><span>Open focused node in inspector</span><span class="shortcut-keys"><kbd>Enter</kbd></span></div>
+        </div>
+      </div>
     </div>
 
     <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>

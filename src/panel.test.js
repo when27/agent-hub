@@ -1,8 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { askPanel, formatPanel, panelMembers } from "./panel.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { askBlindBillboard, askPanel, formatBlindBillboardStatus, formatPanel, panelMembers } from "./panel.js";
+import { initRun, compileRun } from "./pipeline/run.js";
+import { readBillboardNotes, submitBillboardNote } from "./pipeline/billboard.js";
 import { HubRefusal } from "./runner.js";
+import { saveSettings } from "./harness-hub/settings.js";
 
 const cli = (extra = {}) => ({ enabled: true, command: "x", args: ["{mode}"], modeArgs: { edit: ["--rw"], read: ["--ro"] }, ...extra });
 const config = {
@@ -176,4 +182,180 @@ test("a panel passes its role and origin to every member", async () => {
   assert.equal(results.length, 3);
   assert.equal(seen.length, 3);
   assert.ok(seen.every((entry) => entry.role === "planner" && entry.origin === origin));
+});
+
+test("askPanel forwards per-member model and effort overrides", async () => {
+  const seen = new Map();
+  await askPanel(config, {
+    prompt: "audit",
+    caller: "codex",
+    agents: ["claude", "antigravity"],
+    memberOptions: {
+      claude: { model: "opus", effort: "xhigh" },
+      antigravity: { model: "gemini-4-neon-high", effort: "high" },
+    },
+    ask: async (cfg, name, options) => {
+      seen.set(name, { model: options.model, effort: options.effort });
+      return "ok";
+    },
+  });
+  assert.deepEqual(seen.get("claude"), { model: "opus", effort: "xhigh" });
+  assert.deepEqual(seen.get("antigravity"), { model: "gemini-4-neon-high", effort: "high" });
+});
+
+test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and locks slots without leaking notes", async (t) => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hub-billboard-panel-"));
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+
+  const boardConfig = {
+    maxInFlight: 4,
+    defaultTimeoutSec: 60,
+    agents: {
+      glm: cli({ efforts: ["low", "medium", "high", "max"] }),
+      qwen: cli({ efforts: ["low", "medium", "high", "max"] }),
+      claude: cli({ modelArgs: ["--model", "{model}"], efforts: ["low", "medium", "high", "xhigh", "max"] }),
+      antigravity: cli({ modelArgs: ["--model", "{model}"], efforts: ["low", "medium", "high", "xhigh", "max"] }),
+      codex: cli(),
+    },
+  };
+
+  initRun(projectDir, {
+    runId: "run_01",
+    preset: "high",
+    taskSpec: "Add feature Z",
+    assignments: [{ workerId: "worker_01", paths: ["src/z"], task: "Implement Z" }],
+  });
+
+  // Diff-over-prose: refuses before compile writes combined.diff & compiled_brief.md
+  await assert.rejects(
+    askBlindBillboard(boardConfig, { projectRoot: projectDir, runId: "run_01", caller: "codex", ask: async () => "{}" }),
+    (err) => err instanceof HubRefusal,
+  );
+
+  await compileRun(projectDir, "run_01", {
+    compiledBrief: "Compiled brief for Z",
+    diffText: "diff --git a/src/z/index.js b/src/z/index.js\n+export const z = 1;\n",
+  });
+
+  // Run as caller "claude": glm, qwen, antigravity run blind; opus slot stays pending until caller submits its own note.
+  const promptsSeen = new Map();
+  const blindFlags = new Map();
+  const report = await askBlindBillboard(boardConfig, {
+    projectRoot: projectDir,
+    runId: "run_01",
+    caller: "claude",
+    ask: async (cfg, name, options) => {
+      promptsSeen.set(name, options.prompt);
+      blindFlags.set(name, options.blind);
+      return JSON.stringify({
+        summary: `SECRET_${name.toUpperCase()}_SUMMARY`,
+        findings: [{
+          location: "src/z/index.js:1",
+          issue: `Issue from ${name}`,
+          severity: "minor",
+          evidence: `Calling z() from ${name} fails when input is null.`,
+        }],
+      });
+    },
+  });
+
+  assert.equal(report.completedCount, 3);
+  assert.equal(report.unlocked, false);
+  for (const name of ["glm", "qwen", "antigravity"]) {
+    assert.equal(blindFlags.get(name), true, "blind billboard calls must pass blind: true");
+    assert.match(promptsSeen.get(name), /Combined Diff \(Ground Truth\)/);
+    assert.match(promptsSeen.get(name), /\+export const z = 1;/);
+  }
+  const formatted = formatBlindBillboardStatus(report);
+  assert.doesNotMatch(formatted, /SECRET_GLM_SUMMARY|SECRET_QWEN_SUMMARY|SECRET_ANTIGRAVITY_SUMMARY/);
+  assert.match(formatted, /BLIND — notes stay hidden/);
+
+  // Retrying skips already-locked slots and preserves completedCount (3/4), never resetting to 0/4
+  const retriedAgents = [];
+  const retryReport = await askBlindBillboard(boardConfig, {
+    projectRoot: projectDir,
+    runId: "run_01",
+    caller: "claude",
+    ask: async (cfg, name) => {
+      retriedAgents.push(name);
+      return "{}";
+    },
+  });
+  assert.deepEqual(retriedAgents, []);
+  assert.equal(retryReport.completedCount, 3);
+  assert.equal(retryReport.unlocked, false);
+
+  // Reading billboard before opus submits MUST still be refused.
+  const runDir = join(projectDir, "temporary", "run_01");
+  assert.throws(() => readBillboardNotes(runDir), /opus/);
+
+  // Once opus submits its own blind note, all 4 lock and unlock for reconciliation.
+  submitBillboardNote(runDir, { slot: "opus", model: "Opus 5.5 (xhigh)", summary: "Clean", findings: [] });
+  const unlocked = readBillboardNotes(runDir);
+  assert.ok(unlocked.notes.glm && unlocked.notes.qwen && unlocked.notes.neon && unlocked.notes.opus);
+});
+
+test("askBlindBillboard uses saved billboard overrides, including two slots sharing an agent", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "hub-billboard-overrides-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const projectDir = join(base, "project");
+  const stateDir = join(base, "state");
+  const boardConfig = {
+    maxInFlight: 4,
+    defaultTimeoutSec: 60,
+    agents: {
+      glm: cli({ modelArgs: ["--model", "{model}"], efforts: ["low", "medium", "high", "max"] }),
+      qwen: cli({ modelArgs: ["--model", "{model}"], efforts: ["low", "medium", "high", "max"] }),
+      claude: cli({ modelArgs: ["--model", "{model}"], efforts: ["low", "medium", "high", "xhigh", "max"] }),
+      antigravity: cli({ modelArgs: ["--model", "{model}"], efforts: ["low", "medium", "high", "xhigh", "max"] }),
+      codex: cli(),
+    },
+  };
+  saveSettings(stateDir, {
+    presetBillboardGlm: { agent: "glm", model: "glm-override", effort: "max" },
+    presetBillboardOpus: { agent: "antigravity", model: "opus-override", effort: "xhigh" },
+    presetBillboardNeon: { agent: "antigravity", model: "neon-override", effort: "high" },
+  });
+
+  initRun(projectDir, {
+    runId: "run_01",
+    preset: "high",
+    taskSpec: "Add feature Z",
+    assignments: [{ workerId: "worker_01", paths: ["src/z"], task: "Implement Z" }],
+  });
+  await compileRun(projectDir, "run_01", {
+    compiledBrief: "Compiled brief for Z",
+    diffText: "diff --git a/src/z/index.js b/src/z/index.js\n+export const z = 1;\n",
+  });
+
+  const calls = [];
+  const report = await askBlindBillboard(boardConfig, {
+    projectRoot: projectDir,
+    runId: "run_01",
+    caller: "codex",
+    stateDir,
+    ask: async (cfg, name, options) => {
+      calls.push({ name, model: options.model, effort: options.effort });
+      return JSON.stringify({ summary: `SUMMARY_${name}_${options.model}`, findings: [] });
+    },
+  });
+
+  assert.deepEqual(calls.filter((c) => c.name === "glm"), [{ name: "glm", model: "glm-override", effort: "max" }]);
+  assert.deepEqual(calls.filter((c) => c.name === "qwen"), [{ name: "qwen", model: "qwen4-max", effort: "high" }]);
+  const antigravityCalls = calls.filter((c) => c.name === "antigravity");
+  assert.equal(antigravityCalls.length, 2, "both overridden slots sharing antigravity must run");
+  assert.deepEqual(antigravityCalls.map((c) => [c.model, c.effort]).sort(), [
+    ["neon-override", "high"],
+    ["opus-override", "xhigh"],
+  ]);
+  assert.equal(report.completedCount, 4);
+  assert.equal(report.unlocked, true);
+  assert.ok(report.slots.every((slot) => slot.status === "locked"));
+
+  // Results map back by slot, so each shared-agent slot stores its own model's note.
+  const runDir = join(projectDir, "temporary", "run_01");
+  const notes = readBillboardNotes(runDir).notes;
+  assert.match(notes.opus, /SUMMARY_antigravity_opus-override/);
+  assert.match(notes.neon, /SUMMARY_antigravity_neon-override/);
+  assert.match(notes.glm, /SUMMARY_glm_glm-override/);
 });

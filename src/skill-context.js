@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { coreRules, readSkills, skillIndex } from "./skills.js";
-import { currentCaller, currentDepth, readHelperSettings } from "./config.js";
+import { HUB_ROOT, currentCaller, currentDepth, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { readHelperJobsGuide } from "./helper-jobs.js";
 import { indexDatabasePath } from "./project-index.js";
+import { readSettings } from "./harness-hub/settings.js";
+import { formatPresetGuide, presetOverridesFromSettings } from "./pipeline/presets.js";
 
 // Index in context, text on demand. The rules below keep loading reliable: triggers
 // are checked at every task start and change of task, "before X" means before the
@@ -20,7 +22,8 @@ export const compactGuide = "Keep a line naming the agent-hub skills you have lo
 
 export const delegationGuide = "When an authorized task calls for a hub helper or panel, pass the names of skills that match the " +
   "assignment in the skills array. Helpers also get the index and can load more themselves. Omit skills for ask_gemini; " +
-  "ask_panel gives them to every member except the Gemini API reader.";
+  "ask_panel gives them to every member except the Gemini API reader. If a long ask_* or ask_panel call returns an " +
+  "[agent-hub background job] handle, continue waiting with wait_jobs until it completes instead of restarting it.";
 
 export const findFilesGuide = "Use find_files to locate workspace files by a partial or fuzzy relative path: " +
   'find_files {"query":"..."} (optional limit, refresh). It returns ranked relative source paths, not contents.';
@@ -169,6 +172,18 @@ export function findFilesAvailable() {
   }
 }
 
+/** Active operation preset note for main agents, or undefined when unset (no default). */
+export function readOperationPresetGuide(stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT) {
+  try {
+    const saved = readSettings(stateDir);
+    if (!saved.preset) return undefined;
+    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved));
+    return guide ? `[agent-hub operation preset] ${guide}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Lifecycle context. Hooks may run before MCP connects, so they use the same reader as the tool. */
 export function skillContext(source = "startup", {
   findFiles = findFilesAvailable(), config, caller = currentCaller(),
@@ -183,6 +198,7 @@ export function skillContext(source = "startup", {
       ? (findFiles ? "Use this hub for skills and the read-only workspace tools only." : "Use this hub for skills only.")
       : delegationGuide,
     helper ? undefined : readHelperJobsGuide(config, { caller }),
+    helper ? undefined : readOperationPresetGuide(),
     findFiles
       ? workspaceLookupGuide(helper
         ? { management: false, tools: helperTools }

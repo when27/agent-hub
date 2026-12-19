@@ -13,6 +13,7 @@ helper may do, and what stops a call from going wrong. To install Agent Hub or t
 - [Sub-helper searches](#sub-helper-searches)
 - [One editor per folder](#one-editor-per-folder)
 - [Panels](#panels)
+- [Pipeline and operation presets](pipeline.md)
 - [Conversations and persistent workers](#conversations-and-persistent-workers)
 - [Progress](#progress)
 - [Timeouts and cancelling](#timeouts-and-cancelling)
@@ -27,7 +28,7 @@ Restart existing clients after upgrading. No second hub registration is needed.
 
 | Mode | When used | Tools |
 | --- | --- | --- |
-| `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `list_agents`, `list_models`, eligible `ask_<agent>` tools and `ask_panel` |
+| `full` | Default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `pipeline`, `list_agents`, `list_models`, eligible `ask_<agent>` tools, `ask_panel`, and `wait_jobs` |
 | `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default), plus `delegate_search` only when its agent is enabled, its connection's `AGENT_HUB_CALLER` is that same agent, its `subHelper` setting is valid and the runner turned the feature on |
 
 To give a standalone client just skill access, add `"AGENT_HUB_MODE": "skills-only"` to
@@ -62,10 +63,12 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
+| `pipeline` | Full-mode operation presets and the High-preset pipeline: preset info, run init/status/list, folder locks, worker reports, compile, blind billboard notes/verdict and patch cycles. See [Pipeline and operation presets](pipeline.md). |
 | `list_agents` | Shows who can be called from here, why not, and the helper job guide. It leaves out jobs for disabled or uninstalled programs and your own agent, and reports an invalid job table. |
 | `list_models` | Lists available models, defaults, aliases and effort levels for an agent (on-demand CLI discovery when supported), including saved DSH providers that `ask_deepseek` can call |
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
+| `wait_jobs` | Long-poll, inspect status, or cancel backgrounded or auto-yielded `ask_<agent>` and `ask_panel` jobs in this connection |
 | `delegate_search` | Helper connections only, when enabled: `{"question":"..."}` hands one broad search to a cheaper read-only helper of the same agent. It answers with `file:line` places in at most 300 words; one call at a time and at most five per helper connection |
 
 `ask_<agent>` options:
@@ -84,9 +87,13 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `alibaba` | `ask_deepseek` only. `true` runs `deepseek-v4.1-flash-1214` on Alibaba, one-shot. `false` or omitted keeps native `deepseek-flash`. Anything but a real boolean is refused, and it cannot be combined with `provider`, `model` or `profile`. CLI: `--alibaba`. |
 | `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek, Qwen, GLM). Configured agents offer the values in `efforts`; a saved DSH route accepts only the efforts declared by its model in `list_models`. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
 | `timeout_sec` | Give up after this many seconds (default 600). |
+| `background` | If `true`, start the helper in the background and return a `job_id` immediately for `wait_jobs`. |
+| `yield_after_sec` | Optional: if still running after this many seconds, return a background `job_id` instead of blocking so hosts with short MCP RPC timeouts (e.g. Antigravity's 3-minute cap, which defaults to 150 s via `AGENT_HUB_YIELD_AFTER_SEC`) do not cancel the job. Continue with `wait_jobs`. |
 | `role` | What the helper does for you: `reader`, `planner`, `implementor` or `auditor`. Only a label in the [Harness Hub](#harness-hub). CLI: `--role`. |
 
-`ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec` and `role`.
+`ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec`, `background`, `yield_after_sec` and `role`. For the High
+preset pipeline it also accepts optional `blind_billboard` and `run_id` parameters to run read-isolated billboard
+slots inside an existing run; see [Pipeline and operation presets](pipeline.md#blind-billboard-panels).
 
 ## Model and effort values
 
@@ -345,6 +352,10 @@ Up to `maxInFlight` members run at once (set `panel.concurrency` to lower it). A
 the machine is busy waits and retries within its own timeout. Panels are offered only to the agent you talk
 to: a helper the hub started cannot start one, so panels never fan out into more panels.
 
+A `blind_billboard` panel belongs to a pipeline run: its four read-isolated slots each submit one note, and the hub
+blocks reading any `billboard/note_*.md` until all four slots lock in. See
+[Blind billboard panels](pipeline.md#blind-billboard-panels).
+
 ## Conversations and persistent workers
 
 Calls resume the last successful conversation for the same caller, helper, folder and model within one MCP
@@ -398,6 +409,11 @@ or DeepSeek Harness, or when one of them calls a helper. All chats on the machin
 | Choose which helpers you see | **Current task**, **Running** or **All** |
 | Remove finished helpers | **Clear finished** |
 | Fold or hide the sidebar | The button at its top, or Ctrl+B: full, icons only, hidden |
+| Choose an operation preset | The **Preset** switcher in the topbar: Low, Medium, High, or unset. See [Operation presets](pipeline.md#operation-presets) |
+| See a preset's roster and the active pipeline run | **Presets & Pipeline** view in the sidebar |
+| Find or filter nodes | Use Canvas search, or the role filter (`reader`, `planner`, `implementor`, `auditor`, panel) |
+| Read live totals | The canvas HUD shows running, done and failed helpers |
+| Work inside a helper | Resize the Inspector, filter its steps, or move between sibling calls; press `?` for the shortcuts |
 
 **Opening and closing.** The window stays open until you close it, or until all four harnesses have been closed for
 ten seconds and no helper runs. After you close it, it stays closed for that chat; a prompt in a new chat opens it
@@ -447,9 +463,11 @@ A helper can still run `node bin/hub.js ask` or `panel` from its shell if its pe
 guards cover that path:
 
 1. **Depth.** Every helper gets `AGENT_HUB_DEPTH` one higher than its caller. A hub at `maxDepth` (2) refuses.
-2. **In-flight cap.** Each running call leaves a file in `run/`. When `maxInFlight` (3) calls are running on the
-   machine, new ones are refused. A loop is a chain of calls running at once, so this stops it even if the depth
-   variable gets lost. Counting happens under one machine-wide lock (`locks/hub.mutex`), so hubs starting calls
+2. **In-flight cap.** Each running call leaves a file in `run/`. When `maxInFlight` calls are running on the
+   machine, new ones are refused. The shipped `agents.config.json` sets `maxInFlight` to `6` to support 6 parallel
+   workers; when the setting is omitted, the fallback default is `3`. A loop is a chain of calls running at once, so
+   this stops it even if the depth variable gets lost. Counting happens under one machine-wide lock
+   (`locks/hub.mutex`), so hubs starting calls
    at the same moment cannot overshoot, and a lock left by a dead hub is broken after three seconds.
 
 The hub passes the mode and depth to helper processes. A client that drops them (see the `env_vars` line in
