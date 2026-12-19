@@ -79,5 +79,136 @@
       "replace": "testDocFiles.concat(codeFiles)"
     },
     "test": "src/stage2-tools.test.js"
+  },
+  {
+    "id": "symbol-tools",
+    "prompt": "Feature request: this project is missing the `file_outline` and `symbol_context` workspace lookup tools. `file_outline` takes an indexed file path and an optional declaration kind, lists that file's declarations and signatures with indentation that shows nesting, notes omitted nested declarations or a cut after a line when the 120-declaration or 12,000-character limit is reached, and rejects folders, unknown paths and kinds no declaration has. `symbol_context` takes a symbol name, Class.method or path:line plus an optional path and `max_tokens` from 300 to 3500 (default 1500), and returns the declaration's source with its calls, callers (with `?` for ambiguous targets) and test call count, reports ambiguity as addresses, suggests names when nothing matches, omits name-only and nested non-call targets, and counts what it leaves out. Both are workspace lookup tools exposed over MCP for full manager and filtered helper connections, including read-only calls, with the same argument aliases, required-parameter checks, snapshot checks and lookup guide as the other workspace lookup tools. Implement them where they plug into the workspace tool registration and project lookup dispatch. These test files must pass without being changed: `src/stage2-tools.test.js`, `src/stage3-tools.test.js`, `src/advanced-search.test.js`, `src/changed-symbols.test.js`, `src/code-graph.test.js`, `src/find-files-server.test.js` and `src/project-index.test.js`. Other tests must keep working. Do not look for the old version in Git history; the work folder has only one commit anyway.",
+    "feature": {
+      "delete": [
+        "src/symbol-context.js",
+        "src/file-outline.js"
+      ],
+      "cut": [
+        {
+          "path": "src/workspace-tools.js",
+          "from": "  symbol_context: symbolAliases,",
+          "to": "  get_symbol_source: symbolAliases,"
+        },
+        {
+          "path": "src/workspace-tools.js",
+          "from": "  file_outline: withPath({}),",
+          "to": "  lsp_lookup: withPath({}),"
+        },
+        {
+          "path": "src/workspace-tools.js",
+          "from": "  symbol_context: [\"symbol\"],",
+          "to": "  get_symbol_source: [\"symbol\", \"symbols\"],"
+        },
+        {
+          "path": "src/workspace-tools.js",
+          "from": "  file_outline: [\"path\"],",
+          "to": "  lsp_lookup: [\"path\"],"
+        },
+        {
+          "path": "src/workspace-tools.js",
+          "from": "    file_outline: [\"List declarations and signatures in an indexed file.\", {",
+          "to": "    text_search: [\"Search live indexed files line by line (exact or regex).\", {"
+        },
+        {
+          "path": "src/workspace-tools.js",
+          "from": "    symbol_context: [\"Read a declaration's source, callees, callers and test count.\", {",
+          "to": "    changed_symbols: [\"List added, changed and removed declarations vs a git base and callers.\", {"
+        },
+        {
+          "path": "src/advanced-search.js",
+          "from": "  if (tool === \"symbol_context\") {",
+          "to": "  if (tool === \"changed_symbols\") {"
+        },
+        {
+          "path": "src/advanced-search.js",
+          "from": "  if (tool === \"file_outline\") {",
+          "to": "  if (tool === \"text_search\") {"
+        },
+        {
+          "path": "src/code-graph.js",
+          "from": "/** Structured neighbour data for symbol_context, reusing the same resolution as find_callers. */",
+          "to": "/** Query an already built graph from buildGraph(). */"
+        },
+        {
+          "path": "src/code-graph.js",
+          "from": "/** Collect callers and test call counts for a resolved target symbol, using the same resolution as find_callers and symbol_context. */",
+          "to": "export function collectCallersForTarget",
+          "replace": "/** Collect callers and test call counts for a resolved target symbol, using the same resolution as find_callers. */\n"
+        }
+      ]
+    },
+    "tests": [
+      "src/stage2-tools.test.js",
+      "src/stage3-tools.test.js",
+      "src/advanced-search.test.js",
+      "src/changed-symbols.test.js",
+      "src/code-graph.test.js",
+      "src/find-files-server.test.js",
+      "src/project-index.test.js"
+    ]
+  },
+  {
+    "id": "powershell",
+    "prompt": "Feature request: this project is missing PowerShell source support in its AST analysis. Add a lightweight scanner for `.ps1` and `.psm1` files, which have no Tree-sitter grammar, that masks comments (`#` and `<# ... #>`), single- and double-quoted strings, here-strings and `$( )` subexpressions, then finds declarations such as functions, filters, workflows, classes, enums, methods and constructors, including scopes, dotted and next-line names, parameter styles, nested containers and bounds, and unclosed braces or malformed input ending at the file end without throwing. It records calls using declared spelling while ignoring non-call names in hashtables, method headers and enum bodies, with the same bounded symbol, chunk and relation limits and result shape as the other AST languages. `.ps1` and `.psm1` paths must map to this scanner, and PowerShell comment markers (`#` line and `<# #>` block) must work when linking declarations after comments. These test files must pass without being changed: `src/powershell.test.js`, `src/ast-index.test.js`, `src/symbol-map.test.js` and `src/project-index.test.js`. Other tests must keep working. Do not look for the old version in Git history; the work folder has only one commit anyway.",
+    "feature": {
+      "delete": [
+        "src/powershell.js"
+      ],
+      "cut": [
+        {
+          "path": "src/ast-index.js",
+          "from": "// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX and Python, plus a small\n// brace-matching scanner for PowerShell files, which have no Tree-sitter grammar.\n",
+          "to": "// Parses files in-process from supplied text only; no filesystem reads of project sources.",
+          "replace": "// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX and Python.\n"
+        },
+        {
+          "path": "src/ast-index.js",
+          "from": "import { extractPowerShell } from \"./powershell.js\";\n",
+          "to": "\nexport const AST_LIMITS = Object.freeze({",
+          "replace": ""
+        },
+        {
+          "path": "src/ast-index.js",
+          "from": "  [\".ps1\", \"powershell\"],\n  [\".psm1\", \"powershell\"],\n",
+          "to": "]);\n\nconst JS_FUNCTION_VALUES = new Set([",
+          "replace": ""
+        },
+        {
+          "path": "src/ast-index.js",
+          "from": "function extractPowerShellDocument(text, relPath, limits) {",
+          "to": "function pointAtText(text, index) {",
+          "replace": ""
+        },
+        {
+          "path": "src/ast-index.js",
+          "from": "    if (languageId === \"powershell\") {\n",
+          "to": "    await ensureTreeSitter();\n    if (this.closed) throw new Error(\"AstIndex is closed.\");\n    if (!this.parser) this.parser = new Parser();",
+          "replace": ""
+        },
+        {
+          "path": "src/symbol-map.js",
+          "from": "const POWERSHELL_EXTENSIONS = new Set([\".ps1\", \".psm1\"]);\n",
+          "to": "\n/** Split camelCase, acronyms, and snake_case into lowercase identifier words. */",
+          "replace": ""
+        },
+        {
+          "path": "src/symbol-map.js",
+          "from": "  if (POWERSHELL_EXTENSIONS.has(ext)) return { line: [\"#\"], blocks: [[\"<#\", \"#>\"]] };\n",
+          "to": "  return null;\n}\n\nfunction trimmedLine(lines, lineNo) {",
+          "replace": ""
+        }
+      ]
+    },
+    "tests": [
+      "src/powershell.test.js",
+      "src/ast-index.test.js",
+      "src/symbol-map.test.js",
+      "src/project-index.test.js"
+    ]
   }
 ]

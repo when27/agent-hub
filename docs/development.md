@@ -159,7 +159,7 @@ indexed search. See [Project search](project-search.md).
 | `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
 | `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
 | `node bin/benchmark-relevance.js` | Scores hybrid, keyword and semantic search against labelled queries using its own `local/bench` index; a comment directly above a target counts as a hit | No |
-| `node bin/benchmark-tasks.js` | Checks task answers and planted bugs, then with `--run` compares DeepSeek across `--ways` (`plain`, `all`, `few`, `lean`, `tips`) in a Git repository with packages | Only with `--run` |
+| `node bin/benchmark-tasks.js` | Checks task answers, planted bugs and removed features (`--long`), then with `--run` compares DeepSeek across `--ways` (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`) in a Git repository with packages | Only with `--run` |
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
 | `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
 
@@ -234,7 +234,7 @@ when a check fails.
 | `bin/hub.js` | Terminal CLI (`list`, `models`, `ask`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
-| `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`), frozen commit fixture, separate judge folder, its tests and task list |
+| `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |
 | `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer and GUI |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
@@ -245,6 +245,7 @@ when a check fails.
 | `src/dsh-models.js` | Local DSH profile reading, safe literal `llm-pi-ai` validation and formatting for `list_models` and saved routes |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
 | `dsh/lean.patch.yml` | Turns off DSH tools that hub helpers never used: workflows, subagents, goals and MCP resources |
+| `dsh/manager.patch.yml` | Gives benchmark helpers a low-effort `subagent` tool for the `manager` way |
 | `dsh/effort/*.patch.yml` | One-shot DeepSeek effort levels (`low`, `high`, `max`), pinned to `deepseek-flash` |
 | `dsh/alibaba.patch.yml`, `src/dsh-route.js` | The `alibaba-deepseek` provider and Alibaba shortcuts, safe serialization and hash-named generated layers for Alibaba and saved DSH provider/model routes |
 | `CHANGELOG.md` | What changed in each version; the release workflow uses a version's section as its release notes |

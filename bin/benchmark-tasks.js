@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import { zstdDecompressSync } from "node:zlib";
 import YAML from "yaml";
 import { DEFAULT_HELPER_TOOLS, HUB_ROOT, helperSettings, hubEnv, loadConfig } from "../src/config.js";
 import { overlaps } from "../src/locks.js";
@@ -25,17 +26,27 @@ const HEADLESS_PATCH = path.join(ROOT, "dsh", "headless.patch.yml");
 const HEADLESS_PATCH_ARG = "{hubRoot}/dsh/headless.patch.yml";
 const LEAN_PATCH = path.join(ROOT, "dsh", "lean.patch.yml");
 const LEAN_PATCH_ARG = "{hubRoot}/dsh/lean.patch.yml";
+const MANAGER_PATCH_ARG = "{hubRoot}/dsh/manager.patch.yml";
 export const FIXTURE_COMMIT = "b829ba68be23cf6c7b982dec63ebcaa3d85b0f8c";
 const TASK_TIMEOUT_MS = 10 * 60 * 1000;
-const TEST_TIMEOUT_MS = 3 * 60 * 1000;
+const FEATURE_TASK_TIMEOUT_MS = 60 * 60 * 1000;
+const TEST_TIMEOUT_MS = 5 * 60 * 1000;
 const USAGE = "Usage: node bin/benchmark-tasks.js [--run] [--repeats N] [--effort LEVEL] [--alibaba] [--commit REF] " +
-  "[--only id,id] [--ways plain,all,few,lean,tips] [--parallel N]";
-export const WAYS = ["plain", "all", "few", "lean", "tips"];
+  "[--only id,id] [--long] [--ways plain,all,few,lean,tips,scout,manager] [--parallel N]";
+export const WAYS = ["plain", "all", "few", "lean", "tips", "scout", "manager"];
+const SCOUT_ANSWER_LIMIT_CHARS = 4000;
+const SCOUT_ANSWER_NOTE = "Places another helper found. Check them before you rely on them.";
+const MANAGER_PROMPT_SENTENCE = "If you expect to open more than five files before you can start, " +
+  "give the search to one subagent and ask for file:line places in at most 300 words. Do small lookups yourself.";
+const SESSION_LOG_FILE = "session.v4.jsonl.zstd";
+const SOLUTION_FOLDERS = ["src/"];
 const WAY_SETTINGS = {
   all: { helperTools: "all" },
   few: { helperTools: [...DEFAULT_HELPER_TOOLS] },
   lean: { helperTools: [...DEFAULT_HELPER_TOOLS] },
   tips: { helperTools: [...DEFAULT_HELPER_TOOLS] },
+  scout: { helperTools: [...DEFAULT_HELPER_TOOLS] },
+  manager: { helperTools: [...DEFAULT_HELPER_TOOLS] },
 };
 
 // --- Git and filesystem helpers ---
@@ -188,6 +199,11 @@ function numberOrZero(value) {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
+/** Weighted token cost using assumed price ratios: new input 1, cached input 0.1, output 4 per token. */
+export function tokenCost({ inputTokens = 0, cachedTokens = 0, outputTokens = 0 } = {}) {
+  return numberOrZero(inputTokens) + numberOrZero(cachedTokens) * 0.1 + numberOrZero(outputTokens) * 4;
+}
+
 // --- Event parsing ---
 
 function parseInput(input) {
@@ -236,6 +252,13 @@ const PASS_COUNT = /^[ \t]*(?:ℹ|#)[ \t]*pass[ \t]+(\d+)\b/gim;
 const FAIL_COUNT = /^[ \t]*(?:ℹ|#)[ \t]*fail[ \t]+(\d+)\b/gim;
 const EXIT_CODE_MARKER = /\[exit code:\s*\d+\]/i;
 
+function sessionIdOf(event) {
+  if (typeof event?.sessionId === "string" && event.sessionId) return event.sessionId;
+  if (typeof event?.id === "string" && event.id) return event.id;
+  if (typeof event?.data?.sessionId === "string" && event.data.sessionId) return event.data.sessionId;
+  return null;
+}
+
 function lastCount(text, pattern) {
   const copy = new RegExp(pattern.source, pattern.flags);
   let value = null;
@@ -245,6 +268,41 @@ function lastCount(text, pattern) {
 
 export function parseTapCounts(text) {
   return { pass: lastCount(text, PASS_COUNT), fail: lastCount(text, FAIL_COUNT) };
+}
+
+/** Listed test files that have at least one failing test in the TAP output. */
+export function failedTestFiles(tapText, workRoot, testFiles) {
+  const list = Array.isArray(testFiles) ? testFiles : [];
+  const targets = [];
+  for (const relPath of list) {
+    const normalized = taskPath(relPath, "test file");
+    const absolute = path.resolve(workRoot, ...normalized.split("/"));
+    targets.push({
+      relPath,
+      absolute: normalizePathText(absolute),
+      relative: normalizePathText(normalized),
+    });
+  }
+  const failed = new Set();
+  const lines = String(tapText ?? "").split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!/^\s*not ok\b/.test(lines[index])) continue;
+    for (let next = index + 1; next < lines.length; next += 1) {
+      const line = lines[next];
+      if (/^\s*(?:not ok|ok)\b/.test(line) || /^\s*1\.\.\d+\s*$/.test(line)) break;
+      if (!/^\s*location:/.test(line)) continue;
+      const value = line.replace(/^\s*location:\s*/, "").replace(/^['"]|['"]\s*$/g, "");
+      const location = normalizePathText(value);
+      for (const target of targets) {
+        if (location === target.absolute || location.startsWith(`${target.absolute}:`) ||
+            location.startsWith(`${target.relative}:`) || location.includes(`/${target.relative}:`)) {
+          failed.add(target.relPath);
+        }
+      }
+      break;
+    }
+  }
+  return failed;
 }
 
 function testOutcome(resultText) {
@@ -260,6 +318,7 @@ function testOutcome(resultText) {
 /** Read the dsh event stream: one JSON object per line, broken lines ignored. */
 export function parseEvents(stdout, { outsideFolder } = {}) {
   const events = {
+    sessionId: null,
     hasFinal: false,
     finalText: null,
     finalReason: null,
@@ -267,10 +326,13 @@ export function parseEvents(stdout, { outsideFolder } = {}) {
     toolNames: [],
     requests: 0,
     firstRequestTokens: 0,
+    longestRequestTokens: 0,
     inputTokens: 0,
     cachedTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
+    cost: 0,
+    efforts: [],
     testCalls: [],
     testAttempted: false,
     gitCalls: 0,
@@ -291,6 +353,7 @@ export function parseEvents(stdout, { outsideFolder } = {}) {
   const testEntriesByCall = new Map();
   const gitCallIds = new Set();
   const gitFailuresCounted = new Set();
+  const efforts = new Set();
   const normalizedOutside = outsideFolder ? normalizePathText(outsideFolder) : "";
   let beforeTestOpen = true;
   let awaitingTestStepEnd = false;
@@ -319,16 +382,26 @@ export function parseEvents(stdout, { outsideFolder } = {}) {
       continue;
     }
     if (!event || typeof event !== "object") continue;
-    if (event.type === "status" && event.phase === "step_end") {
+    if (event.type === "session") {
+      // The parent session id is used to match subagent session logs.
+      const id = sessionIdOf(event);
+      if (id) events.sessionId = id;
+    } else if (event.type === "model/selection") {
+      const effort = event.data?.reasoningEffort;
+      if (typeof effort === "string" && effort) efforts.add(effort);
+    } else if (event.type === "status" && event.phase === "step_end") {
       const first = events.requests === 0;
       events.requests += 1;
       const hasUsage = Boolean(event.usage) && typeof event.usage === "object" && !Array.isArray(event.usage);
       if (!hasUsage) events.missingUsage += 1;
       const usage = hasUsage ? event.usage : {};
+      // DSH reports inputTokens as new (uncached) input; cacheReadTokens is separate.
       const input = numberOrZero(usage.inputTokens);
       const cached = numberOrZero(usage.cacheReadTokens);
       const output = numberOrZero(usage.outputTokens);
-      if (first) events.firstRequestTokens = input + cached;
+      const requestTokens = input + cached;
+      if (first) events.firstRequestTokens = requestTokens;
+      if (requestTokens > events.longestRequestTokens) events.longestRequestTokens = requestTokens;
       events.inputTokens += input;
       events.cachedTokens += cached;
       events.outputTokens += output;
@@ -395,11 +468,282 @@ export function parseEvents(stdout, { outsideFolder } = {}) {
       }
     } else if (event.type === "final") {
       events.hasFinal = true;
+      const id = sessionIdOf(event);
+      if (id) events.sessionId = id;
       events.finalText = typeof event.text === "string" ? event.text : "";
       events.finalReason = event.reason?.kind ?? null;
     }
   }
+  events.efforts = [...efforts];
+  events.cost = tokenCost(events);
   return events;
+}
+
+const USAGE_SUM_FIELDS = ["requests", "inputTokens", "cachedTokens", "outputTokens", "totalTokens", "toolCalls", "missingUsage"];
+
+function zeroUsageFields() {
+  return Object.fromEntries(USAGE_SUM_FIELDS.map(field => [field, 0]));
+}
+
+function emptyUsagePart() {
+  return { ...zeroUsageFields(), longestRequestTokens: 0, firstRequestTokens: 0, efforts: [], cost: 0 };
+}
+
+function addUsage(target, part) {
+  for (const field of USAGE_SUM_FIELDS) {
+    target[field] = numberOrZero(target[field]) + numberOrZero(part?.[field]);
+  }
+  target.longestRequestTokens = Math.max(numberOrZero(target.longestRequestTokens),
+    numberOrZero(part?.longestRequestTokens));
+  return target;
+}
+
+function emptyChildrenUsage() {
+  return { ...emptyUsagePart(), count: 0, unreadable: 0, truncated: 0 };
+}
+
+function eventsUsagePart(events, fallbackEffort) {
+  const part = addUsage(emptyUsagePart(), events);
+  part.firstRequestTokens = numberOrZero(events.firstRequestTokens);
+  part.efforts = Array.isArray(events.efforts) && events.efforts.length
+    ? [...new Set(events.efforts)]
+    : (fallbackEffort ? [fallbackEffort] : []);
+  part.cost = tokenCost(part);
+  return part;
+}
+
+function isSkippableZstdMagic(magic) {
+  return magic >= 0x184d2a50 && magic <= 0x184d2a5f;
+}
+
+/** End offset of one complete zstd or skippable frame at start, or -1 when cut off or invalid. */
+function zstdFrameEnd(buffer, start) {
+  const end = buffer.length;
+  if (start + 4 > end) return -1;
+  const magic = buffer.readUInt32LE(start);
+  if (isSkippableZstdMagic(magic)) {
+    if (start + 8 > end) return -1;
+    const next = start + 8 + buffer.readUInt32LE(start + 4);
+    return next <= end ? next : -1;
+  }
+  if (magic !== 0xfd2fb528) return -1;
+  let at = start + 4;
+  if (at + 1 > end) return -1;
+  const descriptor = buffer[at];
+  at += 1;
+  const contentSizeFlag = descriptor >> 6;
+  const singleSegment = (descriptor >> 5) & 1;
+  const checksumFlag = (descriptor >> 2) & 1;
+  const dictionaryFlag = descriptor & 3;
+  if ((descriptor & 0x08) !== 0) return -1;
+  if (!singleSegment) at += 1;
+  at += [0, 1, 2, 4][dictionaryFlag];
+  if (contentSizeFlag === 0) at += singleSegment ? 1 : 0;
+  else at += [0, 2, 4, 8][contentSizeFlag];
+  if (at > end) return -1;
+  while (at + 3 <= end) {
+    const header = buffer[at] | (buffer[at + 1] << 8) | (buffer[at + 2] << 16);
+    at += 3;
+    const lastBlock = header & 1;
+    const blockType = (header >> 1) & 3;
+    const blockSize = header >>> 3;
+    if (blockType === 3) return -1;
+    at += blockType === 1 ? 1 : blockSize;
+    if (at > end) return -1;
+    if (lastBlock) {
+      if (checksumFlag) at += 4;
+      return at <= end ? at : -1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Decode every complete zstd frame in a DSH session log. Returns the decoded bytes and whether
+ * remaining bytes were left undecoded because the last frame was cut off.
+ */
+export function decodeZstdFrames(buffer) {
+  const chunks = [];
+  let at = 0;
+  while (at < buffer.length) {
+    const end = zstdFrameEnd(buffer, at);
+    if (end === -1) return { buffer: Buffer.concat(chunks), truncated: true };
+    if (!isSkippableZstdMagic(buffer.readUInt32LE(at))) {
+      chunks.push(zstdDecompressSync(buffer.subarray(at, end)));
+    }
+    at = end;
+  }
+  return { buffer: Buffer.concat(chunks), truncated: false };
+}
+
+function sessionHeaderFromBuffer(buffer) {
+  try {
+    let at = 0;
+    while (at < buffer.length) {
+      const end = zstdFrameEnd(buffer, at);
+      if (end === -1) return null;
+      if (isSkippableZstdMagic(buffer.readUInt32LE(at))) {
+        at = end;
+        continue;
+      }
+      const text = zstdDecompressSync(buffer.subarray(at, end)).toString("utf8");
+      const line = text.split(/\r?\n/, 1)[0].trim();
+      if (!line) return null;
+      const event = JSON.parse(line);
+      return event && typeof event === "object" && event.type === "session" ? event : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultDshHome(env = process.env) {
+  return env?.DSH_HOME || path.join(os.homedir(), ".dsh");
+}
+
+function listSessionLogFiles(sessionsRoot) {
+  const files = [];
+  const walk = (folder, depth) => {
+    if (depth > 4) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (entry.isFile() && entry.name === SESSION_LOG_FILE) files.push(full);
+    }
+  };
+  walk(sessionsRoot, 0);
+  return files.sort();
+}
+
+/** Parse one DSH subagent session log: header, requests, token usage, tool calls and efforts seen. */
+export function parseSessionLog(text) {
+  const part = emptyUsagePart();
+  part.id = null;
+  part.parentSession = null;
+  part.cwd = null;
+  part.origin = null;
+  part.createdAt = null;
+  const efforts = new Set();
+  for (const rawLine of String(text ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!event || typeof event !== "object") continue;
+    if (event.type === "session" && part.id === null) {
+      if (typeof event.id === "string") part.id = event.id;
+      if (typeof event.parentSession === "string") part.parentSession = event.parentSession;
+      if (typeof event.cwd === "string") part.cwd = event.cwd;
+      if (typeof event.origin === "string") part.origin = event.origin;
+      if (Number.isFinite(event.createdAt)) part.createdAt = event.createdAt;
+    } else if (event.type === "assistant/message") {
+      part.requests += 1;
+      const usage = event.data?.usage;
+      const hasUsage = Boolean(usage) && typeof usage === "object" && !Array.isArray(usage);
+      if (!hasUsage) {
+        part.missingUsage += 1;
+        continue;
+      }
+      // The same DSH usage shape as the parent stream: inputTokens is new input, cacheReadTokens is separate.
+      const input = numberOrZero(usage.inputTokens);
+      const cached = numberOrZero(usage.cacheReadTokens);
+      const output = numberOrZero(usage.outputTokens);
+      const totalValue = Number(usage.totalTokens);
+      const total = Number.isFinite(totalValue) && totalValue >= 0 ? totalValue : input + cached + output;
+      part.inputTokens += input;
+      part.cachedTokens += cached;
+      part.outputTokens += output;
+      part.totalTokens += total;
+      part.longestRequestTokens = Math.max(part.longestRequestTokens, input + cached);
+    } else if (event.type === "tool/call") {
+      part.toolCalls += 1;
+    } else if (event.type === "model/selection") {
+      const effort = event.data?.reasoningEffort;
+      if (typeof effort === "string" && effort) efforts.add(effort);
+    }
+  }
+  part.efforts = [...efforts];
+  part.cost = tokenCost(part);
+  return part;
+}
+
+/**
+ * Read child session logs whose header parentSession matches the parent session.
+ * Matches only by parentSession; unrelated sessions and another parent's children are ignored.
+ */
+export function collectSubagentUsage(parentSessionId, { dshHome = defaultDshHome() } = {}) {
+  const totals = emptyChildrenUsage();
+  if (typeof parentSessionId !== "string" || !parentSessionId) return totals;
+  const files = listSessionLogFiles(path.join(dshHome, "sessions"));
+  const efforts = new Set();
+  const seenIds = new Set();
+  for (const file of files) {
+    let raw;
+    try {
+      raw = fs.readFileSync(file);
+    } catch {
+      continue;
+    }
+    const header = sessionHeaderFromBuffer(raw);
+    if (!header || header.parentSession !== parentSessionId) continue;
+    let decoded;
+    try {
+      decoded = decodeZstdFrames(raw);
+    } catch {
+      totals.unreadable += 1;
+      continue;
+    }
+    if (!decoded.buffer.length) {
+      totals.unreadable += 1;
+      continue;
+    }
+    if (decoded.truncated) totals.truncated += 1;
+    let child;
+    try {
+      child = parseSessionLog(decoded.buffer.toString("utf8"));
+    } catch {
+      totals.unreadable += 1;
+      continue;
+    }
+    if (child.id && seenIds.has(child.id)) continue;
+    if (child.id) seenIds.add(child.id);
+    totals.count += 1;
+    addUsage(totals, child);
+    if (child.requests === 0) totals.missingUsage += 1;
+    for (const effort of child.efforts) efforts.add(effort);
+  }
+  totals.efforts = [...efforts];
+  totals.cost = tokenCost(totals);
+  return totals;
+}
+
+/** Child logs that should exist for the parent's subagent calls but are missing or unreadable. */
+export function missingChildLogsFor(subagentCalls, children) {
+  const requested = numberOrZero(subagentCalls);
+  if (!requested) return 0;
+  const unreadable = numberOrZero(children?.unreadable);
+  const readable = numberOrZero(children?.count);
+  return unreadable + Math.max(0, requested - readable - unreadable);
+}
+
+/** Add main, scout and child parts into one run total; longest is a maximum, seconds is wall-clock outside. */
+export function combineUsageParts({ main, scout = null, children = null, missingChildLogs = 0 } = {}) {
+  const total = { ...zeroUsageFields(), longestRequestTokens: 0 };
+  for (const part of [main, scout, children]) addUsage(total, part);
+  total.missingUsage += numberOrZero(missingChildLogs);
+  return { ...total, cost: tokenCost(total) };
 }
 
 /** Compile a reading task's answer expressions, or throw when one is invalid. */
@@ -444,31 +788,146 @@ export function plantBug(root, bug) {
   return relPath;
 }
 
-/** Average completed runs only; failed runs are left out, timeouts and stopped runs count as wrong. */
+const FEATURE_KEYS = new Set(["delete", "cut"]);
+const CUT_KEYS = new Set(["path", "from", "to", "replace"]);
+
+function validateFeatureShape(feature, label = "feature") {
+  if (!feature || typeof feature !== "object" || Array.isArray(feature)) {
+    throw new Error(`${label} must be an object`);
+  }
+  for (const key of Object.keys(feature)) {
+    if (!FEATURE_KEYS.has(key)) throw new Error(`${label} has unknown key "${key}"`);
+  }
+  const deletes = feature.delete ?? [];
+  const cuts = feature.cut ?? [];
+  if (!Array.isArray(deletes)) throw new Error(`${label}.delete must be an array of paths`);
+  if (!Array.isArray(cuts)) throw new Error(`${label}.cut must be an array of cut entries`);
+  if (!deletes.length && !cuts.length) throw new Error(`${label} needs at least one delete or cut entry`);
+  const deletePaths = deletes.map((item, index) => taskPath(item, `${label}.delete[${index}]`));
+  const cutEntries = cuts.map((entry, index) => {
+    const cutLabel = `${label}.cut[${index}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`${cutLabel} must be an object`);
+    }
+    for (const key of Object.keys(entry)) {
+      if (!CUT_KEYS.has(key)) throw new Error(`${cutLabel} has unknown key "${key}"`);
+    }
+    const relPath = taskPath(entry.path, `${cutLabel}.path`);
+    if (typeof entry.from !== "string" || !entry.from) {
+      throw new Error(`${cutLabel}.from must be a non-empty string`);
+    }
+    if (typeof entry.to !== "string" || !entry.to) {
+      throw new Error(`${cutLabel}.to must be a non-empty string`);
+    }
+    if (entry.replace !== undefined && typeof entry.replace !== "string") {
+      throw new Error(`${cutLabel}.replace must be a string`);
+    }
+    return { path: relPath, from: entry.from, to: entry.to, replace: entry.replace ?? "" };
+  });
+  return { delete: deletePaths, cut: cutEntries };
+}
+
+/** Remove a finished feature from a work folder: delete files and cut exact marker ranges. */
+export function applyFeature(root, feature) {
+  const spec = validateFeatureShape(feature);
+  for (const relPath of spec.delete) {
+    const filePath = path.resolve(root, ...relPath.split("/"));
+    let stat;
+    try {
+      stat = fs.lstatSync(filePath);
+    } catch {
+      throw new Error(`feature delete file ${relPath} was not found`);
+    }
+    if (!stat.isFile() && !stat.isSymbolicLink()) {
+      throw new Error(`feature delete path ${relPath} is not a file`);
+    }
+    removeEntry(filePath);
+  }
+  for (const cut of spec.cut) {
+    const filePath = path.resolve(root, ...cut.path.split("/"));
+    let text;
+    try {
+      text = fs.readFileSync(filePath, "utf8");
+    } catch {
+      throw new Error(`feature cut file ${cut.path} could not be read`);
+    }
+    const first = text.indexOf(cut.from);
+    if (first === -1) throw new Error(`cut from text in ${cut.path} was not found (expected exactly once)`);
+    if (text.indexOf(cut.from, first + 1) !== -1) {
+      throw new Error(`cut from text in ${cut.path} occurs more than once (expected exactly once)`);
+    }
+    const fromEnd = first + cut.from.length;
+    const toIndex = text.indexOf(cut.to, fromEnd);
+    if (toIndex === -1) {
+      throw new Error(`cut to text in ${cut.path} was not found after from (expected exactly once)`);
+    }
+    if (text.indexOf(cut.to) !== toIndex || text.indexOf(cut.to, toIndex + cut.to.length) !== -1) {
+      throw new Error(`cut to text in ${cut.path} occurs more than once (expected exactly once after from)`);
+    }
+    fs.writeFileSync(filePath, text.slice(0, first) + cut.replace + text.slice(toIndex));
+  }
+  return spec;
+}
+
+/** Reason a run's usage is incomplete, or an empty string when it is complete. */
+export function incompleteUsageReason(run) {
+  if (!run || typeof run !== "object") return "";
+  const reasons = [];
+  if (numberOrZero(run.missingChildLogs) > 0) reasons.push(`missing child logs ${run.missingChildLogs}`);
+  if (numberOrZero(run.children?.unreadable) > 0) reasons.push(`unreadable child logs ${run.children.unreadable}`);
+  if (numberOrZero(run.children?.truncated) > 0) reasons.push(`cut-off child logs ${run.children.truncated}`);
+  return reasons.join(", ");
+}
+
+export function hasIncompleteUsage(run) {
+  return incompleteUsageReason(run) !== "";
+}
+
+function averageValue(values) {
+  const list = Array.isArray(values) ? values : [];
+  return list.length ? list.reduce((sum, value) => sum + value, 0) / list.length : 0;
+}
+
+function medianValue(values) {
+  const sorted = [...(Array.isArray(values) ? values : [])].sort((a, b) => a - b);
+  if (!sorted.length) return 0;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * Average completed runs with complete usage only; failed runs are left out, timeouts and
+ * stopped runs count as wrong, and runs with incomplete usage are counted separately.
+ */
 export function summarizeRuns(runs) {
   const all = Array.isArray(runs) ? runs : [];
   const completed = all.filter(run => run && run.status !== "failed");
-  const right = completed.filter(run => run.right === true).length;
-  const average = key => completed.length
-    ? completed.reduce((sum, runValue) => sum + numberOrZero(runValue[key]), 0) / completed.length
-    : 0;
+  const usable = completed.filter(run => !hasIncompleteUsage(run));
+  const right = usable.filter(run => run.right === true).length;
+  const average = key => averageValue(usable.map(run => numberOrZero(run[key])));
   return {
     runs: all.length,
     completed: completed.length,
     failed: all.length - completed.length,
+    incomplete: completed.length - usable.length,
+    usable: usable.length,
     right,
-    rightRate: completed.length ? right / completed.length : 0,
+    rightRate: usable.length ? right / usable.length : 0,
     firstRequestTokens: average("firstRequestTokens"),
     totalTokens: average("totalTokens"),
     inputTokens: average("inputTokens"),
+    cachedTokens: average("cachedTokens"),
     outputTokens: average("outputTokens"),
     toolCalls: average("toolCalls"),
     requests: average("requests"),
+    cost: average("cost"),
+    longestRequestTokens: average("longestRequestTokens"),
     seconds: average("seconds"),
+    medianSeconds: medianValue(usable.map(run => numberOrZero(run.seconds))),
   };
 }
 
-/** Keep only (task, repeat) groups where every selected way ran and none failed. */
+/** Keep only (task, repeat) groups where every selected way ran with complete usage. */
 export function pairedRuns(runs, ways) {
   const pairs = new Map();
   for (const run of Array.isArray(runs) ? runs : []) {
@@ -483,7 +942,8 @@ export function pairedRuns(runs, ways) {
   let leftOut = 0;
   for (const pair of pairs.values()) {
     const selected = ways ?? Object.keys(pair);
-    if (selected.length && selected.every(way => pair[way] && pair[way].status !== "failed")) {
+    if (selected.length && selected.every(way => pair[way] &&
+        pair[way].status !== "failed" && !hasIncompleteUsage(pair[way]))) {
       kept.push(...selected.map(way => pair[way]));
     } else {
       leftOut += 1;
@@ -501,7 +961,7 @@ export function rotatedWays(ways, taskIndex, repeat = 0) {
 
 const BOOTSTRAP_ROUNDS = 5000;
 const BOOTSTRAP_SEED = 20261217;
-const COMPARE_METRICS = ["totalTokens", "inputTokens", "seconds", "requests"];
+const MEAN_METRICS = ["totalTokens", "inputTokens", "seconds", "requests", "cost"];
 
 function seededRandom(seed) {
   let state = seed >>> 0;
@@ -525,14 +985,71 @@ function percentile(sorted, fraction) {
   return sorted[low] + (sorted[high] - sorted[low]) * (position - low);
 }
 
-function changeRange(ratios, random) {
-  if (!ratios.length) return { change: null, low: null, high: null };
+/** Keep one (task, repeat) pair for a comparison when both ways ran with complete usage. */
+function comparisonPairs(runs, baseline, candidate) {
+  const pairs = new Map();
+  for (const run of runs) {
+    if (!run || (run.way !== baseline && run.way !== candidate)) continue;
+    if (run.status === "failed" || hasIncompleteUsage(run)) continue;
+    const key = `${run.task}\0${run.repeat}`;
+    const pair = pairs.get(key) ?? { task: run.task, repeat: run.repeat };
+    pair[run.way] = run;
+    pairs.set(key, pair);
+  }
+  return [...pairs.values()]
+    .filter(pair => pair[baseline] && pair[candidate])
+    .sort((a, b) => {
+      if (a.task !== b.task) return a.task < b.task ? -1 : 1;
+      return numberOrZero(a.repeat) - numberOrZero(b.repeat);
+    });
+}
+
+function comparisonGroups(pairs, baseline, candidate) {
+  const groups = new Map();
+  for (const pair of pairs) {
+    const group = groups.get(pair.task) ?? { task: pair.task, baseline: [], candidate: [] };
+    group.baseline.push(pair[baseline]);
+    group.candidate.push(pair[candidate]);
+    groups.set(pair.task, group);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Bootstrap a two-level range with a fixed seed: resample tasks with replacement, then resample
+ * each picked task's paired repeats with replacement for both ways. The point estimate averages
+ * repeats per task first and then takes the geometric mean of the per-task ratios.
+ */
+function changeRange(groups, metric, random) {
+  const perTask = [];
+  for (const group of groups) {
+    const baselineValues = group.baseline.map(run => numberOrZero(run[metric]));
+    const candidateValues = group.candidate.map(run => numberOrZero(run[metric]));
+    const baselineValue = averageValue(baselineValues);
+    const candidateValue = averageValue(candidateValues);
+    if (baselineValue > 0 && candidateValue > 0) {
+      perTask.push({ baselineValues, candidateValues, baselineValue, candidateValue });
+    }
+  }
+  if (!perTask.length) return { change: null, low: null, high: null };
+  const ratios = perTask.map(task => task.candidateValue / task.baselineValue);
   const asPercent = ratio => (ratio - 1) * 100;
   const samples = [];
   for (let round = 0; round < BOOTSTRAP_ROUNDS; round += 1) {
-    const picked = Array.from({ length: ratios.length },
-      () => ratios[Math.floor(random() * ratios.length)]);
-    samples.push(geometricMean(picked));
+    const logs = [];
+    for (let pick = 0; pick < perTask.length; pick += 1) {
+      const task = perTask[Math.floor(random() * perTask.length)];
+      const count = task.baselineValues.length;
+      let baselineSum = 0;
+      let candidateSum = 0;
+      for (let index = 0; index < count; index += 1) {
+        const repeatIndex = Math.floor(random() * count);
+        baselineSum += task.baselineValues[repeatIndex];
+        candidateSum += task.candidateValues[repeatIndex];
+      }
+      if (baselineSum > 0 && candidateSum > 0) logs.push(Math.log(candidateSum / baselineSum));
+    }
+    samples.push(logs.length ? Math.exp(averageValue(logs)) : 1);
   }
   samples.sort((a, b) => a - b);
   return {
@@ -542,62 +1059,71 @@ function changeRange(ratios, random) {
   };
 }
 
+/** Median of the paired (task, repeat) log ratios over the same two-level resampling. */
+function medianRatioRange(groups, random) {
+  const perTask = [];
+  for (const group of groups) {
+    const logRatios = [];
+    for (let index = 0; index < group.baseline.length; index += 1) {
+      const baseline = numberOrZero(group.baseline[index].seconds);
+      const candidate = numberOrZero(group.candidate[index].seconds);
+      if (baseline > 0 && candidate > 0) logRatios.push(Math.log(candidate / baseline));
+    }
+    if (logRatios.length) perTask.push(logRatios);
+  }
+  if (!perTask.length) return { change: null, low: null, high: null };
+  const asPercent = log => (Math.exp(log) - 1) * 100;
+  const samples = [];
+  for (let round = 0; round < BOOTSTRAP_ROUNDS; round += 1) {
+    const picked = [];
+    for (let pick = 0; pick < perTask.length; pick += 1) {
+      const taskRatios = perTask[Math.floor(random() * perTask.length)];
+      for (let index = 0; index < taskRatios.length; index += 1) {
+        picked.push(taskRatios[Math.floor(random() * taskRatios.length)]);
+      }
+    }
+    samples.push(medianValue(picked));
+  }
+  samples.sort((a, b) => a - b);
+  return {
+    change: asPercent(medianValue(perTask.flat())),
+    low: asPercent(percentile(samples, 0.025)),
+    high: asPercent(percentile(samples, 0.975)),
+  };
+}
+
 /**
- * Compare every pair of ways over paired runs. For each task, average the runs of a way,
- * then take the geometric mean of candidate/baseline ratios across tasks. The range comes
- * from resampling tasks with a fixed seed.
+ * Compare every pair of ways over its own pairs of runs. Pairs are formed per comparison, so a
+ * failed run of a third way does not drop a repeat from the others.
  */
 export function compareWays(runs, options = {}) {
   const { ways: requestedWays, seed = BOOTSTRAP_SEED } = options;
+  const list = Array.isArray(runs) ? runs : [];
   const selected = Array.isArray(requestedWays) && requestedWays.length ? [...new Set(requestedWays)] : undefined;
-  const paired = pairedRuns(runs, selected);
-  const usable = paired.runs.filter(run => run && run.status !== "failed");
-  const ways = selected ?? [...new Set(usable.map(run => run.way).filter(Boolean))];
+  const ways = selected ?? [...new Set(list.map(run => run?.way).filter(Boolean))];
   const random = seededRandom(seed);
-  const tasks = [...new Set(usable.map(run => run.task))].sort();
-  const averages = new Map(ways.map(way => [way, new Map()]));
-  for (const run of usable) {
-    const forTask = averages.get(run.way);
-    if (!forTask) continue;
-    const entry = forTask.get(run.task) ?? {
-      count: 0,
-      ...Object.fromEntries(COMPARE_METRICS.map(metric => [metric, 0])),
-    };
-    entry.count += 1;
-    for (const metric of COMPARE_METRICS) entry[metric] += numberOrZero(run[metric]);
-    forTask.set(run.task, entry);
-  }
-  const rightRate = way => {
-    const list = usable.filter(run => run.way === way);
-    return list.length ? list.filter(run => run.right === true).length / list.length : null;
-  };
   const comparisons = [];
   for (let i = 0; i < ways.length; i += 1) {
     for (let j = i + 1; j < ways.length; j += 1) {
       const baseline = ways[i];
       const candidate = ways[j];
+      const pairs = comparisonPairs(list, baseline, candidate);
+      const groups = comparisonGroups(pairs, baseline, candidate);
       const comparison = {
         candidate,
         baseline,
         label: `${candidate} vs ${baseline}`,
         rightPoints: null,
       };
-      for (const metric of COMPARE_METRICS) {
-        const ratios = [];
-        for (const task of tasks) {
-          const candidateTask = averages.get(candidate)?.get(task);
-          const baselineTask = averages.get(baseline)?.get(task);
-          if (!candidateTask || !baselineTask) continue;
-          const candidateAverage = candidateTask[metric] / candidateTask.count;
-          const baselineAverage = baselineTask[metric] / baselineTask.count;
-          if (candidateAverage > 0 && baselineAverage > 0) ratios.push(candidateAverage / baselineAverage);
-        }
-        comparison[metric] = changeRange(ratios, random);
+      for (const metric of MEAN_METRICS) {
+        comparison[metric] = changeRange(groups, metric, random);
       }
-      const candidateRight = rightRate(candidate);
-      const baselineRight = rightRate(baseline);
-      comparison.rightPoints = candidateRight === null || baselineRight === null
-        ? null : (candidateRight - baselineRight) * 100;
+      comparison.medianSeconds = medianRatioRange(groups, random);
+      if (pairs.length) {
+        const baselineRight = pairs.filter(pair => pair[baseline].right === true).length;
+        const candidateRight = pairs.filter(pair => pair[candidate].right === true).length;
+        comparison.rightPoints = ((candidateRight - baselineRight) / pairs.length) * 100;
+      }
       comparisons.push(comparison);
     }
   }
@@ -851,9 +1377,14 @@ function collectRegularFiles(root) {
   return files;
 }
 
+function isSolutionFile(relPath) {
+  return SOLUTION_FOLDERS.some(folder => relPath.startsWith(folder));
+}
+
 /**
- * Build a clean judge folder from the originals plus the helper's regular files only.
- * Original test files always win over edited ones.
+ * Build a clean judge folder from the originals plus the helper's regular source files only.
+ * Original test files always win, and files outside the solution folders keep their original
+ * bytes so helper edits there (for example packaging/install.ps1) cannot influence tests.
  */
 export function prepareJudgeFolder(judgeRoot, workRoot, originals) {
   const judge = path.resolve(judgeRoot);
@@ -862,9 +1393,12 @@ export function prepareJudgeFolder(judgeRoot, workRoot, originals) {
   for (const [relPath, data] of originals) writeOriginal(judge, relPath, data);
   const changes = collectRegularFiles(workRoot);
   for (const relPath of originals.keys()) {
-    if (!changes.has(relPath)) removeEntry(path.join(judge, ...relPath.split("/")));
+    if (isSolutionFile(relPath) && !changes.has(relPath)) {
+      removeEntry(path.join(judge, ...relPath.split("/")));
+    }
   }
   for (const [relPath, data] of changes) {
+    if (!isSolutionFile(relPath)) continue;
     const original = originals.get(relPath);
     if (!original || !original.equals(data)) writeOriginal(judge, relPath, data);
   }
@@ -882,13 +1416,15 @@ function testEnvironment() {
   return env;
 }
 
-/** Run one test file in a work folder, linking node_modules only for the test. */
-async function runTestFile(workRoot, relPath, signal, { nodeModulesSource } = {}) {
-  const normalized = taskPath(relPath, "test file");
+/** Run the listed test files in one node --test call, linking node_modules only for the test. */
+async function runTestFiles(workRoot, relPaths, signal, { nodeModulesSource } = {}) {
+  const normalized = (Array.isArray(relPaths) ? relPaths : [relPaths])
+    .map(relPath => taskPath(relPath, "test file"));
+  if (!normalized.length) throw new Error("no test files to run");
   linkNodeModules(workRoot, nodeModulesSource);
   try {
     const result = await run(process.execPath,
-      ["--test", "--test-isolation=none", "--test-reporter=tap", normalized], {
+      ["--test", "--test-isolation=none", "--test-reporter=tap", ...normalized], {
         cwd: workRoot,
         timeoutMs: TEST_TIMEOUT_MS,
         env: testEnvironment(),
@@ -902,10 +1438,38 @@ async function runTestFile(workRoot, relPath, signal, { nodeModulesSource } = {}
       exitCode: result.exitCode,
       pass: counts.pass,
       fail: counts.fail,
+      stdout: result.stdout ?? "",
     };
   } finally {
     removeNodeModulesLink(workRoot);
   }
+}
+
+/** All test files for a task: the new tests list or the short task's single test path. */
+export function taskTestFiles(task) {
+  if (Array.isArray(task?.tests)) return [...task.tests];
+  return typeof task?.test === "string" ? [task.test] : [];
+}
+
+function validateTaskTests(task) {
+  const hasTest = Object.hasOwn(task, "test");
+  const hasTests = Object.hasOwn(task, "tests");
+  if (hasTest && hasTests) throw new Error(`task ${task.id} must have only one of test or tests`);
+  if (!hasTest && !hasTests) throw new Error(`task ${task.id} needs a test file`);
+  if (hasTest) {
+    if (typeof task.test !== "string" || !task.test.trim()) throw new Error(`task ${task.id} needs a test file`);
+    taskPath(task.test, `task ${task.id} test`);
+    return;
+  }
+  if (!Array.isArray(task.tests) || task.tests.length < 1 || task.tests.length > 12) {
+    throw new Error(`task ${task.id} tests must list 1 to 12 test files`);
+  }
+  task.tests.forEach((value, index) => {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`task ${task.id} tests[${index}] must be a non-empty relative path`);
+    }
+    taskPath(value, `task ${task.id} tests[${index}]`);
+  });
 }
 
 function validateTask(task, index) {
@@ -916,16 +1480,23 @@ function validateTask(task, index) {
   if (typeof task.prompt !== "string" || !task.prompt.trim()) throw new Error(`task ${task.id} needs a prompt`);
   const hasAnswer = Object.hasOwn(task, "answer");
   const hasBug = Object.hasOwn(task, "bug");
-  if (hasAnswer === hasBug) throw new Error(`task ${task.id} needs either answer or bug`);
+  const hasFeature = Object.hasOwn(task, "feature");
+  const kinds = [hasAnswer, hasBug, hasFeature].filter(Boolean).length;
+  if (kinds !== 1) throw new Error(`task ${task.id} needs exactly one of answer, bug or feature`);
   if (hasAnswer) {
     compileAnswer(task);
     return;
   }
-  if (typeof task.test !== "string" || !task.test.trim()) throw new Error(`task ${task.id} needs a test file`);
-  taskPath(task.test, `task ${task.id} test`);
+  validateTaskTests(task);
+  if (hasFeature) validateFeatureShape(task.feature, `task ${task.id} feature`);
 }
 
-function loadTasks(file = TASKS_FILE) {
+export function validateTaskDefinition(task, index = 0) {
+  validateTask(task, index);
+  return task;
+}
+
+export function loadTasks(file = TASKS_FILE) {
   const tasks = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!Array.isArray(tasks) || !tasks.length) throw new Error("benchmark-tasks.json must hold a non-empty task list");
   const ids = new Set();
@@ -937,26 +1508,117 @@ function loadTasks(file = TASKS_FILE) {
   return tasks;
 }
 
+/** Default runs use short tasks, --long selects feature tasks, and --only can name any task. */
+export function selectTasks(tasks, { only = null, long = false } = {}) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  if (Array.isArray(only) && only.length) return list.filter(task => only.includes(task.id));
+  return long ? list.filter(task => Boolean(task.feature)) : list.filter(task => !task.feature);
+}
+
+export function taskTimeoutMs(task) {
+  return task?.feature ? FEATURE_TASK_TIMEOUT_MS : TASK_TIMEOUT_MS;
+}
+
+const MODULE_LOAD_SCRIPT = `
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const root = path.resolve(process.argv[1]);
+// CLI entry points run top-level stdio code when imported.
+const entryPoints = new Set(["src/server.js", "src/updater/phase.js", "src/updater/request.js"]);
+const files = [];
+const walk = (folder, prefix) => {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const relPath = prefix ? prefix + "/" + entry.name : entry.name;
+    const full = path.join(folder, entry.name);
+    if (entry.isDirectory()) walk(full, relPath);
+    else if (entry.isFile() && relPath.endsWith(".js") && !relPath.endsWith(".test.js") &&
+      !entryPoints.has(relPath)) files.push(relPath);
+  }
+};
+walk(path.join(root, "src"), "src");
+files.sort();
+const failures = [];
+for (const relPath of files) {
+  try {
+    await import(pathToFileURL(path.join(root, ...relPath.split("/"))).href);
+  } catch (error) {
+    failures.push(relPath + ": " + (error?.message ?? error));
+  }
+}
+if (failures.length) {
+  console.error(failures.join(" | "));
+  process.exit(1);
+}
+`;
+
+async function runModuleLoadCheck(workRoot, signal, { nodeModulesSource } = {}) {
+  linkNodeModules(workRoot, nodeModulesSource);
+  try {
+    const result = await run(process.execPath, ["--input-type=module", "-e", MODULE_LOAD_SCRIPT, workRoot], {
+      cwd: workRoot,
+      timeoutMs: TEST_TIMEOUT_MS,
+      env: testEnvironment(),
+      name: "module-check",
+      signal,
+    });
+    if (result.timedOut) return { ok: false, error: "module load check timed out" };
+    if (result.exitCode !== 0) {
+      const detail = (result.stderr || result.stdout || "").trim().split(/\r?\n/)
+        .filter(Boolean).slice(0, 3).join(" | ");
+      return { ok: false, error: `modules failed to load after the cut${detail ? `: ${detail}` : ""}` };
+    }
+    return { ok: true };
+  } finally {
+    removeNodeModulesLink(workRoot);
+  }
+}
+
 async function checkTasks(tasks, workRoot, originals, signal) {
   const failures = [];
   const cleanPasses = new Map();
   for (const task of tasks) {
     if (signal?.aborted) break;
     if (task.answer) continue;
+    const testFiles = taskTestFiles(task);
+    const label = testFiles.length === 1 ? `test ${testFiles[0]}` : `tests ${testFiles.join(", ")}`;
     try {
       restoreWorkFolder(workRoot, originals);
-      plantBug(workRoot, task.bug);
-      const bugged = await runTestFile(workRoot, task.test, signal);
-      if (bugged.timedOut) throw new Error(`test ${task.test} timed out with the planted bug`);
-      if (!(bugged.fail >= 1 && bugged.pass >= 1)) {
-        throw new Error(`test ${task.test} did not fail for the planted bug with passing and failing tests ` +
-          `(pass ${bugged.pass}, fail ${bugged.fail})`);
+      if (task.feature) {
+        applyFeature(workRoot, task.feature);
+        const loaded = await runModuleLoadCheck(workRoot, signal);
+        if (!loaded.ok) throw new Error(loaded.error);
+      } else {
+        plantBug(workRoot, task.bug);
+      }
+      const broken = await runTestFiles(workRoot, testFiles, signal);
+      if (task.feature) {
+        if (broken.timedOut) throw new Error(`${label} timed out with the feature removed`);
+        if (!(broken.fail >= 1)) {
+          throw new Error(`${label} did not fail with the feature removed ` +
+            `(pass ${broken.pass}, fail ${broken.fail}, exit code ${broken.exitCode})`);
+        }
+        const failedFiles = failedTestFiles(broken.stdout, workRoot, testFiles);
+        const withoutFailure = testFiles.filter(file => !failedFiles.has(file));
+        if (withoutFailure.length) {
+          throw new Error(`feature removed did not fail a test in ${withoutFailure.join(", ")} ` +
+            `(pass ${broken.pass}, fail ${broken.fail}, exit code ${broken.exitCode})`);
+        }
+      } else {
+        if (broken.timedOut) throw new Error(`${label} timed out with the planted bug`);
+        if (!(broken.fail >= 1 && broken.pass >= 1)) {
+          throw new Error(`${label} did not fail for the planted bug with passing and failing tests ` +
+            `(pass ${broken.pass}, fail ${broken.fail})`);
+        }
       }
       restoreWorkFolder(workRoot, originals);
-      const clean = await runTestFile(workRoot, task.test, signal);
-      if (clean.timedOut) throw new Error(`test ${task.test} timed out without the bug`);
-      if (!(clean.fail === 0 && clean.pass >= 1)) {
-        throw new Error(`test ${task.test} failed without the bug ` +
+      const clean = await runTestFiles(workRoot, testFiles, signal);
+      if (clean.timedOut) {
+        throw new Error(`${label} timed out ${task.feature ? "with the original feature" : "without the bug"}`);
+      }
+      if (!(clean.exitCode === 0 && clean.fail === 0 && clean.pass >= 1)) {
+        throw new Error(`${label} failed ${task.feature ? "with the original feature" : "without the bug"} ` +
           `(pass ${clean.pass}, fail ${clean.fail}, exit code ${clean.exitCode})`);
       }
       cleanPasses.set(task.id, clean.pass);
@@ -976,6 +1638,7 @@ export function parseOptions(argv) {
       repeats: { type: "string", default: "2" },
       effort: { type: "string", default: "high" },
       only: { type: "string" },
+      long: { type: "boolean", default: false },
       ways: { type: "string", default: "plain,few,lean,tips" },
       parallel: { type: "string", default: "3" },
       commit: { type: "string" },
@@ -1013,6 +1676,7 @@ export function parseOptions(argv) {
     effort,
     commit,
     only,
+    long: values.long,
     ways,
     parallel: Number(values.parallel),
   };
@@ -1031,7 +1695,8 @@ function isPatchArgFor(arg, placeholder, absolute) {
 
 /**
  * The DSH args for one way. Throws when the agent args lack the headless or lean patch pair.
- * Only lean and tips keep the lean layer; plain swaps the headless patch for the credentials-only one.
+ * Only lean, tips, scout and manager keep the lean layer; plain swaps the headless patch for the
+ * credentials-only one; manager inserts its subagent patch pair right after the lean pair.
  */
 export function wayArgs(agentArgs, way, { credentialsPatchPath } = {}) {
   if (!WAYS.includes(way)) throw new Error(`Unknown way "${way}".`);
@@ -1047,20 +1712,48 @@ export function wayArgs(agentArgs, way, { credentialsPatchPath } = {}) {
     }
     args[headlessAt + 1] = credentialsPatchPath;
   }
-  if (way !== "lean" && way !== "tips") args.splice(leanAt, 2);
+  const keepsLean = way === "lean" || way === "tips" || way === "scout" || way === "manager";
+  if (!keepsLean) args.splice(leanAt, 2);
+  if (way === "manager") {
+    const insertedAt = leanAt + 2;
+    args.splice(insertedAt, 0, "--patch", MANAGER_PATCH_ARG);
+  }
   return args;
 }
 
-/** The prompt for one task in one way; the tips way adds the agent's note right after the preamble. */
-export function promptForTask(task, config, { way, guide, agent } = {}) {
+/**
+ * The prompt for one task in one way. Tips, scout and manager add the agent's note right after the
+ * preamble; manager adds its delegation sentence after that note, and scout adds the optional
+ * scout answer block before the task.
+ */
+export function promptForTask(task, config, { way, guide, agent, scoutAnswer } = {}) {
   const readOnly = Boolean(task.answer);
-  const note = way === "tips" ? promptNoteFor(agent, readOnly) : undefined;
+  const note = ["tips", "scout", "manager"].includes(way) ? promptNoteFor(agent, readOnly) : undefined;
+  const managerNote = way === "manager" ? MANAGER_PROMPT_SENTENCE : undefined;
+  const scoutText = way === "scout" && typeof scoutAnswer === "string"
+    ? scoutAnswer.trim().slice(0, SCOUT_ANSWER_LIMIT_CHARS) : "";
+  const scoutBlock = scoutText ? `${SCOUT_ANSWER_NOTE}\n\n${scoutText}` : undefined;
   return [
     config.preamble?.replaceAll("{caller}", "benchmark"),
     note,
+    managerNote,
     guide,
     "Do not load skills for this task.",
     readOnly ? config.readOnlyNote : undefined,
+    scoutBlock,
+    task.prompt,
+  ].filter(Boolean).join("\n\n");
+}
+
+/** The scout's own read-only prompt: give the task and ask only for file:line places, at most 300 words. */
+export function scoutPromptForTask(task, config, { guide, agent } = {}) {
+  return [
+    config.preamble?.replaceAll("{caller}", "benchmark"),
+    promptNoteFor(agent, true),
+    guide,
+    "Do not load skills for this task.",
+    config.readOnlyNote,
+    "Reply with only the places that matter: file:line and one sentence each, at most 300 words. No plan, no code.",
     task.prompt,
   ].filter(Boolean).join("\n\n");
 }
@@ -1078,8 +1771,8 @@ async function refreshIndex(worker) {
   }
 }
 
-export function runFailure(outcome, events) {
-  if (outcome.timedOut) return { status: "timeout", error: `timed out after ${TASK_TIMEOUT_MS / 1000}s` };
+export function runFailure(outcome, events, timeoutMs = TASK_TIMEOUT_MS) {
+  if (outcome.timedOut) return { status: "timeout", error: `timed out after ${timeoutMs / 1000}s` };
   if (outcome.exitCode !== 0) return { status: "failed", error: `exit code ${outcome.exitCode}` };
   if (!events.hasFinal) return { status: "failed", error: "no final event" };
   if (events.finalReason === "completed") return null;
@@ -1091,48 +1784,211 @@ export function runFailure(outcome, events) {
   return { status: "stopped", error };
 }
 
+function workFilesChanged(before, after) {
+  if (before.size !== after.size) return true;
+  for (const [relPath, data] of before) {
+    const other = after.get(relPath);
+    if (!other || !other.equals(data)) return true;
+  }
+  return false;
+}
+
+/** Decide what a scout's result means for the main run. */
+export function scoutNextAction(scoutPart, remainingMs) {
+  if (scoutPart?.status === "failed") return "failed";
+  if (scoutPart?.status === "timeout") return "timeout";
+  if (!(Number(remainingMs) > 0)) return "timeout";
+  return "continue";
+}
+
+/** Manager runs collect children whenever they have a session id; other ways only after a subagent call. */
+export function shouldCollectChildren(way, sessionId, subagentCalls) {
+  if (way === "manager") return typeof sessionId === "string" && sessionId.length > 0;
+  return numberOrZero(subagentCalls) > 0;
+}
+
+export function buildRunRecord({
+  task, way, repeat, events, mainPart, scoutPart, children, combined, seconds,
+  withTools, subagentCalls, missingChildLogs, scoutToolNames = [],
+}) {
+  const mainToolNames = Array.isArray(events.toolNames) ? events.toolNames : [];
+  const lookupToolNames = [...mainToolNames, ...(Array.isArray(scoutToolNames) ? scoutToolNames : [])];
+  const mainBeforeTest = events.beforeTest ?? {};
+  const beforeTest = {
+    requests: numberOrZero(mainBeforeTest.requests) + numberOrZero(scoutPart?.requests),
+    inputTokens: numberOrZero(mainBeforeTest.inputTokens) + numberOrZero(scoutPart?.inputTokens),
+    cachedTokens: numberOrZero(mainBeforeTest.cachedTokens) + numberOrZero(scoutPart?.cachedTokens),
+    outputTokens: numberOrZero(mainBeforeTest.outputTokens) + numberOrZero(scoutPart?.outputTokens),
+    totalTokens: numberOrZero(mainBeforeTest.totalTokens) + numberOrZero(scoutPart?.totalTokens),
+  };
+  return {
+    task: task.id, way, repeat, status: "failed", right: null, error: "",
+    sessionId: events.sessionId ?? null,
+    answer: events.finalText ?? "",
+    getSkillsCalls: mainToolNames.filter(name => name.endsWith("get_skills")).length,
+    toolNames: mainToolNames, toolCalls: combined.toolCalls,
+    requests: combined.requests,
+    ...(withTools ? {
+      lookupToolUsed: mainToolNames.some(name =>
+        name.startsWith("mcp__agent-hub__") && !name.endsWith("get_skills")),
+    } : {}),
+    ...(Array.isArray(WAY_SETTINGS[way]?.helperTools) ? {
+      unexpectedTools: unexpectedLookupTools(lookupToolNames, WAY_SETTINGS[way].helperTools),
+    } : {}),
+    inputTokens: combined.inputTokens, cachedTokens: combined.cachedTokens,
+    firstRequestTokens: mainPart.firstRequestTokens,
+    outputTokens: combined.outputTokens, totalTokens: combined.totalTokens,
+    cost: combined.cost, longestRequestTokens: combined.longestRequestTokens, seconds,
+    testCalls: events.testCalls,
+    testAttempted: events.testAttempted,
+    gitCalls: events.gitCalls,
+    gitFailures: events.gitFailures,
+    readCalls: events.readCalls,
+    wholeFileReads: events.wholeFileReads,
+    beforeTest,
+    missingUsage: combined.missingUsage,
+    missingChildLogs,
+    subagentCalls,
+    outsideCalls: numberOrZero(events.outsideCalls) + numberOrZero(scoutPart?.outsideCalls),
+    main: mainPart,
+    scout: scoutPart,
+    children,
+  };
+}
+
 async function runOne(worker, job, way, context) {
   const { task, repeat } = job;
   const wayContext = context.wayContexts[way] ?? {};
   const withTools = way !== "plain";
   const readOnly = Boolean(task.answer);
+  const timeoutMs = taskTimeoutMs(task);
   emptyFolder(worker.tmpFolder);
   restoreWorkFolder(worker.workFolder, worker.originals);
-  if (task.bug) plantBug(worker.workFolder, task.bug);
+  if (task.feature) applyFeature(worker.workFolder, task.feature);
+  else if (task.bug) plantBug(worker.workFolder, task.bug);
   prepareRepository(worker.workFolder);
   linkNodeModules(worker.workFolder, context.packagesDir);
   verifyRepository(worker.workFolder);
   try {
     if (withTools) await refreshIndex(worker);
-
-    const prompt = promptForTask(task, context.config, {
-      way,
-      guide: wayContext.guide,
-      agent: context.agent,
-    });
-    const callId = randomUUID();
-    const env = setTempEnv(hubEnv({
+    const runAgent = {
+      ...context.agent,
+      args: wayArgs(context.agent.args, way, { credentialsPatchPath: context.credentialsPatchPath }),
+    };
+    const helperEnvFor = (callId, helperReadOnly) => setTempEnv(hubEnv({
       ...helperEnvVars({
-        depth: 0, callId, scope: callId, readOnly, sharedSkills: false, editTokens: [],
+        depth: 0, callId, scope: callId, readOnly: helperReadOnly, sharedSkills: false, editTokens: [],
         workspaceRoot: withTools ? worker.workFolder : "",
       }),
       AGENT_HUB_STATE_DIR: worker.stateDir,
       ...(withTools ? { AGENT_HUB_CONFIG: wayContext.configPath } : {}),
     }), worker.tmpFolder);
-    let runAgent = context.agent;
-    runAgent = {
-      ...runAgent,
-      args: wayArgs(runAgent.args, way, { credentialsPatchPath: context.credentialsPatchPath }),
-    };
-    const args = buildArgs(runAgent, prompt, undefined, runAgent.model, readOnly, context.effort, env);
-
     const started = Date.now();
+    const deadline = started + timeoutMs;
+    let scoutPart = null;
+    let scoutToolNames = [];
+    let scoutAnswer;
+    const emptyRun = (status, error, right = null) => {
+      const events = parseEvents("");
+      const mainPart = eventsUsagePart(events, context.effort);
+      const children = emptyChildrenUsage();
+      const combined = combineUsageParts({ main: mainPart, scout: scoutPart, children });
+      const record = buildRunRecord({
+        task, way, repeat, events, mainPart, scoutPart, children, combined,
+        seconds: (Date.now() - started) / 1000, withTools, subagentCalls: 0, missingChildLogs: 0,
+        scoutToolNames,
+      });
+      record.status = status;
+      record.right = right;
+      record.error = error;
+      return record;
+    };
+    if (way === "scout") {
+      const beforeScout = collectRegularFiles(worker.workFolder);
+      const scoutPrompt = scoutPromptForTask(task, context.config, {
+        guide: wayContext.guide,
+        agent: context.agent,
+      });
+      const scoutCallId = randomUUID();
+      const scoutEnv = helperEnvFor(scoutCallId, true);
+      const scoutArgs = buildArgs(runAgent, scoutPrompt, undefined, runAgent.model, true, "low", scoutEnv);
+      const scoutStarted = Date.now();
+      let scoutOutcome = null;
+      let startError = "";
+      try {
+        scoutOutcome = await run(context.agent.command, scoutArgs, {
+          cwd: worker.workFolder,
+          stdin: stdinFor(context.agent, scoutPrompt),
+          timeoutMs: Math.max(1, deadline - Date.now()),
+          env: scoutEnv,
+          kind: context.agent.responseFormat,
+          name: "deepseek",
+          signal: context.signal,
+        });
+      } catch (error) {
+        if (error?.cancelled || context.signal?.aborted) throw error;
+        startError = `could not start ${context.agent.command}: ${error.message}`;
+      }
+      const scoutEvents = scoutOutcome
+        ? parseEvents(scoutOutcome.stdout, { outsideFolder: ROOT }) : parseEvents("");
+      scoutToolNames = scoutEvents.toolNames;
+      scoutPart = {
+        ...eventsUsagePart(scoutEvents, "low"),
+        outsideCalls: scoutEvents.outsideCalls,
+        status: "failed",
+        error: "",
+        seconds: (Date.now() - scoutStarted) / 1000,
+        chars: 0,
+        includedChars: 0,
+      };
+      if (!scoutOutcome) {
+        scoutPart.error = startError || "scout did not run";
+      } else {
+        const scoutFailure = runFailure(scoutOutcome, scoutEvents, timeoutMs);
+        if (scoutFailure) {
+          scoutPart.status = scoutFailure.status;
+          scoutPart.error = scoutFailure.error;
+        } else {
+          const text = (scoutEvents.finalText ?? "").trim();
+          if (!text) {
+            scoutPart.status = "empty";
+            scoutPart.error = "empty answer";
+          } else {
+            scoutAnswer = text.slice(0, SCOUT_ANSWER_LIMIT_CHARS);
+            scoutPart.status = "ok";
+            scoutPart.chars = text.length;
+            scoutPart.includedChars = scoutAnswer.length;
+          }
+        }
+      }
+      if (workFilesChanged(beforeScout, collectRegularFiles(worker.workFolder))) {
+        scoutPart.status = "changed-folder";
+        scoutPart.error = "scout changed the work folder";
+        return emptyRun("failed", "scout changed the work folder");
+      }
+      const action = scoutNextAction(scoutPart, deadline - Date.now());
+      if (action === "failed") return emptyRun("failed", `scout failed: ${scoutPart.error}`);
+      if (action === "timeout") return emptyRun("timeout", `timed out after ${timeoutMs / 1000}s`, false);
+      emptyFolder(worker.tmpFolder);
+    }
+
+    const mainRemainingMs = deadline - Date.now();
+    if (mainRemainingMs <= 0) return emptyRun("timeout", `timed out after ${timeoutMs / 1000}s`, false);
+    const prompt = promptForTask(task, context.config, {
+      way,
+      guide: wayContext.guide,
+      agent: context.agent,
+      scoutAnswer,
+    });
+    const callId = randomUUID();
+    const env = helperEnvFor(callId, readOnly);
+    const args = buildArgs(runAgent, prompt, undefined, runAgent.model, readOnly, context.effort, env);
     let outcome;
     try {
       outcome = await run(context.agent.command, args, {
         cwd: worker.workFolder,
         stdin: stdinFor(context.agent, prompt),
-        timeoutMs: TASK_TIMEOUT_MS,
+        timeoutMs: mainRemainingMs,
         env,
         kind: context.agent.responseFormat,
         name: "deepseek",
@@ -1148,33 +2004,18 @@ async function runOne(worker, job, way, context) {
       const hubTool = events.toolNames.find(name => name.startsWith("mcp__agent-hub__"));
       if (hubTool) throw new Error(`run without lookup tools called ${hubTool} in task ${task.id}`);
     }
-    const record = {
-      task: task.id, way, repeat, status: "failed", right: null, error: "",
-      answer: events.finalText ?? "",
-      getSkillsCalls: events.toolNames.filter(name => name.endsWith("get_skills")).length,
-      toolNames: events.toolNames, toolCalls: events.toolCalls,
-      requests: events.requests,
-      ...(withTools ? {
-        lookupToolUsed: events.toolNames.some(name =>
-          name.startsWith("mcp__agent-hub__") && !name.endsWith("get_skills")),
-      } : {}),
-      ...(Array.isArray(WAY_SETTINGS[way]?.helperTools) ? {
-        unexpectedTools: unexpectedLookupTools(events.toolNames, WAY_SETTINGS[way].helperTools),
-      } : {}),
-      inputTokens: events.inputTokens, cachedTokens: events.cachedTokens,
-      firstRequestTokens: events.firstRequestTokens,
-      outputTokens: events.outputTokens, totalTokens: events.totalTokens, seconds,
-      testCalls: events.testCalls,
-      testAttempted: events.testAttempted,
-      gitCalls: events.gitCalls,
-      gitFailures: events.gitFailures,
-      readCalls: events.readCalls,
-      wholeFileReads: events.wholeFileReads,
-      beforeTest: events.beforeTest,
-      missingUsage: events.missingUsage,
-      outsideCalls: events.outsideCalls,
-    };
-    const failure = runFailure(outcome, events);
+    const mainPart = eventsUsagePart(events, context.effort);
+    const subagentCalls = events.toolNames.filter(name => name === "subagent").length;
+    const children = shouldCollectChildren(way, events.sessionId, subagentCalls)
+      ? collectSubagentUsage(events.sessionId, { dshHome: defaultDshHome(env) })
+      : emptyChildrenUsage();
+    const missingChildLogs = missingChildLogsFor(subagentCalls, children);
+    const combined = combineUsageParts({ main: mainPart, scout: scoutPart, children, missingChildLogs });
+    const record = buildRunRecord({
+      task, way, repeat, events, mainPart, scoutPart, children, combined, seconds,
+      withTools, subagentCalls, missingChildLogs, scoutToolNames,
+    });
+    const failure = runFailure(outcome, events, timeoutMs);
     if (failure) {
       record.status = failure.status;
       if (failure.status === "timeout" || failure.status === "stopped") record.right = false;
@@ -1187,7 +2028,8 @@ async function runOne(worker, job, way, context) {
       return record;
     }
     prepareJudgeFolder(worker.judgeFolder, worker.workFolder, worker.originals);
-    const testResult = await runTestFile(worker.judgeFolder, task.test, context.signal, {
+    const testFiles = taskTestFiles(task);
+    const testResult = await runTestFiles(worker.judgeFolder, testFiles, context.signal, {
       nodeModulesSource: context.packagesDir,
     });
     const expectedPass = context.cleanPasses.get(task.id);
@@ -1214,6 +2056,7 @@ function saveResults(savePath, runs, options, meta = {}) {
     parallel: options.parallel,
     effort: options.effort,
     alibaba: options.alibaba,
+    long: Boolean(options.long),
     ways: options.ways,
     packagesChanged: Boolean(meta.packagesChanged),
     runs,
@@ -1231,11 +2074,13 @@ function formatRange(metric) {
   return `${formatPercent(metric.change)} (95% range ${formatPercent(metric.low)} to ${formatPercent(metric.high)})`;
 }
 
-function printBugReport(runs, tasks, ways) {
+export function printBugReport(runs, tasks, ways) {
   const bugTasks = new Set((Array.isArray(tasks) ? tasks : [])
     .filter(task => task?.bug).map(task => task.id));
   const bugRuns = runs.filter(run => bugTasks.has(run.task));
-  if (!bugRuns.length) return;
+  const usableBugRuns = bugRuns.filter(run =>
+    run.status !== "failed" && !hasIncompleteUsage(run));
+  if (!usableBugRuns.length) return;
   console.log("\nBug tasks, up to the request that starts the first test");
   const beforeRuns = bugRuns.map(run => ({
     ...run,
@@ -1243,7 +2088,7 @@ function printBugReport(runs, tasks, ways) {
     testAttempted: Boolean(run.testAttempted),
   }));
   for (const way of ways) {
-    const list = bugRuns.filter(run => run.way === way);
+    const list = usableBugRuns.filter(run => run.way === way);
     if (!list.length) continue;
     const average = key => list.reduce((sum, run) => sum + numberOrZero(run.beforeTest?.[key]), 0) / list.length;
     const tried = list.filter(run => Boolean(run.testAttempted)).length;
@@ -1270,7 +2115,48 @@ function printBugReport(runs, tasks, ways) {
   }
 }
 
-function printReport(runs, tasks, options) {
+/** Usage and subagent-use stats for one search delegation way, leaving out failed and incomplete runs. */
+export function searchWayStats(runs, way) {
+  const all = (Array.isArray(runs) ? runs : []).filter(run =>
+    run && run.way === way && run.status !== "failed");
+  if (!all.length) return null;
+  const list = all.filter(run => !hasIncompleteUsage(run));
+  const longest = list.map(run => numberOrZero(run.longestRequestTokens));
+  return {
+    runs: list.length,
+    usedSubagent: list.filter(run =>
+      numberOrZero(run.subagentCalls) > 0 || numberOrZero(run.children?.count) > 0).length,
+    totalCost: list.reduce((sum, run) => sum + numberOrZero(run.cost), 0),
+    scoutCost: list.reduce((sum, run) => sum + numberOrZero(run.scout?.cost), 0),
+    childCost: list.reduce((sum, run) => sum + numberOrZero(run.children?.cost), 0),
+    longestAverage: averageValue(longest),
+    longestMax: longest.length ? Math.max(...longest) : 0,
+    missingLogs: all.reduce((sum, run) => sum + numberOrZero(run.missingChildLogs), 0),
+  };
+}
+
+function printSearchWaysReport(runs, ways) {
+  const special = ["scout", "manager"].filter(way => ways.includes(way));
+  if (!special.length) return;
+  console.log("\nSearch delegation ways");
+  for (const way of special) {
+    const stats = searchWayStats(runs, way);
+    if (!stats) continue;
+    const share = (value) => stats.totalCost > 0 ? `${Math.round((value / stats.totalCost) * 100)}%` : "n/a";
+    console.log(`${way}: subagent used in ${stats.usedSubagent}/${stats.runs} runs, ` +
+      `cost share from scout/children ${share(stats.scoutCost + stats.childCost)} ` +
+      `(scout ${share(stats.scoutCost)}, children ${share(stats.childCost)}), ` +
+      `longest conversation ${Math.round(stats.longestMax)} tokens ` +
+      `(average per run ${Math.round(stats.longestAverage)}), ` +
+      `missing child logs ${stats.missingLogs}`);
+  }
+}
+
+function incompleteUsageCount(runs) {
+  return runs.filter(run => run && run.status !== "failed" && hasIncompleteUsage(run)).length;
+}
+
+export function printReport(runs, tasks, options) {
   const ways = options.ways;
   const rows = [];
   for (const task of tasks) {
@@ -1282,12 +2168,17 @@ function printReport(runs, tasks, options) {
       const summary = summarizeRuns(paired.runs.filter(run => run.way === way));
       rows.push({
         task: task.id, way,
-        right: `${summary.right}/${summary.completed}`,
+        right: `${summary.right}/${summary.usable}`,
         "first request tokens": Math.round(summary.firstRequestTokens),
         "avg total tokens": Math.round(summary.totalTokens), "new input tokens": Math.round(summary.inputTokens),
         "output tokens": Math.round(summary.outputTokens), "tool calls": Number(summary.toolCalls.toFixed(1)),
         requests: Number(summary.requests.toFixed(1)),
-        seconds: Number(summary.seconds.toFixed(1)), "pairs left out": paired.leftOut,
+        cost: Number(summary.cost.toFixed(2)),
+        "longest conversation": Math.round(summary.longestRequestTokens),
+        seconds: Number(summary.seconds.toFixed(1)),
+        "median seconds": Number(summary.medianSeconds.toFixed(1)),
+        "incomplete usage": incompleteUsageCount(taskRuns.filter(run => run.way === way)),
+        "pairs left out": paired.leftOut,
       });
     }
   }
@@ -1302,29 +2193,44 @@ function printReport(runs, tasks, options) {
     console.log(`\n${title}`);
     for (const run of list) console.log(`- ${run.task} ${run.way} repeat ${run.repeat + 1}: ${run.error}`);
   }
+  const incompleteRuns = runs.filter(run =>
+    run && run.status !== "failed" && hasIncompleteUsage(run));
+  if (incompleteRuns.length) {
+    console.log("\nIncomplete usage (left out of averages and comparisons):");
+    for (const run of incompleteRuns) {
+      console.log(`- ${run.task} ${run.way} repeat ${run.repeat + 1}: ${incompleteUsageReason(run)}`);
+    }
+  }
   const paired = pairedRuns(runs, ways);
   const summaries = Object.fromEntries(ways.map(way =>
     [way, summarizeRuns(paired.runs.filter(run => run.way === way))]));
   console.log("\nSummary over all tasks");
   for (const way of ways) {
     const summary = summaries[way];
-    console.log(`${way}: right ${summary.right}/${summary.completed} (${Math.round(summary.rightRate * 100)}%), ` +
+    console.log(`${way}: right ${summary.right}/${summary.usable} (${Math.round(summary.rightRate * 100)}%), ` +
       `first request ${Math.round(summary.firstRequestTokens)}, ` +
       `total tokens ${Math.round(summary.totalTokens)}, new input ${Math.round(summary.inputTokens)}, ` +
       `output ${Math.round(summary.outputTokens)}, tool calls ${summary.toolCalls.toFixed(1)}, ` +
-      `requests ${summary.requests.toFixed(1)}, ` +
-      `seconds ${summary.seconds.toFixed(1)}, ${paired.leftOut} pairs left out`);
+      `requests ${summary.requests.toFixed(1)}, cost ${summary.cost.toFixed(2)}, ` +
+      `longest conversation ${Math.round(summary.longestRequestTokens)}, ` +
+      `seconds ${summary.seconds.toFixed(1)}, median seconds ${summary.medianSeconds.toFixed(1)}, ` +
+      `${incompleteUsageCount(runs.filter(run => run.way === way))} incomplete usage, ` +
+      `${paired.leftOut} pairs left out`);
   }
-  for (const comparison of compareWays(paired.runs, { ways })) {
+  for (const comparison of compareWays(runs, { ways })) {
     const right = comparison.rightPoints === null
       ? "n/a" : `${Math.round(comparison.rightPoints) > 0 ? "+" : ""}${Math.round(comparison.rightPoints)} points`;
     console.log(`${comparison.label}: total tokens ${formatRange(comparison.totalTokens)}, ` +
       `new input tokens ${formatRange(comparison.inputTokens)}, ` +
       `seconds ${formatRange(comparison.seconds)}, ` +
-      `requests ${formatRange(comparison.requests)}, right ${right}`);
+      `median seconds ${formatRange(comparison.medianSeconds)}, ` +
+      `requests ${formatRange(comparison.requests)}, cost ${formatRange(comparison.cost)}, right ${right}`);
   }
-  printBugReport(paired.runs, tasks, ways);
-  console.log(`Options: repeats ${options.repeats}, effort ${options.effort}, alibaba ${options.alibaba}, parallel ${options.parallel}`);
+  printSearchWaysReport(runs, ways);
+  printBugReport(runs, tasks, ways);
+  console.log("Cost uses assumed price ratios: new input 1, cached input 0.1, output 4 per token.");
+  console.log(`Options: repeats ${options.repeats}, effort ${options.effort}, alibaba ${options.alibaba}, ` +
+    `long ${Boolean(options.long)}, parallel ${options.parallel}`);
 }
 
 export function removeWorkFolder(folder) {
@@ -1341,6 +2247,49 @@ export function removeWorkFolder(folder) {
     return false;
   }
   return true;
+}
+
+/**
+ * Delete what can be deleted inside tempBase without following links; print and return what is
+ * left. Work folders outside tempBase are ignored, and paths compare without case on Windows.
+ */
+export function cleanupTempFolders(tempBase, workFolders = [], { removeFolder = removeWorkFolder, log = console.error } = {}) {
+  const base = path.resolve(tempBase);
+  const keyOf = value => {
+    const resolved = path.resolve(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const baseKey = keyOf(base);
+  const prefix = baseKey.endsWith(path.sep) ? baseKey : baseKey + path.sep;
+  const failed = new Set();
+  for (const folder of Array.isArray(workFolders) ? workFolders : []) {
+    if (typeof folder !== "string" || !folder) continue;
+    const target = path.resolve(folder);
+    if (!keyOf(target).startsWith(prefix) || !fs.existsSync(target)) continue;
+    let removed = false;
+    try { removed = removeFolder(target); } catch (error) { log(error.message); }
+    if (!removed && fs.existsSync(target)) failed.add(keyOf(target));
+  }
+  let entries = [];
+  try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { /* missing base */ }
+  for (const entry of entries) {
+    const target = path.resolve(base, entry.name);
+    const targetKey = keyOf(target);
+    if ([...failed].some(key => targetKey === key || key.startsWith(targetKey + path.sep))) continue;
+    try {
+      if (entry.isSymbolicLink()) removeLink(target);
+      else removeEntry(target);
+    } catch (error) {
+      log(error.message);
+      failed.add(targetKey);
+    }
+  }
+  try { fs.rmdirSync(base); } catch { /* left behind */ }
+  let remaining = [];
+  try { remaining = fs.readdirSync(base).map(name => path.join(base, name)); } catch { /* gone or unreadable */ }
+  if (!remaining.length && fs.existsSync(base)) remaining = [base];
+  for (const item of remaining) log(`Could not delete ${item}`);
+  return remaining;
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -1368,7 +2317,7 @@ async function main(argv = process.argv.slice(2)) {
       return 1;
     }
   }
-  const selected = options.only ? tasks.filter(task => options.only.includes(task.id)) : tasks;
+  const selected = selectTasks(tasks, options);
   const paidRuns = selected.length * options.ways.length * options.repeats;
 
   let config, agent, effort;
@@ -1515,9 +2464,7 @@ async function main(argv = process.argv.slice(2)) {
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
-    let safeToDelete = true;
-    for (const folder of workFolders) if (!removeWorkFolder(folder)) safeToDelete = false;
-    if (safeToDelete) removeWorkFolder(tempBase);
+    cleanupTempFolders(tempBase, workFolders);
   }
 }
 

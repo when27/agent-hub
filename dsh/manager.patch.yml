@@ -1,0 +1,10 @@
+# Extra patch layer for the benchmark's manager way: gives the helper a subagent tool
+# whose children inherit the route and run at low effort, one level deep.
+- id: tool-subagent
+  disabled: false
+  config:
+    provider: spawn
+    toolName: subagent
+    maxDepth: 1
+    agentOptions:
+      reasoningEffort: low
