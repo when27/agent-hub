@@ -2,7 +2,7 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
-## Unreleased
+## 0.5.1 (2026-12-18)
 
 ### New
 
@@ -16,7 +16,7 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 
 ### Fixed
 
-- **Ranges published for 0.5.0 were a little too narrow.** Recalculated from the same runs, helpers used 35% fewer tokens with a 95% range of 24% to 46%, not 26% to 43%. The averages did not change. Looked at on its own, the prompt note's effect on new input tokens and on the number of requests is no longer certain. The tables in [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks) are corrected.
+- **Ranges published for 0.5.0 were a little too narrow.** Recalculated from the same runs, helpers used 35% fewer tokens with a 95% range of 24% to 46%, not 26% to 43%. The averages did not change. This counts all tokens, cached ones included, so the saving in money is smaller. Looked at on its own, the prompt note's effect on new input tokens and on the number of requests is no longer certain. The tables in [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks) are corrected.
 
 ### Upgrading from 0.5.0
 
