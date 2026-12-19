@@ -409,8 +409,8 @@ A way had to cost at least 10% less, with the whole range below zero, and take a
 neither is used and the larger measurement with more repeats was not started. Helpers keep working as `tips`.
 
 - The scout searched thoroughly (about 130,000 to 710,000 weighted tokens), and the main helper still checked the
-  places itself. Without the scout's own cost, the main run was only about 5% cheaper, so even a free scout would not
-  have been enough.
+  places itself. Without the scout's own cost, the main run averaged about 5% less in these four runs, which is short
+  of the 10% bar as well.
 - The manager had the `subagent` tool and a sentence telling it when to use it, but never used it in four runs. The
   numbers say what offering the tool costs, not what delegating would do.
 - `symbol-tools` was judged by `src/stage2-tools.test.js` alone in these runs. The other test files were added to the

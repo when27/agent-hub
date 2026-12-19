@@ -19,7 +19,7 @@ Per agent:
 | `dynamicRoutes` | `true` lets `provider` + `model` (optional `profile`) select a safe saved DSH `llm-pi-ai` provider/model pair. Only `deepseek` has it. Saved routes always run one-shot with generated hash-named layers; native DeepSeek stays pooled |
 | `oneShot` | `true` never uses a persistent worker for this agent (`qwen`, `glm` and the Alibaba route) |
 | `defaultPanel` | `false` leaves the agent out of the default `ask_panel`; it still joins when named |
-| `subHelper` | Optional `{ "model": "...", "effort": "..." }` (one or both keys) that lets a helper of this agent hand one broad search to a cheaper read-only call of the same agent through `delegate_search`. `model` needs a non-empty `modelArgs` and `{model}` in `args`; `effort` must be in `efforts` and needs non-empty `effortArgs` and `{effort}` in `args`; the agent must support read-only mode. The tool appears only on a connection whose `AGENT_HUB_CALLER` is that same agent, and only when the agent is enabled. Not allowed for the Gemini API reader or DSH agents (`responseFormat: "dsh"`), because DeepSeek Harness has its own subagent tool. Absent by default; an invalid value turns the feature off without refusing main calls and is reported by `list_agents`. See [Sub-helper searches](agents.md#sub-helper-searches) |
+| `subHelper` | Optional `{ "model": "...", "effort": "..." }` (one or both keys): a helper of this agent may hand one broad search to a cheaper read-only call of the same agent. Absent by default. See [Sub-helper searches](#sub-helper-searches) |
 | `responseFormat` | How to read the reply and which worker protocol to use: `claude`, `agy`, `codex` or `dsh` |
 | `promptNote` | Extra text put before every prompt to this agent: a string, or `{ "edit": …, "read": … }` per mode |
 | `notes` | For people reading the config |
@@ -60,7 +60,7 @@ Environment variables:
 | `AGENT_HUB_READ_ONLY` | the hub, for helpers | `1` when the helper was started read-only |
 | `AGENT_HUB_EDIT_TOKEN` | the hub, for helpers | Edit-lock tokens of the editing calls above |
 | `AGENT_HUB_WORKSPACE_ROOT` | the hub, for helpers | Canonical folder assigned to that helper call; scopes its [workspace lookup tools](project-search.md). Honored only at depth above zero, never as a tool argument |
-| `AGENT_HUB_SUB_HELPER` | the hub, for helpers | Internal signal for the optional [sub-helper search](agents.md#sub-helper-searches) feature. Set to the agent's name only for a depth-zero call to an agent with a valid `subHelper`; always explicitly emptied for every other call so a nested process cannot inherit it. The helper server checks the config setting again, registers the tool only when `AGENT_HUB_CALLER` is that same agent and the agent is enabled, and reads model and effort only from the config file, never from this variable. Not a tool input |
+| `AGENT_HUB_SUB_HELPER` | the hub, for helpers | Internal signal for [sub-helper searches](#sub-helper-searches): the agent's name when the feature is on for this call, otherwise empty. Not a tool input |
 | `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations, optional for Codex | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
 | `AGENT_HUB_CONFIG` | you; forwarded to helpers | Use another config file |
 | `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/`, `local/indexes/` and generated `local/dsh/` route patches somewhere else |

@@ -2078,9 +2078,9 @@ export function printBugReport(runs, tasks, ways) {
   const bugTasks = new Set((Array.isArray(tasks) ? tasks : [])
     .filter(task => task?.bug).map(task => task.id));
   const bugRuns = runs.filter(run => bugTasks.has(run.task));
-  const usableBugRuns = bugRuns.filter(run =>
-    run.status !== "failed" && !hasIncompleteUsage(run));
-  if (!usableBugRuns.length) return;
+  if (!bugRuns.some(run => run.status !== "failed" && !hasIncompleteUsage(run))) return;
+  // The averages per way need the same task mix; compareWays pairs the raw runs itself.
+  const pairedBugRuns = pairedRuns(bugRuns, ways).runs;
   console.log("\nBug tasks, up to the request that starts the first test");
   const beforeRuns = bugRuns.map(run => ({
     ...run,
@@ -2088,7 +2088,7 @@ export function printBugReport(runs, tasks, ways) {
     testAttempted: Boolean(run.testAttempted),
   }));
   for (const way of ways) {
-    const list = usableBugRuns.filter(run => run.way === way);
+    const list = pairedBugRuns.filter(run => run.way === way);
     if (!list.length) continue;
     const average = key => list.reduce((sum, run) => sum + numberOrZero(run.beforeTest?.[key]), 0) / list.length;
     const tried = list.filter(run => Boolean(run.testAttempted)).length;

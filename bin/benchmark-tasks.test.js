@@ -1321,6 +1321,27 @@ test("printReport and printBugReport compare raw runs and count incomplete usage
   assert.match(directBugLine, /-25%/);
 });
 
+test("printBugReport averages every way over the same runs", () => {
+  const makeRun = (repeat, way, totalTokens, extra = {}) => ({
+    task: "a", repeat, way, status: "ok", right: true, totalTokens,
+    beforeTest: { requests: 1, inputTokens: totalTokens, cachedTokens: 0, outputTokens: 0, totalTokens },
+    ...extra,
+  });
+  const output = captureConsole(() => printBugReport([
+    makeRun(0, "plain", 100), makeRun(0, "few", 100),
+    // The expensive repeat failed in one way, so it must not count for the other way either.
+    makeRun(1, "plain", 900), makeRun(1, "few", 900, { status: "failed" }),
+  ], [{ id: "a", bug: {} }], ["plain", "few"]));
+  assert.match(output, /^plain: before-test tokens 100,/m);
+  assert.match(output, /^few: before-test tokens 100,/m);
+
+  // A way that failed every time must not hide the comparison of the other two.
+  const oneWayFailed = captureConsole(() => printBugReport([
+    makeRun(0, "plain", 100), makeRun(0, "few", 50), makeRun(0, "all", 10, { status: "failed" }),
+  ], [{ id: "a", bug: {} }], ["plain", "few", "all"]));
+  assert.match(oneWayFailed, /^few vs plain: before-test tokens -50%/m);
+});
+
 test("summarizeRuns reports median time and keeps incomplete usage out of averages", () => {
   const summary = summarizeRuns([
     { status: "ok", right: true, totalTokens: 100, seconds: 10 },

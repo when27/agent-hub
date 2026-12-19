@@ -23,6 +23,8 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 - Restart your agent apps after installing.
 - If you edited `agents.config.json`, the installer keeps your file and saves the new one as `agents.config.json.new`. Copy the `jobs` setting from `agents.config.json.new` into your file, then restart your apps. To use `subHelper` with Claude, also copy the `mcp__agent-hub__delegate_search` entries in its two `modeArgs` lists.
 - To use `subHelper` with Codex, run the installer's update so Codex also passes on `AGENT_HUB_SUB_HELPER`, or add that name to `env_vars` as shown in [the Codex example](https://github.com/when27/agent-hub/blob/main/examples/codex.md).
+- If you added your own rules to `agy/edit.settings.json` or `agy/read-only.settings.json`, the installer replaces these files and keeps your copies in `~/.agent-hub/app/local/replaced/<old version>/agy/`. Copy your rules back from there.
+- If you edited a skill in `skills/`, the installer keeps your file and saves the new one next to it with the ending `.new`.
 
 ## 0.5.0 (2026-12-18)
 
