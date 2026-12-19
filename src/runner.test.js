@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -60,9 +62,12 @@ process.env.HUBFAKE_PIDS = join(root, "pids.json");
 delete process.env.AGENT_HUB_READ_ONLY;
 delete process.env.AGENT_HUB_EDIT_TOKEN;
 delete process.env.AGENT_HUB_SUB_HELPER;
+delete process.env.AGENT_HUB_PARENT_CALL;
+delete process.env.AGENT_HUB_WINDOW;
 
 const { HubRefusal, askAgent, buildArgs: buildArgsSync } = await import("./runner.js");
 const { takeEditLock, isAlive } = await import("./locks.js");
+const { flushLiveFeed } = await import("./live-feed.js");
 
 const fake = (extra = {}) => ({
   enabled: true, command: "hubfake", promptVia: "stdin",
@@ -129,6 +134,7 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   const mcpConfig = JSON.parse(args[args.indexOf("--mcp-config") + 1]);
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_DEPTH, "1");
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_WORKSPACE_ROOT, work);
+  assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_PARENT_CALL, "call-edit");
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_EDIT_TOKEN, undefined);
   assert.equal(mcpConfig.mcpServers["agent-hub"].env.AGENT_HUB_SUB_HELPER, "");
   const subArgs = buildArgs(claude, "q", undefined, undefined, false, undefined,
@@ -144,6 +150,10 @@ test("helper environment scopes find_files to the assigned workspace and keeps i
   const configArgs = buildArgs(claude, "q", undefined, undefined, false, undefined, withConfig);
   const configMcp = JSON.parse(configArgs[configArgs.indexOf("--mcp-config") + 1]);
   assert.equal(configMcp.mcpServers["agent-hub"].env.AGENT_HUB_CONFIG, process.env.AGENT_HUB_CONFIG);
+  assert.equal(configMcp.mcpServers["agent-hub"].env.AGENT_HUB_PARENT_CALL, "call-config");
+  const noParent = buildArgs(claude, "q", undefined, undefined, false, undefined, { ...editEnv, AGENT_HUB_PARENT_CALL: "" });
+  const noParentMcp = JSON.parse(noParent[noParent.indexOf("--mcp-config") + 1]);
+  assert.equal(noParentMcp.mcpServers["agent-hub"].env.AGENT_HUB_PARENT_CALL, "");
 });
 
 test("subHelper marks only a depth-0 call with a valid setting, and empties its signal otherwise", async (t) => {
@@ -896,4 +906,221 @@ test("a model choice is refused for a CLI agent with no modelArgs, before anythi
   // With modelArgs the choice reaches the command line.
   const withModel = fake({ args: ["{mode}", "{model}", "--json"], modelArgs: ["--model", "{model}"] });
   assert.deepEqual(JSON.parse(await askAgent(config(withModel), "fake", { prompt: "q", cwd: work, model: "other" })).argv, ["--rw", "--model", "other", "--json"]);
+});
+
+function liveState(t) {
+  const saved = process.env.AGENT_HUB_STATE_DIR;
+  const dir = join(root, "live-" + randomUUID());
+  mkdirSync(dir, { recursive: true });
+  process.env.AGENT_HUB_STATE_DIR = dir;
+  t.after(() => {
+    if (saved === undefined) delete process.env.AGENT_HUB_STATE_DIR;
+    else process.env.AGENT_HUB_STATE_DIR = saved;
+  });
+  return dir;
+}
+
+async function liveWindow(t) {
+  const requests = [];
+  let handler;
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { body = undefined; }
+      const entry = { method: req.method, url: req.url, headers: req.headers, body };
+      requests.push(entry);
+      if (handler && handler(entry, res)) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const port = server.address().port;
+  const token = "runner-window-token";
+  const id = randomUUID();
+  const liveDir = liveState(t);
+  const dir = join(liveDir, "run", "harness-hub");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "window.json"), JSON.stringify({
+    v: 2, id, state: "ready", pid: process.pid, port, token, at: Date.now(),
+  }));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
+  });
+  return { requests, port, token, id, server, setHandler(fn) { handler = fn; } };
+}
+
+const liveConfig = (agent = fake()) => ({ ...config(agent), harnessHub: { enabled: true } });
+
+test("live window gets call info, translated events, and the final answer", async (t) => {
+  const saved = { caller: process.env.AGENT_HUB_CALLER, parent: process.env.AGENT_HUB_PARENT_CALL };
+  t.after(() => {
+    for (const [key, value] of [["AGENT_HUB_CALLER", saved.caller], ["AGENT_HUB_PARENT_CALL", saved.parent]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.AGENT_HUB_CALLER = "claude";
+  process.env.AGENT_HUB_PARENT_CALL = "parent-call-1";
+  const hubWindow = await liveWindow(t);
+  const agent = fake({ responseFormat: "claude" });
+  const activity = { started: Date.now() };
+  const answer = await askAgent(liveConfig(agent), "fake", {
+    prompt: "EVENTS", cwd: work, activity, panel: "panel-1",
+  });
+  assert.equal(answer, "done");
+  await flushLiveFeed(1000);
+  const records = hubWindow.requests.flatMap((entry) => entry.body.calls);
+  assert.ok(records.length >= 1, "the window received the call");
+  const first = records.find((record) => record.reset) ?? records[0];
+  assert.equal(first.reset, true);
+  assert.equal(first.info.caller, "claude");
+  assert.equal(first.info.agent, "fake");
+  assert.equal(first.info.title, "fake");
+  assert.equal(first.info.model, null);
+  assert.equal(first.info.effort, null);
+  assert.equal(first.info.readOnly, false);
+  assert.equal(first.info.folder, work.split(/[\\/]+/).slice(-2).join("/"));
+  assert.equal(first.info.parent, "parent-call-1");
+  assert.equal(first.info.panel, "panel-1");
+  assert.equal(first.info.resumed, false);
+  assert.equal(typeof first.info.started, "number");
+  assert.equal(first.info.prompt, "EVENTS");
+
+  const ops = records.flatMap((record) => record.items ?? []);
+  const tool = ops.find((op) => op.kind === "tool");
+  assert.ok(tool, "a tool step was translated");
+  assert.equal(tool.text, "running: npm test --token ***");
+  assert.equal(tool.state, "running");
+  const ended = records.find((record) => record.end);
+  assert.ok(ended, "the end record was sent");
+  assert.equal(ended.end.status, "done");
+  assert.equal(ended.end.answer, "done");
+  assert.equal(typeof ended.end.at, "number");
+  assert.equal(typeof activity.live.event, "function");
+});
+
+test("a refused call never creates a live window record", async (t) => {
+  const hubWindow = await liveWindow(t);
+  await assert.rejects(askAgent(liveConfig(), "fake", { prompt: "   ", cwd: work }), /prompt is empty/i);
+  await assert.rejects(askAgent(liveConfig(), "nobody", { prompt: "q", cwd: work }), /Unknown agent/);
+  await flushLiveFeed(150);
+  assert.equal(hubWindow.requests.length, 0);
+});
+
+test("a window that accepts the connection and never answers never delays or changes a call", async (t) => {
+  const hanging = http.createServer((req, res) => { req.resume(); /* never answers */ });
+  await new Promise((resolve, reject) => {
+    hanging.once("error", reject);
+    hanging.listen(0, "127.0.0.1", resolve);
+  });
+  let closed = false;
+  const closeHanging = async () => {
+    if (closed) return;
+    closed = true;
+    hanging.closeAllConnections?.();
+    await new Promise((resolve) => hanging.close(() => resolve()));
+  };
+  t.after(closeHanging);
+  const liveDir = liveState(t);
+  const dir = join(liveDir, "run", "harness-hub");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "window.json"), JSON.stringify({
+    v: 2, id: randomUUID(), state: "ready", pid: process.pid,
+    port: hanging.address().port, token: "hanging-token", at: Date.now(),
+  }));
+  const started = Date.now();
+  const answer = JSON.parse(await askAgent(liveConfig(), "fake", { prompt: "hello", cwd: work }));
+  assert.equal(answer.mode, "skills-only");
+  assert.ok(Date.now() - started < 3000, "the helper call did not wait for the window");
+  const flushStarted = Date.now();
+  await flushLiveFeed(120);
+  assert.ok(Date.now() - flushStarted < 900, "flushLiveFeed stays bounded");
+  // Closing the stuck window lets the queued retries finish quietly before later tests flush.
+  await closeHanging();
+  await delay(650);
+});
+
+test("Gemini tool steps reach the live window and its answer ends the call", async (t) => {
+  const hubWindow = await liveWindow(t);
+  const cfg = {
+    ...config(),
+    agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.1-flash-lite" } },
+    harnessHub: { enabled: true },
+  };
+  const reader = {
+    async run(options) {
+      options.onStep?.({ name: "read_file", args: { path: "a.js" }, state: "running" });
+      options.onStep?.({ name: "read_file", args: { path: "a.js" }, state: "done", detail: "two lines" });
+      options.onStep?.({ name: "not_a_tool", args: {}, state: "running" });
+      options.onStep?.({ name: "not_a_tool", args: {}, state: "failed", detail: "Unknown tool" });
+      return { id: "gem-1", text: "gem answer" };
+    },
+  };
+  const answer = await askAgent(cfg, "gemini", { prompt: "question", cwd: work, reader });
+  assert.equal(answer, "gem answer");
+  await flushLiveFeed(1000);
+  const records = hubWindow.requests.flatMap((entry) => entry.body.calls);
+  const ops = records.flatMap((record) => record.items ?? []);
+  const tools = ops.filter((op) => op.kind === "tool");
+  assert.ok(tools.some((op) => op.state === "running" && op.text === "reading a.js"));
+  assert.ok(tools.some((op) => op.state === "done" && op.text === "reading a.js" && op.detail === "two lines"));
+  assert.ok(tools.some((op) => op.state === "failed" && op.detail === "Unknown tool"));
+  const end = records.find((record) => record.end);
+  assert.ok(end);
+  assert.equal(end.end.status, "done");
+  assert.equal(end.end.answer, "gem answer");
+});
+
+test("live calls carry the helper role and origin from the caller", async (t) => {
+  const hubWindow = await liveWindow(t);
+  const agent = { enabled: true, provider: "gemini", model: "gemini-3.1-flash-lite" };
+  const cfg = { ...config(), agents: { gemini: agent }, harnessHub: { enabled: true } };
+  const reader = { async run() { return { id: "gem-1", text: "ok" }; } };
+  const origin = { harness: "codex", id: "turn-session", pid: process.ppid };
+  assert.equal(await askAgent(cfg, "gemini", {
+    prompt: "question", cwd: work, reader, origin, role: "auditor",
+  }), "ok");
+  await flushLiveFeed(1000);
+  const withInfo = hubWindow.requests.flatMap((entry) => entry.body.calls).find((record) => record.info);
+  assert.ok(withInfo, "the call info arrived");
+  assert.equal(withInfo.info.role, "auditor");
+  assert.deepEqual(withInfo.info.origin, origin);
+
+  const second = await liveWindow(t);
+  assert.equal(await askAgent(cfg, "gemini", {
+    prompt: "Review this plan", cwd: work, reader,
+  }), "ok");
+  await flushLiveFeed(1000);
+  const secondInfo = second.requests.flatMap((entry) => entry.body.calls).find((record) => record.info);
+  assert.equal(secondInfo.info.role, "auditor", "the prompt picks the role when none is given");
+  assert.equal(Object.hasOwn(secondInfo.info, "origin"), false);
+});
+
+test("call origin uses the caller, Codex turn metadata, Claude session id and the parent pid", async () => {
+  const { callOrigin } = await import("./agent-tools.js");
+  assert.deepEqual(callOrigin("claude", {}, { CLAUDE_CODE_SESSION_ID: "claude-id" }, 55), {
+    harness: "claude", id: "claude-id", pid: 55,
+  });
+  assert.deepEqual(callOrigin("claude", {}, {}, 55), { harness: "claude", pid: 55 });
+  assert.deepEqual(callOrigin("codex", { _meta: { "x-codex-turn-metadata": { session_id: "s1", thread_id: "t1" } } }, {}, 66), {
+    harness: "codex", id: "s1", pid: 66,
+  });
+  assert.deepEqual(callOrigin("codex", { _meta: { "x-codex-turn-metadata": JSON.stringify({ thread_id: "t2" }) } }, {}, 66), {
+    harness: "codex", id: "t2", pid: 66,
+  });
+  assert.deepEqual(callOrigin("codex", { _meta: { "x-codex-turn-metadata": { session_id: "s2", thread_id: "t1" } } }, {}, 66).id, "s2");
+  for (const odd of ["{", "[]", "null", "5", [], { session_id: 7 }, { thread_id: {} }, null]) {
+    assert.deepEqual(callOrigin("codex", { _meta: { "x-codex-turn-metadata": odd } }, {}, 66), {
+      harness: "codex", pid: 66,
+    }, JSON.stringify(odd));
+  }
+  assert.deepEqual(callOrigin("deepseek", {}, {}, 77), { harness: "deepseek", pid: 77 });
+  assert.equal(callOrigin("not a harness", {}, {}, 77), undefined);
 });

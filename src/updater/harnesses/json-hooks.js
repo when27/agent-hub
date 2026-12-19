@@ -7,6 +7,7 @@ import {
 } from "./utils.js";
 
 export const HOOK_MARKER = "--agent-hub-managed";
+const MANAGED_EVENTS = Object.freeze(["SessionStart", "UserPromptSubmit", "Stop"]);
 
 function rootList(knownRoots) {
   if (knownRoots instanceof Set) return [...knownRoots];
@@ -234,8 +235,8 @@ function isManagedHandler(handler, context) {
     typeof handler.command === "string" && parseManagedHookCommand(handler.command, context) !== null;
 }
 
-function countManagedHooks(config, context) {
-  const groups = config?.hooks?.SessionStart;
+function managedCountForEvent(config, event, context) {
+  const groups = config?.hooks?.[event];
   if (!Array.isArray(groups)) return 0;
   let count = 0;
   for (const group of groups) {
@@ -246,34 +247,38 @@ function countManagedHooks(config, context) {
   return count;
 }
 
+function countManagedHooks(config, context) {
+  return MANAGED_EVENTS.reduce((total, event) => total + managedCountForEvent(config, event, context), 0);
+}
+
 function normalizeHooks(config, context) {
   const copy = deepClone(config);
   if (!isPlainObject(copy.hooks)) return copy;
-  if (!Array.isArray(copy.hooks.SessionStart)) return copy;
-  const groups = [];
-  for (const group of copy.hooks.SessionStart) {
-    if (!isPlainObject(group) || !Array.isArray(group.hooks)) {
-      groups.push(group);
-      continue;
+  for (const event of MANAGED_EVENTS) {
+    if (!Array.isArray(copy.hooks[event])) continue;
+    const groups = [];
+    for (const group of copy.hooks[event]) {
+      if (!isPlainObject(group) || !Array.isArray(group.hooks)) {
+        groups.push(group);
+        continue;
+      }
+      const foreign = group.hooks.filter(handler => !isManagedHandler(handler, context));
+      if (foreign.length === group.hooks.length) {
+        groups.push(group);
+        continue;
+      }
+      if (foreign.length === 0) continue;
+      const { hooks: _managed, ...rest } = group;
+      groups.push({ ...rest, hooks: foreign });
     }
-    const foreign = group.hooks.filter(handler => !isManagedHandler(handler, context));
-    if (foreign.length === group.hooks.length) {
-      groups.push(group);
-      continue;
-    }
-    if (foreign.length === 0) continue;
-    const { hooks: _managed, ...rest } = group;
-    groups.push({ ...rest, hooks: foreign });
+    if (groups.length === 0) delete copy.hooks[event];
+    else copy.hooks[event] = groups;
   }
-  copy.hooks.SessionStart = groups;
-  if (groups.length === 0) delete copy.hooks.SessionStart;
   if (Object.keys(copy.hooks).length === 0) delete copy.hooks;
   return copy;
 }
 
-function updateSessionStart(config, handler, uninstall, context) {
-  const current = config.hooks?.SessionStart;
-  const groups = current ?? [];
+function groupsWithHandler(groups, handler, uninstall, context) {
   const output = [];
   let inserted = false;
   for (const group of groups) {
@@ -281,7 +286,7 @@ function updateSessionStart(config, handler, uninstall, context) {
       output.push(group);
       continue;
     }
-    const foreign = group.hooks.filter(handler => !isManagedHandler(handler, context));
+    const foreign = group.hooks.filter(entry => !isManagedHandler(entry, context));
     const hadManaged = foreign.length !== group.hooks.length;
     if (!hadManaged) {
       output.push(group);
@@ -301,14 +306,19 @@ function updateSessionStart(config, handler, uninstall, context) {
     }
   }
   if (!uninstall && !inserted) output.push({ hooks: [deepClone(handler)] });
-  if (!uninstall || current !== undefined) {
-    if (output.length === 0) {
-      if (config.hooks !== undefined) delete config.hooks.SessionStart;
-      if (config.hooks !== undefined && Object.keys(config.hooks).length === 0) delete config.hooks;
-    } else {
-      config.hooks ??= {};
-      config.hooks.SessionStart = output;
-    }
+  return output;
+}
+
+function updateEvent(config, event, handler, uninstall, context) {
+  const groups = config.hooks?.[event] ?? [];
+  if (uninstall && managedCountForEvent(config, event, context) === 0) return;
+  if (!uninstall && isDeepStrictEqual(groups, groupsWithHandler(groups, legacyHandler(handler), false, context))) return;
+  const output = groupsWithHandler(groups, handler, uninstall, context);
+  if (output.length === 0) {
+    if (config.hooks !== undefined) delete config.hooks[event];
+  } else {
+    config.hooks ??= {};
+    config.hooks[event] = output;
   }
 }
 
@@ -316,13 +326,15 @@ function validateHookShape(config, path) {
   if (config.hooks !== undefined && !isPlainObject(config.hooks)) {
     throw new Error(`Expected a hooks object in ${path}`);
   }
-  if (config.hooks?.SessionStart !== undefined && !Array.isArray(config.hooks.SessionStart)) {
-    throw new Error(`Expected hooks.SessionStart to be an array in ${path}`);
+  for (const event of MANAGED_EVENTS) {
+    if (config.hooks?.[event] !== undefined && !Array.isArray(config.hooks[event])) {
+      throw new Error(`Expected hooks.${event} to be an array in ${path}`);
+    }
   }
 }
 
 // Changing even an equivalent command can invalidate a client's trust decision.
-// Keep legacy spelling only when the entire registration is already correct.
+// Keep legacy spelling only when the event's whole registration is already correct.
 function legacyHandler(handler) {
   return { ...handler, command: handler.command.slice(0, -HOOK_MARKER.length - 1) };
 }
@@ -337,38 +349,43 @@ export function createJsonHooksTransform({
       if (!uninstall) report?.(id, message, "warning");
     },
   });
-  const handler = { type: "command", command, timeout: 10 };
+  const sessionHandler = { type: "command", command, timeout: 10 };
+  const reportHandler = { type: "command", command, timeout: 10, async: true };
   const context = { root, knownRoots };
   return text => {
     const before = parseJsonObject(text, path);
     validateHookShape(before, path);
     if (uninstall && countManagedHooks(before, context) === 0) return text;
-    if (!uninstall) {
-      const legacy = deepClone(before);
-      updateSessionStart(legacy, legacyHandler(handler), false, context);
-      if (isDeepStrictEqual(before, legacy)) return text;
-    }
     const parsed = deepClone(before);
-    updateSessionStart(parsed, handler, uninstall, context);
+    updateEvent(parsed, "SessionStart", sessionHandler, uninstall, context);
+    updateEvent(parsed, "UserPromptSubmit", reportHandler, uninstall, context);
+    updateEvent(parsed, "Stop", reportHandler, uninstall, context);
+    if (isPlainObject(parsed.hooks) && Object.keys(parsed.hooks).length === 0) delete parsed.hooks;
     if (isDeepStrictEqual(before, parsed)) return text;
     sameUnmanaged(before, parsed, value => normalizeHooks(value, context), path);
-    const managed = countManagedHooks(parsed, context);
-    if (uninstall ? managed !== 0 : managed !== 1) {
-      throw new Error(`Unexpected managed hook count in ${path}`);
+    for (const event of MANAGED_EVENTS) {
+      const count = managedCountForEvent(parsed, event, context);
+      if (uninstall ? count !== 0 : count !== 1) {
+        throw new Error(`Unexpected managed hook count in ${path}`);
+      }
     }
     return stringifyJson(parsed);
   };
 }
 
 function antigravityValue(handler) {
-  return { SessionStart: [deepClone(handler)], PreInvocation: [deepClone(handler)] };
+  return {
+    SessionStart: [deepClone(handler)],
+    PreInvocation: [deepClone(handler)],
+    Stop: [deepClone(handler)],
+  };
 }
 
 function isManagedAntigravityValue(value, context) {
   if (!isPlainObject(value)) return false;
   const keys = Object.keys(value);
   if (keys.length === 0) return false;
-  if (!keys.every(key => key === "SessionStart" || key === "PreInvocation")) return false;
+  if (!keys.every(key => key === "SessionStart" || key === "PreInvocation" || key === "Stop")) return false;
   let count = 0;
   for (const key of keys) {
     const handlers = value[key];

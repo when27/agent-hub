@@ -105,7 +105,9 @@ test("DeepSeek resumes via ACP and declines permission requests", () => {
   reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
   assert.equal(sent.at(-1).method, "session/resume");
   assert.equal(sent.at(-1).params.sessionId, "existing");
+  assert.equal(protocol.inTurn(), false, "what arrives while loading is history");
   reply({});
+  assert.equal(protocol.inTurn(), true);
   const request = sent.at(-1);
   protocol.receive({ method: "session/request_permission", id: 99, params: {
     options: [{ kind: "allow_once", optionId: "yes" }, { kind: "reject_once", optionId: "no" }],

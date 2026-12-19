@@ -157,3 +157,36 @@ test("a stop signal runs every shutdown callback once and then ends the process"
 function isAlive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
+
+test("history that dsh replays while loading a session is not reported as the new call's work", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "hub-worker-acp-"));
+  const script = join(cwd, "fake.cjs");
+  writeFileSync(script, `#!/usr/bin/env node
+const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+const say = (text) => send({ method: "session/update", params: { sessionId: "old", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  if (method === "session/load") say("an old answer");
+  if (method === "session/prompt") say("the new answer");
+  if (id !== undefined) send({ id, result: method === "session/prompt" ? { stopReason: "end_turn" } : {} });
+});
+`, { mode: 0o755 });
+  const command = process.platform === "win32" ? join(cwd, "fake.cmd") : script;
+  if (command !== script) writeFileSync(command, '@echo off\r\nnode "%~dp0fake.cjs"\r\n');
+  const pool = new WorkerPool({ idleMs: 5000, maxWorkers: 1 });
+  t.after(async () => {
+    pool.close();
+    const deadline = Date.now() + 15000;
+    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  });
+  const seen = [];
+  const activity = { live: { event: (kind, event) => seen.push(event.params?.update?.content?.text) } };
+  const reply = await pool.run({
+    agent: { ...loadConfig().agents.deepseek, command, model: undefined }, prompt: "go", scope: "client", cwd,
+    env: process.env, timeoutMs: 10000, sessionId: "old", activity,
+  });
+  assert.equal(reply.text, "the new answer");
+  assert.deepEqual(seen.filter(Boolean), ["the new answer"]);
+});

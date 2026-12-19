@@ -1,13 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { apply } from "../dsh/skills.js";
 import { apply as applyHelper } from "../dsh/helper-skills.js";
 import { hookOutput } from "./skill-hooks.js";
 import { HUB_ROOT } from "./config.js";
+import { writeWindowRecord } from "./harness-hub/protocol.js";
 import { getSkills } from "./skills.js";
 import { indexDatabasePath } from "./project-index.js";
 import { indexQuestionGuide, largeIndexGuide } from "./skill-context.js";
@@ -19,8 +24,8 @@ function assertIndexOnly(text) {
   assert.doesNotMatch(text, /^## programming-principles\//m, "skill text was injected");
 }
 
-// Hooks run with the client's environment; keep the test runner's hub variables out.
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("AGENT_HUB_")));
+// Hooks run with the client's environment; keep the hub and Claude variables of the test runner out.
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT_HUB_|CLAUDE)/.test(key)));
 function runHook(event, env = {}, cwd = undefined) {
   const result = spawnSync(process.execPath, [join(HUB_ROOT, "bin/skill-hook.js")], {
     input: JSON.stringify({ hook_event_name: "SessionStart", ...event }), encoding: "utf8", env: { ...cleanEnv, ...env }, cwd,
@@ -276,4 +281,169 @@ test("DeepSeek registers a required runtime provider with the literal index", ()
     rmSync(root, { recursive: true, force: true });
   }
   assert.equal(withEnv({ AGENT_HUB_DEPTH: "1", AGENT_HUB_SHARED_SKILLS: "0" }, () => provider.text()), "");
+});
+
+async function reportFixture(t, { handler } = {}) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const entry = { url: req.url, headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+      requests.push(entry);
+      if (handler && handler({ req, res, entry, requests }) === true) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
+  });
+  const dir = mkdtempSync(join(tmpdir(), "hub-hook-report-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const configPath = join(dir, "agents.config.json");
+  writeFileSync(configPath, JSON.stringify({ harnessHub: { enabled: true } }));
+  const token = "hook-window-token";
+  writeWindowRecord(dir, {
+    v: 2, id: randomUUID(), state: "ready", pid: process.pid,
+    port: server.address().port, token, at: Date.now(),
+  });
+  const env = {
+    AGENT_HUB_STATE_DIR: dir,
+    AGENT_HUB_CONFIG: configPath,
+    NODE_TEST_CONTEXT: process.env.NODE_TEST_CONTEXT || "child-v8",
+  };
+  return { requests, env, dir };
+}
+
+async function waitUntil(predicate, timeout = 5000, label = "condition") {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = await predicate();
+    if (value) return value;
+    await delay(10);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+function runHookEvent(event, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [join(HUB_ROOT, "bin/skill-hook.js")], {
+      env: { ...cleanEnv, ...env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    child.on("error", error => resolve({ status: null, stdout, stderr: String(error) }));
+    child.on("close", status => resolve({ status, stdout, stderr }));
+    child.stdin.end(JSON.stringify(event));
+  });
+}
+
+test("new report events print {} and exit 0 while sending the report", async (t) => {
+  const fixture = await reportFixture(t);
+  const prompt = await runHookEvent({
+    hook_event_name: "UserPromptSubmit",
+    session_id: "claude-chat",
+    transcript_path: "/home/me/.claude/projects/p/chat.jsonl",
+    cwd: "C:\\work\\repo",
+    prompt: "secret sk-abcdefghijklmnop",
+  }, { ...fixture.env, CLAUDE_PID: String(process.pid) });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.deepEqual(JSON.parse(prompt.stdout), {});
+  await waitUntil(() => fixture.requests.length >= 1, 5000, "the prompt report");
+  const sent = fixture.requests[0];
+  assert.equal(sent.url, "/session");
+  assert.equal(sent.headers.authorization, "Bearer hook-window-token");
+  assert.equal(sent.body.v, 2);
+  assert.deepEqual(sent.body.session, {
+    harness: "claude", id: "claude-chat", pid: process.pid, event: "prompt",
+    folder: "work/repo", prompt: "secret ***", transcript: "/home/me/.claude/projects/p/chat.jsonl",
+    at: sent.body.session.at,
+  });
+  assert.equal(typeof sent.body.session.at, "number");
+
+  const stop = await runHookEvent({
+    hookEventName: "Stop", conversationId: "agy-chat", fullyIdle: true,
+  }, fixture.env);
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.deepEqual(JSON.parse(stop.stdout), {});
+  await waitUntil(() => fixture.requests.length >= 2, 5000, "the Antigravity stop report");
+  assert.equal(fixture.requests[1].body.session.harness, "antigravity");
+  assert.equal(fixture.requests[1].body.session.id, "agy-chat");
+  assert.equal(fixture.requests[1].body.session.event, "stop");
+
+  const notIdle = await runHookEvent({
+    hookEventName: "Stop", conversationId: "agy-chat", fullyIdle: false,
+  }, fixture.env);
+  assert.equal(notIdle.status, 0, notIdle.stderr);
+  assert.deepEqual(JSON.parse(notIdle.stdout), {});
+  await delay(120);
+  assert.equal(fixture.requests.length, 2);
+});
+
+test("Antigravity PreInvocation keeps its output and sends one prompt report", async (t) => {
+  const fixture = await reportFixture(t);
+  const event = {
+    hookEventName: "PreInvocation",
+    conversationId: "agy-chat",
+    transcriptPath: join(fixture.dir, "missing-transcript.jsonl"),
+    cwd: "/work/repo",
+    modelName: "gemini-4-neon-high",
+    lastUserInput: "please build it",
+    invocationNum: 0,
+  };
+  const result = await runHookEvent(event, fixture.env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {});
+  await waitUntil(() => fixture.requests.length >= 1, 5000, "the PreInvocation report");
+  const report = fixture.requests[0].body.session;
+  assert.equal(report.harness, "antigravity");
+  assert.equal(report.event, "prompt");
+  assert.equal(report.model, "gemini-4-neon-high");
+  assert.equal(report.effort, "high");
+  assert.equal(report.prompt, "please build it");
+
+  const later = await runHookEvent({ ...event, invocationNum: 1 }, fixture.env);
+  assert.equal(later.status, 0, later.stderr);
+  assert.deepEqual(JSON.parse(later.stdout), {});
+  await delay(120);
+  assert.equal(fixture.requests.length, 1, "later invocations send no report");
+});
+
+test("slow skill text is still delivered: only the report has a time limit", async (t) => {
+  const fixture = await reportFixture(t, { handler: () => true });
+  const slow = join(fixture.dir, "slow-skills.mjs");
+  const loader = `export async function load(url, context, next) {
+    if (url.endsWith("/src/skill-hooks.js")) await new Promise((done) => setTimeout(done, 1100));
+    return next(url, context);
+  }`;
+  writeFileSync(slow, `import { register } from "node:module"; register("data:text/javascript," + ${JSON.stringify(encodeURIComponent(loader))});`);
+  const result = await runHookEvent({
+    hookEventName: "PreInvocation", conversationId: "agy-slow", invocationNum: 0,
+    transcriptPath: join(fixture.dir, "missing-transcript.jsonl"), cwd: "/work/repo", lastUserInput: "hi",
+  }, { ...fixture.env, NODE_OPTIONS: `--import=${pathToFileURL(slow).href}` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {}, "the agent gets its answer");
+});
+
+test("a hook never waits more than its limit for a hanging window", async (t) => {
+  const fixture = await reportFixture(t, { handler: () => true });
+  const started = Date.now();
+  const result = await runHookEvent({
+    hook_event_name: "Stop",
+    session_id: "claude-chat",
+    transcript_path: "/p/projects/t.jsonl",
+    cwd: "/work/repo",
+  }, fixture.env);
+  const elapsed = Date.now() - started;
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {});
+  assert.ok(elapsed < 1500, `hook took ${elapsed}ms`);
 });

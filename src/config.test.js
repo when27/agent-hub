@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
-import { buildHubPath, commandExists, findExecutableOnPath } from "./config.js";
+import { buildHubPath, commandExists, findExecutableOnPath, loadConfig, harnessHubError, harnessHubSettings } from "./config.js";
 
 test("hubPath appends POSIX folders when they exist without moving user entries", () => {
   const home = "/home/tester";
@@ -88,4 +88,28 @@ test("commandExists scans PATH on POSIX without running which", { skip: process.
   fs.chmodSync(executable, 0o755);
   assert.equal(findExecutableOnPath("fake-agent-cli", dir, "linux"), true);
   assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), true);
+});
+
+test("window setting validation turns bad values off and the shipped setting stays on", () => {
+  assert.equal(harnessHubError({}), undefined, "a missing window key is valid and off");
+  assert.deepEqual(harnessHubSettings({}), { enabled: false });
+  assert.equal(harnessHubError({ harnessHub: { enabled: true } }), undefined);
+  assert.equal(harnessHubError({ harnessHub: { enabled: false } }), undefined);
+  assert.deepEqual(harnessHubSettings({ harnessHub: { enabled: true } }), { enabled: true });
+  assert.deepEqual(harnessHubSettings({ harnessHub: { enabled: false } }), { enabled: false });
+
+  for (const bad of [
+    null, [], true, "on", 10,
+    { enabled: "yes" }, { enabled: 1 },
+    { enabled: true, lingerSec: 10 }, { enabled: true, lingerSec: 0 },
+    { lingerSec: 10 }, { enabled: true, extra: 1 }, { typos: true },
+  ]) {
+    const message = harnessHubError({ harnessHub: bad });
+    assert.equal(typeof message, "string", JSON.stringify(bad));
+    assert.match(message, /^harnessHub in agents\.config\.json/);
+    assert.equal(harnessHubSettings({ harnessHub: bad }).enabled, false, JSON.stringify(bad));
+  }
+  const shipped = loadConfig(join(import.meta.dirname, "..", "agents.config.json"));
+  assert.deepEqual(shipped.harnessHub, { enabled: true });
+  assert.equal(harnessHubError(shipped), undefined);
 });

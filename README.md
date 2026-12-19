@@ -29,6 +29,9 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
 - **Share skills.** Put your instructions in [one folder](skills/) and every agent can load them when a task needs them.
 - **Search your code.** Agents look up files, symbols, callers and meanings in a local index instead of reading whole
   files. One call shows a function with everything that calls it, or what your last edit changed and who still uses it.
+- **Watch your agents work.** The Harness Hub window opens when you prompt an agent and draws your chats and their
+  helpers as a tree you can move around, with each helper's role, steps and answer. See
+  [Harness Hub](docs/agents.md#harness-hub).
 - **See what happened.** Every call is logged, and a dashboard shows who asked whom and how long it took.
 
 ## Install

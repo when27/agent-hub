@@ -38,6 +38,7 @@ const groups = new Set((option("--only") ?? "agents,lock,timeout,nested,mcp").sp
 const timeoutSec = Number(option("--timeout") ?? 300);
 
 process.env.AGENT_HUB_CALLER = "smoke";
+process.env.AGENT_HUB_WINDOW = "0";
 delete process.env.AGENT_HUB_READ_ONLY;
 delete process.env.AGENT_HUB_EDIT_TOKEN;
 const config = loadConfig();

@@ -1,6 +1,7 @@
 // Ask several agents the same question at once, read-only, and collect their answers side by side.
 // Each member is an ordinary read-only askAgent call, so every guard (depth, in-flight cap, read-only
 // inheritance, logging) applies to it unchanged.
+import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { callableAgents, currentDepth } from "./config.js";
 import { HubRefusal, askAgent, helperSkillsPrompt, supportsReadOnly } from "./runner.js";
@@ -37,6 +38,7 @@ export function panelMembers(config, caller, requested) {
  */
 export async function askPanel(config, {
   prompt, agents, skills, cwd, scope, fresh, timeoutSec, pool, reader, caller, activity = {}, onAnswer, signal, ask = askAgent,
+  role, origin,
 } = {}) {
   // A helper the hub started could otherwise fan out into panels of panels, each waiting for slots
   // its parents hold.
@@ -63,6 +65,7 @@ export async function askPanel(config, {
   }
   activity.members = {};
   for (const r of queue) activity.members[r.name] = r.activity = {};
+  const panel = randomUUID();
 
   // Run up to the in-flight cap at once. Other hubs may hold slots too: a member refused only because
   // the machine is busy waits and tries again, within its own time budget.
@@ -78,7 +81,8 @@ export async function askPanel(config, {
         const leftSec = Math.max(1, Math.ceil((budgetMs - (Date.now() - started)) / 1000));
         r.answer = await ask(config, r.name, {
           ...(acceptsSkills(r.name) && { skills }),
-          prompt, cwd, scope, fresh, timeoutSec: leftSec, pool, reader, readOnly: true, activity: r.activity, signal,
+          prompt, cwd, scope, fresh, timeoutSec: leftSec, pool, reader, readOnly: true, activity: r.activity, signal, panel,
+          role, origin,
         });
         break;
       } catch (err) {

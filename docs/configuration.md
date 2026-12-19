@@ -49,6 +49,7 @@ Top level:
 | `sessions` | 20 idle min, 90 min, 12 calls | When conversations rotate (`maxCalls` 0 turns reuse off) |
 | `workers` | on, 10 idle min, 4 workers | Persistent workers per MCP server |
 | `panel.concurrency` | `maxInFlight` | Panel members running at once |
+| `harnessHub` | `{"enabled":true}` in this checkout | The [Harness Hub window](agents.md#harness-hub). Without the setting it is off. A mistake only turns the window off, and `list_agents` says what is wrong. Everything else about the window is chosen in its own settings and kept in `local/harness-hub.json`. |
 
 Environment variables:
 
@@ -66,6 +67,8 @@ Environment variables:
 | `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/`, `local/indexes/` and generated `local/dsh/` route patches somewhere else |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |
+| `AGENT_HUB_WINDOW` | you, tests | `0` turns the [Harness Hub window](agents.md#harness-hub) off for the apps and commands started with it, whatever the setting says |
+| `AGENT_HUB_WINDOW_BROWSER` | you, tests | Full path of the browser to use for the Harness Hub window instead of the one the hub finds. It must accept Chromium's options |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
 | `AGENT_HUB_NODE_ARCHIVE` | you, launchers | Path to a local copy of the official Node.js archive for offline installation. The same SHA-256 check applies |
 | `AGENT_HUB_PAYLOAD_ARCHIVE` | you, `install.ps1` | Path to a local copy of `AgentHub-Windows.tar.gz` from the same release, for offline installation with PowerShell. The same SHA-256 check applies |

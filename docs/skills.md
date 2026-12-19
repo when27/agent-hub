@@ -52,9 +52,9 @@ every recipient, including the paid Gemini reader, so keep them suitable for sha
 
 | Client | Lifecycle registration | When it reads |
 | --- | --- | --- |
-| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart: startup, resume and `compact` each get their own header |
-| [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | SessionStart: startup, resume and `compact` each get their own header |
-| [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart, and PreInvocation after a detected checkpoint (treated as compaction) |
+| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart: startup, resume and `compact` each get their own header. UserPromptSubmit and Stop only report to the [Harness Hub](agents.md#harness-hub) |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | SessionStart: startup, resume and `compact` each get their own header. UserPromptSubmit and Stop only report to the [Harness Hub](agents.md#harness-hub) |
+| [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart, and PreInvocation after a detected checkpoint (treated as compaction). PreInvocation and Stop also report to the [Harness Hub](agents.md#harness-hub) |
 | DeepSeek Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` | Required runtime context refreshed at prompt assembly and request admission |
 | DeepSeek headless and ACP | `~/.dsh/profiles/{headless,acp}/cordis.patch.yml` | Runtime reminders during hub helper calls only |
 

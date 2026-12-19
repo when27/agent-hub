@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { agentStatus, describeEvent, noteEvent, panelStatus, redact, startProgress } from "./progress.js";
+import { agentStatus, describeEvent, maskKeys, noteEvent, panelStatus, redact, startProgress, toolPhrase } from "./progress.js";
 import { lineSplitter } from "./workers.js";
 
 // Event shapes trimmed from real runs of each CLI (December 2026 versions).
@@ -53,6 +53,34 @@ test("progress text is short and masks obvious credentials", () => {
   assert.equal(redact("set OPENAI_API_KEY=sk-abcdefghijklmnop && node x"), "set OPENAI_API_KEY=*** && node x");
   assert.equal(redact("gh auth login --with-token ghp_abcdefghijklmnopqrstuv"), "gh auth login --with-token ***");
   assert.equal(redact("reading src/tokens.js"), "reading src/tokens.js");
+});
+
+test("noteEvent forwards each parsed event to a live window call without letting it break progress", () => {
+  const seen = [];
+  const activity = { live: { event(kind, event) { seen.push([kind, event]); } } };
+  const event = { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test --token abc123secret" } }] } };
+  noteEvent(activity, "claude", event);
+  assert.deepEqual(seen, [["claude", event]]);
+  assert.equal(activity.doing, "running: npm test --token ***");
+
+  const breaking = { live: { event() { throw new Error("window bug"); } } };
+  assert.doesNotThrow(() => noteEvent(breaking, "claude", event));
+  assert.equal(breaking.doing, "running: npm test --token ***");
+  assert.ok(breaking.last);
+});
+
+test("maskKeys leaves prose alone but still masks tokens and URL logins", () => {
+  assert.equal(maskKeys("more tokens than a key=value prose"), "more tokens than a key=value prose");
+  assert.equal(maskKeys("sk-abcdefghijklmnop ghp_abcdefghijklmnopqrstuv AIzaSyABCDEFGHIJKLMNOPQRSTUV"),
+    "*** *** ***");
+  assert.equal(maskKeys("https://user:pw@example.com/a"), "https://example.com/a");
+});
+
+test("toolPhrase covers new helper tool names and multi-file edits", () => {
+  assert.equal(toolPhrase("command_execution", { command: "\"C:\\\\WINDOWS\\\\powershell.exe\" -Command 'npm test'" }), "running: npm test");
+  assert.equal(toolPhrase("list_files", {}), "listing files");
+  assert.equal(toolPhrase("search_code", { query: "needle" }), "searching for needle");
+  assert.equal(toolPhrase("edit", { paths: ["/w/src/a.js", "/w/b.js"] }), "editing src/a.js, w/b.js");
 });
 
 test("status lines for one agent and for a panel", () => {

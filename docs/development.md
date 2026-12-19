@@ -227,6 +227,10 @@ when a check fails.
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
+| `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
+| `src/harness-report.js`, `src/helper-role.js` | Turning hook events into chat reports; the role label of a helper |
+| `bin/harness-hub.js` | Harness Hub process: claims the one window, opens the browser, ends by the closing rules. `npm run window` runs it |
+| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats (`sessions.js`), settings, open harnesses (`harness-watch.js`, `watch.ps1`), browser, focus on Windows (`window.ps1`), and the page in `page/` |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |

@@ -1,0 +1,911 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { createWindowServer } from "./server.js";
+import { readSettings } from "./settings.js";
+
+const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
+const APP_JS = "export const app = 1;\n";
+const APP_CSS = "body { color: #123; }\n";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+async function waitFor(predicate, timeout = 5000, label = "condition") {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = await predicate();
+    if (value) return value;
+    await delay(5);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+function makeFiles(root) {
+  const pageDir = join(root, "page");
+  mkdirSync(pageDir, { recursive: true });
+  writeFileSync(join(pageDir, "index.html"), INDEX);
+  writeFileSync(join(pageDir, "app.js"), APP_JS);
+  writeFileSync(join(pageDir, "style.css"), APP_CSS);
+  writeFileSync(join(pageDir, "app.test.js"), "throw new Error('served test file');\n");
+  const hubRoot = join(root, "hub");
+  mkdirSync(hubRoot, { recursive: true });
+  writeFileSync(join(hubRoot, "package.json"), JSON.stringify({ name: "hub", version: "9.9.9" }));
+  writeFileSync(join(hubRoot, "CHANGELOG.md"), "# Changes\n\n- something\n");
+  return { pageDir, hubRoot };
+}
+
+async function start(t, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), "harness-server-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir, { recursive: true });
+  const files = makeFiles(root);
+  let time = 1_000_000;
+  const hubWindow = createWindowServer({
+    pageDir: files.pageDir,
+    hubRoot: files.hubRoot,
+    stateDir,
+    platform: "win32",
+    now: () => time,
+    checkMs: 0,
+    pingMs: 0,
+    probeMs: 0,
+    sleepJumpMs: 1_000_000_000,
+    openTtlMs: 60,
+    ...options,
+  });
+  const address = await hubWindow.listen();
+  const port = address.port;
+  const base = `http://127.0.0.1:${port}`;
+  t.after(async () => {
+    try { await hubWindow.close(); } catch { /* already closed */ }
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch { /* handle closing */ }
+  });
+  const ctx = {
+    root,
+    stateDir,
+    pageDir: files.pageDir,
+    hubRoot: files.hubRoot,
+    hubWindow,
+    port,
+    base,
+    host: `127.0.0.1:${port}`,
+    now: () => time,
+    advance: (ms) => { time += ms; },
+    setTime: (value) => { time = value; },
+    check: () => hubWindow.check(),
+  };
+  return ctx;
+}
+
+async function withCookie(t, options = {}) {
+  const ctx = await start(t, options);
+  const code = ctx.hubWindow.armOpen();
+  const response = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: new URLSearchParams({ code }).toString(),
+  });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  ctx.cookie = cookie;
+  ctx.viewToken = cookie.slice("ah_view=".length);
+  return ctx;
+}
+
+function rawRequest(port, { method = "GET", path = "/", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+      }));
+    });
+    req.on("error", reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+function openStream(t, port, viewToken) {
+  const lines = [];
+  let response;
+  const ready = new Promise((resolve) => { response = resolve; });
+  const req = http.request({
+    host: "127.0.0.1", port, method: "GET", path: "/stream",
+    headers: { Host: `127.0.0.1:${port}`, Cookie: `ah_view=${viewToken}` },
+  }, (res) => {
+    response(res);
+    res.setEncoding("utf8");
+    let buffer = "";
+    res.on("data", (chunk) => {
+      buffer += chunk;
+      let at;
+      while ((at = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+        if (!line) continue;
+        try { lines.push(JSON.parse(line)); } catch { /* not our line */ }
+      }
+    });
+    res.on("error", () => {});
+  });
+  req.on("error", () => {});
+  req.end();
+  const close = () => { try { req.destroy(); } catch { /* gone */ } };
+  t.after(close);
+  return {
+    lines,
+    ready,
+    close,
+    async waitFor(predicate, timeout = 5000) {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        const found = lines.find(predicate);
+        if (found !== undefined) return found;
+        await delay(5);
+      }
+      throw new Error("timed out waiting for a stream line; got " + JSON.stringify(lines));
+    },
+  };
+}
+
+async function feed(ctx, calls, extra = {}) {
+  const response = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+    body: JSON.stringify({ v: 2, hub: "hub-1", pid: process.pid, calls, ...extra }),
+  });
+  const text = await response.text();
+  let json;
+  try { json = JSON.parse(text); } catch { /* empty body */ }
+  return { status: response.status, json, text };
+}
+
+async function report(ctx, session, extra = {}) {
+  const response = await fetch(`${ctx.base}/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+    body: JSON.stringify({ v: 2, session, ...extra }),
+  });
+  const text = await response.text();
+  let json;
+  try { json = JSON.parse(text); } catch { /* empty body */ }
+  return { status: response.status, json, text };
+}
+
+function pageHeaders(ctx, extra = {}) {
+  return { "Content-Type": "application/json", Cookie: ctx.cookie, Origin: ctx.base, ...extra };
+}
+
+test("every response has the security headers; wrong Host and unknown routes are refused", async (t) => {
+  const ctx = await start(t);
+  const badHost = await rawRequest(ctx.port, { headers: { Host: `localhost:${ctx.port}` } });
+  assert.equal(badHost.status, 403);
+  assert.equal(badHost.headers["cache-control"], "no-store");
+  assert.equal(badHost.headers["x-content-type-options"], "nosniff");
+  assert.equal(badHost.headers["referrer-policy"], "no-referrer");
+  assert.equal(badHost.headers["content-security-policy"], CSP);
+  assert.equal(badHost.headers["access-control-allow-origin"], undefined);
+
+  const root = await fetch(`${ctx.base}/`);
+  assert.equal(root.status, 403);
+  assert.equal(root.headers.get("cache-control"), "no-store");
+  assert.equal(root.headers.get("content-security-policy"), CSP);
+  assert.equal((await fetch(`${ctx.base}/unknown`)).status, 404);
+  assert.equal((await fetch(`${ctx.base}/open`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/stream`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/window`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/settings`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/clear`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/changelog`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/feed`, { method: "GET" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/session`, { method: "GET" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/show`, { method: "GET" })).status, 403);
+  const wrongMethod = await rawRequest(ctx.port, { method: "PUT", path: "/", headers: { Host: ctx.host } });
+  assert.equal(wrongMethod.status, 403);
+});
+
+test("open codes work once, expire, need the local page origin, and page files come from memory", async (t) => {
+  const ctx = await start(t);
+  const code = ctx.hubWindow.armOpen();
+  assert.match(code, /^[0-9a-f]{32}$/);
+  const wrongOrigin = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "http://evil.example" },
+    body: `code=${code}`,
+  });
+  assert.equal(wrongOrigin.status, 403);
+  const wrongCode = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: "code=deadbeef",
+  });
+  assert.equal(wrongCode.status, 403);
+  const tooBig = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: `code=${code}&pad=${"x".repeat(3000)}`,
+  });
+  assert.equal(tooBig.status, 413);
+
+  const ok = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: `code=${code}`,
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), INDEX);
+  const setCookie = ok.headers.get("set-cookie");
+  assert.match(setCookie, /^ah_view=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/$/);
+  const cookie = setCookie.split(";")[0];
+  const again = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: `code=${code}`,
+  });
+  assert.equal(again.status, 403);
+  const lateCode = ctx.hubWindow.armOpen();
+  ctx.advance(61);
+  const expired = await fetch(`${ctx.base}/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "null" },
+    body: `code=${lateCode}`,
+  });
+  assert.equal(expired.status, 403);
+
+  const page = await fetch(`${ctx.base}/`, { headers: { Cookie: cookie } });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(await page.text(), INDEX);
+  assert.equal((await fetch(`${ctx.base}/`, { headers: { Cookie: `ah_view=${ctx.hubWindow.hubToken}` } })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/`)).status, 403);
+
+  const js = await fetch(`${ctx.base}/page/app.js`, { headers: { Cookie: cookie } });
+  assert.equal(js.status, 200);
+  assert.equal(js.headers.get("content-type"), "text/javascript; charset=utf-8");
+  assert.equal(await js.text(), APP_JS);
+  const css = await fetch(`${ctx.base}/page/style.css`, { headers: { Cookie: cookie } });
+  assert.equal(css.status, 200);
+  assert.equal(css.headers.get("content-type"), "text/css; charset=utf-8");
+  assert.equal(await css.text(), APP_CSS);
+  assert.equal((await fetch(`${ctx.base}/page/app.test.js`, { headers: { Cookie: cookie } })).status, 404);
+  assert.equal((await fetch(`${ctx.base}/page/../../package.json`, { headers: { Cookie: cookie } })).status, 404);
+  assert.equal((await fetch(`${ctx.base}/page/none.js`, { headers: { Cookie: cookie } })).status, 404);
+  assert.equal((await fetch(`${ctx.base}/page/app.js`)).status, 403);
+
+  const changelog = await (await fetch(`${ctx.base}/changelog`, { headers: { Cookie: cookie } })).json();
+  assert.deepEqual(changelog, { version: "9.9.9", markdown: "# Changes\n\n- something\n" });
+
+  // Files on disk changing later do not change what this window serves.
+  writeFileSync(join(ctx.pageDir, "app.js"), "export const app = 2;\n");
+  writeFileSync(join(ctx.pageDir, "new.js"), "export const added = 1;\n");
+  assert.equal(await (await fetch(`${ctx.base}/page/app.js`, { headers: { Cookie: cookie } })).text(), APP_JS);
+  assert.equal((await fetch(`${ctx.base}/page/new.js`, { headers: { Cookie: cookie } })).status, 404);
+});
+
+test("missing package.json and CHANGELOG.md give empty changelog text", async (t) => {
+  const emptyRoot = mkdtempSync(join(tmpdir(), "harness-empty-hub-"));
+  t.after(() => rmSync(emptyRoot, { recursive: true, force: true }));
+  const ctx = await withCookie(t, { hubRoot: emptyRoot });
+  const changelog = await (await fetch(`${ctx.base}/changelog`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.deepEqual(changelog, { version: "", markdown: "" });
+});
+
+test("hub and page tokens are never accepted in place of each other", async (t) => {
+  const ctx = await withCookie(t);
+  const feedWithViewToken = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.viewToken}` },
+    body: JSON.stringify({ v: 2, hub: "h", pid: process.pid, calls: [] }),
+  });
+  assert.equal(feedWithViewToken.status, 403);
+  const feedWithOrigin = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.hubWindow.hubToken}`, Origin: "http://127.0.0.1" },
+    body: JSON.stringify({ v: 2, hub: "h", pid: process.pid, calls: [] }),
+  });
+  assert.equal(feedWithOrigin.status, 403);
+  const feedNoAuth = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ v: 2, hub: "h", pid: process.pid, calls: [] }),
+  });
+  assert.equal(feedNoAuth.status, 403);
+  for (const path of ["/settings", "/clear", "/window"]) {
+    const response = await fetch(`${ctx.base}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: `ah_view=${ctx.hubWindow.hubToken}`, Origin: ctx.base },
+      body: "{}",
+    });
+    assert.equal(response.status, 403, path);
+  }
+  const badOrigin = await fetch(`${ctx.base}/window`, {
+    method: "POST",
+    headers: pageHeaders(ctx, { Origin: "http://evil.example" }),
+    body: JSON.stringify({ bounds: { x: 1, y: 2, w: 800, h: 600 } }),
+  });
+  assert.equal(badOrigin.status, 403);
+  const streamWithHubCookie = await rawRequest(ctx.port, {
+    headers: { Host: ctx.host, Cookie: `ah_view=${ctx.hubWindow.hubToken}` }, path: "/stream",
+  });
+  assert.equal(streamWithHubCookie.status, 403);
+});
+
+test("stream hello and snapshots; feed v2 calls match chats; origin and transcript stay out of the page", async (t) => {
+  const ctx = await withCookie(t);
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const hello = await stream.waitFor((line) => line.type === "hello");
+  assert.deepEqual(hello, {
+    type: "hello",
+    v: 2,
+    version: "9.9.9",
+    platform: "win32",
+    settings: {
+      open: "prompt", reopen: "new-chat", theme: "system", show: "task",
+      closeWithHarnesses: true, alwaysOnTop: false, minimap: true,
+    },
+    canPin: true,
+  });
+  assert.deepEqual(await stream.waitFor((line) => line.type === "harnesses"), { type: "harnesses", open: null });
+
+  const reportResponse = await report(ctx, {
+    harness: "claude", id: "s1", event: "prompt", pid: 100, folder: "C:\\work\\alpha",
+    model: "claude-sonnet", effort: "high", prompt: "hello", transcript: "/tmp/t.jsonl", at: 900_000,
+  });
+  assert.deepEqual([reportResponse.status, reportResponse.json], [200, { ok: true }]);
+  const sessionLine = await stream.waitFor((line) => line.type === "session" && line.session.key === "claude:s1");
+  assert.equal(sessionLine.session.title, "Claude Code");
+  assert.equal(sessionLine.session.folder, "work/alpha");
+  assert.equal(Object.hasOwn(sessionLine.session, "transcript"), false);
+  assert.equal(sessionLine.session.status, "working");
+
+  const info = {
+    caller: "claude", agent: "codex", title: "OpenAI Codex", model: null, effort: "high",
+    readOnly: true, folder: "work/alpha", parent: null, panel: null, started: 100,
+    resumed: false, prompt: "question", role: "auditor",
+    origin: { harness: "claude", id: "s1", pid: 100 },
+  };
+  let response = await feed(ctx, [
+    { id: "call-a", reset: true, info, doing: "reading src/a.js", items: [{ key: "t1", kind: "text", text: "first" }] },
+    { id: "call-b", reset: true, info: { ...info, origin: { harness: "claude", id: "s1", pid: 100 } } },
+  ]);
+  assert.deepEqual([response.status, response.json], [200, { ok: true }]);
+  const changeA = await stream.waitFor((line) => line.type === "change" && line.change.id === "call-a");
+  assert.equal(changeA.change.info.session, "claude:s1");
+  assert.equal(changeA.change.info.role, "auditor");
+  assert.equal(Object.hasOwn(changeA.change.info, "origin"), false);
+  assert.equal(changeA.change.doing, "reading src/a.js");
+  assert.equal(changeA.change.items[0].text, "first");
+
+  response = await feed(ctx, [
+    { id: "call-a", doing: "next", items: [{ key: "t1", kind: "text", text: " more", append: true }] },
+  ]);
+  assert.equal(response.status, 200);
+  const delta = await stream.waitFor((line) => line.type === "change" && line.change.id === "call-a" && !line.change.reset);
+  assert.equal(delta.change.doing, "next");
+  assert.equal(delta.change.items[0].append, true);
+
+  const unknown = await feed(ctx, [{ id: "nope", doing: "x" }]);
+  assert.deepEqual([unknown.status, unknown.json], [409, { resync: true }]);
+  assert.equal((await feed(ctx, [{ id: "nope", reset: true }])).status, 200);
+
+  const oldVersion = await feed(ctx, [], { v: 1 });
+  assert.deepEqual([oldVersion.status, oldVersion.json], [410, { exiting: true }]);
+  const malformed = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+    body: "{",
+  });
+  assert.equal(malformed.status, 400);
+  const wrongType = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain", Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+    body: "{}",
+  });
+  assert.equal(wrongType.status, 400);
+  assert.equal((await feed(ctx, [], { hub: "", pid: 1 })).status, 400);
+  assert.equal((await feed(ctx, [{ id: "call-a", end: { status: "weird" } }])).status, 400);
+  assert.equal((await feed(ctx, [])).status, 200);
+  const huge = await fetch(`${ctx.base}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+    body: JSON.stringify({ v: 2, hub: "h", pid: process.pid, calls: [], padding: "x".repeat(8 * 1024 * 1024) }),
+  });
+  assert.equal(huge.status, 413);
+
+  const ids = stream.lines.filter((line) => ["hello", "synced"].includes(line.type)).map((line) => line.type);
+  assert.deepEqual(ids, ["hello", "synced"]);
+  // On a new stream the session snapshot comes first, then the call snapshots.
+  const second = openStream(t, ctx.port, ctx.viewToken);
+  await second.waitFor((line) => line.type === "hello");
+  const kinds = second.lines.map((line) => line.type);
+  assert.ok(kinds.indexOf("session") < kinds.indexOf("change"));
+  const snap = second.lines.find((line) => line.type === "change" && line.change.id === "call-a");
+  assert.equal(snap.change.info.session, "claude:s1");
+  assert.equal(Object.hasOwn(snap.change.info, "origin"), false);
+  const sessionSnapshot = second.lines.find((line) => line.type === "session").session;
+  assert.equal(Object.hasOwn(sessionSnapshot, "transcript"), false);
+});
+
+test("session route validates and reports, takes over the implicit chat, and moves calls before session-gone", async (t) => {
+  const ctx = await withCookie(t);
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+
+  const info = { caller: "terminal", folder: "C:\\work\\alpha", started: 1_000_000, origin: { harness: "claude", pid: 100 } };
+  await feed(ctx, [{ id: "call-1", reset: true, info }]);
+  const implicit = await stream.waitFor((line) => line.type === "change" && line.change.id === "call-1");
+  const implicitKey = implicit.change.info.session;
+  assert.match(implicitKey, /^claude:/);
+
+  assert.equal((await report(ctx, { harness: "claude", id: "s1", event: "prompt", pid: 100 })).status, 200);
+  const moveLine = await stream.waitFor((line) => line.type === "change" && line.change.id === "call-1" && line.change.info.session === "claude:s1");
+  const goneLine = await stream.waitFor((line) => line.type === "session-gone" && line.key === implicitKey);
+  assert.ok(stream.lines.indexOf(moveLine) < stream.lines.indexOf(goneLine), "move before session-gone");
+
+  const bad = await report(ctx, { harness: "nope", id: "x", event: "prompt" });
+  assert.equal(bad.status, 400);
+  assert.equal((await report(ctx, { harness: "claude", id: "s1", event: "prompt" }, { v: 1 })).status, 410);
+  const tooBig = await fetch(`${ctx.base}/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+    body: JSON.stringify({ v: 2, session: { harness: "claude", id: "s1", event: "prompt" }, padding: "x".repeat(70 * 1024) }),
+  });
+  assert.equal(tooBig.status, 413);
+
+  // A stop report probes the transcript once and updates model and effort.
+  const probed = [];
+  const ctx2 = await withCookie(t, {
+    readModel: (path) => { probed.push(path); return { model: "claude-opus", effort: "high" }; },
+    transcriptMtime: () => 42,
+  });
+  await report(ctx2, { harness: "claude", id: "s2", event: "prompt", pid: 101, transcript: "/tmp/s2.jsonl", at: 1 });
+  const stop = await report(ctx2, { harness: "claude", id: "s2", event: "stop", pid: 101, at: 2 });
+  assert.equal(stop.status, 200);
+  assert.deepEqual(probed, ["/tmp/s2.jsonl"]);
+  const s2 = ctx2.hubWindow.sessions().find((session) => session.key === "claude:s2");
+  assert.equal(s2.model, "claude-opus");
+  assert.equal(s2.effort, "high");
+});
+
+test("settings are validated, saved, applied, broadcast, and alwaysOnTop is announced", async (t) => {
+  const seen = [];
+  const ctx = await withCookie(t, { onSettings: (next, change, previous) => seen.push({ next, change, previous }) });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+
+  const invalid = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ theme: "pink" }),
+  });
+  assert.equal(invalid.status, 400);
+  assert.ok((await invalid.json()).error);
+  const unknown = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ command: "x" }),
+  });
+  assert.equal(unknown.status, 400);
+  assert.ok((await unknown.json()).error);
+  const tooBig = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ theme: "dark", pad: "x".repeat(3000) }),
+  });
+  assert.equal(tooBig.status, 413);
+  assert.equal((await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx, { Origin: "http://evil.example" }), body: JSON.stringify({ theme: "dark" }),
+  })).status, 403);
+
+  const response = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ theme: "dark", alwaysOnTop: true }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.settings.theme, "dark");
+  assert.equal(body.settings.alwaysOnTop, true);
+  assert.equal(readSettings(ctx.stateDir).theme, "dark");
+  assert.equal(ctx.hubWindow.settings().alwaysOnTop, true);
+  const broadcast = await stream.waitFor((line) => line.type === "settings");
+  assert.equal(broadcast.settings.theme, "dark");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].previous.alwaysOnTop, false);
+  assert.equal(seen[0].next.alwaysOnTop, true);
+  assert.deepEqual(seen[0].change, { theme: "dark", alwaysOnTop: true });
+});
+
+test("window bounds, clear, and show routes behave and broadcast", async (t) => {
+  const boundsSeen = [];
+  let shown = 0;
+  const ctx = await withCookie(t, { onBounds: (bounds) => boundsSeen.push(bounds), onShow: () => { shown += 1; } });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+
+  const badBounds = await fetch(`${ctx.base}/window`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ bounds: { x: 1, y: 2, w: "wide", h: 4 } }),
+  });
+  assert.equal(badBounds.status, 400);
+  const tooBig = await fetch(`${ctx.base}/window`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ bounds: { x: 1, y: 2, w: 3, h: 4 }, pad: "x".repeat(3000) }),
+  });
+  assert.equal(tooBig.status, 413);
+  const okBounds = await fetch(`${ctx.base}/window`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ bounds: { x: 10, y: 20, w: 1180, h: 760 } }),
+  });
+  assert.equal(okBounds.status, 200);
+  assert.deepEqual(boundsSeen, [{ x: 10, y: 20, w: 1180, h: 760 }]);
+  assert.deepEqual(ctx.hubWindow.bounds(), { x: 10, y: 20, w: 1180, h: 760 });
+
+  const showResponse = await fetch(`${ctx.base}/show`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ctx.hubWindow.hubToken}` },
+  });
+  assert.equal(showResponse.status, 200);
+  assert.equal(shown, 1);
+
+  // Calls: grandparent -> parent -> running child, plus an unrelated finished call.
+  const origin = { harness: "claude", id: "s1", pid: 100 };
+  await feed(ctx, [
+    { id: "grand", reset: true, info: { origin, started: 1 }, end: { status: "done", at: 2 } },
+    { id: "parent", reset: true, info: { origin, parent: "grand", started: 3 }, end: { status: "done", at: 4 } },
+    { id: "running", reset: true, info: { origin, parent: "parent", started: 5 } },
+    { id: "unrelated", reset: true, info: { origin, started: 6 }, end: { status: "done", at: 7 } },
+  ]);
+  const cleared = await fetch(`${ctx.base}/clear`, {
+    method: "POST", headers: pageHeaders(ctx), body: "{}",
+  });
+  assert.equal(cleared.status, 200);
+  const dropped = await stream.waitFor((line) => line.type === "drop");
+  assert.deepEqual(dropped.ids, ["unrelated"]);
+  const snapshot = openStream(t, ctx.port, ctx.viewToken);
+  await snapshot.waitFor((line) => line.type === "hello");
+  const ids = snapshot.lines.filter((line) => line.type === "change").map((line) => line.change.id);
+  assert.deepEqual([...ids].sort(), ["grand", "parent", "running"]);
+});
+
+test("server enforces text, item, hub and signature limits", async (t) => {
+  const ctx = await withCookie(t);
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  await feed(ctx, [{
+    id: "big",
+    reset: true,
+    info: { prompt: "p".repeat(25000), folder: "f".repeat(200), caller: "c".repeat(200) },
+    doing: "d".repeat(300),
+    items: [{ key: "k".repeat(100), kind: "text", text: "t".repeat(20000), detail: "x".repeat(1000) }],
+  }]);
+  const change = await stream.waitFor((line) => line.type === "change" && line.change.id === "big");
+  assert.equal(change.change.info.prompt.length, 20000);
+  assert.ok(change.change.info.prompt.endsWith("…"));
+  assert.equal(change.change.info.folder.length, 120);
+  assert.equal(change.change.info.caller.length, 64);
+  assert.equal(change.change.doing.length, 120);
+  const big = change.change.items[0];
+  assert.equal(big.key.length, 64);
+  assert.equal(big.text.length, 16000);
+  assert.equal(big.detail.length, 500);
+  assert.ok(big.text.endsWith("…"));
+
+  await feed(ctx, [{
+    id: "big",
+    items: Array.from({ length: 401 }, (_, index) => ({ key: `n${index}`, kind: "text", text: "x" })),
+  }]);
+  const later = openStream(t, ctx.port, ctx.viewToken);
+  const laterChange = await later.waitFor((line) => line.type === "change" && line.change.id === "big");
+  assert.equal(laterChange.change.items.length, 400);
+  assert.equal(laterChange.change.items[0].key, "n1");
+
+  const ctx2 = await withCookie(t);
+  const calls = Array.from({ length: 81 }, (_, index) => ({
+    id: `c${index}`, reset: true, end: { status: "done", at: index },
+  }));
+  const response = await feed(ctx2, calls);
+  assert.equal(response.status, 200);
+  const snapshot = openStream(t, ctx2.port, ctx2.viewToken);
+  await snapshot.waitFor((line) => line.type === "change" && line.change.id === "c80");
+  const kept = snapshot.lines.filter((line) => line.type === "change").map((line) => line.change.id);
+  assert.equal(kept.length, 80);
+  assert.equal(kept.includes("c0"), false);
+  assert.equal(kept.at(-1), "c80");
+});
+
+test("a hub whose pid died or went quiet has its calls stopped, and a later record revives them", async (t) => {
+  let alive = true;
+  const ctx = await withCookie(t, { isAlive: (pid) => (pid === 111 ? alive : true), feedStaleMs: 100 });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }], { hub: "hubA", pid: 111 });
+  await stream.waitFor((line) => line.type === "change" && line.change.id === "c1");
+  alive = false;
+  ctx.check();
+  const stopped = await stream.waitFor((line) => line.type === "change" && line.change.end?.status === "stopped");
+  assert.equal(stopped.change.id, "c1");
+  assert.equal(ctx.hubWindow.runningCount(), 0);
+
+  await feed(ctx, [{ id: "c1", doing: "back" }], { hub: "hubB", pid: process.pid });
+  const revived = await stream.waitFor((line) => line.type === "change" && line.change.id === "c1" && line.change.doing === "back");
+  assert.equal(Object.hasOwn(revived.change, "end"), false);
+  assert.equal(ctx.hubWindow.runningCount(), 1);
+  await feed(ctx, [{ id: "c1", end: { status: "done", at: 3, answer: "ok" } }], { hub: "hubB", pid: process.pid });
+  assert.equal(ctx.hubWindow.runningCount(), 0);
+
+  const quiet = await withCookie(t, { isAlive: () => true, feedStaleMs: 60 });
+  await feed(quiet, [{ id: "q1", reset: true, info: { origin: { harness: "claude", id: "s2", pid: 100 } } }], { hub: "quiet", pid: 222 });
+  assert.equal(quiet.hubWindow.runningCount(), 1);
+  quiet.advance(61);
+  quiet.check();
+  assert.equal(quiet.hubWindow.runningCount(), 0);
+  const heartbeat = await feed(quiet, [], { hub: "quiet", pid: 222 });
+  assert.deepEqual([heartbeat.status, heartbeat.json], [409, { resync: true }]);
+  await feed(quiet, [{ id: "q1", reset: true, info: { origin: { harness: "claude", id: "s2", pid: 100 } } }], { hub: "quiet", pid: 222 });
+  assert.equal((await feed(quiet, [], { hub: "quiet", pid: 222 })).status, 200);
+});
+
+test("the user closing the window ends it after three seconds without a stream, even while calls run", async (t) => {
+  const reasons = [];
+  let exited = 0;
+  const ctx = await withCookie(t, {
+    onExitRequest: (reason) => { reasons.push(reason); return true; },
+    onExit: () => { exited += 1; },
+  });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }]);
+  assert.equal(ctx.hubWindow.runningCount(), 1);
+  stream.close();
+  await waitFor(() => ctx.hubWindow.streamCount() === 0, 3000, "the stream to close");
+  ctx.advance(2999);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, [], "not before three seconds");
+  ctx.advance(2);
+  ctx.check();
+  await waitFor(() => exited === 1, 2000, "the exit callback");
+  assert.deepEqual(reasons, ["window-closed"]);
+  assert.equal(ctx.hubWindow.exiting(), true);
+  const late = await feed(ctx, []);
+  assert.deepEqual([late.status, late.json], [410, { exiting: true }]);
+});
+
+test("a stream that reconnects within three seconds keeps the window open; a browser exit is not a close while connected", async (t) => {
+  const reasons = [];
+  const ctx = await withCookie(t, {
+    onExitRequest: (reason) => { reasons.push(reason); return true; },
+  });
+  const first = openStream(t, ctx.port, ctx.viewToken);
+  await first.waitFor((line) => line.type === "hello");
+  first.close();
+  await waitFor(() => ctx.hubWindow.streamCount() === 0, 3000, "the first stream to close");
+  ctx.advance(1000);
+  ctx.check();
+  const second = openStream(t, ctx.port, ctx.viewToken);
+  await second.waitFor((line) => line.type === "hello");
+  ctx.advance(5000);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, [], "the reconnected stream cancelled the close");
+
+  ctx.hubWindow.noteBrowserExited();
+  await delay(10);
+  assert.deepEqual(reasons, [], "the browser gone is ignored while a stream is connected");
+  second.close();
+  await waitFor(() => ctx.hubWindow.streamCount() === 0, 3000, "the second stream to close");
+  ctx.advance(3001);
+  ctx.check();
+  await waitFor(() => reasons.includes("window-closed"), 2000, "the window close after the stream ended");
+});
+
+test("the browser exiting with no stream closes at once, and a refused exit is tried again", async (t) => {
+  let attempts = 0;
+  const reasons = [];
+  let exited = 0;
+  const ctx = await withCookie(t, {
+    onExitRequest: (reason) => { attempts += 1; reasons.push(reason); return attempts > 1; },
+    onExit: () => { exited += 1; },
+  });
+  ctx.hubWindow.noteBrowserExited();
+  await waitFor(() => attempts === 1, 2000, "the first exit request");
+  await delay(10);
+  assert.equal(exited, 0, "refused the first time");
+  ctx.check();
+  await waitFor(() => exited === 1, 2000, "the retried exit");
+  assert.deepEqual(reasons, ["window-closed", "window-closed"]);
+});
+
+test("closeWithHarnesses closes ten seconds after the last harness, call and working chat are gone", async (t) => {
+  const reasons = [];
+  const ctx = await withCookie(t, {
+    harnessQuietMs: 100,
+    onExitRequest: (reason) => { reasons.push(reason); return true; },
+  });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  // The watcher does not know the state yet.
+  ctx.advance(5000);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, []);
+  ctx.hubWindow.setHarnesses(["claude"]);
+  await stream.waitFor((line) => line.type === "harnesses" && Array.isArray(line.open) && line.open.includes("claude"));
+  ctx.hubWindow.setHarnesses([]);
+  await stream.waitFor((line) => line.type === "harnesses" && Array.isArray(line.open) && line.open.length === 0);
+
+  // A running call keeps it open.
+  await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }]);
+  ctx.advance(1000);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, []);
+  await feed(ctx, [{ id: "c1", end: { status: "done", at: 1 } }]);
+  ctx.advance(100);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, [], "the ten second wait starts now");
+  ctx.advance(101);
+  ctx.check();
+  await waitFor(() => reasons.includes("harnesses"), 2000, "the harness close");
+  assert.deepEqual(reasons, ["harnesses"]);
+
+  // With the setting off it stays open, and without seeing an open harness it also does not close.
+  const off = await withCookie(t, {
+    harnessQuietMs: 10,
+    onExitRequest: (reason) => { reasons.push(`off:${reason}`); return true; },
+  });
+  await fetch(`${off.base}/settings`, {
+    method: "POST", headers: pageHeaders(off), body: JSON.stringify({ closeWithHarnesses: false }),
+  });
+  off.hubWindow.setHarnesses(["claude"]);
+  off.hubWindow.setHarnesses([]);
+  off.advance(1000);
+  off.check();
+  await delay(10);
+  assert.equal(reasons.some((r) => r.startsWith("off:")), false);
+
+  const never = await withCookie(t, {
+    harnessQuietMs: 10,
+    onExitRequest: (reason) => { reasons.push(`never:${reason}`); return true; },
+  });
+  never.hubWindow.setHarnesses([]);
+  never.advance(1000);
+  never.check();
+  await delay(10);
+  assert.equal(reasons.some((r) => r.startsWith("never:")), false, "it never saw a harness");
+});
+
+test("four hours without anyone sending anything closes when the watcher is unknown or never saw a harness", async (t) => {
+  const reasons = [];
+  const ctx = await withCookie(t, {
+    quietMs: 1000,
+    onExitRequest: (reason) => { reasons.push(reason); return true; },
+  });
+  ctx.advance(1000);
+  ctx.check();
+  await waitFor(() => reasons.includes("quiet"), 2000, "the quiet close");
+
+  const seen = [];
+  const seenCtx = await withCookie(t, {
+    quietMs: 1000,
+    onExitRequest: (reason) => { seen.push(reason); return true; },
+  });
+  seenCtx.hubWindow.setHarnesses(["claude"]);
+  seenCtx.advance(5000);
+  seenCtx.check();
+  await delay(10);
+  assert.deepEqual(seen, [], "an open harness that is watched keeps the window open");
+  seenCtx.hubWindow.setHarnesses(null);
+  seenCtx.check();
+  await waitFor(() => seen.includes("quiet"), 2000, "the quiet close once nobody can tell");
+});
+
+test("sleep jumps restart the waiting times instead of closing or making hubs stale", async (t) => {
+  const reasons = [];
+  const ctx = await withCookie(t, {
+    sleepJumpMs: 100_000,
+    windowCloseMs: 50,
+    feedStaleMs: 100,
+    isAlive: () => true,
+    onExitRequest: (reason) => { reasons.push(reason); return true; },
+  });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }]);
+
+  ctx.advance(3_600_000);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, [], "the jumped wait does not close the window");
+  assert.equal(ctx.hubWindow.runningCount(), 1, "the slept hub is not stale immediately");
+  ctx.advance(150);
+  ctx.check();
+  assert.equal(ctx.hubWindow.runningCount(), 0, "after a normal wait past nine seconds and the hub timeout it is stopped");
+
+  await feed(ctx, [{ id: "c2", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }]);
+  stream.close();
+  await waitFor(() => ctx.hubWindow.streamCount() === 0, 3000, "the stream to close");
+  const closedAt = ctx.now();
+  ctx.advance(3_600_000);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, [], "a sleep during the three second wait restarts it");
+  ctx.setTime(closedAt + 3_600_000 + 60);
+  ctx.check();
+  await waitFor(() => reasons.includes("window-closed"), 2000, "the stream wait after wake");
+});
+
+test("model probing runs while working and once at stop", async (t) => {
+  let model = "first-model";
+  let calls = 0;
+  const ctx = await withCookie(t, {
+    probeMs: 5000,
+    isAlive: () => true,
+    readModel: () => { calls += 1; return { model, effort: "high" }; },
+    transcriptMtime: () => 77,
+  });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  await report(ctx, {
+    harness: "claude", id: "s1", event: "prompt", pid: 100, transcript: "/tmp/probe.jsonl", at: 1,
+  });
+  ctx.check();
+  const first = await stream.waitFor((line) => line.type === "session" && line.session.model === "first-model");
+  assert.equal(first.session.effort, "high");
+  assert.equal(calls, 1);
+
+  model = "second-model";
+  ctx.advance(1000);
+  ctx.check();
+  await delay(10);
+  assert.equal(calls, 1, "not probed again before five seconds");
+  ctx.advance(5000);
+  ctx.check();
+  const second = await stream.waitFor((line) => line.type === "session" && line.session.model === "second-model");
+  assert.equal(second.session.status, "working");
+  assert.equal(calls, 2);
+
+  model = "stop-model";
+  await report(ctx, { harness: "claude", id: "s1", event: "stop", pid: 100, at: 2 });
+  assert.equal(calls, 3, "probed once at stop");
+  assert.equal(ctx.hubWindow.sessions()[0].model, "stop-model");
+});
+
+test("process gone closes the chat and clears a hub's calls on a stale heartbeat", async (t) => {
+  let alive = true;
+  const ctx = await withCookie(t, { isAlive: (pid) => (pid === 500 ? alive : true) });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  await report(ctx, { harness: "claude", id: "s1", event: "prompt", pid: 500, at: 1 });
+  await stream.waitFor((line) => line.type === "session" && line.session.status === "working");
+  alive = false;
+  ctx.check();
+  const closed = await stream.waitFor((line) => line.type === "session" && line.session.status === "closed");
+  assert.equal(closed.session.key, "claude:s1");
+});
+
+test("a request still arriving when the window closes is refused instead of getting lost", async (t) => {
+  const ctx = await withCookie(t);
+  await feed(ctx, [{ id: "before", reset: true }]);
+  const body = JSON.stringify({ v: 2, hub: "hub-1", pid: process.pid, calls: [{ id: "late", reset: true }] });
+  const response = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1", port: ctx.port, method: "POST", path: "/feed",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${ctx.hubWindow.hubToken}`,
+        "Content-Length": Buffer.byteLength(body),
+      },
+    }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    });
+    req.on("error", reject);
+    req.write(body.slice(0, 20));
+    setTimeout(() => {
+      ctx.hubWindow.markExiting();
+      req.end(body.slice(20));
+    }, 30);
+  });
+  assert.equal(response, 410);
+  assert.equal(ctx.hubWindow.runningCount(), 1, "only the earlier call exists, the late one was not taken");
+});

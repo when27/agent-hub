@@ -567,4 +567,77 @@ describe("askGemini", () => {
     assert.equal(reservations.length, 0);
     assert.equal(fetchCalls, 0);
   });
+
+  it("reports each tool call to onStep with running then done or failed, and keeps going if it throws", async () => {
+    const { budget } = createBudgetTracker();
+    const steps = [];
+    const responses = [
+      makeJsonResponse({
+        candidates: [{
+          content: {
+            role: "model",
+            parts: [
+              { functionCall: { id: "c1", name: "list_files", args: {} } },
+              { functionCall: { id: "c2", name: "read_file", args: { path: "alpha.txt", startLine: 1, endLine: 1 } } },
+              { functionCall: { id: "c3", name: "not_a_tool", args: { x: 1 } } },
+            ],
+          },
+        }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+      }),
+      makeJsonResponse({
+        candidates: [{ content: { role: "model", parts: [{ text: "done step testing" }] } }],
+        usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 5 },
+      }),
+    ];
+    const result = await askGemini({
+      cwd: tmpDir,
+      prompt: "inspect files",
+      model: "gemini-3.1-flash-lite",
+      apiKey: DUMMY_KEY,
+      budget,
+      fetchImpl: async () => responses.shift(),
+      onStep(step) { steps.push(step); },
+    });
+    assert.equal(result.text, "done step testing");
+    assert.deepEqual(steps.map((step) => [step.name, step.state]), [
+      ["list_files", "running"], ["list_files", "done"],
+      ["read_file", "running"], ["read_file", "done"],
+      ["not_a_tool", "running"], ["not_a_tool", "failed"],
+    ]);
+    assert.deepEqual(steps[0].args, {});
+    assert.deepEqual(steps[2].args, { path: "alpha.txt", startLine: 1, endLine: 1 });
+    assert.equal(steps[5].detail, "Unknown tool");
+    assert.equal(typeof steps[1].detail, "string");
+    assert.ok(steps[1].detail.length > 0);
+
+    // A callback that throws must never change the answer or the tool results sent to the model.
+    const { budget: secondBudget, reservations } = createBudgetTracker();
+    const seen = [];
+    const throwing = await askGemini({
+      cwd: tmpDir,
+      prompt: "still works",
+      model: "gemini-3.1-flash-lite",
+      apiKey: DUMMY_KEY,
+      budget: secondBudget,
+      fetchImpl: async (_url, init) => {
+        seen.push(JSON.parse(init.body));
+        return makeJsonResponse({
+          candidates: [{ content: { role: "model", parts: [{ text: "answer" }] } }],
+        });
+      },
+      onStep() { throw new Error("hook failure"); },
+    });
+    assert.equal(throwing.text, "answer");
+    assert.equal(reservations.length, 1);
+    assert.equal(seen.length, 1);
+
+    await assert.rejects(
+      () => askGemini({
+        cwd: tmpDir, prompt: "bad hook", model: "gemini-3.1-flash-lite", apiKey: DUMMY_KEY,
+        budget: createBudgetTracker().budget, onStep: "not a function",
+      }),
+      /Invalid onStep/,
+    );
+  });
 });

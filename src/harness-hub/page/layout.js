@@ -1,0 +1,494 @@
+// Pure tree layout, edge routing, bounds, and zoom/fit math for the Harness Hub canvas.
+// No DOM access so it runs directly in node --test.
+
+export const NODE_W = 248;
+export const NODE_H = 148;
+export const COL_GAP = 32;
+export const ROW_GAP = 64;
+export const TREE_GAP = 84;
+export const PADDING = 48;
+export const MIN_SCALE = 0.25;
+export const MAX_SCALE = 2.0;
+
+const CORNER_R = 8;
+const BAR_OFFSET = 28;
+const BAR_DROP = ROW_GAP - BAR_OFFSET; // from the bar above a helper down to the helper
+const ROUTE_CLEAR = COL_GAP / 2; // the middle of the gap between two nodes
+const ROW_MAX = 6; // more helpers than this wrap into rows
+
+function lookup(mapOrObj, key) {
+  if (!mapOrObj) return undefined;
+  if (typeof mapOrObj.get === "function") return mapOrObj.get(key);
+  return Object.hasOwn(mapOrObj, key) ? mapOrObj[key] : undefined;
+}
+
+function getSize(sizes, id) {
+  const s = lookup(sizes, id);
+  const w = Number.isFinite(s?.w) && s.w > 0 ? s.w : NODE_W;
+  const h = Number.isFinite(s?.h) && s.h > 0 ? s.h : NODE_H;
+  return { w, h };
+}
+
+function buildChildrenMap(nodes) {
+  const byId = new Map();
+  const children = new Map();
+  for (const node of nodes) {
+    byId.set(node.id, node);
+    children.set(node.id, []);
+  }
+  for (const node of nodes) {
+    if (node.parentId && byId.has(node.parentId) && node.parentId !== node.id) {
+      children.get(node.parentId).push(node.id);
+    }
+  }
+  return { byId, children };
+}
+
+/** Build an SVG path string with rounded quadratic Bezier corners through orthogonal points. */
+export function roundedOrthPath(points, radius = CORNER_R) {
+  if (!Array.isArray(points) || points.length === 0) return "";
+  // Drop consecutive duplicates and collinear mid-points.
+  const pts = [];
+  for (const p of points) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    const prev = pts[pts.length - 1];
+    if (prev && Math.abs(prev.x - p.x) < 0.1 && Math.abs(prev.y - p.y) < 0.1) continue;
+    pts.push({ x: p.x, y: p.y });
+  }
+  if (pts.length === 1) return `M ${r(pts[0].x)} ${r(pts[0].y)}`;
+  const clean = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const a = clean[clean.length - 1];
+    const b = pts[i];
+    const c = pts[i + 1];
+    const sameX = Math.abs(a.x - b.x) < 0.1 && Math.abs(b.x - c.x) < 0.1;
+    const sameY = Math.abs(a.y - b.y) < 0.1 && Math.abs(b.y - c.y) < 0.1;
+    if (!sameX && !sameY) clean.push(b);
+  }
+  clean.push(pts[pts.length - 1]);
+  if (clean.length === 2) {
+    return `M ${r(clean[0].x)} ${r(clean[0].y)} L ${r(clean[1].x)} ${r(clean[1].y)}`;
+  }
+
+  let d = `M ${r(clean[0].x)} ${r(clean[0].y)}`;
+  for (let i = 1; i < clean.length - 1; i += 1) {
+    const prev = clean[i - 1];
+    const curr = clean[i];
+    const next = clean[i + 1];
+    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const rad = Math.min(radius, d1 / 2, d2 / 2);
+    if (rad < 0.5) {
+      d += ` L ${r(curr.x)} ${r(curr.y)}`;
+      continue;
+    }
+    const p1x = curr.x - ((curr.x - prev.x) / d1) * rad;
+    const p1y = curr.y - ((curr.y - prev.y) / d1) * rad;
+    const p2x = curr.x + ((next.x - curr.x) / d2) * rad;
+    const p2y = curr.y + ((next.y - curr.y) / d2) * rad;
+    d += ` L ${r(p1x)} ${r(p1y)} Q ${r(curr.x)} ${r(curr.y)} ${r(p2x)} ${r(p2y)}`;
+  }
+  const last = clean[clean.length - 1];
+  d += ` L ${r(last.x)} ${r(last.y)}`;
+  return d;
+}
+
+function r(n) {
+  return Math.round(n * 10) / 10;
+}
+
+/** Whether a line segment from p1 to p2 intersects the interior of a rectangle. */
+export function segmentIntersectsRect(p1, p2, rect, margin = 1) {
+  const left = rect.x + margin;
+  const right = rect.x + rect.w - margin;
+  const top = rect.y + margin;
+  const bottom = rect.y + rect.h - margin;
+  if (left >= right || top >= bottom) return false;
+
+  const minX = Math.min(p1.x, p2.x);
+  const maxX = Math.max(p1.x, p2.x);
+  const minY = Math.min(p1.y, p2.y);
+  const maxY = Math.max(p1.y, p2.y);
+
+  if (Math.abs(p1.y - p2.y) < 0.1) {
+    // horizontal
+    return p1.y > top && p1.y < bottom && maxX > left && minX < right;
+  }
+  if (Math.abs(p1.x - p2.x) < 0.1) {
+    // vertical
+    return p1.x > left && p1.x < right && maxY > top && minY < bottom;
+  }
+  // general AABB fallback (coarse)
+  return maxX > left && minX < right && maxY > top && minY < bottom;
+}
+
+function pathHitsRect(points, rect) {
+  for (let i = 0; i < points.length - 1; i += 1) {
+    if (segmentIntersectsRect(points[i], points[i + 1], rect, 1)) return true;
+  }
+  return false;
+}
+
+function hitsAny(points, rects) {
+  return rects.some((rect) => pathHitsRect(points, rect));
+}
+
+/**
+ * Route an edge to a child below its parent: down the trunk, along a bar, down to the child. When
+ * another node is in the way, go down through a free gap beside one of the nodes instead.
+ */
+function routeDown(parentRect, childRect, obstacles) {
+  const px = parentRect.x + parentRect.w / 2;
+  const py = parentRect.y + parentRect.h;
+  const cx = childRect.x + childRect.w / 2;
+  const cy = childRect.y;
+  const half = (cy - py) / 2;
+  const highBar = py + Math.min(BAR_OFFSET, half);
+  const lowBar = cy - Math.min(BAR_DROP, half);
+  const via = (barY) => [{ x: px, y: py }, { x: px, y: barY }, { x: cx, y: barY }, { x: cx, y: cy }];
+
+  const direct = via(lowBar);
+  if (!hitsAny(direct, obstacles)) return direct;
+  const early = via(highBar);
+  if (!hitsAny(early, obstacles)) return early;
+
+  const gaps = obstacles.flatMap((rect) => [rect.x - ROUTE_CLEAR, rect.x + rect.w + ROUTE_CLEAR]);
+  const detour = (x) => Math.abs(x - px) + Math.abs(x - cx);
+  gaps.sort((a, b) => detour(a) - detour(b));
+  for (const x of gaps) {
+    const points = [
+      { x: px, y: py }, { x: px, y: highBar }, { x, y: highBar },
+      { x, y: lowBar }, { x: cx, y: lowBar }, { x: cx, y: cy },
+    ];
+    if (!hitsAny(points, obstacles)) return points;
+  }
+  return direct;
+}
+
+/** Route an edge when a child is dragged beside or above its parent, never cutting through either box. */
+function routeFreeEdge(parentRect, childRect, obstacles) {
+  const pcx = parentRect.x + parentRect.w / 2;
+  const pcy = parentRect.y + parentRect.h / 2;
+  const ccx = childRect.x + childRect.w / 2;
+  const ccy = childRect.y + childRect.h / 2;
+
+  const childLeftOfParent = childRect.x + childRect.w <= parentRect.x - 16;
+  const childRightOfParent = childRect.x >= parentRect.x + parentRect.w + 16;
+  const childAboveParent = childRect.y + childRect.h <= parentRect.y - 16;
+  const childBelowParent = childRect.y >= parentRect.y + parentRect.h + 16;
+
+  // Candidate orthogonal paths; pick the first that clears both rectangles.
+  const candidates = [];
+
+  if (childRightOfParent) {
+    const sx = parentRect.x + parentRect.w;
+    const sy = pcy;
+    const tx = childRect.x;
+    const ty = ccy;
+    const midX = (sx + tx) / 2;
+    candidates.push([{ x: sx, y: sy }, { x: midX, y: sy }, { x: midX, y: ty }, { x: tx, y: ty }]);
+  }
+  if (childLeftOfParent) {
+    const sx = parentRect.x;
+    const sy = pcy;
+    const tx = childRect.x + childRect.w;
+    const ty = ccy;
+    const midX = (sx + tx) / 2;
+    candidates.push([{ x: sx, y: sy }, { x: midX, y: sy }, { x: midX, y: ty }, { x: tx, y: ty }]);
+  }
+  if (childAboveParent) {
+    const sx = pcx;
+    const sy = parentRect.y;
+    const tx = ccx;
+    const ty = childRect.y + childRect.h;
+    const midY = (sy + ty) / 2;
+    candidates.push([{ x: sx, y: sy }, { x: sx, y: midY }, { x: tx, y: midY }, { x: tx, y: ty }]);
+  }
+  if (childBelowParent) {
+    const sx = pcx;
+    const sy = parentRect.y + parentRect.h;
+    const tx = ccx;
+    const ty = childRect.y;
+    const midY = (sy + ty) / 2;
+    candidates.push([{ x: sx, y: sy }, { x: sx, y: midY }, { x: tx, y: midY }, { x: tx, y: ty }]);
+  }
+
+  // Side detour fallbacks when boxes overlap horizontally or vertically.
+  const goRight = ccx >= pcx;
+  const sideX = goRight
+    ? Math.max(parentRect.x + parentRect.w, childRect.x + childRect.w) + ROUTE_CLEAR
+    : Math.min(parentRect.x, childRect.x) - ROUTE_CLEAR;
+  const pExitX = goRight ? parentRect.x + parentRect.w : parentRect.x;
+  const cEnterX = goRight ? childRect.x + childRect.w : childRect.x;
+  candidates.push([
+    { x: pExitX, y: pcy },
+    { x: sideX, y: pcy },
+    { x: sideX, y: ccy },
+    { x: cEnterX, y: ccy },
+  ]);
+
+  // Top detour fallback.
+  const topY = Math.min(parentRect.y, childRect.y) - ROUTE_CLEAR;
+  candidates.push([
+    { x: pExitX, y: pcy },
+    { x: sideX, y: pcy },
+    { x: sideX, y: topY },
+    { x: ccx, y: topY },
+    { x: ccx, y: childRect.y },
+  ]);
+
+  // Bottom detour fallback.
+  const bottomY = Math.max(parentRect.y + parentRect.h, childRect.y + childRect.h) + ROUTE_CLEAR;
+  candidates.push([
+    { x: pcx, y: parentRect.y + parentRect.h },
+    { x: pcx, y: bottomY },
+    { x: cEnterX + (goRight ? ROUTE_CLEAR : -ROUTE_CLEAR), y: bottomY },
+    { x: cEnterX + (goRight ? ROUTE_CLEAR : -ROUTE_CLEAR), y: ccy },
+    { x: cEnterX, y: ccy },
+  ]);
+
+  const usable = candidates.filter((pts) => !pathHitsRect(pts, parentRect) && !pathHitsRect(pts, childRect));
+  return usable.find((pts) => !hitsAny(pts, obstacles)) ?? usable[0] ?? candidates[candidates.length - 1];
+}
+
+function arrowFromPoints(points) {
+  if (!points || points.length < 2) return "";
+  const end = points[points.length - 1];
+  const prev = points[points.length - 2];
+  const dx = end.x - prev.x;
+  const dy = end.y - prev.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const size = 6;
+  const half = 4;
+  const bx = end.x - ux * size;
+  const by = end.y - uy * size;
+  const px = -uy * half;
+  const py = ux * half;
+  return `M ${r(bx + px)} ${r(by + py)} L ${r(end.x)} ${r(end.y)} L ${r(bx - px)} ${r(by - py)}`;
+}
+
+/** Compute edges for all visible trees using current node positions. */
+export function computeEdges(trees, positions) {
+  const edges = [];
+  for (const tree of trees) {
+    const { byId, children } = buildChildrenMap(tree.nodes);
+    for (const [parentId, childIds] of children.entries()) {
+      const parentRect = positions.get(parentId);
+      if (!parentRect) continue;
+      for (const childId of childIds) {
+        const childRect = positions.get(childId);
+        if (!childRect) continue;
+        const obstacles = [];
+        for (const [id, rect] of positions) if (id !== parentId && id !== childId) obstacles.push(rect);
+        const isBelow = childRect.y >= parentRect.y + parentRect.h + 24;
+        const pts = isBelow
+          ? routeDown(parentRect, childRect, obstacles)
+          : routeFreeEdge(parentRect, childRect, obstacles);
+        edges.push({
+          key: `${parentId}->${childId}`,
+          parentId,
+          childId,
+          d: roundedOrthPath(pts, CORNER_R),
+          arrow: arrowFromPoints(pts),
+          running: Boolean(byId.get(childId)?.running),
+          kind: isBelow ? "branch" : "free",
+        });
+      }
+    }
+  }
+  return edges;
+}
+
+export function computeBounds(positions) {
+  if (!positions || positions.size === 0) {
+    return { x: 0, y: 0, w: 0, h: 0, minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const rect of positions.values()) {
+    if (rect.x < minX) minX = rect.x;
+    if (rect.y < minY) minY = rect.y;
+    if (rect.x + rect.w > maxX) maxX = rect.x + rect.w;
+    if (rect.y + rect.h > maxY) maxY = rect.y + rect.h;
+  }
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(0, maxX - minX),
+    h: Math.max(0, maxY - minY),
+    minX,
+    minY,
+    maxX,
+    maxY,
+  };
+}
+
+/**
+ * The helpers of one node in rows. Every row but the last has an even number of helpers, so the trunk
+ * runs down through the gap in the middle to the rows below.
+ */
+export function splitRows(ids) {
+  if (ids.length <= ROW_MAX) return ids.length ? [ids] : [];
+  const perRow = Math.max(ROW_MAX, Math.round(Math.sqrt(ids.length)));
+  const rowCount = Math.ceil(ids.length / perRow);
+  const even = 2 * Math.ceil(ids.length / rowCount / 2);
+  const rows = [];
+  for (let at = 0; at < ids.length; at += even) rows.push(ids.slice(at, at + even));
+  return rows;
+}
+
+/**
+ * Layout multiple trees side by side, keeping user-placed nodes where the user put them.
+ * `anchors` (root id to the x of its centre, from the last layout) keeps every architect in place
+ * while its tree grows; a tree only moves right when its neighbour needs the room.
+ */
+export function computeLayout(trees, placed = null, sizes = null, anchors = null) {
+  const positions = new Map();
+  const nextAnchors = new Map();
+  let cursorX = null;
+
+  for (const tree of trees) {
+    const nodes = Array.isArray(tree.nodes) ? tree.nodes : [];
+    if (nodes.length === 0) continue;
+    const { byId, children } = buildChildrenMap(nodes);
+
+    // Pick roots: explicit rootId first, else any node with no valid parent inside this tree.
+    const roots = [];
+    if (tree.rootId && byId.has(tree.rootId)) roots.push(tree.rootId);
+    for (const node of nodes) {
+      if (node.id === tree.rootId) continue;
+      if (!node.parentId || !byId.has(node.parentId) || node.parentId === node.id) {
+        roots.push(node.id);
+      }
+    }
+
+    // Space a subtree needs: to the left and right of its node's centre, and downwards.
+    const spaces = new Map();
+    const visiting = new Set();
+    const widthOf = (ids) => ids.reduce((sum, id) => sum + spaces.get(id).left + spaces.get(id).right, 0)
+      + COL_GAP * Math.max(0, ids.length - 1);
+
+    const measure = (id) => {
+      if (spaces.has(id)) return spaces.get(id);
+      const own = getSize(sizes, id);
+      const space = { left: own.w / 2, right: own.w / 2, h: own.h, rows: [] };
+      if (visiting.has(id)) return space;
+      visiting.add(id);
+      const kids = (children.get(id) ?? []).filter((kid) => !visiting.has(kid));
+      for (const kid of kids) measure(kid);
+      const rows = splitRows(kids);
+      rows.forEach((ids, index) => {
+        const isLast = index === rows.length - 1;
+        const middle = ids.length / 2;
+        const left = isLast ? widthOf(ids) / 2 : widthOf(ids.slice(0, middle)) + COL_GAP / 2;
+        const right = isLast ? left : widthOf(ids.slice(middle)) + COL_GAP / 2;
+        const h = Math.max(...ids.map((kid) => spaces.get(kid).h));
+        space.rows.push({ ids, left, h });
+        space.left = Math.max(space.left, left);
+        space.right = Math.max(space.right, right);
+        space.h += ROW_GAP + h;
+      });
+      visiting.delete(id);
+      spaces.set(id, space);
+      return space;
+    };
+
+    const assigned = new Set();
+    const assign = (id, centerX, topY) => {
+      if (assigned.has(id)) return;
+      assigned.add(id);
+      const own = getSize(sizes, id);
+      const userPos = lookup(placed, id);
+      const isPlaced = Number.isFinite(userPos?.x) && Number.isFinite(userPos?.y);
+      positions.set(id, {
+        x: isPlaced ? userPos.x : Math.round(centerX - own.w / 2),
+        y: isPlaced ? userPos.y : Math.round(topY),
+        w: own.w,
+        h: own.h,
+      });
+      let rowY = topY + own.h + ROW_GAP;
+      for (const row of spaces.get(id)?.rows ?? []) {
+        let x = centerX - row.left;
+        for (const kid of row.ids) {
+          const space = spaces.get(kid);
+          assign(kid, x + space.left, rowY);
+          x += space.left + space.right + COL_GAP;
+        }
+        rowY += row.h + ROW_GAP;
+      }
+    };
+
+    const place = (id) => {
+      const space = measure(id);
+      const anchor = lookup(anchors, id);
+      let centerX = cursorX === null ? PADDING + space.left : cursorX + space.left;
+      if (Number.isFinite(anchor)) centerX = cursorX === null ? anchor : Math.max(anchor, centerX);
+      nextAnchors.set(id, centerX);
+      assign(id, centerX, PADDING);
+      cursorX = centerX + space.right + COL_GAP;
+    };
+    for (const id of roots) place(id);
+    // Any isolated cycle not reached from a root.
+    for (const node of nodes) if (!assigned.has(node.id)) place(node.id);
+
+    cursorX += TREE_GAP - COL_GAP;
+  }
+
+  const edges = computeEdges(trees, positions);
+  const bounds = computeBounds(positions);
+  return { positions, edges, bounds, anchors: nextAnchors };
+}
+
+export function clampScale(scale) {
+  if (!Number.isFinite(scale)) return 1;
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+}
+
+export function computeFitTransform(bounds, viewW, viewH, { padding = 48, maxScale = 1.0 } = {}) {
+  const safeW = Math.max(1, Number.isFinite(viewW) ? viewW : 800);
+  const safeH = Math.max(1, Number.isFinite(viewH) ? viewH : 600);
+  if (!bounds || bounds.w <= 0 || bounds.h <= 0) {
+    return { x: Math.round(safeW / 2), y: Math.round(safeH / 2), scale: 1 };
+  }
+  const availW = Math.max(1, safeW - padding * 2);
+  const availH = Math.max(1, safeH - padding * 2);
+  const rawScale = Math.min(availW / bounds.w, availH / bounds.h, maxScale);
+  const scale = clampScale(rawScale);
+  const x = (safeW - bounds.w * scale) / 2 - bounds.x * scale;
+  const y = (safeH - bounds.h * scale) / 2 - bounds.y * scale;
+  return { x, y, scale };
+}
+
+/** Move the view just far enough that this node is inside it. A node larger than the view shows its top left. */
+export function revealTransform(transform, rect, viewW, viewH, margin = 24) {
+  const { x, y, scale } = transform;
+  const shift = (start, size, view) => {
+    if (start + size > view - margin) start = view - margin - size;
+    return Math.max(start, margin);
+  };
+  const left = rect.x * scale + x;
+  const top = rect.y * scale + y;
+  return {
+    x: x + shift(left, rect.w * scale, viewW) - left,
+    y: y + shift(top, rect.h * scale, viewH) - top,
+    scale,
+  };
+}
+
+export function zoomAtPoint(transform, nextScale, pointX, pointY) {
+  const scale = clampScale(nextScale);
+  const oldScale = clampScale(transform?.scale ?? 1);
+  const oldX = Number.isFinite(transform?.x) ? transform.x : 0;
+  const oldY = Number.isFinite(transform?.y) ? transform.y : 0;
+  const worldX = (pointX - oldX) / oldScale;
+  const worldY = (pointY - oldY) / oldScale;
+  return {
+    x: pointX - worldX * scale,
+    y: pointY - worldY * scale,
+    scale,
+  };
+}

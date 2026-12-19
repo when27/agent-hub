@@ -84,8 +84,9 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `alibaba` | `ask_deepseek` only. `true` runs `deepseek-v4.1-flash-1214` on Alibaba, one-shot. `false` or omitted keeps native `deepseek-flash`. Anything but a real boolean is refused, and it cannot be combined with `provider`, `model` or `profile`. CLI: `--alibaba`. |
 | `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek, Qwen, GLM). Configured agents offer the values in `efforts`; a saved DSH route accepts only the efforts declared by its model in `list_models`. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
 | `timeout_sec` | Give up after this many seconds (default 600). |
+| `role` | What the helper does for you: `reader`, `planner`, `implementor` or `auditor`. Only a label in the [Harness Hub](#harness-hub). CLI: `--role`. |
 
-`ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh` and `timeout_sec`.
+`ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec` and `role`.
 
 ## Model and effort values
 
@@ -373,6 +374,58 @@ reading, editing or writing a file, running a command, searching. Obvious creden
 (bearer tokens, `--token` values, `*_KEY=` assignments, query strings) are masked. Panels report each member,
 e.g. `Panel: 2 of 4 done (1 failed). Waiting on deepseek (reading src/x.js, last output 2s ago).` Clients that
 reset their timeout on progress keep long tasks alive. Whether you see the notes depends on the app.
+
+## Harness Hub
+
+The Harness Hub is a window that draws your agents as a tree. It opens when you prompt Claude Code, Codex, Antigravity
+or DeepSeek Harness, or when one of them calls a helper. All chats on the machine share one window.
+
+- **The architect** is the agent you talk to. Its node shows the harness, model, effort, folder, how many helpers are
+  running and whether it is working or idle.
+- **Helpers** hang below the agent that asked them, and a helper's own searches hang below that helper. Each node shows
+  its role, model, effort, access, folder, latest step and status.
+- **Roles** are `reader`, `planner`, `implementor` and `auditor`. Pass `role` (CLI `--role`) to choose one. Otherwise
+  a helper that can edit is an implementor, a read-only one whose prompt asks for a review or audit is an auditor, one
+  that asks for a plan or design is a planner, and any other is a reader. A role is only a label: it never changes what
+  a helper may do.
+
+| To | Do this |
+| --- | --- |
+| Move a node | Drag it, or select it and use the arrow keys. The lines follow and lead around other nodes. **Auto arrange** or `A` puts everything back |
+| Move the canvas | Drag the background or scroll |
+| Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree |
+| Read a helper's prompt, steps and answer | Click its node, or select it and press Enter |
+| Choose which helpers you see | **Current task**, **Running** or **All** |
+| Remove finished helpers | **Clear finished** |
+| Fold or hide the sidebar | The button at its top, or Ctrl+B: full, icons only, hidden |
+
+**Opening and closing.** The window stays open until you close it, or until all four harnesses have been closed for
+ten seconds and no helper runs. After you close it, it stays closed for that chat; a prompt in a new chat opens it
+again. Closing it never stops a helper. `npm run window` opens it by hand or brings it to the front; helpers that are
+already running appear within about ten seconds. Under **Settings** in the sidebar you can let it open only when
+helpers run or only by hand, open again at every prompt, stay open without harnesses, stay on top (Windows), and
+change the theme, the minimap and which helpers are shown. These choices are kept in `local/harness-hub.json`. To turn
+the window off completely, set `"enabled": false` in the [`harnessHub`](configuration.md) setting and restart your
+apps.
+
+How it works:
+
+- **Hooks report your chats.** The [lifecycle hooks](skills.md) tell the window when you send a prompt and when a turn
+  ends. They give up after less than a second, never change what your agent sees, and do nothing inside helpers. Claude
+  Code does not name its model in a hook, so the window reads it from the end of that chat's transcript.
+- **One process.** The first prompt or call starts `bin/harness-hub.js`, which serves the page on `127.0.0.1` and opens it as
+  an app window in Microsoft Edge, Chrome, Brave or Chromium with a temporary profile of its own. Your normal browser
+  profile is not used, and the temporary one is removed at the end. If there is no such browser, if it cannot show the
+  page, or on Linux without a display, there is no window and the hub does not try again for ten minutes.
+- **It never holds up a call.** The hub sends updates in the background with short timeouts. If the window fails, calls go
+  on without it.
+- **What it can read.** Only the hub and its hooks can write to it, with a random token from
+  `run/harness-hub/window.json`, and only the window it opened can read it. Prompts, steps and answers are kept in memory,
+  never in a file, and are gone when the window closes. Common API key formats and logins in URLs are masked, and
+  commands are masked as in the progress notes.
+- **What it shows.** Your latest prompt in each chat and the calls made through the hub, not your agent's own replies or
+  its built-in subagents. Antigravity reports its steps as they happen but its text only at the end. Very long texts are
+  cut. A call keeps its newest 400 entries, and the window keeps up to 30 chats and 80 calls.
 
 ## Timeouts and cancelling
 

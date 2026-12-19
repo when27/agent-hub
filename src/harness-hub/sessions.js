@@ -1,0 +1,751 @@
+// Chats (architects), matching helper calls to them, and the limits of the window state.
+// Pure state: no timers and no I/O; the clock and process checks are injected.
+import { isAlive as defaultIsAlive } from "../locks.js";
+import { HARNESSES, folderLabel, normalizeOrigin, normalizeSession } from "./protocol.js";
+
+export const WINDOW_LIMITS = Object.freeze({
+  chats: 30,
+  calls: 80,
+  transcriptChars: 40_000_000,
+});
+
+const HUBS_KEPT = 100;
+const IDLE_MS = 10 * 60 * 1000;
+const GONE_MS = 20 * 1000;
+const MODEL_MAX = 120;
+const EFFORT_MAX = 40;
+
+/** Add to a set that keeps only the latest entries: every terminal call is a hub of its own. */
+export function rememberRecent(set, value) {
+  set.delete(value);
+  set.add(value);
+  if (set.size > HUBS_KEPT) set.delete(set.values().next().value);
+}
+
+function clamp(value, max) {
+  if (typeof value !== "string" || !value) return null;
+  return value.length > max ? value.slice(0, max - 1) + "…" : value;
+}
+
+function folderOf(value) {
+  return typeof value === "string" && value ? folderLabel(value) : "";
+}
+
+function titleFor(harness, caller) {
+  if (Object.hasOwn(HARNESSES, harness)) return HARNESSES[harness];
+  const raw = typeof caller === "string" && caller.trim() && caller.trim().toLowerCase() !== "unknown"
+    ? caller.trim()
+    : harness;
+  if (!raw) return harness;
+  return raw[0].toUpperCase() + raw.slice(1);
+}
+
+function newResult() {
+  return { events: [], dropIds: [], emptyIds: [] };
+}
+
+function positiveId(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function callMeta(call) {
+  const info = call?.info && typeof call.info === "object" && !Array.isArray(call.info) ? call.info : {};
+  return {
+    hubId: typeof call?.hubId === "string" && call.hubId ? call.hubId : "",
+    hubPid: positiveId(call?.hubPid),
+    origin: normalizeOrigin(info.origin),
+    parent: typeof info.parent === "string" && info.parent ? info.parent : undefined,
+    folder: folderOf(info.folder),
+    started: typeof info.started === "number" && Number.isFinite(info.started) ? info.started : undefined,
+    caller: typeof info.caller === "string" ? info.caller : undefined,
+  };
+}
+
+function originKey(origin) {
+  return origin ? `${origin.harness}|${origin.id ?? ""}|${origin.pid ?? ""}` : "";
+}
+
+/** Page copy of one chat. */
+export function sessionSnapshot(session) {
+  return {
+    key: session.key,
+    harness: session.harness,
+    title: session.title,
+    model: session.model ?? null,
+    effort: session.effort ?? null,
+    folder: session.folder ?? "",
+    status: session.status,
+    turn: session.turn,
+    turnAt: session.turnAt,
+    prompt: session.prompt ?? null,
+    startedAt: session.startedAt,
+    updatedAt: session.updatedAt,
+    implicit: Boolean(session.implicit),
+  };
+}
+
+export function createSessions({
+  now = Date.now,
+  isAlive = defaultIsAlive,
+  limits: limitOverrides = {},
+} = {}) {
+  const limits = { ...WINDOW_LIMITS, ...limitOverrides };
+  const sessions = new Map();
+  const calls = new Map();
+  const hubIds = new Set();
+  let keySeq = 0;
+
+  function runningCountOf(key) {
+    let count = 0;
+    for (const call of calls.values()) if (call.sessionKey === key && call.running) count += 1;
+    return count;
+  }
+
+  function callCountOf(key) {
+    let count = 0;
+    for (const call of calls.values()) if (call.sessionKey === key) count += 1;
+    return count;
+  }
+
+  function emitSession(session, result) {
+    const snap = sessionSnapshot(session);
+    const json = JSON.stringify(snap);
+    if (session.sent === json) return false;
+    session.sent = json;
+    result.events.push({ type: "session", session: snap });
+    return true;
+  }
+
+  function computeStatus(session) {
+    if (session.closed) return "closed";
+    if (runningCountOf(session.key) > 0) return "working";
+    if (session.activeTurn) return "working";
+    return "idle";
+  }
+
+  function reconcile(session, result) {
+    if (!session) return;
+    const next = computeStatus(session);
+    if (next !== session.status) {
+      session.status = next;
+      session.updatedAt = now();
+    }
+    emitSession(session, result);
+  }
+
+  function removeSession(session, result) {
+    sessions.delete(session.key);
+    result.events.push({ type: "session-gone", key: session.key });
+  }
+
+  function cleanupEmptyImplicit(keys, result) {
+    for (const key of keys) {
+      const session = sessions.get(key);
+      if (session && session.implicit && callCountOf(key) === 0) removeSession(session, result);
+    }
+  }
+
+  function newKey(harness, id) {
+    if (id) {
+      const key = `${harness}:${id}`;
+      if (!sessions.has(key)) return key;
+    }
+    for (;;) {
+      keySeq += 1;
+      const key = `${harness}:~${keySeq}`;
+      if (!sessions.has(key)) return key;
+    }
+  }
+
+  function newer(a, b) {
+    if (a.turnAt !== b.turnAt) return a.turnAt > b.turnAt;
+    if (a.startedAt !== b.startedAt) return a.startedAt > b.startedAt;
+    return a.updatedAt > b.updatedAt;
+  }
+
+  function newestByPrompt(chats) {
+    let best;
+    for (const session of chats) if (!best || newer(session, best)) best = session;
+    return best;
+  }
+
+  function activeOfHarness(harness) {
+    return [...sessions.values()].filter((session) => session.harness === harness && !session.closed);
+  }
+
+  function matchExisting(call) {
+    const origin = call.origin;
+    if (!origin) return undefined;
+    const chats = activeOfHarness(origin.harness);
+    if (origin.harness === "claude") {
+      if (origin.pid) {
+        const newest = newestByPrompt(chats.filter((session) => session.pid === origin.pid));
+        if (newest) return newest;
+      }
+      if (origin.id) {
+        const byId = chats.find((session) => session.id === origin.id);
+        if (byId) return byId;
+      }
+    } else if (origin.id) {
+      const byId = chats.find((session) => session.id === origin.id);
+      if (byId) return byId;
+    } else if (origin.pid) {
+      const newest = newestByPrompt(chats.filter((session) => session.pid === origin.pid));
+      if (newest) return newest;
+    }
+    if (!origin.id) {
+      const prompted = chats.filter((session) => session.turn > 0);
+      if (prompted.length) {
+        const sameFolder = call.folder ? (session) => session.folder === call.folder : () => false;
+        const working = (session) => session.status === "working";
+        const groups = [
+          prompted.filter((session) => working(session) && sameFolder(session)),
+          prompted.filter(sameFolder),
+          prompted.filter(working),
+          prompted,
+        ];
+        for (const group of groups) if (group.length) return newestByPrompt(group);
+      }
+    }
+    return undefined;
+  }
+
+  function implicitFor(call) {
+    const origin = call.origin;
+    const candidates = activeOfHarness(origin.harness)
+      .filter((session) => session.implicit)
+      .filter((session) => {
+        if (call.hubId && session.hubId && call.hubId !== session.hubId) return false;
+        if (!call.hubId && session.hubId) return false;
+        if (session.id && origin.id && session.id !== origin.id) return false;
+        if (session.pid && origin.pid && session.pid !== origin.pid) return false;
+        return true;
+      });
+    if (!candidates.length) return undefined;
+    const exactId = origin.id ? candidates.find((session) => session.id === origin.id) : undefined;
+    return exactId ?? candidates.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  }
+
+  function createImplicit(call) {
+    const origin = call.origin;
+    const t = now();
+    const key = newKey(origin.harness, origin.id);
+    const session = {
+      key,
+      harness: origin.harness,
+      id: origin.id ?? null,
+      pid: origin.pid ?? call.hubPid ?? null,
+      hubId: call.hubId || null,
+      title: titleFor(origin.harness, call.caller),
+      model: null,
+      effort: null,
+      folder: call.folder,
+      prompt: null,
+      status: "working",
+      turn: 0,
+      turnAt: call.started ?? t,
+      startedAt: t,
+      updatedAt: t,
+      implicit: true,
+      activeTurn: false,
+      closed: false,
+      transcript: null,
+      transcriptAt: null,
+      lastReportAt: t,
+    };
+    sessions.set(key, session);
+    if (call.hubId) rememberRecent(hubIds, call.hubId);
+    return session;
+  }
+
+  function resolveSession(call) {
+    if (call.parent) {
+      const parent = calls.get(call.parent);
+      if (parent && parent.sessionKey) return sessions.get(parent.sessionKey);
+    }
+    const origin = call.origin;
+    if (!origin) return undefined;
+    const matched = matchExisting(call);
+    if (matched) return matched;
+    const implicit = implicitFor(call);
+    if (implicit) {
+      if (!implicit.id && origin.id) implicit.id = origin.id;
+      if (!implicit.pid && origin.pid) implicit.pid = origin.pid;
+      if (!implicit.folder && call.folder) implicit.folder = call.folder;
+      return implicit;
+    }
+    return createImplicit(call);
+  }
+
+  function moveCallTree(callId, targetKey, moveEvents, affected, visited = new Set()) {
+    if (visited.has(callId)) return;
+    visited.add(callId);
+    const call = calls.get(callId);
+    if (!call) return;
+    if (call.sessionKey !== targetKey) {
+      if (call.sessionKey) affected.add(call.sessionKey);
+      call.sessionKey = targetKey;
+      affected.add(targetKey);
+      moveEvents.push({ type: "change", change: { id: call.id, info: { session: targetKey } } });
+    }
+    for (const child of calls.values()) {
+      if (child.parent === callId) moveCallTree(child.id, targetKey, moveEvents, affected, visited);
+    }
+  }
+
+  function moveChildren(call, moveEvents, affected) {
+    for (const child of calls.values()) {
+      if (child.parent === call.id) moveCallTree(child.id, call.sessionKey, moveEvents, affected);
+    }
+  }
+
+  function flush(result, { primary = [], moveEvents = [], others = [], gone = [] } = {}) {
+    for (const key of primary) {
+      const session = sessions.get(key);
+      if (session) reconcile(session, result);
+    }
+    result.events.push(...moveEvents);
+    const goneKeys = new Set(gone);
+    for (const key of others) {
+      if (primary.includes(key)) continue;
+      const session = sessions.get(key);
+      if (!session) continue;
+      if (session.implicit && callCountOf(key) === 0) goneKeys.add(key);
+      else reconcile(session, result);
+    }
+    for (const key of goneKeys) {
+      const session = sessions.get(key);
+      if (session && session.implicit && callCountOf(key) === 0) removeSession(session, result);
+    }
+    enforceLimits(result);
+  }
+
+  function existingKey(call) {
+    if (!call.origin) return undefined;
+    const matched = matchExisting(call);
+    if (matched) return matched.key;
+    const implicit = implicitFor(call);
+    if (implicit) {
+      if (!implicit.id && call.origin.id) implicit.id = call.origin.id;
+      if (!implicit.pid && call.origin.pid) implicit.pid = call.origin.pid;
+      if (!implicit.folder && call.folder) implicit.folder = call.folder;
+      return implicit.key;
+    }
+    return createImplicit(call).key;
+  }
+
+  function addCall(rawCall) {
+    const result = newResult();
+    const id = typeof rawCall?.id === "string" && rawCall.id ? rawCall.id : undefined;
+    if (!id) return result;
+    if (calls.has(id)) return updateCall(rawCall);
+    const meta = callMeta(rawCall);
+    const t = now();
+    const call = {
+      id,
+      hubId: meta.hubId,
+      hubPid: meta.hubPid,
+      origin: meta.origin,
+      parent: meta.parent,
+      folder: meta.folder,
+      started: meta.started ?? t,
+      caller: meta.caller,
+      arrival: t,
+      running: true,
+      endAt: undefined,
+      chars: 0,
+      sessionKey: undefined,
+    };
+    calls.set(id, call);
+    if (call.hubId) rememberRecent(hubIds, call.hubId);
+    let targetKey;
+    if (call.parent) {
+      const parent = calls.get(call.parent);
+      if (parent && parent.sessionKey) targetKey = parent.sessionKey;
+    }
+    if (!targetKey) targetKey = existingKey(call);
+    if (!targetKey) return result;
+    call.sessionKey = targetKey;
+    const moveEvents = [];
+    const affected = new Set([targetKey]);
+    moveChildren(call, moveEvents, affected);
+    const others = [...affected].filter((key) => key !== targetKey);
+    flush(result, { primary: [targetKey], moveEvents, others, gone: others });
+    return result;
+  }
+
+  function updateCall(rawCall) {
+    const result = newResult();
+    const id = typeof rawCall?.id === "string" && rawCall.id ? rawCall.id : undefined;
+    const call = id ? calls.get(id) : undefined;
+    if (!call) return result;
+    const meta = callMeta(rawCall);
+    const previousOrigin = originKey(call.origin);
+    const previousParent = call.parent;
+    call.hubId = meta.hubId || call.hubId;
+    call.hubPid = meta.hubPid ?? call.hubPid;
+    if (meta.origin || !call.origin) call.origin = meta.origin;
+    call.parent = meta.parent;
+    call.folder = meta.folder;
+    if (meta.started !== undefined) call.started = meta.started;
+    call.caller = meta.caller ?? call.caller;
+    if (call.hubId) rememberRecent(hubIds, call.hubId);
+    const changed = !call.sessionKey || previousOrigin !== originKey(call.origin) || previousParent !== call.parent;
+    if (!changed) return result;
+    const previousKey = call.sessionKey;
+    const moveEvents = [];
+    const affected = new Set();
+    let targetKey;
+    if (call.parent) {
+      const parent = calls.get(call.parent);
+      if (parent && parent.sessionKey) targetKey = parent.sessionKey;
+    }
+    if (!targetKey) targetKey = existingKey(call);
+    if (!targetKey) return result;
+    if (previousKey) affected.add(previousKey);
+    if (targetKey !== previousKey) {
+      call.sessionKey = targetKey;
+      affected.add(targetKey);
+      moveEvents.push({ type: "change", change: { id: call.id, info: { session: targetKey } } });
+    }
+    moveChildren(call, moveEvents, affected);
+    const others = [...affected].filter((key) => key !== targetKey);
+    flush(result, { primary: [targetKey], moveEvents, others, gone: others });
+    return result;
+  }
+
+  function endCall(id, end) {
+    const result = newResult();
+    const call = calls.get(id);
+    if (!call || !call.running) return result;
+    call.running = false;
+    call.endAt = typeof end?.at === "number" && Number.isFinite(end.at) ? end.at : now();
+    const session = call.sessionKey ? sessions.get(call.sessionKey) : undefined;
+    if (session) reconcile(session, result);
+    return result;
+  }
+
+  function reviveCall(id) {
+    const result = newResult();
+    const call = calls.get(id);
+    if (!call || call.running) return result;
+    call.running = true;
+    call.endAt = undefined;
+    const session = call.sessionKey ? sessions.get(call.sessionKey) : undefined;
+    if (session) reconcile(session, result);
+    return result;
+  }
+
+  function removeCall(id) {
+    const result = newResult();
+    const call = calls.get(id);
+    if (!call) return result;
+    calls.delete(id);
+    const affected = call.sessionKey ? [call.sessionKey] : [];
+    for (const key of affected) {
+      const session = sessions.get(key);
+      if (session) reconcile(session, result);
+    }
+    cleanupEmptyImplicit(affected, result);
+    enforceLimits(result);
+    return result;
+  }
+
+  function report(rawReport) {
+    const result = newResult();
+    const normalized = normalizeSession(rawReport);
+    if (!normalized) return result;
+    const arrival = now();
+    const targetKey = `${normalized.harness}:${normalized.id}`;
+    const existing = sessions.get(targetKey);
+    const isNewTarget = !existing;
+    const turnAt = typeof normalized.at === "number" && Number.isFinite(normalized.at) ? normalized.at : arrival;
+
+    const takeoverKeys = [];
+    for (const session of sessions.values()) {
+      if (!session.implicit || session.closed || session.harness !== normalized.harness) continue;
+      if (session.key === targetKey) continue;
+      if (session.id && session.id === normalized.id) takeoverKeys.push(session.key);
+      else if (!session.id && normalized.pid && session.pid === normalized.pid) takeoverKeys.push(session.key);
+    }
+
+    let target;
+    if (existing) {
+      target = existing;
+      if (target.closed) target.closed = false;
+      target.implicit = false;
+      if (normalized.pid) target.pid = normalized.pid;
+      if (normalized.folder !== undefined) target.folder = folderOf(normalized.folder);
+      if (normalized.model !== undefined) target.model = clamp(normalized.model, MODEL_MAX);
+      if (normalized.effort !== undefined) target.effort = clamp(normalized.effort, EFFORT_MAX);
+      if (normalized.transcript !== undefined) target.transcript = normalized.transcript;
+      if (normalized.event === "prompt") {
+        target.turn += 1;
+        target.turnAt = turnAt;
+        target.prompt = normalized.prompt ?? null;
+        target.activeTurn = true;
+        target.transcriptAt = null;
+      } else if (normalized.event === "active") {
+        target.activeTurn = true;
+        target.transcriptAt = null;
+      } else {
+        target.activeTurn = false;
+      }
+      target.lastReportAt = arrival;
+      target.updatedAt = arrival;
+    } else {
+      target = {
+        key: targetKey,
+        harness: normalized.harness,
+        id: normalized.id,
+        pid: normalized.pid ?? null,
+        hubId: null,
+        title: titleFor(normalized.harness, ""),
+        model: normalized.model !== undefined ? clamp(normalized.model, MODEL_MAX) : null,
+        effort: normalized.effort !== undefined ? clamp(normalized.effort, EFFORT_MAX) : null,
+        folder: normalized.folder !== undefined ? folderOf(normalized.folder) : "",
+        prompt: normalized.event === "prompt" ? (normalized.prompt ?? null) : null,
+        status: normalized.event === "stop" ? "idle" : "working",
+        turn: normalized.event === "prompt" ? 1 : 0,
+        turnAt,
+        startedAt: arrival,
+        updatedAt: arrival,
+        implicit: false,
+        activeTurn: normalized.event !== "stop",
+        closed: false,
+        transcript: normalized.transcript ?? null,
+        transcriptAt: null,
+        lastReportAt: arrival,
+      };
+      sessions.set(targetKey, target);
+    }
+
+    const moveEvents = [];
+    const affected = new Set([targetKey]);
+    for (const oldKey of takeoverKeys) {
+      const oldCalls = [...calls.values()].filter((call) => call.sessionKey === oldKey);
+      for (const call of oldCalls) moveCallTree(call.id, targetKey, moveEvents, affected);
+    }
+    if (normalized.event === "prompt" && normalized.harness === "claude" && normalized.pid && isNewTarget) {
+      const startedAt = normalized.at ?? arrival;
+      const samePid = [...calls.values()].filter((call) =>
+        call.origin?.harness === "claude"
+        && call.origin.pid === normalized.pid
+        && call.started >= startedAt
+        && call.sessionKey !== targetKey);
+      for (const call of samePid) moveCallTree(call.id, targetKey, moveEvents, affected);
+    }
+
+    const others = [...affected].filter((key) => key !== targetKey);
+    flush(result, { primary: [targetKey], moveEvents, others, gone: takeoverKeys });
+    return result;
+  }
+
+  function clearFinished() {
+    const result = newResult();
+    const keep = new Set();
+    for (const call of calls.values()) {
+      if (!call.running) continue;
+      keep.add(call.id);
+      let parentId = call.parent;
+      const seen = new Set();
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        keep.add(parentId);
+        parentId = calls.get(parentId)?.parent;
+      }
+    }
+    const affected = new Set();
+    for (const call of [...calls.values()]) {
+      if (call.running || keep.has(call.id)) continue;
+      calls.delete(call.id);
+      result.dropIds.push(call.id);
+      if (call.sessionKey) affected.add(call.sessionKey);
+    }
+    for (const key of affected) {
+      const session = sessions.get(key);
+      if (session) reconcile(session, result);
+    }
+    cleanupEmptyImplicit(affected, result);
+    result.dropIds = [...new Set(result.dropIds)];
+    return result;
+  }
+
+  function updateTranscript(key, { at, mtimeMs, model, effort } = {}) {
+    const result = newResult();
+    const session = sessions.get(key);
+    if (!session) return result;
+    let changed = false;
+    if (typeof mtimeMs === "number" && Number.isFinite(mtimeMs) && mtimeMs >= 0) session.transcriptAt = mtimeMs;
+    const nextModel = clamp(model, MODEL_MAX);
+    const nextEffort = clamp(effort, EFFORT_MAX);
+    if (nextModel && nextModel !== session.model) {
+      session.model = nextModel;
+      changed = true;
+    }
+    if (nextEffort && nextEffort !== session.effort) {
+      session.effort = nextEffort;
+      changed = true;
+    }
+    if (changed) {
+      session.updatedAt = typeof at === "number" && Number.isFinite(at) ? at : now();
+      emitSession(session, result);
+    }
+    return result;
+  }
+
+  /** Is the program of this chat gone? Without a process id only the list of open harnesses tells. */
+  function programGone(session, openHarnesses, t) {
+    if (session.pid) return !isAlive(session.pid);
+    return Array.isArray(openHarnesses)
+      && Object.hasOwn(HARNESSES, session.harness)
+      && !openHarnesses.includes(session.harness)
+      && runningCountOf(session.key) === 0
+      && t - session.lastReportAt >= GONE_MS; // the list is a few seconds old
+  }
+
+  /** `openHarnesses` is the watcher's list, or null when it cannot look. */
+  function sweep(openHarnesses = null) {
+    const result = newResult();
+    const t = now();
+    for (const session of [...sessions.values()]) {
+      if (session.closed) continue;
+      if (programGone(session, openHarnesses, t)) {
+        session.closed = true;
+        session.activeTurn = false;
+        session.status = "closed";
+        session.updatedAt = t;
+        emitSession(session, result);
+        continue;
+      }
+      if (session.status !== "working" || runningCountOf(session.key) > 0 || !session.activeTurn) continue;
+      const base = session.transcript && session.transcriptAt !== null ? session.transcriptAt : session.lastReportAt;
+      if (t - base >= IDLE_MS) {
+        session.activeTurn = false;
+        session.status = "idle";
+        session.updatedAt = t;
+        emitSession(session, result);
+      }
+    }
+    enforceLimits(result);
+    return result;
+  }
+
+  /** After the computer slept, waiting times start again instead of expiring on wake. */
+  function restartWaits(t = now()) {
+    for (const session of sessions.values()) {
+      if (session.closed) continue;
+      session.lastReportAt = t;
+      if (session.transcriptAt !== null) session.transcriptAt = t;
+    }
+  }
+
+  function pickChatVictim() {
+    const rank = (session) => {
+      if (session.closed) return 0;
+      if (session.status === "idle") return 1;
+      if (runningCountOf(session.key) === 0) return 2;
+      return 3;
+    };
+    const list = [...sessions.values()];
+    list.sort((a, b) => rank(a) - rank(b)
+      || (a.updatedAt ?? 0) - (b.updatedAt ?? 0)
+      || (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    return list[0];
+  }
+
+  function pickCallVictim() {
+    const list = [...calls.values()];
+    list.sort((a, b) => {
+      if (a.running !== b.running) return a.running ? 1 : -1;
+      const aTime = a.endAt ?? a.started ?? a.arrival;
+      const bTime = b.endAt ?? b.started ?? b.arrival;
+      return aTime - bTime || a.arrival - b.arrival;
+    });
+    return list[0];
+  }
+
+  function enforceLimits(result) {
+    while (sessions.size > limits.chats) {
+      const victim = pickChatVictim();
+      if (!victim) break;
+      sessions.delete(victim.key);
+      result.events.push({ type: "session-gone", key: victim.key });
+      for (const call of [...calls.values()]) {
+        if (call.sessionKey !== victim.key) continue;
+        calls.delete(call.id);
+        result.dropIds.push(call.id);
+      }
+    }
+    while (calls.size > limits.calls) {
+      const victim = pickCallVictim();
+      if (!victim) break;
+      calls.delete(victim.id);
+      result.dropIds.push(victim.id);
+      if (victim.sessionKey) {
+        const session = sessions.get(victim.sessionKey);
+        if (session) reconcile(session, result);
+        cleanupEmptyImplicit([victim.sessionKey], result);
+      }
+    }
+    let total = 0;
+    for (const call of calls.values()) total += call.chars > 0 ? call.chars : 0;
+    if (total > limits.transcriptChars) {
+      const finished = [...calls.values()].filter((call) => !call.running && call.chars > 0)
+        .sort((a, b) => (a.endAt ?? a.started ?? a.arrival) - (b.endAt ?? b.started ?? b.arrival));
+      for (const call of finished) {
+        if (total <= limits.transcriptChars) break;
+        total -= call.chars;
+        call.chars = 0;
+        if (!result.emptyIds.includes(call.id)) result.emptyIds.push(call.id);
+      }
+    }
+    result.dropIds = [...new Set(result.dropIds)];
+    result.emptyIds = [...new Set(result.emptyIds)];
+  }
+
+  function setCallChars(id, chars) {
+    const result = newResult();
+    const call = calls.get(id);
+    if (!call) return result;
+    call.chars = typeof chars === "number" && Number.isFinite(chars) && chars > 0 ? chars : 0;
+    enforceLimits(result);
+    return result;
+  }
+
+  return {
+    report,
+    addCall,
+    updateCall,
+    endCall,
+    reviveCall,
+    removeCall,
+    setCallChars,
+    updateTranscript,
+    sweep,
+    restartWaits,
+    clearFinished,
+    sessionOfCall: (id) => calls.get(id)?.sessionKey,
+    sessions: () => [...sessions.values()].map(sessionSnapshot),
+    knownChats: () => [...sessions.values()].map((session) => {
+      const out = { harness: session.harness };
+      if (session.id) out.id = session.id;
+      if (session.pid) out.pid = session.pid;
+      return out;
+    }),
+    hubIds: () => [...hubIds],
+    openChats: () => [...sessions.values()]
+      .filter((session) => !session.closed)
+      .map((session) => ({ harness: session.harness, id: session.id ?? undefined, pid: session.pid ?? undefined })),
+    workingCount: () => [...sessions.values()].filter((session) => session.status === "working").length,
+    runningCallCount: () => {
+      let count = 0;
+      for (const call of calls.values()) if (call.running) count += 1;
+      return count;
+    },
+    transcriptOf: (key) => sessions.get(key)?.transcript ?? undefined,
+    transcriptSessions: () => [...sessions.values()]
+      .filter((session) => !session.closed && session.transcript)
+      .map((session) => ({ key: session.key, transcript: session.transcript, status: session.status })),
+  };
+}

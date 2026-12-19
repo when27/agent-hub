@@ -14,6 +14,7 @@
     "setup:gemini": "node bin/setup-gemini.js",
     "start": "node src/server.js",
     "hub": "node bin/agent-hub.js",
+    "window": "node bin/harness-hub.js",
     "manager": "node bin/updater.js",
     "build:manager": "node bin/build-manager.js",
     "check:launcher": "node bin/check-launcher.js",

@@ -6,7 +6,9 @@ import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
 import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
 import { workerSupportsReadOnly } from "./protocols.js";
-import { noteEvent } from "./progress.js";
+import { noteEvent, toolPhrase } from "./progress.js";
+import { openLiveCall } from "./live-feed.js";
+import { helperRole } from "./helper-role.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -169,7 +171,7 @@ export function resolveModel(agent, model) {
  */
 export async function askAgent(config, agentName, {
   prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly,
-  activity = {}, signal, allowSelfCall,
+  activity = {}, signal, allowSelfCall, panel, role, origin,
 } = {}) {
   const baseAgent = config.agents[agentName];
   const caller = currentCaller();
@@ -205,6 +207,7 @@ export async function askAgent(config, agentName, {
   const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
+  const callRole = helperRole({ role, prompt, readOnly: readOnlyCall });
 
   let dynamicRoute, dynamicEffort;
   if (dynamicRequested) {
@@ -324,7 +327,7 @@ export async function askAgent(config, agentName, {
     );
   }
 
-  let editLock, session, result, reply, worker, failure, refusal, pooled = false;
+  let editLock, session, result, reply, worker, failure, refusal, live, pooled = false;
   try {
     session = openSession({
       policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller,
@@ -384,11 +387,55 @@ export async function askAgent(config, agentName, {
       }
     }
 
+    live = openLiveCall(config, {
+      callId,
+      caller,
+      agent: agentName,
+      title: agent.title || agentName,
+      model: chosenModel ?? null,
+      effort: chosenEffort ?? null,
+      readOnly: readOnlyCall,
+      folder,
+      parent: process.env.AGENT_HUB_PARENT_CALL || null,
+      panel: panel ?? null,
+      started,
+      resumed: Boolean(session.id),
+      prompt,
+      role: callRole,
+      origin,
+    });
+    activity.live = live;
+
+    const geminiSteps = { seq: 0, lastKey: null };
+    const onGeminiStep = (step) => {
+      try {
+        if (!step || typeof step !== "object") return;
+        const text = toolPhrase(step.name, step.args);
+        if (step.state === "running") {
+          geminiSteps.seq += 1;
+          geminiSteps.lastKey = `g${geminiSteps.seq}`;
+          live.item({ key: geminiSteps.lastKey, kind: "tool", text, state: "running" });
+        } else {
+          const key = geminiSteps.lastKey ?? `g${geminiSteps.seq + 1}`;
+          if (!geminiSteps.lastKey) geminiSteps.seq += 1;
+          live.item({
+            key,
+            kind: "tool",
+            text,
+            state: step.state === "failed" ? "failed" : "done",
+            ...(typeof step.detail === "string" && step.detail ? { detail: step.detail } : {}),
+          });
+          geminiSteps.lastKey = null;
+        }
+      } catch { /* the live view must never break a call */ }
+    };
+
     try {
       if (api) {
         reply = await (reader ?? new GeminiReader()).run({
           cwd: folder, prompt: fullPrompt, model: chosenModel, session,
           monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
+          onStep: onGeminiStep,
         });
       } else if (pooled) {
         try {
@@ -420,6 +467,36 @@ export async function askAgent(config, agentName, {
     if (err instanceof HubRefusal) refusal = err;
     else failure = err;
   } finally {
+    try {
+      if (live) {
+        let status = "failed", answer, error;
+        if (failure) {
+          error = String(failure?.message ?? failure);
+          status = failure.cancelled || (signal?.aborted && failure) ? "cancelled" : failure.timedOut ? "timeout" : "failed";
+        } else if (refusal) {
+          status = "failed";
+          error = refusal.message;
+        } else if (result?.timedOut) {
+          status = "timeout";
+          error = `${agentName} timed out after ${timeoutMs / 1000}s.`;
+        } else if (result && result.exitCode !== 0) {
+          status = "failed";
+          error = `${agentName} exited with code ${result.exitCode}.`;
+        } else if (typeof reply?.text === "string") {
+          status = "done";
+          answer = truncate(reply.text.trim(), config.maxOutputChars);
+        } else {
+          status = "failed";
+          error = `${agentName} returned no output.`;
+        }
+        live.end({
+          status,
+          at: Date.now(),
+          ...(answer !== undefined ? { answer } : {}),
+          ...(error !== undefined ? { error } : {}),
+        });
+      }
+    } catch { /* the window must never break a call */ }
     // A call that failed before its turn ran (settings could not be written, cancelled while waiting)
     // gives the conversation back instead of holding its lock until it goes stale. No-op after finish.
     session?.abandon();

@@ -16,20 +16,28 @@ function seconds(ms) {
   return Math.max(0, Math.round(ms / 1000));
 }
 
-function clip(text) {
+export function clip(text) {
   const flat = String(text).slice(0, MAX_DOING * 4).replace(/\s+/g, " ").trim();
   return flat.length > MAX_DOING ? flat.slice(0, MAX_DOING - 1) + "…" : flat;
+}
+
+const URL_LOGIN = /(https?:\/\/)[^\s/@]+@/gi;
+const TOKEN = /\b(?:sk|ghp|gho|ghs|github_pat|xox[abprs]|AIza)[-_A-Za-z0-9]{12,}/g;
+
+// Prose (prompts, replies, thinking) only loses URLs with logins and obvious tokens.
+export function maskKeys(text) {
+  return String(text).replace(URL_LOGIN, "$1").replace(TOKEN, "***");
 }
 
 // Progress messages show commands and URLs a helper runs. They go to the calling agent, which sees
 // the answer anyway, but obvious credentials are masked so they do not end up in client logs.
 export function redact(text) {
   return String(text)
-    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1") // user:password@host
+    .replace(URL_LOGIN, "$1") // user:password@host
     .replace(/(https?:\/\/[^\s?#]+)[?#]\S*/gi, "$1?…") // query strings carry tokens
     .replace(/\b(bearer|basic)\s+\S+/gi, "$1 ***")
     .replace(/\b([\w-]*(?:key|token|secret|passw(?:or)?d|pwd|credential)[\w-]*)(\s*[=:]\s*|\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1$2***")
-    .replace(/\b(?:sk|ghp|gho|ghs|github_pat|xox[abprs]|AIza)[-_A-Za-z0-9]{12,}/g, "***");
+    .replace(TOKEN, "***");
 }
 
 /**
@@ -80,6 +88,9 @@ export function panelStatus(activity, now = Date.now()) {
 export function noteEvent(activity, kind, event) {
   if (!activity) return;
   activity.last = Date.now();
+  if (activity.live && typeof activity.live.event === "function") {
+    try { activity.live.event(kind, event); } catch { /* the live view must never break a call */ }
+  }
   try {
     const doing = describeEvent(kind, event);
     if (doing) activity.doing = clip(redact(String(doing).slice(0, MAX_DOING * 4)));
@@ -92,13 +103,13 @@ export function noteEvent(activity, kind, event) {
 
 const KIND = new Map([["agy", "antigravity"], ["dsh", "deepseek"]]);
 
-function shortPath(p) {
+export function shortPath(p) {
   const parts = String(p).split(/[\\/]+/).filter(Boolean);
   return parts.slice(-2).join("/");
 }
 
 // codex wraps commands as: "C:\...\powershell.exe" -Command 'Get-ChildItem'
-function shortCommand(command) {
+export function shortCommand(command) {
   const text = Array.isArray(command) ? command.join(" ") : String(command ?? "");
   const wrapped = text.match(/-(?:Command|c|lc)\s+(['"])([\s\S]*)\1\s*$/);
   return (wrapped ? wrapped[2] : text).trim();
@@ -107,19 +118,20 @@ function shortCommand(command) {
 const READ = /^(read|read_file|view_file|notebookread)$/i;
 const WRITE = /^(write|write_file|write_to_file|create_file)$/i;
 const EDIT = /^(edit|edit_file|multiedit|replace_file_content|multi_replace_file_content|sed_file|notebookedit|notebook_edit|apply_patch)$/i;
-const LIST = /^(glob|ls|list_dir|find_by_name)$/i;
-const SEARCH = /^(grep|grep_search|search)$/i;
-const SHELL = /^(bash|shell|run_command|powershell|exec_command)$/i;
+const LIST = /^(glob|ls|list_dir|find_by_name|list_files)$/i;
+const SEARCH = /^(grep|grep_search|search|search_code)$/i;
+const SHELL = /^(bash|shell|run_command|powershell|exec_command|command_execution)$/i;
 
-function toolPhrase(name, rawInput) {
+export function toolPhrase(name, rawInput) {
   const input = rawInput && typeof rawInput === "object" ? rawInput : {};
   const tool = String(name ?? "a tool");
   const path = input.file_path ?? input.path ?? input.Path ?? input.AbsolutePath ?? input.notebook_path ?? input.SearchPath;
   const command = input.command ?? input.CommandLine ?? input.cmd;
   const pattern = input.pattern ?? input.Pattern ?? input.query ?? input.Query;
+  const paths = Array.isArray(input.paths) ? input.paths.filter((item) => typeof item === "string" && item).map(shortPath) : [];
   if (READ.test(tool)) return path ? `reading ${shortPath(path)}` : "reading a file";
   if (WRITE.test(tool)) return path ? `writing ${shortPath(path)}` : "writing a file";
-  if (EDIT.test(tool)) return path ? `editing ${shortPath(path)}` : "editing a file";
+  if (EDIT.test(tool)) return paths.length ? `editing ${paths.join(", ")}` : path ? `editing ${shortPath(path)}` : "editing a file";
   if (LIST.test(tool)) return pattern ? `listing files (${pattern})` : path ? `listing ${shortPath(path)}` : "listing files";
   if (SEARCH.test(tool)) return pattern ? `searching for ${pattern}` : "searching files";
   if (SHELL.test(tool)) return command ? `running: ${shortCommand(command)}` : "running a command";

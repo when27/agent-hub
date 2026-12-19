@@ -12,6 +12,7 @@
 - Raise `SYMBOL_VERSION` in `src/project-index.js` when the stored symbols or relations change, so existing indexes are read again. Never ask users to delete an index.
 - Helpers are read-only on the index and never refresh it. Keep every path check, ignore rule and output limit in place for them.
 - Run git on a user's project only through `src/safe-git.js`, which keeps filters, hooks and settings of that repository from running.
+- The Harness Hub window must never slow down or break a call or a prompt: `src/live-feed.js` and the hooks catch their own errors, wait only briefly, and never change what an agent sees. A new helper event format also needs its case in `src/live-transcript.js`, and a new harness needs one in `src/harness-report.js` and `src/harness-hub/harness-watch.js`. Tests set `AGENT_HUB_WINDOW=0` or use a fake browser, so they never open a window.
 - Never read, print or commit `local/.env`. `local/`, `logs/`, `run/`, `locks/` and `dist/` stay out of Git.
 - The installer ships everything in `src`, `bin`, `dsh`, `agy`, `skills`, `examples`, `docs` and `packaging` except `*.test.js`, so keep private notes and scratch files out of those folders.
 - Whenever you add or change a feature, always update both the relevant Agent Hub skills and the documentation in the same change. Keep the tool descriptions, examples and tests consistent with the behavior. Verify the updated guidance with `get_skills`.

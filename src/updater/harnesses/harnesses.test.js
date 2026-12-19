@@ -1238,6 +1238,20 @@ test("recognizes moved hooks from the managed marker without old MCP state", asy
     const commands = hooks.hooks.SessionStart.flatMap(group => group.hooks.map(handler => handler.command));
     assert.deepEqual(commands, [expectedHook(ws.root)]);
     assert.equal(Object.hasOwn(hooks.hooks.SessionStart[0], "matcher"), false);
+
+    // The right command under a matcher would not run for every session either.
+    hooks.hooks.SessionStart[0].matcher = "restricted";
+    hooks.hooks.Stop[0].matcher = "restricted";
+    write(hooksPath, JSON.stringify(hooks, null, 2) + "\n");
+    await planHarnesses({
+      home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+      pointer, edit: ws.edit, report: ws.report, only: "codex",
+    });
+    const repaired = JSON.parse(read(hooksPath)).hooks;
+    for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+      assert.equal(repaired[event].length, 1, event);
+      assert.equal(Object.hasOwn(repaired[event][0], "matcher"), false, event);
+    }
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
@@ -1773,5 +1787,287 @@ test(`hook commands run in every Windows shell when Node is in a folder called $
     t.diagnostic(`${check.name}: status ${result.status}`);
     assert.equal(result.status, 0, `${check.name} failed: ${result.stderr || result.stdout}`);
     assert.match(result.stdout, /SHORT_HOOK_OK/);
+  }
+});
+
+function optionsFor(ws, extra = {}) {
+  return {
+    home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
+    pointer, edit: ws.edit, report: ws.report, ...extra,
+  };
+}
+
+function managedHandlersOf(config, event) {
+  const groups = Array.isArray(config.hooks?.[event]) ? config.hooks[event] : [];
+  return groups.flatMap(group => (Array.isArray(group?.hooks) ? group.hooks : []))
+    .filter(handler => typeof handler?.command === "string" && handler.command.includes("--agent-hub-managed"));
+}
+
+test("registers prompt and stop hooks for Claude and Codex and keeps Antigravity without async", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    await planHarnesses(optionsFor(ws));
+    const expected = expectedHook(ws.root);
+    for (const [dir, file] of [[".codex", "hooks.json"], [".claude", "settings.json"]]) {
+      const config = JSON.parse(read(join(ws.home, dir, file)));
+      for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+        const handlers = managedHandlersOf(config, event);
+        assert.equal(handlers.length, 1, `${dir} ${event}`);
+        assert.equal(handlers[0].command, expected, `${dir} ${event}`);
+        assert.equal(handlers[0].timeout, 10, `${dir} ${event}`);
+        if (event === "SessionStart") assert.equal(Object.hasOwn(handlers[0], "async"), false, `${dir} SessionStart`);
+        else assert.equal(handlers[0].async, true, `${dir} ${event}`);
+      }
+    }
+    const codex = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
+    assert.equal(codex.model, "keep");
+    assert.equal(codex.hooks.Stop[0].hooks[0].command, "echo other", "foreign stop hook stays first");
+    assert(codex.hooks.SessionStart.some(group => group.hooks.some(h => h.command === "echo foreign")));
+    const claude = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    assert.equal(claude.theme, "dark");
+
+    const agy = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
+    assert.equal(agy.other, 1);
+    assert.deepEqual(Object.keys(agy["agent-hub-skills"]).sort(), ["PreInvocation", "SessionStart", "Stop"]);
+    for (const event of ["SessionStart", "PreInvocation", "Stop"]) {
+      const [handler] = agy["agent-hub-skills"][event];
+      assert.equal(handler.command, expected, event);
+      assert.equal(handler.timeout, 10, event);
+      assert.equal(Object.hasOwn(handler, "async"), false, `${event} must not be async`);
+    }
+
+    const before = snapshot(ws.dir);
+    const editsBefore = ws.edits.length;
+    await planHarnesses(optionsFor(ws));
+    assert.deepEqual(snapshot(ws.dir), before, "a second install changes nothing");
+    assert(ws.edits.slice(editsBefore).every(entry => entry.changed === false));
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("keeps a trusted SessionStart entry exactly in place and content while completing old registrations", async () => {
+  for (const marked of [true, false]) {
+    const ws = makeWorkspace();
+    try {
+      const oldHook = expectedHook(ws.root);
+      const sessionHandler = marked
+        ? { type: "command", command: oldHook, timeout: 10 }
+        : { type: "command", command: oldHook.replace(/ --agent-hub-managed$/, ""), timeout: 10 };
+      write(join(ws.home, ".codex", "AGENTS.md"), "# codex\n");
+      write(join(ws.home, ".codex", "config.toml"), "# codex\n");
+      const hooksPath = join(ws.home, ".codex", "hooks.json");
+      const originalSession = [
+        { matcher: "user", hooks: [{ type: "command", command: "echo before" }] },
+        { hooks: [sessionHandler] },
+        { hooks: [{ type: "command", command: "echo after" }] },
+      ];
+      write(hooksPath, JSON.stringify({
+        model: "keep",
+        hooks: {
+          SessionStart: originalSession,
+          UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo user hook" }] }],
+          Stop: [{ hooks: [{ type: "command", command: "echo stop hook" }] }],
+        },
+      }, null, 2) + "\n");
+      await planHarnesses(optionsFor(ws, { only: "codex" }));
+      const installed = JSON.parse(read(hooksPath));
+      assert.deepEqual(installed.hooks.SessionStart, originalSession, "SessionStart stays byte for byte");
+      assert.equal(installed.model, "keep");
+      assert.equal(installed.hooks.UserPromptSubmit[0].hooks[0].command, "echo user hook");
+      assert.equal(installed.hooks.Stop[0].hooks[0].command, "echo stop hook");
+      assert.equal(managedHandlersOf(installed, "UserPromptSubmit").length, 1);
+      assert.equal(managedHandlersOf(installed, "Stop").length, 1);
+      assert.equal(managedHandlersOf(installed, "UserPromptSubmit")[0].command, oldHook);
+      assert.equal(managedHandlersOf(installed, "Stop")[0].async, true);
+      const before = snapshot(ws.dir);
+      await planHarnesses(optionsFor(ws, { only: "codex" }));
+      assert.deepEqual(snapshot(ws.dir), before, "a second run changes nothing");
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("updates moved hub folders, collapses duplicates and repairs a deleted event", async () => {
+  const ws = makeWorkspace();
+  try {
+    const oldRoot = join(ws.dir, "old hub");
+    const oldHook = expectedHook(oldRoot);
+    assert.notEqual(oldHook, expectedHook(ws.root));
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    const settingsPath = join(ws.home, ".claude", "settings.json");
+    write(settingsPath, JSON.stringify({
+      theme: "dark",
+      hooks: {
+        SessionStart: [{
+          matcher: "restricted",
+          hooks: [{ type: "command", command: oldHook, timeout: 10 }],
+        }],
+        UserPromptSubmit: [
+          { hooks: [{ type: "command", command: "echo keep-user" }] },
+          { hooks: [{ type: "command", command: oldHook, timeout: 10 }, { type: "command", command: oldHook, timeout: 10 }] },
+        ],
+        Stop: [{ hooks: [{ type: "command", command: oldHook, timeout: 10 }] }],
+      },
+    }, null, 2) + "\n");
+    await planHarnesses(optionsFor(ws, { only: "claude" }));
+    const installed = JSON.parse(read(settingsPath));
+    const expected = expectedHook(ws.root);
+    assert.equal(installed.hooks.SessionStart[0].matcher, undefined, "an outdated matcher is not inherited");
+    assert.equal(installed.hooks.SessionStart[0].hooks[0].command, expected);
+    assert.deepEqual(installed.hooks.UserPromptSubmit[0], { hooks: [{ type: "command", command: "echo keep-user" }] });
+    for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+      const handlers = managedHandlersOf(installed, event);
+      assert.equal(handlers.length, 1, event);
+      assert.equal(handlers[0].command, expected, event);
+      assert.equal(JSON.stringify(installed).includes("old hub"), false);
+    }
+    assert.equal(installed.hooks.Stop.length, 1);
+
+    const beforeRepair = JSON.parse(read(settingsPath));
+    delete beforeRepair.hooks.Stop;
+    write(settingsPath, JSON.stringify(beforeRepair, null, 2) + "\n");
+    await planHarnesses(optionsFor(ws, { only: "claude" }));
+    const repaired = JSON.parse(read(settingsPath));
+    assert.deepEqual(repaired.hooks.SessionStart, JSON.parse(read(settingsPath)).hooks.SessionStart);
+    assert.deepEqual(repaired.hooks.SessionStart, installed.hooks.SessionStart, "SessionStart is untouched by repair");
+    assert.deepEqual(repaired.hooks.UserPromptSubmit, installed.hooks.UserPromptSubmit);
+    assert.equal(managedHandlersOf(repaired, "Stop").length, 1);
+
+    await planHarnesses(optionsFor(ws, { only: "claude", uninstall: true }));
+    const removed = JSON.parse(read(settingsPath));
+    assert.equal(removed.theme, "dark");
+    assert.deepEqual(removed.hooks.UserPromptSubmit, [{ hooks: [{ type: "command", command: "echo keep-user" }] }]);
+    assert.equal(removed.hooks.SessionStart, undefined);
+    assert.equal(removed.hooks.Stop, undefined);
+    assert.equal(managedHandlersOf(removed, "SessionStart").length, 0);
+    assert.equal(managedHandlersOf(removed, "UserPromptSubmit").length, 0);
+    assert.equal(managedHandlersOf(removed, "Stop").length, 0);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("uninstall removes all three events and leaves foreign hooks, and broken shapes fail closed", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    const options = optionsFor(ws);
+    await planHarnesses(options);
+    await planHarnesses({ ...options, uninstall: true });
+    const codex = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
+    assert.equal(codex.model, "keep");
+    assert.equal(codex.hooks.SessionStart.length, 1);
+    assert.equal(codex.hooks.SessionStart[0].hooks[0].command, "echo foreign");
+    assert.equal(codex.hooks.Stop.length, 1);
+    assert.equal(codex.hooks.Stop[0].hooks[0].command, "echo other");
+    assert.equal(codex.hooks.UserPromptSubmit, undefined);
+    const claude = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
+    assert.deepEqual(claude, { theme: "dark" });
+    const agy = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
+    assert.deepEqual(agy, { other: 1 });
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+
+  for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+    const ws2 = makeWorkspace();
+    try {
+      write(join(ws2.home, ".claude", "CLAUDE.md"), "# claude\n");
+      const path = join(ws2.home, ".claude", "settings.json");
+      const original = JSON.stringify({ hooks: { [event]: "not a list" } }, null, 2) + "\n";
+      write(path, original);
+      await assert.rejects(planHarnesses(optionsFor(ws2, { only: "claude" })),
+        new RegExp(`Expected hooks\\.${event} to be an array`));
+      assert.equal(read(path), original);
+    } finally {
+      rmSync(ws2.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a dry-run preview sees a missing hook event as a planned change and writes nothing", async () => {
+  const ws = makeWorkspace();
+  try {
+    const oldHook = expectedHook(ws.root).replace(/ --agent-hub-managed$/, "");
+    write(join(ws.home, ".claude", "CLAUDE.md"), "# claude\n");
+    const settingsPath = join(ws.home, ".claude", "settings.json");
+    write(settingsPath, JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: oldHook, timeout: 10 }] }] },
+    }, null, 2) + "\n");
+    const before = read(settingsPath);
+    const planned = [];
+    await planHarnesses({
+      ...optionsFor(ws, { only: "claude" }),
+      edit(path, id, label, transform) {
+        const current = existsSync(path) ? read(path) : "";
+        planned.push({ path, changed: transform(current) !== current });
+      },
+    });
+    assert.ok(planned.some(entry => entry.changed), "the outdated registration is planned");
+    assert.equal(read(settingsPath), before, "the dry run changed no file");
+    await planHarnesses(optionsFor(ws, { only: "claude" }));
+    const installed = JSON.parse(read(settingsPath));
+    assert.equal(installed.hooks.SessionStart.length, 1);
+    assert.equal(installed.hooks.SessionStart[0].hooks[0].command, oldHook, "the unmarked SessionStart entry stays");
+    for (const event of ["UserPromptSubmit", "Stop"]) {
+      assert.equal(managedHandlersOf(installed, event).length, 1, event);
+    }
+    const after = read(settingsPath);
+    const secondPlanned = [];
+    await planHarnesses({
+      ...optionsFor(ws, { only: "claude" }),
+      edit(path, id, label, transform) {
+        const current = existsSync(path) ? read(path) : "";
+        secondPlanned.push({ path, changed: transform(current) !== current });
+      },
+    });
+    assert(secondPlanned.every(entry => entry.changed === false), "a healthy registration needs no change");
+    assert.equal(read(settingsPath), after);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("unmarked equivalent hooks for every event stay byte-identical on the next install", async () => {
+  const ws = makeWorkspace();
+  try {
+    fixture(ws);
+    await planHarnesses(optionsFor(ws));
+    const files = [
+      join(ws.home, ".claude", "settings.json"),
+      join(ws.home, ".codex", "hooks.json"),
+      join(ws.home, ".gemini", "config", "hooks.json"),
+    ];
+    const stripped = files.map(file => {
+      const text = read(file).replaceAll(" --agent-hub-managed", "");
+      write(file, text);
+      return text;
+    });
+    const before = snapshot(ws.dir);
+    await planHarnesses(optionsFor(ws));
+    assert.deepEqual(files.map(file => read(file)), stripped, "unmarked trusted hooks stay as they are");
+    assert.deepEqual(snapshot(ws.dir), before, "a second run changes nothing");
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("fingerprint covers stylesheets", async () => {
+  const { fingerprint } = await import("../runtime.js");
+  const base = mkdtempSync(join(tmpdir(), "hub-runtime-css-"));
+  try {
+    for (const dir of ["src", "bin", "dsh", "skills"]) mkdirSync(join(base, dir), { recursive: true });
+    writeFileSync(join(base, "package-lock.json"), "{");
+    writeFileSync(join(base, "agents.config.json"), "{}");
+    const css = join(base, "src", "page.css");
+    writeFileSync(css, "body { color: red; }\n");
+    const first = fingerprint(base);
+    writeFileSync(css, "body { color: blue; }\n");
+    assert.notEqual(fingerprint(base), first, "a stylesheet change changes the fingerprint");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });

@@ -577,6 +577,7 @@ function acpProtocol({ agent, cwd, model, effort, sessionId, readOnly, send, don
   };
 
   return {
+    inTurn: () => s.busy,
     args: [
       "--profile", "acp",
       "--patch", join(HUB_ROOT, "dsh", "headless.patch.yml"),

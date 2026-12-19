@@ -140,3 +140,40 @@ test("no one to ask, or asked by a helper the hub started: refused", async () =>
     delete process.env.AGENT_HUB_DEPTH;
   }
 });
+
+test("all panel members share one panel id, and each panel gets a new one", async () => {
+  const panels = [];
+  const ask = async (cfg, name, options) => {
+    panels.push({ name, panel: options.panel });
+    return "ok";
+  };
+  const results = await askPanel(config, { prompt: "q", caller: "claude", ask });
+  assert.equal(results.length, 3);
+  assert.equal(panels.length, 3);
+  const ids = new Set(panels.map((entry) => entry.panel));
+  assert.equal(ids.size, 1);
+  assert.match(panels[0].panel, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+  const second = [];
+  await askPanel(config, {
+    prompt: "q", caller: "claude", agents: ["codex"],
+    ask: async (cfg, name, options) => { second.push(options.panel); return "ok"; },
+  });
+  assert.equal(second.length, 1);
+  assert.notEqual(second[0], panels[0].panel);
+});
+
+test("a panel passes its role and origin to every member", async () => {
+  const seen = [];
+  const origin = { harness: "codex", id: "turn-1", pid: 12 };
+  const results = await askPanel(config, {
+    prompt: "q", caller: "claude", role: "planner", origin,
+    ask: async (cfg, name, options) => {
+      seen.push({ name, role: options.role, origin: options.origin });
+      return "ok";
+    },
+  });
+  assert.equal(results.length, 3);
+  assert.equal(seen.length, 3);
+  assert.ok(seen.every((entry) => entry.role === "planner" && entry.origin === origin));
+});

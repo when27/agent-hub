@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Harness Hub</title>
+  <link rel="stylesheet" href="/page/app.css" />
+</head>
+<body>
+  <div id="app" class="app" data-sidebar="expanded" data-view="canvas">
+    <aside id="sidebar" class="sidebar" aria-label="Navigation">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span id="brand-icon" class="icon-slot" aria-hidden="true"></span>
+          <span class="brand-name sidebar-text">Harness Hub</span>
+        </div>
+        <button id="sidebar-collapse-btn" class="icon-btn" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar"></button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Main views">
+        <button id="nav-canvas" class="nav-item is-active" type="button" data-view="canvas" title="Canvas">
+          <span class="icon-slot" aria-hidden="true"></span>
+          <span class="sidebar-text">Canvas</span>
+        </button>
+
+        <div id="sidebar-chats" class="sidebar-chats" aria-label="Open chats"></div>
+
+        <button id="nav-changelog" class="nav-item" type="button" data-view="changelog" title="Changelog">
+          <span class="icon-slot" aria-hidden="true"></span>
+          <span class="sidebar-text">Changelog</span>
+        </button>
+        <button id="nav-settings" class="nav-item" type="button" data-view="settings" title="Settings">
+          <span class="icon-slot" aria-hidden="true"></span>
+          <span class="sidebar-text">Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="open-harnesses" class="open-harnesses" aria-label="Open harnesses"></div>
+        <div id="sidebar-version" class="sidebar-version sidebar-text">v—</div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <button id="topbar-sidebar-btn" class="icon-btn topbar-sidebar-btn hidden" type="button" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar"></button>
+        <div class="topbar-title-group">
+          <h1 id="topbar-title" class="topbar-title">Canvas</h1>
+          <span id="conn-note" class="conn-note hidden" role="status" aria-live="polite">Connection lost — reconnecting…</span>
+        </div>
+
+        <div class="topbar-spacer"></div>
+
+        <div id="canvas-controls" class="topbar-controls">
+          <div class="segmented" role="group" aria-label="Show helpers">
+            <button type="button" class="seg-btn" data-show="task">Current task</button>
+            <button type="button" class="seg-btn" data-show="active">Running</button>
+            <button type="button" class="seg-btn" data-show="all">All</button>
+          </div>
+          <button id="clear-btn" class="topbar-btn" type="button" title="Remove finished helpers">Clear finished</button>
+          <button id="arrange-btn" class="topbar-btn" type="button" title="Auto arrange nodes (A)">Auto arrange</button>
+          <button id="fit-btn" class="topbar-btn" type="button" title="Fit tree to view (F)">Fit</button>
+          <div class="zoom-group" role="group" aria-label="Zoom">
+            <button id="zoom-out-btn" class="icon-btn" type="button" title="Zoom out (-)" aria-label="Zoom out"></button>
+            <span id="zoom-label" class="zoom-label">100%</span>
+            <button id="zoom-in-btn" class="icon-btn" type="button" title="Zoom in (+)" aria-label="Zoom in"></button>
+          </div>
+        </div>
+      </header>
+
+      <main class="content">
+        <section id="view-canvas" class="view view-canvas" aria-label="Agent tree canvas">
+          <div id="canvas-viewport" class="canvas-viewport" tabindex="-1">
+            <svg id="canvas-grid" class="canvas-grid" aria-hidden="true"></svg>
+            <div id="canvas-world" class="canvas-world">
+              <svg id="canvas-edges" class="canvas-edges" aria-hidden="true"></svg>
+              <div id="canvas-nodes" class="canvas-nodes" role="region" aria-label="Agent nodes"></div>
+            </div>
+
+            <div id="canvas-empty" class="canvas-empty">
+              <div id="empty-icon" class="empty-icon" aria-hidden="true"></div>
+              <h2 class="empty-title">Waiting for a harness</h2>
+              <p class="empty-body">Prompt Claude Code, OpenAI Codex, Google Antigravity, or DeepSeek Harness to see its architect and helper tree here.</p>
+            </div>
+
+            <div id="minimap" class="minimap hidden" aria-label="Canvas minimap">
+              <svg id="minimap-svg" class="minimap-svg"></svg>
+            </div>
+          </div>
+
+          <aside id="inspector" class="inspector hidden" aria-label="Node details">
+            <div class="inspector-head">
+              <div class="inspector-head-text">
+                <div id="inspector-role" class="inspector-role"></div>
+                <div id="inspector-title" class="inspector-title"></div>
+              </div>
+              <button id="inspector-close-btn" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close inspector"></button>
+            </div>
+            <div id="inspector-scroll" class="inspector-scroll"></div>
+            <button id="inspector-jump-btn" class="jump-btn hidden" type="button">Jump to latest</button>
+          </aside>
+        </section>
+
+        <section id="view-changelog" class="view view-scroll hidden" aria-label="Changelog">
+          <div id="changelog-root" class="page-panel"></div>
+        </section>
+
+        <section id="view-settings" class="view view-scroll hidden" aria-label="Settings">
+          <div id="settings-root" class="page-panel"></div>
+        </section>
+      </main>
+    </div>
+
+    <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script type="module" src="/page/app.js"></script>
+</body>
+</html>

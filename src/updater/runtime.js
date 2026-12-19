@@ -8,7 +8,7 @@ export function fingerprint(base = root) {
   const sum = createHash("sha256");
   for (const dir of ["src", "bin", "dsh", "skills"]) {
     for (const name of fs.readdirSync(join(base, dir), { recursive: true }).sort()) {
-      if (!/\.(?:js|md|txt|json|yml)$/.test(name) || name.endsWith(".test.js")) continue;
+      if (!/\.(?:js|md|txt|json|yml|html|ps1|css)$/.test(name) || name.endsWith(".test.js")) continue;
       const p = join(base, dir, name);
       if (fs.lstatSync(p).isFile()) sum.update(name).update(fs.readFileSync(p));
     }

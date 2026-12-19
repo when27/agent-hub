@@ -51,7 +51,8 @@ Restart Codex to see `get_skills`, `find_files`, `find_symbol`, `semantic_search
 Remove the registration with `codex mcp remove agent-hub`, or run `~/.agent-hub/bin/agent-hub uninstall` on an
 installed copy.
 
-Trust the SessionStart hook through `/hooks`. Pass [relevant skills](../docs/skills.md#skills-for-delegated-helpers)
+Trust the SessionStart, UserPromptSubmit and Stop hooks through `/hooks`. The last two only report to the
+[Harness Hub window](../docs/agents.md#harness-hub). Pass [relevant skills](../docs/skills.md#skills-for-delegated-helpers)
 in `skills` for each helper or panel call except `ask_gemini`.
 
 ## Verify the modes

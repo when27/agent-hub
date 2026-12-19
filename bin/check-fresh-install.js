@@ -119,6 +119,7 @@ function cleanEnvironment(home, workDir, options) {
   if (process.env.AGENT_HUB_NODE_ARCHIVE) {
     env.AGENT_HUB_NODE_ARCHIVE = process.env.AGENT_HUB_NODE_ARCHIVE;
   }
+  env.AGENT_HUB_WINDOW = "0";
   if (options?.powershell) {
     const payloadArchive = join(options.dist, "AgentHub-Windows.tar.gz");
     if (!fs.existsSync(payloadArchive)) {
@@ -257,18 +258,22 @@ function snapshotFiles(base, skipNames) {
   return result;
 }
 
-function managedHookCommand(hooksFile, rootKey) {
+function managedHookHandler(hooksFile, rootKey) {
   const config = readJson(hooksFile);
   const groups = Array.isArray(config.hooks?.[rootKey]) ? config.hooks[rootKey] : [];
   for (const group of groups) {
     if (!Array.isArray(group?.hooks)) continue;
     for (const handler of group.hooks) {
       if (typeof handler?.command === "string" && handler.command.includes("--agent-hub-managed")) {
-        return handler.command;
+        return handler;
       }
     }
   }
   return null;
+}
+
+function managedHookCommand(hooksFile, rootKey) {
+  return managedHookHandler(hooksFile, rootKey)?.command ?? null;
 }
 
 const SAMPLE_PROJECT = {
@@ -424,6 +429,12 @@ async function runFresh(options) {
       join(home, ".claude", "settings.json"),
     ]) {
       assert.ok(managedHookCommand(path, "SessionStart"), "missing managed hook in " + path);
+      for (const event of ["UserPromptSubmit", "Stop"]) {
+        const handler = managedHookHandler(path, event);
+        assert.ok(handler, `missing managed ${event} hook in ${path}`);
+        assert.equal(handler.async, true, `${event} hook must be async in ${path}`);
+        assert.equal(handler.timeout, 10, `${event} hook timeout in ${path}`);
+      }
     }
     for (const path of [
       join(home, ".codex", "AGENTS.md"),
@@ -658,6 +669,9 @@ async function runFresh(options) {
       assert(!text.includes("--agent-hub-managed"), "managed hook remains in " + path);
       const parsed = JSON.parse(text);
       assert.equal(parsed["agent-hub-skills"], undefined);
+      for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+        assert.equal(parsed.hooks?.[event], undefined, `managed ${event} hook remains in ${path}`);
+      }
     }
     for (const path of [
       join(home, ".codex", "AGENTS.md"),

@@ -78,6 +78,8 @@ export function hubArgument(value, { helperEnv } = {}) {
     if (helperEnv?.[WORKSPACE_ROOT_ENV]) env[WORKSPACE_ROOT_ENV] = helperEnv[WORKSPACE_ROOT_ENV];
     if (helperEnv?.AGENT_HUB_STATE_DIR) env.AGENT_HUB_STATE_DIR = helperEnv.AGENT_HUB_STATE_DIR;
     if (helperEnv?.AGENT_HUB_CONFIG) env.AGENT_HUB_CONFIG = helperEnv.AGENT_HUB_CONFIG;
+    // Always explicit: a nested hub uses it to indent its calls under the call that started the helper.
+    env.AGENT_HUB_PARENT_CALL = helperEnv?.AGENT_HUB_PARENT_CALL ?? "";
     // Always explicit: an empty value keeps a nested process from inheriting an enabled signal.
     env[SUB_HELPER_ENV] = helperEnv?.[SUB_HELPER_ENV] ?? "";
     return JSON.stringify({ mcpServers: { "agent-hub": {
@@ -98,6 +100,52 @@ export function hubArgument(value, { helperEnv } = {}) {
     return dshRoutePath(route.model, route.effort, dshPatchDir());
   }
   return value.replaceAll("{hubRoot}", HUB_ROOT);
+}
+
+const WINDOW_KEYS = Object.freeze(["enabled"]);
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function shortValue(value) {
+  let text;
+  try {
+    text = typeof value === "string" ? JSON.stringify(value) : JSON.stringify(value) ?? String(value);
+  } catch {
+    text = "?";
+  }
+  return text.length > 40 ? text.slice(0, 40) + "…" : text;
+}
+
+/** Why the harnessHub setting is invalid, or undefined when it is missing or valid. Never throws. */
+export function harnessHubError(config) {
+  try {
+    const setting = config?.harnessHub;
+    if (setting === undefined) return undefined;
+    if (!isPlainObject(setting)) {
+      return "harnessHub in agents.config.json must be an object whose only key is enabled.";
+    }
+    const unknown = Object.keys(setting).find((key) => !WINDOW_KEYS.includes(key));
+    if (unknown !== undefined) {
+      return `harnessHub in agents.config.json has unknown key ${shortValue(unknown)}. Allowed key: enabled.`;
+    }
+    if (Object.hasOwn(setting, "enabled") && typeof setting.enabled !== "boolean") {
+      return `harnessHub in agents.config.json has invalid enabled ${shortValue(setting.enabled)}. Use true or false.`;
+    }
+    return undefined;
+  } catch {
+    return "harnessHub in agents.config.json could not be read.";
+  }
+}
+
+/** Valid harnessHub settings; a missing, invalid or disabled setting is simply off. */
+export function harnessHubSettings(config) {
+  const setting = harnessHubError(config) === undefined ? config?.harnessHub : undefined;
+  if (!setting) return { enabled: false };
+  return { enabled: setting.enabled === true };
 }
 
 /** The CLI arguments that set reasoning effort, from agents.config.json effortArgs. Validate the value first. */

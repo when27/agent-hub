@@ -107,6 +107,18 @@ function extractAnswerText(parts) {
   return chunks.join("");
 }
 
+function stepDetail(result, failed) {
+  if (failed) return result.error;
+  if (typeof result === "string") return result;
+  try {
+    const text = JSON.stringify(result);
+    if (typeof text === "string") return text.length > 500 ? text.slice(0, 499) + "…" : text;
+  } catch {
+    // Fall through to no detail.
+  }
+  return undefined;
+}
+
 export async function askGemini({
   cwd,
   prompt,
@@ -116,6 +128,7 @@ export async function askGemini({
   apiKey,
   budget,
   fetchImpl = fetch,
+  onStep,
 }) {
   if (typeof cwd !== "string" || cwd.trim().length === 0) {
     throw new Error("Invalid cwd: expected a non-empty string");
@@ -140,6 +153,13 @@ export async function askGemini({
   if (typeof fetchImpl !== "function") {
     throw new Error("Invalid fetchImpl: expected a function");
   }
+  if (onStep !== undefined && typeof onStep !== "function") {
+    throw new Error("Invalid onStep: expected a function");
+  }
+  const notifyStep = (step) => {
+    if (!onStep) return;
+    try { onStep(step); } catch { /* a progress callback must never break a call */ }
+  };
 
   const readTool = createReader(cwd);
   if (typeof readTool !== "function") {
@@ -259,6 +279,11 @@ export async function askGemini({
     for (let i = 0; i < functionCalls.length; i++) {
       const call = functionCalls[i];
       const name = typeof call.name === "string" ? call.name : "";
+      const args =
+        call.args && typeof call.args === "object" && !Array.isArray(call.args)
+          ? call.args
+          : {};
+      notifyStep({ name, args, state: "running" });
       let toolResult;
 
       if (i >= MAX_TOOL_CALLS_PER_STEP) {
@@ -268,10 +293,6 @@ export async function askGemini({
       } else if (!ALLOWED_TOOLS.has(name)) {
         toolResult = { error: "Unknown tool" };
       } else {
-        const args =
-          call.args && typeof call.args === "object" && !Array.isArray(call.args)
-            ? call.args
-            : {};
         try {
           toolResult = normalizeToolResponse(readTool(name, args));
         } catch (err) {
@@ -283,6 +304,11 @@ export async function askGemini({
           };
         }
       }
+      const failed = Boolean(
+        toolResult && typeof toolResult === "object" && !Array.isArray(toolResult)
+          && typeof toolResult.error === "string" && toolResult.error
+      );
+      notifyStep({ name, args, state: failed ? "failed" : "done", detail: stepDetail(toolResult, failed) });
 
       const functionResponse = {
         name,

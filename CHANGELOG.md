@@ -2,6 +2,22 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### New
+
+- **Harness Hub: a window that shows your agents as a tree.** It opens when you prompt Claude Code, Codex, Antigravity or DeepSeek Harness. Each chat is a node called the architect, with its model, effort and folder. Every helper it asks through the hub becomes a node below it, marked as reader, planner, implementor or auditor, with its status and what it is doing. Drag the nodes, zoom, and click one to see its prompt, its steps as they happen and its answer. The sidebar lists your chats and leads to this changelog and the settings. See [Harness Hub](https://github.com/when27/agent-hub/blob/main/docs/agents.md#harness-hub).
+- **The window stays until you are done.** It closes when you close it, or ten seconds after all your harnesses are closed. After you close it, it stays closed for that chat and opens again with a new one. Closing it never stops a helper. `npm run window` opens it by hand.
+- **Helpers can be given a role.** The `ask_` tools and `ask_panel` take an optional `role` (`reader`, `planner`, `implementor` or `auditor`). It only labels the node. Without it, the hub picks a label from the access mode and the prompt.
+
+The window uses Microsoft Edge, Chrome, Brave or Chromium with a temporary profile. Without one of them nothing changes. Prompts, steps and answers stay in memory on your machine. Turn the window off with `"enabled": false` in the new `harnessHub` setting of `agents.config.json`.
+
+### Upgrading from 0.5.2
+
+- The installer adds two hooks, for a new prompt and for the end of a turn, next to the existing one in Claude Code, Codex and Antigravity. In a developer checkout, run `npm run setup:skills`.
+- Restart your agent apps. In Codex, open `/hooks` and trust the new hooks, or the window opens only when a helper runs.
+- If you edited `agents.config.json`, the installer keeps your file, and without the `harnessHub` setting the window stays off. To turn it on, copy the setting from `agents.config.json.new` into your file and restart your apps.
+
 ## 0.5.2 (2026-12-18)
 
 ### New

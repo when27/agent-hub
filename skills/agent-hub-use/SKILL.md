@@ -13,6 +13,7 @@
 - Choose the agent, model and effort the user named, and pass a chosen job row's arguments as printed. Match Antigravity effort to the full model ID suffix when present. Claude short aliases follow the CLI unless configured otherwise. Leave model and effort out only when neither the user nor the job row names them.
 - A repeated call with the same agent, folder, mode, model and effort continues the recent conversation. Pass `fresh: true` for unrelated work. Raise `timeout_sec` (600 by default, 3600 at most) for long tasks.
 - If a call is refused, read the reason and wait or change the request. If an editing call fails or times out, check the files before trying again, because the work may be half done.
+- Pass `role` (`reader`, `planner`, `implementor` or `auditor`) to name the helper's job in the Harness Hub window, which shows the user every chat and its helpers. It is only a label: pass `read_only` as well when nothing may be edited. `npm run window` in the hub folder opens the window, and closing it does not stop a helper.
 - Treat an answer as a report, not proof. Read the changes and run the tests before telling the user it is done.
 - Never put secrets in a prompt. `ask_gemini` sends your question and the code it reads to Google.
 - Search in this order: `hybrid_search` for an idea, `text_search` for an exact string or regex, `find_files` for a path. Then read with `symbol_context`, `file_outline` or `get_symbol_source` instead of opening whole files.

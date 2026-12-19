@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries } from "./config.js";
+import { callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError } from "./config.js";
 import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
@@ -10,6 +10,7 @@ import { askPanel, formatPanel, panelMembers } from "./panel.js";
 import { agentStatus, panelStatus, startProgress } from "./progress.js";
 import { helperJobsError, helperJobsGuide } from "./helper-jobs.js";
 import { subHelperError, subHelperNote } from "./sub-helper.js";
+import { ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
 
 import { skillNames } from "./skill-server.js";
 
@@ -24,6 +25,41 @@ export function modelFieldDescription(agent) {
   return `${base} Short aliases: ${choices}. ` +
     "Other full model IDs and omitting the field also work.";
 }
+
+function codexSessionId(raw) {
+  let meta = raw;
+  if (typeof meta === "string") {
+    try {
+      meta = JSON.parse(meta);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return undefined;
+  for (const key of ["session_id", "thread_id"]) {
+    const value = meta[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return undefined;
+}
+
+/** Which chat a call comes from, built once per tool call from the caller and the MCP request. */
+export function callOrigin(caller, extra, env = process.env, parentPid = process.ppid) {
+  let id;
+  if (caller === "claude") {
+    id = typeof env.CLAUDE_CODE_SESSION_ID === "string" && env.CLAUDE_CODE_SESSION_ID
+      ? env.CLAUDE_CODE_SESSION_ID : undefined;
+  } else if (caller === "codex") {
+    id = codexSessionId(extra?._meta?.["x-codex-turn-metadata"]);
+  }
+  return normalizeOrigin({
+    harness: caller,
+    ...(id ? { id } : {}),
+    ...(parentPid ? { pid: parentPid } : {}),
+  });
+}
+
+const roleField = z.enum(ROLES).optional().describe("Label only.");
 
 export function registerAgentTools(server) {
   const config = loadConfig();
@@ -86,6 +122,10 @@ export function registerAgentTools(server) {
           isInstalled: (agent) => agent?.provider === "gemini" || Boolean(agent?.command && commandExists(agent.command)),
         });
         if (jobs) lines.push("", jobs);
+      }
+      const harnessHubProblem = harnessHubError(config);
+      if (harnessHubProblem) {
+        lines.push("", `[agent-hub harness hub] Off: ${harnessHubProblem}`);
       }
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
@@ -192,12 +232,14 @@ export function registerAgentTools(server) {
               .optional()
               .describe(`Reasoning effort${agent.effort ? `, instead of the default ${agent.effort}` : ", instead of the CLI's own default"}.`),
           }),
+          role: roleField,
         },
         annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
       },
-      async ({ prompt, skills, cwd, fresh, session_id, model, effort, alibaba, provider, profile, timeout_sec, read_only }, extra) => {
+      async ({ prompt, skills, cwd, fresh, session_id, model, effort, alibaba, provider, profile, timeout_sec, read_only, role }, extra) => {
         const activity = { started: Date.now() };
         const stopProgress = startProgress(extra, () => agentStatus(name, activity, { cli: !api }));
+        const origin = callOrigin(caller, extra);
         try {
           const answer = await askAgent(config, name, {
             prompt,
@@ -213,6 +255,8 @@ export function registerAgentTools(server) {
             profile,
             timeoutSec: timeout_sec,
             readOnly: read_only,
+            role,
+            origin,
             activity,
             pool,
             reader,
@@ -251,15 +295,18 @@ export function registerAgentTools(server) {
           cwd: z.string().optional().describe("Absolute path of the folder the agents should look at. Defaults to the hub's working folder."),
           fresh: z.boolean().optional().describe("Start new conversations instead of resuming each member's recent read-only one."),
           timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up on a member after this many seconds."),
+          role: roleField,
         },
         annotations: { openWorldHint: true, readOnlyHint: true },
       },
-      async ({ prompt, agents, skills, cwd, fresh, timeout_sec }, extra) => {
+      async ({ prompt, agents, skills, cwd, fresh, timeout_sec, role }, extra) => {
         const activity = {};
         const stopProgress = startProgress(extra, () => panelStatus(activity));
+        const origin = callOrigin(caller, extra);
         try {
           const results = await askPanel(config, {
             prompt, agents, skills, cwd, scope, fresh, timeoutSec: timeout_sec, pool, reader, caller, activity,
+            role, origin,
             signal: callSignal(stopping.signal, extra),
           });
           const text = formatPanel(results);

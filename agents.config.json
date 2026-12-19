@@ -4,6 +4,7 @@
     "maxContextTokens": 0, "fallbackTokenBudget": 0, "fallbackTokensPerCall": 2000
   },
   "workers": { "enabled": true, "idleMinutes": 10, "maxWorkers": 4 },
+  "harnessHub": { "enabled": true },
   "includeSharedSkills": true,
   "helperSkills": { "edit": ["programming-principles"], "read": [] },
   "helperTools": ["hybrid_search", "text_search", "find_files", "get_symbol_source", "find_callers"],

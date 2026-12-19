@@ -231,7 +231,8 @@ class Worker {
     let event;
     try { event = JSON.parse(line); } catch { return; } // banners and other non-protocol output
     if (!event || typeof event !== "object") return;
-    noteEvent(this.activity, this.kind, event);
+    // Loading an old dsh session replays its history first; that is not this call's work.
+    if (this.protocol.inTurn?.() ?? true) noteEvent(this.activity, this.kind, event);
     try { this.protocol.receive(event); } catch (err) { this.fail(err); }
   }
 
@@ -282,6 +283,10 @@ class Worker {
     this.stopListening = null;
     this.pending = null;
     this.busy = false;
+    // A reused worker must not feed a previous turn's live window call.
+    if (this.activity && typeof this.activity === "object") {
+      try { delete this.activity.live; } catch { /* frozen test double */ }
+    }
     this.activity = null;
     this.lastUsed = Date.now();
     return pending;
