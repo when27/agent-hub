@@ -259,7 +259,9 @@ for how Turbo applies to those tools.
 
 Helpers normally have no `ask_` tools, so they cannot delegate. The optional per-agent `subHelper` setting adds one
 narrow, read-only exception: a helper may hand one broad search to a cheaper, fixed call of its own agent. The shipped
-configuration leaves the setting out, so the feature is off everywhere by default.
+configuration leaves the setting out, so the feature is off everywhere by default. Whether it saves anything has not
+been measured; a similar idea did not pay off for DeepSeek, see
+[Scout and manager on long tasks](project-search.md#scout-and-manager-on-long-tasks).
 
 ```json
 "antigravity": {

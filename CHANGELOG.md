@@ -7,11 +7,22 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 ### New
 
 - **A helper job table.** `agents.config.json` now has a `jobs` table that advises main agents which helper suits which job when the user names none. A helper the user names always wins, and the table is advice, not permission to call one. The guide appears in full MCP instructions, lifecycle hooks and `list_agents`; helpers never see it. An invalid table is left out without stopping the hub, a hook or a call, and `list_agents` says why. The shipped table lists `find`, `implement`, `small-edit` and `second-opinion`. See [Configuration](https://github.com/when27/agent-hub/blob/main/docs/configuration.md#helper-jobs).
+- **Cheaper searches for helpers, off by default.** With the new `subHelper` setting of an agent, for example `{ "model": "gemini-helium-low", "effort": "low" }` for `antigravity`, its helpers get one extra tool, `delegate_search`. It hands one broad search to a cheaper, read-only run of the same agent and returns `file:line` places. The helper chooses only the question; the model, effort and folder are fixed. One search runs at a time, at most five per helper. It does not work for the Gemini reader or for DeepSeek, Qwen and GLM. How much it saves has not been measured. See [Sub-helper searches](https://github.com/when27/agent-hub/blob/main/docs/agents.md#sub-helper-searches).
+- **Long tasks in the whole-task benchmark.** `node bin/benchmark-tasks.js --long` lets DeepSeek rebuild a removed feature and judges it with every original test file that covers it. We used it to test two ideas for saving tokens on big jobs: a cheap search run first (`scout`), and a helper that may delegate its search (`manager`). Neither saved anything: the first cost 37% more (95% range 16% to 65%), and helpers never used the second. So DeepSeek helpers work as before. See [Scout and manager on long tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#scout-and-manager-on-long-tasks).
+
+### Changed
+
+- **Fairer ranges in the whole-task benchmark.** The 95% range now includes the variation between repeats of the same task, the report shows the median time, and runs with incomplete token counts are left out.
+
+### Fixed
+
+- **Ranges published for 0.5.0 were a little too narrow.** Recalculated from the same runs, helpers used 35% fewer tokens with a 95% range of 24% to 46%, not 26% to 43%. The averages did not change. Looked at on its own, the prompt note's effect on new input tokens and on the number of requests is no longer certain. The tables in [Measuring whole tasks](https://github.com/when27/agent-hub/blob/main/docs/project-search.md#measuring-whole-tasks) are corrected.
 
 ### Upgrading from 0.5.0
 
 - Restart your agent apps after installing.
-- If you edited `agents.config.json`, the installer keeps your file and saves the new one as `agents.config.json.new`. Copy the `jobs` setting from `agents.config.json.new` into your file, then restart your apps.
+- If you edited `agents.config.json`, the installer keeps your file and saves the new one as `agents.config.json.new`. Copy the `jobs` setting from `agents.config.json.new` into your file, then restart your apps. To use `subHelper` with Claude, also copy the `mcp__agent-hub__delegate_search` entries in its two `modeArgs` lists.
+- To use `subHelper` with Codex, run the installer's update so Codex also passes on `AGENT_HUB_SUB_HELPER`, or add that name to `env_vars` as shown in [the Codex example](https://github.com/when27/agent-hub/blob/main/examples/codex.md).
 
 ## 0.5.0 (2026-12-18)
 

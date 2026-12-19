@@ -361,10 +361,13 @@ Each change compared with the step before it, counting every task equally (95% r
 
 | | Total tokens | New input tokens | Requests |
 |---|---:|---:|---:|
-| Five lookup tools (`few` against `plain`) | -1% (-30% to +35%) | -24% (-40% to -4%) | +8% (-11% to +30%) |
-| Unused tools off (`lean` against `few`) | -10% (-31% to +25%) | +29% (+6% to +67%) | -3% (-21% to +22%) |
-| Prompt note (`tips` against `lean`) | -28% (-46% to -9%) | -25% (-45% to -3%) | -16% (-29% to -1%) |
-| **Both changes (`tips` against `few`)** | **-35% (-43% to -26%)** | -3% (-17% to +16%) | **-19% (-28% to -9%)** |
+| Five lookup tools (`few` against `plain`) | -1% (-30% to +36%) | -24% (-42% to -1%) | +8% (-12% to +32%) |
+| Unused tools off (`lean` against `few`) | -10% (-34% to +30%) | +29% (-1% to +73%) | -3% (-22% to +22%) |
+| Prompt note (`tips` against `lean`) | -28% (-48% to -4%) | -25% (-46% to +3%) | -16% (-31% to +1%) |
+| **Both changes (`tips` against `few`)** | **-35% (-46% to -24%)** | -3% (-20% to +22%) | **-19% (-28% to -9%)** |
+
+The ranges in the guide for 0.5.0 were a little too narrow, because they left out the variation between repeats of the
+same task. The table above was recalculated from the same runs. The averages did not change.
 
 What this shows:
 
@@ -382,6 +385,36 @@ What this shows:
 What it does not show: any difference in time (the provider was slow for the first minutes, and the ranges include
 zero), any difference in quality (every run was right), or how this works out in larger projects or with other models.
 The same task can use several times as many tokens from one run to the next, so do not read much into a single task.
+
+### Scout and manager on long tasks
+
+A long task spends most of its tokens re-reading its own conversation, so it seemed promising to let a cheaper run do
+the first search. Measured on 2026-12-18 with the same model and effort, the two long tasks twice each way. All 12 runs
+were right.
+
+| Average per run | `tips` | `scout` | `manager` |
+|---|---:|---:|---:|
+| Total tokens, cached ones included | 4,173,283 | 5,517,397 | 4,367,976 |
+| New input tokens | 150,385 | 225,971 | 151,849 |
+| Requests | 27.5 | 51.5 | 31.8 |
+| Cost, in weighted tokens | 821,687 | 1,129,769 | 855,630 |
+| Seconds (median) | 542 | 733 | 583 |
+
+| Compared with `tips` (95% range in brackets) | Cost | Median time |
+|---|---:|---:|
+| `scout` | +37% (+16% to +65%) | +32% (+4% to +45%) |
+| `manager` | +9% (-15% to +36%) | +11% (+4% to +14%) |
+
+A way had to cost at least 10% less, with the whole range below zero, and take at most 10% longer. Neither did, so
+neither is used and the larger measurement with more repeats was not started. Helpers keep working as `tips`.
+
+- The scout searched thoroughly (about 130,000 to 710,000 weighted tokens), and the main helper still checked the
+  places itself. Without the scout's own cost, the main run was only about 5% cheaper, so even a free scout would not
+  have been enough.
+- The manager had the `subagent` tool and a sentence telling it when to use it, but never used it in four runs. The
+  numbers say what offering the tool costs, not what delegating would do.
+- `symbol-tools` was judged by `src/stage2-tools.test.js` alone in these runs. The other test files were added to the
+  judge afterwards, before the `powershell` runs.
 
 ### The measurement for 0.4.3
 
