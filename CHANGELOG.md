@@ -8,9 +8,18 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 
 - **Guide for a second machine.** The install guide explains how to [use the same setup on another machine](https://github.com/when27/agent-hub/blob/main/docs/install.md#use-the-same-setup-on-another-machine): what comes with the release, which keys and settings to enter again, and what not to copy.
 
+### Changed
+
+- **Antigravity helpers can hand over broad searches by default.** The shipped `agents.config.json` now sets `subHelper` for `antigravity` to `gemini-helium-low` with low effort. These searches are read-only and use your Antigravity quota. Whether they save anything has not been measured. Other agents keep it off. See [Sub-helper searches](https://github.com/when27/agent-hub/blob/main/docs/agents.md#sub-helper-searches).
+
 ### Fixed
 
 - **Replaced a package with known vulnerabilities.** `adm-zip` is now 0.6.1. Only the install script of `onnxruntime-node` uses it, to unpack a download on 64-bit Linux. The installer and updater never run that script, but a plain `npm ci` in a source checkout can. There, pull and run `npm ci` again.
+
+### Upgrading from 0.5.1
+
+- Restart your agent apps after installing.
+- To keep broad searches off, remove the `subHelper` line under `antigravity` in `agents.config.json` and restart your apps. If you edited that file before, the installer keeps yours, so add the line from `agents.config.json.new` if you want them on.
 
 ## 0.5.1 (2026-12-18)
 

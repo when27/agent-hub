@@ -130,8 +130,8 @@ and prompt notes. Only a few things are yours, and you set those up again by han
 3. **Repeat your own settings.** On the old machine, compare your `agents.config.json` with the one of the same release;
    in a checkout, `git diff agents.config.json` shows just your changes. Type those lines into the file on the new
    machine: `~/.agent-hub/app/agents.config.json`, or the one in your checkout. Don't copy the whole file between
-   different versions, because you would lose newer settings. For example, to let Antigravity helpers hand
-   [broad searches](configuration.md#sub-helper-searches) to a cheaper model, add one line:
+   different versions, because you would lose newer settings. For example, releases after 0.5.1 let Antigravity helpers
+   hand [broad searches](configuration.md#sub-helper-searches) to a cheaper model. To have that in 0.5.1, add one line:
 
    ```json
    "antigravity": {

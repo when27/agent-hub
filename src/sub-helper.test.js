@@ -610,9 +610,10 @@ test("list_agents reports valid and invalid subHelper settings and the CLI still
   assert.match(cli.stderr, /cannot call itself through the hub/);
 });
 
-test("the shipped agents.config.json sets no subHelper", () => {
-  const shipped = JSON.parse(readFileSync(join(HUB_ROOT, "agents.config.json"), "utf8"));
-  for (const [name, agent] of Object.entries(shipped.agents)) {
-    assert.equal(Object.hasOwn(agent, "subHelper"), false, name);
-  }
+test("the shipped agents.config.json turns on a valid subHelper for antigravity only", () => {
+  const { agents } = JSON.parse(readFileSync(join(HUB_ROOT, "agents.config.json"), "utf8"));
+  const withSubHelper = Object.keys(agents).filter((name) => Object.hasOwn(agents[name], "subHelper"));
+  assert.deepEqual(withSubHelper, ["antigravity"]);
+  assert.equal(subHelperError(agents.antigravity, "antigravity"), undefined);
+  assert.deepEqual(subHelperSettings(agents.antigravity, "antigravity"), { model: "gemini-helium-low", effort: "low" });
 });

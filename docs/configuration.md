@@ -19,7 +19,7 @@ Per agent:
 | `dynamicRoutes` | `true` lets `provider` + `model` (optional `profile`) select a safe saved DSH `llm-pi-ai` provider/model pair. Only `deepseek` has it. Saved routes always run one-shot with generated hash-named layers; native DeepSeek stays pooled |
 | `oneShot` | `true` never uses a persistent worker for this agent (`qwen`, `glm` and the Alibaba route) |
 | `defaultPanel` | `false` leaves the agent out of the default `ask_panel`; it still joins when named |
-| `subHelper` | Optional `{ "model": "...", "effort": "..." }` (one or both keys): a helper of this agent may hand one broad search to a cheaper read-only call of the same agent. Absent by default. See [Sub-helper searches](#sub-helper-searches) |
+| `subHelper` | Optional `{ "model": "...", "effort": "..." }` (one or both keys): a helper of this agent may hand one broad search to a cheaper read-only call of the same agent. The shipped configuration sets it for `antigravity` only. See [Sub-helper searches](#sub-helper-searches) |
 | `responseFormat` | How to read the reply and which worker protocol to use: `claude`, `agy`, `codex` or `dsh` |
 | `promptNote` | Extra text put before every prompt to this agent: a string, or `{ "edit": …, "read": … }` per mode |
 | `notes` | For people reading the config |
@@ -76,7 +76,8 @@ Environment variables:
 ## Sub-helper searches
 
 The optional per-agent `subHelper` setting lets a helper of that agent hand one broad search to a cheaper
-read-only call of the same agent through `delegate_search`. It is absent by default:
+read-only call of the same agent through `delegate_search`. The shipped configuration sets it for Antigravity only.
+Remove the line and restart your apps to turn it off:
 
 ```json
 "antigravity": {
