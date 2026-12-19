@@ -287,8 +287,16 @@ On the Agent Hub repository itself (`1,120` MiniLM vectors across `89` files), `
 ## Measuring whole tasks
 
 `node bin/benchmark-tasks.js` checks its tasks for free. With `--run` it gives a DeepSeek helper the same tasks in
-several ways, which costs quota. The tasks are four questions about the code and five planted bugs that must be fixed
-from a description. A fix is right when the original test file passes.
+several ways, which costs quota. Short tasks are four questions about the code and five planted bugs that must be fixed
+from a description; a fix is right when the original test file passes. Two long `feature` tasks remove a finished
+feature from the fixture (deleting whole files and cutting exact marker ranges from source files) and describe it in
+one paragraph; each task names one `test` file or a `tests` list of 1 to 12 paths. The listed test files are run
+together in one `node --test` call: without the feature at least one test must fail in every listed file, and with the
+original code all of them must pass. A helper's fix is judged with all listed original test files unchanged, and
+`right` requires the clean run's total passing test count. The free check covers all tasks, short and long. Without
+`--only`, a normal run and the printed default run count use
+only the short tasks; `--long` selects the feature tasks instead, and `--only id,id` can name any task. Feature tasks
+get 60 minutes per run; the other tasks keep 10.
 
 | Way | What the helper gets |
 |---|---|
@@ -297,13 +305,44 @@ from a description. A fix is right when the original test file passes.
 | `few` | The five lookup tools in the shipped `helperTools` setting |
 | `lean` | `few`, with the DSH tools nobody uses turned off (`dsh/lean.patch.yml`) |
 | `tips` | `lean`, plus the short `promptNote` for DSH helpers. This is what hub helpers get now |
+| `scout` | `tips`, plus a read-only low-effort scout run first; its file:line answer, cut at 4,000 characters, goes into the main prompt before the task |
+| `manager` | `tips`, plus DSH's `subagent` tool at low effort (`dsh/manager.patch.yml`) and a sentence telling the helper when to delegate a search |
 
 Every run works on the same fixed commit of this project (`--commit REF` picks another one), so results from different
-days can be compared. The work folder is a Git repository with a single commit that already contains the planted bug,
-and all files have the same date, so neither Git nor the dates give it away. Helpers get a copy of `node_modules` and a
-temporary folder of their own, and their sandbox cannot write to the copy. A fix is judged in a separate clean folder
-with the original test files. The result file also records test commands and how they ended, failed Git commands, reads
-of whole files, calls that mention the real repository, and the tokens up to the request that starts the first test.
+days can be compared. The work folder is a Git repository with a single commit that already contains the planted bug or
+the removed feature, and all files have the same date, so neither Git nor the dates give it away. Helpers get a copy of
+`node_modules` and a temporary folder of their own, and their sandbox cannot write to the copy. A fix is judged in a
+separate clean folder with the helper's source files under `src/` (a deleted file the helper did not recreate stays
+missing); everything outside `src/` keeps its original bytes, so a helper cannot change a file such as
+`packaging/install.ps1` to influence its own judgement, and the original test files always win. The scout must not
+change the work folder; the benchmark compares the folder before and after it. The scout and main run share one time
+budget: the main run gets what is left, and no time left marks the run as a timeout. The worker's temp folder is
+emptied between scout and main. If the scout fails to run (status `failed`), the whole run fails like a provider error;
+an empty scout answer still continues without the scout block. The scout's tools are included in `unexpectedTools`
+and its usage is included in `beforeTest`.
+
+Totals of a run include the scout and any subagent children. The record keeps `main`, `scout` and `children` parts
+separately (requests, tokens, tool calls and efforts seen), and saves the parent `sessionId` (accepted from the session
+event or from the final event that repeats it). Every run leaves its normal session log in the DSH home. Child tokens
+come from those logs under `DSH_HOME/sessions` (or `~/.dsh/sessions`), matched to the parent by `parentSession`; those
+logs are many zstd frames written one after another, complete frames keep what decodes, and a cut-off last frame is
+flagged. Manager runs collect children for every run with a session id, also when the parent shows no `subagent` call.
+Seconds are wall-clock time, so child time is not added on top. A run with `missingChildLogs > 0`, an unreadable
+child log or a child log whose last frame was cut off is excluded from averages and comparisons and counted in the
+report as incomplete usage, so a silent gap cannot make `manager` look cheap. The 95% range resamples tasks with
+replacement and inside each picked task resamples its repeats with replacement, using the same picked repeats for both
+ways; pairs are formed per comparison, so a failed third way does not drop a repeat from the others, and one repeat
+per task makes it an ordinary task-level bootstrap. With only two long tasks the range shows the noise between
+repeats and the spread between these two tasks, not how other tasks would do. The median time (`medianSeconds`) is
+printed overall and per task, and its change is printed per comparison. `cost` is a weighted token total
+using assumed price ratios: new input 1, cached input 0.1, output 4 per token. DSH reports `inputTokens` as new,
+uncached input and `cacheReadTokens` separately, so cost uses `inputTokens + 0.1 * cachedTokens + 4 * outputTokens`.
+`cost` is one of the compared metrics and is printed with its bootstrap range like the others. For `scout` and `manager`
+the report also shows how many runs really used a subagent (a `subagent` call or a child log), the share of cost from
+the scout or children, and the longest conversation (the largest single request's input plus cached input tokens).
+
+The result file also records test commands and how they ended, failed Git commands, reads of whole files, calls that
+mention the real repository, and the tokens up to the request that starts the first test.
 
 ### Results
 
