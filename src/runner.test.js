@@ -1006,6 +1006,30 @@ test("live window gets call info, translated events, and the final answer", asyn
   assert.equal(typeof activity.live.event, "function");
 });
 
+test("a blind call runs, and the window sees neither its prompt, its steps nor its answer", async (t) => {
+  const hubWindow = await liveWindow(t);
+  const agent = fake({ responseFormat: "claude" });
+  const answer = await askAgent(liveConfig(agent), "fake", { prompt: "EVENTS", cwd: work, readOnly: true, blind: true });
+  assert.equal(answer, "done");
+  await flushLiveFeed(1000);
+  const records = hubWindow.requests.flatMap((entry) => entry.body.calls);
+  const first = records.find((record) => record.reset);
+  assert.ok(first, "the window received the call");
+  assert.match(first.info.prompt, /hidden until 4\/4 unlock/);
+  assert.ok(records.some((record) => /Blind review in progress/.test(record.doing ?? "")), "it says that a review is running");
+  assert.deepEqual(records.flatMap((record) => record.items ?? []), []);
+  const ended = records.find((record) => record.end);
+  assert.equal(ended?.end.status, "done");
+  assert.match(ended.end.answer, /hidden until 4\/4 unlock/);
+  assert.doesNotMatch(JSON.stringify(records), /EVENTS|npm test/);
+});
+
+test("a blind call also runs with the window turned off", async () => {
+  const off = { ...liveConfig(), harnessHub: { enabled: false } };
+  const answer = JSON.parse(await askAgent(off, "fake", { prompt: "q", cwd: work, readOnly: true, blind: true }));
+  assert.ok(Array.isArray(answer.argv));
+});
+
 test("a refused call never creates a live window record", async (t) => {
   const hubWindow = await liveWindow(t);
   await assert.rejects(askAgent(liveConfig(), "fake", { prompt: "   ", cwd: work }), /prompt is empty/i);

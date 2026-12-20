@@ -204,8 +204,10 @@ test("askPanel forwards per-member model and effort overrides", async () => {
 });
 
 test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and locks slots without leaking notes", async (t) => {
-  const projectDir = mkdtempSync(join(tmpdir(), "hub-billboard-panel-"));
-  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+  const base = mkdtempSync(join(tmpdir(), "hub-billboard-panel-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const projectDir = join(base, "project");
+  const stateDir = join(base, "state"); // no saved settings, so this computer's own preset cannot change the reviewers
 
   const boardConfig = {
     maxInFlight: 4,
@@ -228,7 +230,7 @@ test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and loc
 
   // Diff-over-prose: refuses before compile writes combined.diff & compiled_brief.md
   await assert.rejects(
-    askBlindBillboard(boardConfig, { projectRoot: projectDir, runId: "run_01", caller: "codex", ask: async () => "{}" }),
+    askBlindBillboard(boardConfig, { projectRoot: projectDir, runId: "run_01", caller: "codex", stateDir, ask: async () => "{}" }),
     (err) => err instanceof HubRefusal,
   );
 
@@ -244,6 +246,7 @@ test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and loc
     projectRoot: projectDir,
     runId: "run_01",
     caller: "claude",
+    stateDir,
     ask: async (cfg, name, options) => {
       promptsSeen.set(name, options.prompt);
       blindFlags.set(name, options.blind);
@@ -276,6 +279,7 @@ test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and loc
     projectRoot: projectDir,
     runId: "run_01",
     caller: "claude",
+    stateDir,
     ask: async (cfg, name) => {
       retriedAgents.push(name);
       return "{}";

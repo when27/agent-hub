@@ -467,7 +467,7 @@ function evictCalls(feed, keepId) {
 }
 
 export function openLiveCall(config, info = {}, options = {}) {
-  const noop = { event() {}, item() {}, end() {} };
+  const noop = { event() {}, item() {}, doing() {}, end() {} };
   try {
     if (process.env.AGENT_HUB_WINDOW === "0") return noop;
     if (config === undefined || config === null) return noop;
@@ -516,6 +516,12 @@ export function openLiveCall(config, info = {}, options = {}) {
           call.dirty = true;
           if (prepared.kind === "tool" && prepared.state === "running" && prepared.text) setDoing(call, clip(prepared.text));
           wake(call.feed, false);
+        } catch { /* the window must never break a call */ }
+      },
+      doing(text) {
+        try {
+          if (call.ended) return;
+          setDoing(call, clip(redact(String(text ?? ""))));
         } catch { /* the window must never break a call */ }
       },
       end(end) {
