@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isAlive, withMutex } from "../src/locks.js";
 import { closeBrowser, findBrowser, launchBrowser, saneBounds } from "../src/harness-hub/browser.js";
+import { chooseNativeUi, closeNativeUi, launchNativeUi, NATIVE_UI_CANNOT_START } from "../src/harness-hub/native-ui.js";
 import { startHarnessWatcher } from "../src/harness-hub/harness-watch.js";
 import {
   WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readAnyRecord, readWindowRecord, windowPaths, writeJsonFile,
@@ -17,6 +18,7 @@ import {
 } from "../src/harness-hub/protocol.js";
 import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
+import { harnessHubSettings, loadConfig } from "../src/config.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,6 +80,10 @@ if (argv.length === 0) {
 
 const args = parseArgs(argv);
 if (!args) process.exit(2);
+const nativeOverride = process.env.AGENT_HUB_NATIVE_UI;
+if (typeof nativeOverride === "string" && nativeOverride.trim() && !isAbsolute(nativeOverride)) {
+  process.env.AGENT_HUB_NATIVE_UI = resolve(nativeOverride.trim());
+}
 try { process.chdir(tmpdir()); } catch { /* the temp folder is only a safety net */ }
 
 const { stateDir, id, force, page } = args;
@@ -297,11 +303,18 @@ const browserOverride = isAbsolute(chosenBrowser) && existsSync(chosenBrowser) ?
 const testContext = Boolean(process.env.NODE_TEST_CONTEXT);
 const linuxDisplay = process.platform !== "linux" || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const browserPath = browserOverride ?? (testContext ? undefined : findBrowser({ platform: process.platform, env: process.env }));
+let renderer = "auto";
+try { renderer = harnessHubSettings(loadConfig()).renderer; } catch { /* the default renderer still works */ }
+const nativeBinary = linuxDisplay
+  ? chooseNativeUi({ renderer, env: process.env, platform: process.platform })
+  : undefined;
 
 let hubWindow;
 let browserState = null;
 let browserPid;
 let browserStarted = false;
+let nativeState = null;
+let windowStarted = false;
 let shuttingDown = false;
 let finishing = false;
 let watcher = null;
@@ -394,7 +407,7 @@ function runWindowJob({ mode, topmost = false }) {
 }
 
 function startWatcherLater() {
-  if (process.env.NODE_TEST_CONTEXT) return;
+  if (process.env.NODE_TEST_CONTEXT || watcher || watcherStartTimer) return;
   watcherStartTimer = setTimeout(() => {
     watcherStartTimer = null;
     if (shuttingDown) return;
@@ -425,6 +438,13 @@ function stopBrowser() {
   try { closeBrowser(state); } catch { /* already gone */ }
 }
 
+function stopNative() {
+  if (!nativeState) return;
+  const state = nativeState;
+  nativeState = null;
+  try { closeNativeUi(state); } catch { /* already gone */ }
+}
+
 async function finishExit(code = 0) {
   if (finishing) return;
   finishing = true;
@@ -440,6 +460,7 @@ async function finishExit(code = 0) {
   watcher = null;
   killWindowScripts();
   stopBrowser();
+  stopNative();
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
       rmSync(profileDir, { recursive: true, force: true });
@@ -451,7 +472,7 @@ async function finishExit(code = 0) {
   process.exit(code);
 }
 
-async function shutdownBrowserFailed() {
+async function shutdownWindowFailed() {
   if (shuttingDown) return;
   let closing = false;
   try {
@@ -479,7 +500,7 @@ async function startBrowser() {
   browserStarted = true;
   try {
     if (!browserPath || !linuxDisplay) {
-      await shutdownBrowserFailed();
+      await shutdownWindowFailed();
       return;
     }
     const code = hubWindow.armOpen();
@@ -518,7 +539,7 @@ async function startBrowser() {
     }
     if (!launched) {
       placementJob?.sendPid(0);
-      await shutdownBrowserFailed();
+      await shutdownWindowFailed();
       return;
     }
     browserState = launched;
@@ -526,7 +547,7 @@ async function startBrowser() {
     placementJob?.sendPid(launched.pid ?? 0);
     startWatcherLater();
     pageConnectTimer = setTimeout(() => {
-      if (browserState && !hubWindow.isPageConnected()) void shutdownBrowserFailed();
+      if (browserState && !hubWindow.isPageConnected()) void shutdownWindowFailed();
     }, PAGE_CONNECT_MS);
     pageConnectTimer.unref?.();
     const child = launched.child;
@@ -535,15 +556,84 @@ async function startBrowser() {
         if (browserState !== launched) return;
         browserState = null;
         if (shuttingDown) return;
-        if (!hubWindow.isPageConnected()) void shutdownBrowserFailed();
+        if (!hubWindow.isPageConnected()) void shutdownWindowFailed();
         else hubWindow.noteBrowserExited();
       };
       child.once("exit", gone);
       child.once("error", gone);
     }
   } catch {
-    await shutdownBrowserFailed();
+    await shutdownWindowFailed();
   }
+}
+
+async function nativeStartupFailed(launched) {
+  if (nativeState !== launched || shuttingDown) return;
+  nativeState = null;
+  if (pageConnectTimer) {
+    clearTimeout(pageConnectTimer);
+    pageConnectTimer = null;
+  }
+  try { closeNativeUi(launched); } catch { /* already gone */ }
+  if (shuttingDown) return;
+  await startBrowser();
+}
+
+function startNative() {
+  if (!nativeBinary || shuttingDown) return false;
+  let launched;
+  try {
+    launched = launchNativeUi({
+      binary: nativeBinary,
+      port: hubWindow.server.address()?.port,
+      code: hubWindow.armOpen(),
+      bounds: savedBounds,
+      alwaysOnTop: hubWindow.settings().alwaysOnTop === true,
+      env: process.env,
+      allowInTest: Boolean(process.env.AGENT_HUB_NATIVE_UI),
+    });
+  } catch {
+    launched = undefined;
+  }
+  if (!launched?.child) return false;
+  nativeState = launched;
+  startWatcherLater();
+  pageConnectTimer = setTimeout(() => {
+    if (nativeState === launched && !hubWindow.isPageConnected()) void nativeStartupFailed(launched);
+  }, PAGE_CONNECT_MS);
+  pageConnectTimer.unref?.();
+  const child = launched.child;
+  if (child && typeof child.once === "function") {
+    let goneReported = false;
+    // The exit code, or the error of a window that could not be started.
+    const gone = (code) => {
+      if (goneReported) return;
+      goneReported = true;
+      if (nativeState !== launched) return;
+      if (shuttingDown) {
+        nativeState = null;
+        return;
+      }
+      // A window that connected and then found no graphics device never showed anything.
+      if (code === NATIVE_UI_CANNOT_START) hubWindow.forgetPage();
+      if (!hubWindow.isPageConnected()) {
+        void nativeStartupFailed(launched);
+      } else {
+        nativeState = null;
+        hubWindow.noteBrowserExited();
+      }
+    };
+    child.once("exit", gone);
+    child.once("error", gone);
+  }
+  return true;
+}
+
+async function startWindow() {
+  if (windowStarted || shuttingDown) return;
+  windowStarted = true;
+  if (nativeBinary && startNative()) return;
+  await startBrowser();
 }
 
 const hubToken = randomBytes(32).toString("hex");
@@ -658,6 +748,7 @@ try {
       try { writeJsonFile(boundsPath, clean); } catch { /* the window keeps working */ }
     },
     onShow: () => {
+      if (nativeState) return true;
       runWindowJob({ mode: "raise", topmost: hubWindow?.settings().alwaysOnTop === true });
     },
     onSettings: (next, change, previous) => {
@@ -751,4 +842,4 @@ if (normalizedReport) {
   hubWindow.applySessionReport(normalizedReport, outbox);
 }
 
-void startBrowser();
+void startWindow();

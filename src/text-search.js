@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import vm from "node:vm";
+import { loadNativeSearch } from "./native-search.js";
 import { buildFilters, hasMatchingFile, isTestOrDoc, splitLines } from "./symbol-map.js";
 
 const DEFAULT_LIMIT = 30;
@@ -8,6 +11,7 @@ const FILE_REGEX_TIMEOUT_MS = 1000;
 const MAX_SLOW_FILES = 3;
 const SNIPPET_MAX_CHARS = 160;
 const MAX_OUTPUT_CHARS = 12000;
+const DEFAULT_MAX_SOURCE_BYTES = 256 * 1024;
 
 const VM_MATCH_SCRIPT = new vm.Script(`
   (() => {
@@ -85,7 +89,24 @@ function enclosingDeclForLine(decls, lineNo) {
   return best ? best.label : "<module>";
 }
 
-export function runTextSearch({ db, readLive }, args = {}) {
+function stampMatchesRow(rootReal, row) {
+  try {
+    const fullPath = path.join(rootReal, ...String(row.rel_path).split("/"));
+    const stat = fs.lstatSync(fullPath, { bigint: true });
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+    return Number(row.size) === Number(stat.size) &&
+      String(row.mtime_ns) === stat.mtimeNs.toString() &&
+      String(row.ctime_ns) === stat.ctimeNs.toString() &&
+      String(row.dev) === stat.dev.toString() &&
+      String(row.ino) === stat.ino.toString();
+  } catch {
+    return false;
+  }
+}
+
+export function runTextSearch({
+  db, readLive, rootReal, maxSourceBytes, freshPaths, nameAllowed, session, trusted,
+}, args = {}) {
   if (typeof args.pattern !== "string" || !args.pattern.length) {
     throw new Error("pattern must be a non-empty string.");
   }
@@ -100,7 +121,6 @@ export function runTextSearch({ db, readLive }, args = {}) {
 
   const filters = buildFilters({ path: args.path, skip_tests: args.skip_tests }, matcher => hasMatchingFile(db, matcher));
   const flags = "g" + (ignoreCase ? "i" : "");
-  let vmContext = null;
   if (isRegex) {
     try {
       new RegExp(args.pattern, flags);
@@ -108,7 +128,6 @@ export function runTextSearch({ db, readLive }, args = {}) {
       const msg = err?.message || args.pattern;
       throw new Error(/^Invalid regular expression/i.test(msg) ? msg : `Invalid regular expression: ${msg}`);
     }
-    vmContext = vm.createContext({ pattern: args.pattern, flags, lines: [] });
   }
 
   const fileRows = db.prepare(
@@ -138,17 +157,51 @@ export function runTextSearch({ db, readLive }, args = {}) {
   const remainingFiles = new Set();
   const shownSites = [];
 
-  for (const row of targetFiles) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      stoppedEarly = true;
-      break;
+  // The watcher confirmed nothing changed and every target is already cached in memory.
+  const warmTrusted = !isRegex && trusted === true && session?.textCache?.map &&
+    targetFiles.length > 0 && targetFiles.every(row => session.textCache.map.has(row.rel_path));
+  const native = rootReal && !warmTrusted ? loadNativeSearch() : null;
+  let nativeResult = null;
+  if (native?.textSearch) {
+    const maxFileBytes = Number.isFinite(maxSourceBytes)
+      ? Math.min(Math.max(1, Math.trunc(maxSourceBytes)), 0xffffffff)
+      : DEFAULT_MAX_SOURCE_BYTES;
+    const nativeRelPaths = [];
+    for (const row of targetFiles) {
+      if (typeof nameAllowed === "function") {
+        let ok = false;
+        try { ok = Boolean(nameAllowed(row.rel_path)); } catch { ok = false; }
+        if (!ok) continue;
+      }
+      nativeRelPaths.push(row.rel_path);
     }
+    try {
+      const result = native.textSearch({
+        root: rootReal,
+        relPaths: nativeRelPaths,
+        pattern: args.pattern,
+        isRegex,
+        ignoreCase,
+        maxFileBytes,
+        snippetMaxChars: SNIPPET_MAX_CHARS,
+        deadlineMs: Math.max(1, deadline - Date.now()),
+        limit,
+      });
+      if (result && !result.unsupportedRegex) nativeResult = result;
+    } catch {
+      // A broken addon must never break the pure-JS fallback.
+    }
+  }
+
+  const vmContext = isRegex ? vm.createContext({ pattern: args.pattern, flags, lines: [] }) : null;
+  const matchJsFile = (row, countSearched) => {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return { stopped: true };
     const res = readLive(row.rel_path, row);
-    searchedFiles++;
+    if (countSearched) searchedFiles++;
     if (!res.ok) {
       if (res.reason === "too large") tooLargeCount++;
-      continue;
+      return { skip: true };
     }
     const lines = splitLines(res.text);
     let fileHits;
@@ -161,38 +214,133 @@ export function runTextSearch({ db, readLive }, args = {}) {
       } catch (err) {
         if (err?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(String(err?.message))) {
           skippedSlowCount++;
-          if (skippedSlowCount >= MAX_SLOW_FILES) {
-            stoppedEarly = true;
-            break;
-          }
-          continue;
+          if (skippedSlowCount >= MAX_SLOW_FILES) return { stopped: true };
+          return { skip: true };
         }
         throw err;
       }
     } else {
       fileHits = matchPlainLines(lines, args.pattern, ignoreCase);
     }
+    return { res, lines, fileHits };
+  };
 
-    if (!fileHits.length) continue;
-    let decls = null;
-    for (const hit of fileHits) {
-      totalMatches += hit.count;
-      if (shownSites.length < limit) {
-        let declLabel = null;
-        if (res.stampMatches) {
-          if (decls === null) decls = selectDecls.all(row.rel_path);
-          declLabel = decls.length ? enclosingDeclForLine(decls, hit.lineNo) : "<module>";
+  if (nativeResult) {
+    searchedFiles = Number.isInteger(nativeResult.searchedFiles) ? nativeResult.searchedFiles : targetFiles.length;
+    tooLargeCount = Number.isInteger(nativeResult.tooLargeCount) ? nativeResult.tooLargeCount : 0;
+    stoppedEarly = Boolean(nativeResult.stoppedEarly);
+    const fallbackSet = new Set(Array.isArray(nativeResult.fallbackRelPaths) ? nativeResult.fallbackRelPaths : []);
+    const hitsByPath = new Map();
+    for (const file of nativeResult.files ?? []) {
+      if (!file || typeof file.relPath !== "string") continue;
+      const hits = Array.isArray(file.hits) ? file.hits : [];
+      const hitTotal = hits.reduce((sum, hit) => sum + (Number.isFinite(hit?.count) ? hit.count : 0), 0);
+      const fileTotal = Number.isFinite(file.totalMatches) ? file.totalMatches : hitTotal;
+      hitsByPath.set(file.relPath, { hits, totalMatches: fileTotal });
+    }
+    for (const row of targetFiles) {
+      if (fallbackSet.has(row.rel_path)) {
+        // Rust does not count delegated fallback files in searchedFiles; JS counts each one it runs.
+        const matched = matchJsFile(row, true);
+        if (matched.stopped) {
+          stoppedEarly = true;
+          break;
         }
-        shownSites.push({
-          filePath: row.rel_path,
-          declLabel,
-          lineNo: hit.lineNo,
-          count: hit.count,
-          snippet: formatSnippet(lines[hit.lineNo - 1] ?? "", hit.firstCol),
-        });
-      } else {
-        remainingMatches += hit.count;
+        if (matched.skip || !matched.fileHits.length) continue;
+        let decls = null;
+        for (const hit of matched.fileHits) {
+          totalMatches += hit.count;
+          if (shownSites.length < limit) {
+            let declLabel = null;
+            if (matched.res.stampMatches) {
+              if (decls === null) decls = selectDecls.all(row.rel_path);
+              declLabel = decls.length ? enclosingDeclForLine(decls, hit.lineNo) : "<module>";
+            }
+            shownSites.push({
+              filePath: row.rel_path,
+              declLabel,
+              lineNo: hit.lineNo,
+              count: hit.count,
+              snippet: formatSnippet(matched.lines[hit.lineNo - 1] ?? "", hit.firstCol),
+            });
+          } else {
+            remainingMatches += hit.count;
+            remainingFiles.add(row.rel_path);
+          }
+        }
+        continue;
+      }
+      const fileEntry = hitsByPath.get(row.rel_path);
+      if (!fileEntry) continue;
+      const { hits: fileHits, totalMatches: fileTotal } = fileEntry;
+      if (!fileHits.length && fileTotal <= 0) continue;
+      let stampKnown = false;
+      let stampMatches = false;
+      let decls = null;
+      let countedFromHits = 0;
+      for (const hit of fileHits) {
+        const count = Number.isFinite(hit?.count) ? hit.count : 0;
+        countedFromHits += count;
+        totalMatches += count;
+        if (shownSites.length < limit) {
+          if (!stampKnown) {
+            stampKnown = true;
+            stampMatches = stampMatchesRow(rootReal, row);
+            if (!stampMatches) freshPaths?.add(row.rel_path);
+          }
+          let declLabel = null;
+          if (stampMatches) {
+            if (decls === null) decls = selectDecls.all(row.rel_path);
+            declLabel = decls.length ? enclosingDeclForLine(decls, hit.lineNo) : "<module>";
+          }
+          shownSites.push({
+            filePath: row.rel_path,
+            declLabel,
+            lineNo: hit.lineNo,
+            count,
+            snippet: hit.snippet,
+          });
+        } else {
+          remainingMatches += count;
+          remainingFiles.add(row.rel_path);
+        }
+      }
+      const remainder = Math.max(0, fileTotal - countedFromHits);
+      if (remainder > 0) {
+        totalMatches += remainder;
+        remainingMatches += remainder;
         remainingFiles.add(row.rel_path);
+      }
+    }
+  } else {
+    for (const row of targetFiles) {
+      const matched = matchJsFile(row, true);
+      if (matched.stopped) {
+        stoppedEarly = true;
+        break;
+      }
+      if (matched.skip || !matched.fileHits.length) continue;
+      const { res, lines, fileHits } = matched;
+      let decls = null;
+      for (const hit of fileHits) {
+        totalMatches += hit.count;
+        if (shownSites.length < limit) {
+          let declLabel = null;
+          if (res.stampMatches) {
+            if (decls === null) decls = selectDecls.all(row.rel_path);
+            declLabel = decls.length ? enclosingDeclForLine(decls, hit.lineNo) : "<module>";
+          }
+          shownSites.push({
+            filePath: row.rel_path,
+            declLabel,
+            lineNo: hit.lineNo,
+            count: hit.count,
+            snippet: formatSnippet(lines[hit.lineNo - 1] ?? "", hit.firstCol),
+          });
+        } else {
+          remainingMatches += hit.count;
+          remainingFiles.add(row.rel_path);
+        }
       }
     }
   }
@@ -255,8 +403,12 @@ export function runTextSearch({ db, readLive }, args = {}) {
   if (skippedSlowCount > 0) {
     notes.push(`${skippedSlowCount} ${skippedSlowCount === 1 ? "file" : "files"} skipped: pattern too slow`);
   }
-  if (stoppedEarly && notSearched > 0) {
-    notes.push(`${notSearched} ${notSearched === 1 ? "file" : "files"} not searched; narrow with path`);
+  if (stoppedEarly) {
+    if (notSearched > 0) {
+      notes.push(`${notSearched} ${notSearched === 1 ? "file" : "files"} not searched; narrow with path`);
+    } else {
+      notes.push("search stopped early at the timeout; narrow with path");
+    }
   }
   const footer = notes.length ? `[agent-hub: ${notes.join("; ")}]` : "";
   const body = outputLines.join("\n");

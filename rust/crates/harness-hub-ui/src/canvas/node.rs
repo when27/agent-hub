@@ -1,5 +1,6 @@
 //! One UML node box, drawn in screen space with text laid out at the zoomed font size.
 
+use crate::layout::{NODE_W, Size};
 use crate::state::{Node, NodeKind, NodeRole, NodeStatus};
 use crate::theme::Palette;
 use eframe::egui::{
@@ -12,17 +13,23 @@ pub const MIN_TEXT_SCALE: f32 = 0.4;
 
 const PAD_X: f32 = 10.0;
 const TOP_BORDER: f32 = 3.0;
-const NAME_PAD: f32 = 4.0;
-const TOP_ROW_H: f32 = 14.0;
-const TITLE_H: f32 = 15.0;
-const SUBTITLE_H: f32 = 12.0;
-const ATTRS_PAD: f32 = 3.0;
-const ATTR_ROW_H: f32 = 12.5;
-const ATTR_ROW_GAP: f32 = 1.0;
-const ATTRS_MIN_H: f32 = 30.0;
-const DOING_OFFSET: f32 = 3.0;
-const FOOT_BOTTOM_PAD: f32 = 4.0;
-const FOOT_H: f32 = 13.0;
+const SIDE_BORDER: f32 = 1.0;
+/// Vertical padding of every `.uml-section` (`7px 10px`).
+const SECTION_PAD_Y: f32 = 7.0;
+const SEPARATOR: f32 = 1.0;
+const NAME_GAP: f32 = 2.0;
+/// `.uml-name-top` has `min-height: 16px`.
+const TOP_ROW_H: f32 = 16.0;
+/// One line of the title at 13px with the inherited 1.45 line height is about 18.9px.
+const TITLE_H: f32 = 18.0;
+const SUBTITLE_H: f32 = 15.0;
+const ATTR_ROW_H: f32 = 15.0;
+const ATTR_ROW_GAP: f32 = 2.0;
+/// `.uml-attrs` has `min-height: 44px` and `gap: 2px`.
+const ATTRS_MIN_H: f32 = 44.0;
+const DOING_H: f32 = 17.0;
+const ACTIVITY_GAP: f32 = 4.0;
+const FOOT_H: f32 = 15.0;
 
 /// The collapse button of a node: where it is drawn and the larger area that takes the pointer.
 #[derive(Debug, Clone)]
@@ -68,6 +75,88 @@ fn helper_word(count: usize) -> &'static str {
     if count == 1 { "helper" } else { "helpers" }
 }
 
+fn is_panel(node: &Node) -> bool {
+    node.subtitle == "panel"
+}
+
+fn has_subtitle(node: &Node) -> bool {
+    !is_panel(node) && !node.subtitle.trim().is_empty()
+}
+
+fn has_doing(node: &Node) -> bool {
+    !node.doing.trim().is_empty()
+}
+
+/// The rows the node actually shows, skipping empty values like `updateNodeEntry` does.
+fn node_rows(node: &Node) -> Vec<(&'static str, &str)> {
+    [
+        ("model", node.model.as_str()),
+        ("effort", node.effort.as_str()),
+        ("access", node.access.as_str()),
+        ("folder", node.folder.as_str()),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.trim().is_empty())
+    .collect()
+}
+
+fn rows_height(rows: usize) -> f32 {
+    if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * ATTR_ROW_H + (rows as f32 - 1.0) * ATTR_ROW_GAP
+    }
+}
+
+fn attrs_height(rows: usize) -> f32 {
+    (SECTION_PAD_Y * 2.0 + rows_height(rows)).max(ATTRS_MIN_H)
+}
+
+fn name_height(subtitle: bool) -> f32 {
+    SECTION_PAD_Y * 2.0
+        + TOP_ROW_H
+        + NAME_GAP
+        + TITLE_H
+        + if subtitle { NAME_GAP + SUBTITLE_H } else { 0.0 }
+}
+
+fn activity_height(doing: bool) -> f32 {
+    SECTION_PAD_Y * 2.0 + if doing { DOING_H + ACTIVITY_GAP } else { 0.0 } + FOOT_H
+}
+
+/// The measured card height from the visible rows and sections, with the CSS `min-height: 148px`.
+pub fn measure_height(node: &Node) -> f32 {
+    let content = TOP_BORDER
+        + name_height(has_subtitle(node))
+        + SEPARATOR
+        + attrs_height(node_rows(node).len())
+        + SEPARATOR
+        + activity_height(has_doing(node))
+        + SIDE_BORDER;
+    content.max(NODE_WORLD_H)
+}
+
+/// The size the layout must reserve for one node, like `offsetWidth`/`offsetHeight` in the page.
+pub fn measure_size(node: &Node) -> Size {
+    Size {
+        w: NODE_W,
+        h: f64::from(measure_height(node)),
+    }
+}
+
+/// Visual opacity of a node while a filter is active.
+pub fn node_opacity(flags: NodePaintFlags) -> f32 {
+    if !flags.dimmed {
+        1.0
+    } else if flags.selected {
+        0.85
+    } else if flags.hovered {
+        0.7
+    } else {
+        0.28
+    }
+}
+
 /// Measure and place the collapse button of a node in screen space.
 pub fn build_collapse_button(
     painter: &Painter,
@@ -99,7 +188,8 @@ pub fn build_collapse_button(
     let width = galley.size().x + 14.0 * scale;
     let height = 14.0 * scale;
     let right = node_screen.right() - PAD_X * scale;
-    let top = node_screen.top() + (TOP_BORDER + NAME_PAD) * scale;
+    let top_row_top = node_screen.top() + (TOP_BORDER + SECTION_PAD_Y) * scale;
+    let top = top_row_top + ((TOP_ROW_H * scale - height).max(0.0)) / 2.0;
     let draw_rect = Rect::from_min_max(pos2(right - width, top), pos2(right, top + height));
     if !draw_rect.is_finite() || !draw_rect.is_positive() {
         return None;
@@ -122,6 +212,10 @@ pub struct NodePaintFlags {
     pub keyboard_focused: bool,
     pub collapse_hovered: bool,
     pub collapse_focused: bool,
+    /// A filter is active and this node does not match it.
+    pub dimmed: bool,
+    /// A filter is active and this node matches it.
+    pub matched: bool,
 }
 
 fn single_line(text: &str) -> String {
@@ -136,7 +230,7 @@ fn single_line(text: &str) -> String {
 }
 
 /// Lay out text on one line at the zoomed font size, adding an ellipsis when it is too wide.
-fn text_galley(
+pub(super) fn text_galley(
     painter: &Painter,
     text: &str,
     font: FontId,
@@ -241,13 +335,20 @@ pub fn draw_node(
     {
         return;
     }
+    let base_painter = painter;
+    let opacity = node_opacity(flags);
+    let mut faded_painter = painter.clone();
+    if opacity < 1.0 {
+        faded_painter.multiply_opacity(opacity);
+    }
+    let painter = &faded_painter;
     let compact = scale < MIN_TEXT_SCALE;
     let role_color = role_color(node.role, palette);
     let failed = node.status == NodeStatus::Failed;
     let timeout = node.status == NodeStatus::Timeout;
     let finished = !node.running && node.kind == NodeKind::Call;
 
-    let border_color = if flags.selected {
+    let border_color = if flags.matched || flags.selected {
         palette.accent
     } else if failed {
         palette.status_failed_border
@@ -260,7 +361,9 @@ pub fn draw_node(
     } else {
         palette.border_strong
     };
-    let top_color = if flags.selected {
+    let top_color = if flags.matched {
+        palette.accent
+    } else if flags.selected {
         role_color
     } else if failed {
         palette.status_failed
@@ -284,7 +387,28 @@ pub fn draw_node(
     let radius_f = 6.0 * scale;
     let radius = radius_f.round().clamp(0.0, 255.0) as u8;
 
-    if flags.selected {
+    if flags.matched {
+        let ring_radius = ((6.0 + 2.0) * scale).round().clamp(0.0, 255.0) as u8;
+        if flags.selected {
+            painter.rect_filled(
+                screen.expand(2.0 * scale),
+                CornerRadius::same(ring_radius),
+                palette.accent,
+            );
+        } else {
+            painter.rect_filled(
+                screen.expand(2.0 * scale),
+                CornerRadius::same(ring_radius),
+                palette.accent_soft,
+            );
+            let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
+            painter.rect_filled(
+                screen.expand(1.0 * scale),
+                CornerRadius::same(ring_radius),
+                palette.accent,
+            );
+        }
+    } else if flags.selected {
         let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
         painter.rect_filled(
             screen.expand(1.0 * scale),
@@ -326,38 +450,25 @@ pub fn draw_node(
         palette.surface,
     );
 
-    let is_panel = node.kind == NodeKind::Call && node.subtitle == "panel";
-    let has_subtitle = !is_panel && !node.subtitle.trim().is_empty();
+    let is_panel = is_panel(node);
+    let has_subtitle = has_subtitle(node);
+    let has_doing = has_doing(node);
+    let rows = node_rows(node);
 
-    let top_row_y = TOP_BORDER + NAME_PAD;
-    let title_y = top_row_y + TOP_ROW_H + 1.0;
-    let subtitle_y = title_y + TITLE_H;
-    let subtitle_h = if has_subtitle { SUBTITLE_H } else { 0.0 };
-    let name_bottom = subtitle_y + subtitle_h + NAME_PAD;
-    let attrs_top = name_bottom;
-
-    let rows: Vec<(&str, &str)> = if compact {
-        Vec::new()
-    } else {
-        [
-            ("model", node.model.as_str()),
-            ("effort", node.effort.as_str()),
-            ("access", node.access.as_str()),
-            ("folder", node.folder.as_str()),
-        ]
-        .into_iter()
-        .filter(|(_, value)| !value.trim().is_empty())
-        .collect()
-    };
-    let rows_y = attrs_top + 1.0 + ATTRS_PAD;
-    let rows_h = if rows.is_empty() {
-        0.0
-    } else {
-        rows.len() as f32 * ATTR_ROW_H + (rows.len() as f32 - 1.0) * ATTR_ROW_GAP
-    };
-    let attrs_bottom = (rows_y + rows_h + ATTRS_PAD).max(attrs_top + ATTRS_MIN_H);
-    let doing_y = attrs_bottom + 1.0 + DOING_OFFSET;
-    let foot_y = NODE_WORLD_H - FOOT_BOTTOM_PAD - FOOT_H;
+    let top_row_y = TOP_BORDER + SECTION_PAD_Y;
+    let title_y = top_row_y + TOP_ROW_H + NAME_GAP;
+    let subtitle_y = title_y + TITLE_H + NAME_GAP;
+    let name_bottom = TOP_BORDER + name_height(has_subtitle);
+    let attrs_top = name_bottom + SEPARATOR;
+    let rows_y = attrs_top + SECTION_PAD_Y;
+    let attrs_bottom = attrs_top + attrs_height(rows.len());
+    let doing_y = attrs_bottom + SEPARATOR + SECTION_PAD_Y;
+    let foot_y = doing_y
+        + if has_doing {
+            DOING_H + ACTIVITY_GAP
+        } else {
+            0.0
+        };
 
     let name_bottom_y = (y0 + name_bottom * scale).min(inner.bottom());
     let attrs_bottom_y = (y0 + attrs_bottom * scale).min(inner.bottom());
@@ -422,7 +533,7 @@ pub fn draw_node(
 
         let badge_font = FontId::monospace(9.5 * scale);
         let badge_galley = if is_panel && !compact {
-            Some(content.layout_no_wrap("PANEL".to_string(), badge_font, palette.accent))
+            Some(content.layout_no_wrap("panel".to_string(), badge_font, palette.accent))
         } else {
             None
         };
@@ -439,34 +550,33 @@ pub fn draw_node(
             let role_text = format!("«{}»", role_name(node.role));
             let role_font = FontId::monospace(10.5 * scale);
             let role_max = (content_width - collapse_reserved - badge_reserved).max(0.0);
-            if let Some(galley) = text_galley(&content, &role_text, role_font, role_color, role_max)
-            {
-                let role_w = galley.size().x;
+            let role_galley = text_galley(&content, &role_text, role_font, role_color, role_max);
+            let role_w = role_galley.as_ref().map_or(0.0, |galley| galley.size().x);
+            if let Some(galley) = role_galley {
                 let role_h = galley.size().y;
                 content.galley(
                     pos2(content_left, top_row_center - role_h / 2.0),
                     galley,
                     role_color,
                 );
-                if let Some(badge) = badge_galley {
-                    let bx = content_left + role_w + 6.0 * scale;
-                    let bh = (13.0 * scale).min(TOP_ROW_H * scale);
-                    let by = top_row_center - bh / 2.0;
-                    let brect = Rect::from_min_max(pos2(bx, by), pos2(bx + badge_w, by + bh));
-                    if brect.is_positive()
-                        && brect.right() <= content_right - collapse_reserved + 0.5
-                    {
-                        let badge_radius = (bh / 2.0).round().clamp(0.0, 255.0) as u8;
-                        content.rect(
-                            brect,
-                            CornerRadius::same(badge_radius),
-                            palette.accent_soft,
-                            Stroke::new((1.0 * scale).max(0.01), palette.border),
-                            StrokeKind::Inside,
-                        );
-                        let badge_y = top_row_center - badge.size().y / 2.0;
-                        content.galley(pos2(bx + 7.0 * scale, badge_y), badge, palette.accent);
-                    }
+            }
+            if let Some(badge) = badge_galley {
+                let gap = if role_w > 0.0 { 6.0 * scale } else { 0.0 };
+                let bx = content_left + role_w + gap;
+                let bh = (13.0 * scale).min(TOP_ROW_H * scale);
+                let by = top_row_center - bh / 2.0;
+                let brect = Rect::from_min_max(pos2(bx, by), pos2(bx + badge_w, by + bh));
+                if brect.is_positive() && brect.right() <= content_right - collapse_reserved + 0.5 {
+                    let badge_radius = (bh / 2.0).round().clamp(0.0, 255.0) as u8;
+                    content.rect(
+                        brect,
+                        CornerRadius::same(badge_radius),
+                        palette.accent_soft,
+                        Stroke::new((1.0 * scale).max(0.01), palette.border),
+                        StrokeKind::Inside,
+                    );
+                    let badge_y = top_row_center - badge.size().y / 2.0;
+                    content.galley(pos2(bx + 7.0 * scale, badge_y), badge, palette.accent);
                 }
             }
         }
@@ -496,31 +606,34 @@ pub fn draw_node(
             }
         }
 
-        for (index, (key, value)) in rows.iter().enumerate() {
-            let row_top = y0 + (rows_y + index as f32 * (ATTR_ROW_H + ATTR_ROW_GAP)) * scale;
-            let row_center = row_top + (ATTR_ROW_H * scale) / 2.0;
-            let key_font = FontId::monospace(11.0 * scale);
-            let key_galley =
-                content.layout_no_wrap(format!("{}:", key), key_font.clone(), palette.fg_faint);
-            let key_w = key_galley.size().x;
-            let key_h = key_galley.size().y;
-            content.galley(
-                pos2(content_left, row_center - key_h / 2.0),
-                key_galley,
-                palette.fg_faint,
-            );
-            let value_x = content_left + key_w + 5.0 * scale;
-            let value_max = (content_right - value_x).max(0.0);
-            if let Some(galley) = text_galley(&content, value, key_font, palette.fg, value_max) {
+        if !compact {
+            for (index, (key, value)) in rows.iter().enumerate() {
+                let row_top = y0 + (rows_y + index as f32 * (ATTR_ROW_H + ATTR_ROW_GAP)) * scale;
+                let row_center = row_top + (ATTR_ROW_H * scale) / 2.0;
+                let key_font = FontId::monospace(11.0 * scale);
+                let key_galley =
+                    content.layout_no_wrap(format!("{}:", key), key_font.clone(), palette.fg_faint);
+                let key_w = key_galley.size().x;
+                let key_h = key_galley.size().y;
                 content.galley(
-                    pos2(value_x, row_center - galley.size().y / 2.0),
-                    galley,
-                    palette.fg,
+                    pos2(content_left, row_center - key_h / 2.0),
+                    key_galley,
+                    palette.fg_faint,
                 );
+                let value_x = content_left + key_w + 5.0 * scale;
+                let value_max = (content_right - value_x).max(0.0);
+                if let Some(galley) = text_galley(&content, value, key_font, palette.fg, value_max)
+                {
+                    content.galley(
+                        pos2(value_x, row_center - galley.size().y / 2.0),
+                        galley,
+                        palette.fg,
+                    );
+                }
             }
         }
 
-        if !compact && !node.doing.trim().is_empty() {
+        if !compact && has_doing {
             let doing_top = y0 + doing_y * scale;
             if let Some(galley) = text_galley(
                 &content,
@@ -529,7 +642,7 @@ pub fn draw_node(
                 palette.fg_muted,
                 content_width,
             ) {
-                let ty = doing_top + ((14.0 * scale - galley.size().y).max(0.0)) / 2.0;
+                let ty = doing_top + ((DOING_H * scale - galley.size().y).max(0.0)) / 2.0;
                 content.galley(pos2(content_left, ty), galley, palette.fg_muted);
             }
         }
@@ -646,7 +759,7 @@ pub fn draw_node(
         let width = (2.0 * scale).max(0.01);
         let outline_rect = screen.expand(offset);
         let outline_radius = (radius_f + offset).max(0.0).round().clamp(0.0, 255.0) as u8;
-        painter.rect_stroke(
+        base_painter.rect_stroke(
             outline_rect,
             CornerRadius::same(outline_radius),
             Stroke::new(width, palette.accent),

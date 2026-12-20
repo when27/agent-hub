@@ -9,7 +9,11 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+
   build-windows:
+    needs: native
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -22,7 +26,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: node -e "const version=JSON.parse(require('fs').readFileSync('package.json','utf8')).version; if (process.env.TAG !== 'v' + version) { console.error('Tag ' + process.env.TAG + ' does not match package.json v' + version); process.exit(1); }"
       - run: npm ci --ignore-scripts
-      - run: npm run build:manager
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native-bundles
+          merge-multiple: true
+      - run: npm run build:manager -- --native native-bundles
       - run: node bin/check-fresh-install.js
       - run: node bin/check-fresh-install.js --powershell
       - uses: actions/upload-artifact@v7
@@ -35,6 +44,7 @@ jobs:
             dist/agent-hub.json.gz
 
   build-macos:
+    needs: native
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -47,7 +57,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: node -e "const version=JSON.parse(require('fs').readFileSync('package.json','utf8')).version; if (process.env.TAG !== 'v' + version) { console.error('Tag ' + process.env.TAG + ' does not match package.json v' + version); process.exit(1); }"
       - run: npm ci --ignore-scripts
-      - run: npm run build:manager
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native-bundles
+          merge-multiple: true
+      - run: npm run build:manager -- --native native-bundles
       - run: node bin/check-fresh-install.js
       - uses: actions/upload-artifact@v7
         with:
@@ -70,6 +85,10 @@ jobs:
         with:
           name: macos-launchers
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-linux-x64
+          path: dist
       - run: node bin/check-fresh-install.js
 
   publish-draft:
@@ -81,6 +100,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - uses: actions/download-artifact@v8
         with:
           name: windows-launcher
@@ -89,9 +111,16 @@ jobs:
         with:
           name: macos-launchers
           path: release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: release
+          merge-multiple: true
+      - name: Check that the update package names exactly these native files
+        run: node bin/check-release.js release
       - name: Write checksums.txt
         working-directory: release
-        run: sha256sum agent-hub.json.gz AgentHub.exe AgentHub-macOS.tar.gz AgentHub-Linux.tar.gz AgentHub-Windows.tar.gz install.ps1 > checksums.txt
+        run: sha256sum agent-hub.json.gz AgentHub.exe AgentHub-macOS.tar.gz AgentHub-Linux.tar.gz AgentHub-Windows.tar.gz install.ps1 agent-hub-native-*.tar.gz > checksums.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
@@ -108,4 +137,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" release/agent-hub.json.gz release/AgentHub.exe release/AgentHub-macOS.tar.gz release/AgentHub-Linux.tar.gz release/AgentHub-Windows.tar.gz release/install.ps1 release/checksums.txt --draft --title "Agent Hub $TAG" --notes-file notes.md
+          gh release create "$TAG" release/agent-hub.json.gz release/AgentHub.exe release/AgentHub-macOS.tar.gz release/AgentHub-Linux.tar.gz release/AgentHub-Windows.tar.gz release/install.ps1 release/agent-hub-native-*.tar.gz release/checksums.txt --draft --title "Agent Hub $TAG" --notes-file notes.md

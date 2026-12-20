@@ -92,15 +92,21 @@ test("commandExists scans PATH on POSIX without running which", { skip: process.
 
 test("window setting validation turns bad values off and the shipped setting stays on", () => {
   assert.equal(harnessHubError({}), undefined, "a missing window key is valid and off");
-  assert.deepEqual(harnessHubSettings({}), { enabled: false });
+  assert.deepEqual(harnessHubSettings({}), { enabled: false, renderer: "auto" });
   assert.equal(harnessHubError({ harnessHub: { enabled: true } }), undefined);
   assert.equal(harnessHubError({ harnessHub: { enabled: false } }), undefined);
-  assert.deepEqual(harnessHubSettings({ harnessHub: { enabled: true } }), { enabled: true });
-  assert.deepEqual(harnessHubSettings({ harnessHub: { enabled: false } }), { enabled: false });
+  assert.deepEqual(harnessHubSettings({ harnessHub: { enabled: true } }), { enabled: true, renderer: "auto" });
+  assert.deepEqual(harnessHubSettings({ harnessHub: { enabled: false } }), { enabled: false, renderer: "auto" });
+  for (const renderer of ["auto", "native", "browser"]) {
+    const config = { harnessHub: { enabled: true, renderer } };
+    assert.equal(harnessHubError(config), undefined, renderer);
+    assert.deepEqual(harnessHubSettings(config), { enabled: true, renderer });
+  }
 
   for (const bad of [
     null, [], true, "on", 10,
     { enabled: "yes" }, { enabled: 1 },
+    { enabled: true, renderer: "webkit" }, { enabled: true, renderer: null }, { enabled: true, renderer: true },
     { enabled: true, lingerSec: 10 }, { enabled: true, lingerSec: 0 },
     { lingerSec: 10 }, { enabled: true, extra: 1 }, { typos: true },
   ]) {
@@ -110,6 +116,6 @@ test("window setting validation turns bad values off and the shipped setting sta
     assert.equal(harnessHubSettings({ harnessHub: bad }).enabled, false, JSON.stringify(bad));
   }
   const shipped = loadConfig(join(import.meta.dirname, "..", "agents.config.json"));
-  assert.deepEqual(shipped.harnessHub, { enabled: true });
+  assert.deepEqual(shipped.harnessHub, { enabled: true, renderer: "auto" });
   assert.equal(harnessHubError(shipped), undefined);
 });

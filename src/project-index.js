@@ -24,11 +24,12 @@ import {
 } from "./gemini-files.js";
 import { SYMBOL_LIMITS, extractSymbols, languageForPath } from "./symbols.js";
 
-import { passageTokens, projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
+import { passageTokens, passageTokensBatch, projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
 import { vectorGraph } from "./hnsw.js";
 import { runSearch, createFileLabeler, createRangeKindFilter, renderHitSource } from "./advanced-search.js";
 import { buildFilters, checkIndexedKind, hasMatchingFile } from "./symbol-map.js";
 import { start as startChangeWatcher } from "./change-watcher.js";
+import { loadNativeSearch } from "./native-search.js";
 
 const sessions = new WeakMap();
 function resources(db) {
@@ -37,7 +38,7 @@ function resources(db) {
 }
 
 const SCHEMA_VERSION = "1";
-export const SYMBOL_VERSION = "7";
+export const SYMBOL_VERSION = "8";
 export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
 
 export const LARGE_PROJECT_FILE_THRESHOLD = 10000;
@@ -83,7 +84,11 @@ const UNBOUNDED_FILE_INDEX_OPTIONS = Object.freeze({
 });
 
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+const DEFAULT_OPENDIR_SYNC = fs.opendirSync;
 const MAX_TEXT_CACHE_CHARS = 32_000_000;
+const ANALYSIS_BATCH_SIZE = 64;
+const IMMUTABLE_VECTOR_ITEMS = new WeakSet();
+const MAX_PACKED_VECTOR_BYTES = 128 * 1024 * 1024;
 
 function mergeLimits(custom) {
   const merged = { ...PROJECT_INDEX_LIMITS };
@@ -336,10 +341,11 @@ function verifySafeFile(rootReal, relPath) {
 // above its assigned root or copy parent .gitignore contents into SQLite.
 function parentScope(trustedRoot, rootReal) {
   const rules = [];
+  const parentIgnores = [];
   const ancestors = [];
   const hash = createHash("sha256");
   const relative = path.relative(trustedRoot, rootReal);
-  if (!relative) return { rules, digest: "" };
+  if (!relative) return { rules, digest: "", parentIgnores };
   if (!isWithinRoot(trustedRoot, rootReal)) throw new Error("Project outside startup folder.");
   const parts = relative.split(path.sep);
   let dir = trustedRoot;
@@ -351,13 +357,14 @@ function parentScope(trustedRoot, rootReal) {
       ancestors.push({ base: parts.slice(0, i).join("/"), checker });
       hash.update(JSON.stringify([prefix, text]));
       rules.push({ base: "", checker: { test: file => checker.test(prefix + file) } });
+      parentIgnores.push({ prefix, content: text });
     }
     dir = path.join(dir, parts[i]);
     if (isIgnored(parts.slice(0, i + 1).join("/"), true, ancestors)) {
       throw new Error("Project is ignored by a parent .gitignore.");
     }
   }
-  return { rules, digest: rules.length ? hash.digest("hex") : "" };
+  return { rules, digest: rules.length ? hash.digest("hex") : "", parentIgnores };
 }
 
 /** Whether a scanned file still has the size, times and identity stored in its files row. */
@@ -371,12 +378,79 @@ function matchesRow(file, row) {
  * skips the costly realpath call, so pass it only when unchanged files are not going to be read.
  * `truncated` means something was left out; `capped` means the walk itself stopped early.
  */
-function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], admitted, known } = {}) {
+function scanSafeProjectFiles(rootReal, {
+  limits,
+  excludeBase,
+  inherited = [],
+  parentIgnores,
+  admitted,
+  known,
+} = {}) {
   const maxFiles = limits?.MAX_FILES ?? PROJECT_INDEX_LIMITS.MAX_FILES;
   const maxEntries = limits?.MAX_ENTRIES ?? PROJECT_INDEX_LIMITS.MAX_ENTRIES;
   const maxDepth = limits?.MAX_DEPTH ?? PROJECT_INDEX_LIMITS.MAX_DEPTH;
   const maxPathChars = limits?.MAX_PATH_CHARS ?? PROJECT_INDEX_LIMITS.MAX_PATH_CHARS;
   const excluded = excludeBase ? normalizeForCompare(excludeBase) : null;
+  const native = fs.opendirSync === DEFAULT_OPENDIR_SYNC ? loadNativeSearch() : null;
+  let nativeResult = null;
+  if (native?.scanWorkspace && !(inherited.length && !parentIgnores?.length)) {
+    const nativeLimit = (value) => {
+      if (!Number.isFinite(value)) return undefined;
+      return Math.min(Math.max(0, Math.trunc(value)), 0xffffffff);
+    };
+    try {
+      nativeResult = native.scanWorkspace({
+        root: rootReal,
+        maxFiles: nativeLimit(maxFiles),
+        maxEntries: nativeLimit(maxEntries),
+        maxDepth: nativeLimit(maxDepth),
+        maxPathChars: nativeLimit(maxPathChars),
+        excludeBase: excludeBase || undefined,
+        parentIgnores: parentIgnores?.length ? parentIgnores : undefined,
+        admitted: admitted ? [...admitted] : undefined,
+      });
+    } catch {
+      // A failing addon gives no answer. The JavaScript walker below decides, refusals included.
+      nativeResult = null;
+    }
+  }
+  if (nativeResult) {
+    const files = [];
+    const seen = new Set();
+    for (const entry of nativeResult.files ?? []) {
+      const relPath = entry?.relPath;
+      if (typeof relPath !== "string" || !isSafeRelativeFilePath(relPath) || seen.has(relPath)) continue;
+      const fullPath = path.join(rootReal, ...relPath.split("/"));
+      let lst;
+      try {
+        lst = fs.lstatSync(fullPath, { bigint: true });
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink() || !lst.isFile()) continue;
+      const file = {
+        relPath,
+        size: Number(lst.size),
+        mtimeNs: lst.mtimeNs.toString(),
+        ctimeNs: lst.ctimeNs.toString(),
+        dev: lst.dev.toString(),
+        ino: lst.ino.toString(),
+      };
+      const row = known?.get(relPath);
+      if (!(row && matchesRow(file, row))) {
+        try {
+          const real = fs.realpathSync.native(fullPath);
+          if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(fullPath)) continue;
+        } catch {
+          continue;
+        }
+      }
+      seen.add(relPath);
+      files.push(file);
+    }
+    files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    return { files, truncated: Boolean(nativeResult?.truncated), capped: Boolean(nativeResult?.capped) };
+  }
   const files = [];
   let visitedEntries = 0;
   let pathChars = 0;
@@ -423,6 +497,7 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
     const checker = ignoreContent === null ? null : createIgnoreChecker(ignoreContent, relDir);
     const rules = checker ? inheritedRules.concat([{ base: relDir, checker }]) : inheritedRules;
 
+    const remaining = maxEntries - visitedEntries;
     let dir;
     try {
       dir = fs.opendirSync(dirFull);
@@ -430,73 +505,27 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
       if (isRoot) throw new Error("workspace folder is not readable.");
       return;
     }
+    const names = [];
+    let seen = 0;
+    let complete = true;
+    let readFailed = false;
     try {
-      let dirent;
       for (;;) {
+        let dirent;
         try {
           dirent = dir.readSync();
         } catch {
           if (isRoot) throw new Error("workspace folder is not readable.");
+          readFailed = true;
           break;
         }
         if (dirent === null) break;
-        if (visitedEntries >= maxEntries) {
-          truncated = capped = true;
+        if (seen >= remaining) {
+          complete = false;
           break;
         }
-        visitedEntries += 1;
-        const name = dirent.name;
-        if (isBlockedSegment(name)) continue;
-        const entryFull = path.join(dirFull, name);
-        if (excluded && isWithinRoot(excluded, entryFull)) continue;
-        let lst;
-        try {
-          lst = fs.lstatSync(entryFull, { bigint: true });
-        } catch {
-          continue;
-        }
-        if (lst.isSymbolicLink()) continue;
-        const relPath = relDir ? `${relDir}/${name}` : name;
-        const resolvesInPlace = () => {
-          try {
-            const real = fs.realpathSync.native(entryFull);
-            return isWithinRoot(rootReal, real) && normalizeForCompare(real) === normalizeForCompare(entryFull);
-          } catch {
-            return false;
-          }
-        };
-        if (lst.isDirectory()) {
-          if (isBlockedDirName(name)) continue;
-          if (isIgnored(relPath, true, rules)) continue;
-          if (!resolvesInPlace()) continue;
-          if (depth >= maxDepth) {
-            truncated = true;
-            continue;
-          }
-          visit(entryFull, relPath, depth + 1, rules);
-          if (stop) break;
-        } else if (lst.isFile()) {
-          if (!isLocalSearchFileName(name)) continue;
-          if (admitted && !admitted.has(relPath)) continue;
-          if (isIgnored(relPath, false, rules)) continue;
-          const file = {
-            relPath,
-            size: Number(lst.size),
-            mtimeNs: lst.mtimeNs.toString(),
-            ctimeNs: lst.ctimeNs.toString(),
-            dev: lst.dev.toString(),
-            ino: lst.ino.toString(),
-          };
-          const row = known?.get(relPath);
-          if (!(row && matchesRow(file, row)) && !resolvesInPlace()) continue;
-          if (files.length >= maxFiles || pathChars + relPath.length > maxPathChars) {
-            truncated = capped = true;
-            stop = true;
-            break;
-          }
-          files.push(file);
-          pathChars += relPath.length;
-        }
+        seen += 1;
+        names.push(dirent.name);
       }
     } finally {
       try {
@@ -505,6 +534,65 @@ function scanSafeProjectFiles(rootReal, { limits, excludeBase, inherited = [], a
         // ignore close errors
       }
     }
+    if (readFailed) names.length = 0;
+    visitedEntries += seen;
+    if (!complete) truncated = capped = true;
+    names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    for (const name of names) {
+      if (stop) break;
+      if (isBlockedSegment(name)) continue;
+      const entryFull = path.join(dirFull, name);
+      if (excluded && isWithinRoot(excluded, entryFull)) continue;
+      let lst;
+      try {
+        lst = fs.lstatSync(entryFull, { bigint: true });
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      const relPath = relDir ? `${relDir}/${name}` : name;
+      const resolvesInPlace = () => {
+        try {
+          const real = fs.realpathSync.native(entryFull);
+          return isWithinRoot(rootReal, real) && normalizeForCompare(real) === normalizeForCompare(entryFull);
+        } catch {
+          return false;
+        }
+      };
+      if (lst.isDirectory()) {
+        if (isBlockedDirName(name)) continue;
+        if (isIgnored(relPath, true, rules)) continue;
+        if (!resolvesInPlace()) continue;
+        if (depth >= maxDepth) {
+          truncated = true;
+          continue;
+        }
+        visit(entryFull, relPath, depth + 1, rules);
+      } else if (lst.isFile()) {
+        if (!isLocalSearchFileName(name)) continue;
+        if (admitted && !admitted.has(relPath)) continue;
+        if (isIgnored(relPath, false, rules)) continue;
+        const file = {
+          relPath,
+          size: Number(lst.size),
+          mtimeNs: lst.mtimeNs.toString(),
+          ctimeNs: lst.ctimeNs.toString(),
+          dev: lst.dev.toString(),
+          ino: lst.ino.toString(),
+        };
+        const row = known?.get(relPath);
+        if (!(row && matchesRow(file, row)) && !resolvesInPlace()) continue;
+        if (files.length >= maxFiles || pathChars + relPath.length > maxPathChars) {
+          truncated = capped = true;
+          stop = true;
+          break;
+        }
+        files.push(file);
+        pathChars += relPath.length;
+      }
+    }
+    if (!complete) stop = true;
   };
 
   visit(rootReal, "", 0, inherited);
@@ -1224,7 +1312,11 @@ function formatSemanticResult(result) {
 
 function loadVectorsFromDb(db, rootReal, meta, limits) {
   const expectedModel = metaValue(meta, "embedding_model");
-  if (!expectedModel) return { items: [], truncated: false };
+  if (!expectedModel) {
+    const items = [];
+    IMMUTABLE_VECTOR_ITEMS.add(items);
+    return { items, truncated: false };
+  }
   let rows;
   try {
     const select = `
@@ -1238,7 +1330,9 @@ function loadVectorsFromDb(db, rootReal, meta, limits) {
       ? db.prepare(select).all()
       : db.prepare(`${select} LIMIT ?`).all(maxVectors + 1);
   } catch {
-    return { items: [], truncated: false };
+    const items = [];
+    IMMUTABLE_VECTOR_ITEMS.add(items);
+    return { items, truncated: false };
   }
   const maxVectors = finiteLimit(limits.MAX_LOADED_VECTORS);
   const truncated = maxVectors !== null && rows.length > maxVectors;
@@ -1267,7 +1361,233 @@ function loadVectorsFromDb(db, rootReal, meta, limits) {
       model: expectedModel, dim: vector.length, vector,
     });
   }
+  IMMUTABLE_VECTOR_ITEMS.add(items);
   return { items, truncated };
+}
+
+const packedVectorCache = new WeakMap();
+
+function buildPackedVectors(items, chunkRanges) {
+  const dim = items[0]?.dim;
+  if (!(Number.isInteger(dim) && dim > 0 && dim <= PROJECT_INDEX_LIMITS.MAX_VECTOR_DIM)) return null;
+  if (chunkRanges) {
+    const chunkItems = [];
+    for (const item of items) {
+      const vector = item?.vector;
+      if (!item || item.dim !== dim || !(vector instanceof Float32Array) || vector.length !== dim) return null;
+      for (let i = 0; i < dim; i += 1) {
+        if (!Number.isFinite(vector[i])) return null;
+      }
+      if (item.kind === "chunk") chunkItems.push(item);
+    }
+    if (chunkItems.length * dim * 4 > MAX_PACKED_VECTOR_BYTES) return null;
+    const packedChunks = new Float32Array(chunkItems.length * dim);
+    for (let index = 0; index < chunkItems.length; index += 1) {
+      packedChunks.set(chunkItems[index].vector, index * dim);
+    }
+    return { dim, chunkItems, packedChunks };
+  }
+  if (items.length * dim * 4 > MAX_PACKED_VECTOR_BYTES) return null;
+  const packedAll = new Float32Array(items.length * dim);
+  const paths = new Set();
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    const vector = item?.vector;
+    if (!item || item.dim !== dim || !(vector instanceof Float32Array) || vector.length !== dim) return null;
+    const offset = index * dim;
+    for (let i = 0; i < dim; i += 1) {
+      const value = vector[i];
+      if (!Number.isFinite(value)) return null;
+      packedAll[offset + i] = value;
+    }
+    paths.add(item.relPath);
+  }
+  return { dim, packedAll, distinctPathCount: paths.size };
+}
+
+function packedVectorsFor(items, chunkRanges) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const slot = chunkRanges ? "chunks" : "all";
+  const cacheable = IMMUTABLE_VECTOR_ITEMS.has(items);
+  let cached = cacheable ? packedVectorCache.get(items) : null;
+  if (cached && Object.prototype.hasOwnProperty.call(cached, slot)) return cached[slot];
+  const packedInfo = buildPackedVectors(items, chunkRanges);
+  if (cacheable) {
+    if (!cached) {
+      cached = {};
+      packedVectorCache.set(items, cached);
+    }
+    cached[slot] = packedInfo;
+  }
+  return packedInfo;
+}
+
+function finiteFloat32Vector(vector) {
+  if (!(vector instanceof Float32Array)) return false;
+  for (let i = 0; i < vector.length; i += 1) {
+    if (!Number.isFinite(vector[i])) return false;
+  }
+  return true;
+}
+
+function compareChunkMatches(a, b) {
+  return b.score - a.score ||
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+    a.startLine - b.startLine ||
+    a.endLine - b.endLine;
+}
+
+function comparePathMatches(a, b) {
+  return b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+function nativeScoringSearch({
+  native, packedInfo, items, query, queryVector, chunkRanges, limit, truncated, passes,
+}) {
+  if (!packedInfo || packedInfo.dim !== queryVector.length) return null;
+  if (!finiteFloat32Vector(queryVector)) return null;
+  const { dim } = packedInfo;
+  if (chunkRanges) {
+    const { chunkItems, packedChunks } = packedInfo;
+    const total = chunkItems.length;
+    if (!total) {
+      return { query, matches: [], total: 0, truncated: false, indexed: items.length, indexTruncated: truncated };
+    }
+    const fetchK = Math.min(total, Math.max(limit * 8, 128));
+    let scored;
+    try {
+      scored = native.cosineTopK(packedChunks, dim, queryVector, fetchK);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(scored) || scored.length !== fetchK) return null;
+    const matches = [];
+    const seen = new Set();
+    for (const entry of scored) {
+      const index = entry?.index;
+      const score = entry?.score;
+      if (!Number.isInteger(index) || index < 0 || index >= total || seen.has(index) ||
+        typeof score !== "number" || !Number.isFinite(score)) {
+        return null;
+      }
+      seen.add(index);
+      const item = chunkItems[index];
+      matches.push({
+        path: item.relPath,
+        score,
+        startLine: item.startLine,
+        endLine: item.endLine,
+        kind: item.kind,
+      });
+    }
+    matches.sort(compareChunkMatches);
+    const complete = fetchK === total;
+    const minFetchedScore = scored[scored.length - 1].score;
+    const selected = [];
+    for (const match of matches) {
+      if (selected.length >= limit) break;
+      if (!complete && !(match.score > minFetchedScore)) break;
+      if (!passes(match)) continue;
+      selected.push(match);
+    }
+    if (!complete && limit > 0 &&
+      (selected.length < limit || !(selected[selected.length - 1].score > minFetchedScore))) {
+      return null;
+    }
+    return {
+      query,
+      matches: selected,
+      total,
+      truncated: selected.length < total || total > limit,
+      indexed: items.length,
+      indexTruncated: truncated,
+    };
+  }
+  const total = items.length;
+  const { packedAll, distinctPathCount } = packedInfo;
+  const fetchK = Math.min(total, Math.max(limit * 16, 256));
+  let scored;
+  try {
+    scored = native.cosineTopK(packedAll, dim, queryVector, fetchK);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(scored) || scored.length !== fetchK) return null;
+  const bestByPath = new Map();
+  const seen = new Set();
+  for (const entry of scored) {
+    const index = entry?.index;
+    const score = entry?.score;
+    if (!Number.isInteger(index) || index < 0 || index >= total || seen.has(index) ||
+      typeof score !== "number" || !Number.isFinite(score)) {
+      return null;
+    }
+    seen.add(index);
+    const item = items[index];
+    const current = bestByPath.get(item.relPath);
+    if (!current || score > current.match.score || (score === current.match.score && index < current.index)) {
+      bestByPath.set(item.relPath, {
+        index,
+        match: {
+          path: item.relPath,
+          score,
+          startLine: item.startLine,
+          endLine: item.endLine,
+          kind: item.kind,
+        },
+      });
+    }
+  }
+  const matches = [...bestByPath.values()].map(entry => entry.match);
+  matches.sort(comparePathMatches);
+  const complete = fetchK === total;
+  const minFetchedScore = scored[scored.length - 1].score;
+  const selected = [];
+  for (const match of matches) {
+    if (selected.length >= limit) break;
+    if (!complete && !(match.score > minFetchedScore)) break;
+    if (!passes(match)) continue;
+    selected.push(match);
+  }
+  if (!complete && limit > 0 &&
+    (selected.length < limit || !(selected[selected.length - 1].score > minFetchedScore))) {
+    return null;
+  }
+  return {
+    query,
+    matches: selected,
+    total: distinctPathCount,
+    truncated: selected.length < distinctPathCount || distinctPathCount > limit,
+    indexed: items.length,
+    indexTruncated: truncated,
+  };
+}
+
+function scoringPasses({ items, rootReal, verifiedAllowed }) {
+  const verified = new Map();
+  if (verifiedAllowed) {
+    return match => {
+      if (verified.has(match.path)) return verified.get(match.path);
+      const ok = Boolean(verifiedAllowed(match.path));
+      verified.set(match.path, ok);
+      return ok;
+    };
+  }
+  const filter = resultFilter(rootReal);
+  const stamps = new Map(items.map(item => [item.relPath, item.stamp]));
+  return match => {
+    if (verified.has(match.path)) return verified.get(match.path);
+    let ok = filter(match.path);
+    if (ok) {
+      const stamp = stamps.get(match.path);
+      if (stamp) {
+        const stat = fs.lstatSync(path.join(rootReal, match.path), { bigint: true, throwIfNoEntry: false });
+        ok = Boolean(stat && [stat.size, stat.mtimeNs, stat.ctimeNs, stat.dev, stat.ino].join(":") === stamp);
+      }
+    }
+    verified.set(match.path, ok);
+    return ok;
+  };
 }
 
 async function scoringSearch({
@@ -1286,6 +1606,21 @@ async function scoringSearch({
     throw new Error("Local embeddings returned an unexpected result count.");
   }
   const queryVector = validateQueryVector(raw[0]);
+  const passes = scoringPasses({ items, rootReal, verifiedAllowed });
+  if (!preFilter && !graph && items.length >= 64) {
+    const native = loadNativeSearch();
+    if (typeof native?.cosineTopK === "function") {
+      try {
+        const packedInfo = packedVectorsFor(items, chunkRanges);
+        const nativeResult = nativeScoringSearch({
+          native, packedInfo, items, query, queryVector, chunkRanges, limit, truncated, passes,
+        });
+        if (nativeResult) return nativeResult;
+      } catch {
+        // Any packing or native failure falls back to the pure-JS scoring loop below.
+      }
+    }
+  }
   let dimMismatch = false;
   const bestByPath = new Map();
   const chunkMatches = [];
@@ -1326,32 +1661,6 @@ async function scoringSearch({
     : [...bestByPath.values()].sort((a, b) => b.score - a.score ||
       (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const selected = [];
-  const verified = new Map();
-  let passes;
-  if (verifiedAllowed) {
-    passes = match => {
-      if (verified.has(match.path)) return verified.get(match.path);
-      const ok = Boolean(verifiedAllowed(match.path));
-      verified.set(match.path, ok);
-      return ok;
-    };
-  } else {
-    const filter = resultFilter(rootReal);
-    const stamps = new Map(items.map(item => [item.relPath, item.stamp]));
-    passes = match => {
-      if (verified.has(match.path)) return verified.get(match.path);
-      let ok = filter(match.path);
-      if (ok) {
-        const stamp = stamps.get(match.path);
-        if (stamp) {
-          const stat = fs.lstatSync(path.join(rootReal, match.path), { bigint: true, throwIfNoEntry: false });
-          ok = Boolean(stat && [stat.size, stat.mtimeNs, stat.ctimeNs, stat.dev, stat.ino].join(":") === stamp);
-        }
-      }
-      verified.set(match.path, ok);
-      return ok;
-    };
-  }
   for (const match of ranked) {
     if (selected.length >= limit) break;
     if (!passes(match)) continue;
@@ -1644,6 +1953,7 @@ class IndexContextBase {
     const nameAllowed = name => (isLiveNameAllowed ??= this.liveNameFilter(ctx))(name);
     const text = await runSearch({
       db, meta, rootReal, allowed, graphAllowed, read, readLive, nameAllowed, semantic: trackedSemantic, session,
+      maxSourceBytes: this.limits.MAX_SOURCE_BYTES, freshPaths, trusted,
     }, tool, args);
     const gapNote = searchGapNote(tool, db, meta, { semanticRan, semanticTruncated });
     if (gapNote) notes.push(gapNote);
@@ -1654,7 +1964,7 @@ class IndexContextBase {
    * Say which files differ from the index a query just used. Uses the same safe scan as a refresh,
    * so ignored and private paths are never named. Files the query read fresh from disk are not missing from it.
    */
-  driftNote(ctx, { inherited, admitted, freshPaths } = {}) {
+  driftNote(ctx, { inherited, parentIgnores, admitted, freshPaths } = {}) {
     try {
       validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash); // rows of another folder's index mean nothing here
       const selectFiles = "SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files";
@@ -1664,7 +1974,7 @@ class IndexContextBase {
         : ctx.db.prepare(`${selectFiles} LIMIT ?`).all(maxDbFiles);
       const indexed = new Map(rows.map(row => [row.rel_path, row]));
       const scan = scanSafeProjectFiles(ctx.rootReal, {
-        limits: this.limits, excludeBase: this.stateIndexBase, inherited, admitted, known: indexed,
+        limits: this.limits, excludeBase: this.stateIndexBase, inherited, parentIgnores, admitted, known: indexed,
       });
       const drift = { changed: [], added: [], deletedCount: 0 };
       for (const file of scan.files) {
@@ -1905,6 +2215,7 @@ class ProjectIndexManager extends IndexContextBase {
         limits: scanLimitsForApproval(limits, largeApproved),
         excludeBase: this.stateIndexBase,
         inherited: scope.rules,
+        parentIgnores: scope.parentIgnores,
       });
     }
     const largeThreshold = Number.isInteger(limits.LARGE_PROJECT_FILE_THRESHOLD)
@@ -2057,222 +2368,270 @@ class ProjectIndexManager extends IndexContextBase {
       : Infinity;
     let postingBytes = 0;
 
-    for (const file of scan.files) {
-      const relPath = file.relPath;
-      const prev = rebuild ? undefined : prevFiles.get(relPath);
-      const sameMeta = Boolean(prev &&
-        prev.size === file.size && prev.mtimeNs === file.mtimeNs &&
-        prev.ctimeNs === file.ctimeNs && prev.dev === file.dev && prev.ino === file.ino);
-      const replace = rebuild || !prev || !sameMeta;
-      if (replace) changedCount += 1;
-      else reusedCount += 1;
+    for (let batchStart = 0; batchStart < scan.files.length; batchStart += ANALYSIS_BATCH_SIZE) {
+      const entries = [];
+      const batchFiles = scan.files.slice(batchStart, batchStart + ANALYSIS_BATCH_SIZE);
+      for (const file of batchFiles) {
+        const relPath = file.relPath;
+        const prev = rebuild ? undefined : prevFiles.get(relPath);
+        const sameMeta = Boolean(prev &&
+          prev.size === file.size && prev.mtimeNs === file.mtimeNs &&
+          prev.ctimeNs === file.ctimeNs && prev.dev === file.dev && prev.ino === file.ino);
+        const replace = rebuild || !prev || !sameMeta;
+        if (replace) changedCount += 1;
+        else reusedCount += 1;
 
-      const language = languageForPath(relPath);
-      const needSymbols = replace || !symbolVersionOk || prev.symbolsState === 0 || chunksChanged;
-      let symbolState = replace ? 0 : prev.symbolsState;
-      let embedState = replace ? 0 : prev.embedState;
-      let embedModel = replace ? null : prev.embedModel;
-      let needEmbed = false;
+        const language = languageForPath(relPath);
+        const needSymbols = replace || !symbolVersionOk || prev.symbolsState === 0 || chunksChanged;
+        let symbolState = replace ? 0 : prev.symbolsState;
+        let embedState = replace ? 0 : prev.embedState;
+        let embedModel = replace ? null : prev.embedModel;
+        let needEmbed = false;
 
-      if (embeddingsRequested) {
-        if (replace) {
-          needEmbed = true;
-          embedState = 0;
-          embedModel = null;
-        } else if (prev.embedState === 2) {
-          // Permanently skipped file (binary, too large, empty); keep the marker.
-        } else {
-          const hasVectors = prev.embedModel === model &&
-            (vectorCounts.get(`${relPath}\u0000${model}`) ?? 0) > 0;
-          if (!rebuildVectors && prev.embedState === 1 && hasVectors) {
-            // Reuse persisted vectors for an unchanged file.
-          } else {
+        if (embeddingsRequested) {
+          if (replace) {
             needEmbed = true;
             embedState = 0;
             embedModel = null;
-          }
-        }
-      } else if (replace) {
-        embedState = 0;
-        embedModel = null;
-      }
-
-      let text = null;
-      let textRead = false;
-      let permanentReadFailure = false;
-      const symbolWanted = needSymbols && language !== null;
-      if (needSymbols && language === null) symbolState = 2;
-      const willNeedRead = symbolWanted || needEmbed || (needSymbols && features.fts);
-      if (willNeedRead) {
-        if (file.size > limits.MAX_SOURCE_BYTES) {
-          if (needSymbols) symbolState = 2;
-          if (needEmbed) {
-            embedState = 2;
-            embedModel = model;
-          }
-          permanentReadFailure = true;
-          textRead = true;
-        } else {
-          const read = safeReadText(rootReal, relPath, file, limits.MAX_SOURCE_BYTES);
-          textRead = true;
-          if (!read.ok) {
-            permanentReadFailure = Boolean(read.permanent);
-            if (needSymbols) symbolState = read.permanent ? 2 : 0;
-            if (needEmbed) {
-              embedState = read.permanent ? 2 : 0;
-              embedModel = read.permanent ? model : null;
-            }
+          } else if (prev.embedState === 2) {
+            // Permanently skipped file (binary, too large, empty); keep the marker.
           } else {
-            text = read.text;
+            const hasVectors = prev.embedModel === model &&
+              (vectorCounts.get(`${relPath}\u0000${model}`) ?? 0) > 0;
+            if (!rebuildVectors && prev.embedState === 1 && hasVectors) {
+              // Reuse persisted vectors for an unchanged file.
+            } else {
+              needEmbed = true;
+              embedState = 0;
+              embedModel = null;
+            }
+          }
+        } else if (replace) {
+          embedState = 0;
+          embedModel = null;
+        }
+
+        let text = null;
+        let textRead = false;
+        let permanentReadFailure = false;
+        const symbolWanted = needSymbols && language !== null;
+        if (needSymbols && language === null) symbolState = 2;
+        const willNeedRead = symbolWanted || needEmbed || (needSymbols && features.fts);
+        if (willNeedRead) {
+          if (file.size > limits.MAX_SOURCE_BYTES) {
+            if (needSymbols) symbolState = 2;
+            if (needEmbed) {
+              embedState = 2;
+              embedModel = model;
+            }
+            permanentReadFailure = true;
+            textRead = true;
+          } else {
+            const read = safeReadText(rootReal, relPath, file, limits.MAX_SOURCE_BYTES);
+            textRead = true;
+            if (!read.ok) {
+              permanentReadFailure = Boolean(read.permanent);
+              if (needSymbols) symbolState = read.permanent ? 2 : 0;
+              if (needEmbed) {
+                embedState = read.permanent ? 2 : 0;
+                embedModel = read.permanent ? model : null;
+              }
+            } else {
+              text = read.text;
+            }
           }
         }
+
+        entries.push({
+          file,
+          relPath,
+          replace,
+          language,
+          needSymbols,
+          symbolState,
+          embedState,
+          embedModel,
+          needEmbed,
+          text,
+          textRead,
+          permanentReadFailure,
+          symbolWanted,
+          ast: null,
+          symbols: [],
+          symbolUpdate: false,
+          passages: [],
+        });
       }
 
-      let ast = null;
-      if (text !== null && language && features.ast) {
+      const astEntries = entries.filter(entry => entry.text !== null && entry.language && features.ast);
+      if (astEntries.length) {
         if (!state.ast) {
           const { AstIndex } = await import("./ast-index.js");
           state.ast = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
         }
-        ast = await state.ast.analyze(relPath, text);
-      }
-      let symbols = [];
-      let symbolUpdate = false;
-      if (needSymbols) {
-        symbolUpdate = true;
-        if (symbolWanted && text !== null) {
-          symbols = ast?.symbols ?? extractSymbols(relPath, text);
-          symbolState = 1;
-        } else if (symbolState === 1) {
-          symbolState = textRead ? (permanentReadFailure ? 2 : 0) : 0;
+        if (astEntries.length > 1 && typeof state.ast.analyzeBatch === "function") {
+          const results = await state.ast.analyzeBatch(astEntries.map(entry => ({
+            relPath: entry.relPath,
+            text: entry.text,
+          })));
+          for (let i = 0; i < astEntries.length; i += 1) astEntries[i].ast = results[i] ?? null;
+        } else {
+          for (const entry of astEntries) entry.ast = await state.ast.analyze(entry.relPath, entry.text);
         }
       }
 
-      let vectors = [];
-      let embedUpdate = false;
-      let chunksLimited = false;
-      if (needEmbed) {
-        embedUpdate = true;
-        if (text !== null) {
-          if (!text.trim()) {
-            embedState = 2;
-            embedModel = model;
-          } else {
-            const inputs = buildEmbeddingInputs(relPath, text, symbols.length ? symbols : null, limits);
-            chunksLimited = inputs.limited;
-            if (ast?.chunks?.length) {
-              inputs.chunks = ast.chunks.slice(0, limits.MAX_CHUNKS_PER_FILE).map(chunk => {
-                const nl = chunk.text.indexOf("\n");
-                const body = nl >= 0 ? chunk.text.slice(nl + 1) : chunk.text;
-                const text = `${relPath}${chunk.symbolName ? " " + chunk.symbolName : ""}\n${body}`
-                  .slice(0, limits.MAX_CHUNK_CHARS);
-                return { ...chunk, text };
-              });
-              chunksLimited = inputs.chunks.length < ast.chunks.length;
-            }
-            const specs = [{
-              kind: "file",
-              chunkIndex: 0,
-              startLine: 1,
-              endLine: inputs.lineCount,
-              symbolName: null,
-              inputText: inputs.fileText,
-            }];
-            let chunkIndex = 1;
-            for (const chunk of inputs.chunks) {
-              specs.push({
-                kind: "chunk",
-                chunkIndex,
-                startLine: chunk.startLine,
-                endLine: chunk.endLine,
-                symbolName: chunk.symbolName,
-                inputText: chunk.text,
-              });
-              chunkIndex += 1;
-            }
-            const needed = specs.length;
-            if (needed > remainingVectors) {
-              truncated = true;
-              embedState = 0;
-              embedModel = null;
+      for (const entry of entries) {
+        if (!entry.needSymbols) continue;
+        entry.symbolUpdate = true;
+        if (entry.symbolWanted && entry.text !== null) {
+          entry.symbols = entry.ast?.symbols ?? extractSymbols(entry.relPath, entry.text);
+          entry.symbolState = 1;
+        } else if (entry.symbolState === 1) {
+          entry.symbolState = entry.textRead ? (entry.permanentReadFailure ? 2 : 0) : 0;
+        }
+      }
+
+      const ftsEntries = entries.filter(entry => features.fts && entry.needSymbols && entry.text);
+      if (ftsEntries.length) {
+        const batchPassages = passageTokensBatch(ftsEntries.map(entry => ({
+          name: entry.relPath,
+          text: entry.text,
+          sections: entry.ast?.chunks,
+        })));
+        for (let i = 0; i < ftsEntries.length; i += 1) {
+          ftsEntries[i].passages = batchPassages[i] ?? [];
+        }
+      }
+
+      for (const entry of entries) {
+        const { file, relPath, replace, needSymbols } = entry;
+        const { ast, symbols, text } = entry;
+        let vectors = [];
+        let embedUpdate = false;
+        let chunksLimited = false;
+        if (entry.needEmbed) {
+          embedUpdate = true;
+          if (text !== null) {
+            if (!text.trim()) {
+              entry.embedState = 2;
+              entry.embedModel = model;
             } else {
-              if (chunksLimited) truncated = true;
-              remainingVectors -= needed;
-              embedState = 1;
-              embedModel = model;
-              const reusable = modelChanged ? new Map() : readReusableVectors(db, relPath, model);
-              const pending = new Map();
-              for (const spec of specs) {
-                const textHash = embeddingTextHash(spec.inputText);
-                const old = reusable.get(textHash);
-                if (old) {
-                  vectors.push({
-                    relPath,
-                    kind: spec.kind,
-                    chunkIndex: spec.chunkIndex,
-                    startLine: spec.startLine,
-                    endLine: spec.endLine,
-                    symbolName: spec.symbolName,
-                    model,
-                    dim: old.vector.length,
-                    vector: old.vector,
-                    textHash,
-                  });
-                  continue;
+              const inputs = buildEmbeddingInputs(relPath, text, symbols.length ? symbols : null, limits);
+              chunksLimited = inputs.limited;
+              if (ast?.chunks?.length) {
+                inputs.chunks = ast.chunks.slice(0, limits.MAX_CHUNKS_PER_FILE).map(chunk => {
+                  const nl = chunk.text.indexOf("\n");
+                  const body = nl >= 0 ? chunk.text.slice(nl + 1) : chunk.text;
+                  const text = `${relPath}${chunk.symbolName ? " " + chunk.symbolName : ""}\n${body}`
+                    .slice(0, limits.MAX_CHUNK_CHARS);
+                  return { ...chunk, text };
+                });
+                chunksLimited = inputs.chunks.length < ast.chunks.length;
+              }
+              const specs = [{
+                kind: "file",
+                chunkIndex: 0,
+                startLine: 1,
+                endLine: inputs.lineCount,
+                symbolName: null,
+                inputText: inputs.fileText,
+              }];
+              let chunkIndex = 1;
+              for (const chunk of inputs.chunks) {
+                specs.push({
+                  kind: "chunk",
+                  chunkIndex,
+                  startLine: chunk.startLine,
+                  endLine: chunk.endLine,
+                  symbolName: chunk.symbolName,
+                  inputText: chunk.text,
+                });
+                chunkIndex += 1;
+              }
+              const needed = specs.length;
+              if (needed > remainingVectors) {
+                truncated = true;
+                entry.embedState = 0;
+                entry.embedModel = null;
+              } else {
+                if (chunksLimited) truncated = true;
+                remainingVectors -= needed;
+                entry.embedState = 1;
+                entry.embedModel = model;
+                const reusable = modelChanged ? new Map() : readReusableVectors(db, relPath, model);
+                const pending = new Map();
+                for (const spec of specs) {
+                  const textHash = embeddingTextHash(spec.inputText);
+                  const old = reusable.get(textHash);
+                  if (old) {
+                    vectors.push({
+                      relPath,
+                      kind: spec.kind,
+                      chunkIndex: spec.chunkIndex,
+                      startLine: spec.startLine,
+                      endLine: spec.endLine,
+                      symbolName: spec.symbolName,
+                      model,
+                      dim: old.vector.length,
+                      vector: old.vector,
+                      textHash,
+                    });
+                    continue;
+                  }
+                  const existing = pending.get(textHash);
+                  if (existing) {
+                    existing.duplicates.push({ ...spec });
+                    continue;
+                  }
+                  const job = { plan: null, relPath, ...spec, textHash, duplicates: [] };
+                  pending.set(textHash, job);
+                  embedJobs.push(job);
                 }
-                const existing = pending.get(textHash);
-                if (existing) {
-                  existing.duplicates.push({ ...spec });
-                  continue;
-                }
-                const job = { plan: null, relPath, ...spec, textHash, duplicates: [] };
-                pending.set(textHash, job);
-                embedJobs.push(job);
               }
             }
+          } else if (entry.embedState === 1) {
+            entry.embedState = entry.textRead ? (entry.permanentReadFailure ? 2 : 0) : 0;
+            entry.embedModel = entry.embedState === 2 ? model : null;
           }
-        } else if (embedState === 1) {
-          embedState = textRead ? (permanentReadFailure ? 2 : 0) : 0;
-          embedModel = embedState === 2 ? model : null;
         }
-      }
 
-      const plan = {
-        relPath,
-        file,
-        replace,
-        symbolsState: symbolState,
-        embedState,
-        embedModel,
-        symbolUpdate,
-        parsed: Boolean(ast),
-        relations: features.graph ? ast?.relations ?? [] : [],
-        passages: features.fts && needSymbols && text ? passageTokens(relPath, text, ast?.chunks) : [],
-        symbols,
-        embedUpdate,
-        vectors,
-        pendingEmbed: embedState === 1 && needEmbed,
-      };
-      plan.embedLimited = Boolean(needEmbed && embedState === 1 && chunksLimited);
-      plan.limited = Boolean(plan.passages.limited || ast?.relations.length >= 8000 ||
-        ast?.chunks.length >= 256 || symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE ||
-        plan.embedLimited);
-      for (const passage of plan.passages) postingBytes += passage.words.length;
-      if (plan.passages.length && postingBytes > limits.MAX_STAGED_POSTING_BYTES) {
-        if (!staging.insert) {
-          db.exec("CREATE TEMP TABLE IF NOT EXISTS hub_postings (path TEXT PRIMARY KEY, data TEXT NOT NULL)");
-          staging.insert = db.prepare("INSERT OR REPLACE INTO temp.hub_postings VALUES (?, ?)");
-          staging.read = db.prepare("SELECT data FROM temp.hub_postings WHERE path = ?");
+        const plan = {
+          relPath,
+          file,
+          replace,
+          symbolsState: entry.symbolState,
+          embedState: entry.embedState,
+          embedModel: entry.embedModel,
+          symbolUpdate: entry.symbolUpdate,
+          parsed: Boolean(ast),
+          relations: features.graph ? ast?.relations ?? [] : [],
+          passages: features.fts && needSymbols && text ? entry.passages : [],
+          symbols,
+          embedUpdate,
+          vectors,
+          pendingEmbed: entry.embedState === 1 && entry.needEmbed,
+        };
+        plan.embedLimited = Boolean(entry.needEmbed && entry.embedState === 1 && chunksLimited);
+        plan.limited = Boolean(plan.passages.limited || ast?.relations.length >= 8000 ||
+          ast?.chunks.length >= 256 || symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE ||
+          plan.embedLimited);
+        for (const passage of plan.passages) postingBytes += passage.words.length;
+        if (plan.passages.length && postingBytes > limits.MAX_STAGED_POSTING_BYTES) {
+          if (!staging.insert) {
+            db.exec("CREATE TEMP TABLE IF NOT EXISTS hub_postings (path TEXT PRIMARY KEY, data TEXT NOT NULL)");
+            staging.insert = db.prepare("INSERT OR REPLACE INTO temp.hub_postings VALUES (?, ?)");
+            staging.read = db.prepare("SELECT data FROM temp.hub_postings WHERE path = ?");
+          }
+          staging.insert.run(relPath, JSON.stringify(plan.passages));
+          plan.passages = null;
         }
-        staging.insert.run(relPath, JSON.stringify(plan.passages));
-        plan.passages = null;
-      }
-      if (plan.pendingEmbed) {
-        for (let i = embedJobs.length - 1; i >= 0 && embedJobs[i].relPath === relPath; i--) {
-          embedJobs[i].plan = plan;
+        if (plan.pendingEmbed) {
+          for (let i = embedJobs.length - 1; i >= 0 && embedJobs[i].relPath === relPath; i--) {
+            embedJobs[i].plan = plan;
+          }
         }
+        if (replace || entry.symbolUpdate || embedUpdate) plans.push(plan);
       }
-      if (replace || symbolUpdate || embedUpdate) plans.push(plan);
     }
 
     if (embedJobs.length) {
@@ -2750,13 +3109,15 @@ class ProjectIndexManager extends IndexContextBase {
   }
 
   activeDriftNote(ctx, freshPaths) {
-    let inherited;
+    let scope;
     try {
-      inherited = parentScope(this.trustedRoot, ctx.rootReal).rules;
+      scope = parentScope(this.trustedRoot, ctx.rootReal);
     } catch {
       return "";
     }
-    return this.driftNote(ctx, { inherited, freshPaths });
+    return this.driftNote(ctx, {
+      inherited: scope.rules, parentIgnores: scope.parentIgnores, freshPaths,
+    });
   }
 
   async advanced(tool, args) {
@@ -3065,6 +3426,7 @@ class ProjectIndexManager extends IndexContextBase {
             limits: scanLimitsForApproval(this.limits, false),
             excludeBase: this.stateIndexBase,
             inherited: scope.rules,
+            parentIgnores: scope.parentIgnores,
           });
           const threshold = Number.isInteger(this.limits.LARGE_PROJECT_FILE_THRESHOLD)
             ? this.limits.LARGE_PROJECT_FILE_THRESHOLD

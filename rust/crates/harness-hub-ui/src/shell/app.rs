@@ -2,22 +2,81 @@
 //! canvas.
 
 use super::inspector::{self, InspectorAction, InspectorState, InspectorTarget};
-use super::logic::{self, BoundsOutcome, BoundsReporter, NodeLookup, SettingsTracker, ViewModel};
-use super::sidebar::{self, SidebarAction};
+use super::logic::{self, BoundsOutcome, BoundsReporter, SettingsTracker, ViewModel};
+use super::sidebar::{self, Mode, SidebarAction, View};
 use super::style;
 use super::toolbar::{self, ToolbarView};
 use crate::canvas::{Canvas, CanvasAction, CanvasInput};
+use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
 use crate::state::{AppliedKind, SyncedState};
 use crate::theme::Palette;
 use eframe::egui;
 use hub_protocol::{ShowMode, StreamMessage, Theme as HubTheme};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 /// How long closing the window waits for queued requests to reach the server.
-const EXIT_FLUSH_LIMIT: Duration = Duration::from_secs(1);
+const EXIT_FLUSH_LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct PageData {
+    changelog_page: super::changelog::Page,
+    settings_page: super::settings::Page,
+    presets_page: super::presets::Page,
+    settings_revision: u64,
+    pipeline_revision: Option<u64>,
+    models: Option<Value>,
+    pipeline: Option<Value>,
+    changelog: Option<Value>,
+    loading_models: bool,
+    models_error: Option<String>,
+    refresh_queued: bool,
+    loading_pipeline: bool,
+    loading_changelog: bool,
+    changelog_error: Option<String>,
+    busy: Option<&'static str>,
+    error: Option<String>,
+    presets_error: Option<String>,
+}
+
+/// Opt-in UI callback rate. Never run a busy repaint loop during normal use.
+pub(super) struct Benchmark {
+    start: std::time::Instant,
+    first: bool,
+    frames: usize,
+    synced: Option<std::time::Instant>,
+}
+impl Benchmark {
+    pub(super) fn new(start: std::time::Instant) -> Self {
+        Self {
+            start,
+            first: true,
+            frames: 0,
+            synced: None,
+        }
+    }
+    fn frame(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.first) {
+            eprintln!("first UI pass: {} ms", self.start.elapsed().as_millis());
+        }
+        let Some(synced) = self.synced else { return };
+        if ctx.current_pass_index() != 0 {
+            return;
+        }
+        let elapsed = synced.elapsed().as_secs_f64();
+        if elapsed < 5.0 {
+            self.frames += 1;
+            ctx.request_repaint();
+        } else if self.frames != 0 {
+            eprintln!("UI frames/s: {:.1}", self.frames as f64 / elapsed);
+            self.frames = 0;
+        }
+    }
+}
 
 pub struct ShellApp {
+    pub(super) benchmark: Option<Benchmark>,
     client: ClientHandle,
     state: SyncedState,
     settings: SettingsTracker,
@@ -25,15 +84,23 @@ pub struct ShellApp {
     bounds: BoundsReporter,
     canvas: Canvas,
     inspector: InspectorState,
-    node_lookup: NodeLookup,
+    navigation: Option<(u64, String)>,
+    page_saves: std::collections::HashSet<u64>,
     /// Starts true so the note only appears after a stream really dropped.
     connected: bool,
     open_failed: Option<String>,
     server_closing: bool,
     close_sent: bool,
-    sidebar_visible: bool,
+    focus_requested: bool,
+    shortcuts: super::shortcuts::Dialog,
+    sidebar: Mode,
+    page: View,
+    data: PageData,
     sidebar_folding: logic::SidebarFolding,
     status_message: Option<String>,
+    active_chat: Option<String>,
+    title_running: usize,
+    last_normal_bounds: Option<WindowBounds>,
     applied_preference: Option<HubTheme>,
     applied_theme: Option<(HubTheme, egui::Theme)>,
     resolved_theme: egui::Theme,
@@ -54,20 +121,29 @@ impl ShellApp {
     ) -> Self {
         Self {
             client,
+            benchmark: None,
             state: SyncedState::default(),
             settings: SettingsTracker::default(),
             view: ViewModel::default(),
             bounds: BoundsReporter::default(),
             canvas: Canvas::default(),
             inspector: InspectorState::default(),
-            node_lookup: NodeLookup::default(),
+            navigation: None,
+            page_saves: Default::default(),
             connected: true,
             open_failed: None,
             server_closing: false,
             close_sent: false,
-            sidebar_visible: true,
+            focus_requested: false,
+            shortcuts: super::shortcuts::Dialog::default(),
+            sidebar: Mode::Expanded,
+            page: View::Canvas,
+            data: PageData::default(),
             sidebar_folding: logic::SidebarFolding::default(),
             status_message: None,
+            active_chat: None,
+            title_running: 0,
+            last_normal_bounds: None,
             applied_preference: None,
             applied_theme: None,
             resolved_theme: egui::Theme::Dark,
@@ -80,7 +156,11 @@ impl ShellApp {
 
     pub(super) fn handle_event(&mut self, event: ClientEvent, now_ms: f64) {
         match event {
+            ClientEvent::Response { request, result } => self.response(request, result, now_ms),
             ClientEvent::Connected => {
+                if let Some(bench) = &self.benchmark {
+                    eprintln!("stream connected: {} ms", bench.start.elapsed().as_millis());
+                }
                 self.connected = true;
                 self.status_message = None;
             }
@@ -88,7 +168,15 @@ impl ShellApp {
                 self.connected = false;
             }
             ClientEvent::Message(message) => {
+                if matches!(message.as_ref(), StreamMessage::Focus) {
+                    self.focus_requested = true;
+                    return;
+                }
                 let is_close = matches!(message.as_ref(), StreamMessage::Close);
+                let broadcast_rev = match message.as_ref() {
+                    StreamMessage::Settings { rev, .. } => *rev,
+                    _ => None,
+                };
                 let applied = self.state.apply(*message, now_ms);
                 if matches!(
                     applied.kind,
@@ -96,12 +184,31 @@ impl ShellApp {
                 ) && !self.state.is_syncing()
                 {
                     self.settings_ready = true;
+                    self.data.settings_revision += 1;
+                }
+                if applied.kind == AppliedKind::Hello
+                    && matches!(self.data.busy, Some("update") | Some("restart"))
+                {
+                    self.data.busy = None;
                 }
                 // Only a message with settings says something about a choice; a ping in between
                 // would compare it with the value from before.
                 match applied.kind {
-                    AppliedKind::Synced => self.settings.on_synced(),
-                    AppliedKind::Settings if !self.state.is_syncing() => self.reconcile_show(),
+                    AppliedKind::Synced => {
+                        let visible = self.state.visible();
+                        let server_show = visible.settings.show;
+                        let server_rev = visible.settings_rev;
+                        self.settings.on_synced(server_show, server_rev);
+                        if self.data.models.is_none() {
+                            self.request(Request::Models(false));
+                        }
+                        if let Some(bench) = &mut self.benchmark {
+                            bench.synced.get_or_insert_with(std::time::Instant::now);
+                        }
+                    }
+                    AppliedKind::Settings if !self.state.is_syncing() => {
+                        self.reconcile_show(broadcast_rev)
+                    }
                     _ => {}
                 }
                 if applied.changed || applied.kind == AppliedKind::Synced {
@@ -117,22 +224,62 @@ impl ShellApp {
             ClientEvent::OpenFailed(reason) => {
                 self.open_failed = Some(reason);
             }
-            ClientEvent::SettingSaved { id } => {
-                if self.settings.on_saved(id).is_some() {
+            ClientEvent::SettingSaved { id, rev, settings } => {
+                let page_saved = self.page_saves.remove(&id);
+                let show_saved = self.settings.on_saved(id, rev).is_some();
+                if let Some(settings) = settings {
+                    self.apply_settings_answer(settings, rev, now_ms);
+                }
+                if page_saved || show_saved {
                     self.status_message = None;
+                    self.data.error = None;
+                    self.data.presets_error = None;
                 }
             }
             ClientEvent::SettingFailed { id, message } => {
-                if let Some(message) = self.settings.on_failed(id, message) {
-                    self.status_message = Some(message);
+                if self.page_saves.remove(&id) {
+                    self.save_error(message);
+                } else if let Some(message) = self.settings.on_failed(id, message) {
+                    self.save_error(message);
                 }
             }
         }
     }
 
-    fn reconcile_show(&mut self) {
+    fn save_error(&mut self, message: String) {
+        match self.page {
+            View::Settings => self.data.error = Some(message),
+            View::Presets => self.data.presets_error = Some(message),
+            _ => self.status_message = Some(message),
+        }
+    }
+
+    fn clear_page_save_error(&mut self) {
+        match self.page {
+            View::Settings => self.data.error = None,
+            View::Presets => self.data.presets_error = None,
+            _ => {}
+        }
+    }
+
+    /// Apply `settings` from a `POST /settings` answer like a settings stream message.
+    fn apply_settings_answer(&mut self, settings: Value, rev: Option<u64>, now_ms: f64) {
+        let applied = self
+            .state
+            .apply(StreamMessage::Settings { settings, rev }, now_ms);
+        if applied.kind == AppliedKind::Settings && !self.state.is_syncing() {
+            self.settings_ready = true;
+            self.data.settings_revision += 1;
+            self.reconcile_show(rev);
+        }
+        if applied.changed {
+            self.view.on_state_changed();
+        }
+    }
+
+    fn reconcile_show(&mut self, rev: Option<u64>) {
         if let Ok(value) = serde_json::to_value(self.state.visible().settings.show) {
-            self.settings.reconcile("show", value);
+            self.settings.reconcile("show", value, rev);
         }
     }
 
@@ -150,10 +297,262 @@ impl ShellApp {
         };
         let (id, value) = self.settings.choose("show", value);
         self.status_message = None;
+        self.clear_page_save_error();
         self.client.send(ClientCommand::SaveSettings {
             id,
             patch: serde_json::json!({ "show": value }),
         });
+    }
+
+    fn save_patch(&mut self, patch: Value) {
+        if let Some(show) = patch.get("show").and_then(Value::as_str) {
+            self.choose_show(match show {
+                "active" => ShowMode::Active,
+                "all" => ShowMode::All,
+                _ => ShowMode::Task,
+            });
+            return;
+        }
+        self.clear_page_save_error();
+        // The stream is authoritative for multi-key patches such as Reset all.
+        let id = self.settings.patch_id();
+        self.page_saves.insert(id);
+        self.data.settings_revision += 1;
+        self.client.send(ClientCommand::SaveSettings { id, patch });
+    }
+
+    fn navigate(&mut self, page: View) {
+        self.page = page;
+        match page {
+            View::Presets => {
+                self.request(Request::Pipeline);
+                if self.data.models.is_none() {
+                    self.request(Request::Models(false));
+                }
+            }
+            View::Changelog if self.data.changelog.is_none() => self.request(Request::Changelog),
+            _ => {}
+        }
+    }
+
+    pub(super) fn request(&mut self, request: Request) {
+        let data = &mut self.data;
+        match request {
+            Request::Models(force) => {
+                if data.loading_models {
+                    data.refresh_queued |= force;
+                    return;
+                }
+                data.loading_models = true;
+                data.models_error = None;
+            }
+            Request::Pipeline => {
+                if data.loading_pipeline {
+                    return;
+                }
+                data.loading_pipeline = true;
+                data.pipeline_revision =
+                    self.page_saves.is_empty().then_some(data.settings_revision);
+            }
+            Request::Changelog => {
+                if data.loading_changelog {
+                    return;
+                }
+                data.loading_changelog = true;
+                data.changelog_error = None;
+            }
+            _ => {
+                if data.busy.is_some() {
+                    return;
+                }
+                data.error = None;
+                data.busy = Some(match request {
+                    Request::Update => "update",
+                    Request::Restart => "restart",
+                    _ => "check",
+                });
+            }
+        }
+        self.status_message = None;
+        if matches!(request, Request::Restart | Request::Update) {
+            self.flush_bounds();
+        }
+        self.client.send(ClientCommand::Request(request));
+    }
+
+    fn flush_bounds(&mut self) {
+        if let Some(bounds) = self.bounds.flush() {
+            self.client.send(ClientCommand::ReportBounds(bounds));
+        }
+    }
+
+    fn response(&mut self, request: Request, result: Result<Value, String>, now_ms: f64) {
+        let busy_kind = busy_kind(request);
+        let owns_busy = busy_kind.is_some_and(|kind| self.data.busy == Some(kind));
+        let data = &mut self.data;
+        match request {
+            Request::Models(_) => data.loading_models = false,
+            Request::Pipeline => data.loading_pipeline = false,
+            Request::Changelog => data.loading_changelog = false,
+            _ => {
+                if owns_busy {
+                    data.busy = None;
+                }
+            }
+        }
+        match result {
+            Ok(value) => match request {
+                Request::Models(_) => {
+                    data.models = Some(value);
+                    data.models_error = None;
+                }
+                Request::Pipeline => {
+                    // Do not undo an edit or a stream update that arrived during the fetch.
+                    if data.pipeline_revision == Some(data.settings_revision)
+                        && let Some(object) = value.as_object()
+                    {
+                        let patch = object
+                            .iter()
+                            .filter(|(key, _)| key.starts_with("preset"))
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect();
+                        self.state.apply(
+                            StreamMessage::Settings {
+                                settings: Value::Object(patch),
+                                rev: None,
+                            },
+                            now_ms,
+                        );
+                    }
+                    data.pipeline = Some(value);
+                }
+                Request::Changelog => {
+                    data.changelog = Some(value);
+                    data.changelog_error = None;
+                }
+                Request::CheckUpdate => {
+                    if let Some(msg) =
+                        StreamMessage::from_value(&json!({"type":"update","update":value}), now_ms)
+                    {
+                        self.state.apply(msg, now_ms);
+                    }
+                }
+                Request::Update | Request::Restart => {
+                    if owns_busy && value["restarting"] == true {
+                        data.busy = Some("restart");
+                    }
+                }
+            },
+            Err(message) => {
+                if matches!(request, Request::Models(_)) {
+                    data.models_error = Some(message);
+                } else if matches!(request, Request::Changelog) {
+                    data.changelog_error = Some(message.clone());
+                    self.status_message = Some(message);
+                } else if owns_busy {
+                    data.error = Some(message);
+                    self.page = View::Settings;
+                } else if busy_kind.is_none() {
+                    self.status_message = Some(message);
+                }
+            }
+        }
+        if matches!(request, Request::Models(_)) && std::mem::take(&mut data.refresh_queued) {
+            self.request(Request::Models(true));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn models_loading(&self) -> bool {
+        self.data.loading_models
+    }
+
+    #[cfg(test)]
+    pub(super) fn models_error(&self) -> Option<&str> {
+        self.data.models_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn busy(&self) -> Option<&'static str> {
+        self.data.busy
+    }
+
+    fn draw_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let state = self.state.visible();
+        let data = &mut self.data;
+        match self.page {
+            View::Presets => {
+                let action = data.presets_page.show(
+                    ui,
+                    palette,
+                    &state.settings,
+                    data.models.as_ref(),
+                    data.pipeline.as_ref(),
+                    data.loading_models,
+                    data.loading_pipeline,
+                    data.models_error.as_deref(),
+                    data.presets_error.as_deref(),
+                );
+                if let Some(patch) = action.patch {
+                    self.save_patch(patch);
+                }
+                if action.refresh_models {
+                    self.request(Request::Models(true));
+                }
+                if action.refresh_pipeline {
+                    self.request(Request::Pipeline);
+                }
+            }
+            View::Settings => {
+                use super::settings::Action;
+                match data.settings_page.show(
+                    ui,
+                    palette,
+                    &state.settings,
+                    state.can_pin,
+                    &state.version,
+                    state.update.as_ref(),
+                    data.busy,
+                    data.error.as_deref(),
+                ) {
+                    Action::None => {}
+                    Action::Patch(patch) => self.save_patch(patch),
+                    Action::Check => self.request(Request::CheckUpdate),
+                    Action::Update => self.request(Request::Update),
+                    Action::Restart => self.request(Request::Restart),
+                }
+            }
+            View::Changelog => {
+                if let Some(log) = &data.changelog {
+                    data.changelog_page.show(ui, palette, log, &state.version);
+                } else if data.loading_changelog {
+                    ui.spinner();
+                    ui.label("Loading changelog…");
+                } else {
+                    let mut retry = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(reason) = data.changelog_error.as_deref() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "Could not load changelog: {reason}"
+                                    ))
+                                    .color(palette.status_failed),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if ui.button("Retry loading changelog").clicked() {
+                            retry = true;
+                        }
+                    });
+                    if retry {
+                        self.request(Request::Changelog);
+                    }
+                }
+            }
+            View::Canvas => {}
+        }
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
@@ -196,13 +595,47 @@ impl ShellApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
     }
 
+    pub(super) fn sync_title(&mut self, ctx: &egui::Context) {
+        let running = self.state.visible().running_helpers();
+        if self.title_running == running {
+            return;
+        }
+        self.title_running = running;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(running)));
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let actions = read_keys(ctx);
-        if actions.clear_selection {
+        if self.shortcuts.is_open() {
+            if actions.clear_selection || actions.shortcuts {
+                self.shortcuts.close(ctx);
+            }
+            return;
+        }
+        if actions.shortcuts {
+            self.shortcuts.open(ctx);
+            return;
+        }
+        if actions.clear_selection && !ctx.text_edit_focused() {
             self.view.clear_selection();
         }
         if actions.toggle_sidebar {
-            self.sidebar_visible = !self.sidebar_visible;
+            self.sidebar = self.sidebar.next();
+        }
+        if actions.presets {
+            self.navigate(View::Presets);
+        }
+        if self.page != View::Canvas {
+            return;
+        }
+        if actions.search {
+            self.canvas.focus_search();
+        }
+        if let Some(next) = actions.sibling
+            && self.view.selected().is_some()
+            && let Some(id) = self.inspector.sibling(next)
+        {
+            self.view.select(id);
         }
         if actions.fit {
             self.canvas.fit();
@@ -233,6 +666,10 @@ impl ShellApp {
             self.handle_event(event, wall_ms);
         }
 
+        if std::mem::take(&mut self.focus_requested) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         if self.state.visible().closed {
             self.server_closing = true;
         }
@@ -250,10 +687,11 @@ impl ShellApp {
 
         self.apply_theme(ctx);
         self.apply_window_level(ctx);
+        self.sync_title(ctx);
         self.handle_keys(ctx);
 
         if !self.server_closing {
-            let observed = observed_bounds(&viewport);
+            let observed = observed_bounds(&viewport, &mut self.last_normal_bounds);
             match self.bounds.observe(observed, clock_ms) {
                 BoundsOutcome::Report(bounds) => {
                     self.client.send(ClientCommand::ReportBounds(bounds));
@@ -264,11 +702,16 @@ impl ShellApp {
                 BoundsOutcome::Idle => {}
             }
         }
+        if viewport.close_requested() {
+            self.flush_bounds();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
-        if self.sidebar_folding.observe(ui.max_rect().width()) {
-            self.sidebar_visible = false;
+        self.canvas.set_keys_suppressed(self.shortcuts.is_open());
+        if self.sidebar_folding.observe(ui.max_rect().width()) && self.sidebar == Mode::Expanded {
+            self.sidebar = Mode::Icons;
         }
         let palette = style::palette_for(self.resolved_theme);
         if let Some(reason) = self.open_failed.clone() {
@@ -281,12 +724,16 @@ impl ShellApp {
         self.view.start_frame(self.state.visible(), show, now_ms);
 
         let mut sidebar_action = SidebarAction::default();
-        if self.sidebar_visible {
+        if self.sidebar != Mode::Hidden {
             let version = self.state.visible().version.clone();
             let running = self.state.visible().running_helpers();
             let chats = self.view.chats();
             egui::Panel::left("sidebar")
-                .exact_size(sidebar::SIDEBAR_WIDTH)
+                .exact_size(if self.sidebar == Mode::Icons {
+                    54.0
+                } else {
+                    sidebar::SIDEBAR_WIDTH
+                })
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
@@ -294,12 +741,28 @@ impl ShellApp {
                         .inner_margin(egui::Margin::symmetric(8, 8)),
                 )
                 .show(ui, |ui| {
-                    sidebar_action = sidebar::show(ui, palette, chats, &version, running);
+                    sidebar_action = sidebar::show(
+                        ui,
+                        palette,
+                        chats,
+                        &version,
+                        running,
+                        sidebar::Navigation {
+                            mode: self.sidebar,
+                            view: self.page,
+                            open: self.state.visible().open_harnesses.as_deref(),
+                            update: self.state.visible().update.as_ref(),
+                            busy: self.data.busy,
+                            active_chat: self.active_chat.as_deref(),
+                        },
+                    );
                 });
         }
 
         let toolbar_view = ToolbarView {
-            sidebar_visible: self.sidebar_visible,
+            sidebar_visible: self.sidebar != Mode::Hidden,
+            view: self.page,
+            preset: self.state.visible().settings.preset,
             connected: self.connected,
             status_message: self.status_message.as_deref(),
             show,
@@ -316,28 +779,76 @@ impl ShellApp {
             .show(ui, |ui| toolbar::show(ui, palette, &toolbar_view))
             .inner;
 
+        if sidebar_action.toggle || toolbar_action.toggle_sidebar {
+            self.sidebar = self.sidebar.next();
+        }
+        if let Some(view) = sidebar_action.view {
+            self.navigate(view);
+        }
+        if sidebar_action.update {
+            self.request(Request::Update);
+        }
+        if let Some(key) = sidebar_action.center_on {
+            self.navigate(View::Canvas);
+            self.active_chat = Some(key.clone());
+            self.canvas.center_on_tree(&key);
+        }
+        if let Some(preset) = toolbar_action.preset {
+            self.save_patch(json!({"preset":preset}));
+        }
+        if self.page != View::Canvas {
+            egui::CentralPanel::default().show(ui, |ui| self.draw_page(ui, palette));
+            return;
+        }
         let mut inspector_action = InspectorAction::default();
         let selected = self.view.selected().map(str::to_owned);
         if let Some(id) = selected.as_deref() {
+            // Inspector navigation, unlike the canvas, includes filtered and collapsed helpers.
+            let key = (self.view.revision(), id.to_owned());
+            if self.navigation.as_ref() != Some(&key) {
+                if show == ShowMode::All && self.view.hidden_counts().is_empty() {
+                    self.inspector
+                        .set_navigation(self.state.visible(), self.view.trees(), id);
+                } else {
+                    self.inspector.set_navigation(
+                        self.state.visible(),
+                        &self.state.visible().visible_trees(ShowMode::All, now_ms),
+                        id,
+                    );
+                }
+                self.navigation = Some(key);
+            }
             if let Some(call_id) = id.strip_prefix("call:") {
                 if let Some(call) = self.state.visible().call(call_id) {
                     let target = InspectorTarget::Helper { id, call };
                     inspector_action =
                         inspector::panel(ui, palette, target, now_ms, &mut self.inspector);
                 }
-            } else if id.starts_with("session:") {
-                let revision = self.view.state_revision();
-                let state = self.state.visible();
-                if let Some(node) = self.node_lookup.get(state, id, revision, now_ms) {
-                    let target = InspectorTarget::Chat { id, node };
-                    inspector_action =
-                        inspector::panel(ui, palette, target, now_ms, &mut self.inspector);
-                }
+            } else if id.starts_with("session:")
+                && let Some(node) = self
+                    .view
+                    .trees()
+                    .iter()
+                    .find(|tree| tree.root_id == id)
+                    .and_then(|tree| tree.nodes.iter().find(|node| node.id == id))
+            {
+                let target = InspectorTarget::Chat { id, node };
+                inspector_action =
+                    inspector::panel(ui, palette, target, now_ms, &mut self.inspector);
             }
         } else {
+            self.navigation = None;
             self.inspector.close();
         }
 
+        use hub_protocol::PresetId;
+        let preset = match self.state.visible().settings.preset {
+            Some(PresetId::Low) => "low",
+            Some(PresetId::Medium) => "medium",
+            Some(PresetId::High) => "high",
+            None => "",
+        };
+        self.canvas.set_status(self.view.stats, preset);
         let canvas_actions = {
             let canvas_input = CanvasInput {
                 trees: self.view.trees(),
@@ -358,24 +869,32 @@ impl ShellApp {
                 .inner
         };
 
+        if self.canvas.take_shortcuts() {
+            self.shortcuts.open(ui.ctx());
+        }
+        if self.canvas.take_open_presets() {
+            self.navigate(View::Presets);
+        }
+        if let Some(preset) = self.canvas.take_preset() {
+            self.save_patch(json!({"preset":preset}));
+        }
         let mut needs_repaint = false;
+        if let Some(id) = selected.as_deref() {
+            if inspector_action.locate {
+                self.canvas.locate(id);
+                needs_repaint = true;
+            }
+            if inspector_action.reset_position {
+                self.canvas.reset_position(id);
+                needs_repaint = true;
+            }
+        }
         for action in canvas_actions {
             match action {
                 CanvasAction::Select(id) => self.view.select(id),
                 CanvasAction::ToggleCollapse(id) => self.view.toggle_collapse(&id),
+                CanvasAction::ClearSelection => self.view.clear_selection(),
             }
-            needs_repaint = true;
-        }
-        if sidebar_action.toggle {
-            self.sidebar_visible = !self.sidebar_visible;
-            needs_repaint = true;
-        }
-        if let Some(key) = sidebar_action.center_on {
-            self.canvas.center_on_tree(&key);
-            needs_repaint = true;
-        }
-        if toolbar_action.toggle_sidebar {
-            self.sidebar_visible = !self.sidebar_visible;
             needs_repaint = true;
         }
         if let Some(mode) = toolbar_action.show
@@ -407,6 +926,10 @@ impl ShellApp {
             self.canvas.reset_zoom();
             needs_repaint = true;
         }
+        if let Some(id) = inspector_action.select {
+            self.view.select(id);
+            needs_repaint = true;
+        }
         if inspector_action.close {
             self.view.clear_selection();
             needs_repaint = true;
@@ -427,6 +950,10 @@ impl ShellApp {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct KeyActions {
+    pub(super) search: bool,
+    pub(super) sibling: Option<bool>,
+    pub(super) presets: bool,
+    pub(super) shortcuts: bool,
     pub(super) clear_selection: bool,
     pub(super) toggle_sidebar: bool,
     pub(super) fit: bool,
@@ -440,8 +967,8 @@ pub(super) struct KeyActions {
 /// Read the keyboard shortcuts for this frame, consuming the keys that match.
 pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
     let mut actions = KeyActions {
-        clear_selection: ctx
-            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
+        clear_selection: !ctx.text_edit_focused()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
         toggle_sidebar: ctx.input_mut(|input| {
             input.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -454,6 +981,23 @@ pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
         return actions;
     }
     ctx.input_mut(|input| {
+        actions.shortcuts = consume_plain_key(input, egui::Key::Questionmark)
+            || input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Text(text) if text == "?"));
+        if consume_plain_key(input, egui::Key::OpenBracket) {
+            actions.sibling = Some(false);
+        } else if consume_plain_key(input, egui::Key::CloseBracket) {
+            actions.sibling = Some(true);
+        }
+        actions.search = !actions.shortcuts && consume_plain_key(input, egui::Key::Slash);
+        if actions.search {
+            input
+                .events
+                .retain(|e| !matches!(e,egui::Event::Text(t) if t=="/"));
+        }
+        actions.presets = consume_plain_key(input, egui::Key::P);
         actions.fit = consume_plain_key(input, egui::Key::F);
         actions.arrange = consume_plain_key(input, egui::Key::A);
         actions.zoom_in = consume_plain_key(input, egui::Key::Plus)
@@ -487,6 +1031,7 @@ fn consume_plain_key(input: &mut egui::InputState, key: egui::Key) -> bool {
                 ..
             } if *event_key == key
                 && !modifiers.alt
+                && (!modifiers.shift || !matches!(key, egui::Key::Num0 | egui::Key::Num1 | egui::Key::Num2 | egui::Key::Num3 | egui::Key::OpenBracket | egui::Key::CloseBracket))
                 && modifiers.matches_logically(egui::Modifiers::NONE)
         );
         found |= matched;
@@ -547,24 +1092,98 @@ impl eframe::App for ShellApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+        if let Some(bench) = &mut self.benchmark {
+            bench.frame(ui.ctx());
+        }
+        if self.shortcuts.is_open() {
+            self.shortcuts.show(ui.ctx());
+        }
     }
 
     fn on_exit(&mut self) {
         if !self.server_closing {
+            self.flush_bounds();
             self.client.finish(EXIT_FLUSH_LIMIT);
         }
     }
 }
 
-fn observed_bounds(viewport: &egui::ViewportInfo) -> Option<WindowBounds> {
-    if viewport.minimized == Some(true) || viewport.maximized == Some(true) {
-        return None;
+#[cfg(test)]
+impl ShellApp {
+    pub(super) fn test_tick(&mut self, ctx: &egui::Context) {
+        self.tick(ctx);
+    }
+
+    pub(super) fn test_frame(&mut self, ui: &mut egui::Ui) {
+        self.tick(ui.ctx());
+        self.draw(ui);
+        if self.shortcuts.is_open() {
+            self.shortcuts.show(ui.ctx());
+        }
+    }
+
+    pub(super) fn test_select(&mut self, id: &str) {
+        self.view.select(id);
+    }
+
+    pub(super) fn test_selected(&self) -> Option<&str> {
+        self.view.selected()
+    }
+
+    pub(super) fn test_focus_node(&mut self, id: &str) {
+        self.canvas.locate(id);
+    }
+
+    pub(super) fn test_node_rect(&self, id: &str) -> Option<crate::layout::Rect> {
+        self.canvas.position_of(id)
+    }
+
+    pub(super) fn test_navigate(&mut self, page: View) {
+        self.navigate(page);
+    }
+
+    pub(super) fn test_settings(&self) -> &hub_protocol::HubSettings {
+        &self.state.visible().settings
+    }
+
+    pub(super) fn test_shortcuts_open(&self) -> bool {
+        self.shortcuts.is_open()
+    }
+}
+
+fn busy_kind(request: Request) -> Option<&'static str> {
+    match request {
+        Request::CheckUpdate => Some("check"),
+        Request::Update => Some("update"),
+        Request::Restart => Some("restart"),
+        _ => None,
+    }
+}
+
+fn window_title(running: usize) -> String {
+    if running > 0 {
+        format!("{running} · {}", super::WINDOW_TITLE)
+    } else {
+        super::WINDOW_TITLE.to_owned()
+    }
+}
+
+pub(super) fn observed_bounds(
+    viewport: &egui::ViewportInfo,
+    last_normal: &mut Option<WindowBounds>,
+) -> Option<WindowBounds> {
+    if viewport.minimized == Some(true) {
+        return *last_normal;
     }
     let outer = viewport.outer_rect?;
-    logic::rounded_bounds(
+    let bounds = logic::rounded_bounds(
         f64::from(outer.min.x),
         f64::from(outer.min.y),
         f64::from(outer.width()),
         f64::from(outer.height()),
-    )
+    )?;
+    if viewport.maximized != Some(true) {
+        *last_normal = Some(bounds);
+    }
+    Some(bounds)
 }

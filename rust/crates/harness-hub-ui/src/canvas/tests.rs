@@ -291,6 +291,28 @@ fn key_event(key: egui::Key) -> egui::Event {
     }
 }
 
+fn collect_texts_and_accent_rects(
+    shape: &egui::Shape,
+    palette: &Palette,
+    texts: &mut Vec<(String, f32)>,
+    accent_rects: &mut Vec<egui::Rect>,
+) {
+    match shape {
+        egui::Shape::Text(text) => {
+            texts.push((text.galley.text().to_owned(), text.galley.size().x));
+        }
+        egui::Shape::Rect(rect) if rect.fill == palette.accent_soft => {
+            accent_rects.push(rect.rect);
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_texts_and_accent_rects(shape, palette, texts, accent_rects);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn js_round_matches_javascript() {
     assert_eq!(super::view::js_round(2.5), 3.0);
@@ -359,6 +381,17 @@ fn drag_math_rounding_thresholds_and_modifiers() {
     assert!(approx(super::view::clamped_zoom_factor(0.5), 0.85));
     assert!(approx(super::view::clamped_zoom_factor(1.05), 1.05));
     assert!(approx(super::view::clamped_zoom_factor(f64::NAN), 1.0));
+
+    assert!(approx(super::view::wheel_zoom_factor(-100.0), 0.85));
+    assert!(approx(super::view::wheel_zoom_factor(100.0), 1.18));
+    assert!(approx(super::view::wheel_zoom_factor(0.0), 1.0));
+    for delta in [-7.5, 3.0, 12.0] {
+        assert!(approx(
+            super::view::wheel_zoom_factor(delta),
+            (delta * 0.002).exp()
+        ));
+    }
+    assert!(approx(super::view::wheel_zoom_factor(f64::NAN), 1.0));
 
     let nudged = super::view::nudge_rect(
         Rect {
@@ -987,6 +1020,58 @@ fn wheel_pans_and_pinch_zoom_clamps_around_pointer() {
     assert!(approx(canvas.view.transform.x, expected.x));
     assert!(approx(canvas.view.transform.y, expected.y));
     assert!(approx(canvas.view.transform.scale, 1.18));
+}
+
+#[test]
+fn ctrl_wheel_zoom_in_canvas_matches_the_page() {
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let center = egui::pos2(400.0, 300.0);
+    let wheel = |unit, delta_y, modifiers| egui::Event::MouseWheel {
+        unit,
+        delta: egui::vec2(0.0, delta_y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    };
+    for (unit, delta_y, expected) in [
+        (egui::MouseWheelUnit::Line, -1.0, 0.85),
+        (egui::MouseWheelUnit::Line, 1.0, 1.18),
+        (egui::MouseWheelUnit::Point, 10.0, (10.0_f64 * 0.002).exp()),
+    ] {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| {
+            options.input_options.line_scroll_speed = 100.0;
+            options.input_options.scroll_zoom_speed = 0.0;
+        });
+        let mut canvas = Canvas::default();
+        let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+        let fitted = canvas.view.transform.scale;
+        let _ = run_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            true,
+            100.0,
+            VIEW,
+            vec![move_to(center), wheel(unit, delta_y, egui::Modifiers::CTRL)],
+        );
+        let ratio = canvas.view.transform.scale / fitted;
+        assert!(
+            approx(ratio, expected),
+            "{unit:?} delta {delta_y} should zoom by {expected}, got {ratio}"
+        );
+        let after = canvas.view.transform;
+        let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 116.0);
+        assert_eq!(
+            canvas.view.transform, after,
+            "one wheel event must not keep zooming on later frames"
+        );
+    }
 }
 
 #[test]
@@ -1848,4 +1933,83 @@ fn middle_press_on_minimap_does_not_pan_but_background_does() {
     assert!(approx(canvas.view.transform.x, fitted.x + 40.0));
     assert!(approx(canvas.view.transform.y, fitted.y + 30.0));
     assert!(canvas.placed.is_empty());
+}
+
+#[test]
+fn panel_badge_is_lowercase_measured_and_painted() {
+    let ctx = egui::Context::default();
+    ctx.set_theme(egui::ThemePreference::Light);
+    let palette = &LIGHT;
+    let mut panel = make_node(
+        "call:panel",
+        Some("session:s1"),
+        NodeKind::Call,
+        NodeRole::Reader,
+        false,
+    );
+    panel.subtitle = "panel".to_string();
+    let trees = vec![Tree {
+        key: "s1".to_string(),
+        root_id: "session:s1".to_string(),
+        nodes: vec![
+            make_node(
+                "session:s1",
+                None,
+                NodeKind::Session,
+                NodeRole::Architect,
+                false,
+            ),
+            panel,
+        ],
+    }];
+    let hidden = HashMap::new();
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let input = CanvasInput {
+        trees: &trees,
+        hidden_counts: &hidden,
+        selected: None,
+        palette,
+        show_minimap: true,
+        now_ms: 16.0,
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
+        time: Some(0.016),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(raw, |ui| {
+        canvas.show(ui, &input);
+    });
+    let mut texts = Vec::new();
+    let mut accent_rects = Vec::new();
+    for clipped in &output.shapes {
+        collect_texts_and_accent_rects(&clipped.shape, palette, &mut texts, &mut accent_rects);
+    }
+    output.drop_without_applying_deltas();
+
+    assert!(
+        !texts.iter().any(|(text, _)| text == "PANEL"),
+        "panel badge must match the lowercase canvas.js text: {texts:?}"
+    );
+    let badge_text = texts
+        .iter()
+        .find(|(text, _)| text == "panel")
+        .unwrap_or_else(|| panic!("panel badge text did not paint: {texts:?}"));
+    assert!(
+        texts.iter().any(|(text, _)| text == "«reader»"),
+        "panel stereotype did not paint: {texts:?}"
+    );
+
+    let scale = canvas.view.transform.scale as f32;
+    let expected_width = badge_text.1 + 14.0 * scale;
+    let badge_rect = accent_rects
+        .iter()
+        .find(|rect| (rect.width() - expected_width).abs() < 0.5)
+        .unwrap_or_else(|| {
+            panic!(
+                "panel badge background did not paint: {accent_rects:?}, expected width {expected_width}"
+            )
+        });
+    assert!(badge_rect.height() > 0.0 && badge_rect.height() <= 13.0 * scale + 0.5);
 }

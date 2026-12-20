@@ -2,6 +2,7 @@
 // Tree-sitter-wasms ships no PowerShell grammar, so comments and strings are masked first,
 // then declarations are found and closed by brace matching. Everything stays linear and bounded.
 import { SYMBOL_LIMITS } from "./symbols.js";
+import { loadNativeSearch } from "./native-search.js";
 
 const DEFAULT_MAX_RELATIONS_PER_FILE = 2000;
 const DEFAULT_MAX_CALLER_LENGTH = 300;
@@ -672,8 +673,25 @@ function extractCalls(masked, starts, declarations, limits) {
 
 /** Analyze PowerShell text without a Tree-sitter grammar, returning the AST result shape. */
 export function extractPowerShell(text, limits = {}) {
+  const source = typeof text === "string" ? text : String(text ?? "");
+  const native = loadNativeSearch();
+  if (typeof native?.extractPowershell === "function") {
+    try {
+      const nativeLimits = {
+        maxSymbolsPerFile: positiveLimit(limits?.MAX_SYMBOLS_PER_FILE, SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE),
+        maxNameLength: positiveLimit(limits?.MAX_NAME_LENGTH, SYMBOL_LIMITS.MAX_NAME_LENGTH),
+        maxRelationsPerFile: positiveLimit(limits?.MAX_RELATIONS_PER_FILE, DEFAULT_MAX_RELATIONS_PER_FILE),
+        maxCallerLength: positiveLimit(limits?.MAX_CALLER_LENGTH, DEFAULT_MAX_CALLER_LENGTH),
+      };
+      const result = native.extractPowershell(source, nativeLimits);
+      if (result && typeof result === "object") {
+        return normalizeNativePowershellResult(result);
+      }
+    } catch {
+      // A broken addon must never break the pure-JS path.
+    }
+  }
   try {
-    const source = typeof text === "string" ? text : String(text ?? "");
     const masked = maskPowerShell(source);
     const starts = lineStartsFor(source);
     const lastLine = lastLineNumber(source, starts);
@@ -689,4 +707,48 @@ export function extractPowerShell(text, limits = {}) {
   } catch {
     return { symbols: [], rootBlocks: [], relations: [] };
   }
+}
+
+function normalizeNativeRootBlocks(blocks) {
+  if (!Array.isArray(blocks)) throw new Error("native rootBlocks is not an array");
+  return blocks.map(block => {
+    if (!block || typeof block !== "object") throw new Error("invalid native root block");
+    if (typeof block.kind !== "string" || !block.kind) throw new Error("native root block is missing kind");
+    const name = block.name ?? block.symbolName;
+    if (typeof name !== "string") throw new Error("native root block is missing name");
+    return {
+      name,
+      kind: block.kind,
+      startLine: block.startLine,
+      endLine: block.endLine,
+      children: normalizeNativeRootBlocks(block.children),
+    };
+  });
+}
+
+function normalizeNativePowershellResult(result) {
+  const symbols = (Array.isArray(result.symbols) ? result.symbols : []).map(symbol => {
+    const clean = {
+      name: symbol?.name,
+      kind: symbol?.kind,
+      line: symbol?.line,
+      column: symbol?.column,
+      startLine: symbol?.startLine,
+      endLine: symbol?.endLine,
+    };
+    if (symbol?.container !== undefined && symbol?.container !== null) clean.container = symbol.container;
+    return clean;
+  });
+  const rootBlocks = normalizeNativeRootBlocks(result.rootBlocks);
+  const relations = (Array.isArray(result.relations) ? result.relations : []).map(relation => {
+    const clean = {
+      kind: relation?.kind,
+      target: relation?.target,
+    };
+    if (relation?.caller !== undefined && relation?.caller !== null) clean.caller = relation.caller;
+    clean.line = relation?.line;
+    clean.column = relation?.column;
+    return clean;
+  });
+  return { symbols, rootBlocks, relations };
 }

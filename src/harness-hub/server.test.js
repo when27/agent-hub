@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWindowServer } from "./server.js";
-import { readSettings } from "./settings.js";
+import { readSettings, saveSettings } from "./settings.js";
 
 const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
 const APP_JS = "export const app = 1;\n";
@@ -359,6 +359,7 @@ test("stream hello and snapshots; feed v2 calls match chats; origin and transcri
       presetOrchestrator: null, presetArchitect: null, presetCompiler: null,
       presetBillboardGlm: null, presetBillboardQwen: null, presetBillboardOpus: null, presetBillboardNeon: null,
     },
+    settingsRev: 0,
     canPin: true,
   });
   assert.deepEqual(await stream.waitFor((line) => line.type === "harnesses"), { type: "harnesses", open: null });
@@ -523,6 +524,45 @@ test("settings are validated, saved, applied, broadcast, and alwaysOnTop is anno
   assert.equal(seen[0].previous.alwaysOnTop, false);
   assert.equal(seen[0].next.alwaysOnTop, true);
   assert.deepEqual(seen[0].change, { theme: "dark", alwaysOnTop: true });
+});
+
+test("settingsRev starts at 0 in hello, increments on POST /settings and disk sync, and matches broadcasts", async (t) => {
+  const ctx = await withCookie(t);
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const hello = await stream.waitFor((line) => line.type === "hello");
+  assert.equal(hello.settingsRev, 0);
+
+  const first = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ theme: "light" }),
+  });
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.equal(firstBody.settingsRev, 1);
+  const firstBroadcast = await stream.waitFor((line) => line.type === "settings" && line.settings.theme === "light");
+  assert.equal(firstBroadcast.settingsRev, firstBody.settingsRev);
+  assert.deepEqual(firstBroadcast.settings, firstBody.settings);
+
+  const second = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ alwaysOnTop: true }),
+  });
+  assert.equal(second.status, 200);
+  const secondBody = await second.json();
+  assert.equal(secondBody.settingsRev, 2);
+  const secondBroadcast = await stream.waitFor((line) => line.type === "settings" &&
+    line.settingsRev === secondBody.settingsRev);
+  assert.equal(secondBroadcast.settings.alwaysOnTop, true);
+
+  // A settings change written on disk reaches open streams through the periodic sync.
+  saveSettings(ctx.stateDir, { theme: "dark" });
+  ctx.check();
+  const synced = await stream.waitFor((line) => line.type === "settings" && line.settings.theme === "dark");
+  assert.equal(synced.settingsRev, 3);
+  assert.deepEqual(synced.settings, readSettings(ctx.stateDir));
+
+  // An identical disk state does not bump the revision again.
+  ctx.check();
+  await delay(20);
+  assert.equal(stream.lines.filter((line) => line.type === "settings").length, 3);
 });
 
 test("window bounds, clear, and show routes behave and broadcast", async (t) => {

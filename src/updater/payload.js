@@ -57,7 +57,8 @@ function joinRelative(base, relativePath) {
   return join(base, ...relativePath.split("/"));
 }
 
-function isLinkedPath(target) {
+/** True for a symbolic link or Windows junction. False when nothing exists there. */
+export function isLinkedPath(target) {
   let stat;
   try {
     stat = fs.lstatSync(target);
@@ -208,7 +209,31 @@ function gitCommit(base) {
 export function buildPayload(base = root, options = {}) {
   const manifest = JSON.parse(fs.readFileSync(join(base, "package.json"), "utf8"));
   if (manifest.name !== "agent-hub") throw new Error("Expected an agent-hub checkout.");
-  const files = collectPayloadFiles(base).map(({ path, bytes }) => ({
+  if (options.extraFiles !== undefined && !Array.isArray(options.extraFiles))
+    throw new Error("Expected a list of extra payload files.");
+  const entries = collectPayloadFiles(base);
+  const seenLower = new Set(entries.map((entry) => entry.path.toLowerCase()));
+  for (const extra of options.extraFiles ?? []) {
+    if (!extra || typeof extra !== "object") throw new Error("Invalid extra payload file.");
+    const relativePath = extra.path;
+    if (!isSafePayloadPath(relativePath))
+      throw new Error("Refusing unsafe path in payload: " + relativePath);
+    const name = relativePath.slice(relativePath.lastIndexOf("/") + 1);
+    if (isForbiddenEnvName(name))
+      throw new Error("Refusing private environment file in payload: " + relativePath);
+    if (!(extra.bytes instanceof Uint8Array))
+      throw new Error("Expected bytes for payload file: " + relativePath);
+    const lower = relativePath.toLowerCase();
+    if (seenLower.has(lower))
+      throw new Error("Refusing duplicate path by case in payload: " + relativePath);
+    seenLower.add(lower);
+    entries.push({
+      path: relativePath,
+      bytes: Buffer.isBuffer(extra.bytes) ? extra.bytes : Buffer.from(extra.bytes),
+    });
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const files = entries.map(({ path, bytes }) => ({
     path,
     sha256: hash(bytes),
     data: bytes.toString("base64"),

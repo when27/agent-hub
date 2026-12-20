@@ -23,7 +23,64 @@ jobs:
       - run: npm run build:manager
       - run: node bin/check-launcher.js
 
+  native:
+    uses: ./.github/workflows/native.yml
+    with:
+      checks: true
+
+  # The same tests with the native search addon in use, then the real window with made-up agents.
+  test-native:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win32-x64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: ubuntu-latest
+            target: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.target }}
+          path: native-bundles
+      - name: Put the native files in place
+        run: |
+          folder="native/$(node -p "require('./package.json').version")"
+          mkdir -p "$folder"
+          tar -xzf "native-bundles/agent-hub-native-${{ matrix.target }}.tar.gz" -C "$folder"
+      - run: npm test
+        env:
+          # "1" makes the native tests fail instead of skip when the addon does not load.
+          AGENT_HUB_NATIVE: "1"
+      - name: Install a virtual screen
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+      # Runners have no real graphics card, so this reports a problem without failing the run.
+      - name: Open the native window
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          window=$(ls native/*/harness-hub-ui*)
+          if [ "$RUNNER_OS" = Linux ]; then launch="xvfb-run -a"; else launch=""; fi
+          $launch node rust/dev/demo-window.mjs --binary "$window" --seconds 10 --reconnect
+
   build-linux:
+    needs: native
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,11 +89,16 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run build:manager
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native-bundles
+          merge-multiple: true
+      - run: npm run build:manager -- --native native-bundles
       - name: Prepare container test input
         run: |
           mkdir -p container-input/dist container-input/bin
-          cp dist/AgentHub-Linux.tar.gz container-input/dist/
+          cp dist/AgentHub-Linux.tar.gz dist/agent-hub-native-linux-x64.tar.gz container-input/dist/
           cp bin/check-fresh-install.sh container-input/bin/
       - uses: actions/upload-artifact@v7
         with:
@@ -44,6 +106,7 @@ jobs:
           path: container-input
 
   fresh:
+    needs: native
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +132,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run build:manager
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native-bundles
+          merge-multiple: true
+      - run: npm run build:manager -- --native native-bundles
       - run: node bin/check-fresh-install.js
       - if: runner.os == 'Windows'
         run: node bin/check-fresh-install.js --powershell --home-name "José García"

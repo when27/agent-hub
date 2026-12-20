@@ -1,9 +1,10 @@
 // Opens the native window on the real window server with made-up agents. It touches no real chat or setting.
-//   node rust/dev/demo-window.mjs [--release] [--seconds 60] [--helpers 12] [--reconnect] [--theme dark]
+//   node rust/dev/demo-window.mjs [--release] [--seconds 60] [--helpers 12] [--reconnect] [--theme dark] [--binary FILE]
+// It ends with exit code 1 when the window never connected or did not close normally.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { WINDOW_VERSION } from "../../src/harness-hub/protocol.js";
@@ -12,15 +13,18 @@ import { readSettings, saveSettings } from "../../src/harness-hub/settings.js";
 
 const { values } = parseArgs({
   options: {
+    uncapped: { type: "boolean", default: false },
+    bench: { type: "boolean", default: false },
     release: { type: "boolean", default: false },
     reconnect: { type: "boolean", default: false },
     seconds: { type: "string", default: "60" },
     helpers: { type: "string", default: "12" },
     theme: { type: "string", default: "system" },
+    binary: { type: "string" },
   },
 });
 const rustDir = join(dirname(fileURLToPath(import.meta.url)), "..");
-const binary = join(rustDir, "target", values.release ? "release" : "debug", process.platform === "win32" ? "harness-hub-ui.exe" : "harness-hub-ui");
+const binary = values.binary ? resolve(values.binary) : join(rustDir, "target", values.release ? "release" : "debug", process.platform === "win32" ? "harness-hub-ui.exe" : "harness-hub-ui");
 if (!existsSync(binary)) {
   console.error(`Build the window first: cargo build --manifest-path rust/Cargo.toml${values.release ? " --release" : ""}`);
   process.exit(1);
@@ -34,6 +38,7 @@ const { port } = await hubWindow.listen();
 const base = `http://127.0.0.1:${port}`;
 
 let isClosing = false;
+let hasConnected = false;
 
 async function post(path, body) {
   try {
@@ -66,12 +71,18 @@ await feed(Array.from({ length: count }, (_, i) => ({
   items: [{ key: "t0", kind: "text", text: "Starting. " }, { key: "x0", kind: "tool", text: "read src/app.js", state: "running" }],
 })));
 
-const child = spawn(binary, [], { stdio: ["pipe", "inherit", "inherit"] });
 const startedAt = performance.now();
+const child = spawn(binary, [], {
+  stdio: ["pipe", "inherit", "inherit"],
+  env: values.bench || values.uncapped
+    ? { ...process.env, AGENT_HUB_WINDOW_BENCH: "1", AGENT_HUB_WINDOW_UNCAPPED: values.uncapped ? "1" : "0" }
+    : process.env,
+});
 child.stdin.end(JSON.stringify({ port, code: hubWindow.armOpen(), bounds: null, alwaysOnTop: false }) + "\n");
 const waitForPage = setInterval(() => {
   if (!hubWindow.isPageConnected()) return;
   clearInterval(waitForPage);
+  hasConnected = true;
   console.log(`connected after ${Math.round(performance.now() - startedAt)} ms`);
 }, 2);
 
@@ -83,8 +94,9 @@ const updates = setInterval(() => {
   if (tick % 10 === 0) void feed([{ id, end: { status: tick % 20 ? "done" : "failed", at: Date.now(), answer: "Finished.", error: tick % 20 ? "" : "Demo failure" } }]);
 }, 700);
 
-const finish = async (reason) => {
+const finish = async (reason, isNormal = false) => {
   isClosing = true;
+  if (!isNormal || !hasConnected) process.exitCode = 1;
   clearTimeout(dropOnce);
   clearInterval(updates);
   clearInterval(waitForPage);
@@ -98,4 +110,4 @@ const finish = async (reason) => {
 const dropOnce = values.reconnect ? setTimeout(() => hubWindow.server.closeAllConnections(), 5000) : undefined;
 const limit = setTimeout(() => { console.log("time is up: asking the window to close"); hubWindow.sendClose(); }, Math.max(1, Number(values.seconds) || 60) * 1000);
 child.once("error", (err) => void finish(`could not start the window: ${err.message}`));
-child.once("exit", (code) => void finish(`window exited with code ${code}`));
+child.once("exit", (code) => void finish(`window exited with code ${code}`, code === 0));

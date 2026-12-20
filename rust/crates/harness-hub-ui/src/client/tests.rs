@@ -1,7 +1,7 @@
 use super::*;
 use hub_protocol::StreamMessage;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +22,9 @@ fn test_config() -> ClientConfig {
         idle_timeout: Duration::from_secs(5),
         connect_timeout: Duration::from_millis(500),
         request_timeout: Duration::from_secs(3),
+        action_timeout: Duration::from_secs(3),
+        update_timeout: Duration::from_secs(3),
+        max_response_bytes: MAX_RESPONSE_BYTES,
     }
 }
 
@@ -147,6 +150,18 @@ fn line_splitter_handles_empty_lines_and_enforces_the_limit() {
     assert!(splitter.push(b"1234", &mut lines));
     assert!(!splitter.push(b"56789\n", &mut lines));
     assert!(lines.is_empty());
+}
+
+#[test]
+fn write_order_stays_stopped_after_later_completions() {
+    let order = WriteOrder::new();
+    let progress = order.subscribe();
+    assert!(matches!(*progress.borrow(), WriteProgress::Handled(0)));
+    order.complete(1);
+    assert!(matches!(*progress.borrow(), WriteProgress::Handled(1)));
+    order.stop();
+    order.complete(2);
+    assert!(matches!(*progress.borrow(), WriteProgress::Stopped));
 }
 
 #[test]
@@ -427,7 +442,9 @@ fn open_handshake_sends_the_right_headers_and_body() {
     let cookie = format!("ah_view={TEST_COOKIE}");
     assert_eq!(stream_request.header("cookie"), Some(cookie.as_str()));
     assert_eq!(stream_request.header("origin"), None);
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -472,7 +489,9 @@ fn multi_byte_character_split_across_chunks_arrives_whole() {
             "caf\u{e9}-\u{65e5}\u{672c}".to_string()
         )))
     );
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -540,7 +559,9 @@ fn dropped_stream_reconnects_with_the_cookie_without_opening_again() {
         assert_eq!(stream_request.header("host"), Some(host.as_str()));
         assert_eq!(stream_request.header("cookie"), Some(cookie.as_str()));
     }
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -598,7 +619,9 @@ fn last_line_without_a_newline_is_used_when_the_stream_ends() {
         wait_event(&handle, EVENT_TIMEOUT),
         ClientEvent::Disconnected { retry_in_ms: 20 }
     );
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -822,6 +845,49 @@ fn open_with_an_invalid_cookie_reports_open_failed_without_the_cookie() {
 }
 
 #[test]
+fn settings_rev_is_parsed_from_settings_answers() {
+    let index = Arc::new(AtomicUsize::new(0));
+    let server_index = Arc::clone(&index);
+    let server = FakeServer::start(move |request, mut stream| {
+        let server_index = Arc::clone(&server_index);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/settings") => {
+                    let body = match server_index.fetch_add(1, Ordering::SeqCst) {
+                        0 => r#"{"ok":true,"settings":{"theme":"dark"},"settingsRev":7}"#,
+                        1 => r#"{"ok":true}"#,
+                        _ => "not json",
+                    };
+                    send_json_response(&mut stream, "200 OK", body).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+    let settings = Some(serde_json::json!({ "theme": "dark" }));
+    for (id, rev, settings) in [(1, Some(7), settings), (2, None, None), (3, None, None)] {
+        handle.send(ClientCommand::SaveSettings {
+            id,
+            patch: serde_json::json!({ "theme": "dark" }),
+        });
+        assert_eq!(
+            wait_event(&handle, EVENT_TIMEOUT),
+            ClientEvent::SettingSaved { id, rev, settings }
+        );
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
 fn two_settings_saves_arrive_in_order() {
     let saved_bodies = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let server_saved = Arc::clone(&saved_bodies);
@@ -865,11 +931,19 @@ fn two_settings_saves_arrive_in_order() {
     });
     assert_eq!(
         wait_event(&handle, EVENT_TIMEOUT),
-        ClientEvent::SettingSaved { id: 1 }
+        ClientEvent::SettingSaved {
+            id: 1,
+            rev: None,
+            settings: None,
+        }
     );
     assert_eq!(
         wait_event(&handle, EVENT_TIMEOUT),
-        ClientEvent::SettingSaved { id: 2 }
+        ClientEvent::SettingSaved {
+            id: 2,
+            rev: None,
+            settings: None,
+        }
     );
 
     let requests = wait_for_requests(&server, 3, EVENT_TIMEOUT);
@@ -912,7 +986,9 @@ fn two_settings_saves_arrive_in_order() {
             Some("application/json")
         );
     }
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -999,7 +1075,9 @@ fn settings_errors_use_the_server_message_or_a_plain_sentence() {
             message: "Could not save the setting (HTTP 500).".to_string(),
         }
     );
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -1039,7 +1117,9 @@ fn only_the_start_of_a_huge_error_answer_is_read() {
             message: "Could not save the setting (HTTP 400).".to_string(),
         }
     );
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -1072,7 +1152,9 @@ fn unreachable_server_reports_could_not_reach_harness_hub() {
             message: "Could not reach Harness Hub.".to_string(),
         }
     );
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -1135,7 +1217,9 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
         assert_eq!(request.header("cookie"), Some(cookie.as_str()));
         assert_eq!(request.header("content-type"), Some("application/json"));
     }
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -1172,7 +1256,9 @@ fn idle_stream_times_out_and_reconnects() {
         wait_event(&handle, EVENT_TIMEOUT),
         ClientEvent::Message(Box::new(StreamMessage::Ping))
     );
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 #[test]
@@ -1189,7 +1275,9 @@ fn shutdown_ends_the_client_without_an_event() {
     });
     let handle = start_test_client(server.port());
     assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
-    handle.send(ClientCommand::Shutdown);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
     expect_client_end(&handle, EVENT_TIMEOUT);
 }
 
@@ -1307,11 +1395,25 @@ fn a_choice_made_before_the_window_connected_is_saved_when_it_closes_at_once() {
 
 #[test]
 fn closing_before_the_server_answers_does_not_wait_for_long() {
-    let server = FakeServer::start(|_request, _stream| async move {
+    let server = FakeServer::start(|_request, stream| async move {
+        let _stream = stream;
         tokio::time::sleep(Duration::from_secs(5)).await;
     });
-    // With nothing to save, the client ends at once; with a save, after its short limit.
-    for (save, limit) in [(false, 400), (true, 1600)] {
+    // With nothing to save, the client ends at once; with a save, it waits for the caller's limit.
+    for (save, limit, lower, upper) in [
+        (
+            false,
+            Duration::from_secs(5),
+            Duration::ZERO,
+            Duration::from_millis(400),
+        ),
+        (
+            true,
+            Duration::from_millis(400),
+            Duration::from_millis(300),
+            Duration::from_millis(1000),
+        ),
+    ] {
         let mut handle = start_test_client(server.port());
         if save {
             handle.send(ClientCommand::SaveSettings {
@@ -1320,13 +1422,92 @@ fn closing_before_the_server_answers_does_not_wait_for_long() {
             });
         }
         let started = Instant::now();
-        handle.finish(Duration::from_secs(5));
+        handle.finish(limit);
+        let elapsed = started.elapsed();
+        assert!(elapsed < upper, "waited {:?} with save: {save}", elapsed);
         assert!(
-            started.elapsed() < Duration::from_millis(limit),
-            "waited {:?} with save: {save}",
-            started.elapsed()
+            elapsed >= lower,
+            "finish returned before the caller's limit: {elapsed:?}"
         );
     }
+}
+
+#[test]
+fn finish_keeps_a_save_that_the_server_answers_after_two_seconds() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("POST", "/settings") => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let mut handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+    handle.send(ClientCommand::SaveSettings {
+        id: 1,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    let started = Instant::now();
+    handle.finish(Duration::from_secs(5));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(1900),
+        "finish returned before the slow save answer: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "finish waited too long: {elapsed:?}"
+    );
+    let requests = server.requests();
+    let saved = requests
+        .iter()
+        .find(|request| request.path == "/settings")
+        .expect("the slow save reached the server");
+    assert_eq!(saved.body, b"{\"theme\":\"dark\"}");
+}
+
+#[test]
+fn finish_never_waits_longer_than_the_deadline_across_open_and_drain() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                answer_open(&mut stream).await;
+            }
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("POST", "/settings") => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let mut handle = start_test_client(server.port());
+    handle.send(ClientCommand::SaveSettings {
+        id: 1,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    let started = Instant::now();
+    handle.finish(Duration::from_millis(500));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(750),
+        "finish used one limit for /open and another for the drain: {elapsed:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(400),
+        "finish returned before its limit: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -1421,6 +1602,1327 @@ fn finish_is_fast_after_the_server_closed() {
         "second finish after close waited: {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn request_route_maps_every_request_to_the_server_route() {
+    assert_eq!(request_route(Request::Models(false)), ("GET", "/models"));
+    assert_eq!(
+        request_route(Request::Models(true)),
+        ("GET", "/models?refresh=1")
+    );
+    assert_eq!(request_route(Request::Pipeline), ("GET", "/pipeline"));
+    assert_eq!(
+        request_route(Request::CheckUpdate),
+        ("GET", "/update?refresh=1")
+    );
+    assert_eq!(request_route(Request::Update), ("POST", "/update"));
+    assert_eq!(request_route(Request::Restart), ("POST", "/restart"));
+    assert_eq!(request_route(Request::Changelog), ("GET", "/changelog"));
+}
+
+#[test]
+fn request_timeouts_cover_the_js_server_deadlines() {
+    let config = ClientConfig::default();
+    let timeouts = RequestTimeouts {
+        default: config.request_timeout,
+        action: config.action_timeout,
+        update: config.update_timeout,
+    };
+    assert_eq!(timeouts.for_request(Request::Pipeline), REQUEST_TIMEOUT);
+    assert_eq!(timeouts.for_request(Request::Changelog), REQUEST_TIMEOUT);
+    for request in [
+        Request::Models(false),
+        Request::Models(true),
+        Request::CheckUpdate,
+        Request::Restart,
+    ] {
+        assert_eq!(timeouts.for_request(request), ACTION_REQUEST_TIMEOUT);
+        assert!(
+            timeouts.for_request(request) > Duration::from_secs(15),
+            "{request:?} must outlive the 15-second discovery and update check deadline"
+        );
+    }
+    assert!(
+        timeouts.for_request(Request::Restart) > Duration::from_secs(22),
+        "restart can wait for two 10-second mutex attempts and a 2-second spawn"
+    );
+    assert_eq!(
+        timeouts.for_request(Request::Update),
+        UPDATE_REQUEST_TIMEOUT
+    );
+    assert!(
+        timeouts.for_request(Request::Update) > Duration::from_secs(15 * 60 + 22),
+        "update runs a 15-minute updater subprocess before restarting"
+    );
+}
+
+#[test]
+fn request_failure_message_prefers_the_server_error_and_truncates() {
+    assert_eq!(
+        request_failure_message(Request::Pipeline, 500, br#"{"error":"Pipeline is busy"}"#),
+        "Pipeline is busy"
+    );
+    assert_eq!(
+        request_failure_message(Request::Update, 500, br#"{"message":"Download failed"}"#),
+        "Download failed"
+    );
+    assert_eq!(
+        request_failure_message(
+            Request::Update,
+            500,
+            br#"{"error":"Server says no","message":"ignored"}"#
+        ),
+        "Server says no"
+    );
+    assert_eq!(
+        request_failure_message(Request::Restart, 500, br#"{"message":"ignored"}"#),
+        "Harness Hub answered HTTP 500."
+    );
+    assert_eq!(
+        request_failure_message(Request::Models(false), 403, b""),
+        "Harness Hub answered HTTP 403."
+    );
+    assert_eq!(
+        request_failure_message(Request::Changelog, 500, b"not json"),
+        "Harness Hub answered HTTP 500."
+    );
+    let long = "\u{e9}".repeat(250);
+    let body = serde_json::to_vec(&serde_json::json!({ "error": long })).expect("json body");
+    let message = request_failure_message(Request::Pipeline, 400, &body);
+    assert_eq!(message.chars().count(), 200);
+    assert_eq!(message, "\u{e9}".repeat(200));
+}
+
+#[test]
+fn ok_failure_flags_only_false_update_and_restart_answers() {
+    assert_eq!(
+        ok_failure(
+            Request::Update,
+            &serde_json::json!({ "ok": true, "restarting": false })
+        ),
+        None
+    );
+    assert_eq!(
+        ok_failure(
+            Request::Restart,
+            &serde_json::json!({ "ok": false, "error": "Restart refused" })
+        ),
+        Some("Restart refused".to_string())
+    );
+    assert_eq!(
+        ok_failure(Request::Update, &serde_json::json!({ "ok": false })),
+        Some("Update failed.".to_string())
+    );
+    assert_eq!(
+        ok_failure(Request::Restart, &serde_json::json!({ "ok": false })),
+        Some("Could not restart Harness Hub.".to_string())
+    );
+    assert_eq!(
+        ok_failure(
+            Request::Pipeline,
+            &serde_json::json!({ "ok": false, "error": "ignored" })
+        ),
+        None
+    );
+}
+
+#[test]
+fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("GET", "/models") => {
+                send_json_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"workers":[],"auditors":[],"agents":[],"generatedAt":1}"#,
+                )
+                .await;
+            }
+            ("GET", "/models?refresh=1") => {
+                send_json_response(&mut stream, "200 OK", r#"{"refreshed":true}"#).await;
+            }
+            ("GET", "/pipeline") => {
+                send_json_response(&mut stream, "200 OK", r#"{"runs":[],"activeRunId":null}"#)
+                    .await;
+            }
+            ("GET", "/update?refresh=1") => {
+                send_json_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"available":false,"message":"Up to date"}"#,
+                )
+                .await;
+            }
+            ("POST", "/update") => {
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":true}"#).await;
+            }
+            ("POST", "/restart") => {
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                    .await;
+            }
+            ("GET", "/changelog") => {
+                send_json_response(
+                    &mut stream,
+                    "200 OK",
+                    r##"{"version":"1.2.3","markdown":"# Changes"}"##,
+                )
+                .await;
+            }
+            ("GET", "/update") => {
+                send_json_response(&mut stream, "200 OK", r#"{"wrong":"unrefreshed"}"#).await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let port = server.port();
+    let handle = start_test_client(port);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    let cases = [
+        (
+            Request::Models(false),
+            serde_json::json!({
+                "workers": [],
+                "auditors": [],
+                "agents": [],
+                "generatedAt": 1
+            }),
+        ),
+        (
+            Request::Models(true),
+            serde_json::json!({ "refreshed": true }),
+        ),
+        (
+            Request::Pipeline,
+            serde_json::json!({ "runs": [], "activeRunId": null }),
+        ),
+        (
+            Request::CheckUpdate,
+            serde_json::json!({ "available": false, "message": "Up to date" }),
+        ),
+        (
+            Request::Update,
+            serde_json::json!({ "ok": true, "restarting": true }),
+        ),
+        (
+            Request::Restart,
+            serde_json::json!({ "ok": true, "restarting": false }),
+        ),
+        (
+            Request::Changelog,
+            serde_json::json!({ "version": "1.2.3", "markdown": "# Changes" }),
+        ),
+    ];
+    for (request, expected) in cases {
+        handle.send(ClientCommand::Request(request));
+        match wait_event(&handle, EVENT_TIMEOUT) {
+            ClientEvent::Response {
+                request: got,
+                result,
+            } => {
+                assert_eq!(got, request);
+                match result {
+                    Ok(value) => assert_eq!(value, expected, "response to {request:?}"),
+                    Err(error) => panic!("expected Ok for {request:?}, got error: {error}"),
+                }
+            }
+            other => panic!("expected a response to {request:?}, got {other:?}"),
+        }
+    }
+
+    let requests = wait_for_requests(&server, 9, EVENT_TIMEOUT);
+    let page_requests: Vec<&RecordedRequest> = requests
+        .iter()
+        .filter(|request| request.path != "/open" && request.path != "/stream")
+        .collect();
+    let routes: Vec<(&str, &str)> = page_requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            ("GET", "/models"),
+            ("GET", "/models?refresh=1"),
+            ("GET", "/pipeline"),
+            ("GET", "/update?refresh=1"),
+            ("POST", "/update"),
+            ("POST", "/restart"),
+            ("GET", "/changelog"),
+        ]
+    );
+    let host = format!("127.0.0.1:{port}");
+    let origin = format!("http://127.0.0.1:{port}");
+    let cookie = format!("ah_view={TEST_COOKIE}");
+    for request in page_requests {
+        assert_eq!(request.header("host"), Some(host.as_str()));
+        assert_eq!(request.header("cookie"), Some(cookie.as_str()));
+        if request.method == "POST" {
+            assert_eq!(request.header("origin"), Some(origin.as_str()));
+            assert_eq!(request.header("content-type"), Some("application/json"));
+            assert_eq!(request.body, b"{}".to_vec());
+        } else {
+            assert_eq!(request.header("origin"), None);
+        }
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn page_request_errors_use_server_messages_or_plain_sentences() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("GET", "/pipeline") => {
+                send_json_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"Pipeline is busy"}"#,
+                )
+                .await;
+            }
+            ("GET", "/changelog") => {
+                send_response(
+                    &mut stream,
+                    "404 Not Found",
+                    &[("Content-Type", "text/plain")],
+                    b"nope",
+                )
+                .await;
+            }
+            ("GET", "/models") => {
+                send_json_response(&mut stream, "200 OK", "not json").await;
+            }
+            ("GET", "/models?refresh=1") => {
+                send_json_response(&mut stream, "200 OK", r#"{"refreshed":true}"#).await;
+            }
+            ("POST", "/restart") => {
+                send_json_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"ok":false,"error":"Restart refused"}"#,
+                )
+                .await;
+            }
+            ("POST", "/update") => {
+                send_json_response(
+                    &mut stream,
+                    "409 Conflict",
+                    r#"{"ok":false,"error":"An update or restart is already in progress."}"#,
+                )
+                .await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Pipeline,
+            result: Err("Pipeline is busy".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Changelog));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Changelog,
+            result: Err("Harness Hub answered HTTP 404.".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Models(false)));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Models(false),
+            result: Err(REQUEST_INVALID_MESSAGE.to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Restart));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Restart,
+            result: Err("Restart refused".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Update));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Err("An update or restart is already in progress.".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Models(true)));
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Models(true));
+            assert_eq!(result, Ok(serde_json::json!({ "refreshed": true })));
+        }
+        other => panic!("expected a Models response, got {other:?}"),
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn oversized_page_answer_is_refused_and_the_client_keeps_running() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("GET", "/changelog") => {
+                let body = format!(r#"{{"version":"1","markdown":"{}"}}"#, "x".repeat(200));
+                send_uncounted_json(&mut stream, "200 OK", body.as_bytes()).await;
+            }
+            ("GET", "/pipeline") => {
+                let empty = r#"{"runs":[],"pad":""}"#;
+                let exact = format!(r#"{{"runs":[],"pad":"{}"}}"#, "x".repeat(64 - empty.len()));
+                assert_eq!(exact.len(), 64);
+                send_json_response(&mut stream, "200 OK", &exact).await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let mut config = test_config();
+    config.max_response_bytes = 64;
+    let handle = start_test_client_with_config(server.port(), config);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::Changelog));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Changelog,
+            result: Err(REQUEST_TOO_LARGE_MESSAGE.to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Pipeline);
+            let Ok(value) = result else {
+                panic!("expected the exact-size answer to be accepted");
+            };
+            assert_eq!(value.get("runs"), Some(&serde_json::json!([])));
+        }
+        other => panic!("expected a Pipeline response, got {other:?}"),
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn slow_page_request_times_out_without_ending_the_session() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("GET", "/pipeline") => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+            }
+            ("POST", "/update") => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                    .await;
+            }
+            ("GET", "/models") => {
+                // Headers arrive, but the body does not finish before the request timeout.
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"";
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.flush().await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            ("GET", "/changelog") => {
+                send_json_response(&mut stream, "200 OK", r#"{"version":"1"}"#).await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let mut config = test_config();
+    config.request_timeout = Duration::from_millis(300);
+    config.action_timeout = Duration::from_millis(300);
+    config.update_timeout = Duration::from_millis(300);
+    let handle = start_test_client_with_config(server.port(), config);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Pipeline,
+            result: Err(REQUEST_TIMEOUT_MESSAGE.to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Models(false)));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Models(false),
+            result: Err(REQUEST_TIMEOUT_MESSAGE.to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Update));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Err(REQUEST_TIMEOUT_MESSAGE.to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Changelog));
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Changelog);
+            assert_eq!(result, Ok(serde_json::json!({ "version": "1" })));
+        }
+        other => panic!("expected a Changelog response, got {other:?}"),
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn slow_long_requests_outlive_the_short_page_timeout() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("GET", "/models") => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                send_json_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"workers":[],"auditors":[],"agents":[],"generatedAt":1}"#,
+                )
+                .await;
+            }
+            ("GET", "/update?refresh=1") => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                send_json_response(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"available":false,"message":"Up to date"}"#,
+                )
+                .await;
+            }
+            ("POST", "/restart") => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                    .await;
+            }
+            ("POST", "/update") => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                    .await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let mut config = test_config();
+    config.request_timeout = Duration::from_millis(100);
+    config.action_timeout = Duration::from_secs(3);
+    config.update_timeout = Duration::from_secs(3);
+    let handle = start_test_client_with_config(server.port(), config);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    let cases = [
+        (
+            Request::Models(false),
+            serde_json::json!({
+                "workers": [],
+                "auditors": [],
+                "agents": [],
+                "generatedAt": 1
+            }),
+        ),
+        (
+            Request::CheckUpdate,
+            serde_json::json!({ "available": false, "message": "Up to date" }),
+        ),
+        (
+            Request::Restart,
+            serde_json::json!({ "ok": true, "restarting": false }),
+        ),
+        (
+            Request::Update,
+            serde_json::json!({ "ok": true, "restarting": false }),
+        ),
+    ];
+    for (request, expected) in cases {
+        handle.send(ClientCommand::Request(request));
+        assert_eq!(
+            wait_event(&handle, EVENT_TIMEOUT),
+            ClientEvent::Response {
+                request,
+                result: Ok(expected),
+            }
+        );
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn long_request_failures_report_server_messages_after_the_short_timeout() {
+    let update_calls = Arc::new(AtomicUsize::new(0));
+    let restart_calls = Arc::new(AtomicUsize::new(0));
+    let server_updates = Arc::clone(&update_calls);
+    let server_restarts = Arc::clone(&restart_calls);
+    let server = FakeServer::start(move |request, mut stream| {
+        let server_updates = Arc::clone(&server_updates);
+        let server_restarts = Arc::clone(&server_restarts);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/update") => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    match server_updates.fetch_add(1, Ordering::SeqCst) {
+                        0 => {
+                            send_json_response(
+                                &mut stream,
+                                "500 Internal Server Error",
+                                r#"{"ok":false,"error":"Download failed."}"#,
+                            )
+                            .await;
+                        }
+                        1 => {
+                            send_json_response(
+                                &mut stream,
+                                "200 OK",
+                                r#"{"ok":false,"message":"Update refused."}"#,
+                            )
+                            .await;
+                        }
+                        _ => {
+                            send_json_response(
+                                &mut stream,
+                                "200 OK",
+                                r#"{"ok":true,"restarting":false}"#,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                ("POST", "/restart") => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if server_restarts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        send_json_response(
+                            &mut stream,
+                            "500 Internal Server Error",
+                            r#"{"ok":false,"error":"Could not restart Harness Hub."}"#,
+                        )
+                        .await;
+                    } else {
+                        send_json_response(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"ok":true,"restarting":false}"#,
+                        )
+                        .await;
+                    }
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let mut config = test_config();
+    config.request_timeout = Duration::from_millis(100);
+    config.action_timeout = Duration::from_secs(3);
+    config.update_timeout = Duration::from_secs(3);
+    let handle = start_test_client_with_config(server.port(), config);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::Update));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Err("Download failed.".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Update));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Err("Update refused.".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Restart));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Restart,
+            result: Err("Could not restart Harness Hub.".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Update));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Ok(serde_json::json!({ "ok": true, "restarting": false })),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Restart));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Restart,
+            result: Ok(serde_json::json!({ "ok": true, "restarting": false })),
+        }
+    );
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn page_request_does_not_block_the_stream() {
+    let pipeline_started = Arc::new(AtomicBool::new(false));
+    let release_pipeline = Arc::new(AtomicBool::new(false));
+    let server_started = Arc::clone(&pipeline_started);
+    let server_release = Arc::clone(&release_pipeline);
+    let server = FakeServer::start(move |request, mut stream| {
+        let pipeline_started = Arc::clone(&server_started);
+        let release_pipeline = Arc::clone(&server_release);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    while !pipeline_started.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    let _ = stream.write_all(b"{\"type\":\"ping\"}\n").await;
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("GET", "/pipeline") => {
+                    pipeline_started.store(true, Ordering::SeqCst);
+                    while !release_pipeline.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    // The ping is written only after /pipeline reached the server, and the answer waits for us.
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Message(Box::new(StreamMessage::Ping))
+    );
+    release_pipeline.store(true, Ordering::SeqCst);
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Pipeline);
+            assert_eq!(result, Ok(serde_json::json!({ "runs": [] })));
+        }
+        other => panic!("expected a Pipeline response, got {other:?}"),
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn page_request_does_not_starve_settings_saves() {
+    let models_started = Arc::new(AtomicBool::new(false));
+    let release_models = Arc::new(AtomicBool::new(false));
+    let server_started = Arc::clone(&models_started);
+    let server_release = Arc::clone(&release_models);
+    let server = FakeServer::start(move |request, mut stream| {
+        let models_started = Arc::clone(&server_started);
+        let release_models = Arc::clone(&server_release);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("GET", "/models") => {
+                    models_started.store(true, Ordering::SeqCst);
+                    while !release_models.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    send_json_response(
+                        &mut stream,
+                        "200 OK",
+                        r#"{"workers":[],"auditors":[],"agents":[],"generatedAt":1}"#,
+                    )
+                    .await;
+                }
+                ("POST", "/settings") => {
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::Models(false)));
+    wait_until(EVENT_TIMEOUT, || models_started.load(Ordering::SeqCst));
+    handle.send(ClientCommand::SaveSettings {
+        id: 7,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::SettingSaved {
+            id: 7,
+            rev: None,
+            settings: None,
+        }
+    );
+    release_models.store(true, Ordering::SeqCst);
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Models(false));
+            assert_eq!(
+                result,
+                Ok(serde_json::json!({
+                    "workers": [],
+                    "auditors": [],
+                    "agents": [],
+                    "generatedAt": 1
+                }))
+            );
+        }
+        other => panic!("expected a Models response, got {other:?}"),
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn request_410_closes_the_client_without_a_response() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("POST", "/restart") => {
+                send_response(
+                    &mut stream,
+                    "410 Gone",
+                    &[("Content-Type", "application/json")],
+                    b"{\"exiting\":true}",
+                )
+                .await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+    handle.send(ClientCommand::Request(Request::Restart));
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Close);
+    expect_client_end(&handle, EVENT_TIMEOUT);
+}
+
+#[test]
+fn restart_waits_for_earlier_saves_and_bounds_while_gets_stay_concurrent() {
+    let order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let save_started = Arc::new(AtomicBool::new(false));
+    let release_save = Arc::new(AtomicBool::new(false));
+    let server_order = Arc::clone(&order);
+    let server_save_started = Arc::clone(&save_started);
+    let server_release_save = Arc::clone(&release_save);
+    let server = FakeServer::start(move |request, mut stream| {
+        let order = Arc::clone(&server_order);
+        let save_started = Arc::clone(&server_save_started);
+        let release_save = Arc::clone(&server_release_save);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/settings") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/settings".to_string());
+                    }
+                    save_started.store(true, Ordering::SeqCst);
+                    while !release_save.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                }
+                ("POST", "/window") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/window".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                }
+                ("POST", "/restart") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/restart".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                        .await;
+                }
+                ("GET", "/pipeline") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/pipeline".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::SaveSettings {
+        id: 1,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    wait_until(EVENT_TIMEOUT, || save_started.load(Ordering::SeqCst));
+    handle.send(ClientCommand::ReportBounds(WindowBounds {
+        x: 0.0,
+        y: 0.0,
+        w: 800.0,
+        h: 600.0,
+    }));
+    handle.send(ClientCommand::Request(Request::Restart));
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Pipeline);
+            assert_eq!(result, Ok(serde_json::json!({ "runs": [] })));
+        }
+        other => panic!("expected a Pipeline response, got {other:?}"),
+    }
+    let before_release = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(
+        before_release,
+        vec!["/settings".to_string(), "/pipeline".to_string()]
+    );
+
+    release_save.store(true, Ordering::SeqCst);
+    assert_eq!(
+        wait_for_event(&handle, EVENT_TIMEOUT, |event| matches!(
+            event,
+            ClientEvent::Response {
+                request: Request::Restart,
+                ..
+            }
+        )),
+        ClientEvent::Response {
+            request: Request::Restart,
+            result: Ok(serde_json::json!({ "ok": true, "restarting": false })),
+        }
+    );
+    wait_for_requests(&server, 6, EVENT_TIMEOUT);
+    let after_release = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(
+        after_release,
+        vec![
+            "/settings".to_string(),
+            "/pipeline".to_string(),
+            "/window".to_string(),
+            "/restart".to_string()
+        ]
+    );
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn update_waits_for_bounds_then_keeps_later_saves_flowing_while_it_runs() {
+    let order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bounds_started = Arc::new(AtomicBool::new(false));
+    let release_bounds = Arc::new(AtomicBool::new(false));
+    let update_started = Arc::new(AtomicBool::new(false));
+    let release_update = Arc::new(AtomicBool::new(false));
+    let server_order = Arc::clone(&order);
+    let server_bounds_started = Arc::clone(&bounds_started);
+    let server_release_bounds = Arc::clone(&release_bounds);
+    let server_update_started = Arc::clone(&update_started);
+    let server_release_update = Arc::clone(&release_update);
+    let server = FakeServer::start(move |request, mut stream| {
+        let order = Arc::clone(&server_order);
+        let bounds_started = Arc::clone(&server_bounds_started);
+        let release_bounds = Arc::clone(&server_release_bounds);
+        let update_started = Arc::clone(&server_update_started);
+        let release_update = Arc::clone(&server_release_update);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/window") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/window".to_string());
+                    }
+                    bounds_started.store(true, Ordering::SeqCst);
+                    while !release_bounds.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                }
+                ("GET", "/pipeline") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/pipeline".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+                }
+                ("POST", "/update") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/update".to_string());
+                    }
+                    update_started.store(true, Ordering::SeqCst);
+                    while !release_update.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                        .await;
+                }
+                ("POST", "/settings") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/settings".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::ReportBounds(WindowBounds {
+        x: 10.0,
+        y: 20.0,
+        w: 900.0,
+        h: 700.0,
+    }));
+    wait_until(EVENT_TIMEOUT, || bounds_started.load(Ordering::SeqCst));
+    handle.send(ClientCommand::Request(Request::Update));
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, result } => {
+            assert_eq!(request, Request::Pipeline);
+            assert_eq!(result, Ok(serde_json::json!({ "runs": [] })));
+        }
+        other => panic!("expected a Pipeline response, got {other:?}"),
+    }
+    let before_bounds = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(
+        before_bounds,
+        vec!["/window".to_string(), "/pipeline".to_string()]
+    );
+
+    release_bounds.store(true, Ordering::SeqCst);
+    wait_until(EVENT_TIMEOUT, || update_started.load(Ordering::SeqCst));
+    handle.send(ClientCommand::SaveSettings {
+        id: 9,
+        patch: serde_json::json!({ "theme": "light" }),
+    });
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::SettingSaved {
+            id: 9,
+            rev: None,
+            settings: None,
+        }
+    );
+    let during_update = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(
+        during_update,
+        vec![
+            "/window".to_string(),
+            "/pipeline".to_string(),
+            "/update".to_string(),
+            "/settings".to_string()
+        ]
+    );
+
+    release_update.store(true, Ordering::SeqCst);
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Ok(serde_json::json!({ "ok": true, "restarting": false })),
+        }
+    );
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn shutdown_drops_a_restart_waiting_for_earlier_writes() {
+    let order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let save_started = Arc::new(AtomicBool::new(false));
+    let server_order = Arc::clone(&order);
+    let server_save_started = Arc::clone(&save_started);
+    let server = FakeServer::start(move |request, mut stream| {
+        let order = Arc::clone(&server_order);
+        let save_started = Arc::clone(&server_save_started);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/settings") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/settings".to_string());
+                    }
+                    save_started.store(true, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("GET", "/pipeline") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/pipeline".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+                }
+                ("POST", "/restart") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/restart".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                        .await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let mut handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::SaveSettings {
+        id: 1,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    wait_until(EVENT_TIMEOUT, || save_started.load(Ordering::SeqCst));
+    handle.send(ClientCommand::Request(Request::Restart));
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    match wait_event(&handle, EVENT_TIMEOUT) {
+        ClientEvent::Response { request, .. } => assert_eq!(request, Request::Pipeline),
+        other => panic!("expected a Pipeline response, got {other:?}"),
+    }
+    let before_finish = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(
+        before_finish,
+        vec!["/settings".to_string(), "/pipeline".to_string()]
+    );
+
+    let started = Instant::now();
+    handle.finish(Duration::from_millis(250));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "finish waited too long: {:?}",
+        started.elapsed()
+    );
+    expect_client_end(&handle, EVENT_TIMEOUT);
+    let after_finish = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(
+        after_finish,
+        vec!["/settings".to_string(), "/pipeline".to_string()]
+    );
+}
+
+#[test]
+fn restart_continues_after_an_earlier_save_fails() {
+    let order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server_order = Arc::clone(&order);
+    let server = FakeServer::start(move |request, mut stream| {
+        let order = Arc::clone(&server_order);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/settings") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/settings".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    send_json_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        r#"{"error":"Bad setting"}"#,
+                    )
+                    .await;
+                }
+                ("POST", "/restart") => {
+                    if let Ok(mut list) = order.lock() {
+                        list.push("/restart".to_string());
+                    }
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
+                        .await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::SaveSettings {
+        id: 3,
+        patch: serde_json::json!({ "theme": "neon" }),
+    });
+    handle.send(ClientCommand::Request(Request::Restart));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::SettingFailed {
+            id: 3,
+            message: "Bad setting".to_string(),
+        }
+    );
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Restart,
+            result: Ok(serde_json::json!({ "ok": true, "restarting": false })),
+        }
+    );
+    let seen = order.lock().map(|list| list.clone()).unwrap_or_default();
+    assert_eq!(seen, vec!["/settings".to_string(), "/restart".to_string()]);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn page_requests_are_bounded_in_flight_and_in_queue() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let server_active = Arc::clone(&active);
+    let server_max_active = Arc::clone(&max_active);
+    let server_seen = Arc::clone(&seen);
+    let server_release = Arc::clone(&release);
+    let server = FakeServer::start(move |request, mut stream| {
+        let active = Arc::clone(&server_active);
+        let max_active = Arc::clone(&server_max_active);
+        let seen = Arc::clone(&server_seen);
+        let release = Arc::clone(&server_release);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("GET", "/pipeline") => {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(now, Ordering::SeqCst);
+                    while !release.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let mut config = test_config();
+    config.request_timeout = Duration::from_secs(10);
+    let handle = start_test_client_with_config(server.port(), config);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    for _ in 0..MAX_IN_FLIGHT_REQUESTS {
+        handle.send(ClientCommand::Request(Request::Pipeline));
+    }
+    wait_until(EVENT_TIMEOUT, || {
+        active.load(Ordering::SeqCst) == MAX_IN_FLIGHT_REQUESTS
+    });
+    for _ in 0..REQUEST_QUEUE_LIMIT {
+        handle.send(ClientCommand::Request(Request::Pipeline));
+    }
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Pipeline,
+            result: Err(REQUEST_BUSY_MESSAGE.to_string()),
+        }
+    );
+
+    release.store(true, Ordering::SeqCst);
+    let total = MAX_IN_FLIGHT_REQUESTS + REQUEST_QUEUE_LIMIT;
+    let mut ok_count = 0;
+    while ok_count < total {
+        match wait_event(&handle, EVENT_TIMEOUT) {
+            ClientEvent::Response {
+                request: Request::Pipeline,
+                result: Ok(value),
+            } => {
+                assert_eq!(value, serde_json::json!({ "runs": [] }));
+                ok_count += 1;
+            }
+            other => panic!("unexpected event while draining page requests: {other:?}"),
+        }
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), total);
+    assert_eq!(max_active.load(Ordering::SeqCst), MAX_IN_FLIGHT_REQUESTS);
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
 }
 
 struct FakeServer {
@@ -1635,4 +3137,35 @@ async fn answer_open(stream: &mut TcpStream) {
         b"<html></html>",
     )
     .await;
+}
+
+async fn send_json_response(stream: &mut TcpStream, status: &str, body: &str) {
+    send_response(
+        stream,
+        status,
+        &[("Content-Type", "application/json; charset=utf-8")],
+        body.as_bytes(),
+    )
+    .await;
+}
+
+/// Sends a body without a Content-Length header, so the client must count chunks itself.
+async fn send_uncounted_json(stream: &mut TcpStream, status: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body).await;
+    let _ = stream.flush().await;
+}
+
+fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + timeout;
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the test condition"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

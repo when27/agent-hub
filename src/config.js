@@ -102,7 +102,8 @@ export function hubArgument(value, { helperEnv } = {}) {
   return value.replaceAll("{hubRoot}", HUB_ROOT);
 }
 
-const WINDOW_KEYS = Object.freeze(["enabled"]);
+const WINDOW_KEYS = Object.freeze(["enabled", "renderer"]);
+const WINDOW_RENDERERS = Object.freeze(["auto", "native", "browser"]);
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -126,14 +127,18 @@ export function harnessHubError(config) {
     const setting = config?.harnessHub;
     if (setting === undefined) return undefined;
     if (!isPlainObject(setting)) {
-      return "harnessHub in agents.config.json must be an object whose only key is enabled.";
+      return "harnessHub in agents.config.json must be an object whose keys are enabled and renderer.";
     }
     const unknown = Object.keys(setting).find((key) => !WINDOW_KEYS.includes(key));
     if (unknown !== undefined) {
-      return `harnessHub in agents.config.json has unknown key ${shortValue(unknown)}. Allowed key: enabled.`;
+      return `harnessHub in agents.config.json has unknown key ${shortValue(unknown)}. Allowed keys: enabled, renderer.`;
     }
     if (Object.hasOwn(setting, "enabled") && typeof setting.enabled !== "boolean") {
       return `harnessHub in agents.config.json has invalid enabled ${shortValue(setting.enabled)}. Use true or false.`;
+    }
+    if (Object.hasOwn(setting, "renderer") && !WINDOW_RENDERERS.includes(setting.renderer)) {
+      return `harnessHub in agents.config.json has invalid renderer ${shortValue(setting.renderer)}. ` +
+        `Use "auto", "native" or "browser".`;
     }
     return undefined;
   } catch {
@@ -144,8 +149,8 @@ export function harnessHubError(config) {
 /** Valid harnessHub settings; a missing, invalid or disabled setting is simply off. */
 export function harnessHubSettings(config) {
   const setting = harnessHubError(config) === undefined ? config?.harnessHub : undefined;
-  if (!setting) return { enabled: false };
-  return { enabled: setting.enabled === true };
+  if (!setting) return { enabled: false, renderer: "auto" };
+  return { enabled: setting.enabled === true, renderer: setting.renderer ?? "auto" };
 }
 
 /** The CLI arguments that set reasoning effort, from agents.config.json effortArgs. Validate the value first. */

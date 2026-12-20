@@ -203,6 +203,8 @@ test("a started window keeps home and config env vars but strips secrets", async
     CODEX_HOME: "C:\\codex-home",
     CLAUDE_CONFIG_DIR: "C:\\claude-config",
     AGENT_HUB_CONFIG: "C:\\hub\\agents.config.json",
+    AGENT_HUB_NATIVE: "0",
+    AGENT_HUB_NATIVE_UI: "C:\\hub\\native\\harness-hub-ui.exe",
     GEMINI_API_KEY: "secret-gemini-key",
     OPENAI_API_KEY: "secret-openai-key",
   }, () => sendReport(dir, report(), options));
@@ -211,8 +213,28 @@ test("a started window keeps home and config env vars but strips secrets", async
   assert.equal(captured[0].CODEX_HOME, "C:\\codex-home");
   assert.equal(captured[0].CLAUDE_CONFIG_DIR, "C:\\claude-config");
   assert.equal(captured[0].AGENT_HUB_CONFIG, "C:\\hub\\agents.config.json");
+  assert.equal(captured[0].AGENT_HUB_NATIVE, "0");
+  assert.equal(captured[0].AGENT_HUB_NATIVE_UI, "C:\\hub\\native\\harness-hub-ui.exe");
   assert.equal(captured[0].GEMINI_API_KEY, undefined);
   assert.equal(captured[0].OPENAI_API_KEY, undefined);
+});
+
+test("the window launch accepts a valid renderer and refuses an invalid one", async (t) => {
+  const enabled = tempDir(t);
+  let spawns = 0;
+  const spawnImpl = () => { spawns += 1; return fakeChild(); };
+  assert.equal(await sendReport(enabled, report(), {
+    config: { harnessHub: { enabled: true, renderer: "native" } },
+    spawnImpl,
+    script: "fake-window.js",
+  }), true);
+  const invalid = tempDir(t);
+  assert.equal(await sendReport(invalid, report(), {
+    config: { harnessHub: { enabled: true, renderer: "webkit" } },
+    spawnImpl,
+    script: "fake-window.js",
+  }), false);
+  assert.equal(spawns, 1);
 });
 
 test("sendReport respects open, none, closedFor, enabled, window off and depth", async (t) => {

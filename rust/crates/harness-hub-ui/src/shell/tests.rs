@@ -4,12 +4,12 @@ use super::logic::{self, BoundsOutcome, BoundsReporter, MonitorRect, SettingsTra
 use super::sidebar;
 use super::style;
 use super::toolbar::{self, ToolbarView};
-use crate::client::{ClientEvent, WindowBounds};
+use crate::client::{ClientCommand, ClientEvent, Request, WindowBounds};
 use crate::state::{Call, Item, SyncedState};
 use eframe::egui;
 use hub_protocol::{
     CallChange, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState, Role,
-    SessionRecord, SessionStatus, ShowMode, StreamMessage,
+    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus,
 };
 use std::io::Cursor;
 use std::time::Duration;
@@ -122,21 +122,21 @@ fn older_settings_answer_does_not_undo_a_newer_choice() {
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // The older answer arrives first and must not touch Active.
-    assert_eq!(tracker.on_saved(first), None);
+    assert_eq!(tracker.on_saved(first, None), None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // A broadcast from before the newer choice must not overwrite it either.
-    tracker.reconcile("show", serde_json::json!("task"));
+    tracker.reconcile("show", serde_json::json!("task"), None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // The newer answer arrives.
-    assert_eq!(tracker.on_saved(second), Some("show"));
+    assert_eq!(tracker.on_saved(second, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // The server catches up with the newer choice; from then on broadcasts show through.
-    tracker.reconcile("show", serde_json::json!("active"));
+    tracker.reconcile("show", serde_json::json!("active"), None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
-    tracker.reconcile("show", serde_json::json!("all"));
+    tracker.reconcile("show", serde_json::json!("all"), None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 }
 
@@ -146,14 +146,14 @@ fn switching_back_quickly_does_not_flash_the_choice_in_between() {
     let (there, _) = tracker.choose("show", serde_json::json!("all"));
     let (back, _) = tracker.choose("show", serde_json::json!("task"));
     // The server still reports the value from before both choices, which equals the last one.
-    tracker.reconcile("show", serde_json::json!("task"));
+    tracker.reconcile("show", serde_json::json!("task"), None);
     // Then the first choice is broadcast.
-    tracker.reconcile("show", serde_json::json!("all"));
+    tracker.reconcile("show", serde_json::json!("all"), None);
     assert_eq!(tracker.show(ShowMode::All), ShowMode::Task);
 
-    assert_eq!(tracker.on_saved(there), None);
-    assert_eq!(tracker.on_saved(back), Some("show"));
-    tracker.reconcile("show", serde_json::json!("task"));
+    assert_eq!(tracker.on_saved(there, None), None);
+    assert_eq!(tracker.on_saved(back, None), Some("show"));
+    tracker.reconcile("show", serde_json::json!("task"), None);
     // Nothing is left over, so a change made elsewhere shows.
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::Active);
 }
@@ -163,11 +163,11 @@ fn newer_answer_before_older_answer_keeps_the_newer_choice() {
     let mut tracker = SettingsTracker::default();
     let (first, _) = tracker.choose("show", serde_json::json!("all"));
     let (second, _) = tracker.choose("show", serde_json::json!("task"));
-    assert_eq!(tracker.on_saved(second), Some("show"));
-    assert_eq!(tracker.on_saved(first), None);
+    assert_eq!(tracker.on_saved(second, None), Some("show"));
+    assert_eq!(tracker.on_saved(first, None), None);
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::Task);
     // A stale broadcast from the old save must not overwrite the newer choice.
-    tracker.reconcile("show", serde_json::json!("all"));
+    tracker.reconcile("show", serde_json::json!("all"), None);
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::Task);
 }
 
@@ -201,17 +201,19 @@ fn older_failure_does_not_revert_a_newer_choice() {
 fn a_fresh_picture_drops_answered_choices_but_keeps_pending_ones() {
     let mut tracker = SettingsTracker::default();
     let (confirmed, _) = tracker.choose("show", serde_json::json!("all"));
-    assert_eq!(tracker.on_saved(confirmed), Some("show"));
-    tracker.on_synced();
+    assert_eq!(tracker.on_saved(confirmed, None), Some("show"));
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 
     let (pending, _) = tracker.choose("show", serde_json::json!("active"));
-    tracker.on_synced();
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // The report of this choice was lost with the connection and another window chose something
-    // else since. Once the late answer is in, the server's value must show, not the old choice.
-    assert_eq!(tracker.on_saved(pending), Some("show"));
+    // else since. The late answer keeps the choice optimistic until a settings report settles it.
+    assert_eq!(tracker.on_saved(pending, None), Some("show"));
+    assert_eq!(tracker.show(ShowMode::All), ShowMode::Active);
+    tracker.reconcile("show", serde_json::json!("all"), None);
     assert_eq!(tracker.show(ShowMode::All), ShowMode::All);
 }
 
@@ -219,11 +221,195 @@ fn a_fresh_picture_drops_answered_choices_but_keeps_pending_ones() {
 fn a_choice_made_after_a_reconnect_waits_for_its_own_report() {
     let mut tracker = SettingsTracker::default();
     let (first, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced();
+    tracker.on_synced(ShowMode::Task, None);
     let (second, _) = tracker.choose("show", serde_json::json!("active"));
-    assert_eq!(tracker.on_saved(first), None);
-    assert_eq!(tracker.on_saved(second), Some("show"));
+    assert_eq!(tracker.on_saved(first, None), None);
+    assert_eq!(tracker.on_saved(second, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::All), ShowMode::Active);
+}
+
+#[test]
+fn show_does_not_flash_when_its_save_answers_right_after_a_reconnect() {
+    let mut app = test_app();
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    app.choose_show(ShowMode::All);
+    assert_eq!(app.shown_mode(), ShowMode::All);
+
+    // Reconnect while the save is unanswered; the synced snapshot still has the old Show.
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    assert_eq!(app.shown_mode(), ShowMode::All);
+
+    // The save answer arrives before its settings broadcast: the optimistic Show must stay.
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 1,
+            rev: None,
+            settings: None,
+        },
+        0.0,
+    );
+    assert_eq!(
+        app.shown_mode(),
+        ShowMode::All,
+        "the old server Show flashed before the settings broadcast"
+    );
+
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(r#"{"type":"settings","settings":{"show":"all"}}"#, 0.0)
+            .expect("settings message"),
+    );
+    assert_eq!(app.shown_mode(), ShowMode::All);
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(r#"{"type":"settings","settings":{"show":"active"}}"#, 0.0)
+            .expect("settings message"),
+    );
+    assert_eq!(app.shown_mode(), ShowMode::Active);
+}
+
+#[test]
+fn delayed_settings_broadcast_after_reconnect_does_not_flash_the_show() {
+    let mut app = test_app();
+    let send = |app: &mut app::ShellApp, line: &str| {
+        let message = StreamMessage::parse_line(line, 0.0).expect("stream message");
+        app.handle_event(ClientEvent::Message(Box::new(message)), 0.0);
+    };
+    send(
+        &mut app,
+        r#"{"type":"hello","version":"1","settings":{"show":"task"},"settingsRev":3}"#,
+    );
+    send(&mut app, r#"{"type":"synced"}"#);
+    app.choose_show(ShowMode::All);
+    assert_eq!(app.shown_mode(), ShowMode::All);
+
+    // Reconnect while the save is unanswered; the snapshot still has the old Show.
+    send(
+        &mut app,
+        r#"{"type":"hello","version":"1","settings":{"show":"task"},"settingsRev":3}"#,
+    );
+    send(&mut app, r#"{"type":"synced"}"#);
+    assert_eq!(app.shown_mode(), ShowMode::All);
+
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 1,
+            rev: Some(5),
+            settings: None,
+        },
+        0.0,
+    );
+    // A delayed broadcast from before our acknowledged save must not flash the previous Show.
+    send(
+        &mut app,
+        r#"{"type":"settings","settings":{"show":"task"},"settingsRev":4}"#,
+    );
+    assert_eq!(
+        app.shown_mode(),
+        ShowMode::All,
+        "the delayed broadcast flashed the old Show"
+    );
+
+    // A newer external edit at or after our acknowledged revision shows through.
+    send(
+        &mut app,
+        r#"{"type":"settings","settings":{"show":"active"},"settingsRev":6}"#,
+    );
+    assert_eq!(app.shown_mode(), ShowMode::Active);
+}
+
+#[test]
+fn failed_save_reverts_show_immediately_after_a_reconnect() {
+    let mut tracker = SettingsTracker::default();
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    tracker.on_synced(ShowMode::Task, None);
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
+    assert_eq!(
+        tracker
+            .on_failed(id, "Could not save the setting.".to_owned())
+            .as_deref(),
+        Some("Could not save the setting.")
+    );
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
+}
+
+#[test]
+fn synced_without_a_pending_save_clears_stale_unconfirmed_overlays() {
+    let mut tracker = SettingsTracker::default();
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    assert_eq!(tracker.on_saved(id, None), Some("show"));
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
+    tracker.on_synced(ShowMode::Task, None);
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
+
+    // A save answered right after a reconnect without a matching snapshot stays optimistic until
+    // the next idle settings report settles it, then yields so it cannot stick forever.
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    tracker.on_synced(ShowMode::Task, None);
+    assert_eq!(tracker.on_saved(id, None), Some("show"));
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
+    tracker.reconcile("show", serde_json::json!("active"), None);
+    assert_eq!(tracker.show(ShowMode::Active), ShowMode::Active);
+}
+
+#[test]
+fn delayed_older_broadcast_does_not_flash_the_optimistic_show_after_reconnect() {
+    let mut tracker = SettingsTracker::default();
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    tracker.on_synced(ShowMode::Task, Some(3));
+    assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
+
+    tracker.reconcile("show", serde_json::json!("task"), Some(4));
+    assert_eq!(
+        tracker.show(ShowMode::Task),
+        ShowMode::All,
+        "a delayed pre-save broadcast must not flash the previous Show"
+    );
+}
+
+#[test]
+fn newer_broadcast_after_acknowledged_save_yields_to_an_external_edit() {
+    let mut tracker = SettingsTracker::default();
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    tracker.on_synced(ShowMode::Task, Some(3));
+    assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
+    assert_eq!(tracker.show(ShowMode::Active), ShowMode::All);
+
+    tracker.reconcile("show", serde_json::json!("active"), Some(6));
+    assert_eq!(tracker.show(ShowMode::Active), ShowMode::Active);
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
+}
+
+#[test]
+fn matching_broadcast_at_the_acknowledged_revision_confirms_and_yields() {
+    let mut tracker = SettingsTracker::default();
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    tracker.on_synced(ShowMode::Task, Some(3));
+    assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
+
+    tracker.reconcile("show", serde_json::json!("all"), Some(5));
+    assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
+    tracker.reconcile("show", serde_json::json!("active"), None);
+    assert_eq!(tracker.show(ShowMode::Active), ShowMode::Active);
+}
+
+#[test]
+fn ack_arriving_after_newer_synced_snapshot_yields_to_newer_revision() {
+    let mut tracker = SettingsTracker::default();
+    let (id, _) = tracker.choose("show", serde_json::json!("all"));
+    // Another client saved "active" at revision 6 and the reconnect snapshot reports it before
+    // our HTTP acknowledgement for revision 5 arrives.
+    tracker.on_synced(ShowMode::Active, Some(6));
+    assert_eq!(tracker.show(ShowMode::Active), ShowMode::All);
+
+    // Once our ack for revision 5 arrives, the tracker already holds authoritative revision 6,
+    // so it must drop the stale overlay without waiting for another broadcast.
+    assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
+    assert_eq!(tracker.show(ShowMode::Active), ShowMode::Active);
 }
 
 #[test]
@@ -250,8 +436,22 @@ fn only_messages_with_settings_confirm_a_choice() {
     // Still the value from before both choices: it equals the second one but does not answer it.
     send(&mut app, r#"{"type":"ping"}"#);
     send(&mut app, r#"{"type":"settings","settings":{"show":"all"}}"#);
-    app.handle_event(ClientEvent::SettingSaved { id: 1 }, 0.0);
-    app.handle_event(ClientEvent::SettingSaved { id: 2 }, 0.0);
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 1,
+            rev: None,
+            settings: None,
+        },
+        0.0,
+    );
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 2,
+            rev: None,
+            settings: None,
+        },
+        0.0,
+    );
     assert_eq!(
         app.shown_mode(),
         ShowMode::Task,
@@ -268,6 +468,221 @@ fn only_messages_with_settings_confirm_a_choice() {
     assert_eq!(app.shown_mode(), ShowMode::Active);
 }
 
+fn test_app() -> app::ShellApp {
+    let startup = crate::client::Startup {
+        port: 1,
+        code: CODE.to_owned(),
+        bounds: None,
+        always_on_top: false,
+    };
+    let client = crate::client::start(startup, std::sync::Arc::new(|| {})).expect("client starts");
+    app::ShellApp::new(client, None, None, false)
+}
+
+fn send_message(app: &mut app::ShellApp, message: StreamMessage) {
+    app.handle_event(ClientEvent::Message(Box::new(message)), 0.0);
+}
+
+fn viewport_title_commands(app: &mut app::ShellApp, ctx: &egui::Context, time: f64) -> Vec<String> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        time: Some(time),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        app.sync_title(ui.ctx());
+    });
+    let titles = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| {
+            viewport
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::ViewportCommand::Title(title) => Some(title.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    titles
+}
+
+#[test]
+fn busy_reset_on_hello_ignores_stale_answers() {
+    let mut app = test_app();
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+
+    app.request(Request::CheckUpdate);
+    assert_eq!(app.busy(), Some("check"));
+    send_message(&mut app, hello_message());
+    assert_eq!(
+        app.busy(),
+        Some("check"),
+        "hello keeps an update check busy"
+    );
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::CheckUpdate,
+            result: Ok(serde_json::json!({})),
+        },
+        0.0,
+    );
+    assert_eq!(app.busy(), None);
+
+    app.request(Request::Update);
+    assert_eq!(app.busy(), Some("update"));
+    send_message(&mut app, hello_message());
+    assert_eq!(app.busy(), None, "hello re-enables Update and Restart");
+
+    app.request(Request::CheckUpdate);
+    assert_eq!(app.busy(), Some("check"));
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Ok(serde_json::json!({ "restarting": true })),
+        },
+        0.0,
+    );
+    assert_eq!(
+        app.busy(),
+        Some("check"),
+        "a stale update answer must not clear or replace the new busy state"
+    );
+
+    app.request(Request::Restart);
+    assert_eq!(app.busy(), Some("check"));
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::CheckUpdate,
+            result: Ok(serde_json::json!({})),
+        },
+        0.0,
+    );
+    assert_eq!(app.busy(), None);
+    app.request(Request::Restart);
+    assert_eq!(app.busy(), Some("restart"));
+    send_message(&mut app, hello_message());
+    assert_eq!(app.busy(), None);
+}
+
+#[test]
+fn synced_preloads_models_and_keeps_failure_in_the_card_error() {
+    let mut app = test_app();
+    send_message(&mut app, hello_message());
+    assert!(!app.models_loading());
+    send_message(&mut app, StreamMessage::Synced);
+    assert!(
+        app.models_loading(),
+        "the first synced should request models"
+    );
+
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Models(false),
+            result: Err("Could not reach Harness Hub.".to_owned()),
+        },
+        0.0,
+    );
+    assert!(!app.models_loading());
+    assert_eq!(app.models_error(), Some("Could not reach Harness Hub."));
+
+    send_message(&mut app, StreamMessage::Synced);
+    assert!(app.models_loading());
+    assert_eq!(app.models_error(), None);
+}
+
+#[test]
+fn window_title_follows_the_running_helper_count() {
+    let mut app = test_app();
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    assert!(viewport_title_commands(&mut app, &ctx, 0.0).is_empty());
+
+    send_message(
+        &mut app,
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+    );
+    assert_eq!(
+        viewport_title_commands(&mut app, &ctx, 0.1),
+        vec!["1 · Harness Hub".to_owned()]
+    );
+    assert!(viewport_title_commands(&mut app, &ctx, 0.2).is_empty());
+
+    send_message(&mut app, finished_change("c1", "Running helper", 1000.0));
+    assert_eq!(
+        viewport_title_commands(&mut app, &ctx, 0.3),
+        vec!["Harness Hub".to_owned()]
+    );
+}
+
+fn update_status(tag: Option<&str>, version: Option<&str>) -> UpdateStatus {
+    UpdateStatus {
+        available: true,
+        current_version: "0.6.0".to_owned(),
+        latest_version: version.map(str::to_owned),
+        latest_tag: tag.map(str::to_owned),
+        release_url: None,
+        packaged: true,
+        checked_at: Some(1000.0),
+        message: String::new(),
+        warning: None,
+    }
+}
+
+fn sidebar_update_texts(status: &UpdateStatus, busy: Option<&str>) -> Vec<String> {
+    let palette = light_palette();
+    render(900.0, 600.0, |ui| {
+        egui::Panel::left("sidebar")
+            .exact_size(sidebar::SIDEBAR_WIDTH)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface_subtle)
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
+            .show(ui, |ui| {
+                let _ = sidebar::show(
+                    ui,
+                    palette,
+                    &[],
+                    "0.6.0",
+                    0,
+                    sidebar::Navigation {
+                        update: Some(status),
+                        busy,
+                        ..Default::default()
+                    },
+                );
+            });
+    })
+}
+
+#[test]
+fn sidebar_update_label_follows_the_page() {
+    let version_only = update_status(None, Some("0.7.0"));
+    let texts = sidebar_update_texts(&version_only, None);
+    assert_has(&texts, "Update & Restart (v0.7.0)");
+    assert_lacks(&texts, "(0.7.0)");
+
+    let texts = sidebar_update_texts(&version_only, Some("update"));
+    assert_has(&texts, "Updating…");
+    assert_lacks(&texts, "Update & Restart");
+
+    let no_version = update_status(None, None);
+    let texts = sidebar_update_texts(&no_version, None);
+    assert_has(&texts, "Update & Restart");
+    assert_lacks(&texts, "new version");
+}
+
 #[test]
 fn the_first_window_fits_every_graphics_limit() {
     let startup = |w: f64, h: f64| crate::client::Startup {
@@ -276,9 +691,27 @@ fn the_first_window_fits_every_graphics_limit() {
         bounds: Some(bounds(10.0, 20.0, w, h)),
         always_on_top: false,
     };
-    let size = |w, h| super::window_options(&startup(w, h)).inner_size;
+    let size = |w, h| {
+        let startup = startup(w, h);
+        super::window_options(startup.bounds, startup.always_on_top).inner_size
+    };
     assert_eq!(size(1194.0, 798.0), Some(egui::vec2(1194.0, 798.0)));
-    assert_eq!(size(6000.0, 6000.0), Some(egui::vec2(4096.0, 4096.0)));
+    let capped = size(6000.0, 6000.0).expect("capped first size");
+    assert_eq!(capped, egui::vec2(2048.0, 2048.0));
+    assert!(capped.x * 4.0 <= logic::DEFAULT_MAX_TEXTURE_DIMENSION_2D as f32);
+}
+
+#[test]
+fn deferred_waker_waits_for_the_egui_context() {
+    use std::sync::{Arc, OnceLock};
+
+    let slot = Arc::new(OnceLock::new());
+    let wake = super::deferred_wake(&slot);
+    wake();
+    let ctx = egui::Context::default();
+    slot.set(ctx.clone()).expect("empty slot");
+    wake();
+    assert!(ctx.has_requested_repaint());
 }
 
 #[test]
@@ -286,11 +719,11 @@ fn a_confirmed_choice_yields_to_the_server_once_the_save_answers() {
     // The server confirms our choice, another window changes it, then our answer arrives.
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.reconcile("show", serde_json::json!("all"));
-    tracker.reconcile("show", serde_json::json!("active"));
+    tracker.reconcile("show", serde_json::json!("all"), None);
+    tracker.reconcile("show", serde_json::json!("active"), None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
 
-    assert_eq!(tracker.on_saved(id), Some("show"));
+    assert_eq!(tracker.on_saved(id, None), Some("show"));
     // No save is running and the choice was confirmed, so the server's current value shows.
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::Active);
@@ -298,12 +731,12 @@ fn a_confirmed_choice_yields_to_the_server_once_the_save_answers() {
     // A new choice starts unconfirmed, even after an earlier choice was confirmed.
     let mut tracker = SettingsTracker::default();
     let (first, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.reconcile("show", serde_json::json!("all"));
+    tracker.reconcile("show", serde_json::json!("all"), None);
     let (second, _) = tracker.choose("show", serde_json::json!("active"));
-    assert_eq!(tracker.on_saved(first), None);
-    assert_eq!(tracker.on_saved(second), Some("show"));
+    assert_eq!(tracker.on_saved(first, None), None);
+    assert_eq!(tracker.on_saved(second, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
-    tracker.reconcile("show", serde_json::json!("active"));
+    tracker.reconcile("show", serde_json::json!("active"), None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 }
 
@@ -380,14 +813,14 @@ fn returning_to_the_reported_bounds_cancels_the_report() {
 }
 
 #[test]
-fn bounds_are_not_reported_while_minimized_or_maximized() {
+fn missing_viewport_observations_delay_pending_reports() {
     let mut reporter = BoundsReporter::default();
     let start = bounds(0.0, 0.0, 800.0, 600.0);
     assert_eq!(
         reporter.observe(Some(start), 0.0),
         BoundsOutcome::Wait { after_ms: 1000 }
     );
-    // Minimized: the caller passes None and nothing is reported.
+    // When the viewport is unavailable the caller passes None and nothing is reported.
     assert_eq!(reporter.observe(None, 1000.0), BoundsOutcome::Idle);
     assert_eq!(reporter.observe(None, 5000.0), BoundsOutcome::Idle);
     // Restored with the same bounds: the delay has already passed.
@@ -395,7 +828,7 @@ fn bounds_are_not_reported_while_minimized_or_maximized() {
         reporter.observe(Some(start), 6000.0),
         BoundsOutcome::Report(start)
     );
-    // Maximized again while a new size is pending: held back until restored.
+    // Missing another observation while a new size is pending: held back until restored.
     let bigger = bounds(0.0, 0.0, 1600.0, 900.0);
     assert_eq!(
         reporter.observe(Some(bigger), 7000.0),
@@ -405,6 +838,55 @@ fn bounds_are_not_reported_while_minimized_or_maximized() {
     assert_eq!(
         reporter.observe(Some(bigger), 9000.0),
         BoundsOutcome::Report(bigger)
+    );
+}
+
+#[test]
+fn observed_bounds_keep_normal_bounds_while_minimized_and_follow_maximize() {
+    let mut last_normal = None;
+    let normal = egui::ViewportInfo {
+        outer_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(10.0, 20.0),
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    assert_eq!(
+        app::observed_bounds(&normal, &mut last_normal),
+        Some(bounds(10.0, 20.0, 800.0, 600.0))
+    );
+    assert_eq!(last_normal, Some(bounds(10.0, 20.0, 800.0, 600.0)));
+
+    let minimized = egui::ViewportInfo {
+        minimized: Some(true),
+        outer_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(-32000.0, -32000.0),
+            egui::vec2(160.0, 28.0),
+        )),
+        ..Default::default()
+    };
+    assert_eq!(
+        app::observed_bounds(&minimized, &mut last_normal),
+        Some(bounds(10.0, 20.0, 800.0, 600.0)),
+        "minimizing must keep the last sane normal bounds"
+    );
+
+    let maximized = egui::ViewportInfo {
+        maximized: Some(true),
+        outer_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    assert_eq!(
+        app::observed_bounds(&maximized, &mut last_normal),
+        Some(bounds(0.0, 0.0, 1600.0, 900.0))
+    );
+    assert_eq!(last_normal, Some(bounds(10.0, 20.0, 800.0, 600.0)));
+    assert_eq!(
+        app::observed_bounds(&minimized, &mut last_normal),
+        Some(bounds(10.0, 20.0, 800.0, 600.0))
     );
 }
 
@@ -644,19 +1126,6 @@ fn tool_states_and_labels_follow_the_model() {
     assert_eq!(logic::access_label(None), "");
 }
 
-#[test]
-fn preview_and_first_line_handle_unicode_safely() {
-    let text = "héllo wörld\nsecond line";
-    assert_eq!(logic::first_line(text), "héllo wörld");
-    assert_eq!(logic::preview_chars(text, 4), ("héll", true));
-    assert_eq!(logic::preview_chars("abc", 3), ("abc", false));
-    assert_eq!(logic::preview_chars("", 5), ("", false));
-    let long = "é".repeat(5000);
-    let (shown, cut) = logic::preview_chars(&long, 1200);
-    assert!(cut);
-    assert_eq!(shown.chars().count(), 1200);
-}
-
 // ---------------------------------------------------------------------------
 // State fixtures
 
@@ -667,6 +1136,7 @@ fn hello_message() -> StreamMessage {
         platform: "windows".to_owned(),
         can_pin: true,
         settings: serde_json::json!({}),
+        settings_rev: None,
         update: None,
     }))
 }
@@ -904,13 +1374,13 @@ fn collect_shape(shape: &egui::Shape, texts: &mut Vec<String>) {
     }
 }
 
-fn collect_text_positions(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+fn collect_text_positions(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
     match shape {
         egui::Shape::Text(text) => {
             // Right-aligned text lies to the left of its position, so ask the text for its place.
             out.push((
                 text.galley.text().to_owned(),
-                text.pos + text.galley.rect.center().to_vec2(),
+                text.galley.rect.translate(text.pos.to_vec2()),
             ));
         }
         egui::Shape::Vec(shapes) => {
@@ -1040,7 +1510,7 @@ fn headless_sidebar_lists_chats_and_footer() {
                     .inner_margin(egui::Margin::symmetric(8, 8)),
             )
             .show(ui, |ui| {
-                let _ = sidebar::show(ui, palette, &chats, "0.6.0", running);
+                let _ = sidebar::show(ui, palette, &chats, "0.6.0", running, Default::default());
             });
     });
     assert_has(&texts, "Harness Hub");
@@ -1065,7 +1535,7 @@ fn clicking_a_chat_name_folder_or_status_centers_on_the_chat() {
         ctx.set_theme(egui::ThemePreference::Light);
         style::apply_visuals(&ctx, palette, egui::Theme::Light);
         let mut frame = 0u32;
-        let mut run = |events: Vec<egui::Event>| -> (Option<String>, Vec<(String, egui::Pos2)>) {
+        let mut run = |events: Vec<egui::Event>| -> (Option<String>, Vec<(String, egui::Rect)>) {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1087,7 +1557,15 @@ fn clicking_a_chat_name_folder_or_status_centers_on_the_chat() {
                             .inner_margin(egui::Margin::symmetric(8, 8)),
                     )
                     .show(ui, |ui| {
-                        action = sidebar::show(ui, palette, &chats, "0.6.0", running).center_on;
+                        action = sidebar::show(
+                            ui,
+                            palette,
+                            &chats,
+                            "0.6.0",
+                            running,
+                            Default::default(),
+                        )
+                        .center_on;
                     });
             });
             let mut positions = Vec::new();
@@ -1102,7 +1580,7 @@ fn clicking_a_chat_name_folder_or_status_centers_on_the_chat() {
         let center = positions
             .iter()
             .find(|entry| entry.0.as_str() == needle)
-            .map(|entry| entry.1)
+            .map(|entry| entry.1.center())
             .unwrap_or_else(|| panic!("missing sidebar text {needle:?}"));
         let _ = run(vec![egui::Event::PointerMoved(center)]);
         let _ = run(vec![pointer_button(center, true)]);
@@ -1119,6 +1597,8 @@ fn headless_empty_state_sidebar_and_toolbar() {
     let running = state.visible().running_helpers();
     let palette = light_palette();
     let view = ToolbarView {
+        view: sidebar::View::Canvas,
+        preset: None,
         sidebar_visible: true,
         connected: true,
         status_message: None,
@@ -1135,7 +1615,7 @@ fn headless_empty_state_sidebar_and_toolbar() {
                     .inner_margin(egui::Margin::symmetric(8, 8)),
             )
             .show(ui, |ui| {
-                let _ = sidebar::show(ui, palette, &chats, "", running);
+                let _ = sidebar::show(ui, palette, &chats, "", running, Default::default());
             });
         egui::Panel::top("toolbar")
             .exact_size(toolbar::TOOLBAR_HEIGHT)
@@ -1171,7 +1651,11 @@ fn number_keys_choose_the_show_mode_when_plain() {
         time += 0.1;
         assert_eq!(actions.show, expected);
     }
-    for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::ALT] {
+    for modifiers in [
+        egui::Modifiers::CTRL,
+        egui::Modifiers::ALT,
+        egui::Modifiers::SHIFT,
+    ] {
         let actions = read_key_actions(&ctx, time, vec![key_press(egui::Key::Num1, modifiers)]);
         time += 0.1;
         assert_eq!(
@@ -1222,6 +1706,8 @@ fn number_keys_choose_the_show_mode_when_plain() {
 fn headless_toolbar_shows_connection_note_show_choice_and_controls() {
     let palette = light_palette();
     let view = ToolbarView {
+        view: sidebar::View::Canvas,
+        preset: None,
         sidebar_visible: false,
         connected: false,
         status_message: Some("Could not save setting."),
@@ -1242,10 +1728,10 @@ fn headless_toolbar_shows_connection_note_show_choice_and_controls() {
             });
     });
     assert_has(&texts, "Canvas");
-    assert_has(&texts, "Connection lost. Trying again…");
+    assert_has(&texts, "Connection lost — reconnecting…");
     assert_has(&texts, "Could not save setting.");
-    assert_has(&texts, "Task");
-    assert_has(&texts, "Active");
+    assert_has(&texts, "Current task");
+    assert_has(&texts, "Running");
     assert_has(&texts, "All");
     assert_has(&texts, "Clear finished");
     assert_has(&texts, "Auto arrange");
@@ -1448,7 +1934,7 @@ fn headless_inspector_for_a_running_helper() {
     assert_has(&texts, "Copy");
     assert_has(&texts, "STEPS (4)");
     assert_has(&texts, "Reading the file.");
-    assert_has(&texts, "Show thinking · First thought line");
+    assert_has(&texts, "▸ Thinking");
     assert_lacks(&texts, "Second thought line");
     assert_has(&texts, "read_file");
     assert_has(&texts, "running");
@@ -1488,10 +1974,9 @@ fn headless_inspector_for_a_failed_helper_with_a_very_long_answer() {
     assert_has(&texts, "First failure");
     assert_has(&texts, "the detail");
     assert_has(&texts, "ANSWER");
-    assert_has(&texts, "Show all");
+    assert_lacks(&texts, "Show all");
     assert_has(&texts, "word word");
-    // The long text is cut before the preview limit until "Show all" is clicked.
-    assert_lacks(&texts, "TAIL-MARKER");
+    assert_has(&texts, "TAIL-MARKER");
 }
 
 #[test]
@@ -1535,7 +2020,7 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 320.0));
     let mut time = 0.0;
     let mut run =
-        |shown: Option<(&Call, &str)>, events: Vec<egui::Event>| -> Vec<(String, egui::Pos2)> {
+        |shown: Option<(&Call, &str)>, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(time),
@@ -1563,12 +2048,12 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
             output.drop_without_applying_deltas();
             positions
         };
-    let show_all_y = |positions: &[(String, egui::Pos2)]| -> f32 {
+    let answer_bottom_y = |positions: &[(String, egui::Rect)]| -> f32 {
         positions
             .iter()
-            .find(|entry| entry.0.contains("Show all"))
+            .find(|entry| entry.0.contains("TAIL-MARKER"))
             // egui does not draw what is scrolled out of view; here that is always below.
-            .map_or(f32::INFINITY, |entry| entry.1.y)
+            .map_or(f32::INFINITY, |entry| entry.1.bottom())
     };
 
     // The long helper starts at the bottom.
@@ -1576,7 +2061,7 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
         let _ = run(Some((&long, "call:c2")), Vec::new());
     }
     let positions = run(Some((&long, "call:c2")), Vec::new());
-    let bottom_y = show_all_y(&positions);
+    let bottom_y = answer_bottom_y(&positions);
     assert!(
         bottom_y < screen.height(),
         "bottom should start visible: {bottom_y}"
@@ -1599,7 +2084,7 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
         let _ = run(Some((&long, "call:c2")), Vec::new());
     }
     let positions = run(Some((&long, "call:c2")), Vec::new());
-    let scrolled_y = show_all_y(&positions);
+    let scrolled_y = answer_bottom_y(&positions);
     assert!(
         scrolled_y > screen.height(),
         "scrolling up should move the bottom off screen: {scrolled_y}"
@@ -1611,7 +2096,7 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
         let _ = run(Some((&long, "call:c2")), Vec::new());
     }
     let positions = run(Some((&long, "call:c2")), Vec::new());
-    let reopened_y = show_all_y(&positions);
+    let reopened_y = answer_bottom_y(&positions);
     assert!(
         reopened_y < screen.height(),
         "reopening the same helper should show the bottom: {reopened_y}"
@@ -1628,7 +2113,7 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
         let _ = run(Some((&long, "call:c2")), Vec::new());
     }
     let positions = run(Some((&long, "call:c2")), Vec::new());
-    let reopened_y = show_all_y(&positions);
+    let reopened_y = answer_bottom_y(&positions);
     assert!(
         reopened_y < screen.height(),
         "reopening should show the bottom: {reopened_y}"
@@ -1655,7 +2140,7 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
     let marker_y = positions
         .iter()
         .find(|entry| entry.0.as_str() == "NEW TAIL MARKER")
-        .map(|entry| entry.1.y)
+        .map(|entry| entry.1.bottom())
         .expect("new tail marker");
     assert!(
         marker_y < screen.height(),
@@ -1687,7 +2172,7 @@ fn graphics_options_save_memory() {
 }
 
 #[test]
-fn the_wheel_moves_and_zooms_like_the_page() {
+fn the_wheel_settings_leave_zoom_to_the_canvas() {
     let ctx = egui::Context::default();
     style::init(&ctx);
     let (line, zoom, keyboard_zoom) = ctx.options(|options| {
@@ -1699,21 +2184,15 @@ fn the_wheel_moves_and_zooms_like_the_page() {
         )
     });
     assert_eq!(line, 100.0);
-    let expected_zoom = 1.18_f32.ln() / 100.0;
-    assert!(
-        (zoom - expected_zoom).abs() < 1e-7,
-        "expected one 100-point notch to zoom by 1.18, got speed {zoom}"
-    );
-    assert!(
-        ((zoom * 100.0).exp() - 1.18).abs() < 1e-5,
-        "one 100-point notch should give 1.18, got {}",
-        (zoom * 100.0).exp()
+    assert_eq!(
+        zoom, 0.0,
+        "the canvas applies the page's raw Ctrl/Cmd wheel factor itself"
     );
     assert!(!keyboard_zoom, "plus and minus belong to the canvas");
 }
 
 #[test]
-fn one_ctrl_wheel_notch_zooms_by_eighteen_percent() {
+fn egui_does_not_apply_its_own_ctrl_wheel_zoom() {
     let ctx = egui::Context::default();
     style::init(&ctx);
     let mut total = 1.0_f64;
@@ -1744,7 +2223,595 @@ fn one_ctrl_wheel_notch_zooms_by_eighteen_percent() {
         output.drop_without_applying_deltas();
     }
     assert!(
-        (total - 1.18).abs() < 0.002,
-        "one notch should zoom to 1.18, got {total}"
+        (total - 1.0).abs() < 1e-6,
+        "the canvas applies the wheel factor itself; egui gave {total}"
     );
+}
+
+#[test]
+fn native_focus_shortcuts_and_icon() {
+    use sidebar::Mode::*;
+    assert_eq!(Expanded.next(), Icons);
+    assert_eq!(Icons.next(), Hidden);
+    assert_eq!(Hidden.next(), Expanded);
+    let keys = egui::Context::default();
+    for (i, key) in [egui::Key::OpenBracket, egui::Key::CloseBracket]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            read_key_actions(&keys, i as f64, vec![key_press(key, egui::Modifiers::NONE)]).sibling,
+            Some(i == 1)
+        );
+    }
+    assert!(matches!(
+        hub_protocol::StreamMessage::parse_line(r#"{"type":"focus"}"#, 0.0),
+        Some(hub_protocol::StreamMessage::Focus)
+    ));
+    let ctx = egui::Context::default();
+    assert!(
+        read_key_actions(
+            &ctx,
+            0.0,
+            vec![key_press(egui::Key::Questionmark, egui::Modifiers::SHIFT)]
+        )
+        .shortcuts
+    );
+    let icon = super::window_icon();
+    assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+    assert!(
+        icon.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] == 0)
+    );
+}
+
+#[test]
+fn first_window_keeps_the_hud_on_a_short_monitor() {
+    let screen = logic::MonitorRect {
+        x: 0.,
+        y: 0.,
+        w: 1280.,
+        h: 720.,
+    };
+    let (width, height) = logic::first_inner_size(Some(&screen), 14., 38.);
+    assert!(width + 14. <= screen.w && height + 38. <= screen.h - 70.);
+    assert_eq!(
+        logic::first_inner_size(None, 0., 0.),
+        (logic::DEFAULT_WIDTH, logic::DEFAULT_HEIGHT)
+    );
+}
+
+#[test]
+fn flush_pending_bounds_before_shutdown_only_once() {
+    let mut reporter = BoundsReporter::default();
+    let first = bounds(2.0, 3.0, 900.0, 700.0);
+    let last = bounds(4.0, 5.0, 900.0, 700.0);
+    reporter.observe(Some(first), 0.0);
+    reporter.observe(Some(last), 100.0);
+    assert_eq!(reporter.flush(), Some(last));
+    assert_eq!(reporter.flush(), None);
+    assert_eq!(reporter.observe(Some(last), 1200.0), BoundsOutcome::Idle);
+    reporter.observe(Some(first), 1300.0);
+    assert_eq!(
+        reporter.observe(Some(first), 3300.0),
+        BoundsOutcome::Report(first)
+    );
+    assert_eq!(reporter.flush(), None);
+}
+
+#[test]
+fn acceptance_multi_monitor_bounds_handle_negative_coords_mixed_dpi_and_disconnected_fallback() {
+    let left = logic::monitor_rect(-1920, 0, 1920, 1080, 1.0).expect("left monitor");
+    let primary = logic::monitor_rect(0, 0, 3840, 2160, 2.0).expect("primary monitor");
+    let right = logic::monitor_rect(3840, -540, 1920, 1080, 1.5).expect("right monitor");
+    assert_eq!(
+        left,
+        MonitorRect {
+            x: -1920.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        }
+    );
+    assert_eq!(
+        primary,
+        MonitorRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        }
+    );
+    assert_eq!(
+        right,
+        MonitorRect {
+            x: 2560.0,
+            y: -360.0,
+            w: 1280.0,
+            h: 720.0,
+        }
+    );
+    let monitors = [left, primary, right];
+
+    let on_left = bounds(-1500.0, 100.0, 1180.0, 760.0);
+    assert_eq!(
+        logic::filter_bounds_for_monitors(Some(on_left), &monitors),
+        Some(on_left)
+    );
+    let straddling = bounds(-100.0, 50.0, 1180.0, 760.0);
+    assert_eq!(
+        logic::filter_bounds_for_monitors(Some(straddling), &monitors),
+        Some(straddling)
+    );
+    let on_right = bounds(2600.0, -200.0, 1000.0, 600.0);
+    assert_eq!(
+        logic::filter_bounds_for_monitors(Some(on_right), &monitors),
+        Some(on_right)
+    );
+
+    // A saved window on a disconnected monitor is dropped and the first window is centred on
+    // the primary monitor, using its logical size after mixed DPI scaling.
+    let disconnected = bounds(9000.0, 500.0, 1180.0, 760.0);
+    assert_eq!(
+        logic::filter_bounds_for_monitors(Some(disconnected), &monitors),
+        None
+    );
+    let chrome_w = 14.0;
+    let chrome_h = 38.0;
+    let (width, height) = logic::first_inner_size(Some(&primary), chrome_w, chrome_h);
+    let (width, height) = logic::limit_inner_size(width, height, 2.0, 8192);
+    let (x, y) = logic::center_in_monitor(&primary, width + chrome_w, height + chrome_h);
+    assert!(x >= primary.x && y >= primary.y);
+    assert!(x + width + chrome_w <= primary.x + primary.w + 0.001);
+    assert!(y + height + chrome_h <= primary.y + primary.h + 0.001);
+
+    // Clamping keeps the graphical surface within the 8,192-pixel limit at high DPI too.
+    for scale in [2.5, 4.0] {
+        let (width, height) = logic::limit_inner_size(2048.0, 2048.0, scale, 8192);
+        assert!(width * scale <= 8192.0 && height * scale <= 8192.0);
+    }
+}
+
+#[test]
+fn acceptance_large_transcript_renders_without_panic_or_text_truncation() {
+    let payload = "lorem ipsum dolor sit amet ".repeat(80);
+    assert!(payload.len() > 2048);
+    let mut ops = Vec::with_capacity(500);
+    for index in 0..500 {
+        let text = if index == 499 {
+            format!("{payload}TAIL-MARKER-499")
+        } else {
+            format!("{payload}item-{index}")
+        };
+        ops.push(item_op(
+            &format!("k{index}"),
+            ItemKind::Text,
+            &text,
+            None,
+            "",
+        ));
+    }
+    let state = base_state(vec![
+        session_message("s1", "claude", "Claude Code", Some("Large transcript"), 2.0),
+        change_with_items("big", "Large transcript", 1000.0, ops, None),
+    ]);
+    let call = state.visible().call("big").expect("large call").clone();
+    assert_eq!(
+        call.items.len(),
+        400,
+        "the state keeps the newest 400 items like the page"
+    );
+    assert_eq!(
+        call.items.first().map(|item| item.key.as_str()),
+        Some("k100")
+    );
+    assert_eq!(
+        call.items.last().map(|item| item.key.as_str()),
+        Some("k499")
+    );
+    let last = call.items.last().expect("last item");
+    assert!(last.text.len() > 2048);
+    assert!(last.text.ends_with("TAIL-MARKER-499"));
+
+    let palette = light_palette();
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    ctx.set_theme(egui::ThemePreference::Light);
+    style::apply_visuals(&ctx, palette, egui::Theme::Light);
+    let mut ui_state = InspectorState::default();
+    let mut texts = Vec::new();
+    let mut all_texts = Vec::new();
+    for frame in 0..4 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 1200.0),
+            )),
+            time: Some(f64::from(frame) * 0.1),
+            predicted_dt: 0.1,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let target = InspectorTarget::Helper {
+                id: "call:big",
+                call: &call,
+            };
+            let _ = inspector::panel(ui, palette, target, 10_000.0, &mut ui_state);
+        });
+        texts.clear();
+        for clipped in &output.shapes {
+            collect_shape(&clipped.shape, &mut texts);
+        }
+        all_texts.extend(texts.iter().cloned());
+        output.drop_without_applying_deltas();
+    }
+    assert_has(&all_texts, "STEPS (400)");
+    assert_has(&texts, "TAIL-MARKER-499");
+    assert_lacks(&texts, "Show all");
+    assert_lacks(&texts, "Show less");
+}
+
+// ---------------------------------------------------------------------------
+// Audit fixes
+
+fn app_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    ctx.set_theme(egui::ThemePreference::Light);
+    let palette = style::palette_for(egui::Theme::Light);
+    style::apply_visuals(&ctx, palette, egui::Theme::Light);
+    ctx
+}
+
+fn run_app_frame(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 700.0),
+        )),
+        time: Some(time),
+        predicted_dt: 0.1,
+        events,
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| app.test_frame(ui))
+}
+
+fn ui_test_app() -> app::ShellApp {
+    let (handle, _commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Fix the bug"), 2.0),
+    );
+    send_message(
+        &mut app,
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    app
+}
+
+#[test]
+fn shortcuts_dialog_takes_focus_and_blocks_node_keys() {
+    let mut app = ui_test_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+
+    app.test_focus_node("call:c1");
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+    let node_focus = ctx.memory(|memory| memory.focused()).expect("node focus");
+    let before = app.test_node_rect("call:c1").expect("node rect");
+
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Questionmark, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    assert!(app.test_shortcuts_open());
+    assert_ne!(
+        ctx.memory(|memory| memory.focused()),
+        Some(node_focus),
+        "the dialog must take focus from the node"
+    );
+
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_node_rect("call:c1"), Some(before));
+    assert_eq!(app.test_selected(), None);
+
+    if app.test_shortcuts_open() {
+        run_app_frame(
+            &mut app,
+            &ctx,
+            time,
+            vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        )
+        .drop_without_applying_deltas();
+    }
+    assert!(!app.test_shortcuts_open());
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(node_focus));
+}
+
+#[test]
+fn escape_in_empty_search_closes_inspector_and_selection() {
+    let mut app = ui_test_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+
+    app.test_select("call:c1");
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_selected(), Some("call:c1"));
+
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Slash, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app.test_selected(), None);
+}
+
+#[test]
+fn settings_answer_applies_settings_without_undoing_newer_choice() {
+    let mut app = ui_test_app();
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(
+            r#"{"type":"hello","version":"1","settings":{"theme":"light","show":"task"},"settingsRev":3}"#,
+            0.0,
+        )
+        .expect("hello message"),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    app.handle_event(ClientEvent::Disconnected { retry_in_ms: 1000 }, 0.0);
+
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 1,
+            rev: Some(4),
+            settings: Some(serde_json::json!({ "theme": "dark", "show": "task" })),
+        },
+        0.0,
+    );
+    assert_eq!(app.test_settings().theme, hub_protocol::Theme::Dark);
+
+    // A delayed older answer is ignored by the revision guard.
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 2,
+            rev: Some(2),
+            settings: Some(serde_json::json!({ "theme": "light", "show": "task" })),
+        },
+        0.0,
+    );
+    assert_eq!(app.test_settings().theme, hub_protocol::Theme::Dark);
+
+    app.choose_show(ShowMode::All);
+    app.choose_show(ShowMode::Task);
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 1,
+            rev: Some(5),
+            settings: Some(serde_json::json!({ "show": "all" })),
+        },
+        0.0,
+    );
+    assert_eq!(
+        app.shown_mode(),
+        ShowMode::Task,
+        "an older answer must not undo the newer Show choice"
+    );
+    app.handle_event(
+        ClientEvent::SettingSaved {
+            id: 2,
+            rev: Some(6),
+            settings: Some(serde_json::json!({ "show": "task" })),
+        },
+        0.0,
+    );
+    assert_eq!(app.shown_mode(), ShowMode::Task);
+}
+
+#[test]
+fn changelog_page_shows_the_load_error_next_to_retry() {
+    let mut app = ui_test_app();
+    let ctx = app_context();
+    app.test_navigate(sidebar::View::Changelog);
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Changelog,
+            result: Err("Harness Hub answered HTTP 500.".to_owned()),
+        },
+        0.0,
+    );
+    let output = run_app_frame(&mut app, &ctx, 0.0, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert_has(
+        &texts,
+        "Could not load changelog: Harness Hub answered HTTP 500.",
+    );
+    assert_has(&texts, "Retry loading changelog");
+}
+
+#[test]
+fn icons_sidebar_hides_chats_and_open_harnesses() {
+    let state = view_model_state();
+    let chats = state.visible().chats(10_000.0);
+    let open = vec!["claude".to_owned()];
+    let palette = light_palette();
+    let texts = render(900.0, 600.0, |ui| {
+        egui::Panel::left("sidebar")
+            .exact_size(54.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface_subtle)
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
+            .show(ui, |ui| {
+                let _ = sidebar::show(
+                    ui,
+                    palette,
+                    &chats,
+                    "0.6.0",
+                    1,
+                    sidebar::Navigation {
+                        mode: sidebar::Mode::Icons,
+                        open: Some(&open),
+                        ..Default::default()
+                    },
+                );
+            });
+    });
+    assert_has(&texts, "▦");
+    assert_lacks(&texts, "Claude Code");
+    assert_lacks(&texts, "No chats yet");
+    assert_lacks(&texts, "Open:");
+}
+
+#[test]
+fn toolbar_fits_at_the_minimum_window_width() {
+    let palette = light_palette();
+    let view = ToolbarView {
+        view: sidebar::View::Canvas,
+        preset: Some(hub_protocol::PresetId::High),
+        sidebar_visible: true,
+        connected: false,
+        status_message: Some("Could not save setting."),
+        show: ShowMode::Task,
+        zoom_percent: 115,
+    };
+    for width in [244.0, 406.0, 480.0] {
+        let ctx = egui::Context::default();
+        style::init(&ctx);
+        ctx.set_theme(egui::ThemePreference::Light);
+        style::apply_visuals(&ctx, palette, egui::Theme::Light);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 200.0),
+            )),
+            time: Some(0.0),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            egui::Panel::top("toolbar")
+                .exact_size(toolbar::TOOLBAR_HEIGHT)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.surface)
+                        .inner_margin(egui::Margin::symmetric(10, 0)),
+                )
+                .show(ui, |ui| {
+                    let _ = toolbar::show(ui, palette, &view);
+                });
+        });
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        for (text, rect) in positions {
+            assert!(
+                rect.left() >= -0.5 && rect.right() <= width + 0.5,
+                "toolbar width {width}: {text:?} at {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn close_request_hides_the_window_and_queues_bounds() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    let ctx = app_context();
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            outer_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(10.0, 20.0),
+                egui::vec2(900.0, 700.0),
+            )),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    let input = egui::RawInput {
+        viewports,
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        )),
+        time: Some(0.0),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| app.test_tick(ui.ctx()));
+    let commands_for_viewport = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    assert!(
+        commands_for_viewport.contains(&egui::ViewportCommand::Visible(false)),
+        "close request must hide the window first: {commands_for_viewport:?}"
+    );
+    let mut reported = None;
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::ReportBounds(bounds) = command {
+            reported = Some(bounds);
+        }
+    }
+    assert_eq!(reported, Some(bounds(10.0, 20.0, 900.0, 700.0)));
 }

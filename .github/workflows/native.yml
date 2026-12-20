@@ -1,0 +1,86 @@
+# Builds the native search addon and the Harness Hub window for every platform.
+# Manager checks and Release launchers both call it, so a release ships what CI tested.
+name: Native builds
+on:
+  workflow_call:
+    inputs:
+      checks:
+        description: Also run the Rust format, lint and test checks, with a build cache
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  RUST_VERSION: "1.100.1"
+  # The oldest macOS that the private Node.js supports.
+  MACOSX_DEPLOYMENT_TARGET: "13.5"
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win32-x64
+          - os: windows-11-arm
+            target: win32-arm64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: macos-15-intel
+            target: darwin-x64
+          # glibc 2.28, the oldest that the private Node.js supports. Pinned by digest, because
+          # whatever runs here ends up in a release. Tag 2026.12.19-1 of both images.
+          - os: ubuntu-latest
+            target: linux-x64
+            container: quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install the build script's packages
+        run: npm ci --ignore-scripts
+      - name: Install Rust
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+            export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          fi
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      # Releases always build from scratch, so nothing cached by another run can get into them.
+      - if: inputs.checks
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: rust-${{ matrix.target }}-${{ env.RUST_VERSION }}-${{ hashFiles('rust/Cargo.lock') }}
+      - if: inputs.checks
+        name: Check the Rust code
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+      - name: Build the native files
+        run: node bin/build-native.js --out native-bundle
+      - name: Try the native files
+        run: node rust/dev/check-bundle.mjs native-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: native-bundle
+          if-no-files-found: error

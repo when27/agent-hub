@@ -4,9 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { parse as parseToml } from "smol-toml";
+import {
+  nativeBundleFilename,
+  nativeSearchFilename,
+  nativeTarget,
+  nativeUiFilename,
+} from "../src/native-files.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const isWindows = process.platform === "win32";
@@ -118,6 +124,15 @@ function cleanEnvironment(home, workDir, options) {
   }
   if (process.env.AGENT_HUB_NODE_ARCHIVE) {
     env.AGENT_HUB_NODE_ARCHIVE = process.env.AGENT_HUB_NODE_ARCHIVE;
+  }
+  const nativeBundleName = nativeBundleFilename(process.platform, process.arch);
+  const localNativeArchive = nativeBundleName
+    ? join(options?.dist ?? join(root, "dist"), nativeBundleName)
+    : null;
+  if (localNativeArchive && fs.existsSync(localNativeArchive)) {
+    env.AGENT_HUB_NATIVE_ARCHIVE = resolve(localNativeArchive);
+  } else if (process.env.AGENT_HUB_NATIVE_ARCHIVE) {
+    env.AGENT_HUB_NATIVE_ARCHIVE = process.env.AGENT_HUB_NATIVE_ARCHIVE;
   }
   env.AGENT_HUB_WINDOW = "0";
   if (options?.powershell) {
@@ -404,6 +419,67 @@ async function runFresh(options) {
     return "version " + manifest.version;
   });
 
+  await check("native files are installed and used", () => {
+    const pinsPath = join(appDir, "packaging", "native-bundles.json");
+    const target = nativeTarget(process.platform, process.arch);
+    const pins = fs.existsSync(pinsPath) ? readJson(pinsPath) : null;
+    const pinned = pins && target ? pins.bundles?.[target] : null;
+    if (!pinned) {
+      assert.equal(fs.existsSync(join(appDir, "native")), false, "native folder exists without native pins");
+      return "no native files in this build";
+    }
+    const version = readJson(join(appDir, "package.json")).version;
+    assert.equal(pins.version, version, "native pins version differs from package.json");
+    const versionDir = join(appDir, "native", version);
+    const recordPath = join(versionDir, "bundle.json");
+    assert.ok(fs.existsSync(recordPath), "missing " + recordPath);
+    const record = readJson(recordPath);
+    assert.equal(record.schema, 1, "unexpected native bundle.json schema");
+    assert.equal(record.version, version, "native bundle.json version differs from package.json");
+    assert.equal(record.sha256, pinned.sha256, "native bundle.json sha256 differs from pins");
+    assert.deepEqual(record.skipped, [], "native bundle skipped a program: " + JSON.stringify(record.skipped));
+    assert.ok(record.files && typeof record.files === "object" && !Array.isArray(record.files),
+      "native bundle.json has no files");
+    const addonName = nativeSearchFilename(process.platform, process.arch);
+    const windowName = nativeUiFilename(process.platform);
+    for (const name of [addonName, windowName]) {
+      assert.ok(Object.hasOwn(record.files, name), "native bundle.json does not list " + name);
+      assert.ok(fs.existsSync(join(versionDir, name)), "missing installed native file " + name);
+    }
+    const searchUrl = pathToFileURL(join(appDir, "src", "native-search.js")).href;
+    const probe = runToFiles(
+      workDir,
+      privateNode,
+      [
+        "--input-type=module",
+        "--eval",
+        `const { loadNativeSearch } = await import(${JSON.stringify(searchUrl)}); if (!loadNativeSearch()) process.exit(1);`,
+      ],
+      { cwd: appDir, env, timeout: 60000 },
+    );
+    assert.equal(
+      probe.status,
+      0,
+      "private Node could not load the native search addon: " + (probe.stderr || probe.stdout),
+    );
+    const windowResult = runToFiles(workDir, join(versionDir, windowName), ["--version"], {
+      cwd: home,
+      env,
+      timeout: 60000,
+    });
+    assert.equal(
+      windowResult.status,
+      0,
+      windowName + " --version failed: " + (windowResult.stderr || windowResult.stdout),
+    );
+    const windowOutput = windowResult.stdout + windowResult.stderr;
+    assert.ok(
+      windowOutput.includes(version),
+      windowName + " --version did not report " + version + ": " + windowOutput,
+    );
+    return "search addon loaded; window version " + version;
+  });
+
   let codexServer = null;
   await check("Codex and Claude registrations and hooks are written", () => {
     assert.ok(privateNode, "private Node path is known");
@@ -615,6 +691,7 @@ async function runFresh(options) {
   await check("running the launcher again changes nothing", () => {
     const watched = [
       join(base, "app"),
+      join(appDir, "native"),
       join(base, "bin"),
       join(home, ".codex"),
       join(home, ".claude"),

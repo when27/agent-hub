@@ -7,9 +7,57 @@ use eframe::egui::{Align, CornerRadius, Layout, RichText, ScrollArea, Sense, UiB
 
 pub const SIDEBAR_WIDTH: f32 = 236.0;
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Expanded,
+    Icons,
+    Hidden,
+}
+impl Mode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Expanded => Self::Icons,
+            Self::Icons => Self::Hidden,
+            Self::Hidden => Self::Expanded,
+        }
+    }
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Canvas,
+    Presets,
+    Changelog,
+    Settings,
+}
+impl View {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Canvas => "Canvas",
+            Self::Presets => "Presets & Pipeline",
+            Self::Changelog => "Changelog",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Navigation<'a> {
+    pub mode: Mode,
+    pub view: View,
+    pub open: Option<&'a [String]>,
+    pub update: Option<&'a hub_protocol::UpdateStatus>,
+    pub busy: Option<&'a str>,
+    pub active_chat: Option<&'a str>,
+}
+
 #[derive(Debug, Default)]
 pub struct SidebarAction {
     pub toggle: bool,
+    pub view: Option<View>,
+    pub update: bool,
     pub center_on: Option<String>,
 }
 
@@ -19,58 +67,111 @@ pub fn show(
     chats: &[Chat],
     version: &str,
     helpers_running: usize,
+    nav: Navigation<'_>,
 ) -> SidebarAction {
     let mut action = SidebarAction::default();
 
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new("Harness Hub")
-                    .size(13.0)
-                    .strong()
-                    .color(palette.fg),
-            )
-            .selectable(false),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("Hide").size(11.0)))
-                .on_hover_text("Toggle sidebar (Ctrl+B)")
-                .clicked()
-            {
-                action.toggle = true;
-            }
-        });
-    });
-    ui.separator();
-
-    let footer_height = 52.0;
-    let list_height = (ui.available_height() - footer_height).max(32.0);
-    ScrollArea::vertical()
-        .id_salt("sidebar_chats")
-        .auto_shrink([false, false])
-        .max_height(list_height)
-        .show(ui, |ui| {
-            if chats.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("No chats yet")
-                            .size(12.0)
-                            .color(palette.fg_faint),
-                    )
-                    .wrap()
-                    .selectable(false),
-                );
-            }
-            for chat in chats {
-                if chat_item(ui, palette, chat).clicked() {
-                    action.center_on = Some(chat.key.clone());
+    let icons = nav.mode == Mode::Icons;
+    if icons {
+        action.toggle = ui
+            .button("«")
+            .on_hover_text("Hide sidebar (Ctrl+B)")
+            .clicked();
+    } else {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Harness Hub")
+                        .size(13.0)
+                        .strong()
+                        .color(palette.fg),
+                )
+                .selectable(false),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("Fold").size(11.0)))
+                    .on_hover_text("Toggle sidebar (Ctrl+B)")
+                    .clicked()
+                {
+                    action.toggle = true;
                 }
-                ui.add_space(2.0);
-            }
+            });
         });
+    }
+    ui.separator();
+    for (view, icon) in [
+        (View::Canvas, "▦"),
+        (View::Presets, "≡"),
+        (View::Changelog, "☷"),
+        (View::Settings, "⚙"),
+    ] {
+        if ui
+            .selectable_label(nav.view == view, if icons { icon } else { view.title() })
+            .on_hover_text(view.title())
+            .clicked()
+        {
+            action.view = Some(view);
+        }
+    }
+    ui.separator();
+    let update = nav.update.filter(|status| status.available);
+    let footer_height = 52.0
+        + if nav.open.is_some() { 32.0 } else { 0.0 }
+        + if update.is_some() { 32.0 } else { 0.0 };
+    let list_height = (ui.available_height() - footer_height).max(32.0);
+    if !icons {
+        ScrollArea::vertical()
+            .id_salt("sidebar_chats")
+            .auto_shrink([false, false])
+            .max_height(list_height)
+            .show(ui, |ui| {
+                if chats.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("No chats yet")
+                                .size(12.0)
+                                .color(palette.fg_faint),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                }
+                for chat in chats {
+                    let active = nav.active_chat == Some(chat.key.as_str());
+                    if chat_item(ui, palette, chat, active).clicked() {
+                        action.center_on = Some(chat.key.clone());
+                    }
+                    ui.add_space(2.0);
+                }
+            });
+    }
 
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        if let Some(status) = update {
+            let updating = nav.busy == Some("update");
+            let label = super::settings::update_button_label(status, updating);
+            let disabled = updating || nav.busy == Some("restart");
+            let button = egui::Button::new(if icons { "↑" } else { &label })
+                .fill(ui.visuals().selection.bg_fill);
+            action.update = ui
+                .add_enabled(!disabled, button)
+                .on_hover_text(label)
+                .clicked();
+        }
+        if !icons && let Some(open) = nav.open {
+            let names = open
+                .iter()
+                .map(|h| hub_protocol::harness_label(h))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let text = format!("Open: {}", if names.is_empty() { "None" } else { &names });
+            ui.add(egui::Label::new(text.clone()).truncate())
+                .on_hover_text(text);
+        }
+        if icons {
+            return;
+        }
         ui.add_space(3.0);
         let version_text = if version.is_empty() {
             "v—".to_owned()
@@ -100,10 +201,19 @@ pub fn show(
     action
 }
 
-fn chat_item(ui: &mut egui::Ui, palette: &Palette, chat: &Chat) -> egui::Response {
+fn chat_item(ui: &mut egui::Ui, palette: &Palette, chat: &Chat, active: bool) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
-    if response.hovered() {
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), palette.surface);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            egui::Stroke::new(1.0, palette.border),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(4), palette.surface_hover);
     }
@@ -135,6 +245,7 @@ fn chat_item(ui: &mut egui::Ui, palette: &Palette, chat: &Chat) -> egui::Respons
                 .color(palette.fg),
             name_width,
             14.0,
+            false,
         );
         if chat.running > 0 {
             ui.add(
@@ -161,6 +272,7 @@ fn chat_item(ui: &mut egui::Ui, palette: &Palette, chat: &Chat) -> egui::Respons
                 .color(palette.fg_faint),
             folder_width,
             14.0,
+            false,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(

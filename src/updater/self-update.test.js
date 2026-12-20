@@ -11,6 +11,7 @@ import { checkRelease } from "./source.js";
 import { payloadId } from "./payload.js";
 import { root } from "./platform.js";
 import {
+  downloadVerified,
   downloadReleasePayload,
   findReleaseAsset,
   releasePackageUrl,
@@ -295,6 +296,80 @@ test("release downloads fail closed on integrity, version, transport and archive
       fetch: async () => response(200, payloadBytes),
     }),
     /cannot be verified/,
+  );
+});
+
+test("downloadVerified applies the same checks with a fitting label", async () => {
+  const bytes = Buffer.from("verified bundle bytes");
+  const digest = hash(bytes);
+  const url = "https://github.com/when27/agent-hub/releases/download/v0.2.0/native.tar.gz";
+  const calls = [];
+  const ok = await downloadVerified({
+    url,
+    sha256: digest,
+    maxBytes: 1024,
+    label: "Test bundle",
+    fetch: async (target, options) => {
+      calls.push({ target, options });
+      return {
+        status: 200,
+        ok: true,
+        url: target,
+        headers: { get: () => null },
+        body: [bytes],
+      };
+    },
+  });
+  assert.ok(ok.equals(bytes));
+  assert.equal(calls[0].target, url);
+  assert.equal(calls[0].options.headers["User-Agent"], "agent-hub");
+  assert.ok(calls[0].options.signal instanceof AbortSignal);
+
+  const response = (overrides = {}) => ({
+    status: 200,
+    ok: true,
+    url,
+    headers: { get: () => null },
+    body: [bytes],
+    ...overrides,
+  });
+  const rejectWith = async (options, pattern) => {
+    await assert.rejects(
+      downloadVerified({ url, sha256: digest, maxBytes: 1024, label: "Test bundle", ...options }),
+      pattern,
+    );
+  };
+  await rejectWith({ fetch: async () => { throw new Error("offline"); } }, /Cannot download the Test bundle\. Check the internet connection\./);
+  await rejectWith({ fetch: null }, /Cannot download the Test bundle\. Check the internet connection\./);
+  await rejectWith({ fetch: async () => response({ status: 404, ok: false }) }, /Cannot download the Test bundle \(GitHub answered 404\)\./);
+  await rejectWith({ fetch: async () => response({ url: "http://evil.example/native.tar.gz" }) }, /Test bundle was not downloaded over HTTPS/);
+  await rejectWith(
+    { fetch: async () => response({ headers: { get: () => "9999" } }) },
+    /The Test bundle package is unreasonably large\. Nothing was changed\./,
+  );
+  await rejectWith(
+    { fetch: async () => response({ body: [bytes, Buffer.from("extra")] }), maxBytes: bytes.length + 1 },
+    /The Test bundle package is empty or unreasonably large\. Nothing was changed\./,
+  );
+  await rejectWith(
+    { fetch: async () => response({ body: [] }) },
+    /The Test bundle package is empty or unreasonably large\. Nothing was changed\./,
+  );
+  await rejectWith(
+    { sha256: "0".repeat(64), fetch: async () => response() },
+    /The Test bundle package failed its integrity check\. Nothing was changed\./,
+  );
+  await rejectWith(
+    { sha256: "bad", fetch: async () => response() },
+    /The Test bundle package cannot be verified\. Nothing was changed\./,
+  );
+  await rejectWith(
+    { fetch: async () => ({ status: "bad" }) },
+    /Cannot download the Test bundle\. GitHub returned an unexpected response\./,
+  );
+  await rejectWith(
+    { fetch: async () => response({ body: (function* () { throw new Error("reset"); })() }) },
+    /Cannot download the Test bundle\. Check the internet connection\./,
   );
 });
 

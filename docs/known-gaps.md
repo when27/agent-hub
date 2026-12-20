@@ -15,13 +15,21 @@ Things Agent Hub does not do, or that nobody has tested yet.
 - **Your own agent.** The edit lock covers hub calls only, not the agent you chat with editing the same folder.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).
-- **Harness Hub.** Tested with a real window on Windows 11 and Microsoft Edge only. On macOS and Linux the window may take
+- **Harness Hub browser renderer.** Tested with a real window on Windows 11 and Microsoft Edge only. On macOS and Linux the window may take
   the keyboard focus when it opens and cannot stay on top. On Windows it opens above your other windows without taking
   the focus, but when a program in front of it closes, Windows may make it the active window. A key that a helper's
   stream splits over two pieces is not masked. Apps that still run an older hub do not show their chats and calls until
   you restart them. Calls from Antigravity, and from any app whose chat the hub cannot identify, go to the most fitting
   chat of that app, which can be the wrong one when several work at once. If the window's process is killed, its
   temporary browser profile in `run/harness-hub` stays until the next window opens.
+- **Native files.** The window program has been used on one Windows 11 x64 computer only. The macOS, Linux and Windows
+  arm64 programs are built and started by automatic checks, but nobody has used them by hand yet. They are not signed
+  with a paid certificate. Windows 11 Smart App Control may block them; the hub then uses the browser window and the
+  JavaScript search. They need glibc 2.28 or newer on Linux and macOS 13.5 or newer. Startup speed and memory use of the
+  window vary with the graphics driver.
+- **Native search speed.** A first index of this repository is about three times as fast as with JavaScript. Parsing and
+  writing to the database take most of the remaining time. Files with syntax errors can give slightly different symbols
+  with and without the addon.
 - **Foreign MCP servers.** Read-only cannot stop MCP servers configured inside Codex or DeepSeek from writing.
   Antigravity runs in Turbo mode (`toolPermission: "always-proceed"`), so tools not denied by the hub's settings
   proceed without approval, including other MCP servers; its read-only deny rules cover file writes and shell

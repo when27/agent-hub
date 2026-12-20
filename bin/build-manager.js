@@ -1,21 +1,41 @@
 import fs from "node:fs";
 import os from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { root, hash } from "../src/updater/platform.js";
 import { buildPayload, encodePayload, payloadFileName } from "../src/updater/payload.js";
+import {
+  NATIVE_BUNDLES_PATH,
+  NATIVE_LICENSES_NAME,
+  NATIVE_TARGETS,
+  nativeBundleFilename,
+  nativeSearchFilename,
+  nativeUiFilename,
+} from "../src/native-files.js";
+import { buildTar, readFlatTar } from "../src/updater/tar.js";
 
 // Tests build into their own empty folder; only dist/ itself is ever cleared.
-const cliArgs = process.argv.slice(2);
-let customOut;
-if (cliArgs.length === 0) {
-  customOut = undefined;
-} else if (cliArgs.length === 2 && cliArgs[0] === "--out" && cliArgs[1]) {
-  customOut = cliArgs[1];
-} else {
-  throw new Error("Usage: node bin/build-manager.js [--out DIR]");
+const USAGE = "Usage: node bin/build-manager.js [--out DIR] [--native DIR]";
+
+function parseArguments(argv) {
+  let customOut;
+  let nativeDir;
+  const seen = new Set();
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    if (argument !== "--out" && argument !== "--native") throw new Error(USAGE);
+    if (seen.has(argument) || index + 1 >= argv.length) throw new Error(USAGE);
+    seen.add(argument);
+    const value = argv[++index];
+    if (!value || value.startsWith("--")) throw new Error(USAGE);
+    if (argument === "--out") customOut = value;
+    else nativeDir = value;
+  }
+  return { customOut, nativeDir };
 }
+
+const { customOut, nativeDir } = parseArguments(process.argv.slice(2));
 const out = customOut ? resolve(customOut) : join(root, "dist");
 if (customOut && fs.existsSync(out) && fs.readdirSync(out).length)
   throw new Error("The --out folder must be empty.");
@@ -29,6 +49,102 @@ const releaseNames = [
   "AgentHub-Windows.tar.gz",
   "install.ps1",
 ];
+
+function compareStrings(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function splitTarget(target) {
+  const index = target.lastIndexOf("-");
+  if (index <= 0) throw new Error("Invalid native target: " + target);
+  return { platform: target.slice(0, index), arch: target.slice(index + 1) };
+}
+
+const targetByBundleName = new Map(
+  NATIVE_TARGETS.map((target) => {
+    const { platform, arch } = splitTarget(target);
+    return [nativeBundleFilename(platform, arch), target];
+  }),
+);
+
+function loadNativeBundles(directory) {
+  let info;
+  try {
+    info = fs.lstatSync(directory);
+  } catch (error) {
+    throw new Error("Cannot read the --native folder " + directory + ": " + error.message);
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error("The --native path is not a regular folder: " + directory);
+  }
+  const bundles = [];
+  for (const name of fs.readdirSync(directory).sort(compareStrings)) {
+    if (!name.startsWith("agent-hub-native-")) continue;
+    const target = targetByBundleName.get(name);
+    if (!target) {
+      throw new Error(
+        "Unknown native bundle " +
+          name +
+          ". Expected agent-hub-native-<target>.tar.gz for " +
+          NATIVE_TARGETS.join(", ") +
+          ".",
+      );
+    }
+    const full = join(directory, name);
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error("Native bundle is not a regular file: " + name);
+    }
+    const bytes = fs.readFileSync(full);
+    const { platform, arch } = splitTarget(target);
+    const expected = [
+      nativeSearchFilename(platform, arch),
+      nativeUiFilename(platform),
+      NATIVE_LICENSES_NAME,
+    ];
+    let archive;
+    try {
+      archive = gunzipSync(bytes);
+    } catch (error) {
+      throw new Error("Native bundle " + name + " is damaged: " + error.message);
+    }
+    let files;
+    try {
+      files = readFlatTar(archive, expected);
+    } catch (error) {
+      throw new Error("Native bundle " + name + " is invalid: " + error.message);
+    }
+    for (const entry of expected) {
+      if (!files.has(entry)) throw new Error("Native bundle " + name + " is missing " + entry + ".");
+    }
+    bundles.push({
+      target,
+      file: name,
+      bytes,
+      sha256: hash(bytes),
+      size: bytes.length,
+    });
+  }
+  if (bundles.length === 0) {
+    throw new Error("No agent-hub-native-<target>.tar.gz bundles were found in " + directory + ".");
+  }
+  bundles.sort((a, b) => compareStrings(a.target, b.target));
+  return bundles;
+}
+
+function nativePinsBytes(bundles, version) {
+  const bundlesByTarget = {};
+  for (const bundle of bundles) {
+    bundlesByTarget[bundle.target] = {
+      file: bundle.file,
+      sha256: bundle.sha256,
+      size: bundle.size,
+    };
+  }
+  return Buffer.from(JSON.stringify({ version, bundles: bundlesByTarget }, null, 2) + "\n", "utf8");
+}
+
+const nativeBundles = nativeDir ? loadNativeBundles(resolve(nativeDir)) : [];
 
 function readTextLf(file) {
   return fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n");
@@ -74,73 +190,6 @@ function collectTarEntries(folder) {
   };
   walk(folder, "");
   return entries;
-}
-
-function writeHeaderField(header, offset, length, value) {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.length > length) throw new Error("Tar header field is too long.");
-  bytes.copy(header, offset);
-}
-
-function writeOctalField(header, offset, length, value) {
-  const text = value.toString(8).padStart(length - 1, "0").slice(-(length - 1));
-  header.write(text + "\0", offset, length, "ascii");
-}
-
-function tarHeader(entry, mtime) {
-  const header = Buffer.alloc(512, 0);
-  const fullName = entry.name;
-  let name = fullName;
-  let prefix = "";
-  if (Buffer.byteLength(fullName, "utf8") > 100) {
-    let split = -1;
-    for (let index = fullName.length - 1; index > 0; index--) {
-      if (fullName[index] !== "/") continue;
-      const candidatePrefix = fullName.slice(0, index);
-      const candidateName = fullName.slice(index + 1);
-      if (
-        Buffer.byteLength(candidatePrefix, "utf8") <= 155 &&
-        Buffer.byteLength(candidateName, "utf8") <= 100
-      ) {
-        split = index;
-        break;
-      }
-    }
-    if (split < 0) throw new Error("Tar path is too long: " + fullName);
-    prefix = fullName.slice(0, split);
-    name = fullName.slice(split + 1);
-  }
-  writeHeaderField(header, 0, 100, name);
-  writeOctalField(header, 100, 8, entry.mode);
-  writeOctalField(header, 108, 8, 0);
-  writeOctalField(header, 116, 8, 0);
-  writeOctalField(header, 124, 12, entry.data.length);
-  writeOctalField(header, 136, 12, mtime);
-  header.fill(0x20, 148, 156);
-  header.write(entry.type, 156, 1, "ascii");
-  writeHeaderField(header, 257, 6, "ustar\0");
-  writeHeaderField(header, 263, 2, "00");
-  if (prefix) writeHeaderField(header, 345, 155, prefix);
-  let checksum = 0;
-  for (let index = 0; index < 512; index++) checksum += header[index];
-  const checksumText = checksum.toString(8).padStart(6, "0").slice(-6) + "\0 ";
-  header.write(checksumText, 148, 8, "ascii");
-  return header;
-}
-
-function buildTar(entries) {
-  const mtime = Math.floor(Date.now() / 1000);
-  const chunks = [];
-  for (const entry of entries) {
-    chunks.push(tarHeader(entry, mtime));
-    if (entry.data.length > 0) {
-      chunks.push(entry.data);
-      const remainder = entry.data.length % 512;
-      if (remainder !== 0) chunks.push(Buffer.alloc(512 - remainder));
-    }
-  }
-  chunks.push(Buffer.alloc(1024));
-  return Buffer.concat(chunks);
 }
 
 function buildWindowsExe(staging, runtimeJson, payloadBytes, bootstrapText) {
@@ -214,11 +263,17 @@ const staging = fs.mkdtempSync(join(os.tmpdir(), "agent-hub-build-"));
 try {
   const manifest = JSON.parse(readTextLf(join(root, "package.json")));
   if (manifest.name !== "agent-hub") throw new Error("Expected an agent-hub checkout.");
-  const payload = buildPayload(root);
+  const payload = buildPayload(
+    root,
+    nativeBundles.length > 0
+      ? { extraFiles: [{ path: NATIVE_BUNDLES_PATH, bytes: nativePinsBytes(nativeBundles, manifest.version) }] }
+      : undefined,
+  );
   if (!payload.files.some((file) => file.path === "packaging/bootstrap.mjs"))
     throw new Error("The Agent Hub payload must include packaging/bootstrap.mjs for self-update.");
   const payloadBytes = encodePayload(payload);
   writeBinary(join(out, payloadFileName), payloadBytes);
+  for (const bundle of nativeBundles) writeBinary(join(out, bundle.file), bundle.bytes);
   const launchText = readTextLf(join(src, "launch.sh"));
   const bootstrapText = readTextLf(join(src, "bootstrap.mjs"));
   const runtimeJsonText = readTextLf(join(src, "node-runtime.json"));
@@ -300,7 +355,9 @@ try {
     });
   }
 
-  const built = releaseNames.filter((name) => fs.existsSync(join(out, name)));
+  const built = [...releaseNames, ...nativeBundles.map((bundle) => bundle.file)].filter((name) =>
+    fs.existsSync(join(out, name)),
+  );
   fs.writeFileSync(
     join(out, "checksums.txt"),
     built.map((name) => hash(fs.readFileSync(join(out, name))) + "  " + name + "\n").join(""),

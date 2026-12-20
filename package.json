@@ -17,6 +17,7 @@
     "window": "node bin/harness-hub.js",
     "manager": "node bin/updater.js",
     "build:manager": "node bin/build-manager.js",
+    "build:native": "node bin/build-native.js",
     "check:launcher": "node bin/check-launcher.js",
     "check:fresh": "node bin/check-fresh-install.js",
     "test": "node --test",

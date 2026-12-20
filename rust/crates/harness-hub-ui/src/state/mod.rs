@@ -179,6 +179,8 @@ pub struct HubState {
     pub closed: bool,
     pub update: Option<UpdateStatus>,
     pub settings: HubSettings,
+    /// Latest settings revision the server reported (`settingsRev`), when it sends one.
+    pub settings_rev: Option<u64>,
     /// `None` means the server does not know.
     pub open_harnesses: Option<Vec<String>>,
     /// In the order they arrived, like a JavaScript `Map`: replacing keeps the place.
@@ -201,6 +203,8 @@ impl HubState {
                 if let Some(update) = hello.update {
                     self.update = update;
                 }
+                // Always adopt it: a server restart can reset its revision counter to zero.
+                self.settings_rev = hello.settings_rev;
                 let _ = self.settings.merge(&hello.settings);
                 // Every chat and call follows: what is not sent again no longer exists.
                 self.sessions.clear();
@@ -258,7 +262,20 @@ impl HubState {
                     kind: AppliedKind::Drop,
                 }
             }
-            StreamMessage::Settings(settings) => {
+            StreamMessage::Settings { settings, rev } => {
+                if let (Some(incoming), Some(applied)) = (rev, self.settings_rev)
+                    && incoming < applied
+                {
+                    // A delayed broadcast from before what we already applied must not
+                    // overwrite newer settings.
+                    return Applied {
+                        changed: false,
+                        kind: AppliedKind::Settings,
+                    };
+                }
+                if rev.is_some() {
+                    self.settings_rev = rev;
+                }
                 let changed = self.settings.merge(&settings);
                 Applied {
                     changed,
@@ -273,7 +290,7 @@ impl HubState {
                     kind: AppliedKind::Update,
                 }
             }
-            StreamMessage::Ping => Applied {
+            StreamMessage::Ping | StreamMessage::Focus => Applied {
                 changed: false,
                 kind: AppliedKind::Ping,
             },
@@ -308,7 +325,12 @@ impl HubState {
     }
 
     pub fn chats(&self, now_ms: f64) -> Vec<Chat> {
-        let (sessions, _, calls_by_session) = self.build_trees(ShowMode::All, now_ms);
+        self.snapshot(ShowMode::All, now_ms).0
+    }
+
+    /// Derive sidebar counts from all calls, even when the canvas hides some helpers.
+    pub fn snapshot(&self, show: ShowMode, now_ms: f64) -> (Vec<Chat>, Vec<Tree>) {
+        let (sessions, trees, calls_by_session) = self.build_trees(show, now_ms);
         let mut chats = Vec::with_capacity(sessions.len());
         for session in &sessions {
             let calls_for_session: Vec<&Call> = calls_by_session
@@ -343,7 +365,7 @@ impl HubState {
                 implicit: session.implicit,
             });
         }
-        chats
+        (chats, trees)
     }
 
     pub fn running_helpers(&self) -> usize {
@@ -381,6 +403,36 @@ impl HubState {
         }
         stats.panels = panel_groups.len();
         stats
+    }
+
+    /// `getSiblingCallIds`: ordered raw call ids for Inspector prev/next stepping.
+    /// Panel members stay inside their panel; other calls stay with their session and safe parent.
+    pub fn sibling_call_ids(&self, call_id: &str) -> Vec<String> {
+        let Some(call) = self.call(call_id) else {
+            return Vec::new();
+        };
+        let mut siblings: Vec<&Call> = Vec::new();
+        if let Some(panel) = call.info.panel.as_deref().filter(|panel| !panel.is_empty()) {
+            for other in &self.calls {
+                if other.info.panel.as_deref() == Some(panel) {
+                    siblings.push(other);
+                }
+            }
+        } else {
+            let session_key = self.resolve_session_key(call);
+            let parent_id = self.safe_parent_id(call);
+            for other in &self.calls {
+                if self.resolve_session_key(other) != session_key {
+                    continue;
+                }
+                if self.safe_parent_id(other) != parent_id {
+                    continue;
+                }
+                siblings.push(other);
+            }
+        }
+        siblings.sort_by_key(|other| other.order);
+        siblings.into_iter().map(|other| other.id.clone()).collect()
     }
 
     fn apply_change(&mut self, change: CallChange, now_ms: f64) -> bool {
@@ -603,7 +655,7 @@ impl HubState {
             truthy_number(a.started_at)
                 .partial_cmp(&truthy_number(b.started_at))
                 .unwrap_or(Ordering::Equal)
-                .then_with(|| a.key.cmp(&b.key))
+                .then_with(|| compare_locale_keys(&a.key, &b.key))
         });
 
         let mut trees = Vec::with_capacity(session_list.len());
@@ -1028,6 +1080,54 @@ fn truthy_number(value: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+/// Printable ASCII punctuation in en-US ICU primary order, before digits and letters.
+const COLLATION_PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// Deterministic approximation of JavaScript `localeCompare` for mixed-case ASCII keys.
+/// Non-ASCII characters sort after ASCII by Unicode scalar value, so they stay safe and
+/// deterministic, but locale-specific accent ordering is not reproduced.
+fn compare_locale_keys(a: &str, b: &str) -> Ordering {
+    let mut left = a.chars();
+    let mut right = b.chars();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(left_char), Some(right_char)) => {
+                let order = collation_rank(left_char).cmp(&collation_rank(right_char));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => break,
+        }
+    }
+    // JavaScript compares case only after the primary weights, lowercase before uppercase.
+    for (left_char, right_char) in a.chars().zip(b.chars()) {
+        let order = u8::from(left_char.is_ascii_uppercase())
+            .cmp(&u8::from(right_char.is_ascii_uppercase()));
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    a.as_bytes().cmp(b.as_bytes())
+}
+
+fn collation_rank(character: char) -> u32 {
+    let punctuation_len = COLLATION_PUNCTUATION.len() as u32;
+    if let Some(index) = COLLATION_PUNCTUATION.find(character) {
+        return index as u32;
+    }
+    if character.is_ascii_digit() {
+        return punctuation_len + (character as u32 - '0' as u32);
+    }
+    if character.is_ascii_alphabetic() {
+        let lower = character.to_ascii_lowercase() as u32;
+        return punctuation_len + 10 + (lower - 'a' as u32);
+    }
+    punctuation_len + 36 + character as u32
 }
 
 fn status_label(status: NodeStatus) -> &'static str {

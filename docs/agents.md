@@ -429,8 +429,10 @@ How it works:
 - **Hooks report your chats.** The [lifecycle hooks](skills.md) tell the window when you send a prompt and when a turn
   ends. They give up after less than a second, never change what your agent sees, and do nothing inside helpers. Claude
   Code does not name its model in a hook, so the window reads it from the end of that chat's transcript.
-- **One process.** The first prompt or call starts `bin/harness-hub.js`, which serves the page on `127.0.0.1` and opens it as
-  an app window in Microsoft Edge, Chrome, Brave or Chromium with a temporary profile of its own. Your normal browser
+- **One process.** The first prompt or call starts `bin/harness-hub.js`, which serves the window on `127.0.0.1`.
+  It starts the [native window](development.md#native-window) when that is installed, unless you select `browser`. The
+  native window receives its one-time code over stdin. If it is missing or cannot connect, the hub opens the page as an
+  app window in Microsoft Edge, Chrome, Brave or Chromium with a temporary profile of its own. Your normal browser
   profile is not used, and the temporary one is removed at the end. If there is no such browser, if it cannot show the
   page, or on Linux without a display, there is no window and the hub does not try again for ten minutes.
 - **It never holds up a call.** The hub sends updates in the background with short timeouts. If the window fails, calls go

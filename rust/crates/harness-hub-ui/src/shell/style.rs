@@ -22,13 +22,11 @@ pub fn init(ctx: &egui::Context) {
     // logical coordinates used for bounds reporting).
     ctx.options_mut(|options| {
         options.zoom_with_keyboard = false;
-        // One wheel notch moves 100 points in Edge and Chrome. The page clamps a whole notch to
-        // 1.18 (in) and 0.85 (out); because egui spreads a notch over several frames, a per-frame
-        // clamp would never apply. Instead make a whole 100-point notch exactly 1.18:
-        // exp(100 * ln(1.18) / 100) = 1.18. The per-frame factors multiply, so splitting the
-        // notch over frames leaves the total unchanged.
+        // One wheel notch moves 100 points in Edge and Chrome. The canvas applies Ctrl/Cmd + wheel
+        // zoom itself from the raw wheel events, matching the page's exp(delta * 0.002) clamp per
+        // event; disable egui's own smoothed Ctrl/Cmd + wheel zoom so it is not applied twice.
         options.input_options.line_scroll_speed = 100.0;
-        options.input_options.scroll_zoom_speed = 1.18_f32.ln() / 100.0;
+        options.input_options.scroll_zoom_speed = 0.0;
     });
     ctx.all_styles_mut(|style| {
         use eframe::egui::{FontFamily, FontId, TextStyle};
@@ -164,13 +162,18 @@ pub fn role_color(palette: &Palette, role: &str) -> Color32 {
 }
 
 /// A one-line label that is cut with an ellipsis at `width` instead of wrapping.
-pub fn truncated_label(ui: &mut egui::Ui, text: egui::RichText, width: f32, height: f32) {
+pub fn truncated_label(
+    ui: &mut egui::Ui,
+    text: egui::RichText,
+    width: f32,
+    height: f32,
+    selectable: bool,
+) {
     ui.allocate_ui_with_layout(
         egui::vec2(width.max(8.0), height),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            // A selectable label takes clicks from the row underneath it.
-            ui.add(egui::Label::new(text).truncate().selectable(false));
+            ui.add(egui::Label::new(text).truncate().selectable(selectable));
         },
     );
 }

@@ -1,6 +1,7 @@
 use super::*;
 use hub_protocol::{ShowMode, StreamMessage, Theme};
 use serde_json::{Value, json};
+use std::cmp::Ordering;
 use std::collections::HashSet;
 
 const NOW: f64 = 1_700_000_000_000.0;
@@ -55,6 +56,15 @@ fn change_message(id: &str, rest: Value) -> StreamMessage {
         }
     }
     message(json!({ "type": "change", "change": change }), NOW)
+}
+
+fn add_call(state: &mut HubState, id: &str, info: Value) {
+    state.apply(change_message(id, json!({"info": info})), NOW);
+}
+
+fn assert_strings(actual: Vec<String>, expected: &[&str]) {
+    let actual: Vec<&str> = actual.iter().map(String::as_str).collect();
+    assert_eq!(actual, expected.to_vec());
 }
 
 fn snapshot(state: &HubState, now: f64) -> Value {
@@ -290,11 +300,20 @@ fn apply_reports_changes_like_javascript() {
 
     // Settings only report a change when a value changed.
     let applied = state.apply(
-        StreamMessage::Settings(json!({"theme": "dark", "bogus": true})),
+        StreamMessage::Settings {
+            settings: json!({"theme": "dark", "bogus": true}),
+            rev: None,
+        },
         NOW,
     );
     assert!(applied.changed);
-    let applied = state.apply(StreamMessage::Settings(json!({"theme": "dark"})), NOW);
+    let applied = state.apply(
+        StreamMessage::Settings {
+            settings: json!({"theme": "dark"}),
+            rev: None,
+        },
+        NOW,
+    );
     assert!(!applied.changed);
 
     // Update status only reports a change when it differs.
@@ -350,6 +369,67 @@ fn apply_reports_changes_like_javascript() {
     // Closing always reports changed, even twice.
     assert!(state.apply(StreamMessage::Close, NOW).changed);
     assert!(state.apply(StreamMessage::Close, NOW).changed);
+}
+
+#[test]
+fn settings_revisions_ignore_delayed_broadcasts_and_hello_resets_them() {
+    let mut state = HubState::default();
+    state.apply(
+        message(
+            json!({"type": "hello", "settings": {"show": "all"}, "settingsRev": 6}),
+            NOW,
+        ),
+        NOW,
+    );
+    assert_eq!(state.settings_rev, Some(6));
+    assert_eq!(state.settings.show, ShowMode::All);
+
+    // A delayed older broadcast is ignored completely.
+    let stale = state.apply(
+        message(
+            json!({"type": "settings", "settings": {"show": "task"}, "settingsRev": 5}),
+            NOW,
+        ),
+        NOW,
+    );
+    assert!(!stale.changed);
+    assert_eq!(state.settings_rev, Some(6));
+    assert_eq!(state.settings.show, ShowMode::All);
+
+    // A newer broadcast applies and moves the revision forward.
+    let fresh = state.apply(
+        message(
+            json!({"type": "settings", "settings": {"show": "active"}, "settingsRev": 7}),
+            NOW,
+        ),
+        NOW,
+    );
+    assert!(fresh.changed);
+    assert_eq!(state.settings_rev, Some(7));
+    assert_eq!(state.settings.show, ShowMode::Active);
+
+    // Hello always adopts its revision, even when a server restart reset it to zero.
+    state.apply(
+        message(
+            json!({"type": "hello", "settings": {"show": "task"}, "settingsRev": 0}),
+            NOW,
+        ),
+        NOW,
+    );
+    assert_eq!(state.settings_rev, Some(0));
+    assert_eq!(state.settings.show, ShowMode::Task);
+
+    // Legacy messages without settingsRev keep working.
+    let legacy = state.apply(
+        StreamMessage::Settings {
+            settings: json!({"show": "all"}),
+            rev: None,
+        },
+        NOW,
+    );
+    assert!(legacy.changed);
+    assert_eq!(state.settings_rev, Some(0));
+    assert_eq!(state.settings.show, ShowMode::All);
 }
 
 #[test]
@@ -1014,6 +1094,268 @@ fn stats_counts_panel_groups_and_statuses() {
     assert_eq!(stats.done, 1);
     assert_eq!(stats.failed, 1);
     assert_eq!(stats.panels, 2);
+}
+
+#[test]
+fn sibling_call_ids_group_panels_by_id_across_parents() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    add_call(
+        &mut state,
+        "root",
+        json!({"caller": "claude", "session": "claude:s1"}),
+    );
+    add_call(
+        &mut state,
+        "plain",
+        json!({"caller": "claude", "session": "claude:s1", "parent": "root"}),
+    );
+    add_call(
+        &mut state,
+        "p1a",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": "alpha"
+        }),
+    );
+    add_call(
+        &mut state,
+        "p1b",
+        json!({
+            "caller": "claude", "session": "claude:s2", "panel": "alpha"
+        }),
+    );
+    add_call(
+        &mut state,
+        "p2a",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": "beta"
+        }),
+    );
+    add_call(
+        &mut state,
+        "other-root",
+        json!({"caller": "claude", "session": "claude:s1"}),
+    );
+    add_call(
+        &mut state,
+        "p1c",
+        json!({
+            "caller": "claude",
+            "session": "claude:s1",
+            "parent": "other-root",
+            "panel": "alpha"
+        }),
+    );
+    add_call(
+        &mut state,
+        "p2b",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": "beta"
+        }),
+    );
+
+    // Both panels share `root`; alpha also spans another parent, no parent and another session.
+    assert_strings(state.sibling_call_ids("p1a"), &["p1a", "p1b", "p1c"]);
+    assert_strings(state.sibling_call_ids("p2b"), &["p2a", "p2b"]);
+
+    // A re-added call has a newer order and moves to the end of its panel.
+    state.apply(message(json!({"type": "drop", "ids": ["p1a"]}), NOW), NOW);
+    add_call(
+        &mut state,
+        "p1a",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": "alpha"
+        }),
+    );
+    assert_strings(state.sibling_call_ids("p1a"), &["p1b", "p1c", "p1a"]);
+}
+
+#[test]
+fn sibling_call_ids_non_panel_uses_session_and_safe_parent() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(session_message("claude:s1"), NOW);
+    state.apply(session_message("claude:s2"), NOW);
+    add_call(
+        &mut state,
+        "root",
+        json!({"caller": "claude", "session": "claude:s1"}),
+    );
+    add_call(
+        &mut state,
+        "plain-a",
+        json!({"caller": "claude", "session": "claude:s1", "parent": "root"}),
+    );
+    add_call(
+        &mut state,
+        "panel-a",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": "alpha"
+        }),
+    );
+    add_call(
+        &mut state,
+        "panel-b",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": "beta"
+        }),
+    );
+    add_call(
+        &mut state,
+        "nested",
+        json!({"caller": "claude", "session": "claude:s1", "parent": "plain-a"}),
+    );
+    add_call(
+        &mut state,
+        "other-session",
+        json!({"caller": "claude", "session": "claude:s2", "parent": "root"}),
+    );
+    add_call(
+        &mut state,
+        "top-a",
+        json!({"caller": "claude", "session": "claude:s1"}),
+    );
+    add_call(
+        &mut state,
+        "top-panel",
+        json!({
+            "caller": "claude", "session": "claude:s1", "panel": "alpha"
+        }),
+    );
+    add_call(
+        &mut state,
+        "cycle-a",
+        json!({"caller": "claude", "session": "claude:s1", "parent": "cycle-b"}),
+    );
+    add_call(
+        &mut state,
+        "cycle-b",
+        json!({"caller": "claude", "session": "claude:s1", "parent": "cycle-a"}),
+    );
+    add_call(
+        &mut state,
+        "self-parent",
+        json!({"caller": "claude", "session": "claude:s1", "parent": "self-parent"}),
+    );
+    add_call(
+        &mut state,
+        "empty-panel",
+        json!({
+            "caller": "claude", "session": "claude:s1", "parent": "root", "panel": ""
+        }),
+    );
+
+    // Panels sharing a safe parent are included by a non-panel selection in that session.
+    // An empty panel name behaves like a normal call, as it does in JavaScript.
+    assert_strings(
+        state.sibling_call_ids("plain-a"),
+        &["plain-a", "panel-a", "panel-b", "empty-panel"],
+    );
+    assert_strings(
+        state.sibling_call_ids("empty-panel"),
+        &["plain-a", "panel-a", "panel-b", "empty-panel"],
+    );
+    assert_strings(state.sibling_call_ids("nested"), &["nested"]);
+
+    // Top-level calls include panels and calls whose parent cycles are unsafe (treated as top level).
+    assert_strings(
+        state.sibling_call_ids("top-a"),
+        &[
+            "root",
+            "top-a",
+            "top-panel",
+            "cycle-a",
+            "cycle-b",
+            "self-parent",
+        ],
+    );
+}
+
+#[test]
+fn sibling_call_ids_returns_empty_for_missing_ids() {
+    let mut state = HubState::default();
+    assert!(state.sibling_call_ids("missing").is_empty());
+    state.apply(hello(json!({})), NOW);
+    add_call(
+        &mut state,
+        "a",
+        json!({"caller": "claude", "session": "claude:s1"}),
+    );
+    assert!(state.sibling_call_ids("missing").is_empty());
+    assert!(state.sibling_call_ids("").is_empty());
+    assert_strings(state.sibling_call_ids("a"), &["a"]);
+}
+
+#[test]
+fn locale_compare_keys_match_javascript_mixed_case_ascii() {
+    assert_eq!(compare_locale_keys("claude:a", "claude:A"), Ordering::Less);
+    assert_eq!(
+        compare_locale_keys("claude:A", "claude:a"),
+        Ordering::Greater
+    );
+    assert_eq!(compare_locale_keys("a", "B"), Ordering::Less);
+    assert_eq!(compare_locale_keys("A", "b"), Ordering::Less);
+    assert_eq!(compare_locale_keys("ab", "aB"), Ordering::Less);
+    assert_eq!(compare_locale_keys("aB", "Ab"), Ordering::Less);
+    assert_eq!(compare_locale_keys("Ab", "AB"), Ordering::Less);
+    assert_eq!(compare_locale_keys("claude:10", "claude:2"), Ordering::Less);
+    assert_eq!(compare_locale_keys("a b", "a_b"), Ordering::Less);
+    assert_eq!(compare_locale_keys("a_b", "a-b"), Ordering::Less);
+    assert_eq!(compare_locale_keys("a-b", "a:b"), Ordering::Less);
+    assert_eq!(compare_locale_keys("same", "same"), Ordering::Equal);
+
+    let mut keys = vec!["claude:B", "claude:a", "claude:A", "claude:b"];
+    keys.sort_by(|a, b| compare_locale_keys(a, b));
+    assert_eq!(keys, vec!["claude:a", "claude:A", "claude:b", "claude:B"]);
+}
+
+#[test]
+fn locale_compare_keys_keeps_non_ascii_deterministic() {
+    assert_eq!(compare_locale_keys("claude:é", "claude:é"), Ordering::Equal);
+    assert_eq!(compare_locale_keys("claude:z", "claude:é"), Ordering::Less);
+    assert_eq!(
+        compare_locale_keys("claude:é", "claude:É"),
+        Ordering::Greater
+    );
+
+    let mut keys = vec!["claude:é", "claude:z", "claude:😀", "claude:É", "claude:a"];
+    keys.sort_by(|a, b| compare_locale_keys(a, b));
+    assert_eq!(
+        keys,
+        vec!["claude:a", "claude:z", "claude:É", "claude:é", "claude:😀"]
+    );
+}
+
+#[test]
+fn session_sort_tie_break_matches_locale_order() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    for key in [
+        "claude:B",
+        "claude:a",
+        "claude:10",
+        "claude:A",
+        "claude:2",
+        "claude:b",
+    ] {
+        state.apply(session_message(key), NOW);
+    }
+    let expected = [
+        "claude:10",
+        "claude:2",
+        "claude:a",
+        "claude:A",
+        "claude:b",
+        "claude:B",
+    ];
+    let chats: Vec<String> = state.chats(NOW).into_iter().map(|chat| chat.key).collect();
+    assert_strings(chats, &expected);
+    let trees: Vec<String> = state
+        .visible_trees(ShowMode::All, NOW)
+        .into_iter()
+        .map(|tree| tree.key)
+        .collect();
+    assert_strings(trees, &expected);
 }
 
 #[test]

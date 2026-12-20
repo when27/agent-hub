@@ -2,7 +2,7 @@
 //! selection and cached trees. No egui type lives here so the rules can be tested directly.
 
 use crate::client::{Startup, WindowBounds};
-use crate::state::{Chat, HubState, Node, Tree, filter_collapsed};
+use crate::state::{Chat, HubState, Tree, filter_collapsed};
 use hub_protocol::{EndStatus, ItemState, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -183,9 +183,13 @@ struct PendingSave {
 #[derive(Debug)]
 struct Overlay {
     value: Value,
-    /// Whether the stream needs no more patience: it reported this value since it was chosen, or
-    /// sent everything again.
+    /// Whether the stream needs no more patience: it reported this value since it was chosen.
     confirmed: bool,
+    /// Whether a full reconnect snapshot arrived while this save was still in flight without
+    /// matching it, so any subsequent idle settings broadcast settles it instead of sticking.
+    synced_while_pending: bool,
+    /// Revision reported by the server when the latest save was acknowledged.
+    saved_rev: Option<u64>,
 }
 
 /// Per-setting counters like `saveSetting` and `settingEpochs` in `app.js`: an answer or a
@@ -196,10 +200,17 @@ pub struct SettingsTracker {
     pending: HashMap<&'static str, usize>,
     saves: HashMap<u64, PendingSave>,
     overlay: HashMap<&'static str, Overlay>,
+    last_server_rev: Option<u64>,
     next_id: u64,
 }
 
 impl SettingsTracker {
+    /// A page can submit several keys together. The server broadcasts the resulting settings.
+    pub fn patch_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
     /// Record a new choice at once and return the save id and the value to send.
     pub fn choose(&mut self, key: &'static str, value: Value) -> (u64, Value) {
         let epoch = self.epochs.get(key).copied().unwrap_or(0) + 1;
@@ -213,17 +224,28 @@ impl SettingsTracker {
             Overlay {
                 value: value.clone(),
                 confirmed: false,
+                synced_while_pending: false,
+                saved_rev: None,
             },
         );
         (id, value)
     }
 
     /// A save was accepted. Returns the key when this answer belongs to the latest choice.
-    pub fn on_saved(&mut self, id: u64) -> Option<&'static str> {
+    pub fn on_saved(&mut self, id: u64, rev: Option<u64>) -> Option<&'static str> {
         let save = self.saves.remove(&id)?;
         self.decrement_pending(save.key);
-        self.forget_confirmed_if_idle(save.key);
         let latest = self.epochs.get(save.key).copied().unwrap_or(0) == save.epoch;
+        if latest && let Some(overlay) = self.overlay.get_mut(save.key) {
+            overlay.saved_rev = rev;
+            if let (Some(ack_rev), Some(latest_rev)) = (rev, self.last_server_rev)
+                && latest_rev >= ack_rev
+            {
+                overlay.confirmed = true;
+                overlay.synced_while_pending = false;
+            }
+        }
+        self.forget_confirmed_if_idle(save.key);
         if latest { Some(save.key) } else { None }
     }
 
@@ -266,24 +288,50 @@ impl SettingsTracker {
     }
 
     /// The server sent everything again after a lost connection, in which the report of a choice may
-    /// have been lost too. A choice now stays only until its save is answered; the stream brings the rest.
-    pub fn on_synced(&mut self) {
+    /// have been lost too. Choices with no running save are dropped; a still running save keeps its
+    /// choice until the stream reports the matching value, so a late answer cannot flash the old one.
+    pub fn on_synced(&mut self, server_show: ShowMode, server_rev: Option<u64>) {
+        self.last_server_rev = server_rev;
         let pending = &self.pending;
-        self.overlay
-            .retain(|key, _| pending.get(key).copied().unwrap_or(0) > 0);
-        for overlay in self.overlay.values_mut() {
-            overlay.confirmed = true;
-        }
+        self.overlay.retain(|key, overlay| {
+            if pending.get(key).copied().unwrap_or(0) == 0 {
+                // A full reconnect snapshot is authoritative, even when a server restart
+                // reset its revision counter, so idle choices always go.
+                return false;
+            }
+            let matched = *key == "show" && parse_show(&overlay.value) == Some(server_show);
+            overlay.confirmed = matched;
+            overlay.synced_while_pending = !matched;
+            true
+        });
     }
 
-    /// Call this for every message with settings. Mark a choice confirmed when the server reports it. A confirmed choice yields to the
-    /// server's current value as soon as no save is running; until then it stays visible, so a
-    /// stale broadcast from before the choice cannot undo it.
-    pub fn reconcile(&mut self, key: &'static str, server: Value) {
-        if let Some(overlay) = self.overlay.get_mut(key)
-            && overlay.value == server
+    /// Call this for every message with settings. Mark a choice confirmed when the server reports
+    /// it. A confirmed choice yields to the server's current value as soon as no save is running;
+    /// until then it stays visible, so a stale broadcast from before the choice cannot undo it.
+    /// If a reconnect happened while the save was pending, the next idle broadcast settles it.
+    pub fn reconcile(&mut self, key: &'static str, server: Value, rev: Option<u64>) {
+        if let Some(broadcast_rev) = rev
+            && self.last_server_rev.is_none_or(|prev| broadcast_rev > prev)
         {
-            overlay.confirmed = true;
+            self.last_server_rev = Some(broadcast_rev);
+        }
+        let is_saving = self.pending.get(key).copied().unwrap_or(0) > 0;
+        if let Some(overlay) = self.overlay.get_mut(key) {
+            if let (Some(broadcast_rev), Some(ack_rev)) = (rev, overlay.saved_rev) {
+                if broadcast_rev < ack_rev {
+                    // A delayed broadcast from before the acknowledged save can neither clear
+                    // nor flash over the optimistic choice.
+                    return;
+                }
+                overlay.confirmed = true;
+                overlay.synced_while_pending = false;
+            } else if overlay.value == server {
+                overlay.confirmed = true;
+                overlay.synced_while_pending = false;
+            } else if !is_saving && overlay.synced_while_pending {
+                overlay.confirmed = true;
+            }
         }
         self.forget_confirmed_if_idle(key);
     }
@@ -325,6 +373,12 @@ pub struct BoundsReporter {
 }
 
 impl BoundsReporter {
+    pub fn flush(&mut self) -> Option<WindowBounds> {
+        let bounds = self.pending.take()?;
+        self.last_reported = Some(bounds);
+        Some(bounds)
+    }
+
     pub fn observe(&mut self, observed: Option<WindowBounds>, now_ms: f64) -> BoundsOutcome {
         let Some(bounds) = observed else {
             return BoundsOutcome::Idle;
@@ -342,6 +396,7 @@ impl BoundsReporter {
         }
         let due_ms = self.changed_at_ms + BOUNDS_DELAY_MS;
         if now_ms >= due_ms {
+            self.pending = None;
             self.last_reported = Some(bounds);
             BoundsOutcome::Report(bounds)
         } else {
@@ -374,11 +429,11 @@ pub struct ViewModel {
     collapsed: HashSet<String>,
     state_revision: u64,
     collapsed_revision: u64,
-    seen_state_revision: Option<u64>,
     cache_key: Option<(u64, ShowMode, u64)>,
     trees: Vec<Tree>,
     hidden_counts: HashMap<String, usize>,
     chats: Vec<Chat>,
+    pub stats: crate::state::CanvasStats,
     #[cfg(test)]
     rebuilds: u32,
 }
@@ -388,7 +443,7 @@ impl ViewModel {
         self.state_revision = self.state_revision.wrapping_add(1);
     }
 
-    pub fn state_revision(&self) -> u64 {
+    pub fn revision(&self) -> u64 {
         self.state_revision
     }
 
@@ -414,21 +469,26 @@ impl ViewModel {
     /// Rebuild the chat list and the trees only when the state, the show choice or the collapsed
     /// set changed. Also drops a selection whose node no longer exists.
     pub fn start_frame(&mut self, state: &HubState, show: ShowMode, now_ms: f64) {
-        if self.seen_state_revision != Some(self.state_revision) {
-            self.seen_state_revision = Some(self.state_revision);
-            if let Some(id) = self.selected.clone()
-                && !node_exists(state, &id, now_ms)
-            {
-                self.selected = None;
-            }
-            self.chats = state.chats(now_ms);
-        }
         let key = (self.state_revision, show, self.collapsed_revision);
         if self.cache_key != Some(key) {
-            let trees = state.visible_trees(show, now_ms);
-            let (trees, hidden_counts) = filter_collapsed(&trees, &self.collapsed);
-            self.trees = trees;
-            self.hidden_counts = hidden_counts;
+            let (chats, trees) = state.snapshot(show, now_ms);
+            self.chats = chats;
+            if let Some(id) = &self.selected {
+                let exists = id
+                    .strip_prefix("call:")
+                    .is_some_and(|key| state.call(key).is_some())
+                    || trees.iter().any(|tree| tree.root_id == *id);
+                if !exists {
+                    self.selected = None;
+                }
+            }
+            if self.collapsed.is_empty() {
+                self.trees = trees;
+                self.hidden_counts.clear();
+            } else {
+                (self.trees, self.hidden_counts) = filter_collapsed(&trees, &self.collapsed);
+            }
+            self.stats = state.stats(&self.trees);
             self.cache_key = Some(key);
             #[cfg(test)]
             {
@@ -452,53 +512,6 @@ impl ViewModel {
     #[cfg(test)]
     pub fn rebuild_count(&self) -> u32 {
         self.rebuilds
-    }
-}
-
-pub fn node_exists(state: &HubState, node_id: &str, now_ms: f64) -> bool {
-    if let Some(call_id) = node_id.strip_prefix("call:") {
-        return state.call(call_id).is_some();
-    }
-    if let Some(key) = node_id.strip_prefix("session:") {
-        return state
-            .chats(now_ms)
-            .iter()
-            .any(|chat| chat.key.as_str() == key);
-    }
-    false
-}
-
-/// Finds a node in `visible_trees(All)`, cached per state revision so an open inspector does not
-/// rebuild the full tree list every frame.
-#[derive(Debug, Default)]
-pub struct NodeLookup {
-    key: Option<(u64, String)>,
-    node: Option<Node>,
-}
-
-impl NodeLookup {
-    pub fn get(
-        &mut self,
-        state: &HubState,
-        node_id: &str,
-        revision: u64,
-        now_ms: f64,
-    ) -> Option<&Node> {
-        let fresh = match &self.key {
-            Some((seen_revision, seen_id)) => {
-                *seen_revision == revision && seen_id.as_str() == node_id
-            }
-            None => false,
-        };
-        if !fresh {
-            self.node = state
-                .visible_trees(ShowMode::All, now_ms)
-                .into_iter()
-                .flat_map(|tree| tree.nodes)
-                .find(|node| node.id == node_id);
-            self.key = Some((revision, node_id.to_owned()));
-        }
-        self.node.as_ref()
     }
 }
 
@@ -580,14 +593,13 @@ pub fn tool_state_label(state: Option<ItemState>, ended: bool) -> &'static str {
     }
 }
 
-pub fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or("").trim()
-}
-
-/// The first `max_chars` characters of `text` and whether anything was cut off.
-pub fn preview_chars(text: &str, max_chars: usize) -> (&str, bool) {
-    match text.char_indices().nth(max_chars) {
-        Some((index, _)) => (&text[..index], true),
-        None => (text, false),
-    }
+/// Reserve space for desktop panels on small displays. Saved bounds take precedence.
+pub fn first_inner_size(monitor: Option<&MonitorRect>, chrome_w: f64, chrome_h: f64) -> (f64, f64) {
+    let Some(m) = monitor else {
+        return (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+    };
+    (
+        (m.w * 0.9 - chrome_w).clamp(MIN_WIDTH, DEFAULT_WIDTH),
+        (m.h * 0.88 - chrome_h).clamp(MIN_HEIGHT, DEFAULT_HEIGHT),
+    )
 }

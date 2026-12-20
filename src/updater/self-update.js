@@ -57,6 +57,64 @@ export function readReleasePackageMetadata(bytes) {
   };
 }
 
+export async function downloadVerified({
+  url,
+  sha256,
+  maxBytes,
+  fetch: fetchImpl = globalThis.fetch,
+  label = "Agent Hub update",
+} = {}) {
+  if (
+    typeof url !== "string" ||
+    !/^https:\/\//i.test(url) ||
+    typeof sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes <= 0
+  )
+    throw new Error(`The ${label} package cannot be verified. Nothing was changed.`);
+  if (typeof fetchImpl !== "function")
+    throw new Error(`Cannot download the ${label}. Check the internet connection.`);
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "User-Agent": "agent-hub" },
+      signal: AbortSignal.timeout(120000),
+    });
+  } catch {
+    throw new Error(`Cannot download the ${label}. Check the internet connection.`);
+  }
+  if (!response || typeof response.status !== "number")
+    throw new Error(`Cannot download the ${label}. GitHub returned an unexpected response.`);
+  const success =
+    response.ok === true ||
+    (typeof response.status === "number" && response.status >= 200 && response.status < 300);
+  if (!success)
+    throw new Error(`Cannot download the ${label} (GitHub answered ${response.status}).`);
+  if (response.url && !/^https:\/\//i.test(response.url))
+    throw new Error(`The ${label} was not downloaded over HTTPS. Nothing was changed.`);
+  const lengthHeader = typeof response.headers?.get === "function" ? response.headers.get("content-length") : null;
+  if (lengthHeader !== null && Number(lengthHeader) > maxBytes)
+    throw new Error(`The ${label} package is unreasonably large. Nothing was changed.`);
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > maxBytes) break;
+      chunks.push(chunk);
+    }
+  } catch {
+    throw new Error(`Cannot download the ${label}. Check the internet connection.`);
+  }
+  if (size === 0 || size > maxBytes)
+    throw new Error(`The ${label} package is empty or unreasonably large. Nothing was changed.`);
+  const bytes = Buffer.concat(chunks, size);
+  if (hash(bytes) !== sha256)
+    throw new Error(`The ${label} package failed its integrity check. Nothing was changed.`);
+  return bytes;
+}
+
 export async function downloadReleasePayload({
   tag,
   asset,
@@ -76,45 +134,13 @@ export async function downloadReleasePayload({
     expectedVersion !== version
   )
     throw new Error("The Agent Hub update package cannot be verified. Nothing was changed.");
-  if (typeof fetchImpl !== "function")
-    throw new Error("Cannot download the Agent Hub update. Check the internet connection.");
-  let response;
-  try {
-    response = await fetchImpl(url, {
-      headers: { "User-Agent": "agent-hub" },
-      signal: AbortSignal.timeout(120000),
-    });
-  } catch {
-    throw new Error("Cannot download the Agent Hub update. Check the internet connection.");
-  }
-  if (!response || typeof response.status !== "number")
-    throw new Error("Cannot download the Agent Hub update. GitHub returned an unexpected response.");
-  const success =
-    response.ok === true ||
-    (typeof response.status === "number" && response.status >= 200 && response.status < 300);
-  if (!success)
-    throw new Error(`Cannot download the Agent Hub update (GitHub answered ${response.status}).`);
-  if (response.url && !/^https:\/\//i.test(response.url))
-    throw new Error("The Agent Hub update was not downloaded over HTTPS. Nothing was changed.");
-  const lengthHeader = typeof response.headers?.get === "function" ? response.headers.get("content-length") : null;
-  if (lengthHeader !== null && Number(lengthHeader) > MAX_PACKAGE_BYTES)
-    throw new Error("The Agent Hub update package is unreasonably large. Nothing was changed.");
-  const chunks = [];
-  let size = 0;
-  try {
-    for await (const chunk of response.body) {
-      size += chunk.byteLength;
-      if (size > MAX_PACKAGE_BYTES) break;
-      chunks.push(chunk);
-    }
-  } catch {
-    throw new Error("Cannot download the Agent Hub update. Check the internet connection.");
-  }
-  if (size === 0 || size > MAX_PACKAGE_BYTES)
-    throw new Error("The Agent Hub update package is empty or unreasonably large. Nothing was changed.");
-  const bytes = Buffer.concat(chunks, size);
-  if (hash(bytes) !== asset.digest)
-    throw new Error("The Agent Hub update package failed its integrity check. Nothing was changed.");
+  const bytes = await downloadVerified({
+    url,
+    sha256: asset.digest,
+    maxBytes: MAX_PACKAGE_BYTES,
+    fetch: fetchImpl,
+    label: "Agent Hub update",
+  });
   let metadata;
   try {
     metadata = readReleasePackageMetadata(bytes);

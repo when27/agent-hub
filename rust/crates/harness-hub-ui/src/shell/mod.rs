@@ -1,8 +1,12 @@
 //! The window around the canvas: start-up, toolbar, chat list, inspector and closing.
 
 mod app;
+mod changelog;
 mod inspector;
 mod logic;
+mod presets;
+mod settings;
+mod shortcuts;
 mod sidebar;
 mod style;
 mod toolbar;
@@ -10,23 +14,44 @@ mod toolbar;
 #[cfg(test)]
 mod tests;
 
-use crate::client::{self, Startup};
+use crate::client;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::{egui, wgpu};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const WINDOW_TITLE: &str = "Harness Hub";
 const APP_ID: &str = "agent-hub-harness-hub";
 
 /// Read the start-up line from stdin, connect and show the window until it closes.
 pub fn run() -> Result<(), String> {
+    let benchmark = std::env::var_os("AGENT_HUB_WINDOW_BENCH")
+        .filter(|v| v == "1")
+        .map(|_| std::time::Instant::now());
     let startup = {
         let mut stdin = std::io::stdin().lock();
         logic::read_startup(&mut stdin)?
     };
+    if let Some(start) = benchmark {
+        eprintln!("stdin ready: {} ms", start.elapsed().as_millis());
+    }
+    let bounds = startup.bounds;
+    let always_on_top = startup.always_on_top;
+    // The client opens the session and stream while the graphics device is still starting up.
+    // Events that arrive before egui exists stay queued; the creation callback requests a frame
+    // as soon as it installs the context.
+    let wake_ctx: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
+    let handle = client::start(startup, deferred_wake(&wake_ctx))
+        .map_err(|err| format!("Could not start the client: {err}"))?;
+    let mut graphics = graphics_options();
+    // Opt-in throughput measurement only. Normal windows follow the monitor refresh rate.
+    if benchmark.is_some()
+        && std::env::var_os("AGENT_HUB_WINDOW_UNCAPPED").is_some_and(|v| v == "1")
+    {
+        graphics.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
     let options = eframe::NativeOptions {
-        viewport: window_options(&startup),
-        wgpu_options: graphics_options(),
+        viewport: window_options(bounds, always_on_top),
+        wgpu_options: graphics,
         persist_window: false,
         ..Default::default()
     };
@@ -35,7 +60,12 @@ pub fn run() -> Result<(), String> {
         options,
         Box::new(
             move |cc| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+                if let Some(start) = benchmark {
+                    eprintln!("graphics ready: {} ms", start.elapsed().as_millis());
+                }
                 let ctx = cc.egui_ctx.clone();
+                let _ = wake_ctx.set(ctx.clone());
+                ctx.request_repaint();
                 style::init(&ctx);
                 let (chrome_w, chrome_h, monitors, primary, scale_factor) = match cc.winit_window()
                 {
@@ -90,9 +120,9 @@ pub fn run() -> Result<(), String> {
                 // The startup bounds are outer position and outer size, as the browser page reports
                 // them. egui positions by outer position but sizes by inner size, so subtract the
                 // chrome we just measured; dropping it again keeps the window from drifting.
-                let mut pending_inner_size = None;
+                let pending_inner_size;
                 let mut pending_position = None;
-                if let Some(bounds) = logic::filter_bounds_for_monitors(startup.bounds, &monitors) {
+                if let Some(bounds) = logic::filter_bounds_for_monitors(bounds, &monitors) {
                     let (width, height) = logic::limit_inner_size(
                         (bounds.w - chrome_w).max(logic::MIN_WIDTH),
                         (bounds.h - chrome_h).max(logic::MIN_HEIGHT),
@@ -100,41 +130,37 @@ pub fn run() -> Result<(), String> {
                         max_texture_dimension_2d,
                     );
                     pending_inner_size = Some(egui::vec2(width as f32, height as f32));
-                } else if startup.bounds.is_some() {
-                    // The saved position touches no monitor: use the default size on a known monitor.
-                    let (width, height) = logic::limit_inner_size(
-                        logic::DEFAULT_WIDTH,
-                        logic::DEFAULT_HEIGHT,
-                        scale_factor,
-                        max_texture_dimension_2d,
-                    );
-                    pending_inner_size = Some(egui::vec2(width as f32, height as f32));
+                } else {
+                    // Fit first launch and a missing saved monitor on the current desktop.
                     let monitor = primary.as_ref().or_else(|| monitors.first());
+                    let (w, h) = logic::first_inner_size(monitor, chrome_w, chrome_h);
+                    let (width, height) =
+                        logic::limit_inner_size(w, h, scale_factor, max_texture_dimension_2d);
+                    pending_inner_size = Some(egui::vec2(width as f32, height as f32));
                     if let Some(monitor) = monitor {
-                        let (x, y) = logic::center_in_monitor(
-                            monitor,
-                            logic::DEFAULT_WIDTH,
-                            logic::DEFAULT_HEIGHT,
-                        );
+                        let (x, y) =
+                            logic::center_in_monitor(monitor, width + chrome_w, height + chrome_h);
                         pending_position = Some(egui::pos2(x as f32, y as f32));
                     }
                 }
 
-                let always_on_top = startup.always_on_top;
-                let wake_ctx = ctx.clone();
-                let wake: Arc<dyn Fn() + Send + Sync> =
-                    Arc::new(move || wake_ctx.request_repaint());
-                let handle = client::start(startup, wake)?;
-                Ok(Box::new(app::ShellApp::new(
-                    handle,
-                    pending_inner_size,
-                    pending_position,
-                    always_on_top,
-                )))
+                let mut app =
+                    app::ShellApp::new(handle, pending_inner_size, pending_position, always_on_top);
+                app.benchmark = benchmark.map(app::Benchmark::new);
+                Ok(Box::new(app))
             },
         ),
     )
     .map_err(|_| "Could not open the window.".to_string())
+}
+
+fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sync> {
+    let ctx = Arc::clone(ctx);
+    Arc::new(move || {
+        if let Some(ctx) = ctx.get() {
+            ctx.request_repaint();
+        }
+    })
 }
 
 /// This window stays open all day, so memory counts more than speed. On Windows egui's default loads Vulkan
@@ -162,13 +188,18 @@ fn graphics_options() -> WgpuConfiguration {
     options
 }
 
-/// Largest first window in points. Its graphics surface is made before the real limit and the screen's
-/// scale are known: 4096 points are still 16,384 pixels at 400%. The saved size follows right after.
-const MAX_FIRST_SIZE: u32 = 4096;
+/// Largest first window size in points. The surface is made before the real texture limit and the
+/// screen scale are known: 2048 points stay within 8,192 pixels even at 400% scaling. The saved
+/// bounds are then clamped by [`logic::limit_inner_size`] once the window and monitor exist.
+const MAX_FIRST_SIZE: u32 = 2048;
 
-fn window_options(startup: &Startup) -> egui::ViewportBuilder {
+fn window_options(
+    bounds: Option<client::WindowBounds>,
+    always_on_top: bool,
+) -> egui::ViewportBuilder {
     let mut builder = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
+        .with_icon(window_icon())
         .with_app_id(APP_ID)
         .with_min_inner_size(egui::vec2(
             logic::MIN_WIDTH as f32,
@@ -178,16 +209,25 @@ fn window_options(startup: &Startup) -> egui::ViewportBuilder {
             logic::DEFAULT_WIDTH as f32,
             logic::DEFAULT_HEIGHT as f32,
         ))
-        .with_window_level(if startup.always_on_top {
+        .with_window_level(if always_on_top {
             egui::WindowLevel::AlwaysOnTop
         } else {
             egui::WindowLevel::Normal
         });
-    if let Some(bounds) = startup.bounds {
+    if let Some(bounds) = bounds {
         let (width, height) = logic::limit_inner_size(bounds.w, bounds.h, 1.0, MAX_FIRST_SIZE);
         builder = builder
             .with_inner_size(egui::vec2(width as f32, height as f32))
             .with_position(egui::pos2(bounds.x as f32, bounds.y as f32));
     }
     builder
+}
+
+/// The three connected cards of the browser's logo.
+fn window_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: crate::icon::rgba(64),
+        width: 64,
+        height: 64,
+    }
 }

@@ -195,6 +195,11 @@ before new semantic matches appear; until then, a worker's indexed results end w
 Where a parent folder supplies ignore rules, workers only see paths admitted by the last full refresh. Run `project_index` with `{"action":"refresh"}` after
 changing those rules or adding files there.
 
+When the [native files](development.md#native-files) are installed, the folder walk of an index refresh, `text_search`, the
+symbols of JavaScript, TypeScript, Python and PowerShell files, the word index and vector comparisons run in a native
+addon. Rules, limits and results stay the same. Other languages, and every case the addon does not support, use the
+JavaScript code.
+
 `find_files` searches an in-memory index of safe **relative source file paths**. `find_symbol`
 extracts bounded symbol metadata with 1-based `line:column` locations for JS/TS, Python, PowerShell, Go, Rust,
 Java/Kotlin/Scala, C#, C/C++, Ruby, PHP, Swift, Dart and other common languages. Both return compact

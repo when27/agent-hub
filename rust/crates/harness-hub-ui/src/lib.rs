@@ -3,6 +3,7 @@
 
 pub mod canvas;
 pub mod client;
+mod icon;
 pub mod layout;
 pub mod shell;
 pub mod state;

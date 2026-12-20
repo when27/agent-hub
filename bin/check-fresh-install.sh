@@ -23,6 +23,22 @@ if [ ! -f "$archive" ]; then
   exit 1
 fi
 
+nativeArchive="${AGENT_HUB_NATIVE_ARCHIVE:-}"
+if [ -z "$nativeArchive" ]; then
+  machine=$(uname -m)
+  case "$machine" in
+    x86_64) nativePlatform=linux-x64 ;;
+    aarch64|arm64) nativePlatform=linux-arm64 ;;
+    *) nativePlatform="" ;;
+  esac
+  if [ -n "$nativePlatform" ]; then
+    candidate="$repoDir/dist/agent-hub-native-$nativePlatform.tar.gz"
+    if [ -f "$candidate" ]; then
+      nativeArchive=$candidate
+    fi
+  fi
+fi
+
 base=$(mktemp -d "${TMPDIR:-/tmp}/agent-hub-fresh.XXXXXX")
 home="$base/home with space"
 launcherDir="$base/launcher files"
@@ -41,9 +57,16 @@ fi
 chmod 755 "$launcher"
 
 runWithEnv() {
-  if [ -n "${AGENT_HUB_NODE_ARCHIVE:-}" ]; then
+  if [ -n "${AGENT_HUB_NODE_ARCHIVE:-}" ] && [ -n "$nativeArchive" ]; then
+    env -i "HOME=$home" "PATH=/usr/bin:/bin" "TMPDIR=$tempDir" \
+      "AGENT_HUB_NODE_ARCHIVE=$AGENT_HUB_NODE_ARCHIVE" \
+      "AGENT_HUB_NATIVE_ARCHIVE=$nativeArchive" "$@"
+  elif [ -n "${AGENT_HUB_NODE_ARCHIVE:-}" ]; then
     env -i "HOME=$home" "PATH=/usr/bin:/bin" "TMPDIR=$tempDir" \
       "AGENT_HUB_NODE_ARCHIVE=$AGENT_HUB_NODE_ARCHIVE" "$@"
+  elif [ -n "$nativeArchive" ]; then
+    env -i "HOME=$home" "PATH=/usr/bin:/bin" "TMPDIR=$tempDir" \
+      "AGENT_HUB_NATIVE_ARCHIVE=$nativeArchive" "$@"
   else
     env -i "HOME=$home" "PATH=/usr/bin:/bin" "TMPDIR=$tempDir" "$@"
   fi

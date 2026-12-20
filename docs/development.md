@@ -216,6 +216,7 @@ when a check fails.
 | `src/changed-symbols.js`, `src/safe-git.js` | The `changed_symbols` tool, and git reads that run nothing a repository configures |
 | `src/change-watcher.js` | Windows file watcher that lets searches skip rescans |
 | `src/search-store.js`, `src/advanced-search.js`, `src/hnsw.js`, `src/local-lsp.js` | BM25 store, indexed search tools, approximate vector search and the local TypeScript service |
+| `src/native-files.js`, `src/native-search.js` | Names and places of the native files; loading the search addon, or nothing when it is missing, broken or of another version. See [Native files](#native-files) |
 | `src/local-embeddings.js`, `src/embedding-model.js`, `bin/setup-embeddings.js` | Offline inference and model verification |
 | `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
 | `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
@@ -230,9 +231,9 @@ when a check fails.
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, folder locks, blind billboard, run state and the `pipeline` tool (`presets.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js`, `src/helper-role.js` | Turning hook events into chat reports; the role label of a helper |
-| `bin/harness-hub.js` | Harness Hub process: claims the one window, opens the browser, ends by the closing rules. `npm run window` runs it |
-| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats (`sessions.js`), settings, open harnesses (`harness-watch.js`, `watch.ps1`), browser, focus on Windows (`window.ps1`), and the page in `page/` |
-| `rust/` | Native Harness Hub window in Rust, in development and not shipped: `crates/hub-protocol` (messages, settings, presets), `crates/harness-hub-ui` (the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/demo-window.mjs`. See [Native window](#native-window) |
+| `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
+| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats (`sessions.js`), settings, open harnesses (`harness-watch.js`, `watch.ps1`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` |
+| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (window), `crates/hub-protocol` (messages, settings, presets), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
@@ -242,11 +243,14 @@ when a check fails.
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |
 | `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI and Harness Hub GitHub release check (`release-check.js`) |
+| `src/updater/native-bundle.js`, `src/updater/tar.js`, `src/updater/components/native/` | Reading the pinned bundle, checking, trying out and installing the native files; a strict reader and writer for flat tar files; the installer component |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
+| `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
-| `.github/workflows/` | Manager CI checks and the [draft release workflow](update-manager.md#publish-a-release) |
+| `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
+| `native/`, `dist-native/` | Native files in use, in one folder per version; bundles built here (not in Git) |
 | `agy/*.settings.json`, `src/agy-settings.js` | Antigravity permission templates (allow rules, Turbo `always-proceed`, credential denies, read-only write/shell denies) and their expansion |
 | `src/dsh-models.js` | Local DSH profile reading, safe literal `llm-pi-ai` validation and formatting for `list_models` and saved routes |
 | `dsh/headless.patch.yml` | Enables the credentials store and skills-only connection for hub calls |
@@ -259,18 +263,55 @@ when a check fails.
 | `examples/` | Registration for each app |
 | `logs/`, `run/`, `locks/`, `temporary/`, `local/` (including `local/indexes/`) | Per-machine state and pipeline run artifacts, not in Git |
 
-## Native window
+## Native files
 
-The window in `rust/` is a trial that will replace the browser window later. The hub does not start it yet, and the
-installer does not ship it. It talks to the same `src/harness-hub/server.js` as the page. Building it needs
-[Rust](https://rustup.rs/) and, on Windows, the C++ workload of Visual Studio Build Tools.
+Two programs in `rust/` make Agent Hub faster. Both are optional: without them the JavaScript search and the browser
+window do the same work.
+
+| Program | Crate | Used by |
+| --- | --- | --- |
+| `agent-hub-search.<system>.node` | `rust/crates/search-engine` | `src/native-search.js`, for folder walks, `text_search`, symbols, the word index and vector search |
+| `harness-hub-ui` or `harness-hub-ui.exe` | `rust/crates/harness-hub-ui` | `src/harness-hub/native-ui.js`, as the Harness Hub window |
+
+They are read from `native/<version>/` in the hub folder, where `<version>` is the hub's own version. An update therefore
+never replaces a file that is in use, and files of another version are ignored. `AGENT_HUB_NATIVE=0` turns both off. See
+the [environment variables](configuration.md) for the others.
+
+Building needs [Rust](https://rustup.rs/) and, on Windows, the C++ workload of Visual Studio Build Tools.
 
 | Command | What it does |
 | --- | --- |
-| `cargo build --release --manifest-path rust/Cargo.toml` | Builds the window in `rust/target/release/` |
-| `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute; `--reconnect` also drops the connection once |
-| `cargo test --manifest-path rust/Cargo.toml` | Runs its tests, offline |
+| `npm run build:native -- --install` | Builds both programs, packs them into `dist-native/` and installs them into `native/<version>/` of this checkout. `--no-build` packs what is already built, `--out DIR` uses another folder |
+| `node rust/dev/check-bundle.mjs dist-native` | Starts both programs of a bundle and checks which system libraries they need |
+| `cargo test --manifest-path rust/Cargo.toml` | Runs the Rust tests, offline |
+| `npm test` with `AGENT_HUB_NATIVE=0`, then with `1` | Tests the JavaScript search, then the addon. With `1` a missing addon is a failure |
+
+Rules for changes:
+
+- The addon must return the same results as the JavaScript code. When it cannot, for example for a regular expression
+  Rust does not support, it says so and JavaScript takes over.
+- A changed export needs a higher `NATIVE_API_VERSION` in both `src/native-files.js` and
+  `rust/crates/search-engine/src/lib.rs`. The hub does not load an addon with another number.
+- `[workspace.package] version` in `rust/Cargo.toml` must equal `version` in `package.json`.
+- Every exported function and method has `#[napi(catch_unwind)]`, so a bug in Rust becomes an error instead of ending
+  the hub.
+
+[How releases ship them](update-manager.md#native-bundles) is described with the update manager.
+
+### Native window
+
+The window talks to the same `src/harness-hub/server.js` as the page. To try a build without installing it, set
+`AGENT_HUB_NATIVE_UI` to the full path of the program, close the open window and run `npm run window`.
+
+| Command | What it does |
+| --- | --- |
+| `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute; `--reconnect` also drops the connection once, `--binary FILE` opens another build. It fails when the window never connects |
+| `node rust/dev/demo-window.mjs --release --bench --seconds 9` | Reports graphics initialization, first UI pass, connection and five seconds of continuous UI callbacks. Use `--uncapped` to request no vsync for this measurement. Neither rate measures displayed frames. |
 | `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `page/layout.js` or `page/model.js`; `npm test` fails while they are out of date |
+
+The hub opens the browser window instead when the program cannot start, does not connect within 30 seconds, or ends with exit code 3. The program uses exit code 3 when it could show nothing, for example without a usable graphics device, even after it connected. Keep `CANNOT_START` in `main.rs` equal to `NATIVE_UI_CANNOT_START` in `src/harness-hub/native-ui.js`.
+
+When testing native restart or update, move the window and save a setting immediately before the action. The native client sends pending bounds and waits for earlier writes to finish before requesting a restart or update. A failed write does not block the action.
 
 ## Removing a checkout
 

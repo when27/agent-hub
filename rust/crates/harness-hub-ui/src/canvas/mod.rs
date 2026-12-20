@@ -1,8 +1,10 @@
 //! The pan and zoom canvas with the agent trees: a port of `page/canvas.js`.
 
 mod edges;
+mod filter;
 mod minimap;
 mod node;
+mod overlays;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -13,7 +15,7 @@ use crate::layout::{
     compute_alignment_guides, compute_bounds, compute_edges, compute_fit_transform, compute_layout,
     zoom_at_point,
 };
-use crate::state::{Node, Tree};
+use crate::state::{CanvasStats, Node, Tree};
 use crate::theme::Palette;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +37,7 @@ pub struct CanvasInput<'a> {
 pub enum CanvasAction {
     Select(String),
     ToggleCollapse(String),
+    ClearSelection,
 }
 
 struct NodeInfo<'a> {
@@ -77,7 +80,7 @@ struct FrameSnapshot {
     middle_down: bool,
     shift: bool,
     alt: bool,
-    zoom_delta: f32,
+    zoom_factor: f64,
     scroll_delta: egui::Vec2,
     is_scrolling: bool,
     window_focused: bool,
@@ -93,12 +96,52 @@ const DOUBLE_CLICK_MS: f64 = 400.0;
 const DOUBLE_CLICK_DIST: f64 = 6.0;
 const REPAINT_TIMER_MS: u64 = 1000;
 const MIN_REPAINT_MS: f64 = 5.0;
+const FALLBACK_LINE_SCROLL_SPEED: f64 = 100.0;
+const FALLBACK_PAGE_HEIGHT: f64 = 600.0;
+
+/// The page's Ctrl/Cmd + wheel zoom, applied per raw event like the browser instead of egui's
+/// smoothed `zoom_delta()` exponential. Pinch events are handled separately.
+fn raw_wheel_zoom(input: &egui::InputState, line_scroll_speed: f32) -> f64 {
+    let line_speed = f64::from(line_scroll_speed);
+    let line_speed = if line_speed.is_finite() && line_speed > 0.0 {
+        line_speed
+    } else {
+        FALLBACK_LINE_SCROLL_SPEED
+    };
+    let page_height = f64::from(input.viewport_rect().height());
+    let page_height = if page_height.is_finite() && page_height > 0.0 {
+        page_height
+    } else {
+        FALLBACK_PAGE_HEIGHT
+    };
+    input.events.iter().fold(1.0, |factor, event| {
+        let egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+            ..
+        } = event
+        else {
+            return factor;
+        };
+        if !(modifiers.command || modifiers.ctrl) || delta.y == 0.0 || !delta.y.is_finite() {
+            return factor;
+        }
+        let pixels = match unit {
+            egui::MouseWheelUnit::Point => f64::from(delta.y),
+            egui::MouseWheelUnit::Line => f64::from(delta.y) * line_speed,
+            egui::MouseWheelUnit::Page => f64::from(delta.y) * page_height,
+        };
+        factor * view::wheel_zoom_factor(pixels)
+    })
+}
 
 /// View and drag state that outlives a frame.
 #[derive(Default)]
 pub struct Canvas {
     view: view::ViewState,
     layout_trees: Vec<LayoutTree>,
+    sizes: HashMap<String, Size>,
     tree_keys: Vec<(String, Vec<String>)>,
     child_counts: HashMap<String, usize>,
     running_ids: HashSet<String>,
@@ -120,6 +163,18 @@ pub struct Canvas {
     requests: Vec<view::Request>,
     pending_focus: Option<String>,
     nudge_guide: Option<(String, Rect)>,
+    search_query: String,
+    filter_pill: filter::FilterPill,
+    filter_result: filter::FilterResult,
+    status: overlays::StatusInfo,
+    canvas_stats: Option<CanvasStats>,
+    overlay_hits: overlays::OverlayHits,
+    pending_focus_search: bool,
+    pending_preset: Option<String>,
+    pending_shortcuts: bool,
+    pending_open_presets: bool,
+    pending_search_enter: bool,
+    keys_suppressed: bool,
 }
 
 impl Canvas {
@@ -140,33 +195,42 @@ impl Canvas {
         let view_h = view_rect.height() as f64;
         let view_valid = view_w > 0.0 && view_h > 0.0;
 
-        let snapshot = ui.ctx().input(|i| FrameSnapshot {
-            pointer_pos: i
-                .pointer
-                .latest_pos()
-                .filter(|p| p.x.is_finite() && p.y.is_finite()),
-            press_origin: i
-                .pointer
-                .press_origin()
-                .filter(|p| p.x.is_finite() && p.y.is_finite()),
-            primary_pressed: i.pointer.button_pressed(egui::PointerButton::Primary),
-            primary_released: i.pointer.button_released(egui::PointerButton::Primary),
-            primary_down: i.pointer.button_down(egui::PointerButton::Primary),
-            middle_pressed: i.pointer.button_pressed(egui::PointerButton::Middle),
-            middle_released: i.pointer.button_released(egui::PointerButton::Middle),
-            middle_down: i.pointer.button_down(egui::PointerButton::Middle),
-            shift: i.modifiers.shift,
-            alt: i.modifiers.alt,
-            zoom_delta: i.zoom_delta(),
-            scroll_delta: i.smooth_scroll_delta(),
-            is_scrolling: i.is_scrolling(),
-            window_focused: i.focused,
-            left: i.key_pressed(egui::Key::ArrowLeft),
-            right: i.key_pressed(egui::Key::ArrowRight),
-            up: i.key_pressed(egui::Key::ArrowUp),
-            down: i.key_pressed(egui::Key::ArrowDown),
-            enter: i.key_pressed(egui::Key::Enter),
-            space: i.key_pressed(egui::Key::Space),
+        let line_scroll_speed = ui
+            .ctx()
+            .options(|options| options.input_options.line_scroll_speed);
+        let keys = !self.keys_suppressed;
+        let snapshot = ui.ctx().input(|i| {
+            let wheel_factor = raw_wheel_zoom(i, line_scroll_speed);
+            let pinch_factor = view::clamped_zoom_factor(f64::from(i.zoom_delta()));
+            let zoom_factor = wheel_factor * pinch_factor;
+            FrameSnapshot {
+                pointer_pos: i
+                    .pointer
+                    .latest_pos()
+                    .filter(|p| p.x.is_finite() && p.y.is_finite()),
+                press_origin: i
+                    .pointer
+                    .press_origin()
+                    .filter(|p| p.x.is_finite() && p.y.is_finite()),
+                primary_pressed: i.pointer.button_pressed(egui::PointerButton::Primary),
+                primary_released: i.pointer.button_released(egui::PointerButton::Primary),
+                primary_down: i.pointer.button_down(egui::PointerButton::Primary),
+                middle_pressed: i.pointer.button_pressed(egui::PointerButton::Middle),
+                middle_released: i.pointer.button_released(egui::PointerButton::Middle),
+                middle_down: i.pointer.button_down(egui::PointerButton::Middle),
+                shift: i.modifiers.shift,
+                alt: i.modifiers.alt,
+                zoom_factor,
+                scroll_delta: i.smooth_scroll_delta(),
+                is_scrolling: i.is_scrolling(),
+                window_focused: i.focused,
+                left: keys && i.key_pressed(egui::Key::ArrowLeft),
+                right: keys && i.key_pressed(egui::Key::ArrowRight),
+                up: keys && i.key_pressed(egui::Key::ArrowUp),
+                down: keys && i.key_pressed(egui::Key::ArrowDown),
+                enter: keys && i.key_pressed(egui::Key::Enter),
+                space: keys && i.key_pressed(egui::Key::Space),
+            }
         });
 
         let tree_changes = self.sync_trees(input);
@@ -268,33 +332,39 @@ impl Canvas {
             // `rect_contains_pointer` and `covered_by_area_above`, because non-interactable
             // tooltips are skipped by egui's own layer lookup.
             let canvas_layer_ok = snapshot.pointer_pos.is_some_and(|pointer_pos| {
-                ui.rect_contains_pointer(view_rect) && !covered_by_area_above(ui, pointer_pos)
+                ui.rect_contains_pointer(view_rect)
+                    && !covered_by_area_above(ui, pointer_pos)
+                    && !self.pointer_over_overlay(pointer_pos)
             });
-            let wheel_over_canvas = canvas_layer_ok && background_response.contains_pointer();
-            wheel_can_use = wheel_over_canvas
-                && !self.positions.is_empty()
-                && !matches!(&self.gesture, view::Gesture::Node { .. });
             let minimap_rect_opt = if input.show_minimap && !self.positions.is_empty() {
                 Some(minimap::minimap_rect(view_rect))
             } else {
                 None
             };
+            let over_minimap = snapshot.pointer_pos.is_some_and(|p| {
+                minimap_rect_opt.is_some_and(|minimap_rect| minimap_rect.contains(p))
+            });
+            let wheel_over_canvas =
+                canvas_layer_ok && background_response.contains_pointer() && !over_minimap;
+            wheel_can_use = wheel_over_canvas
+                && !self.positions.is_empty()
+                && !matches!(&self.gesture, view::Gesture::Node { .. });
 
             // Wheel pans; Ctrl/Cmd + wheel and pinch zoom around the pointer.
             // Sign rule: WheelEvent.deltaY is positive when scrolling down and the page subtracts
             // it, while egui's smooth_scroll_delta is positive when the content should move down
             // (and positive X moves right), so the port adds egui's delta.
             if wheel_can_use {
-                let zoom_delta = snapshot.zoom_delta as f64;
-                if zoom_delta.is_finite() && (zoom_delta - 1.0).abs() > 1e-6 {
+                let zoom_factor = snapshot.zoom_factor;
+                if zoom_factor.is_finite() && zoom_factor > 0.0 && (zoom_factor - 1.0).abs() > 1e-6
+                {
                     if let Some(p) = snapshot.pointer_pos {
                         self.view.following = false;
-                        let factor = view::clamped_zoom_factor(zoom_delta);
                         let local = Point {
                             x: (p.x - view_min.x) as f64,
                             y: (p.y - view_min.y) as f64,
                         };
-                        let next_scale = self.view.transform.scale * factor;
+                        let next_scale = self.view.transform.scale * zoom_factor;
                         self.view.transform = zoom_at_point(self.view.transform, next_scale, local);
                         used_wheel = true;
                     }
@@ -398,25 +468,6 @@ impl Canvas {
                 }
             }
 
-            // Hover follows the same egui hit test as presses. The minimap keeps its own pointer
-            // priority, and higher area layers were already rejected by canvas_layer_ok.
-            let pointer_hover_pos = snapshot.pointer_pos;
-            let over_minimap = pointer_hover_pos.is_some_and(|p| {
-                minimap_rect_opt.is_some_and(|minimap_rect| minimap_rect.contains(p))
-            });
-            let hover_layer_ok = canvas_layer_ok && !over_minimap;
-            let mut hover_flags: HashMap<String, (bool, bool)> = HashMap::new();
-            if hover_layer_ok {
-                for visible in &visible_nodes {
-                    let hovered = visible.node_response.contains_pointer();
-                    let collapse_hovered = visible
-                        .collapse_response
-                        .as_ref()
-                        .is_some_and(|response| response.contains_pointer());
-                    hover_flags.insert(visible.info.node.id.clone(), (hovered, collapse_hovered));
-                }
-            }
-
             // Keyboard focus and Tab reveal for each node, including off-screen ones.
             for (node_id, response, collapse_response) in &all_responses {
                 if response.gained_focus()
@@ -505,6 +556,47 @@ impl Canvas {
                 self.guides_hide_at_ms = Some(now_ms + view::GUIDE_HIDE_MS);
             }
 
+            self.overlay_hits = overlays::OverlayHits::default();
+            let stats = self
+                .canvas_stats
+                .unwrap_or_else(|| overlays::collect_canvas_stats(input.trees));
+            let empty = self.positions.is_empty();
+            if empty {
+                self.show_empty(ui.ctx(), view_rect, input.palette);
+            }
+            if self.show_filter_bar(ui.ctx(), view_rect, input.palette, input.trees) {
+                actions.push(CanvasAction::ClearSelection);
+            }
+            self.show_hud(ui.ctx(), view_rect, input.palette, &stats);
+            if self.pending_search_enter {
+                self.pending_search_enter = false;
+                if let Some(first) = self.filter_result.ids.first().cloned() {
+                    self.locate(&first);
+                    actions.push(CanvasAction::Select(first));
+                }
+            }
+            self.capture_shortcuts(ui.ctx());
+
+            let canvas_layer_ok = snapshot.pointer_pos.is_some_and(|pointer_pos| {
+                ui.rect_contains_pointer(view_rect)
+                    && !covered_by_area_above(ui, pointer_pos)
+                    && !self.pointer_over_overlay(pointer_pos)
+            });
+            // Hover follows the same egui hit test as presses. The minimap keeps its own pointer
+            // priority, and higher area layers were already rejected by canvas_layer_ok.
+            let hover_layer_ok = canvas_layer_ok && !over_minimap;
+            let mut hover_flags: HashMap<String, (bool, bool)> = HashMap::new();
+            if hover_layer_ok {
+                for visible in &visible_nodes {
+                    let hovered = visible.node_response.contains_pointer();
+                    let collapse_hovered = visible
+                        .collapse_response
+                        .as_ref()
+                        .is_some_and(|response| response.contains_pointer());
+                    hover_flags.insert(visible.info.node.id.clone(), (hovered, collapse_hovered));
+                }
+            }
+
             let pointer_frame = view::PointerFrame {
                 pos: snapshot.pointer_pos.map(point_from_pos2),
                 press_origin: snapshot.press_origin.map(point_from_pos2),
@@ -552,9 +644,7 @@ impl Canvas {
                 view_min,
                 view_rect,
             );
-            if self.positions.is_empty() {
-                paint::draw_empty(&painter, view_rect, input.palette);
-            } else {
+            if !self.positions.is_empty() {
                 drew_running = edges::draw_edges(
                     &painter,
                     view_rect,
@@ -617,12 +707,17 @@ impl Canvas {
                     .get(info.node.id.as_str())
                     .copied()
                     .unwrap_or((false, false));
+                let matched = self.filter_result.active
+                    && self.filter_result.matches.contains(info.node.id.as_str());
+                let dimmed = self.filter_result.active && !matched;
                 let flags = node::NodePaintFlags {
                     selected: input.selected == Some(info.node.id.as_str()),
                     hovered,
                     keyboard_focused,
                     collapse_hovered,
                     collapse_focused,
+                    dimmed,
+                    matched,
                 };
                 node::draw_node(
                     &painter,
@@ -744,9 +839,83 @@ impl Canvas {
         view::js_round(scale * 100.0) as i32
     }
 
+    #[cfg(test)]
+    pub fn position_of(&self, id: &str) -> Option<Rect> {
+        self.positions.get(id)
+    }
+
     /// Whether the view moves by itself to keep every tree visible.
     pub fn is_following(&self) -> bool {
         self.view.following
+    }
+
+    /// Update the active preset pill. An empty or `none` preset shows `No preset`; `low`,
+    /// `medium` and `high` are shown with their page labels. The chat and running counts are
+    /// kept for shell compatibility; the HUD shows visible node stats instead.
+    pub fn set_status(&mut self, stats: CanvasStats, preset: &str) {
+        if self.status.preset != preset {
+            preset.clone_into(&mut self.status.preset);
+        }
+        self.canvas_stats = Some(stats);
+    }
+
+    /// While the shortcuts dialog is open, keys must not move or select nodes or press overlays.
+    pub fn set_keys_suppressed(&mut self, suppressed: bool) {
+        self.keys_suppressed = suppressed;
+    }
+
+    /// Focus the filter search box on the next frame and select its current text, like `/`.
+    pub fn focus_search(&mut self) {
+        self.pending_focus_search = true;
+    }
+
+    /// Clear the search text. Returns whether there was anything to clear.
+    pub fn clear_search(&mut self) -> bool {
+        let had_text = !self.search_query.is_empty();
+        self.search_query.clear();
+        had_text
+    }
+
+    /// Take the preset id chosen on the empty canvas (`low`, `medium` or `high`).
+    pub fn take_preset(&mut self) -> Option<String> {
+        self.pending_preset.take()
+    }
+
+    /// Take whether the `?` HUD button or the `?` key asked for the shortcuts dialog.
+    pub fn take_shortcuts(&mut self) -> bool {
+        std::mem::take(&mut self.pending_shortcuts)
+    }
+
+    /// Take whether the HUD preset pill asked to open the Presets & Pipeline page.
+    pub fn take_open_presets(&mut self) -> bool {
+        std::mem::take(&mut self.pending_open_presets)
+    }
+
+    /// Centre the view on one node without changing the zoom, like the inspector's Locate.
+    pub fn locate(&mut self, id: &str) {
+        if !self.laid_out || !self.view.is_valid() {
+            if self.positions.get(id).is_some() || !self.laid_out {
+                self.requests
+                    .push(view::Request::CenterOnNode(id.to_string()));
+            }
+            return;
+        }
+        self.apply_locate_now(id);
+    }
+
+    /// Forget a node's dragged position and put it back where the layout wants it.
+    pub fn reset_position(&mut self, id: &str) {
+        self.clear_guides();
+        self.placed.remove(id);
+        if let view::Gesture::Node { node_id, .. } = &self.gesture
+            && node_id == id
+        {
+            self.gesture = view::Gesture::None;
+        }
+        self.layout_dirty = true;
+        if self.laid_out {
+            self.recompute_layout();
+        }
     }
 
     fn can_apply_requests(&self) -> bool {
@@ -763,8 +932,7 @@ impl Canvas {
         {
             self.layout_recomputes += 1;
         }
-        let sizes: HashMap<String, Size> = HashMap::new();
-        let layout = compute_layout(&self.layout_trees, &self.placed, &sizes, &self.anchors);
+        let layout = compute_layout(&self.layout_trees, &self.placed, &self.sizes, &self.anchors);
         self.positions = layout.positions;
         self.edges = layout.edges;
         self.bounds = layout.bounds;
@@ -774,11 +942,19 @@ impl Canvas {
     }
 
     fn sync_trees(&mut self, input: &CanvasInput<'_>) -> TreeChanges {
-        let changed =
-            !self.laid_out || !trees_match(input.trees, &self.layout_trees, &self.tree_keys);
+        let next_sizes: HashMap<String, Size> = input
+            .trees
+            .iter()
+            .flat_map(|tree| tree.nodes.iter())
+            .map(|node| (node.id.clone(), node::measure_size(node)))
+            .collect();
+        let changed = !self.laid_out
+            || !trees_match(input.trees, &self.layout_trees, &self.tree_keys)
+            || next_sizes != self.sizes;
         if !changed {
             return TreeChanges::default();
         }
+        self.sizes = next_sizes;
         self.tree_keys = input
             .trees
             .iter()
@@ -894,8 +1070,51 @@ impl Canvas {
             view::Request::ZoomBy(factor) => self.apply_zoom_by_now(factor),
             view::Request::ResetZoom => self.apply_reset_zoom_now(),
             view::Request::CenterOnTree(key) => self.apply_center_on_tree_now(&key),
+            view::Request::CenterOnNode(id) => {
+                self.apply_locate_now(&id);
+            }
         }
         true
+    }
+
+    fn apply_locate_now(&mut self, id: &str) -> bool {
+        let Some(rect) = self.positions.get(id) else {
+            return false;
+        };
+        if !self.view.is_valid() {
+            return false;
+        }
+        self.view.following = false;
+        self.view.transform = view::center_on_rect(
+            self.view.transform,
+            rect,
+            self.view.view_w,
+            self.view.view_h,
+        );
+        self.pending_focus = Some(id.to_string());
+        true
+    }
+
+    fn pointer_over_overlay(&self, pos: egui::Pos2) -> bool {
+        let inside = |rect: &Option<egui::Rect>| rect.is_some_and(|rect| rect.contains(pos));
+        inside(&self.overlay_hits.filter_bar)
+            || inside(&self.overlay_hits.hud)
+            || inside(&self.overlay_hits.empty_presets)
+    }
+
+    /// Plain `/` focuses the search, and plain `?` (Shift allowed) asks for the shortcuts dialog.
+    fn capture_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.keys_suppressed || ctx.text_edit_focused() {
+            return;
+        }
+        let question = ctx.input_mut(consume_question_mark);
+        if question {
+            self.pending_shortcuts = true;
+        }
+        let slash = ctx.input_mut(|input| consume_plain_key(input, egui::Key::Slash));
+        if slash {
+            self.pending_focus_search = true;
+        }
     }
 
     fn apply_fit_now(&mut self) {
@@ -1324,6 +1543,38 @@ fn point_from_pos2(p: egui::Pos2) -> Point {
 
 fn pos2_from_point(p: Point) -> egui::Pos2 {
     egui::pos2(p.x as f32, p.y as f32)
+}
+
+/// Consume a plain key press (no Ctrl/Cmd, Alt or Shift) like the page's shortcut guard.
+fn consume_plain_key(input: &mut egui::InputState, key: egui::Key) -> bool {
+    consume_key_with(input, key, false)
+}
+
+/// `?` needs Shift on most layouts; only Ctrl/Cmd and Alt turn it off, like `app.js`.
+fn consume_question_mark(input: &mut egui::InputState) -> bool {
+    consume_key_with(input, egui::Key::Questionmark, true)
+}
+
+fn consume_key_with(input: &mut egui::InputState, key: egui::Key, allow_shift: bool) -> bool {
+    let mut found = false;
+    input.events.retain(|event| {
+        let matched = matches!(
+            event,
+            egui::Event::Key {
+                key: event_key,
+                pressed: true,
+                modifiers,
+                ..
+            } if *event_key == key
+                && !modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.command
+                && (allow_shift || !modifiers.shift)
+        );
+        found |= matched;
+        !matched
+    });
+    found
 }
 
 /// Whether the response owns the press. A press and release in one pass is reported through

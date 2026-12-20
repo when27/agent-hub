@@ -16,3 +16,6 @@ temporary/
 
 # Rust build output
 /rust/target/
+# Native files built here or installed for this version
+/native/
+/dist-native/

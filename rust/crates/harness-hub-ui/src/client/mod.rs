@@ -4,9 +4,11 @@ use hub_protocol::StreamMessage;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 
 /// Retry delays after a dropped stream, in milliseconds: 1, 2, 4, 8, then 15 seconds.
 const RETRY_DELAYS_MS: [u64; 5] = [1000, 2000, 4000, 8000, 15000];
@@ -20,10 +22,31 @@ const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// A dead loopback server refuses quickly; this only bounds a stuck handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// Every request except the long stream must finish within this time.
+/// Ordinary page requests, settings saves and `/open` must finish within this time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// A closing window waits at most this long for already queued POST requests to finish.
-const FINISH_TIMEOUT: Duration = Duration::from_millis(800);
+/// `/models` probes each enabled CLI with a 15-second deadline, `/update?refresh=1` checks
+/// GitHub with a 15-second deadline, and `/restart` may wait 10 seconds for the hub mutex
+/// (twice when restoring a failed spawn) plus 2 seconds for the replacement process.
+const ACTION_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// `POST /update` runs the updater subprocess with a 15-minute deadline, then waits for the
+/// replacement window. Keep this above both server deadlines.
+const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+/// Used when the command channel closes without an explicit [`ClientCommand::Shutdown`].
+const CLOSED_CHANNEL_LIMIT: Duration = Duration::from_millis(800);
+/// Successful page answers are JSON; this cap keeps one answer from filling memory.
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// At most this many page requests run at the same time.
+const MAX_IN_FLIGHT_REQUESTS: usize = 4;
+/// Page requests waiting for a free slot. When full, the next request fails at once.
+const REQUEST_QUEUE_LIMIT: usize = 8;
+/// Restart and update requests waiting for earlier page writes before entering the request pool.
+const MAX_WAITING_REQUESTS: usize = REQUEST_QUEUE_LIMIT;
+/// Short messages for page request failures that happen before Harness Hub sends a usable answer.
+const REQUEST_BUSY_MESSAGE: &str = "Harness Hub is busy with other requests.";
+const REQUEST_TIMEOUT_MESSAGE: &str = "Harness Hub took too long to answer.";
+const REQUEST_UNREACHABLE_MESSAGE: &str = "Could not reach Harness Hub.";
+const REQUEST_INVALID_MESSAGE: &str = "Harness Hub sent an invalid answer.";
+const REQUEST_TOO_LARGE_MESSAGE: &str = "Harness Hub sent an answer that is too large.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WindowBounds {
@@ -132,6 +155,23 @@ fn is_lower_hex(input: &str, length: usize) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// A read or action for the Presets, Settings, Changelog and update pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    /// `GET /models`, or `GET /models?refresh=1` when true.
+    Models(bool),
+    /// `GET /pipeline`.
+    Pipeline,
+    /// `GET /update?refresh=1`, the page's "Check for updates" action.
+    CheckUpdate,
+    /// `POST /update`.
+    Update,
+    /// `POST /restart`.
+    Restart,
+    /// `GET /changelog`.
+    Changelog,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     /// The stream is open; `hello` follows.
@@ -147,10 +187,20 @@ pub enum ClientEvent {
     OpenFailed(String),
     SettingSaved {
         id: u64,
+        /// `settingsRev` from the answer, when the server sends one.
+        rev: Option<u64>,
+        /// `settings` from the answer, when the server sends one.
+        settings: Option<serde_json::Value>,
     },
     SettingFailed {
         id: u64,
         message: String,
+    },
+    /// The answer to one [`ClientCommand::Request`]. `Ok` is the JSON body of a 2xx answer;
+    /// `Err` is a short sentence for the page to show.
+    Response {
+        request: Request,
+        result: Result<serde_json::Value, String>,
     },
 }
 
@@ -163,7 +213,13 @@ pub enum ClientCommand {
     },
     ClearFinished,
     ReportBounds(WindowBounds),
-    Shutdown,
+    /// One authenticated read or action for a page. The answer arrives as [`ClientEvent::Response`]
+    /// with the same [`Request`].
+    Request(Request),
+    /// Stop at once: queued writes get at most `limit` in total to reach the server.
+    Shutdown {
+        limit: Duration,
+    },
 }
 
 pub struct ClientHandle {
@@ -180,7 +236,7 @@ impl ClientHandle {
 
     /// Tell the client to stop and wait until it has sent what was still queued, at most `limit`.
     pub fn finish(&mut self, limit: std::time::Duration) {
-        let _ = self.commands.send(ClientCommand::Shutdown);
+        let _ = self.commands.send(ClientCommand::Shutdown { limit });
         let _ = self.finished.recv_timeout(limit);
     }
 }
@@ -215,12 +271,30 @@ fn start_with_config(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn test_handle() -> (ClientHandle, UnboundedReceiver<ClientCommand>) {
+    let (_events_tx, events) = std::sync::mpsc::channel();
+    let (commands, commands_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_finished_tx, finished) = std::sync::mpsc::channel();
+    (
+        ClientHandle {
+            events,
+            commands,
+            finished,
+        },
+        commands_rx,
+    )
+}
+
 #[derive(Debug, Clone)]
 struct ClientConfig {
     retry_delays_ms: Vec<u64>,
     idle_timeout: Duration,
     connect_timeout: Duration,
     request_timeout: Duration,
+    action_timeout: Duration,
+    update_timeout: Duration,
+    max_response_bytes: usize,
 }
 
 impl Default for ClientConfig {
@@ -230,6 +304,9 @@ impl Default for ClientConfig {
             idle_timeout: IDLE_TIMEOUT,
             connect_timeout: CONNECT_TIMEOUT,
             request_timeout: REQUEST_TIMEOUT,
+            action_timeout: ACTION_REQUEST_TIMEOUT,
+            update_timeout: UPDATE_REQUEST_TIMEOUT,
+            max_response_bytes: MAX_RESPONSE_BYTES,
         }
     }
 }
@@ -290,14 +367,22 @@ enum ClientEnd {
     /// The server said `close` or answered 410: send `Close` and stop at once.
     Close,
     /// Shutdown or a closed channel: let queued POSTs finish briefly, without an event.
-    Finish,
+    Finish { deadline: tokio::time::Instant },
+}
+
+impl ClientEnd {
+    fn finish(limit: Duration) -> Self {
+        Self::Finish {
+            deadline: tokio::time::Instant::now() + limit,
+        }
+    }
 }
 
 enum CommandOutcome {
     /// The command was queued for the POST worker.
     Continue,
     /// The window asked to stop.
-    Shutdown,
+    Shutdown { limit: Duration },
     /// The POST worker had already stopped; `close` is true when it saw HTTP 410.
     WorkerGone { close: bool },
 }
@@ -307,9 +392,9 @@ impl CommandOutcome {
     fn stop(self) -> Option<ClientEnd> {
         match self {
             Self::Continue => None,
-            Self::Shutdown => Some(ClientEnd::Finish),
+            Self::Shutdown { limit } => Some(ClientEnd::finish(limit)),
             Self::WorkerGone { close: true } => Some(ClientEnd::Close),
-            Self::WorkerGone { close: false } => Some(ClientEnd::Finish),
+            Self::WorkerGone { close: false } => Some(ClientEnd::finish(CLOSED_CHANNEL_LIMIT)),
         }
     }
 }
@@ -318,6 +403,100 @@ enum PostRequest {
     SaveSettings { id: u64, patch: serde_json::Value },
     ClearFinished,
     ReportBounds(WindowBounds),
+}
+
+/// One queued page write with its position in the write order.
+struct QueuedPost {
+    seq: u64,
+    request: PostRequest,
+}
+
+/// One page request with the number of earlier writes a restart or update must wait for.
+struct QueuedRequest {
+    request: Request,
+    after_write: u64,
+}
+
+/// Last write state the request worker can see.
+#[derive(Debug, Clone, Copy)]
+enum WriteProgress {
+    Handled(u64),
+    Stopped,
+}
+
+/// Tracks queued and handled page writes so restart and update can wait for earlier ones without
+/// blocking the POST worker or the request worker's other requests.
+struct WriteOrder {
+    queued: AtomicU64,
+    progress: watch::Sender<WriteProgress>,
+}
+
+impl WriteOrder {
+    fn new() -> Self {
+        let (progress, _) = watch::channel(WriteProgress::Handled(0));
+        Self {
+            queued: AtomicU64::new(0),
+            progress,
+        }
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.queued.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn queued(&self) -> u64 {
+        self.queued.load(Ordering::SeqCst)
+    }
+
+    fn complete(&self, seq: u64) {
+        self.progress.send_if_modified(|progress| {
+            if matches!(*progress, WriteProgress::Stopped) {
+                return false;
+            }
+            *progress = WriteProgress::Handled(seq);
+            true
+        });
+    }
+
+    fn stop(&self) {
+        let _ = self.progress.send_replace(WriteProgress::Stopped);
+    }
+
+    fn subscribe(&self) -> watch::Receiver<WriteProgress> {
+        self.progress.subscribe()
+    }
+}
+
+/// Queues page writes and records their order for restart and update barriers.
+struct PostSender {
+    sender: UnboundedSender<QueuedPost>,
+    order: Arc<WriteOrder>,
+}
+
+impl PostSender {
+    fn send(&self, request: PostRequest) -> bool {
+        let seq = self.order.next_seq();
+        self.sender.send(QueuedPost { seq, request }).is_ok()
+    }
+
+    fn queued(&self) -> u64 {
+        self.order.queued()
+    }
+}
+
+struct PostContext {
+    client: reqwest::Client,
+    base_url: String,
+    cookie_header: String,
+    sink: EventSink,
+    control: UnboundedSender<Control>,
+    request_timeout: Duration,
+    order: Arc<WriteOrder>,
+}
+
+enum PostResult {
+    Continue,
+    Close,
 }
 
 enum PostOutcome {
@@ -330,7 +509,7 @@ enum StreamEnd {
     /// The server sent `close` or a command request got HTTP 410.
     Close,
     /// Shutdown, a closed command channel, or a closed event channel.
-    Stop,
+    Stop { deadline: tokio::time::Instant },
     /// The stream ended or broke and should be retried.
     Dropped,
 }
@@ -371,22 +550,32 @@ async fn run_client(
     let open = open_session(&client, port, startup, config.request_timeout);
     tokio::pin!(open);
     let mut pending = Vec::new();
+    let mut shutdown_deadline = None;
     let opened = loop {
         tokio::select! {
             result = &mut open => break result,
             command = commands.recv() => {
-                match command {
-                    Some(ClientCommand::Shutdown) | None if pending.is_empty() => return,
-                    Some(ClientCommand::Shutdown) | None => {
-                        // The window closes before it was connected. What was chosen is still sent,
-                        // and `Shutdown` after it ends the session.
-                        pending.push(ClientCommand::Shutdown);
-                        match tokio::time::timeout(FINISH_TIMEOUT, &mut open).await {
-                            Ok(result) => break result,
-                            Err(_) => return,
-                        }
+                let limit = match command {
+                    Some(ClientCommand::Shutdown { limit }) => limit,
+                    None => CLOSED_CHANNEL_LIMIT,
+                    Some(other) => {
+                        pending.push(other);
+                        continue;
                     }
-                    Some(other) => pending.push(other),
+                };
+                if pending.is_empty() {
+                    return;
+                }
+                // The window closes before it was connected. What was chosen is still sent within
+                // the deadline, and the session ends when the queue is drained.
+                let deadline = tokio::time::Instant::now() + limit;
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(remaining, &mut open).await {
+                    Ok(result) => {
+                        shutdown_deadline = Some(deadline);
+                        break result;
+                    }
+                    Err(_) => return,
                 }
             }
         }
@@ -405,23 +594,54 @@ async fn run_client(
 
     let base_url = format!("http://127.0.0.1:{port}");
     let cookie_header = format!("ah_view={cookie}");
-    let (post_tx, post_rx) = tokio::sync::mpsc::unbounded_channel::<PostRequest>();
+    let order = Arc::new(WriteOrder::new());
+    let (post_sender, post_rx) = tokio::sync::mpsc::unbounded_channel::<QueuedPost>();
+    let post_tx = PostSender {
+        sender: post_sender,
+        order: Arc::clone(&order),
+    };
+    let (request_tx, request_rx) = tokio::sync::mpsc::channel::<QueuedRequest>(REQUEST_QUEUE_LIMIT);
     let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel::<Control>();
     let post_handle = tokio::spawn(post_worker(
-        client.clone(),
-        base_url.clone(),
-        cookie_header.clone(),
+        PostContext {
+            client: client.clone(),
+            base_url: base_url.clone(),
+            cookie_header: cookie_header.clone(),
+            sink: sink.clone(),
+            control: control_tx.clone(),
+            request_timeout: config.request_timeout,
+            order: Arc::clone(&order),
+        },
         post_rx,
+    ));
+    let request_handle = tokio::spawn(request_worker(
+        RequestClient {
+            client: client.clone(),
+            base_url: base_url.clone(),
+            cookie_header: cookie_header.clone(),
+            timeouts: RequestTimeouts {
+                default: config.request_timeout,
+                action: config.action_timeout,
+                update: config.update_timeout,
+            },
+            max_response_bytes: config.max_response_bytes,
+        },
+        request_rx,
         sink.clone(),
         control_tx,
-        config.request_timeout,
+        order.subscribe(),
     ));
 
     let end = 'session: {
         for command in pending {
-            if let Some(end) = handle_command(command, &post_tx, &mut control_rx).stop() {
+            if let Some(end) =
+                handle_command(command, &post_tx, &request_tx, &mut control_rx, &sink).stop()
+            {
                 break 'session end;
             }
+        }
+        if let Some(deadline) = shutdown_deadline {
+            break 'session ClientEnd::Finish { deadline };
         }
 
         let stream_url = format!("{base_url}/stream");
@@ -441,19 +661,27 @@ async fn run_client(
                     command = commands.recv() => {
                         match command {
                             Some(command) => {
-                                if let Some(end) =
-                                    handle_command(command, &post_tx, &mut control_rx).stop()
+                                if let Some(end) = handle_command(
+                                    command,
+                                    &post_tx,
+                                    &request_tx,
+                                    &mut control_rx,
+                                    &sink,
+                                )
+                                .stop()
                                 {
                                     break 'session end;
                                 }
                             }
-                            None => break 'session ClientEnd::Finish,
+                            None => break 'session ClientEnd::finish(CLOSED_CHANNEL_LIMIT),
                         }
                     }
                     control = control_rx.recv() => {
                         match control {
                             Some(Control::Close) => break 'session ClientEnd::Close,
-                            Some(Control::Stop) | None => break 'session ClientEnd::Finish,
+                            Some(Control::Stop) | None => {
+                                break 'session ClientEnd::finish(CLOSED_CHANNEL_LIMIT);
+                            }
                         }
                     }
                 }
@@ -466,6 +694,7 @@ async fn run_client(
                         &mut commands,
                         &mut control_rx,
                         &post_tx,
+                        &request_tx,
                         &sink,
                     )
                     .await
@@ -486,6 +715,7 @@ async fn run_client(
                     &mut commands,
                     &mut control_rx,
                     &post_tx,
+                    &request_tx,
                     &sink,
                 )
                 .await
@@ -495,7 +725,7 @@ async fn run_client(
                 continue;
             }
             if !sink.send(ClientEvent::Connected) {
-                break 'session ClientEnd::Finish;
+                break 'session ClientEnd::finish(CLOSED_CHANNEL_LIMIT);
             }
             backoff.reset();
             match read_stream(
@@ -503,19 +733,21 @@ async fn run_client(
                 &mut commands,
                 &mut control_rx,
                 &post_tx,
+                &request_tx,
                 &sink,
                 &config,
             )
             .await
             {
                 StreamEnd::Close => break 'session ClientEnd::Close,
-                StreamEnd::Stop => break 'session ClientEnd::Finish,
+                StreamEnd::Stop { deadline } => break 'session ClientEnd::Finish { deadline },
                 StreamEnd::Dropped => {
                     if let Some(end) = wait_after_drop(
                         &mut backoff,
                         &mut commands,
                         &mut control_rx,
                         &post_tx,
+                        &request_tx,
                         &sink,
                     )
                     .await
@@ -529,11 +761,19 @@ async fn run_client(
 
     match end {
         ClientEnd::Close => {
+            order.stop();
             let _ = sink.send(ClientEvent::Close);
         }
-        ClientEnd::Finish => {
+        ClientEnd::Finish { deadline } => {
+            order.stop();
             drop(post_tx);
-            let _ = tokio::time::timeout(FINISH_TIMEOUT, post_handle).await;
+            drop(request_tx);
+            let finish = async {
+                let _ = post_handle.await;
+                let _ = request_handle.await;
+            };
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let _ = tokio::time::timeout(remaining, finish).await;
         }
     }
 }
@@ -604,16 +844,34 @@ fn parse_view_cookie(header: &str) -> Option<String> {
 /// Queues one command; when the POST worker is gone, reports whether HTTP 410 asked to close.
 fn handle_command(
     command: ClientCommand,
-    post_tx: &UnboundedSender<PostRequest>,
+    post_tx: &PostSender,
+    request_tx: &tokio::sync::mpsc::Sender<QueuedRequest>,
     control: &mut UnboundedReceiver<Control>,
+    sink: &EventSink,
 ) -> CommandOutcome {
     let request = match command {
-        ClientCommand::Shutdown => return CommandOutcome::Shutdown,
+        ClientCommand::Shutdown { limit } => return CommandOutcome::Shutdown { limit },
+        ClientCommand::Request(request) => {
+            let after_write = if matches!(request, Request::Restart | Request::Update) {
+                post_tx.queued()
+            } else {
+                0
+            };
+            return dispatch_request(
+                QueuedRequest {
+                    request,
+                    after_write,
+                },
+                request_tx,
+                control,
+                sink,
+            );
+        }
         ClientCommand::SaveSettings { id, patch } => PostRequest::SaveSettings { id, patch },
         ClientCommand::ClearFinished => PostRequest::ClearFinished,
         ClientCommand::ReportBounds(bounds) => PostRequest::ReportBounds(bounds),
     };
-    if post_tx.send(request).is_ok() {
+    if post_tx.send(request) {
         return CommandOutcome::Continue;
     }
     // The worker reports why it stopped before dropping the queue, so any `Close` is already queued.
@@ -626,118 +884,161 @@ fn handle_command(
     CommandOutcome::WorkerGone { close }
 }
 
-/// One task owns every POST so saves reach the server in the order they were sent.
-async fn post_worker(
-    client: reqwest::Client,
-    base_url: String,
-    cookie_header: String,
-    mut queue: UnboundedReceiver<PostRequest>,
-    sink: EventSink,
-    control: UnboundedSender<Control>,
-    request_timeout: Duration,
-) {
+/// Queues one page request without blocking. A full queue gets an immediate busy error.
+fn dispatch_request(
+    request: QueuedRequest,
+    request_tx: &tokio::sync::mpsc::Sender<QueuedRequest>,
+    control: &mut UnboundedReceiver<Control>,
+    sink: &EventSink,
+) -> CommandOutcome {
+    match request_tx.try_send(request) {
+        Ok(()) => CommandOutcome::Continue,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(request)) => {
+            if sink.send(ClientEvent::Response {
+                request: request.request,
+                result: Err(REQUEST_BUSY_MESSAGE.to_string()),
+            }) {
+                CommandOutcome::Continue
+            } else {
+                CommandOutcome::WorkerGone { close: false }
+            }
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            // The request worker stops when the server asks us to close; its `Close` is queued.
+            let mut close = false;
+            while let Ok(message) = control.try_recv() {
+                if matches!(message, Control::Close) {
+                    close = true;
+                }
+            }
+            CommandOutcome::WorkerGone { close }
+        }
+    }
+}
+
+/// One task owns every POST so saves reach the server in the order they were sent, and reports
+/// each handled write so restart and update can wait for earlier ones.
+async fn post_worker(context: PostContext, mut queue: UnboundedReceiver<QueuedPost>) {
     let mut events_alive = true;
-    while let Some(request) = queue.recv().await {
-        match request {
-            PostRequest::SaveSettings { id, patch } => {
-                let body = match serde_json::to_vec(&patch) {
-                    Ok(body) => body,
-                    Err(_) => {
+    while let Some(queued) = queue.recv().await {
+        match handle_post(&context, queued.request, &mut events_alive).await {
+            PostResult::Continue => context.order.complete(queued.seq),
+            PostResult::Close => {
+                context.order.stop();
+                let _ = context.control.send(Control::Close);
+                return;
+            }
+        }
+    }
+    context.order.stop();
+}
+
+async fn handle_post(
+    context: &PostContext,
+    request: PostRequest,
+    events_alive: &mut bool,
+) -> PostResult {
+    match request {
+        PostRequest::SaveSettings { id, patch } => {
+            let body = match serde_json::to_vec(&patch) {
+                Ok(body) => body,
+                Err(_) => {
+                    send_setting_event(
+                        &context.sink,
+                        &context.control,
+                        events_alive,
+                        ClientEvent::SettingFailed {
+                            id,
+                            message: "Could not save the setting.".to_string(),
+                        },
+                    );
+                    return PostResult::Continue;
+                }
+            };
+            let url = format!("{}/settings", context.base_url);
+            let outcome = post_json(
+                &context.client,
+                &url,
+                &context.cookie_header,
+                &context.base_url,
+                body,
+                context.request_timeout,
+            )
+            .await;
+            match outcome {
+                PostOutcome::Gone => PostResult::Close,
+                PostOutcome::Unreachable => {
+                    send_setting_event(
+                        &context.sink,
+                        &context.control,
+                        events_alive,
+                        ClientEvent::SettingFailed {
+                            id,
+                            message: "Could not reach Harness Hub.".to_string(),
+                        },
+                    );
+                    PostResult::Continue
+                }
+                PostOutcome::Response(response) => {
+                    let status = response.status();
+                    if status == reqwest::StatusCode::OK {
+                        let (rev, settings) = read_settings_answer(response).await;
                         send_setting_event(
-                            &sink,
-                            &control,
-                            &mut events_alive,
-                            ClientEvent::SettingFailed {
-                                id,
-                                message: "Could not save the setting.".to_string(),
-                            },
+                            &context.sink,
+                            &context.control,
+                            events_alive,
+                            ClientEvent::SettingSaved { id, rev, settings },
                         );
-                        continue;
-                    }
-                };
-                let url = format!("{base_url}/settings");
-                let outcome = post_json(
-                    &client,
-                    &url,
-                    &cookie_header,
-                    &base_url,
-                    body,
-                    request_timeout,
-                )
-                .await;
-                match outcome {
-                    PostOutcome::Gone => {
-                        let _ = control.send(Control::Close);
-                        return;
-                    }
-                    PostOutcome::Unreachable => {
+                    } else {
+                        let status_code = status.as_u16();
+                        let bytes = read_start(response, MAX_ERROR_BODY_BYTES).await;
+                        let message = setting_failure_message(status_code, &bytes);
                         send_setting_event(
-                            &sink,
-                            &control,
-                            &mut events_alive,
-                            ClientEvent::SettingFailed {
-                                id,
-                                message: "Could not reach Harness Hub.".to_string(),
-                            },
+                            &context.sink,
+                            &context.control,
+                            events_alive,
+                            ClientEvent::SettingFailed { id, message },
                         );
                     }
-                    PostOutcome::Response(response) => {
-                        let status = response.status();
-                        if status == reqwest::StatusCode::OK {
-                            send_setting_event(
-                                &sink,
-                                &control,
-                                &mut events_alive,
-                                ClientEvent::SettingSaved { id },
-                            );
-                        } else {
-                            let status_code = status.as_u16();
-                            let bytes = read_start(response, MAX_ERROR_BODY_BYTES).await;
-                            let message = setting_failure_message(status_code, &bytes);
-                            send_setting_event(
-                                &sink,
-                                &control,
-                                &mut events_alive,
-                                ClientEvent::SettingFailed { id, message },
-                            );
-                        }
-                    }
+                    PostResult::Continue
                 }
             }
-            PostRequest::ClearFinished => {
-                let url = format!("{base_url}/clear");
-                let outcome = post_json(
-                    &client,
-                    &url,
-                    &cookie_header,
-                    &base_url,
-                    b"{}".to_vec(),
-                    request_timeout,
-                )
-                .await;
-                if let PostOutcome::Gone = outcome {
-                    let _ = control.send(Control::Close);
-                    return;
-                }
+        }
+        PostRequest::ClearFinished => {
+            let url = format!("{}/clear", context.base_url);
+            let outcome = post_json(
+                &context.client,
+                &url,
+                &context.cookie_header,
+                &context.base_url,
+                b"{}".to_vec(),
+                context.request_timeout,
+            )
+            .await;
+            if let PostOutcome::Gone = outcome {
+                PostResult::Close
+            } else {
+                PostResult::Continue
             }
-            PostRequest::ReportBounds(bounds) => {
-                let url = format!("{base_url}/window");
-                let Ok(body) = serde_json::to_vec(&WindowPayload { bounds }) else {
-                    continue;
-                };
-                let outcome = post_json(
-                    &client,
-                    &url,
-                    &cookie_header,
-                    &base_url,
-                    body,
-                    request_timeout,
-                )
-                .await;
-                if let PostOutcome::Gone = outcome {
-                    let _ = control.send(Control::Close);
-                    return;
-                }
+        }
+        PostRequest::ReportBounds(bounds) => {
+            let url = format!("{}/window", context.base_url);
+            let Ok(body) = serde_json::to_vec(&WindowPayload { bounds }) else {
+                return PostResult::Continue;
+            };
+            let outcome = post_json(
+                &context.client,
+                &url,
+                &context.cookie_header,
+                &context.base_url,
+                body,
+                context.request_timeout,
+            )
+            .await;
+            if let PostOutcome::Gone = outcome {
+                PostResult::Close
+            } else {
+                PostResult::Continue
             }
         }
     }
@@ -784,6 +1085,320 @@ async fn post_json(
     }
 }
 
+/// The HTTP method and path for one page request, matching `src/harness-hub/server.js`.
+fn request_route(request: Request) -> (&'static str, &'static str) {
+    match request {
+        Request::Models(false) => ("GET", "/models"),
+        Request::Models(true) => ("GET", "/models?refresh=1"),
+        Request::Pipeline => ("GET", "/pipeline"),
+        Request::CheckUpdate => ("GET", "/update?refresh=1"),
+        Request::Update => ("POST", "/update"),
+        Request::Restart => ("POST", "/restart"),
+        Request::Changelog => ("GET", "/changelog"),
+    }
+}
+
+/// The connection details shared by every page request task.
+#[derive(Clone)]
+struct RequestClient {
+    client: reqwest::Client,
+    base_url: String,
+    cookie_header: String,
+    timeouts: RequestTimeouts,
+    max_response_bytes: usize,
+}
+
+/// Per-route deadlines, so a slow server action is not cut off by the short page timeout.
+#[derive(Debug, Clone, Copy)]
+struct RequestTimeouts {
+    default: Duration,
+    action: Duration,
+    update: Duration,
+}
+
+impl RequestTimeouts {
+    fn for_request(self, request: Request) -> Duration {
+        match request {
+            Request::Update => self.update,
+            Request::Models(_) | Request::CheckUpdate | Request::Restart => self.action,
+            Request::Pipeline | Request::Changelog => self.default,
+        }
+    }
+}
+
+/// Runs page requests in a small bounded pool, on their own tasks, so a slow answer never holds
+/// up the stream, settings saves or another page request. A restart or update waits for earlier
+/// page writes before it enters the pool, so GETs and later writes keep flowing meanwhile.
+async fn request_worker(
+    context: RequestClient,
+    mut queue: tokio::sync::mpsc::Receiver<QueuedRequest>,
+    sink: EventSink,
+    control: UnboundedSender<Control>,
+    mut writes: watch::Receiver<WriteProgress>,
+) {
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut waiting: Vec<QueuedRequest> = Vec::new();
+    let mut queue_open = true;
+    loop {
+        let stopped = matches!(*writes.borrow(), WriteProgress::Stopped);
+        if stopped {
+            waiting.clear();
+        }
+        let mut index = 0;
+        while tasks.len() < MAX_IN_FLIGHT_REQUESTS && index < waiting.len() {
+            if writes_ready(&writes, waiting[index].after_write) {
+                let queued = waiting.remove(index);
+                spawn_queued_request(&mut tasks, &context, queued.request, &sink, &control);
+            } else {
+                index += 1;
+            }
+        }
+        if !queue_open && waiting.is_empty() && tasks.is_empty() {
+            break;
+        }
+        // A write can finish after the scan above. Always listen while waiting so
+        // that a completion between the scan and select cannot strand a restart.
+        let has_pending_barrier = !waiting.is_empty();
+        tokio::select! {
+            request = queue.recv(), if queue_open
+                && tasks.len() < MAX_IN_FLIGHT_REQUESTS
+                && waiting.len() < MAX_WAITING_REQUESTS =>
+            {
+                match request {
+                    Some(queued) => {
+                        if queued.after_write == 0 {
+                            spawn_queued_request(
+                                &mut tasks,
+                                &context,
+                                queued.request,
+                                &sink,
+                                &control,
+                            );
+                        } else if !stopped {
+                            waiting.push(queued);
+                        }
+                    }
+                    None => queue_open = false,
+                }
+            }
+            changed = writes.changed(), if has_pending_barrier => {
+                if changed.is_err() {
+                    // No task can report write progress any more, so waiting would spin.
+                    waiting.clear();
+                }
+            }
+            joined = tasks.join_next(), if !tasks.is_empty() => {
+                // A request reports its own failures through the event sink. A panicked task
+                // must not stop the others.
+                let _ = joined;
+            }
+        }
+    }
+}
+
+fn writes_ready(writes: &watch::Receiver<WriteProgress>, after_write: u64) -> bool {
+    if after_write == 0 {
+        return true;
+    }
+    matches!(*writes.borrow(), WriteProgress::Handled(handled) if handled >= after_write)
+}
+
+fn spawn_queued_request(
+    tasks: &mut tokio::task::JoinSet<()>,
+    context: &RequestClient,
+    request: Request,
+    sink: &EventSink,
+    control: &UnboundedSender<Control>,
+) {
+    tasks.spawn(run_request(
+        context.clone(),
+        request,
+        sink.clone(),
+        control.clone(),
+    ));
+}
+
+enum RequestOutcome {
+    Value(serde_json::Value),
+    Error(String),
+    Gone,
+}
+
+async fn run_request(
+    context: RequestClient,
+    request: Request,
+    sink: EventSink,
+    control: UnboundedSender<Control>,
+) {
+    let outcome = fetch_request(&context, request).await;
+    match outcome {
+        RequestOutcome::Value(value) => send_response_event(
+            &sink,
+            &control,
+            ClientEvent::Response {
+                request,
+                result: Ok(value),
+            },
+        ),
+        RequestOutcome::Error(message) => send_response_event(
+            &sink,
+            &control,
+            ClientEvent::Response {
+                request,
+                result: Err(message),
+            },
+        ),
+        RequestOutcome::Gone => {
+            let _ = control.send(Control::Close);
+        }
+    }
+}
+
+fn send_response_event(sink: &EventSink, control: &UnboundedSender<Control>, event: ClientEvent) {
+    if !sink.send(event) {
+        let _ = control.send(Control::Stop);
+    }
+}
+
+async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutcome {
+    let (method, path) = request_route(request);
+    let url = format!("{}{path}", context.base_url);
+    let builder = if method == "POST" {
+        context
+            .client
+            .post(&url)
+            .header(reqwest::header::COOKIE, &context.cookie_header)
+            .header(reqwest::header::ORIGIN, &context.base_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body("{}")
+    } else {
+        context
+            .client
+            .get(&url)
+            .header(reqwest::header::COOKIE, &context.cookie_header)
+    };
+    let timeout = context.timeouts.for_request(request);
+    let response = match builder.timeout(timeout).send().await {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() => {
+            return RequestOutcome::Error(REQUEST_TIMEOUT_MESSAGE.to_string());
+        }
+        Err(_) => return RequestOutcome::Error(REQUEST_UNREACHABLE_MESSAGE.to_string()),
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::GONE {
+        return RequestOutcome::Gone;
+    }
+    if !status.is_success() {
+        let body = read_start(response, MAX_ERROR_BODY_BYTES).await;
+        return RequestOutcome::Error(request_failure_message(request, status.as_u16(), &body));
+    }
+    let body = match read_bounded(response, context.max_response_bytes).await {
+        BodyRead::Body(body) => body,
+        BodyRead::TooLarge => {
+            return RequestOutcome::Error(REQUEST_TOO_LARGE_MESSAGE.to_string());
+        }
+        BodyRead::Failed(error) if error.is_timeout() => {
+            return RequestOutcome::Error(REQUEST_TIMEOUT_MESSAGE.to_string());
+        }
+        BodyRead::Failed(_) => {
+            return RequestOutcome::Error(REQUEST_UNREACHABLE_MESSAGE.to_string());
+        }
+    };
+    let value = match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(value) => value,
+        Err(_) => return RequestOutcome::Error(REQUEST_INVALID_MESSAGE.to_string()),
+    };
+    match ok_failure(request, &value) {
+        Some(message) => RequestOutcome::Error(message),
+        None => RequestOutcome::Value(value),
+    }
+}
+
+/// `POST /update` and `POST /restart` can answer 200 with `{ "ok": false }`; treat that as an
+/// error like the page does. On success the raw JSON is kept so the page can read `restarting`.
+fn ok_failure(request: Request, value: &serde_json::Value) -> Option<String> {
+    if !matches!(request, Request::Update | Request::Restart) {
+        return None;
+    }
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(false) {
+        return None;
+    }
+    let message = json_message(value, "error")
+        .or_else(|| {
+            if request == Request::Update {
+                json_message(value, "message")
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            if request == Request::Update {
+                "Update failed.".to_string()
+            } else {
+                "Could not restart Harness Hub.".to_string()
+            }
+        });
+    Some(message)
+}
+
+fn request_failure_message(request: Request, status_code: u16, body: &[u8]) -> String {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(text) = json_message(&value, "error") {
+            return text;
+        }
+        if request == Request::Update
+            && let Some(text) = json_message(&value, "message")
+        {
+            return text;
+        }
+    }
+    format!("Harness Hub answered HTTP {status_code}.")
+}
+
+/// A non-empty string field from a JSON answer, cut to a length that fits in a notice.
+fn json_message(value: &serde_json::Value, key: &str) -> Option<String> {
+    let text = value.get(key).and_then(serde_json::Value::as_str)?;
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(200).collect())
+}
+
+enum BodyRead {
+    Body(Vec<u8>),
+    TooLarge,
+    Failed(reqwest::Error),
+}
+
+/// Reads a successful answer up to `limit` bytes; anything past it is refused, never truncated.
+async fn read_bounded(mut response: reqwest::Response, limit: usize) -> BodyRead {
+    if let Some(length) = response.content_length()
+        && length > limit as u64
+    {
+        return BodyRead::TooLarge;
+    }
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let Some(room) = limit.checked_sub(body.len()) else {
+                    return BodyRead::TooLarge;
+                };
+                if chunk.len() > room {
+                    return BodyRead::TooLarge;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => return BodyRead::Body(body),
+            Err(error) => return BodyRead::Failed(error),
+        }
+    }
+}
+
 /// At most `limit` bytes from the start of an answer, so a huge one cannot fill the memory.
 async fn read_start(mut response: reqwest::Response, limit: usize) -> Vec<u8> {
     let mut body = Vec::new();
@@ -804,6 +1419,25 @@ fn setting_failure_message(status_code: u16, body: &[u8]) -> String {
         return text.chars().take(200).collect();
     }
     format!("Could not save the setting (HTTP {status_code}).")
+}
+
+/// Reads the `settingsRev` and `settings` from a successful `POST /settings` answer, if it has them.
+async fn read_settings_answer(
+    response: reqwest::Response,
+) -> (Option<u64>, Option<serde_json::Value>) {
+    let bytes = match read_bounded(response, MAX_RESPONSE_BYTES).await {
+        BodyRead::Body(bytes) => bytes,
+        BodyRead::TooLarge | BodyRead::Failed(_) => return (None, None),
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (None, None);
+    };
+    let rev = value.get("settingsRev").and_then(serde_json::Value::as_u64);
+    let settings = value
+        .get("settings")
+        .filter(|settings| settings.is_object())
+        .cloned();
+    (rev, settings)
 }
 
 /// Walks the retry schedule and stays on its last entry.
@@ -840,21 +1474,24 @@ async fn wait_after_drop(
     backoff: &mut Backoff,
     commands: &mut UnboundedReceiver<ClientCommand>,
     control: &mut UnboundedReceiver<Control>,
-    post_tx: &UnboundedSender<PostRequest>,
+    post_tx: &PostSender,
+    request_tx: &tokio::sync::mpsc::Sender<QueuedRequest>,
     sink: &EventSink,
 ) -> Option<ClientEnd> {
     let delay = backoff.next_ms();
     if !sink.send(ClientEvent::Disconnected { retry_in_ms: delay }) {
-        return Some(ClientEnd::Finish);
+        return Some(ClientEnd::finish(CLOSED_CHANNEL_LIMIT));
     }
-    wait_retry(delay, commands, control, post_tx).await
+    wait_retry(delay, commands, control, post_tx, request_tx, sink).await
 }
 
 async fn wait_retry(
     delay_ms: u64,
     commands: &mut UnboundedReceiver<ClientCommand>,
     control: &mut UnboundedReceiver<Control>,
-    post_tx: &UnboundedSender<PostRequest>,
+    post_tx: &PostSender,
+    request_tx: &tokio::sync::mpsc::Sender<QueuedRequest>,
+    sink: &EventSink,
 ) -> Option<ClientEnd> {
     let wait = tokio::time::sleep(Duration::from_millis(delay_ms));
     tokio::pin!(wait);
@@ -864,17 +1501,19 @@ async fn wait_retry(
             command = commands.recv() => {
                 match command {
                     Some(command) => {
-                        if let Some(end) = handle_command(command, post_tx, control).stop() {
+                        if let Some(end) =
+                            handle_command(command, post_tx, request_tx, control, sink).stop()
+                        {
                             return Some(end);
                         }
                     }
-                    None => return Some(ClientEnd::Finish),
+                    None => return Some(ClientEnd::finish(CLOSED_CHANNEL_LIMIT)),
                 }
             }
             control = control.recv() => {
                 return Some(match control {
                     Some(Control::Close) => ClientEnd::Close,
-                    Some(Control::Stop) | None => ClientEnd::Finish,
+                    Some(Control::Stop) | None => ClientEnd::finish(CLOSED_CHANNEL_LIMIT),
                 });
             }
         }
@@ -885,7 +1524,8 @@ async fn read_stream(
     mut response: reqwest::Response,
     commands: &mut UnboundedReceiver<ClientCommand>,
     control: &mut UnboundedReceiver<Control>,
-    post_tx: &UnboundedSender<PostRequest>,
+    post_tx: &PostSender,
+    request_tx: &tokio::sync::mpsc::Sender<QueuedRequest>,
     sink: &EventSink,
     config: &ClientConfig,
 ) -> StreamEnd {
@@ -899,21 +1539,29 @@ async fn read_stream(
             command = commands.recv() => {
                 match command {
                     Some(command) => {
-                        if let Some(end) = handle_command(command, post_tx, control).stop() {
+                        if let Some(end) =
+                            handle_command(command, post_tx, request_tx, control, sink).stop()
+                        {
                             return match end {
                                 ClientEnd::Close => StreamEnd::Close,
-                                ClientEnd::Finish => StreamEnd::Stop,
+                                ClientEnd::Finish { deadline } => StreamEnd::Stop { deadline },
                             };
                         }
                     }
-                    None => return StreamEnd::Stop,
+                    None => {
+                        return StreamEnd::Stop {
+                            deadline: tokio::time::Instant::now() + CLOSED_CHANNEL_LIMIT,
+                        };
+                    }
                 }
                 continue;
             }
             control = control.recv() => {
                 return match control {
                     Some(Control::Close) => StreamEnd::Close,
-                    Some(Control::Stop) | None => StreamEnd::Stop,
+                    Some(Control::Stop) | None => StreamEnd::Stop {
+                        deadline: tokio::time::Instant::now() + CLOSED_CHANNEL_LIMIT,
+                    },
                 };
             }
             result = response.chunk() => result,
@@ -933,7 +1581,11 @@ async fn read_stream(
                     match handle_stream_line(line, sink) {
                         LineEnd::Continue => {}
                         LineEnd::Close => return StreamEnd::Close,
-                        LineEnd::Stop => return StreamEnd::Stop,
+                        LineEnd::Stop => {
+                            return StreamEnd::Stop {
+                                deadline: tokio::time::Instant::now() + CLOSED_CHANNEL_LIMIT,
+                            };
+                        }
                     }
                 }
             }
@@ -942,7 +1594,11 @@ async fn read_stream(
                     match handle_stream_line(&line, sink) {
                         LineEnd::Continue => {}
                         LineEnd::Close => return StreamEnd::Close,
-                        LineEnd::Stop => return StreamEnd::Stop,
+                        LineEnd::Stop => {
+                            return StreamEnd::Stop {
+                                deadline: tokio::time::Instant::now() + CLOSED_CHANNEL_LIMIT,
+                            };
+                        }
                     }
                 }
                 return StreamEnd::Dropped;

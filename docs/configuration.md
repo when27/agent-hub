@@ -49,7 +49,7 @@ Top level:
 | `sessions` | 20 idle min, 90 min, 12 calls | When conversations rotate (`maxCalls` 0 turns reuse off) |
 | `workers` | on, 10 idle min, 4 workers | Persistent workers per MCP server |
 | `panel.concurrency` | `maxInFlight` | Panel members running at once |
-| `harnessHub` | `{"enabled":true}` in this checkout | The [Harness Hub window](agents.md#harness-hub). Without the setting it is off. A mistake only turns the window off, and `list_agents` says what is wrong. Everything else about the window is chosen in its own settings and kept in `local/harness-hub.json`. |
+| `harnessHub` | `{"enabled":true,"renderer":"auto"}` in this checkout | The [Harness Hub window](agents.md#harness-hub). Without the setting it is off. A mistake only turns the window off, and `list_agents` says what is wrong. `renderer` defaults to `auto`. Both `auto` and `native` start the [native window](development.md#native-window) and use the browser when it is missing or cannot start. `browser` always uses the browser. Everything else about the window is chosen in its own settings and kept in `local/harness-hub.json`. |
 
 Environment variables:
 
@@ -69,9 +69,12 @@ Environment variables:
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |
 | `AGENT_HUB_WINDOW` | you, tests | `0` turns the [Harness Hub window](agents.md#harness-hub) off for the apps and commands started with it, whatever the setting says |
 | `AGENT_HUB_WINDOW_BROWSER` | you, tests | Full path of the browser to use for the Harness Hub window instead of the one the hub finds. It must accept Chromium's options |
+| `AGENT_HUB_NATIVE` | you, tests | `0` turns the [native files](development.md#native-files) off: the hub searches with JavaScript, opens the Harness Hub window in a browser, and the installer does not download them. In tests, `1` makes the tests of the search addon fail instead of skip when it is missing |
+| `AGENT_HUB_NATIVE_SEARCH`, `AGENT_HUB_NATIVE_UI` | you, tests | Full path of the search addon or window program to use instead of the installed one |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
 | `AGENT_HUB_NODE_ARCHIVE` | you, launchers | Path to a local copy of the official Node.js archive for offline installation. The same SHA-256 check applies |
 | `AGENT_HUB_PAYLOAD_ARCHIVE` | you, `install.ps1` | Path to a local copy of `AgentHub-Windows.tar.gz` from the same release, for offline installation with PowerShell. The same SHA-256 check applies |
+| `AGENT_HUB_NATIVE_ARCHIVE` | you, installer | Path to a local copy of the `agent-hub-native-<system>.tar.gz` file from the same release, for offline installation. The same checksum check applies |
 | `AGENT_HUB_NODE` | you, launchers, tests | Path or command for a Node.js 24+ executable to use instead of the private runtime. `install.ps1` itself always runs the private runtime. If it points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
 | `AGENT_HUB_ROOT` | you, launchers, tests | Path to a developer checkout. The launcher runs that checkout in checkout mode instead of installing the app |
 | `DSH_HOME` | you, tests | DeepSeek Harness home folder; defaults to `~/.dsh`. The hub reads `profiles/desktop/cordis.patch.yml` and `profiles/headless/cordis.patch.yml` there |

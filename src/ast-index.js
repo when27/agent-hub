@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
 import { SYMBOL_LIMITS } from "./symbols.js";
 import { extractPowerShell } from "./powershell.js";
+import { loadNativeSearch } from "./native-search.js";
 
 export const AST_LIMITS = Object.freeze({
   MAX_CACHED_TREES: 32,
@@ -110,6 +111,60 @@ function buildLimits(options) {
     }
   }
   return limits;
+}
+
+function nativeLimits(limits) {
+  return {
+    maxCachedTrees: limits.MAX_CACHED_TREES,
+    maxCacheChars: limits.MAX_CACHE_CHARS,
+    maxTextChars: limits.MAX_TEXT_CHARS,
+    maxSymbolsPerFile: limits.MAX_SYMBOLS_PER_FILE,
+    maxNameLength: limits.MAX_NAME_LENGTH,
+    maxChunkLines: limits.MAX_CHUNK_LINES,
+    maxChunkChars: limits.MAX_CHUNK_CHARS,
+    maxChunksPerFile: limits.MAX_CHUNKS_PER_FILE,
+    maxRelationsPerFile: limits.MAX_RELATIONS_PER_FILE,
+    maxCallerLength: limits.MAX_CALLER_LENGTH,
+    maxImportTargetLength: limits.MAX_IMPORT_TARGET_LENGTH,
+  };
+}
+
+function isNativeDisabled() {
+  return String(process.env.AGENT_HUB_NATIVE ?? "") === "0";
+}
+
+function normalizeAstResult(result) {
+  if (!result || typeof result !== "object") return null;
+  const symbols = (Array.isArray(result.symbols) ? result.symbols : []).map(symbol => {
+    const clean = {
+      name: symbol?.name,
+      kind: symbol?.kind,
+      line: symbol?.line,
+      column: symbol?.column,
+      startLine: symbol?.startLine,
+      endLine: symbol?.endLine,
+    };
+    if (symbol?.container !== undefined && symbol?.container !== null) clean.container = symbol.container;
+    return clean;
+  });
+  const chunks = (Array.isArray(result.chunks) ? result.chunks : []).map(chunk => ({
+    startLine: chunk?.startLine,
+    endLine: chunk?.endLine,
+    symbolName: chunk?.symbolName ?? null,
+    text: chunk?.text,
+  }));
+  const relations = (Array.isArray(result.relations) ? result.relations : []).map(relation => {
+    const clean = {
+      kind: relation?.kind,
+      target: relation?.target,
+    };
+    if (relation?.via !== undefined && relation?.via !== null) clean.via = relation.via;
+    if (relation?.caller !== undefined && relation?.caller !== null) clean.caller = relation.caller;
+    clean.line = relation?.line;
+    clean.column = relation?.column;
+    return clean;
+  });
+  return { symbols, chunks, relations };
 }
 
 function cleanName(value, maxLength = AST_LIMITS.MAX_NAME_LENGTH) {
@@ -416,7 +471,7 @@ function buildAstChunks(lines, relPath, rootBlocks, limits) {
       const body = bodyLines.join("\n");
       if (body.trim()) {
         let text = `${pathText}:${windowStart}-${windowEnd}\n${body}`;
-        if (text.length > limits.MAX_CHUNK_CHARS) text = text.slice(0, limits.MAX_CHUNK_CHARS);
+        if (text.length > limits.MAX_CHUNK_CHARS) text = truncateScalarSafe(text, limits.MAX_CHUNK_CHARS);
         chunks.push({
           startLine: windowStart,
           endLine: windowEnd,
@@ -438,13 +493,13 @@ function buildAstChunks(lines, relPath, rootBlocks, limits) {
       }
       let line = lines[lineNumber - 1] ?? "";
       if (line.includes("\r")) line = line.replace(/\r/g, "");
-      if (line.length > budget) line = line.slice(0, budget);
+      if (line.length > budget) line = truncateScalarSafe(line, budget);
       const separator = bodyLines.length ? 1 : 0;
       if (bodyLines.length && bodyLength + separator + line.length > budget) {
         flush(lineNumber - 1);
         windowStart = lineNumber;
         if (stopped) break;
-        if (line.length > budget) line = line.slice(0, budget);
+        if (line.length > budget) line = truncateScalarSafe(line, budget);
       }
       bodyLines.push(line);
       bodyLength += (bodyLines.length > 1 ? 1 : 0) + line.length;
@@ -942,6 +997,14 @@ function isLowSurrogate(code) {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
+function truncateScalarSafe(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 0) return "";
+  return isHighSurrogate(text.charCodeAt(maxChars - 1))
+    ? text.slice(0, maxChars - 1)
+    : text.slice(0, maxChars);
+}
+
 function computeTextEdit(oldText, newText) {
   const minLength = Math.min(oldText.length, newText.length);
   let prefix = 0;
@@ -998,9 +1061,27 @@ export class AstIndex {
       evictions: 0,
       disposals: 0,
     };
+    this._native = null;
+    this._nativeUsed = false;
+    const native = loadNativeSearch();
+    if (typeof native?.NativeAstIndex === "function") {
+      try {
+        this._native = new native.NativeAstIndex(nativeLimits(this.limits));
+      } catch {
+        this._native = null;
+      }
+    }
   }
 
   stats() {
+    if (this._native && this._nativeUsed) {
+      try {
+        const nativeStats = this._native.stats();
+        if (nativeStats && typeof nativeStats === "object") return nativeStats;
+      } catch {
+        // Fall back to JS counters when the native handle cannot report stats.
+      }
+    }
     return {
       closed: this.closed,
       cachedTrees: this.cache.size,
@@ -1019,6 +1100,59 @@ export class AstIndex {
     const run = this.queue.then(task, task);
     this.queue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  analyzeBatch(entries) {
+    if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
+    const list = Array.isArray(entries) ? entries : [];
+    const task = () => this.analyzeBatchLocked(list);
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async analyzeBatchLocked(entries) {
+    if (this.closed) throw new Error("AstIndex is closed.");
+    if (entries.length === 0) return [];
+    if (this._native && !isNativeDisabled() && typeof this._native.analyzeBatch === "function") {
+      let rawResults = null;
+      try {
+        rawResults = this._native.analyzeBatch(
+          entries.map(entry => ({
+            relPath: String(entry?.relPath ?? ""),
+            text: String(entry?.text ?? ""),
+          }))
+        );
+      } catch {
+        this.dropNative();
+        rawResults = null;
+      }
+      if (Array.isArray(rawResults) && rawResults.length === entries.length) {
+        this._nativeUsed = true;
+        const results = [];
+        for (let index = 0; index < entries.length; index += 1) {
+          const entry = entries[index];
+          const key = typeof entry?.relPath === "string" ? entry.relPath : String(entry?.relPath ?? "");
+          const source = typeof entry?.text === "string" ? entry.text : String(entry?.text ?? "");
+          const languageId = astLanguageForPath(key);
+          const raw = rawResults[index];
+          if (raw === null && languageId !== null && source.length <= this.limits.MAX_TEXT_CHARS) {
+            results.push(await this.analyzeLockedJs(key, source, languageId));
+          } else {
+            results.push(normalizeAstResult(raw));
+          }
+        }
+        return results;
+      }
+      if (rawResults !== null) this.dropNative();
+    }
+    const results = [];
+    for (const entry of entries) {
+      const key = typeof entry?.relPath === "string" ? entry.relPath : String(entry?.relPath ?? "");
+      const source = typeof entry?.text === "string" ? entry.text : String(entry?.text ?? "");
+      results.push(await this.analyzeLocked(key, source, astLanguageForPath(key)));
+    }
+    return results;
   }
 
   async getLanguage(languageId) {
@@ -1084,6 +1218,26 @@ export class AstIndex {
   }
 
   async analyzeLocked(key, source, languageId) {
+    if (this.closed) throw new Error("AstIndex is closed.");
+    if (this._native && !isNativeDisabled()) {
+      let raw;
+      try {
+        raw = this._native.analyze(key, source);
+      } catch {
+        this.dropNative();
+      }
+      if (raw !== undefined) {
+        if (raw !== null || languageId === null || source.length > this.limits.MAX_TEXT_CHARS) {
+          this._nativeUsed = true;
+          return normalizeAstResult(raw);
+        }
+        this.dropNative();
+      }
+    }
+    return this.analyzeLockedJs(key, source, languageId);
+  }
+
+  async analyzeLockedJs(key, source, languageId) {
     if (this.closed) throw new Error("AstIndex is closed.");
     if (!languageId || source.length > this.limits.MAX_TEXT_CHARS) {
       this.removeCachedEntry(key);
@@ -1166,9 +1320,26 @@ export class AstIndex {
     return result;
   }
 
+  dropNative() {
+    if (!this._native) return;
+    try {
+      this._native.close();
+    } catch {
+      // ignore disposal errors when dropping a broken native handle
+    }
+    this._native = null;
+  }
+
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this._native) {
+      try {
+        this._native.close();
+      } catch {
+        // ignore disposal errors
+      }
+    }
     for (const entry of this.cache.values()) disposeTree(entry.tree);
     this.counters.disposals += this.cache.size;
     this.cache.clear();

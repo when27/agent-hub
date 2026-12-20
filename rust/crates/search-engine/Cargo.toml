@@ -1,0 +1,39 @@
+[package]
+name = "search-engine"
+description = "Native code search and workspace walker addon for Agent Hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi8", "serde-json"] }
+napi-derive = "2"
+ignore = "0.4"
+memchr = "2"
+regex = "1"
+rayon = "1"
+sha2 = "0.10"
+tree-sitter = "0.25"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-python = "0.23"
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+napi-build = "2"
+
+# Do not inherit workspace `unsafe_code = "forbid"` because `napi-derive` macros generate unsafe
+# FFI glue; our own modules (`ast`, `powershell`, `filters`, `walker`, `text_search`,
+# `fts_tokens`, `hnsw`) enforce `#![forbid(unsafe_code)]`.
+[lints]

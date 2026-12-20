@@ -41,6 +41,7 @@ const KEEP_ENV = new Set([
   "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE",
   "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS", "NODE_TEST_CONTEXT",
   "DSH_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "AGENT_HUB_CONFIG",
+  "AGENT_HUB_NATIVE", "AGENT_HUB_NATIVE_UI",
   "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 ]);
@@ -115,7 +116,8 @@ function hubEnabled(options) {
       : JSON.parse(readFileSync(process.env.AGENT_HUB_CONFIG || resolve(HUB_ROOT, "agents.config.json"), "utf8"));
     const setting = config?.harnessHub;
     if (!setting || typeof setting !== "object" || Array.isArray(setting)) return false;
-    if (Object.keys(setting).some((key) => key !== "enabled")) return false;
+    if (Object.keys(setting).some((key) => key !== "enabled" && key !== "renderer")) return false;
+    if (Object.hasOwn(setting, "renderer") && !["auto", "native", "browser"].includes(setting.renderer)) return false;
     return setting.enabled === true;
   } catch {
     return false;

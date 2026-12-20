@@ -138,6 +138,8 @@ pub struct Hello {
     pub can_pin: bool,
     /// Raw on purpose: `HubSettings::merge` skips each invalid key on its own.
     pub settings: Value,
+    /// Optional monotonic settings revision emitted by the server (`settingsRev`).
+    pub settings_rev: Option<u64>,
     /// The outer `Option` is `None` when the message had no `update` field at all.
     pub update: Option<Option<UpdateStatus>>,
 }
@@ -151,10 +153,14 @@ pub enum StreamMessage {
     SessionGone(String),
     Change(Box<CallChange>),
     Drop(Vec<String>),
-    Settings(Value),
+    Settings {
+        settings: Value,
+        rev: Option<u64>,
+    },
     Update(Option<UpdateStatus>),
     Ping,
     Synced,
+    Focus,
     Close,
 }
 
@@ -169,6 +175,7 @@ impl StreamMessage {
         match kind {
             "hello" => {
                 let settings = message.get("settings").cloned().unwrap_or(Value::Null);
+                let settings_rev = message.get("settingsRev").and_then(Value::as_u64);
                 let update = message.get("update").map(normalize_update_status);
                 Some(Self::Hello(Box::new(Hello {
                     v: finite_number(message.get("v")).unwrap_or(2.0),
@@ -176,6 +183,7 @@ impl StreamMessage {
                     platform: string_or_empty(message.get("platform")),
                     can_pin: message.get("canPin").is_some_and(js_truthy),
                     settings,
+                    settings_rev,
                     update,
                 })))
             }
@@ -218,11 +226,13 @@ impl StreamMessage {
                 }
                 _ => None,
             },
-            "settings" => Some(Self::Settings(
-                message.get("settings").cloned().unwrap_or(Value::Null),
-            )),
+            "settings" => Some(Self::Settings {
+                settings: message.get("settings").cloned().unwrap_or(Value::Null),
+                rev: message.get("settingsRev").and_then(Value::as_u64),
+            }),
             "ping" => Some(Self::Ping),
             "synced" => Some(Self::Synced),
+            "focus" => Some(Self::Focus),
             "close" => Some(Self::Close),
             // The server never sends `pipeline`; it is deliberately not a stream message.
             _ => None,

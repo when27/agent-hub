@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { loadNativeSearch } from "./native-search.js";
 import { isTestOrDoc } from "./symbol-map.js";
 
 export const defaults = Object.freeze({ ast: true, graph: true, fts: true, lsp: false, hnsw: "auto" });
@@ -70,19 +71,33 @@ export function searchSchema(db) {
 
 // The contentless FTS table indexes digests rather than storing original tokens.
 // Keep a compound token and its parts for camelCase and snake_case lookups.
-function hashes(text, max) {
-  const result = [];
-  const digest = word => createHash("sha256").update(word.toLowerCase()).digest("hex").slice(0, 24);
-  for (const [token] of text.matchAll(/[\p{L}\p{N}_]+/gu)) {
-    const parts = token.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[ _]+/).filter(Boolean);
-    result.push(digest(token));
-    if (parts.length > 1) result.push(...parts.slice(0, 12).map(digest));
-    if (result.length >= max) break;
-  }
-  return result.slice(0, max);
+const NATIVE_FTS_UNSAFE_RE = /[\uD800-\uDFFF\u088F\u0C5C\u0CDC\uA7CE\uA7CF\uA7D2\uA7D4\uA7F1]/;
+
+function canUseNativePassageTokens(name, text) {
+  return !NATIVE_FTS_UNSAFE_RE.test(String(name)) && !NATIVE_FTS_UNSAFE_RE.test(String(text));
 }
 
-export function passageTokens(name, text, sections) {
+function normalizePassageSections(sections) {
+  return Array.isArray(sections) && sections.length > 0
+    ? sections.map(section => ({
+      startLine: Math.max(0, Math.trunc(section.startLine)),
+      endLine: Math.max(0, Math.trunc(section.endLine)),
+    }))
+    : undefined;
+}
+
+function nativePassagesResult(res) {
+  if (!res || !Array.isArray(res.passages)) return null;
+  const passages = res.passages.map(passage => ({
+    startLine: passage.startLine,
+    endLine: passage.endLine,
+    words: passage.words,
+  }));
+  passages.limited = Boolean(res.limited);
+  return passages;
+}
+
+function passageTokensJs(name, text, sections) {
   const passages = [];
   let budget = 32768;
   const lines = text.split("\n");
@@ -97,6 +112,83 @@ export function passageTokens(name, text, sections) {
   }
   passages.limited = !budget || ranges.length > 256;
   return passages;
+}
+
+function hashes(text, max) {
+  const result = [];
+  const digest = word => createHash("sha256").update(word.toLowerCase()).digest("hex").slice(0, 24);
+  for (const [token] of text.matchAll(/[\p{L}\p{N}_]+/gu)) {
+    const parts = token.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[ _]+/).filter(Boolean);
+    result.push(digest(token));
+    if (parts.length > 1) result.push(...parts.slice(0, 12).map(digest));
+    if (result.length >= max) break;
+  }
+  return result.slice(0, max);
+}
+
+export function passageTokens(name, text, sections) {
+  const sourceName = String(name);
+  const sourceText = String(text);
+  const native = loadNativeSearch();
+  if (typeof native?.passageTokens === "function" && canUseNativePassageTokens(sourceName, sourceText)) {
+    try {
+      const res = native.passageTokens(sourceName, sourceText, normalizePassageSections(sections));
+      const passages = nativePassagesResult(res);
+      if (passages) return passages;
+    } catch {
+      // A broken addon must never break the pure-JS path.
+    }
+  }
+  return passageTokensJs(sourceName, sourceText, sections);
+}
+
+export function passageTokensBatch(inputs) {
+  const list = Array.isArray(inputs) ? inputs : [];
+  if (!list.length) return [];
+  if (list.length === 1) {
+    const item = list[0] ?? {};
+    return [passageTokens(item.name, item.text, item.sections)];
+  }
+  const results = new Array(list.length);
+  const native = loadNativeSearch();
+  if (typeof native?.passageTokensBatch === "function") {
+    const nativeIndices = [];
+    const nativeInputs = [];
+    for (let index = 0; index < list.length; index += 1) {
+      const item = list[index] ?? {};
+      const name = String(item.name);
+      const text = String(item.text);
+      if (!canUseNativePassageTokens(name, text)) continue;
+      nativeIndices.push(index);
+      nativeInputs.push({ name, text, sections: normalizePassageSections(item.sections) });
+    }
+    if (nativeInputs.length > 0) {
+      let nativeResults = null;
+      try {
+        const res = native.passageTokensBatch(nativeInputs);
+        if (Array.isArray(res) && res.length === nativeInputs.length) {
+          nativeResults = res.map(nativePassagesResult);
+          if (nativeResults.some(result => !result)) nativeResults = null;
+        }
+      } catch {
+        nativeResults = null;
+      }
+      if (nativeResults) {
+        for (let i = 0; i < nativeIndices.length; i += 1) results[nativeIndices[i]] = nativeResults[i];
+      } else {
+        for (const index of nativeIndices) {
+          const item = list[index] ?? {};
+          results[index] = passageTokens(item.name, item.text, item.sections);
+        }
+      }
+    }
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    if (results[index] !== undefined) continue;
+    const item = list[index] ?? {};
+    results[index] = passageTokens(item.name, item.text, item.sections);
+  }
+  return results;
 }
 
 export function encodeRelations(relations) {

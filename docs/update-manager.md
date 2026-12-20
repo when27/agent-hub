@@ -80,18 +80,37 @@ The executable and the script share `~/.agent-hub/runtime` and its `.install.loc
 
 `AgentHub.exe` is a windowed program, so PowerShell shows its next prompt before the launcher's output appears. Use `~/.agent-hub/bin/agent-hub.cmd` in terminals and scripts. Keep the launcher in a normal folder such as Downloads. Some agent sandboxes label project folders as low integrity, and Windows then starts any program stored there with reduced rights: it prints nothing in a terminal and cannot write to your home folder. Copy the launcher elsewhere if that happens, including `dist/AgentHub.exe` in a checkout that agents have worked in.
 
-In installed mode the launcher downloads the official Node.js archive into `~/.agent-hub/runtime` (SHA-256 checked), runs `packaging/bootstrap.mjs` to install `~/.agent-hub/app` and `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd`, then starts the manager. Use `AGENT_HUB_NODE_ARCHIVE` for a local copy of the Node.js archive and, with `install.ps1`, `AGENT_HUB_PAYLOAD_ARCHIVE` for a local `AgentHub-Windows.tar.gz` (same checksum checks), `AGENT_HUB_NODE` for a Node.js 24+ executable, and `AGENT_HUB_ROOT` to run a developer checkout in checkout mode.
+In installed mode the launcher downloads the official Node.js archive into `~/.agent-hub/runtime` (SHA-256 checked), runs `packaging/bootstrap.mjs` to install `~/.agent-hub/app` and `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd`, then starts the manager. Use `AGENT_HUB_NODE_ARCHIVE` for a local copy of the Node.js archive and, with `install.ps1`, `AGENT_HUB_PAYLOAD_ARCHIVE` for a local `AgentHub-Windows.tar.gz` (same checksum checks), `AGENT_HUB_NATIVE_ARCHIVE` for a local native bundle, `AGENT_HUB_NODE` for a Node.js 24+ executable, and `AGENT_HUB_ROOT` to run a developer checkout in checkout mode.
 
 `bin/check-fresh-install.js` copies the launcher out of `dist/`, creates a temporary home whose name has a space, limits PATH to system folders without Node.js, npm or Git, creates empty Codex and Claude profiles, and checks the private runtime, app files, registrations, the MCP server's tool list, a call to every search tool on a small new project, the written hook command through every available shell, `doctor`, a second launcher run that changes nothing, and `uninstall`. Linux containers without Node.js use `bin/check-fresh-install.sh`, which runs `./agent-hub` with a fresh home, finds the private Node it installed and runs the remaining checks. These scripts are not part of `npm test` because they download Node.js and npm packages. Run them with `npm run check:launcher` and `npm run check:fresh` after a build. Add `-- --powershell` to test `install.ps1` instead of `AgentHub.exe`, and `-- --home-name "José García"` to test another user name. The [CI matrix](../.github/workflows/manager.yml) runs on every push and pull request: the offline tests on Windows, macOS and Linux, and these fresh checks on all three systems on x64 and arm64 and in Debian and Fedora containers. See the [results](https://github.com/when27/agent-hub/actions/workflows/manager.yml), or start a run by hand with **Run workflow** on that page.
 
 The offline tests run `launch.sh` for real with a stand-in Node.js archive: first start, several starts at once, recovery after a kill and a wrong checksum. They use `/bin/sh` on macOS and Linux and the `dash` from Git on Windows. On Windows this checks the script only, not a Mac or Linux computer.
 
+### Native bundles
+
+The [native files](development.md#native-files) are separate release files, so each computer downloads only its own:
+`agent-hub-native-<system>.tar.gz` for `win32-x64`, `win32-arm64`, `darwin-arm64`, `darwin-x64`, `linux-x64` and
+`linux-arm64`. Each holds the search addon, the window program and `LICENSES.txt` with the licences of the Rust
+libraries inside.
+
+1. [native.yml](../.github/workflows/native.yml) builds them on a computer of each system. The Linux ones are built in a
+   manylinux 2.28 container, so they run wherever the official Node.js does. `rust/dev/check-bundle.mjs` starts both
+   programs and checks the libraries they need. Release builds use no cache.
+2. `node bin/build-manager.js --native DIR` writes the size and SHA-256 of every bundle in `DIR` into
+   `packaging/native-bundles.json` inside the package and copies the bundles to `dist/`. Without `--native` the package
+   has no such file, and the installer only says that there are no native files.
+3. The installer component `native` downloads the bundle of its system from the release with the same version, compares
+   size and SHA-256, starts both programs once and moves them into `native/<version>/`. If one program cannot run, the
+   other one is still installed. Any problem is a warning, and `agent-hub repair` tries again, also for a program that
+   could not run before. Older version folders that the installer made are removed once nothing uses them. Other
+   folders are left alone.
+
 ### Publish a release
 
 1. Push the code and wait until every job in the [CI matrix](../.github/workflows/manager.yml) passes.
-2. Set `version` in `package.json` and run `npm install --package-lock-only`. Write a section for that version at the top of [CHANGELOG.md](../CHANGELOG.md), starting with `## <version> (<date>)`. Say in plain words what is new, changed and fixed for someone who uses Agent Hub, and what they have to do to upgrade. Do not point at the commit history instead. Commit all three files. `npm test` fails when the section is missing.
+2. Set `version` in `package.json` and the same version under `[workspace.package]` in `rust/Cargo.toml`, then run `npm install --package-lock-only` and `cargo metadata --offline --format-version 1 --manifest-path rust/Cargo.toml`, which updates `rust/Cargo.lock`. Write a section for that version at the top of [CHANGELOG.md](../CHANGELOG.md), starting with `## <version> (<date>)`. Say in plain words what is new, changed and fixed for someone who uses Agent Hub, and what they have to do to upgrade. Do not point at the commit history instead. Commit all five files. `npm test` fails when the section is missing, and the native build fails when the versions differ.
 3. Push a tag with the same version, such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) stops if they differ.
-4. The workflow builds the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with that change log section as its notes, `AgentHub.exe`, `install.ps1`, the three archives, the shared update package `agent-hub.json.gz`, `checksums.txt` and build provenance.
+4. The workflow builds the native bundles and the launchers, installs each one in a clean environment on Windows x64, macOS arm64 and Linux x64, and creates a **draft** release with that change log section as its notes, `AgentHub.exe`, `install.ps1`, the three archives, the six native bundles, the shared update package `agent-hub.json.gz`, `checksums.txt` and build provenance.
 5. Review the draft on GitHub and publish it. Download links, the PowerShell command and update checks work from then on. They skip drafts and prereleases.
 
 ## Installed copies
@@ -102,6 +121,7 @@ Everything lives under the home folder, never AppData:
 | --- | --- |
 | `~/.agent-hub/runtime/node-v24.24.0-<platform>-<arch>/` | Private Node.js from the official archive |
 | `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/`, `run/` |
+| `~/.agent-hub/app/native/<version>/` | Native search addon and window program of that version |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command |
 | `~/.agent-hub/manager/<id>/` | Manager state and rollback snapshots |
 

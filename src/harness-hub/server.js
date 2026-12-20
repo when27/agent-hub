@@ -180,6 +180,7 @@ export function createWindowServer({
 } = {}) {
   const loadedPages = pages ?? loadPageFiles(pageDir);
   let settings = stateDir ? readSettings(stateDir) : { ...DEFAULT_SETTINGS };
+  let settingsRev = 0;
   const observedVersion = typeof version === "string" ? version : readPackageVersion(hubRoot);
   const canPin = platform === "win32";
   const store = createSessions({ now, isAlive: alive });
@@ -575,6 +576,13 @@ export function createWindowServer({
     void requestExit("window-closed");
   }
 
+  /** A window that connected but never showed anything: wait for the next one as at startup. */
+  function forgetPage() {
+    if (streams.size > 0) return;
+    pageConnected = false;
+    streamEmptySince = null;
+  }
+
   function noteStreamClosed() {
     if (streams.size > 0 || !pageConnected || exiting || serverClosing) return;
     streamEmptySince = now();
@@ -752,7 +760,7 @@ export function createWindowServer({
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       if (exiting) return json(res, 410, { exiting: true });
-      try { onShow?.(); } catch { /* the page still gets 200 */ }
+      try { if (onShow?.() === true) broadcast({ type: "focus" }); } catch { /* the page still gets 200 */ }
       return json(res, 200, { ok: true });
     });
   }
@@ -807,9 +815,10 @@ export function createWindowServer({
     const disk = readSettings(stateDir);
     if (JSON.stringify(disk) === JSON.stringify(settings)) return;
     settings = disk;
+    settingsRev += 1;
     if (!settings.closeWithHarnesses) harnessQuietSince = null;
-    if (outbox) outbox.push({ type: "settings", settings });
-    else broadcast({ type: "settings", settings });
+    if (outbox) outbox.push({ type: "settings", settings, settingsRev });
+    else broadcast({ type: "settings", settings, settingsRev });
   }
 
   function collectPipelineRoots() {
@@ -990,6 +999,7 @@ export function createWindowServer({
       version: observedVersion,
       platform,
       settings,
+      settingsRev,
       canPin,
       ...(updateStatus ? { update: updateStatus } : {}),
     });
@@ -1047,10 +1057,11 @@ export function createWindowServer({
       }
       const previous = settings;
       settings = next;
+      settingsRev += 1;
       if (!next.closeWithHarnesses) harnessQuietSince = null;
-      broadcast({ type: "settings", settings });
+      broadcast({ type: "settings", settings, settingsRev });
       try { onSettings?.(next, body, previous); } catch { /* the page still gets the settings */ }
-      return json(res, 200, { ok: true, settings });
+      return json(res, 200, { ok: true, settings, settingsRev });
     });
   }
 
@@ -1251,6 +1262,7 @@ export function createWindowServer({
     markExiting,
     sendClose,
     noteBrowserExited,
+    forgetPage,
     setHarnesses,
     check,
     canEnd,

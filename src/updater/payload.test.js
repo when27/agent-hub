@@ -156,3 +156,55 @@ test("payload path validator rejects Windows device names and alternate data str
     assert.equal(isSafePayloadPath(unsafe), false, unsafe + " should be rejected");
   }
 });
+
+test("buildPayload includes validated extra files sorted with the rest", (t) => {
+  const base = fixture(t);
+  baseFixture(base);
+  const extraBytes = Buffer.from('{"bundle":"data"}\n', "utf8");
+  const extraBinary = Buffer.from([0, 255, 13, 10, 1]);
+  const payload = buildPayload(base, {
+    commit: "abc123",
+    builtAt: "2026-01-01T00:00:00.000Z",
+    extraFiles: [
+      { path: "packaging/native-bundles.json", bytes: extraBytes },
+      { path: "packaging/extra.bin", bytes: extraBinary },
+    ],
+  });
+  const paths = payload.files.map((file) => file.path);
+  assert.deepEqual(paths, [...paths].sort());
+  const byPath = new Map(payload.files.map((file) => [file.path, file]));
+  const bundles = byPath.get("packaging/native-bundles.json");
+  assert.ok(bundles);
+  assert.equal(bundles.sha256, hash(extraBytes));
+  assert.ok(Buffer.from(bundles.data, "base64").equals(extraBytes), "extra bytes are kept exactly");
+  const binary = byPath.get("packaging/extra.bin");
+  assert.equal(binary.sha256, hash(extraBinary));
+  assert.ok(Buffer.from(binary.data, "base64").equals(extraBinary));
+  assert.equal(payload.id, payloadId(payload.files));
+  assert.ok(paths.indexOf("packaging/extra.bin") < paths.indexOf("packaging/native-bundles.json"));
+  assert.ok(paths.indexOf("packaging/launch.sh") < paths.indexOf("packaging/native-bundles.json"));
+
+  for (const extraFiles of [
+    [{ path: "src/a.js", bytes: Buffer.from("duplicate") }],
+    [{ path: "SRC/A.JS", bytes: Buffer.from("duplicate by case") }],
+    [
+      { path: "packaging/new.json", bytes: Buffer.from("one") },
+      { path: "PACKAGING/NEW.JSON", bytes: Buffer.from("two") },
+    ],
+    [{ path: "../escape.js", bytes: Buffer.from("unsafe") }],
+    [{ path: "/absolute.js", bytes: Buffer.from("unsafe") }],
+    [{ path: "src/bad?.js", bytes: Buffer.from("unsafe") }],
+    [{ path: "src/.env", bytes: Buffer.from("private") }],
+    [{ path: "packaging/no-bytes.txt", bytes: "text is not bytes" }],
+  ]) {
+    assert.throws(() => buildPayload(base, { commit: "abc", builtAt: "fixed", extraFiles }), /payload/);
+  }
+  assert.throws(
+    () => buildPayload(base, { commit: "abc", builtAt: "fixed", extraFiles: "not an array" }),
+    /extra payload files/,
+  );
+  assert.equal(
+    buildPayload(base, { commit: "abc", builtAt: "fixed", extraFiles: [] }).files.length,
+    payload.files.length - 2,
+  );
+});

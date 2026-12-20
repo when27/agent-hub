@@ -11,6 +11,8 @@ pub const GUIDE_HIDE_MS: f64 = 800.0;
 pub const MIN_ZOOM_FACTOR: f64 = 0.85;
 pub const MAX_ZOOM_FACTOR: f64 = 1.18;
 pub const MIN_TEXT_SCALE: f64 = 0.4;
+/// Matches `Math.exp(-deltaY * 0.002)` in `page/canvas.js`, in egui's content-movement direction.
+pub const WHEEL_ZOOM_SPEED: f64 = 0.002;
 
 /// `Math.round` of JavaScript, which differs from Rust for negative halves.
 pub fn js_round(value: f64) -> f64 {
@@ -32,6 +34,17 @@ pub fn clamped_zoom_factor(zoom_delta: f64) -> f64 {
         return 1.0;
     }
     zoom_delta.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR)
+}
+
+/// The page's factor for a Ctrl/Cmd wheel delta in pixels. Positive deltas move the content down,
+/// which the page reports as a negative `deltaY`, so they zoom in.
+pub fn wheel_zoom_factor(delta_y_pixels: f64) -> f64 {
+    if !delta_y_pixels.is_finite() {
+        return 1.0;
+    }
+    (delta_y_pixels * WHEEL_ZOOM_SPEED)
+        .exp()
+        .clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR)
 }
 
 /// Alignment guide threshold in world units: at least 4, and wider when zoomed out.
@@ -235,6 +248,7 @@ pub enum Request {
     ZoomBy(f64),
     ResetZoom,
     CenterOnTree(String),
+    CenterOnNode(String),
 }
 
 /// View state that outlives a frame, without any egui type.

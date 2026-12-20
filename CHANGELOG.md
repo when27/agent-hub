@@ -2,6 +2,19 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### New
+
+- **Harness Hub has its own window program.** It shows the same tree, inspector and settings as before without starting a browser. The title shows how many helpers are running, and the bracket keys in the inspector move between members of the same panel. If the program is missing, cannot start or cannot connect, the browser opens as before. To keep using the browser, set `"renderer": "browser"` under `harnessHub` in `agents.config.json`. See [Native files](https://github.com/when27/agent-hub/blob/main/docs/development.md#native-files).
+- **Faster indexing and search.** Walking folders, searching text, reading the symbols of JavaScript, TypeScript, Python and PowerShell files, preparing the word index and comparing vectors now run in a native addon. On this repository a first index took 1.7 seconds instead of 4.8. Searches follow the same rules, limits and ignore files as before, and the JavaScript code still does the work wherever the addon is missing.
+- **The installer adds these native files.** There is one package for each of Windows, macOS and Linux on x64 and arm64. The installer downloads the one for your system from the same release (about 9 MB on Windows x64), compares it with the SHA-256 in the release, starts both programs once as a test and puts them in `~/.agent-hub/app/native/<version>/`. If a step fails, the installer says so and Agent Hub works as before. `agent-hub repair` tries again, and `AGENT_HUB_NATIVE=0` turns the native files off.
+
+### Upgrading from 0.6.0
+
+- Restart your agent apps after installing. Settings need no changes.
+- The first search in each project reads its files once more, because symbols are stored slightly differently. Stored vectors are kept.
+
 ## 0.6.0 (2026-12-19)
 
 ### New

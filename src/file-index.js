@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ignore from "ignore";
 import { currentDepth, WORKSPACE_ROOT_ENV } from "./config.js";
+import { loadNativeSearch } from "./native-search.js";
 import {
   isBlockedDirName,
   isBlockedSegment,
@@ -360,6 +361,7 @@ class FileIndex {
     this.rootIdentity = { dev: initialRoot.dev, ino: initialRoot.ino };
     this.filePaths = [];
     this.truncated = false;
+    this.capped = false;
     this.builtAt = null;
     this.dirCache = new Map();
     this.rootDirSig = null;
@@ -372,6 +374,7 @@ class FileIndex {
   invalidate() {
     this.filePaths = [];
     this.truncated = false;
+    this.capped = false;
     this.builtAt = null;
     this.dirCache.clear();
     this.rootDirSig = null;
@@ -475,6 +478,7 @@ class FileIndex {
     const nextCache = new Map();
     const filePaths = [];
     let truncated = false;
+    let capped = false;
     let pathChars = 0;
     let visitedEntries = 0;
     let directoriesScanned = 0;
@@ -541,6 +545,7 @@ class FileIndex {
         visitedEntries += read.seen;
         if (!read.complete) {
           truncated = true;
+          capped = true;
           entriesComplete = false;
         }
       }
@@ -568,6 +573,7 @@ class FileIndex {
         } else {
           if (filePaths.length >= this.maxFiles || pathChars + relPath.length > this.maxPathChars) {
             truncated = true;
+            capped = true;
             stop = true;
             processedAll = false;
             break;
@@ -599,6 +605,7 @@ class FileIndex {
     filePaths.sort();
     this.filePaths = filePaths;
     this.truncated = truncated;
+    this.capped = capped;
     this.builtAt = this.now();
     this.dirCache = nextCache;
     this.rootDirSig = {
@@ -687,6 +694,47 @@ class FileIndex {
 
 export function createFileIndex(root, options = {}) {
   return new FileIndex(root, options);
+}
+
+/**
+ * One-shot path listing for callers that do not need FileIndex's incremental directory cache.
+ * Uses the native walker when available and falls back to the pure-JS walker.
+ */
+export function scanWorkspacePaths(root, options = {}) {
+  const real = resolveWorkspaceRoot(root);
+  const maxFiles = integerOption(options.maxFiles, INDEX_LIMITS.MAX_FILES, "maxFiles");
+  const maxEntries = integerOption(options.maxEntries, INDEX_LIMITS.MAX_ENTRIES, "maxEntries");
+  const maxDepth = integerOption(options.maxDepth, INDEX_LIMITS.MAX_DEPTH, "maxDepth", 0);
+  const maxPathChars = integerOption(options.maxPathChars, INDEX_LIMITS.MAX_PATH_CHARS, "maxPathChars");
+  const native = loadNativeSearch();
+  if (native?.scanWorkspace) {
+    const nativeLimit = value => Number.isFinite(value)
+      ? Math.min(Math.max(0, Math.trunc(value)), 0xffffffff)
+      : undefined;
+    let result = null;
+    try {
+      result = native.scanWorkspace({
+        root: real,
+        maxFiles: nativeLimit(maxFiles),
+        maxEntries: nativeLimit(maxEntries),
+        maxDepth: nativeLimit(maxDepth),
+        maxPathChars: nativeLimit(maxPathChars),
+      });
+    } catch {
+      // A failing addon gives no answer. The JavaScript walker below decides, refusals included.
+      result = null;
+    }
+    if (result) {
+      return {
+        paths: (result.files ?? []).map(file => file.relPath),
+        truncated: Boolean(result.truncated),
+        capped: Boolean(result.capped),
+      };
+    }
+  }
+  const index = createFileIndex(real, { maxFiles, maxEntries, maxDepth, maxPathChars });
+  index.ensureFresh(true);
+  return { paths: index.paths(), truncated: index.truncated, capped: index.capped };
 }
 
 const projectIndexes = new Map();

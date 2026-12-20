@@ -388,13 +388,25 @@ fn parse_line_reads_each_message_type() {
     assert!(StreamMessage::parse_line(r#"{"type":"drop"}"#, now).is_none());
     assert!(StreamMessage::parse_line(r#"{"type":"drop","ids":"a"}"#, now).is_none());
 
-    match parsed(r#"{"type":"settings","settings":{"theme":"dark"}}"#, now) {
-        StreamMessage::Settings(value) => assert_eq!(value, json!({"theme": "dark"})),
+    match parsed(
+        r#"{"type":"settings","settings":{"theme":"dark"},"settingsRev":7}"#,
+        now,
+    ) {
+        StreamMessage::Settings {
+            settings: value,
+            rev,
+        } => {
+            assert_eq!(value, json!({"theme": "dark"}));
+            assert_eq!(rev, Some(7));
+        }
         other => panic!("expected settings, got {other:?}"),
     }
     assert!(matches!(
         parsed(r#"{"type":"settings"}"#, now),
-        StreamMessage::Settings(Value::Null)
+        StreamMessage::Settings {
+            settings: Value::Null,
+            rev: None
+        }
     ));
 
     assert!(matches!(
@@ -455,7 +467,9 @@ fn parse_line_repairs_lone_surrogate_escapes() {
         r#"{"type":"settings","settings":{"text":"\ud83d\ude00 \uD83D\uDE00"}}"#,
         now,
     ) {
-        StreamMessage::Settings(value) => assert_eq!(value["text"], "😀 😀"),
+        StreamMessage::Settings {
+            settings: value, ..
+        } => assert_eq!(value["text"], "😀 😀"),
         other => panic!("expected settings, got {other:?}"),
     }
 
@@ -477,7 +491,9 @@ fn parse_line_repairs_lone_surrogate_escapes() {
         r#"{"type":"settings","settings":{"text":"\ud83dX\ude00"}}"#,
         now,
     ) {
-        StreamMessage::Settings(value) => assert_eq!(value["text"], "\u{fffd}X\u{fffd}"),
+        StreamMessage::Settings {
+            settings: value, ..
+        } => assert_eq!(value["text"], "\u{fffd}X\u{fffd}"),
         other => panic!("expected settings, got {other:?}"),
     }
 
@@ -486,13 +502,17 @@ fn parse_line_repairs_lone_surrogate_escapes() {
         r#"{"type":"settings","settings":{"text":"\ud83d\u0041|\ud83d\ud83d\ude00"}}"#,
         now,
     ) {
-        StreamMessage::Settings(value) => assert_eq!(value["text"], "\u{fffd}A|\u{fffd}😀"),
+        StreamMessage::Settings {
+            settings: value, ..
+        } => assert_eq!(value["text"], "\u{fffd}A|\u{fffd}😀"),
         other => panic!("expected settings, got {other:?}"),
     }
 
     // A low half without a high half before it is replaced.
     match parsed(r#"{"type":"settings","settings":{"text":"\ude00z"}}"#, now) {
-        StreamMessage::Settings(value) => assert_eq!(value["text"], "\u{fffd}z"),
+        StreamMessage::Settings {
+            settings: value, ..
+        } => assert_eq!(value["text"], "\u{fffd}z"),
         other => panic!("expected settings, got {other:?}"),
     }
 
