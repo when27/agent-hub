@@ -2,7 +2,7 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
-## Unreleased
+## 0.7.0 (2026-12-20)
 
 ### New
 
@@ -14,6 +14,7 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 
 - Restart your agent apps after installing. Settings need no changes.
 - The first search in each project reads its files once more, because symbols are stored slightly differently. Stored vectors are kept.
+- The native files need macOS 13.5 or newer, or glibc 2.28 or newer on Linux. Elsewhere the browser window and the JavaScript search are used as before.
 
 ## 0.6.0 (2026-12-19)
 
