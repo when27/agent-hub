@@ -133,14 +133,21 @@ test("launchNativeUi refuses a real window in tests unless explicitly allowed", 
     /refusing to start a real native window/,
   );
   assert.equal(spawned, 0);
-  assert.equal(
-    launchNativeUi({
-      port: 1234, code: "a".repeat(32), platform: "linux", env: {}, testContext: false,
-      spawnImpl: () => { spawned += 1; return {}; },
-    }),
-    undefined,
-    "without a binary nothing is started",
-  );
+  // An empty hub folder: a checkout may hold installed native files.
+  const emptyHub = fs.mkdtempSync(join(os.tmpdir(), "hub-native-ui-empty-"));
+  try {
+    fs.writeFileSync(join(emptyHub, "package.json"), JSON.stringify({ name: "agent-hub", version: "1.2.3" }));
+    assert.equal(
+      launchNativeUi({
+        port: 1234, code: "a".repeat(32), platform: process.platform, env: {}, hubRoot: emptyHub, testContext: false,
+        spawnImpl: () => { spawned += 1; return {}; },
+      }),
+      undefined,
+      "without a binary nothing is started",
+    );
+  } finally {
+    fs.rmSync(emptyHub, { recursive: true, force: true, maxRetries: 5 });
+  }
   assert.equal(spawned, 0);
 });
 

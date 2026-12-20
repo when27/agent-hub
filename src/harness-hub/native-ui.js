@@ -90,6 +90,7 @@ export function launchNativeUi({
   alwaysOnTop = false,
   platform = process.platform,
   env = process.env,
+  hubRoot = HUB_ROOT,
   spawnImpl = spawn,
   testContext = Boolean(process.env.NODE_TEST_CONTEXT),
   allowInTest = false,
@@ -98,7 +99,7 @@ export function launchNativeUi({
   if (testContext && !allowInTest) {
     throw new Error("refusing to start a real native window during tests");
   }
-  const command = binary || findNativeUi({ platform, env });
+  const command = binary || findNativeUi({ platform, env, hubRoot });
   if (!command) return undefined;
   const startup = `${JSON.stringify({
     port,

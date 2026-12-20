@@ -1163,7 +1163,10 @@ test("createProjectIndex scanSafeProjectFiles matches native entry budgets", asy
   const jsListings = await withNative({ enabled: false }, () => runMode("js"));
   const nativeListings = await withNative({ enabled: true, addonPath }, () => runMode("native"));
   assert.deepEqual(nativeListings, jsListings);
-  assert.ok(jsListings[0].length > 0, "the nested fixture keeps some root files");
+  // Which entries come first is up to the file system, so only the budget is certain.
+  cases.forEach((item, index) => {
+    assert.ok(jsListings[index].length <= item.limits.MAX_ENTRIES, item.label + " stays within its entry budget");
+  });
   for (const listing of jsListings) {
     assert.ok(listing.every(rel => !rel.startsWith("..") && !rel.includes("..")));
   }
