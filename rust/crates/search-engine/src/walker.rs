@@ -588,10 +588,11 @@ mod tests {
     fn symlinks_are_skipped() {
         let dir = TempDir::new("walker-symlink");
         dir.write("real.js", "real\n");
-        dir.write("target/inside.js", "inside\n");
+        // Not "target": that folder is skipped like other build output.
+        dir.write("nested/inside.js", "inside\n");
         if dir.try_symlink_file("link.js", "real.js") {
             let result = scan(dir.path(), |_| {});
-            assert_eq!(rel_paths(&result), vec!["real.js", "target/inside.js"]);
+            assert_eq!(rel_paths(&result), vec!["nested/inside.js", "real.js"]);
         }
     }
 

@@ -718,6 +718,28 @@ test("the user closing the window ends it after three seconds without a stream, 
   assert.deepEqual([late.status, late.json], [410, { exiting: true }]);
 });
 
+test("a window that showed nothing is forgotten even before its stream has closed", async (t) => {
+  const reasons = [];
+  const ctx = await withCookie(t, {
+    onExitRequest: (reason) => { reasons.push(reason); return true; },
+  });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  assert.equal(ctx.hubWindow.isPageConnected(), true);
+  // Its process can be reported gone while the server still holds its stream.
+  ctx.hubWindow.forgetPage();
+  assert.equal(ctx.hubWindow.isPageConnected(), false, "forgotten while the stream is still open");
+  stream.close();
+  await waitFor(() => ctx.hubWindow.streamCount() === 0, 3000, "the stream to close");
+  ctx.advance(5000);
+  ctx.check();
+  await delay(10);
+  assert.deepEqual(reasons, [], "the closed stream of a window that showed nothing is no window close");
+  const next = openStream(t, ctx.port, ctx.viewToken);
+  await next.waitFor((line) => line.type === "hello");
+  assert.equal(ctx.hubWindow.isPageConnected(), true, "the next window connects as usual");
+});
+
 test("a stream that reconnects within three seconds keeps the window open; a browser exit is not a close while connected", async (t) => {
   const reasons = [];
   const ctx = await withCookie(t, {

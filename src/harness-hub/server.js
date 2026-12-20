@@ -576,9 +576,11 @@ export function createWindowServer({
     void requestExit("window-closed");
   }
 
-  /** A window that connected but never showed anything: wait for the next one as at startup. */
+  /**
+   * A window that connected but never showed anything: wait for the next one as at startup. Its stream may
+   * not have closed yet when its process is reported gone; when it closes, it no longer counts.
+   */
   function forgetPage() {
-    if (streams.size > 0) return;
     pageConnected = false;
     streamEmptySince = null;
   }
