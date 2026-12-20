@@ -35,7 +35,9 @@ irm https://github.com/when27/agent-hub/releases/latest/download/install.ps1 | i
 
 It installs the same files as `AgentHub.exe` and opens the same browser manager, then you continue at step 4 above. It
 uses only programs signed by Microsoft or the OpenJS Foundation (Node.js) and checks both downloads against SHA-256 values
-in the script. It has not been tested on a computer with Smart App Control switched on.
+in the script. It has not been tested on a computer with Smart App Control switched on. Agent Hub's own native window
+and search programs are not signed either. If Smart App Control blocks them, the browser window and the JavaScript search
+are used instead.
 
 ## macOS
 
@@ -81,7 +83,9 @@ build provenance too:
 gh attestation verify AgentHub-macOS.tar.gz --repo when27/agent-hub
 ```
 
-Use the file name for your system in place of `AgentHub-macOS.tar.gz`.
+Use the file name for your system in place of `AgentHub-macOS.tar.gz`. You don't need to check the native files
+(`agent-hub-native-<system>.tar.gz`) yourself: the installer compares them with the size and SHA-256 that the update
+package lists for that release.
 
 ## What gets installed where
 
@@ -91,6 +95,7 @@ Everything is under your home folder, never AppData, because packaged desktop ap
 | --- | --- |
 | `~/.agent-hub/runtime/node-v24.24.0-<platform>-<arch>/` | Private Node.js from the official archive, SHA-256 checked |
 | `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/` and `run/` |
+| `~/.agent-hub/app/native/<version>/` | Native search addon and Harness Hub window program for your system, downloaded from the same release (about 9 MB on Windows x64) and SHA-256 checked. Without them Agent Hub uses JavaScript search and the browser window |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command; run `~/.agent-hub/bin/agent-hub doctor` |
 | `~/.agent-hub/manager/<id>/` | Update manager state and snapshots |
 
@@ -99,6 +104,10 @@ Everything is under your home folder, never AppData, because packaged desktop ap
 Set `AGENT_HUB_NODE_ARCHIVE` to a local copy of the official Node.js archive to install without downloading it. Agent Hub
 checks its SHA-256 the same way. Set `AGENT_HUB_NODE` to a Node.js 24+ executable to use that Node instead of the private
 runtime; the terminal command then runs that Node.
+
+Set `AGENT_HUB_NATIVE_ARCHIVE` to a local copy of `agent-hub-native-<system>.tar.gz` from the same release to install
+the native files without downloading them. It is checked against the same size and SHA-256. Set `AGENT_HUB_NATIVE=0`
+to leave them out; `agent-hub repair` installs them later.
 
 ## After installing
 
@@ -157,4 +166,6 @@ a changed tree alone, so there it is better to keep your settings in a file of y
 
 [GitHub Actions](https://github.com/when27/agent-hub/actions/workflows/manager.yml) runs the offline tests and a full install
 without Node.js, npm or Git on every push, including a call to every search tool: Windows, macOS and Linux, each on x64 and arm64, plus Debian and Fedora containers.
+The same run builds the native files for all six systems, starts both programs, installs them in each full install, and
+runs the tests with them on Windows x64, macOS arm64 and Linux x64.
 [Known gaps](known-gaps.md) lists what has not been tested.
