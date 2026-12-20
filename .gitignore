@@ -13,3 +13,6 @@ temporary/
 !local/.env.example
 /local/*
 !/local/.env.example
+
+# Rust build output
+/rust/target/

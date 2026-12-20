@@ -1,0 +1,101 @@
+// Opens the native window on the real window server with made-up agents. It touches no real chat or setting.
+//   node rust/dev/demo-window.mjs [--release] [--seconds 60] [--helpers 12] [--reconnect] [--theme dark]
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { WINDOW_VERSION } from "../../src/harness-hub/protocol.js";
+import { createWindowServer } from "../../src/harness-hub/server.js";
+import { readSettings, saveSettings } from "../../src/harness-hub/settings.js";
+
+const { values } = parseArgs({
+  options: {
+    release: { type: "boolean", default: false },
+    reconnect: { type: "boolean", default: false },
+    seconds: { type: "string", default: "60" },
+    helpers: { type: "string", default: "12" },
+    theme: { type: "string", default: "system" },
+  },
+});
+const rustDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+const binary = join(rustDir, "target", values.release ? "release" : "debug", process.platform === "win32" ? "harness-hub-ui.exe" : "harness-hub-ui");
+if (!existsSync(binary)) {
+  console.error(`Build the window first: cargo build --manifest-path rust/Cargo.toml${values.release ? " --release" : ""}`);
+  process.exit(1);
+}
+
+const pageDir = join(rustDir, "..", "src", "harness-hub", "page");
+const stateDir = mkdtempSync(join(tmpdir(), "hub-demo-window-"));
+saveSettings(stateDir, { theme: values.theme });
+const hubWindow = createWindowServer({ pageDir, stateDir, version: "demo", isAlive: () => true, onBounds: (bounds) => console.log("bounds", bounds) });
+const { port } = await hubWindow.listen();
+const base = `http://127.0.0.1:${port}`;
+
+let isClosing = false;
+
+async function post(path, body) {
+  try {
+    const response = await fetch(base + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${hubWindow.hubToken}` },
+      body: JSON.stringify({ v: WINDOW_VERSION, ...body }),
+    });
+    if (!response.ok) console.error(`${path}: HTTP ${response.status}`);
+  } catch (err) {
+    // An update can still be on its way when the server closes.
+    if (!isClosing) throw err;
+  }
+}
+const feed = (calls) => post("/feed", { hub: "demo", pid: process.pid, calls });
+
+const origin = { harness: "claude", id: "demo-chat", pid: process.pid };
+await post("/session", { session: { ...origin, event: "prompt", folder: "C:/work/demo", model: "opus", effort: "high", prompt: "Build the demo" } });
+await post("/session", { session: { harness: "codex", id: "demo-two", pid: process.pid, event: "prompt", folder: "C:/work/other", prompt: "Review it" } });
+
+const roles = ["implementor", "reader", "auditor", "planner"];
+const count = Math.max(1, Number(values.helpers) || 12);
+await feed(Array.from({ length: count }, (_, i) => ({
+  id: `job-${i}`, reset: true, doing: "Reading files",
+  info: {
+    caller: "claude", agent: "deepseek", title: `Helper ${i + 1}`, role: roles[i % roles.length], readOnly: i % 2 === 1, folder: "C:/work/demo",
+    model: "demo-model", effort: "max", started: Date.now() - i * 4000, origin, prompt: `Work on part ${i + 1}.`,
+    ...(i % 5 === 4 ? { parent: `job-${i - 1}` } : {}),
+  },
+  items: [{ key: "t0", kind: "text", text: "Starting. " }, { key: "x0", kind: "tool", text: "read src/app.js", state: "running" }],
+})));
+
+const child = spawn(binary, [], { stdio: ["pipe", "inherit", "inherit"] });
+const startedAt = performance.now();
+child.stdin.end(JSON.stringify({ port, code: hubWindow.armOpen(), bounds: null, alwaysOnTop: false }) + "\n");
+const waitForPage = setInterval(() => {
+  if (!hubWindow.isPageConnected()) return;
+  clearInterval(waitForPage);
+  console.log(`connected after ${Math.round(performance.now() - startedAt)} ms`);
+}, 2);
+
+let tick = 0;
+const updates = setInterval(() => {
+  tick += 1;
+  const id = `job-${tick % count}`;
+  void feed([{ id, doing: `Step ${tick}`, items: [{ key: "t0", text: `Line ${tick}. `, append: true }, { key: `x${tick}`, kind: "tool", text: `edit file ${tick}`, state: tick % 9 ? "done" : "failed" }] }]);
+  if (tick % 10 === 0) void feed([{ id, end: { status: tick % 20 ? "done" : "failed", at: Date.now(), answer: "Finished.", error: tick % 20 ? "" : "Demo failure" } }]);
+}, 700);
+
+const finish = async (reason) => {
+  isClosing = true;
+  clearTimeout(dropOnce);
+  clearInterval(updates);
+  clearInterval(waitForPage);
+  clearTimeout(limit);
+  console.log(reason);
+  console.log(`saved Show mode: ${readSettings(stateDir).show}`);
+  await hubWindow.close();
+  rmSync(stateDir, { recursive: true, force: true });
+};
+// The window must keep its picture, say that it lost the connection, and be back after about a second.
+const dropOnce = values.reconnect ? setTimeout(() => hubWindow.server.closeAllConnections(), 5000) : undefined;
+const limit = setTimeout(() => { console.log("time is up: asking the window to close"); hubWindow.sendClose(); }, Math.max(1, Number(values.seconds) || 60) * 1000);
+child.once("error", (err) => void finish(`could not start the window: ${err.message}`));
+child.once("exit", (code) => void finish(`window exited with code ${code}`));

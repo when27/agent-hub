@@ -1,0 +1,1290 @@
+//! Everything the window knows: a port of the state half of `page/model.js`, without any egui type.
+
+use hub_protocol::{
+    CallChange, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp, ItemState, Role,
+    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
+};
+use serde::Serialize;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+const MAX_ITEMS: usize = 400;
+/// Same text cap as `LIMITS.text` in `src/live-transcript.js`, in UTF-16 code units.
+const MAX_TEXT_UNITS: usize = 16_000;
+const ORPHAN_SESSION_PREFIX: &str = "orphan:";
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Item {
+    pub key: String,
+    pub kind: ItemKind,
+    pub text: String,
+    pub state: Option<ItemState>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallInfo {
+    pub caller: String,
+    pub agent: String,
+    pub title: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub read_only: Option<bool>,
+    pub folder: String,
+    pub parent: Option<String>,
+    pub panel: Option<String>,
+    pub role: Option<Role>,
+    pub session: Option<String>,
+    pub started: f64,
+    pub resumed: bool,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub id: String,
+    /// Counts up as calls arrive, so boxes keep their order.
+    pub order: u64,
+    pub info: CallInfo,
+    pub doing: String,
+    /// At most 400; the oldest go first.
+    pub items: Vec<Item>,
+    pub end: Option<EndRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    Session,
+    Call,
+}
+
+/// What the main agent or a helper does. Only a chat's own node is the architect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeRole {
+    Architect,
+    Reader,
+    Planner,
+    Implementor,
+    Auditor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeStatus {
+    Working,
+    Done,
+    Failed,
+    Timeout,
+    Cancelled,
+    Stopped,
+    Idle,
+    Closed,
+}
+
+/// One box on the canvas. Serializes to the JavaScript node without its `session` and `call` references;
+/// `call_id` is left out of a chat's own node, as there.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    /// `session:<key>` or `call:<id>`.
+    pub id: String,
+    pub kind: NodeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    pub session_key: String,
+    pub parent_id: Option<String>,
+    pub role: NodeRole,
+    pub title: String,
+    pub subtitle: String,
+    pub model: String,
+    pub effort: String,
+    pub access: String,
+    pub folder: String,
+    pub folder_full: String,
+    pub doing: String,
+    pub prompt: String,
+    pub steps: f64,
+    pub steps_label: String,
+    pub started_at: f64,
+    pub ended_at: Option<f64>,
+    pub status: NodeStatus,
+    pub status_text: String,
+    pub running: bool,
+    pub order: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tree {
+    /// The session key.
+    pub key: String,
+    pub root_id: String,
+    pub nodes: Vec<Node>,
+}
+
+/// One line of the chat list (`listChats`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub key: String,
+    pub harness: String,
+    pub harness_name: String,
+    pub folder: String,
+    pub folder_full: String,
+    pub status: NodeStatus,
+    pub status_text: String,
+    pub running: usize,
+    pub total: usize,
+    pub implicit: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct CanvasStats {
+    pub total: usize,
+    pub running: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub panels: usize,
+}
+
+/// `kind` of the JavaScript result, plus whether anything visible changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    pub changed: bool,
+    pub kind: AppliedKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppliedKind {
+    Hello,
+    Harnesses,
+    Session,
+    SessionGone,
+    Change,
+    Drop,
+    Settings,
+    Update,
+    Ping,
+    Synced,
+    Close,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HubState {
+    pub version: String,
+    pub can_pin: bool,
+    pub closed: bool,
+    pub update: Option<UpdateStatus>,
+    pub settings: HubSettings,
+    /// `None` means the server does not know.
+    pub open_harnesses: Option<Vec<String>>,
+    /// In the order they arrived, like a JavaScript `Map`: replacing keeps the place.
+    sessions: Vec<SessionRecord>,
+    session_index: HashMap<String, usize>,
+    calls: Vec<Call>,
+    /// Call id to its place in `calls`, so updates stay constant time.
+    call_index: HashMap<String, usize>,
+    next_order: u64,
+}
+
+impl HubState {
+    /// `applyMessage`. `now_ms` is used where the JavaScript uses `Date.now()`.
+    pub fn apply(&mut self, message: StreamMessage, now_ms: f64) -> Applied {
+        match message {
+            StreamMessage::Hello(hello) => {
+                let hello = *hello;
+                self.version = hello.version;
+                self.can_pin = hello.can_pin;
+                if let Some(update) = hello.update {
+                    self.update = update;
+                }
+                let _ = self.settings.merge(&hello.settings);
+                // Every chat and call follows: what is not sent again no longer exists.
+                self.sessions.clear();
+                self.session_index.clear();
+                self.calls.clear();
+                self.call_index.clear();
+                Applied {
+                    changed: true,
+                    kind: AppliedKind::Hello,
+                }
+            }
+            StreamMessage::Harnesses(open) => {
+                self.open_harnesses = open.map(|list| {
+                    list.into_iter()
+                        .filter(|harness| !harness.is_empty())
+                        .collect()
+                });
+                Applied {
+                    changed: true,
+                    kind: AppliedKind::Harnesses,
+                }
+            }
+            StreamMessage::Session(session) => {
+                let session = *session;
+                if session.key.is_empty() {
+                    return Applied {
+                        changed: false,
+                        kind: AppliedKind::Session,
+                    };
+                }
+                self.set_session(session);
+                Applied {
+                    changed: true,
+                    kind: AppliedKind::Session,
+                }
+            }
+            StreamMessage::SessionGone(key) => {
+                let deleted = !key.is_empty() && self.remove_session(&key);
+                Applied {
+                    changed: deleted,
+                    kind: AppliedKind::SessionGone,
+                }
+            }
+            StreamMessage::Change(change) => {
+                let changed = self.apply_change(*change, now_ms);
+                Applied {
+                    changed,
+                    kind: AppliedKind::Change,
+                }
+            }
+            StreamMessage::Drop(ids) => {
+                let changed = self.drop_calls(&ids);
+                Applied {
+                    changed,
+                    kind: AppliedKind::Drop,
+                }
+            }
+            StreamMessage::Settings(settings) => {
+                let changed = self.settings.merge(&settings);
+                Applied {
+                    changed,
+                    kind: AppliedKind::Settings,
+                }
+            }
+            StreamMessage::Update(next) => {
+                let changed = self.update != next;
+                self.update = next;
+                Applied {
+                    changed,
+                    kind: AppliedKind::Update,
+                }
+            }
+            StreamMessage::Ping => Applied {
+                changed: false,
+                kind: AppliedKind::Ping,
+            },
+            StreamMessage::Synced => Applied {
+                changed: true,
+                kind: AppliedKind::Synced,
+            },
+            StreamMessage::Close => {
+                self.closed = true;
+                Applied {
+                    changed: true,
+                    kind: AppliedKind::Close,
+                }
+            }
+        }
+    }
+
+    pub fn call(&self, id: &str) -> Option<&Call> {
+        self.call_index
+            .get(id)
+            .and_then(|&index| self.calls.get(index))
+    }
+
+    pub fn calls(&self) -> &[Call] {
+        &self.calls
+    }
+
+    /// `getVisibleTrees`. `now_ms` is the start time of a chat known only from a helper without one.
+    pub fn visible_trees(&self, show: ShowMode, now_ms: f64) -> Vec<Tree> {
+        let (_, trees, _) = self.build_trees(show, now_ms);
+        trees
+    }
+
+    pub fn chats(&self, now_ms: f64) -> Vec<Chat> {
+        let (sessions, _, calls_by_session) = self.build_trees(ShowMode::All, now_ms);
+        let mut chats = Vec::with_capacity(sessions.len());
+        for session in &sessions {
+            let calls_for_session: Vec<&Call> = calls_by_session
+                .get(&session.key)
+                .map(|indices| {
+                    indices
+                        .iter()
+                        .filter_map(|&index| self.calls.get(index))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let running = calls_for_session
+                .iter()
+                .filter(|call| call.end.is_none())
+                .count();
+            let status = effective_session_status(session, &calls_for_session);
+            let short = folder_short(&session.folder);
+            chats.push(Chat {
+                key: session.key.clone(),
+                harness: session.harness.clone(),
+                harness_name: harness_label(&session.harness),
+                folder: if short.is_empty() {
+                    "No folder".to_string()
+                } else {
+                    short
+                },
+                folder_full: session.folder.clone(),
+                status,
+                status_text: status_label(status).to_string(),
+                running,
+                total: calls_for_session.len(),
+                implicit: session.implicit,
+            });
+        }
+        chats
+    }
+
+    pub fn running_helpers(&self) -> usize {
+        self.calls.iter().filter(|call| call.end.is_none()).count()
+    }
+
+    /// `collectCanvasStats`.
+    pub fn stats(&self, trees: &[Tree]) -> CanvasStats {
+        let mut stats = CanvasStats::default();
+        let mut panel_groups: HashSet<String> = HashSet::new();
+        for tree in trees {
+            for node in &tree.nodes {
+                stats.total += 1;
+                if node.running || node.status == NodeStatus::Working {
+                    stats.running += 1;
+                }
+                if node.status == NodeStatus::Done {
+                    stats.done += 1;
+                }
+                if node.status == NodeStatus::Failed || node.status == NodeStatus::Timeout {
+                    stats.failed += 1;
+                }
+                if node.subtitle == "panel" {
+                    let group = node
+                        .call_id
+                        .as_deref()
+                        .and_then(|id| self.call(id))
+                        .and_then(|call| call.info.panel.as_deref())
+                        .filter(|panel| !panel.is_empty())
+                        .map(|panel| panel.to_string())
+                        .unwrap_or_else(|| node.id.clone());
+                    panel_groups.insert(group);
+                }
+            }
+        }
+        stats.panels = panel_groups.len();
+        stats
+    }
+
+    fn apply_change(&mut self, change: CallChange, now_ms: f64) -> bool {
+        if change.id.is_empty() {
+            return false;
+        }
+        let existed = self.call(&change.id).is_some();
+        let index = self.ensure_call(&change.id, now_ms);
+        let mut changed = !existed;
+        let Some(call) = self.calls.get_mut(index) else {
+            return changed;
+        };
+        if change.reset {
+            call.items.clear();
+            call.end = None;
+            call.doing.clear();
+            changed = true;
+        }
+        if let Some(info) = &change.info
+            && merge_call_info(call, info)
+        {
+            changed = true;
+        }
+        if let Some(doing) = &change.doing
+            && call.doing != *doing
+        {
+            call.doing = doing.clone();
+            changed = true;
+        }
+        if apply_item_ops(call, &change.items) {
+            changed = true;
+        }
+        if let Some(end) = change.end {
+            call.end = Some(end);
+            changed = true;
+        }
+        changed
+    }
+
+    fn ensure_call(&mut self, id: &str, now_ms: f64) -> usize {
+        if let Some(&index) = self.call_index.get(id)
+            && self.calls.get(index).is_some()
+        {
+            return index;
+        }
+        self.next_order = self.next_order.saturating_add(1);
+        let index = self.calls.len();
+        self.calls.push(Call {
+            id: id.to_string(),
+            order: self.next_order,
+            info: CallInfo {
+                started: now_ms,
+                ..CallInfo::default()
+            },
+            doing: String::new(),
+            items: Vec::new(),
+            end: None,
+        });
+        self.call_index.insert(id.to_string(), index);
+        index
+    }
+
+    fn set_session(&mut self, session: SessionRecord) {
+        if let Some(&index) = self.session_index.get(&session.key)
+            && let Some(slot) = self.sessions.get_mut(index)
+        {
+            *slot = session;
+            return;
+        }
+        let index = self.sessions.len();
+        self.session_index.insert(session.key.clone(), index);
+        self.sessions.push(session);
+    }
+
+    fn remove_session(&mut self, key: &str) -> bool {
+        let before = self.sessions.len();
+        self.sessions.retain(|session| session.key != key);
+        let removed = self.sessions.len() != before;
+        if removed {
+            self.rebuild_session_index();
+        }
+        removed
+    }
+
+    fn drop_calls(&mut self, ids: &[String]) -> bool {
+        let drop_ids: HashSet<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
+        if drop_ids.is_empty() {
+            return false;
+        }
+        let before = self.calls.len();
+        self.calls
+            .retain(|call| !drop_ids.contains(call.id.as_str()));
+        let dropped = self.calls.len() != before;
+        if dropped {
+            self.rebuild_call_index();
+        }
+        dropped
+    }
+
+    fn rebuild_call_index(&mut self) {
+        self.call_index.clear();
+        for (index, call) in self.calls.iter().enumerate() {
+            self.call_index.insert(call.id.clone(), index);
+        }
+    }
+
+    fn rebuild_session_index(&mut self) {
+        self.session_index.clear();
+        for (index, session) in self.sessions.iter().enumerate() {
+            self.session_index.insert(session.key.clone(), index);
+        }
+    }
+
+    fn resolve_session_key(&self, call: &Call) -> String {
+        if let Some(session) = call.info.session.as_deref()
+            && !session.is_empty()
+        {
+            return session.to_string();
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        seen.insert(call.id.as_str());
+        let mut parent_id: Option<&str> = call.info.parent.as_deref();
+        while let Some(parent_key) = parent_id {
+            if parent_key.is_empty() || !seen.insert(parent_key) {
+                break;
+            }
+            let Some(parent) = self.call(parent_key) else {
+                break;
+            };
+            if let Some(session) = parent.info.session.as_deref()
+                && !session.is_empty()
+            {
+                return session.to_string();
+            }
+            parent_id = parent.info.parent.as_deref();
+        }
+        let caller = if call.info.caller.is_empty() {
+            "unknown"
+        } else {
+            call.info.caller.as_str()
+        };
+        format!("{ORPHAN_SESSION_PREFIX}{caller}")
+    }
+
+    fn safe_parent_id(&self, call: &Call) -> Option<String> {
+        let direct = call.info.parent.as_deref()?;
+        if direct.is_empty() || direct == call.id {
+            return None;
+        }
+        self.call(direct)?;
+        let mut seen: HashSet<&str> = HashSet::new();
+        seen.insert(call.id.as_str());
+        let mut cursor = self.call(direct);
+        while let Some(current) = cursor {
+            if !seen.insert(current.id.as_str()) {
+                return None;
+            }
+            cursor = match current.info.parent.as_deref() {
+                Some(next) if !next.is_empty() => self.call(next),
+                _ => None,
+            };
+        }
+        Some(direct.to_string())
+    }
+
+    /// Builds the sorted chats and trees together, plus each session's call indices.
+    fn build_trees(
+        &self,
+        show: ShowMode,
+        now_ms: f64,
+    ) -> (Vec<SessionRecord>, Vec<Tree>, HashMap<String, Vec<usize>>) {
+        let mut session_list: Vec<SessionRecord> = self.sessions.clone();
+        let mut session_keys: HashSet<String> = session_list
+            .iter()
+            .map(|session| session.key.clone())
+            .collect();
+        let mut calls_by_session: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for (call_index, call) in self.calls.iter().enumerate() {
+            let key = self.resolve_session_key(call);
+            calls_by_session
+                .entry(key.clone())
+                .or_default()
+                .push(call_index);
+            if !session_keys.contains(&key) {
+                let harness = if let Some(rest) = key.strip_prefix(ORPHAN_SESSION_PREFIX) {
+                    rest.to_string()
+                } else if call.info.caller.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    call.info.caller.clone()
+                };
+                let started_at = if call.info.started.is_finite() && call.info.started != 0.0 {
+                    call.info.started
+                } else {
+                    now_ms
+                };
+                let synthetic = SessionRecord {
+                    key: key.clone(),
+                    harness: harness.clone(),
+                    title: harness_label(&harness),
+                    model: None,
+                    effort: None,
+                    folder: call.info.folder.clone(),
+                    status: SessionStatus::Idle,
+                    turn: 0.0,
+                    turn_at: None,
+                    prompt: None,
+                    started_at,
+                    updated_at: started_at,
+                    implicit: true,
+                };
+                session_keys.insert(key);
+                session_list.push(synthetic);
+            }
+        }
+
+        // Oldest first whatever the status, so trees and list entries never swap places.
+        session_list.sort_by(|a, b| {
+            truthy_number(a.started_at)
+                .partial_cmp(&truthy_number(b.started_at))
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.key.cmp(&b.key))
+        });
+
+        let mut trees = Vec::with_capacity(session_list.len());
+        for session in &session_list {
+            let mut all_calls: Vec<usize> = calls_by_session
+                .get(&session.key)
+                .cloned()
+                .unwrap_or_default();
+            all_calls.sort_by(|a, b| {
+                let a_order = self.calls.get(*a).map(|call| call.order).unwrap_or(0);
+                let b_order = self.calls.get(*b).map(|call| call.order).unwrap_or(0);
+                a_order.cmp(&b_order)
+            });
+
+            let mut keep_ids: HashSet<String> = HashSet::new();
+            for &call_index in &all_calls {
+                let Some(call) = self.calls.get(call_index) else {
+                    continue;
+                };
+                if !is_call_in_filter(call, session, show) {
+                    continue;
+                }
+                keep_ids.insert(call.id.clone());
+                // Keep visible ancestors so nested helpers never dangle.
+                let mut guard: HashSet<String> = HashSet::new();
+                guard.insert(call.id.clone());
+                let mut parent_id = self.safe_parent_id(call);
+                while let Some(parent_key) = parent_id {
+                    if !guard.insert(parent_key.clone()) {
+                        break;
+                    }
+                    keep_ids.insert(parent_key.clone());
+                    let Some(parent_call) = self.call(&parent_key) else {
+                        break;
+                    };
+                    if self.resolve_session_key(parent_call) != session.key {
+                        break;
+                    }
+                    parent_id = self.safe_parent_id(parent_call);
+                }
+            }
+
+            let calls_for_session: Vec<&Call> = all_calls
+                .iter()
+                .filter_map(|&call_index| self.calls.get(call_index))
+                .collect();
+            let root_node = build_session_node(session, &calls_for_session);
+            let root_id = root_node.id.clone();
+            let mut nodes = vec![root_node];
+
+            let visible_calls: Vec<&Call> = all_calls
+                .iter()
+                .filter_map(|&call_index| self.calls.get(call_index))
+                .filter(|call| keep_ids.contains(&call.id))
+                .collect();
+            let visible_ids: HashSet<String> =
+                visible_calls.iter().map(|call| call.id.clone()).collect();
+            for call in visible_calls {
+                let parent_id = self.safe_parent_id(call);
+                let parent_node_id = match parent_id.as_deref() {
+                    Some(parent_key)
+                        if visible_ids.contains(parent_key)
+                            && self.call(parent_key).is_some_and(|parent_call| {
+                                self.resolve_session_key(parent_call) == session.key
+                            }) =>
+                    {
+                        format!("call:{parent_key}")
+                    }
+                    _ => root_id.clone(),
+                };
+                nodes.push(build_call_node(call, parent_node_id, &session.key));
+            }
+
+            trees.push(Tree {
+                key: session.key.clone(),
+                root_id,
+                nodes,
+            });
+        }
+        (session_list, trees, calls_by_session)
+    }
+}
+
+fn merge_call_info(call: &mut Call, info: &InfoPatch) -> bool {
+    let mut changed = false;
+
+    fn set_string(target: &mut String, value: &Option<String>, changed: &mut bool) {
+        if let Some(next) = value
+            && target != next
+        {
+            *target = next.clone();
+            *changed = true;
+        }
+    }
+
+    fn set_nullable_string(
+        target: &mut Option<String>,
+        value: &Option<Option<String>>,
+        changed: &mut bool,
+    ) {
+        if let Some(next) = value
+            && target != next
+        {
+            *target = next.clone();
+            *changed = true;
+        }
+    }
+
+    set_string(&mut call.info.caller, &info.caller, &mut changed);
+    set_string(&mut call.info.agent, &info.agent, &mut changed);
+    set_string(&mut call.info.title, &info.title, &mut changed);
+    set_string(&mut call.info.folder, &info.folder, &mut changed);
+    set_string(&mut call.info.prompt, &info.prompt, &mut changed);
+
+    set_nullable_string(&mut call.info.model, &info.model, &mut changed);
+    set_nullable_string(&mut call.info.effort, &info.effort, &mut changed);
+    set_nullable_string(&mut call.info.parent, &info.parent, &mut changed);
+    set_nullable_string(&mut call.info.panel, &info.panel, &mut changed);
+    set_nullable_string(&mut call.info.session, &info.session, &mut changed);
+
+    if let Some(role) = info.role
+        && call.info.role != role
+    {
+        call.info.role = role;
+        changed = true;
+    }
+    if let Some(read_only) = info.read_only
+        && call.info.read_only != Some(read_only)
+    {
+        call.info.read_only = Some(read_only);
+        changed = true;
+    }
+    if let Some(resumed) = info.resumed
+        && call.info.resumed != resumed
+    {
+        call.info.resumed = resumed;
+        changed = true;
+    }
+    if let Some(started) = info.started
+        && started.is_finite()
+        && call.info.started != started
+    {
+        call.info.started = started;
+        changed = true;
+    }
+    changed
+}
+
+/// Where the server's `cut` ends a too long text, and what follows there; `None` when the text fits.
+/// The server can cut a two-unit character in half. Its half arrives as a replacement character, so ours
+/// becomes one too, and both texts stay equally long.
+fn cut_at(text: &str) -> Option<(usize, &'static str)> {
+    // Every UTF-16 unit takes at least one byte, so a short byte length always fits.
+    if text.len() <= MAX_TEXT_UNITS {
+        return None;
+    }
+    let mut units = 0;
+    let mut kept_units = 0;
+    let mut kept_bytes = 0;
+    for (index, character) in text.char_indices() {
+        units += character.len_utf16();
+        if units > MAX_TEXT_UNITS {
+            let is_split = kept_units < MAX_TEXT_UNITS - 1;
+            return Some((kept_bytes, if is_split { "\u{FFFD}…" } else { "…" }));
+        }
+        if units < MAX_TEXT_UNITS {
+            kept_units = units;
+            kept_bytes = index + character.len_utf8();
+        }
+    }
+    None
+}
+
+/// Cuts `text` like the server.
+fn cut_text(text: &mut String) {
+    if let Some((kept, ending)) = cut_at(text) {
+        text.truncate(kept);
+        text.push_str(ending);
+    }
+}
+
+/// Appends in place, so a long text is not copied for every small piece. Returns whether it changed.
+fn append_text(text: &mut String, addition: &str) -> bool {
+    if addition.is_empty() {
+        return false;
+    }
+    let before = text.len();
+    text.push_str(addition);
+    let Some((kept, ending)) = cut_at(text) else {
+        return true;
+    };
+    // Cutting an already cut text again gives the same text.
+    let was_full = before == kept + ending.len() && text.get(kept..before) == Some(ending);
+    text.truncate(kept);
+    text.push_str(ending);
+    !was_full
+}
+
+fn apply_item_ops(call: &mut Call, ops: &[ItemOp]) -> bool {
+    let mut changed = false;
+    for op in ops {
+        if op.key.is_empty() {
+            continue;
+        }
+        if let Some(existing) = call.items.iter_mut().find(|item| item.key == op.key) {
+            let mut item_changed = false;
+            if let Some(kind) = op.kind
+                && existing.kind != kind
+            {
+                existing.kind = kind;
+                item_changed = true;
+            }
+            if let Some(text) = &op.text {
+                if op.append {
+                    item_changed |= append_text(&mut existing.text, text);
+                } else {
+                    let mut next_text = text.clone();
+                    cut_text(&mut next_text);
+                    if existing.text != next_text {
+                        existing.text = next_text;
+                        item_changed = true;
+                    }
+                }
+            }
+            if let Some(state) = op.state
+                && existing.state != Some(state)
+            {
+                existing.state = Some(state);
+                item_changed = true;
+            }
+            if let Some(detail) = &op.detail
+                && existing.detail != *detail
+            {
+                existing.detail = detail.clone();
+                item_changed = true;
+            }
+            if item_changed {
+                changed = true;
+            }
+        } else {
+            let Some(kind) = op.kind else { continue };
+            let mut text = op.text.clone().unwrap_or_default();
+            cut_text(&mut text);
+            call.items.push(Item {
+                key: op.key.clone(),
+                kind,
+                text,
+                state: op.state,
+                detail: op.detail.clone().unwrap_or_default(),
+            });
+            if call.items.len() > MAX_ITEMS {
+                let overflow = call.items.len() - MAX_ITEMS;
+                call.items.drain(0..overflow);
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Keeps the last complete picture while the server sends everything (`hello` to `synced`), so the canvas
+/// never shows half of it. On the first connection that picture is empty, like the page.
+#[derive(Debug, Default)]
+pub struct SyncedState {
+    live: HubState,
+    /// The picture from before `hello`, while `synced` has not arrived.
+    previous: Option<HubState>,
+}
+
+impl SyncedState {
+    pub fn apply(&mut self, message: StreamMessage, now_ms: f64) -> Applied {
+        match message {
+            StreamMessage::Hello(hello) => {
+                if self.previous.is_none() {
+                    self.previous = Some(self.live.clone());
+                }
+                self.live.apply(StreamMessage::Hello(hello), now_ms)
+            }
+            StreamMessage::Synced => {
+                let applied = self.live.apply(StreamMessage::Synced, now_ms);
+                self.previous = None;
+                applied
+            }
+            StreamMessage::Close => {
+                let applied = self.live.apply(StreamMessage::Close, now_ms);
+                // Closing must show at once, even though the canvas still draws the old picture.
+                if let Some(previous) = self.previous.as_mut() {
+                    previous.closed = true;
+                }
+                applied
+            }
+            other => self.live.apply(other, now_ms),
+        }
+    }
+
+    /// What to draw now.
+    pub fn visible(&self) -> &HubState {
+        self.previous.as_ref().unwrap_or(&self.live)
+    }
+
+    pub fn is_syncing(&self) -> bool {
+        self.previous.is_some()
+    }
+}
+
+/// `filterTreesWithCollapse`: the trees without the descendants of collapsed nodes, and how many each
+/// collapsed node hides.
+pub fn filter_collapsed(
+    trees: &[Tree],
+    collapsed: &std::collections::HashSet<String>,
+) -> (Vec<Tree>, std::collections::HashMap<String, usize>) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<Tree> = Vec::with_capacity(trees.len());
+    for tree in trees {
+        if collapsed.is_empty() || tree.nodes.is_empty() {
+            out.push(tree.clone());
+            continue;
+        }
+        let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(tree.nodes.len());
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::with_capacity(tree.nodes.len());
+        for (index, node) in tree.nodes.iter().enumerate() {
+            by_id.insert(node.id.as_str(), index);
+            children.entry(node.id.as_str()).or_default();
+        }
+        for node in &tree.nodes {
+            if let Some(parent_id) = node.parent_id.as_deref()
+                && !parent_id.is_empty()
+                && parent_id != node.id.as_str()
+                && by_id.contains_key(parent_id)
+                && let Some(list) = children.get_mut(parent_id)
+            {
+                list.push(node.id.as_str());
+            }
+        }
+
+        let mut hidden: HashSet<&str> = HashSet::new();
+        for node in &tree.nodes {
+            let mut seen: HashSet<&str> = HashSet::new();
+            seen.insert(node.id.as_str());
+            let mut parent_id = node.parent_id.as_deref();
+            while let Some(pid) = parent_id {
+                if pid.is_empty() || !seen.insert(pid) {
+                    break;
+                }
+                if collapsed.contains(pid) {
+                    hidden.insert(node.id.as_str());
+                    break;
+                }
+                parent_id = by_id
+                    .get(pid)
+                    .and_then(|&index| tree.nodes.get(index))
+                    .and_then(|parent| parent.parent_id.as_deref());
+            }
+        }
+
+        let mut next_nodes = Vec::with_capacity(tree.nodes.len());
+        for node in &tree.nodes {
+            if hidden.contains(node.id.as_str()) {
+                continue;
+            }
+            if collapsed.contains(&node.id) {
+                counts.insert(node.id.clone(), descendant_count(&children, &node.id));
+            }
+            next_nodes.push(node.clone());
+        }
+        out.push(Tree {
+            key: tree.key.clone(),
+            root_id: tree.root_id.clone(),
+            nodes: next_nodes,
+        });
+    }
+    (out, counts)
+}
+
+fn descendant_count(children: &HashMap<&str, Vec<&str>>, id: &str) -> usize {
+    let mut count = 0usize;
+    let mut seen: HashSet<&str> = HashSet::new();
+    seen.insert(id);
+    let mut stack: Vec<&str> = children.get(id).cloned().unwrap_or_default();
+    while let Some(child_id) = stack.pop() {
+        if child_id.is_empty() || !seen.insert(child_id) {
+            continue;
+        }
+        count += 1;
+        if let Some(grand_children) = children.get(child_id) {
+            stack.extend(grand_children.iter().copied());
+        }
+    }
+    count
+}
+
+/// `formatElapsed`, e.g. "42s", "3m 05s" or "1h 02m". A missing or zero start gives "0s".
+pub fn format_elapsed(started_at: f64, ended_at: Option<f64>, now_ms: f64) -> String {
+    if !started_at.is_finite() || started_at <= 0.0 {
+        return "0s".to_string();
+    }
+    let end = match ended_at {
+        Some(value) if value.is_finite() && value > 0.0 => value,
+        _ => now_ms,
+    };
+    let total_sec_f = ((end - started_at) / 1000.0).floor();
+    if !total_sec_f.is_finite() || total_sec_f <= 0.0 {
+        return "0s".to_string();
+    }
+    let total_sec = total_sec_f as u64;
+    if total_sec < 60 {
+        return format!("{total_sec}s");
+    }
+    let hours = total_sec / 3600;
+    let mins = (total_sec % 3600) / 60;
+    let secs = total_sec % 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else {
+        format!("{mins}m {secs:02}s")
+    }
+}
+
+fn truthy_number(value: f64) -> f64 {
+    if value.is_finite() && value != 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn status_label(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Working => "working",
+        NodeStatus::Done => "done",
+        NodeStatus::Failed => "failed",
+        NodeStatus::Timeout => "timed out",
+        NodeStatus::Cancelled => "cancelled",
+        NodeStatus::Stopped => "stopped",
+        NodeStatus::Idle => "idle",
+        NodeStatus::Closed => "closed",
+    }
+}
+
+fn call_status(call: &Call) -> NodeStatus {
+    match &call.end {
+        None => NodeStatus::Working,
+        Some(end) => match end.status {
+            EndStatus::Done => NodeStatus::Done,
+            EndStatus::Failed => NodeStatus::Failed,
+            EndStatus::Timeout => NodeStatus::Timeout,
+            EndStatus::Cancelled => NodeStatus::Cancelled,
+            EndStatus::Stopped => NodeStatus::Stopped,
+        },
+    }
+}
+
+fn role_for_call(call: &Call) -> NodeRole {
+    if let Some(role) = call.info.role {
+        return match role {
+            Role::Reader => NodeRole::Reader,
+            Role::Planner => NodeRole::Planner,
+            Role::Implementor => NodeRole::Implementor,
+            Role::Auditor => NodeRole::Auditor,
+        };
+    }
+    if call.info.read_only == Some(false) {
+        NodeRole::Implementor
+    } else {
+        NodeRole::Reader
+    }
+}
+
+fn node_role_label(role: NodeRole) -> &'static str {
+    match role {
+        NodeRole::Architect => "architect",
+        NodeRole::Reader => "reader",
+        NodeRole::Planner => "planner",
+        NodeRole::Implementor => "implementor",
+        NodeRole::Auditor => "auditor",
+    }
+}
+
+fn access_label(read_only: Option<bool>) -> String {
+    match read_only {
+        Some(true) => "read only".to_string(),
+        Some(false) => "can edit".to_string(),
+        None => String::new(),
+    }
+}
+
+fn format_call_title(call: &Call) -> String {
+    if !call.info.title.is_empty() {
+        call.info.title.clone()
+    } else if !call.info.agent.is_empty() {
+        call.info.agent.clone()
+    } else {
+        node_role_label(role_for_call(call)).to_string()
+    }
+}
+
+fn folder_short(folder: &str) -> String {
+    if folder.trim().is_empty() {
+        return String::new();
+    }
+    let parts: Vec<&str> = folder
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let start = parts.len().saturating_sub(2);
+    parts
+        .iter()
+        .skip(start)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn effective_session_status(session: &SessionRecord, calls_for_session: &[&Call]) -> NodeStatus {
+    if calls_for_session.iter().any(|call| call.end.is_none()) {
+        return NodeStatus::Working;
+    }
+    match session.status {
+        SessionStatus::Working => NodeStatus::Working,
+        SessionStatus::Closed => NodeStatus::Closed,
+        SessionStatus::Idle => NodeStatus::Idle,
+    }
+}
+
+fn is_call_in_filter(call: &Call, session: &SessionRecord, show: ShowMode) -> bool {
+    match show {
+        ShowMode::All => true,
+        ShowMode::Active => call.end.is_none(),
+        ShowMode::Task => {
+            if call.end.is_none() {
+                return true;
+            }
+            let Some(turn_at) = session.turn_at else {
+                return true;
+            };
+            if !turn_at.is_finite() {
+                return true;
+            }
+            let started = if call.info.started.is_finite() {
+                call.info.started
+            } else {
+                0.0
+            };
+            started >= turn_at
+        }
+    }
+}
+
+fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> Node {
+    let running_count = calls_for_session
+        .iter()
+        .filter(|call| call.end.is_none())
+        .count();
+    let status = effective_session_status(session, calls_for_session);
+    let doing = if running_count > 0 {
+        format!(
+            "{running_count} {} running",
+            if running_count == 1 {
+                "helper"
+            } else {
+                "helpers"
+            }
+        )
+    } else {
+        match status {
+            NodeStatus::Working => "Working on prompt".to_string(),
+            NodeStatus::Closed => "Process closed".to_string(),
+            _ => "Waiting for prompt".to_string(),
+        }
+    };
+    let subtitle = if session.title.is_empty() {
+        harness_label(&session.harness)
+    } else {
+        session.title.clone()
+    };
+    let turn_start = session.turn_at.map(truthy_number).unwrap_or(0.0);
+    let started_at = if turn_start != 0.0 {
+        turn_start
+    } else {
+        truthy_number(session.started_at)
+    };
+    let ended_at = if status == NodeStatus::Working {
+        None
+    } else {
+        let updated_at = truthy_number(session.updated_at);
+        if updated_at != 0.0 {
+            Some(updated_at)
+        } else {
+            None
+        }
+    };
+    let steps = if session.turn > 0.0 {
+        session.turn
+    } else {
+        0.0
+    };
+    Node {
+        id: format!("session:{}", session.key),
+        kind: NodeKind::Session,
+        call_id: None,
+        session_key: session.key.clone(),
+        parent_id: None,
+        role: NodeRole::Architect,
+        title: "The Architect".to_string(),
+        subtitle,
+        model: session.model.clone().unwrap_or_default(),
+        effort: session.effort.clone().unwrap_or_default(),
+        access: String::new(),
+        folder: folder_short(&session.folder),
+        folder_full: session.folder.clone(),
+        doing,
+        prompt: session.prompt.clone().unwrap_or_default(),
+        steps,
+        steps_label: if session.turn == 1.0 {
+            "1 task".to_string()
+        } else {
+            format!("{} tasks", session.turn)
+        },
+        started_at,
+        ended_at,
+        status,
+        status_text: status_label(status).to_string(),
+        running: status == NodeStatus::Working,
+        order: truthy_number(session.started_at),
+    }
+}
+
+fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> Node {
+    let status = call_status(call);
+    let role = role_for_call(call);
+    let running = call.end.is_none();
+    let step_count = call.items.len();
+    let doing = if !call.doing.is_empty() {
+        call.doing.clone()
+    } else if running {
+        "Working…".to_string()
+    } else if let Some(error) = call.end.as_ref().and_then(|end| {
+        if end.error.is_empty() {
+            None
+        } else {
+            Some(&end.error)
+        }
+    }) {
+        error.split('\n').next().unwrap_or("").to_string()
+    } else {
+        status_label(status).to_string()
+    };
+    Node {
+        id: format!("call:{}", call.id),
+        kind: NodeKind::Call,
+        call_id: Some(call.id.clone()),
+        session_key: session_key.to_string(),
+        parent_id: Some(parent_node_id),
+        role,
+        title: format_call_title(call),
+        subtitle: if matches!(&call.info.panel, Some(panel) if !panel.is_empty()) {
+            "panel".to_string()
+        } else {
+            String::new()
+        },
+        model: call.info.model.clone().unwrap_or_default(),
+        effort: call.info.effort.clone().unwrap_or_default(),
+        access: access_label(call.info.read_only),
+        folder: folder_short(&call.info.folder),
+        folder_full: call.info.folder.clone(),
+        doing,
+        prompt: call.info.prompt.clone(),
+        steps: step_count as f64,
+        steps_label: if step_count == 1 {
+            "1 step".to_string()
+        } else {
+            format!("{step_count} steps")
+        },
+        started_at: truthy_number(call.info.started),
+        ended_at: call.end.as_ref().map(|end| end.at),
+        status,
+        status_text: status_label(status).to_string(),
+        running,
+        order: call.order as f64,
+    }
+}
+
+#[cfg(test)]
+mod tests;

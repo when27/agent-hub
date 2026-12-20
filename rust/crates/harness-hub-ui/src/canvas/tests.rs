@@ -1,0 +1,1851 @@
+use super::{Canvas, CanvasAction, CanvasInput};
+use crate::layout::{Bounds, Point, Positions, Rect, Transform};
+use crate::state::{Node, NodeKind, NodeRole, NodeStatus, Tree};
+use crate::theme::{LIGHT, Palette};
+use eframe::egui;
+use std::collections::HashMap;
+
+const VIEW: egui::Vec2 = egui::vec2(800.0, 600.0);
+
+fn make_node(
+    id: &str,
+    parent_id: Option<&str>,
+    kind: NodeKind,
+    role: NodeRole,
+    running: bool,
+) -> Node {
+    Node {
+        id: id.to_string(),
+        kind,
+        call_id: if kind == NodeKind::Call {
+            Some(id.to_string())
+        } else {
+            None
+        },
+        session_key: "s1".to_string(),
+        parent_id: parent_id.map(str::to_string),
+        role,
+        title: format!("Title {id}"),
+        subtitle: if kind == NodeKind::Session {
+            "Chat".to_string()
+        } else {
+            String::new()
+        },
+        model: String::new(),
+        effort: String::new(),
+        access: String::new(),
+        folder: String::new(),
+        folder_full: String::new(),
+        doing: String::new(),
+        prompt: String::new(),
+        steps: 0.0,
+        steps_label: "1 step".to_string(),
+        started_at: 0.0,
+        ended_at: None,
+        status: NodeStatus::Idle,
+        status_text: "Idle".to_string(),
+        running,
+        order: 0.0,
+    }
+}
+
+fn tree_two() -> Tree {
+    Tree {
+        key: "s1".to_string(),
+        root_id: "session:s1".to_string(),
+        nodes: vec![
+            make_node(
+                "session:s1",
+                None,
+                NodeKind::Session,
+                NodeRole::Architect,
+                false,
+            ),
+            make_node(
+                "call:c1",
+                Some("session:s1"),
+                NodeKind::Call,
+                NodeRole::Implementor,
+                false,
+            ),
+        ],
+    }
+}
+
+fn tree_root_only() -> Tree {
+    Tree {
+        key: "s1".to_string(),
+        root_id: "session:s1".to_string(),
+        nodes: vec![make_node(
+            "session:s1",
+            None,
+            NodeKind::Session,
+            NodeRole::Architect,
+            false,
+        )],
+    }
+}
+
+fn tree_second() -> Tree {
+    Tree {
+        key: "s2".to_string(),
+        root_id: "session:s2".to_string(),
+        nodes: vec![make_node(
+            "session:s2",
+            None,
+            NodeKind::Session,
+            NodeRole::Reader,
+            false,
+        )],
+    }
+}
+
+fn run_frame(
+    ctx: &egui::Context,
+    canvas: &mut Canvas,
+    trees: &[Tree],
+    hidden: &HashMap<String, usize>,
+    selected: Option<&str>,
+    palette: &Palette,
+    show_minimap: bool,
+    now_ms: f64,
+    screen: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> Vec<CanvasAction> {
+    let input = CanvasInput {
+        trees,
+        hidden_counts: hidden,
+        selected,
+        palette,
+        show_minimap,
+        now_ms,
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+        time: Some(now_ms / 1000.0),
+        events,
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    let output = ctx.run_ui(raw, |ui| {
+        actions = canvas.show(ui, &input);
+    });
+    output.drop_without_applying_deltas();
+    actions
+}
+
+fn idle(
+    ctx: &egui::Context,
+    canvas: &mut Canvas,
+    trees: &[Tree],
+    hidden: &HashMap<String, usize>,
+    palette: &Palette,
+    screen: egui::Vec2,
+    now_ms: f64,
+) -> Vec<CanvasAction> {
+    run_frame(
+        ctx,
+        canvas,
+        trees,
+        hidden,
+        None,
+        palette,
+        true,
+        now_ms,
+        screen,
+        Vec::new(),
+    )
+}
+
+fn run_with_inspector(
+    ctx: &egui::Context,
+    canvas: &mut Canvas,
+    trees: &[Tree],
+    hidden: &HashMap<String, usize>,
+    palette: &Palette,
+    now_ms: f64,
+    events: Vec<egui::Event>,
+    panel_left: &mut f32,
+) -> Vec<CanvasAction> {
+    let input = CanvasInput {
+        trees,
+        hidden_counts: hidden,
+        selected: None,
+        palette,
+        show_minimap: true,
+        now_ms,
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
+        time: Some(now_ms / 1000.0),
+        events,
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    let output = ctx.run_ui(raw, |ui| {
+        let response = egui::Panel::right("test-inspector")
+            .resizable(true)
+            .default_size(200.0)
+            .show(ui, |ui| {
+                ui.label("Inspector");
+            });
+        *panel_left = response.response.rect.left();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
+            .show(ui, |ui| {
+                actions = canvas.show(ui, &input);
+            });
+    });
+    output.drop_without_applying_deltas();
+    actions
+}
+
+/// egui gives a new panel its final width on its second frame, and the canvas then fits again. So tests
+/// compare against the picture after that.
+fn settle_with_inspector(
+    ctx: &egui::Context,
+    canvas: &mut Canvas,
+    trees: &[Tree],
+    hidden: &HashMap<String, usize>,
+    palette: &Palette,
+) -> f32 {
+    let mut widths = Vec::new();
+    for frame in 0..3 {
+        let mut panel_left = 0.0f32;
+        let now_ms = f64::from(frame) * 16.0;
+        let _ = run_with_inspector(
+            ctx,
+            canvas,
+            trees,
+            hidden,
+            palette,
+            now_ms,
+            Vec::new(),
+            &mut panel_left,
+        );
+        widths.push(panel_left);
+    }
+    assert!(widths[2] > 0.0);
+    assert_eq!(
+        widths[1], widths[2],
+        "the panel must be settled: {widths:?}"
+    );
+    widths[2]
+}
+
+fn approx(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn world_rect(canvas: &Canvas, id: &str) -> Rect {
+    canvas.positions.get(id).expect("node should be laid out")
+}
+
+fn screen_rect_of(canvas: &Canvas, world: Rect) -> egui::Rect {
+    let transform = canvas.view.transform;
+    let x = (world.x * transform.scale + transform.x) as f32;
+    let y = (world.y * transform.scale + transform.y) as f32;
+    let w = (world.w * transform.scale) as f32;
+    let h = (world.h * transform.scale) as f32;
+    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+}
+
+fn move_to(pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerMoved(pos)
+}
+
+fn press(pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn release(pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn pointer_button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn key_event(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn js_round_matches_javascript() {
+    assert_eq!(super::view::js_round(2.5), 3.0);
+    assert_eq!(super::view::js_round(-2.5), -2.0);
+    assert_eq!(super::view::js_round(-0.5), 0.0);
+    assert_eq!(super::view::js_round(1.4), 1.0);
+}
+
+#[test]
+fn grid_layout_moves_with_view_and_has_minimum_step() {
+    let (step, offset_x, offset_y) = super::view::grid_layout(Transform {
+        x: 100.0,
+        y: 50.0,
+        scale: 1.0,
+    });
+    assert!(approx(step, 20.0));
+    assert!(approx(offset_x, 0.0));
+    assert!(approx(offset_y, 10.0));
+
+    let (step, offset_x, offset_y) = super::view::grid_layout(Transform {
+        x: -5.0,
+        y: -5.0,
+        scale: 0.25,
+    });
+    assert!(approx(step, 8.0));
+    assert!(approx(offset_x, 3.0));
+    assert!(approx(offset_y, 3.0));
+}
+
+#[test]
+fn drag_math_rounding_thresholds_and_modifiers() {
+    assert!(!super::view::threshold_reached(
+        Point { x: 100.0, y: 100.0 },
+        Point { x: 103.0, y: 103.0 }
+    ));
+    assert!(super::view::threshold_reached(
+        Point { x: 100.0, y: 100.0 },
+        Point { x: 105.0, y: 100.0 }
+    ));
+
+    let origin = Rect {
+        x: 48.0,
+        y: 48.0,
+        w: 248.0,
+        h: 148.0,
+    };
+    let start = Point { x: 100.0, y: 100.0 };
+    let plain =
+        super::view::draft_drag_rect(origin, start, Point { x: 110.0, y: 104.0 }, 1.0, false);
+    assert_eq!(plain.x, 58.0);
+    assert_eq!(plain.y, 52.0);
+
+    let shifted =
+        super::view::draft_drag_rect(origin, start, Point { x: 110.0, y: 104.0 }, 1.0, true);
+    assert_eq!(shifted.x, 60.0);
+    assert_eq!(shifted.y, 60.0);
+
+    assert_eq!(super::view::alignment_threshold(1.0), 7.0);
+    assert_eq!(super::view::alignment_threshold(0.5), 14.0);
+    assert_eq!(super::view::alignment_threshold(2.0), 4.0);
+    assert!(super::view::snap_enabled(false, false));
+    assert!(!super::view::snap_enabled(true, false));
+    assert!(!super::view::snap_enabled(false, true));
+
+    assert!(approx(super::view::clamped_zoom_factor(1.5), 1.18));
+    assert!(approx(super::view::clamped_zoom_factor(0.5), 0.85));
+    assert!(approx(super::view::clamped_zoom_factor(1.05), 1.05));
+    assert!(approx(super::view::clamped_zoom_factor(f64::NAN), 1.0));
+
+    let nudged = super::view::nudge_rect(
+        Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 248.0,
+            h: 148.0,
+        },
+        true,
+        false,
+        true,
+        false,
+        false,
+    );
+    assert_eq!(nudged.x, 0.0);
+    assert_eq!(nudged.y, 10.0);
+    let nudged_far = super::view::nudge_rect(nudged, false, true, false, true, true);
+    assert_eq!(nudged_far.x, 50.0);
+    assert_eq!(nudged_far.y, 60.0);
+}
+
+#[test]
+fn fit_reveal_zoom_and_outside_view() {
+    let bounds = Bounds {
+        x: 48.0,
+        y: 48.0,
+        w: 248.0,
+        h: 148.0,
+        min_x: 48.0,
+        min_y: 48.0,
+        max_x: 296.0,
+        max_y: 196.0,
+    };
+    let fitted = super::view::fit_transform(&bounds, 800.0, 600.0);
+    assert_eq!(
+        fitted,
+        Transform {
+            x: 228.0,
+            y: 178.0,
+            scale: 1.0
+        }
+    );
+
+    let revealed = super::view::reveal_for_rect(
+        Transform::default(),
+        Rect {
+            x: 900.0,
+            y: 50.0,
+            w: 248.0,
+            h: 148.0,
+        },
+        800.0,
+        600.0,
+    );
+    assert_eq!(
+        revealed,
+        Transform {
+            x: -372.0,
+            y: 0.0,
+            scale: 1.0
+        }
+    );
+
+    let zoomed = super::view::zoom_at_center(Transform::default(), 1.15, 800.0, 600.0);
+    assert!(approx(zoomed.scale, 1.15));
+    assert!(approx(zoomed.x, -60.0));
+    assert!(approx(zoomed.y, -45.0));
+    let reset = super::view::reset_zoom_at_center(zoomed, 800.0, 600.0);
+    assert!(approx(reset.scale, 1.0));
+    assert!(approx(reset.x, 0.0));
+    assert!(approx(reset.y, 0.0));
+
+    let centered = super::view::center_on_rect(
+        Transform {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.5,
+        },
+        Rect {
+            x: 48.0,
+            y: 48.0,
+            w: 248.0,
+            h: 148.0,
+        },
+        800.0,
+        600.0,
+    );
+    assert!(approx(centered.x, 142.0));
+    assert!(approx(centered.y, 117.0));
+    assert!(approx(centered.scale, 1.5));
+
+    assert!(!super::view::is_bounds_outside_viewport(
+        &bounds, fitted, 800.0, 600.0
+    ));
+    assert!(super::view::is_bounds_outside_viewport(
+        &bounds,
+        Transform {
+            x: 10_000.0,
+            y: 0.0,
+            scale: 1.0
+        },
+        800.0,
+        600.0
+    ));
+    assert!(!super::view::is_bounds_outside_viewport(
+        &bounds, fitted, 0.0, 0.0
+    ));
+
+    assert!(super::view::should_fit(
+        true, true, false, false, true, false, false
+    ));
+    assert!(!super::view::should_fit(
+        true, true, true, false, true, false, false
+    ));
+    assert!(!super::view::should_fit(
+        true, true, false, true, true, false, false
+    ));
+    assert!(!super::view::should_fit(
+        true, false, false, false, true, false, false
+    ));
+    assert!(!super::view::should_fit(
+        false, true, false, false, true, false, false
+    ));
+    assert!(super::view::should_fit(
+        true, true, false, false, false, false, true
+    ));
+}
+
+#[test]
+fn minimap_maths_matches_render_minimap() {
+    let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW);
+    let rect = super::minimap::minimap_rect(view_rect);
+    assert!(approx(rect.left() as f64, 14.0));
+    assert!(approx(rect.top() as f64, 474.0));
+    assert!(approx(rect.width() as f64, 168.0));
+    assert!(approx(rect.height() as f64, 112.0));
+
+    let bounds = Bounds {
+        x: 48.0,
+        y: 48.0,
+        w: 248.0,
+        h: 148.0,
+        min_x: 48.0,
+        min_y: 48.0,
+        max_x: 296.0,
+        max_y: 196.0,
+    };
+    let meta = super::minimap::minimap_meta(&bounds, Transform::default(), 800.0, 600.0);
+    let expected_scale = 92.0 / 680.0;
+    assert!(approx(meta.min_x, -40.0));
+    assert!(approx(meta.min_y, -40.0));
+    assert!(approx(meta.map_scale, expected_scale));
+    assert!(approx(
+        meta.offset_x,
+        (168.0 - 880.0 * expected_scale) / 2.0
+    ));
+    assert!(approx(meta.offset_y, 10.0));
+
+    let panned = super::minimap::minimap_pan_transform(&meta, 84.0, 56.0, 800.0, 600.0, 1.0);
+    assert!(approx(panned.x, 0.0));
+    assert!(approx(panned.y, 0.0));
+    assert!(approx(panned.scale, 1.0));
+
+    let (_, _, small_w, small_h) = super::minimap::map_rect(
+        &meta,
+        &Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        },
+    );
+    assert_eq!(small_w, 3.0);
+    assert_eq!(small_h, 2.0);
+}
+
+fn drag_child(
+    modifiers: Option<egui::Modifiers>,
+) -> (Rect, Option<Point>, Vec<crate::layout::Guide>) {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    canvas.view.transform = Transform {
+        x: 0.0,
+        y: 0.0,
+        scale: 0.5,
+    };
+    // Let egui hit-test against widgets registered with the new transform.
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
+    let before = world_rect(&canvas, "call:c1");
+    let start = screen_rect_of(&canvas, before).center();
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(start), press(start)],
+    );
+    let next = start + egui::vec2(6.0, 5.0);
+    let mut events = Vec::new();
+    if let Some(modifiers) = modifiers {
+        events.push(egui::Event::ModifiersChanged(modifiers));
+    }
+    events.push(move_to(next));
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        events,
+    );
+    (
+        world_rect(&canvas, "call:c1"),
+        canvas.placed.get("call:c1").copied(),
+        canvas.guides.clone(),
+    )
+}
+
+#[test]
+fn shift_and_alt_while_dragging() {
+    let (plain_rect, plain_placed, _) = drag_child(None);
+    assert_eq!(plain_rect.x, 48.0);
+    assert_eq!(plain_rect.y, 270.0);
+    assert_eq!(plain_placed, Some(Point { x: 48.0, y: 270.0 }));
+
+    let (alt_rect, alt_placed, alt_guides) = drag_child(Some(egui::Modifiers::ALT));
+    assert_eq!(alt_rect.x, 60.0);
+    assert_eq!(alt_rect.y, 270.0);
+    assert_eq!(alt_placed, Some(Point { x: 60.0, y: 270.0 }));
+    assert!(!alt_guides.is_empty());
+
+    let (shift_rect, shift_placed, shift_guides) = drag_child(Some(egui::Modifiers::SHIFT));
+    assert_eq!(shift_rect.x, 60.0);
+    assert_eq!(shift_rect.y, 280.0);
+    assert_eq!(shift_placed, Some(Point { x: 60.0, y: 280.0 }));
+    assert!(!shift_guides.is_empty());
+}
+
+#[test]
+fn click_selects_node_and_never_stores_position() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+
+    let before = world_rect(&canvas, "call:c1");
+    let center = screen_rect_of(&canvas, before).center();
+    let actions = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(center), press(center), release(center)],
+    );
+    assert_eq!(actions, vec![CanvasAction::Select("call:c1".to_string())]);
+    assert!(canvas.placed.is_empty());
+    assert_eq!(world_rect(&canvas, "call:c1"), before);
+}
+
+#[test]
+fn small_jitter_selects_instead_of_dragging() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+
+    let before = world_rect(&canvas, "call:c1");
+    let center = screen_rect_of(&canvas, before).center();
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(center), press(center)],
+    );
+    let jitter = center + egui::vec2(3.0, 0.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        vec![move_to(jitter)],
+    );
+    assert!(canvas.placed.is_empty());
+    let actions = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        132.0,
+        VIEW,
+        vec![release(jitter)],
+    );
+    assert_eq!(actions, vec![CanvasAction::Select("call:c1".to_string())]);
+    assert!(canvas.placed.is_empty());
+    assert_eq!(world_rect(&canvas, "call:c1"), before);
+}
+
+#[test]
+fn node_vanishing_during_drag_cancels_drag_state() {
+    let ctx = egui::Context::default();
+    let full = vec![tree_two()];
+    let root_only = vec![tree_root_only()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 0.0);
+
+    let before = world_rect(&canvas, "call:c1");
+    let start = screen_rect_of(&canvas, before).center();
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &full,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(start), press(start)],
+    );
+    let moved = start + egui::vec2(6.0, 5.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &full,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        vec![move_to(moved)],
+    );
+    let dragged = world_rect(&canvas, "call:c1");
+    assert!(canvas.placed.contains_key("call:c1"));
+    assert!(matches!(&canvas.gesture, super::view::Gesture::Node { .. }));
+
+    let actions = run_frame(
+        &ctx,
+        &mut canvas,
+        &root_only,
+        &hidden,
+        None,
+        palette,
+        true,
+        132.0,
+        VIEW,
+        Vec::new(),
+    );
+    assert!(actions.is_empty());
+    assert!(matches!(&canvas.gesture, super::view::Gesture::None));
+    assert!(canvas.guides.is_empty());
+    assert_eq!(
+        canvas.placed.get("call:c1"),
+        Some(&Point {
+            x: dragged.x,
+            y: dragged.y
+        })
+    );
+    assert!(canvas.positions.get("call:c1").is_none());
+    assert_eq!(canvas.positions.len(), 1);
+
+    let actions = run_frame(
+        &ctx,
+        &mut canvas,
+        &root_only,
+        &hidden,
+        None,
+        palette,
+        true,
+        148.0,
+        VIEW,
+        vec![release(moved)],
+    );
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn a_new_helper_does_not_pull_a_node_that_is_held_still() {
+    let ctx = egui::Context::default();
+    let before = vec![tree_two()];
+    let mut grown = tree_two();
+    grown.nodes.push(make_node(
+        "call:c2",
+        Some("session:s1"),
+        NodeKind::Call,
+        NodeRole::Reader,
+        false,
+    ));
+    let after = vec![grown];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &before, &hidden, palette, VIEW, 0.0);
+    canvas.view.following = false;
+    canvas.view.transform = Transform {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+    };
+    let _ = idle(&ctx, &mut canvas, &before, &hidden, palette, VIEW, 16.0);
+    let start = screen_rect_of(&canvas, world_rect(&canvas, "call:c1")).center();
+    let held = start + egui::vec2(137.0, 60.0);
+    let mut now = 100.0;
+    let mut frame = |canvas: &mut Canvas, trees: &[Tree], events: Vec<egui::Event>| {
+        now += 16.0;
+        let _ = run_frame(
+            &ctx, canvas, trees, &hidden, None, palette, false, now, VIEW, events,
+        );
+    };
+    frame(&mut canvas, &before, vec![move_to(start), press(start)]);
+    frame(&mut canvas, &before, vec![move_to(held)]);
+    let dragged = world_rect(&canvas, "call:c1");
+    assert_eq!(dragged.x, 185.0);
+
+    frame(&mut canvas, &after, Vec::new());
+    frame(&mut canvas, &after, Vec::new());
+    let sibling = world_rect(&canvas, "call:c2");
+    let distance = (sibling.x - dragged.x).abs();
+    assert!(
+        distance > 0.0 && distance <= 7.0,
+        "the new helper must be near enough to snap to: {distance}"
+    );
+    assert_eq!(world_rect(&canvas, "call:c1"), dragged);
+
+    // Moving the pointer again snaps as usual.
+    frame(
+        &mut canvas,
+        &after,
+        vec![move_to(held + egui::vec2(1.0, 0.0))],
+    );
+    assert_eq!(world_rect(&canvas, "call:c1").x, sibling.x);
+}
+
+#[test]
+fn methods_before_first_frame_are_applied_next_frame() {
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    assert_eq!(canvas.zoom_percent(), 100);
+    assert!(canvas.is_following());
+    canvas.zoom_by(1.15);
+    assert!(!canvas.is_following());
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    assert_eq!(canvas.zoom_percent(), 115);
+    assert!(!canvas.is_following());
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    canvas.fit();
+    assert!(canvas.is_following());
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let expected_fit = crate::layout::compute_fit_transform(&canvas.bounds, 800.0, 600.0);
+    assert_eq!(canvas.view.transform, expected_fit);
+    assert!(canvas.is_following());
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    canvas.zoom_by(1.15);
+    canvas.reset_zoom();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    assert_eq!(canvas.zoom_percent(), 100);
+    assert!(approx(canvas.view.transform.x, 0.0));
+    assert!(approx(canvas.view.transform.y, 0.0));
+
+    let ctx = egui::Context::default();
+    let two_trees = vec![tree_two(), tree_second()];
+    let mut canvas = Canvas::default();
+    canvas.auto_arrange();
+    canvas.center_on_tree("s2");
+    assert!(canvas.is_following());
+    let _ = idle(&ctx, &mut canvas, &two_trees, &hidden, palette, VIEW, 0.0);
+    assert!(!canvas.is_following());
+    let mut subset = Positions::default();
+    for node in &two_trees[1].nodes {
+        if let Some(rect) = canvas.positions.get(&node.id) {
+            subset.insert(node.id.clone(), rect);
+        }
+    }
+    let subset_bounds = crate::layout::compute_bounds(&subset);
+    let expected_center = crate::layout::compute_fit_transform(&subset_bounds, 800.0, 600.0);
+    assert_eq!(canvas.view.transform, expected_center);
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    let _ = idle(
+        &ctx,
+        &mut canvas,
+        &[],
+        &hidden,
+        palette,
+        egui::vec2(0.0, 0.0),
+        0.0,
+    );
+    canvas.zoom_by(1.15);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
+    assert_eq!(canvas.zoom_percent(), 115);
+}
+
+#[test]
+fn empty_trees_do_not_panic() {
+    let ctx = egui::Context::default();
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let actions = idle(&ctx, &mut canvas, &[], &hidden, palette, VIEW, 0.0);
+    assert!(actions.is_empty());
+    assert!(canvas.positions.is_empty());
+    let actions = idle(&ctx, &mut canvas, &[], &hidden, palette, VIEW, 1000.0);
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn wheel_pans_and_pinch_zoom_clamps_around_pointer() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let fitted = canvas.view.transform;
+    let center = egui::pos2(400.0, 300.0);
+    let wheel = |delta: egui::Vec2| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // egui's positive Y moves content down, so a wheel delta of -4 moves the view up by 4.
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(center), wheel(egui::vec2(0.0, -4.0))],
+    );
+    assert!(!canvas.is_following());
+    assert!(approx(canvas.view.transform.x, fitted.x));
+    assert!(approx(canvas.view.transform.y, fitted.y - 4.0));
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let fitted = canvas.view.transform;
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(center), wheel(egui::vec2(-4.0, 0.0))],
+    );
+    assert!(!canvas.is_following());
+    assert!(approx(canvas.view.transform.x, fitted.x - 4.0));
+    assert!(approx(canvas.view.transform.y, fitted.y));
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let fitted = canvas.view.transform;
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(center), egui::Event::Zoom(1.5)],
+    );
+    assert!(!canvas.is_following());
+    assert_eq!(canvas.zoom_percent(), 118);
+    let expected = crate::layout::zoom_at_point(fitted, 1.18, Point { x: 400.0, y: 300.0 });
+    assert!(approx(canvas.view.transform.x, expected.x));
+    assert!(approx(canvas.view.transform.y, expected.y));
+    assert!(approx(canvas.view.transform.scale, 1.18));
+}
+
+#[test]
+fn background_press_pans_canvas() {
+    for which in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+        let ctx = egui::Context::default();
+        let trees = vec![tree_two()];
+        let hidden = HashMap::new();
+        let palette = &LIGHT;
+        let mut canvas = Canvas::default();
+        let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+        let fitted = canvas.view.transform;
+        // The gap between the root and its helper is empty background.
+        let start = egui::pos2(400.0, 300.0);
+        let _ = run_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            true,
+            100.0,
+            VIEW,
+            vec![move_to(start), pointer_button(start, which, true)],
+        );
+        let next = start + egui::vec2(40.0, 30.0);
+        let _ = run_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            true,
+            116.0,
+            VIEW,
+            vec![move_to(next)],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            true,
+            132.0,
+            VIEW,
+            vec![pointer_button(next, which, false)],
+        );
+        assert!(!canvas.is_following());
+        assert!(approx(canvas.view.transform.x, fitted.x + 40.0));
+        assert!(approx(canvas.view.transform.y, fitted.y + 30.0));
+        assert!(canvas.placed.is_empty());
+    }
+}
+
+#[test]
+fn inspector_resize_grab_does_not_pan_or_drag_canvas() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let mut panel_left = settle_with_inspector(&ctx, &mut canvas, &trees, &hidden, palette);
+    let fitted = canvas.view.transform;
+    let placed_before = canvas.placed.clone();
+    let settled_left = panel_left;
+    // A point 2 px inside the canvas, in the panel's 3 px resize grab strip.
+    let press_pos = egui::pos2(panel_left - 2.0, 300.0);
+    let _ = run_with_inspector(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        palette,
+        100.0,
+        vec![move_to(press_pos), press(press_pos)],
+        &mut panel_left,
+    );
+    let moved = egui::pos2(press_pos.x, press_pos.y + 60.0);
+    let _ = run_with_inspector(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        palette,
+        116.0,
+        vec![move_to(moved)],
+        &mut panel_left,
+    );
+    let _ = run_with_inspector(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        palette,
+        132.0,
+        vec![release(moved)],
+        &mut panel_left,
+    );
+    // egui snaps the panel's edge to the pointer, so the view may change by those 2 points and the canvas fits
+    // again. A pan would stop it from following and move it by 60 points.
+    assert!(canvas.is_following());
+    assert_eq!(
+        canvas.view.transform,
+        super::view::fit_transform(&canvas.bounds, canvas.view.view_w, canvas.view.view_h)
+    );
+    assert!(approx(canvas.view.transform.y, fitted.y));
+    assert_eq!(canvas.placed, placed_before);
+
+    // The same press moved sideways must resize the panel, or this test would prove nothing.
+    for (time, events) in [
+        (200.0, vec![move_to(press_pos), press(press_pos)]),
+        (216.0, vec![move_to(press_pos - egui::vec2(40.0, 0.0))]),
+        (232.0, vec![release(press_pos - egui::vec2(40.0, 0.0))]),
+    ] {
+        let _ = run_with_inspector(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            palette,
+            time,
+            events,
+            &mut panel_left,
+        );
+    }
+    assert!(
+        panel_left < settled_left - 20.0,
+        "the panel did not get the drag: {panel_left}"
+    );
+    assert_eq!(canvas.placed, placed_before);
+}
+
+#[test]
+fn wheel_over_inspector_does_not_move_canvas() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let mut panel_left = settle_with_inspector(&ctx, &mut canvas, &trees, &hidden, palette);
+    let fitted = canvas.view.transform;
+    let over_panel = egui::pos2(panel_left + 20.0, 300.0);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -4.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_with_inspector(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        palette,
+        100.0,
+        vec![move_to(over_panel), wheel],
+        &mut panel_left,
+    );
+    assert!(approx(canvas.view.transform.x, fitted.x));
+    assert!(approx(canvas.view.transform.y, fitted.y));
+    assert!(approx(canvas.view.transform.scale, fitted.scale));
+    assert!(canvas.is_following());
+}
+
+#[test]
+fn dash_repaint_waits_for_next_step() {
+    assert!(approx(super::dash_repaint_wait_ms(0.0), 200.0));
+    assert!(approx(super::dash_repaint_wait_ms(1000.0), 200.0));
+    assert!(approx(super::dash_repaint_wait_ms(1050.0), 150.0));
+    assert!(approx(super::dash_repaint_wait_ms(1199.0), 5.0));
+    assert!(approx(super::dash_repaint_wait_ms(f64::NAN), 200.0));
+}
+
+#[test]
+fn two_hundred_nodes_do_not_panic() {
+    let ctx = egui::Context::default();
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut nodes = vec![make_node(
+        "session:s1",
+        None,
+        NodeKind::Session,
+        NodeRole::Architect,
+        false,
+    )];
+    for index in 0..199 {
+        nodes.push(make_node(
+            &format!("call:{index}"),
+            Some("session:s1"),
+            NodeKind::Call,
+            NodeRole::Implementor,
+            false,
+        ));
+    }
+    let trees = vec![Tree {
+        key: "s1".to_string(),
+        root_id: "session:s1".to_string(),
+        nodes,
+    }];
+    let mut canvas = Canvas::default();
+    let actions = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    assert!(actions.is_empty());
+    assert_eq!(canvas.positions.len(), 200);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 100.0);
+}
+
+#[test]
+fn very_small_view_does_not_panic() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    for screen in [
+        egui::vec2(1.0, 1.0),
+        egui::vec2(10.0, 10.0),
+        egui::vec2(0.0, 0.0),
+        VIEW,
+    ] {
+        let actions = run_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            Some("call:c1"),
+            palette,
+            true,
+            0.0,
+            screen,
+            Vec::new(),
+        );
+        assert!(actions.is_empty());
+    }
+}
+
+#[test]
+fn selection_change_reveals_node_in_view() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+
+    let rect = world_rect(&canvas, "call:c1");
+    canvas.view.transform = Transform {
+        x: -2000.0,
+        y: -2000.0,
+        scale: 1.0,
+    };
+    let before = canvas.view.transform;
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        Some("call:c1"),
+        palette,
+        true,
+        100.0,
+        VIEW,
+        Vec::new(),
+    );
+    let expected = crate::layout::reveal_transform(before, rect, 800.0, 600.0);
+    assert_eq!(canvas.view.transform, expected);
+
+    let before_resize = Transform {
+        x: 480.0,
+        y: 150.0,
+        scale: 1.0,
+    };
+    canvas.view.transform = before_resize;
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        Some("call:c1"),
+        palette,
+        true,
+        116.0,
+        egui::vec2(500.0, 400.0),
+        Vec::new(),
+    );
+    let expected_resize = crate::layout::reveal_transform(before_resize, rect, 500.0, 400.0);
+    assert_ne!(expected_resize, before_resize);
+    assert_eq!(canvas.view.transform, expected_resize);
+}
+
+#[test]
+fn focused_node_moves_with_arrows_and_selects_with_space() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let before = world_rect(&canvas, "call:c1");
+
+    let input = CanvasInput {
+        trees: &trees,
+        hidden_counts: &hidden,
+        selected: None,
+        palette,
+        show_minimap: true,
+        now_ms: 100.0,
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
+        time: Some(0.1),
+        events: vec![key_event(egui::Key::ArrowRight)],
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    let output = ctx.run_ui(raw, |ui| {
+        let focus_id = ui.make_persistent_id(("canvas-node", "call:c1"));
+        ui.ctx().memory_mut(|memory| memory.request_focus(focus_id));
+        actions = canvas.show(ui, &input);
+    });
+    output.drop_without_applying_deltas();
+    assert!(actions.is_empty());
+    let moved = world_rect(&canvas, "call:c1");
+    assert_eq!(moved.x, before.x + 10.0);
+    assert_eq!(moved.y, before.y);
+    assert_eq!(
+        canvas.placed.get("call:c1"),
+        Some(&Point {
+            x: moved.x,
+            y: moved.y
+        })
+    );
+
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
+        time: Some(0.2),
+        events: vec![key_event(egui::Key::Space)],
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    let output = ctx.run_ui(raw, |ui| {
+        actions = canvas.show(ui, &input);
+    });
+    output.drop_without_applying_deltas();
+    assert_eq!(actions, vec![CanvasAction::Select("call:c1".to_string())]);
+}
+
+#[test]
+fn tab_visits_offscreen_node_and_reveals_it() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_root_only(), tree_second()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    canvas.view.transform = Transform {
+        x: 5000.0,
+        y: 5000.0,
+        scale: 1.0,
+    };
+    let input = CanvasInput {
+        trees: &trees,
+        hidden_counts: &hidden,
+        selected: None,
+        palette,
+        show_minimap: true,
+        now_ms: 100.0,
+    };
+    let mut actions = Vec::new();
+    let mut focused_second = None;
+    for step in 0..2 {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
+            time: Some(0.1 + step as f64 * 0.1),
+            events: vec![key_event(egui::Key::Tab)],
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            focused_second = Some(ui.make_persistent_id(("canvas-node", "session:s2")));
+            actions = canvas.show(ui, &input);
+        });
+        output.drop_without_applying_deltas();
+    }
+    assert!(actions.is_empty());
+    assert_eq!(ctx.memory(|memory| memory.focused()), focused_second);
+    let rect = world_rect(&canvas, "session:s2");
+    let screen = screen_rect_of(&canvas, rect);
+    let view = egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW);
+    assert!(screen.intersects(view));
+}
+
+#[test]
+fn dragged_position_survives_missing_node_until_auto_arrange() {
+    let ctx = egui::Context::default();
+    let full = vec![tree_two()];
+    let root_only = vec![tree_root_only()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 0.0);
+    let original = world_rect(&canvas, "call:c1");
+    let root_original = world_rect(&canvas, "session:s1");
+
+    let start = screen_rect_of(&canvas, original).center();
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &full,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(start), press(start)],
+    );
+    let moved_to = start + egui::vec2(60.0, 40.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &full,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        vec![move_to(moved_to)],
+    );
+    let dragged = world_rect(&canvas, "call:c1");
+    assert_ne!(dragged, original);
+    assert_eq!(
+        canvas.placed.get("call:c1"),
+        Some(&Point {
+            x: dragged.x,
+            y: dragged.y
+        })
+    );
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &full,
+        &hidden,
+        None,
+        palette,
+        true,
+        132.0,
+        VIEW,
+        vec![release(moved_to)],
+    );
+
+    let _ = idle(&ctx, &mut canvas, &root_only, &hidden, palette, VIEW, 148.0);
+    assert_eq!(canvas.positions.len(), 1);
+    assert!(canvas.positions.get("call:c1").is_none());
+    assert_eq!(
+        canvas.placed.get("call:c1"),
+        Some(&Point {
+            x: dragged.x,
+            y: dragged.y
+        })
+    );
+    let reference_ctx = egui::Context::default();
+    let mut reference = Canvas::default();
+    let _ = idle(
+        &reference_ctx,
+        &mut reference,
+        &root_only,
+        &hidden,
+        palette,
+        VIEW,
+        0.0,
+    );
+    assert_eq!(canvas.positions, reference.positions);
+    assert_eq!(canvas.bounds, reference.bounds);
+    assert_eq!(canvas.edges, reference.edges);
+    assert_eq!(world_rect(&canvas, "session:s1"), root_original);
+
+    canvas.fit();
+    let _ = idle(&ctx, &mut canvas, &root_only, &hidden, palette, VIEW, 164.0);
+    assert_eq!(
+        canvas.view.transform,
+        super::view::fit_transform(&canvas.bounds, 800.0, 600.0)
+    );
+
+    let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 180.0);
+    assert_eq!(world_rect(&canvas, "call:c1"), dragged);
+    assert_eq!(world_rect(&canvas, "session:s1"), root_original);
+
+    canvas.auto_arrange();
+    assert!(canvas.placed.is_empty());
+    let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 196.0);
+    assert!(canvas.placed.is_empty());
+    assert_eq!(world_rect(&canvas, "call:c1"), original);
+}
+
+#[test]
+fn minimap_press_does_not_drift_while_pointer_stays_still() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let fitted = canvas.view.transform;
+    let press_pos = egui::pos2(160.0, 480.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(press_pos), press(press_pos)],
+    );
+    assert!(!canvas.is_following());
+    let after_first = canvas.view.transform;
+    assert_ne!(after_first, fitted);
+    for step in 0..20 {
+        let _ = idle(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            palette,
+            VIEW,
+            116.0 + step as f64 * 16.0,
+        );
+        assert_eq!(
+            canvas.view.transform, after_first,
+            "a still pointer moved the view on frame {step}"
+        );
+    }
+    let moved_pos = press_pos + egui::vec2(20.0, 10.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        500.0,
+        VIEW,
+        vec![move_to(moved_pos)],
+    );
+    assert_ne!(canvas.view.transform, after_first);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        516.0,
+        VIEW,
+        vec![release(moved_pos)],
+    );
+}
+
+#[test]
+fn dragging_moves_only_the_node_and_hold_still_does_nothing() {
+    let ctx = egui::Context::default();
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let root_before = world_rect(&canvas, "session:s1");
+    let child_before = world_rect(&canvas, "call:c1");
+    let edge_before = canvas
+        .edges
+        .iter()
+        .find(|edge| edge.child_id == "call:c1")
+        .expect("the dragged node should have an edge")
+        .points
+        .clone();
+    let start = screen_rect_of(&canvas, child_before).center();
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(start), press(start)],
+    );
+    let recomputes_before_move = canvas.layout_recomputes;
+    let moved_to = start + egui::vec2(60.0, 40.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        vec![move_to(moved_to)],
+    );
+    let dragged = world_rect(&canvas, "call:c1");
+    assert_ne!(dragged, child_before);
+    assert_eq!(
+        canvas.layout_recomputes, recomputes_before_move,
+        "dragging must not lay out every tree again"
+    );
+    assert_eq!(world_rect(&canvas, "session:s1"), root_before);
+    assert_eq!(canvas.positions.len(), 2);
+    let expected_edges = crate::layout::compute_edges(&canvas.layout_trees, &canvas.positions);
+    assert_eq!(canvas.edges, expected_edges);
+    let edge_after = canvas
+        .edges
+        .iter()
+        .find(|edge| edge.child_id == "call:c1")
+        .expect("the dragged node should keep its edge")
+        .points
+        .clone();
+    assert_ne!(edge_after, edge_before);
+    assert_eq!(
+        canvas.bounds,
+        crate::layout::compute_bounds(&canvas.positions)
+    );
+
+    let recomputes_while_still = canvas.layout_recomputes;
+    let positions_before = canvas.positions.clone();
+    let edges_before = canvas.edges.clone();
+    let bounds_before = canvas.bounds;
+    let placed_before = canvas.placed.clone();
+    let guides_before = canvas.guides.clone();
+    for step in 0..5 {
+        let _ = idle(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            palette,
+            VIEW,
+            132.0 + step as f64 * 16.0,
+        );
+        assert_eq!(canvas.positions, positions_before);
+        assert_eq!(canvas.edges, edges_before);
+        assert_eq!(canvas.bounds, bounds_before);
+        assert_eq!(canvas.placed, placed_before);
+        assert_eq!(canvas.guides, guides_before);
+        assert_eq!(
+            canvas.layout_recomputes, recomputes_while_still,
+            "holding still scheduled another layout on frame {step}"
+        );
+    }
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        300.0,
+        VIEW,
+        vec![release(moved_to)],
+    );
+    assert!(matches!(canvas.gesture, super::view::Gesture::None));
+    assert_eq!(world_rect(&canvas, "call:c1"), dragged);
+}
+
+#[test]
+fn tab_revealed_node_stays_visible_at_minimum_zoom() {
+    let ctx = egui::Context::default();
+    let tree_count: usize = 12;
+    let trees: Vec<Tree> = (0..tree_count)
+        .map(|index| {
+            let key = format!("s{index}");
+            let id = format!("session:{key}");
+            Tree {
+                key: key.clone(),
+                root_id: id.clone(),
+                nodes: vec![make_node(
+                    &id,
+                    None,
+                    NodeKind::Session,
+                    NodeRole::Reader,
+                    false,
+                )],
+            }
+        })
+        .collect();
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    assert!(approx(
+        canvas.view.transform.scale,
+        crate::layout::MIN_SCALE
+    ));
+    let view = egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW);
+    let last_id = "session:s11";
+    assert!(
+        !screen_rect_of(&canvas, world_rect(&canvas, last_id)).intersects(view),
+        "the last tree must start outside the fitted view"
+    );
+    let mut target_id = None;
+    for step in 0..tree_count {
+        let now_ms = 100.0 + step as f64 * 16.0;
+        let input = CanvasInput {
+            trees: &trees,
+            hidden_counts: &hidden,
+            selected: None,
+            palette,
+            show_minimap: true,
+            now_ms,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
+            time: Some(now_ms / 1000.0),
+            events: vec![key_event(egui::Key::Tab)],
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let output = ctx.run_ui(raw, |ui| {
+            target_id = Some(ui.make_persistent_id(("canvas-node", last_id)));
+            actions = canvas.show(ui, &input);
+        });
+        output.drop_without_applying_deltas();
+        assert!(actions.is_empty());
+    }
+    assert_eq!(ctx.memory(|memory| memory.focused()), target_id);
+    let revealed_transform = canvas.view.transform;
+    assert!(screen_rect_of(&canvas, world_rect(&canvas, last_id)).intersects(view));
+    for step in 0..5 {
+        let _ = idle(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            palette,
+            VIEW,
+            400.0 + step as f64 * 16.0,
+        );
+        assert!(
+            screen_rect_of(&canvas, world_rect(&canvas, last_id)).intersects(view),
+            "frame {step} fitted the revealed node away"
+        );
+    }
+    assert_eq!(canvas.view.transform, revealed_transform);
+}
+
+#[test]
+fn middle_press_on_minimap_does_not_pan_but_background_does() {
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let fitted = canvas.view.transform;
+    let minimap_press = egui::pos2(90.0, 530.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![
+            move_to(minimap_press),
+            pointer_button(minimap_press, egui::PointerButton::Middle, true),
+        ],
+    );
+    let moved_to = minimap_press + egui::vec2(30.0, 10.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        vec![move_to(moved_to)],
+    );
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        132.0,
+        VIEW,
+        vec![pointer_button(moved_to, egui::PointerButton::Middle, false)],
+    );
+    assert!(canvas.is_following());
+    assert_eq!(canvas.view.transform, fitted);
+    assert!(matches!(canvas.gesture, super::view::Gesture::None));
+
+    let ctx = egui::Context::default();
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    let fitted = canvas.view.transform;
+    let start = egui::pos2(400.0, 300.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![
+            move_to(start),
+            pointer_button(start, egui::PointerButton::Middle, true),
+        ],
+    );
+    let next = start + egui::vec2(40.0, 30.0);
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        116.0,
+        VIEW,
+        vec![move_to(next)],
+    );
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        132.0,
+        VIEW,
+        vec![pointer_button(next, egui::PointerButton::Middle, false)],
+    );
+    assert!(!canvas.is_following());
+    assert!(approx(canvas.view.transform.x, fitted.x + 40.0));
+    assert!(approx(canvas.view.transform.y, fitted.y + 30.0));
+    assert!(canvas.placed.is_empty());
+}

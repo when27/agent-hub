@@ -1,7 +1,7 @@
 # Developing Agent Hub
 
 - Load `programming-principles` too, and read `AGENTS.md` first. In this repository functions and variables are camelCase starting lowercase, classes are PascalCase, and snake_case is only for MCP tool names and their parameters.
-- Find the right file in the project layout table in `docs/development.md`. The code is plain JavaScript modules for Node.js 24 or newer, with no build step.
+- Find the right file in the project layout table in `docs/development.md`. The code is plain JavaScript modules for Node.js 24 or newer, with no build step. Only `rust/`, the native window in development, is built with Cargo; run `cargo test --manifest-path rust/Cargo.toml` after changing it, and `node rust/fixtures/generate.mjs` after changing `page/layout.js` or `page/model.js`.
 - Run `npm test` before you finish. It is offline and free. While working, run one file with `node --test src/<name>.test.js`.
 - Do not run `npm run smoke`, `bin/hub.js ask` or `bin/hub.js panel` without the user's approval. They call real agents and use quota.
 - Tests run on Windows, macOS and Linux. Do not rely on the order files are listed in, on two things happening at different times, or on settings of your own shell. On Windows, unset `NoDefaultCurrentDirectoryInExePath` first, because it hides mistakes in how programs are started.

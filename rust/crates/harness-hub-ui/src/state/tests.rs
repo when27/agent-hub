@@ -1,0 +1,1255 @@
+use super::*;
+use hub_protocol::{ShowMode, StreamMessage, Theme};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+const NOW: f64 = 1_700_000_000_000.0;
+const MODEL_FIXTURE: &str = include_str!("../../../../fixtures/model.json");
+
+fn message(value: Value, now: f64) -> StreamMessage {
+    StreamMessage::from_value(&value, now).expect("valid stream message")
+}
+
+fn hello(settings: Value) -> StreamMessage {
+    message(
+        json!({
+            "type": "hello",
+            "v": 2,
+            "version": "0.6.0",
+            "platform": "win32",
+            "canPin": true,
+            "settings": settings,
+        }),
+        NOW,
+    )
+}
+
+fn session_message(key: &str) -> StreamMessage {
+    message(
+        json!({
+            "type": "session",
+            "session": {
+                "key": key,
+                "harness": "claude",
+                "title": "",
+                "model": "opus",
+                "effort": "high",
+                "folder": "C:\\work\\repo\\agent-hub",
+                "status": "idle",
+                "turn": 2,
+                "turnAt": 5000,
+                "prompt": "Do it",
+                "startedAt": 1000,
+                "updatedAt": 9000,
+            },
+        }),
+        NOW,
+    )
+}
+
+fn change_message(id: &str, rest: Value) -> StreamMessage {
+    let mut change = json!({ "id": id });
+    if let (Some(target), Value::Object(extra)) = (change.as_object_mut(), rest) {
+        for (key, value) in extra {
+            target.insert(key, value);
+        }
+    }
+    message(json!({ "type": "change", "change": change }), NOW)
+}
+
+fn snapshot(state: &HubState, now: f64) -> Value {
+    let all_trees = state.visible_trees(ShowMode::All, now);
+    let items: Vec<Value> = state
+        .calls()
+        .iter()
+        .map(|call| {
+            json!({
+                "id": &call.id,
+                "end": &call.end,
+                "items": &call.items,
+            })
+        })
+        .collect();
+    json!({
+        "settings": &state.settings,
+        "update": &state.update,
+        "openHarnesses": &state.open_harnesses,
+        "closed": state.closed,
+        "running": state.running_helpers(),
+        "trees": {
+            "task": state.visible_trees(ShowMode::Task, now),
+            "active": state.visible_trees(ShowMode::Active, now),
+            "all": &all_trees,
+        },
+        "chats": state.chats(now),
+        "stats": state.stats(&all_trees),
+        "items": items,
+    })
+}
+
+fn compare_json(actual: &Value, expected: &Value, path: &str) -> Result<(), String> {
+    match (actual, expected) {
+        (Value::Null, Value::Null) => Ok(()),
+        (Value::Bool(a), Value::Bool(b)) if a == b => Ok(()),
+        (Value::String(a), Value::String(b)) if a == b => Ok(()),
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) if x == y => Ok(()),
+            _ => Err(format!("{path}: expected {expected}, got {actual}")),
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            if a.len() != b.len() {
+                return Err(format!(
+                    "{path}: expected {} items, got {}",
+                    b.len(),
+                    a.len()
+                ));
+            }
+            for (index, (left, right)) in a.iter().zip(b.iter()).enumerate() {
+                compare_json(left, right, &format!("{path}[{index}]"))?;
+            }
+            Ok(())
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            for (key, expected_value) in b {
+                match a.get(key) {
+                    Some(actual_value) => {
+                        compare_json(actual_value, expected_value, &format!("{path}.{key}"))?
+                    }
+                    None => {
+                        return Err(format!("{path}.{key}: missing, expected {expected_value}"));
+                    }
+                }
+            }
+            for (key, actual_value) in a {
+                if !b.contains_key(key) {
+                    return Err(format!("{path}.{key}: unexpected, got {actual_value}"));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(format!("{path}: expected {expected}, got {actual}")),
+    }
+}
+
+#[test]
+fn fixture_streams_match_javascript() {
+    let fixture: Value = serde_json::from_str(MODEL_FIXTURE).expect("model fixture JSON");
+    let now = fixture
+        .get("now")
+        .and_then(Value::as_f64)
+        .expect("fixture now");
+    let streams = fixture
+        .get("streams")
+        .and_then(Value::as_array)
+        .expect("fixture streams");
+    for stream in streams {
+        let name = stream
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("<unnamed>");
+        let messages = stream
+            .get("messages")
+            .and_then(Value::as_array)
+            .expect("messages");
+        let results = stream
+            .get("results")
+            .and_then(Value::as_array)
+            .expect("results");
+        let expected = stream.get("expected").expect("expected snapshot");
+        let mut state = HubState::default();
+        for (index, message_value) in messages.iter().enumerate() {
+            let result = results.get(index).expect("result entry");
+            let expected_changed = result
+                .get("changed")
+                .and_then(Value::as_bool)
+                .expect("changed");
+            let expected_kind = result.get("kind").and_then(Value::as_str).expect("kind");
+            match StreamMessage::from_value(message_value, now) {
+                Some(parsed) => {
+                    let applied = state.apply(parsed, now);
+                    if applied.changed != expected_changed {
+                        panic!(
+                            "stream {name} message {index}: changed expected {expected_changed}, got {}",
+                            applied.changed
+                        );
+                    }
+                    let actual_kind = serde_json::to_value(applied.kind).expect("kind serializes");
+                    if actual_kind != Value::String(expected_kind.to_string()) {
+                        panic!(
+                            "stream {name} message {index}: kind expected {expected_kind}, got {actual_kind}"
+                        );
+                    }
+                }
+                None => {
+                    if expected_changed {
+                        panic!(
+                            "stream {name} message {index}: from_value returned None but JavaScript changed state"
+                        );
+                    }
+                }
+            }
+        }
+        let actual = snapshot(&state, now);
+        if let Err(error) = compare_json(&actual, expected, "$") {
+            panic!("stream {name} mismatch at {error}");
+        }
+    }
+}
+
+#[test]
+fn fixture_elapsed_matches_javascript() {
+    let fixture: Value = serde_json::from_str(MODEL_FIXTURE).expect("model fixture JSON");
+    let now = fixture
+        .get("now")
+        .and_then(Value::as_f64)
+        .expect("fixture now");
+    let elapsed = fixture
+        .get("elapsed")
+        .and_then(Value::as_array)
+        .expect("elapsed entries");
+    for (index, entry) in elapsed.iter().enumerate() {
+        let start = entry.get("start").and_then(Value::as_f64).expect("start");
+        let end = entry.get("end").and_then(Value::as_f64);
+        let expected = entry
+            .get("expected")
+            .and_then(Value::as_str)
+            .expect("expected");
+        assert_eq!(
+            format_elapsed(start, end, now),
+            expected,
+            "elapsed case {index}"
+        );
+    }
+}
+
+#[test]
+fn apply_reports_changes_like_javascript() {
+    let mut state = HubState::default();
+    assert_eq!(state.apply(hello(json!({})), NOW).kind, AppliedKind::Hello);
+
+    let applied = state.apply(StreamMessage::Ping, NOW);
+    assert!(!applied.changed);
+    assert_eq!(applied.kind, AppliedKind::Ping);
+
+    // A new call always counts as changed, even without any info.
+    let applied = state.apply(change_message("a", json!({})), NOW);
+    assert!(applied.changed);
+    assert_eq!(applied.kind, AppliedKind::Change);
+    assert_eq!(state.call("a").map(|call| call.info.started), Some(NOW));
+    assert_eq!(state.call("a").map(|call| call.order), Some(1));
+    assert_eq!(state.call("a").map(|call| call.doing.as_str()), Some(""));
+    assert_eq!(state.call("a").map(|call| call.items.len()), Some(0));
+    assert!(state.call("a").and_then(|call| call.end.as_ref()).is_none());
+
+    // Sending the same empty info and doing does not change anything.
+    let applied = state.apply(
+        change_message("a", json!({"info": {"caller": ""}, "doing": ""})),
+        NOW,
+    );
+    assert!(!applied.changed);
+
+    // A valid end replaces the old one and always counts as changed.
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({"end": {"status": "done", "at": 10, "answer": "ok"}}),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    assert_eq!(
+        state
+            .call("a")
+            .and_then(|call| call.end.as_ref())
+            .map(|end| end.status),
+        Some(hub_protocol::EndStatus::Done)
+    );
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({"end": {"status": "failed", "at": 20, "error": "bad"}}),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    assert_eq!(
+        state
+            .call("a")
+            .and_then(|call| call.end.as_ref())
+            .map(|end| end.status),
+        Some(hub_protocol::EndStatus::Failed)
+    );
+    let repeated = state.apply(
+        change_message(
+            "a",
+            json!({"end": {"status": "failed", "at": 20, "error": "bad"}}),
+        ),
+        NOW,
+    );
+    assert!(repeated.changed);
+
+    // Settings only report a change when a value changed.
+    let applied = state.apply(
+        StreamMessage::Settings(json!({"theme": "dark", "bogus": true})),
+        NOW,
+    );
+    assert!(applied.changed);
+    let applied = state.apply(StreamMessage::Settings(json!({"theme": "dark"})), NOW);
+    assert!(!applied.changed);
+
+    // Update status only reports a change when it differs.
+    let update =
+        json!({"type": "update", "update": {"available": true, "currentVersion": "0.6.0"}});
+    let first_update = state.apply(message(update.clone(), NOW), NOW);
+    assert!(first_update.changed);
+    let second_update = state.apply(message(update, NOW), NOW);
+    assert!(!second_update.changed);
+
+    // Sessions always report a change, even for the same key.
+    assert!(state.apply(session_message("claude:s1"), NOW).changed);
+    assert!(state.apply(session_message("claude:s1"), NOW).changed);
+
+    // Dropping or removing something that does not exist reports no change.
+    let drop_missing = state.apply(
+        message(json!({"type": "drop", "ids": ["missing"]}), NOW),
+        NOW,
+    );
+    assert!(!drop_missing.changed);
+    let gone_missing = state.apply(
+        message(json!({"type": "session-gone", "key": "missing"}), NOW),
+        NOW,
+    );
+    assert!(!gone_missing.changed);
+
+    // Harnesses always report a change, including null.
+    assert!(
+        state
+            .apply(
+                message(
+                    json!({"type": "harnesses", "open": ["claude", "", "codex"]}),
+                    NOW
+                ),
+                NOW
+            )
+            .changed
+    );
+    assert_eq!(
+        state.open_harnesses,
+        Some(vec!["claude".to_string(), "codex".to_string()])
+    );
+    assert!(
+        state
+            .apply(
+                message(json!({"type": "harnesses", "open": null}), NOW),
+                NOW
+            )
+            .changed
+    );
+    assert_eq!(state.open_harnesses, None);
+
+    // Closing always reports changed, even twice.
+    assert!(state.apply(StreamMessage::Close, NOW).changed);
+    assert!(state.apply(StreamMessage::Close, NOW).changed);
+}
+
+#[test]
+fn hello_merges_settings_clears_calls_and_keeps_order_counter() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({"theme": "dark", "minimap": false})), NOW);
+    assert_eq!(state.settings.theme, Theme::Dark);
+    assert!(!state.settings.minimap);
+
+    let update = message(
+        json!({"type": "update", "update": {"available": true, "currentVersion": "0.6.0"}}),
+        NOW,
+    );
+    state.apply(update, NOW);
+    assert!(state.update.is_some());
+
+    state.apply(session_message("claude:old"), NOW);
+    state.apply(
+        change_message(
+            "a",
+            json!({"info": {"caller": "claude", "session": "claude:old", "started": 100}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "b",
+            json!({"info": {"caller": "claude", "session": "claude:old", "started": 200}}),
+        ),
+        NOW,
+    );
+    assert_eq!(state.call("a").map(|call| call.order), Some(1));
+    assert_eq!(state.call("b").map(|call| call.order), Some(2));
+    assert_eq!(state.chats(NOW).len(), 1);
+
+    // A hello without `update` keeps the old update status, and settings merge instead of reset.
+    state.apply(hello(json!({"show": "all"})), NOW);
+    assert_eq!(state.settings.theme, Theme::Dark);
+    assert_eq!(state.settings.show, ShowMode::All);
+    assert!(!state.settings.minimap);
+    assert!(state.update.is_some());
+    assert!(state.calls().is_empty());
+    assert!(state.chats(NOW).is_empty());
+
+    // A hello with a top-level `update` replaces it, and `update: null` clears it.
+    state.apply(
+        message(
+            json!({
+                "type": "hello", "v": 2, "version": "0.6.0", "platform": "win32", "canPin": true,
+                "settings": {},
+                "update": {"available": true, "currentVersion": "0.7.0"}
+            }),
+            NOW,
+        ),
+        NOW,
+    );
+    assert_eq!(
+        state
+            .update
+            .as_ref()
+            .map(|update| update.current_version.as_str()),
+        Some("0.7.0")
+    );
+    state.apply(
+        message(
+            json!({
+                "type": "hello", "v": 2, "version": "0.6.0", "platform": "win32", "canPin": true,
+                "settings": {},
+                "update": null
+            }),
+            NOW,
+        ),
+        NOW,
+    );
+    assert!(state.update.is_none());
+
+    // The order counter keeps counting after a hello.
+    state.apply(
+        change_message(
+            "c",
+            json!({"info": {"caller": "claude", "session": "claude:new"}}),
+        ),
+        NOW,
+    );
+    assert_eq!(state.call("c").map(|call| call.order), Some(3));
+    assert_eq!(state.call("c").map(|call| call.info.started), Some(NOW));
+}
+
+#[test]
+fn reset_clears_items_end_and_doing_then_applies_the_rest() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1", "title": "Old", "started": 100},
+                "doing": "Working",
+                "items": [{"key": "k", "kind": "text", "text": "old"}],
+                "end": {"status": "done", "at": 200, "answer": "ok"}
+            }),
+        ),
+        NOW,
+    );
+    assert_eq!(state.call("a").map(|call| call.items.len()), Some(1));
+    assert!(state.call("a").and_then(|call| call.end.as_ref()).is_some());
+
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({
+                "reset": true,
+                "info": {"title": "Again"},
+                "items": [{"key": "n", "kind": "tool", "text": "new"}]
+            }),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    let call = state.call("a").expect("call exists");
+    assert_eq!(call.info.title, "Again");
+    assert_eq!(call.doing, "");
+    assert!(call.end.is_none());
+    assert_eq!(call.items.len(), 1);
+    assert_eq!(call.items.first().map(|item| item.key.as_str()), Some("n"));
+}
+
+#[test]
+fn drop_rebuilds_call_lookup_and_keeps_order() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    for id in ["a", "b", "c"] {
+        state.apply(
+            change_message(
+                id,
+                json!({"info": {"caller": "claude", "session": "claude:s1"}}),
+            ),
+            NOW,
+        );
+    }
+    let dropped = state.apply(
+        message(json!({"type": "drop", "ids": ["a", "c"]}), NOW),
+        NOW,
+    );
+    assert!(dropped.changed);
+    assert_eq!(dropped.kind, AppliedKind::Drop);
+    assert!(state.call("a").is_none());
+    assert!(state.call("c").is_none());
+    assert_eq!(state.call("b").map(|call| call.order), Some(2));
+    assert_eq!(state.calls().len(), 1);
+
+    // Re-adding a dropped id creates a fresh call with the next order.
+    let readded = state.apply(
+        change_message(
+            "a",
+            json!({"info": {"caller": "claude", "session": "claude:s1"}}),
+        ),
+        NOW,
+    );
+    assert!(readded.changed);
+    assert_eq!(state.call("a").map(|call| call.order), Some(4));
+    assert_eq!(state.calls().len(), 2);
+}
+
+#[test]
+fn item_ops_update_in_place_and_skip_unknown_keys_without_kind() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [
+                    {"key": "a", "kind": "text", "text": "Hello "},
+                    {"key": "b", "kind": "tool", "text": "read", "state": "running"}
+                ]
+            }),
+        ),
+        NOW,
+    );
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({
+                "items": [
+                    {"key": "a", "text": "world", "append": true},
+                    {"key": "b", "state": "failed", "detail": "ENOENT"},
+                    {"key": "c", "text": "no kind"}
+                ]
+            }),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    let call = state.call("a").expect("call exists");
+    assert_eq!(call.items.len(), 2);
+    assert_eq!(
+        call.items.first().map(|item| item.text.as_str()),
+        Some("Hello world")
+    );
+    assert_eq!(
+        call.items.get(1).and_then(|item| item.state),
+        Some(hub_protocol::ItemState::Failed)
+    );
+    assert_eq!(
+        call.items.get(1).map(|item| item.detail.as_str()),
+        Some("ENOENT")
+    );
+
+    // Sending the same values again changes nothing.
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({
+                "items": [
+                    {"key": "a", "text": "Hello world"},
+                    {"key": "b", "state": "failed", "detail": "ENOENT"}
+                ]
+            }),
+        ),
+        NOW,
+    );
+    assert!(!applied.changed);
+
+    // A new key without a valid kind is skipped and reports no change by itself.
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "d", "text": "still no kind"}]}),
+        ),
+        NOW,
+    );
+    assert!(!applied.changed);
+    assert_eq!(state.call("a").map(|call| call.items.len()), Some(2));
+}
+
+#[test]
+fn item_limit_keeps_the_newest_four_hundred_across_messages() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    let first_ops: Vec<Value> = (0..250)
+        .map(|index| json!({"key": format!("k{index}"), "kind": "thinking", "text": index.to_string()}))
+        .collect();
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1", "started": 1},
+                "items": first_ops
+            }),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    let call = state.call("a").expect("call exists");
+    assert_eq!(call.items.len(), 250);
+    assert_eq!(call.items.first().map(|item| item.key.as_str()), Some("k0"));
+
+    let second_ops: Vec<Value> = (250..450)
+        .map(|index| json!({"key": format!("k{index}"), "kind": "thinking", "text": index.to_string()}))
+        .collect();
+    let applied = state.apply(change_message("a", json!({"items": second_ops})), NOW);
+    assert!(applied.changed);
+    let call = state.call("a").expect("call exists");
+    assert_eq!(call.items.len(), 400);
+    assert_eq!(
+        call.items.first().map(|item| item.key.as_str()),
+        Some("k50")
+    );
+    assert_eq!(
+        call.items.last().map(|item| item.key.as_str()),
+        Some("k449")
+    );
+
+    // A dropped key without a kind is no longer known, so the op is skipped.
+    let applied = state.apply(
+        change_message("a", json!({"items": [{"key": "k0", "text": "lost"}]})),
+        NOW,
+    );
+    assert!(!applied.changed);
+    assert_eq!(state.call("a").map(|call| call.items.len()), Some(400));
+
+    // One more new item drops the current oldest.
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "fresh", "kind": "text", "text": "new"}]}),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    let call = state.call("a").expect("call exists");
+    assert_eq!(call.items.len(), 400);
+    assert_eq!(
+        call.items.first().map(|item| item.key.as_str()),
+        Some("k51")
+    );
+    assert_eq!(
+        call.items.last().map(|item| item.key.as_str()),
+        Some("fresh")
+    );
+}
+
+fn item_text(state: &HubState, call_id: &str, key: &str) -> String {
+    state
+        .call(call_id)
+        .and_then(|call| call.items.iter().find(|item| item.key == key))
+        .map(|item| item.text.clone())
+        .expect("item exists")
+}
+
+#[test]
+fn many_small_appends_match_one_big_append() {
+    let piece = "0123456789abcdef0123456789abcdef0";
+    let big = piece.repeat(500);
+    assert!(big.len() > 16_000);
+    let expected = format!("{}…", &big[..15_999]);
+
+    let mut many = HubState::default();
+    many.apply(hello(json!({})), NOW);
+    many.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [{"key": "k", "kind": "text", "text": ""}]
+            }),
+        ),
+        NOW,
+    );
+    let mut seen = String::new();
+    for _ in 0..500 {
+        let applied = many.apply(
+            change_message(
+                "a",
+                json!({"items": [{"key": "k", "text": piece, "append": true}]}),
+            ),
+            NOW,
+        );
+        seen.push_str(piece);
+        if seen.len() <= 16_000 {
+            assert!(
+                applied.changed,
+                "a non-empty append that still fits must report a change"
+            );
+        }
+    }
+    assert_eq!(item_text(&many, "a", "k"), expected);
+    let applied = many.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "k", "text": "more", "append": true}]}),
+        ),
+        NOW,
+    );
+    assert!(!applied.changed);
+
+    let mut one = HubState::default();
+    one.apply(hello(json!({})), NOW);
+    one.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [{"key": "k", "kind": "text", "text": &big}]
+            }),
+        ),
+        NOW,
+    );
+    assert_eq!(item_text(&one, "a", "k"), expected);
+}
+
+#[test]
+fn text_limit_matches_server_cut_for_new_and_replaced_items() {
+    let at_limit = "a".repeat(16_000);
+    let longer = "a".repeat(16_001);
+    let expected_cut = format!("{}…", "a".repeat(15_999));
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+
+    state.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [
+                    {"key": "exact", "kind": "text", "text": &at_limit},
+                    {"key": "long", "kind": "text", "text": &longer}
+                ]
+            }),
+        ),
+        NOW,
+    );
+    assert_eq!(item_text(&state, "a", "exact"), at_limit);
+    assert_eq!(item_text(&state, "a", "long"), expected_cut);
+    assert_eq!(
+        item_text(&state, "a", "long").encode_utf16().count(),
+        16_000
+    );
+
+    // Counting is by UTF-16 unit, not by byte: 16,000 two-byte characters still fit whole.
+    let wide = "é".repeat(16_000);
+    state.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "wide", "kind": "text", "text": &wide}]}),
+        ),
+        NOW,
+    );
+    assert_eq!(item_text(&state, "a", "wide"), wide);
+
+    // Replacing an existing item applies the same cut.
+    state.apply(
+        change_message("a", json!({"items": [{"key": "exact", "text": &longer}]})),
+        NOW,
+    );
+    assert_eq!(item_text(&state, "a", "exact"), expected_cut);
+
+    // Replacing with a short text clears the full state, so appends work again.
+    state.apply(
+        change_message("a", json!({"items": [{"key": "exact", "text": "short"}]})),
+        NOW,
+    );
+    assert_eq!(item_text(&state, "a", "exact"), "short");
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "exact", "text": "!", "append": true}]}),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    assert_eq!(item_text(&state, "a", "exact"), "short!");
+
+    // An empty append changes nothing, even before the item is full.
+    let applied = state.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "exact", "text": "", "append": true}]}),
+        ),
+        NOW,
+    );
+    assert!(!applied.changed);
+    assert_eq!(item_text(&state, "a", "exact"), "short!");
+}
+
+#[test]
+fn appending_to_a_full_item_changes_nothing() {
+    let long = "a".repeat(16_001);
+    let expected = format!("{}…", "a".repeat(15_999));
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [{"key": "k", "kind": "text", "text": &long}]
+            }),
+        ),
+        NOW,
+    );
+    for addition in ["b", "another piece", "😀", ""] {
+        let applied = state.apply(
+            change_message(
+                "a",
+                json!({"items": [{"key": "k", "text": addition, "append": true}]}),
+            ),
+            NOW,
+        );
+        assert!(
+            !applied.changed,
+            "append {addition:?} to a full item reported a change"
+        );
+        assert_eq!(item_text(&state, "a", "k"), expected);
+    }
+}
+
+#[test]
+fn two_unit_character_at_the_limit_is_never_split() {
+    let exact = format!("{}😀", "a".repeat(15_998));
+    assert_eq!(exact.encode_utf16().count(), 16_000);
+    let crossing = format!("{}😀b", "a".repeat(15_998));
+    assert_eq!(crossing.encode_utf16().count(), 16_001);
+    // The server keeps half of the emoji here, which reaches us as a replacement character.
+    let cut_expected = format!("{}\u{FFFD}…", "a".repeat(15_998));
+
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [
+                    {"key": "exact", "kind": "text", "text": &exact},
+                    {"key": "crossing", "kind": "text", "text": &crossing}
+                ]
+            }),
+        ),
+        NOW,
+    );
+    assert_eq!(item_text(&state, "a", "exact"), exact);
+    let cut = item_text(&state, "a", "crossing");
+    assert_eq!(cut, cut_expected);
+    assert_eq!(cut.encode_utf16().count(), 16_000);
+    assert!(!cut.contains('😀'));
+
+    // An emoji can finish an appended item exactly at the cap; the next append cuts it.
+    let mut appended = HubState::default();
+    appended.apply(hello(json!({})), NOW);
+    appended.apply(
+        change_message(
+            "a",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1"},
+                "items": [{"key": "k", "kind": "text", "text": "a".repeat(15_998)}]
+            }),
+        ),
+        NOW,
+    );
+    let applied = appended.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "k", "text": "😀", "append": true}]}),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    assert_eq!(item_text(&appended, "a", "k"), exact);
+    let applied = appended.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "k", "text": "b", "append": true}]}),
+        ),
+        NOW,
+    );
+    assert!(applied.changed);
+    assert_eq!(item_text(&appended, "a", "k"), cut_expected);
+    let applied = appended.apply(
+        change_message(
+            "a",
+            json!({"items": [{"key": "k", "text": "c", "append": true}]}),
+        ),
+        NOW,
+    );
+    assert!(!applied.changed);
+    assert_eq!(item_text(&appended, "a", "k"), cut_expected);
+}
+
+#[test]
+fn resolve_session_key_handles_empty_sessions_parents_and_orphans() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(
+        change_message(
+            "parent",
+            json!({"info": {"caller": "claude", "session": "", "started": 10}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "child",
+            json!({"info": {"caller": "codex", "parent": "parent", "session": "", "started": 20}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "rooted",
+            json!({"info": {"caller": "claude", "session": "claude:s1", "started": 30}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "under-rooted",
+            json!({"info": {"caller": "codex", "parent": "rooted", "started": 40}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message("nameless", json!({"info": {"started": 50}})),
+        NOW,
+    );
+
+    let parent = state.call("parent").expect("parent call");
+    assert_eq!(state.resolve_session_key(parent), "orphan:claude");
+    let child = state.call("child").expect("child call");
+    assert_eq!(state.resolve_session_key(child), "orphan:codex");
+    let under_rooted = state.call("under-rooted").expect("under-rooted call");
+    assert_eq!(state.resolve_session_key(under_rooted), "claude:s1");
+    let nameless = state.call("nameless").expect("nameless call");
+    assert_eq!(state.resolve_session_key(nameless), "orphan:unknown");
+
+    let chats = state.chats(NOW);
+    let keys: Vec<&str> = chats.iter().map(|chat| chat.key.as_str()).collect();
+    assert!(keys.contains(&"orphan:claude"));
+    assert!(keys.contains(&"orphan:codex"));
+    assert!(keys.contains(&"orphan:unknown"));
+    assert!(keys.contains(&"claude:s1"));
+    let orphan_codex = chats
+        .iter()
+        .find(|chat| chat.key == "orphan:codex")
+        .expect("orphan chat");
+    assert_eq!(orphan_codex.harness, "codex");
+    assert_eq!(orphan_codex.harness_name, "OpenAI Codex");
+    assert!(orphan_codex.implicit);
+    let orphan_unknown = chats
+        .iter()
+        .find(|chat| chat.key == "orphan:unknown")
+        .expect("unknown orphan chat");
+    assert_eq!(orphan_unknown.harness, "unknown");
+    assert_eq!(orphan_unknown.harness_name, "unknown");
+}
+
+#[test]
+fn stats_counts_panel_groups_and_statuses() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(session_message("claude:s1"), NOW);
+    state.apply(
+        change_message(
+            "p1",
+            json!({"info": {"caller": "claude", "session": "claude:s1", "panel": "team", "started": 100}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "p2",
+            json!({"info": {"caller": "claude", "session": "claude:s1", "panel": "team", "started": 200}}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "p3",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1", "panel": "other", "started": 300},
+                "end": {"status": "done", "at": 400}
+            }),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
+            "p4",
+            json!({
+                "info": {"caller": "claude", "session": "claude:s1", "started": 500},
+                "end": {"status": "timeout", "at": 600}
+            }),
+        ),
+        NOW,
+    );
+    let trees = state.visible_trees(ShowMode::All, NOW);
+    let stats = state.stats(&trees);
+    assert_eq!(stats.total, 5);
+    assert_eq!(stats.running, 3);
+    assert_eq!(stats.done, 1);
+    assert_eq!(stats.failed, 1);
+    assert_eq!(stats.panels, 2);
+}
+
+#[test]
+fn synced_state_first_load_shows_nothing_until_it_is_complete() {
+    let mut synced = SyncedState::default();
+    let applied = synced.apply(hello(json!({})), NOW);
+    assert_eq!(applied.kind, AppliedKind::Hello);
+    assert!(applied.changed);
+    assert!(synced.is_syncing());
+    synced.apply(session_message("claude:first"), NOW);
+    synced.apply(
+        change_message(
+            "first-call",
+            json!({"info": {"caller": "claude", "session": "claude:first", "started": 100}}),
+        ),
+        NOW,
+    );
+    assert!(synced.visible().call("first-call").is_none());
+    assert!(
+        synced
+            .visible()
+            .visible_trees(ShowMode::All, NOW)
+            .is_empty()
+    );
+    let applied = synced.apply(StreamMessage::Synced, NOW);
+    assert_eq!(applied.kind, AppliedKind::Synced);
+    assert!(!synced.is_syncing());
+    assert!(synced.visible().call("first-call").is_some());
+}
+
+#[test]
+fn synced_state_reconnect_keeps_previous_picture_until_synced() {
+    let mut synced = SyncedState::default();
+    synced.apply(hello(json!({})), NOW);
+    synced.apply(session_message("claude:old"), NOW);
+    synced.apply(
+        change_message(
+            "old-call",
+            json!({"info": {"caller": "claude", "session": "claude:old", "started": 100}}),
+        ),
+        NOW,
+    );
+    synced.apply(StreamMessage::Synced, NOW);
+
+    synced.apply(hello(json!({"show": "all"})), NOW);
+    assert!(synced.is_syncing());
+    // The old picture stays visible; new messages only feed the live state.
+    assert!(synced.visible().call("old-call").is_some());
+    assert_eq!(synced.visible().settings.show, ShowMode::Task);
+    synced.apply(session_message("claude:new"), NOW);
+    synced.apply(
+        change_message(
+            "new-call",
+            json!({"info": {"caller": "claude", "session": "claude:new", "started": 200}}),
+        ),
+        NOW,
+    );
+    assert!(synced.visible().call("new-call").is_none());
+    assert!(synced.visible().call("old-call").is_some());
+
+    synced.apply(StreamMessage::Synced, NOW);
+    assert!(!synced.is_syncing());
+    assert!(synced.visible().call("new-call").is_some());
+    assert!(synced.visible().call("old-call").is_none());
+    assert_eq!(synced.visible().settings.show, ShowMode::All);
+}
+
+#[test]
+fn synced_state_second_hello_before_synced_keeps_the_older_picture() {
+    let mut synced = SyncedState::default();
+    synced.apply(hello(json!({})), NOW);
+    synced.apply(session_message("claude:complete"), NOW);
+    synced.apply(
+        change_message(
+            "complete-call",
+            json!({"info": {"caller": "claude", "session": "claude:complete", "started": 100}}),
+        ),
+        NOW,
+    );
+    synced.apply(StreamMessage::Synced, NOW);
+
+    synced.apply(hello(json!({"show": "all"})), NOW);
+    synced.apply(session_message("claude:partial"), NOW);
+    synced.apply(
+        change_message(
+            "partial-call",
+            json!({"info": {"caller": "claude", "session": "claude:partial", "started": 200}}),
+        ),
+        NOW,
+    );
+    synced.apply(hello(json!({"show": "active"})), NOW);
+    assert!(synced.is_syncing());
+    assert!(synced.visible().call("complete-call").is_some());
+    assert!(synced.visible().call("partial-call").is_none());
+    assert_eq!(synced.visible().settings.show, ShowMode::Task);
+
+    synced.apply(StreamMessage::Synced, NOW);
+    assert!(!synced.is_syncing());
+    assert!(synced.visible().call("complete-call").is_none());
+    assert!(synced.visible().call("partial-call").is_none());
+    assert_eq!(synced.visible().settings.show, ShowMode::Active);
+}
+
+#[test]
+fn synced_state_close_is_visible_while_syncing() {
+    let mut synced = SyncedState::default();
+    synced.apply(hello(json!({})), NOW);
+    synced.apply(session_message("claude:old"), NOW);
+    synced.apply(
+        change_message(
+            "old-call",
+            json!({"info": {"caller": "claude", "session": "claude:old", "started": 100}}),
+        ),
+        NOW,
+    );
+    synced.apply(StreamMessage::Synced, NOW);
+    assert!(!synced.visible().closed);
+
+    synced.apply(hello(json!({})), NOW);
+    assert!(synced.is_syncing());
+    let applied = synced.apply(StreamMessage::Close, NOW);
+    assert_eq!(applied.kind, AppliedKind::Close);
+    assert!(applied.changed);
+    assert!(synced.visible().closed);
+    // The old picture is still there until synced.
+    assert!(synced.visible().call("old-call").is_some());
+    synced.apply(StreamMessage::Synced, NOW);
+    assert!(synced.visible().closed);
+}
+
+fn test_node(id: &str, parent_id: Option<&str>) -> Node {
+    Node {
+        id: id.to_string(),
+        kind: NodeKind::Call,
+        call_id: Some(id.to_string()),
+        session_key: "claude:s1".to_string(),
+        parent_id: parent_id.map(str::to_string),
+        role: NodeRole::Implementor,
+        title: id.to_string(),
+        subtitle: String::new(),
+        model: String::new(),
+        effort: String::new(),
+        access: String::new(),
+        folder: String::new(),
+        folder_full: String::new(),
+        doing: String::new(),
+        prompt: String::new(),
+        steps: 0.0,
+        steps_label: String::new(),
+        started_at: 0.0,
+        ended_at: None,
+        status: NodeStatus::Working,
+        status_text: "working".to_string(),
+        running: true,
+        order: 0.0,
+    }
+}
+
+fn test_tree(nodes: Vec<Node>) -> Tree {
+    Tree {
+        key: "claude:s1".to_string(),
+        root_id: "root".to_string(),
+        nodes,
+    }
+}
+
+fn node_ids(tree: &Tree) -> Vec<&str> {
+    tree.nodes.iter().map(|node| node.id.as_str()).collect()
+}
+
+#[test]
+fn filter_collapsed_hides_descendants_and_counts_visible_collapsed_nodes() {
+    let tree = test_tree(vec![
+        test_node("root", None),
+        test_node("a", Some("root")),
+        test_node("b", Some("a")),
+        test_node("c", Some("b")),
+        test_node("d", Some("root")),
+        // A cycle that must end.
+        test_node("e", Some("f")),
+        test_node("f", Some("e")),
+    ]);
+
+    // Nothing collapsed: every node stays and no counts are produced.
+    let empty = HashSet::new();
+    let (trees, counts) = filter_collapsed(std::slice::from_ref(&tree), &empty);
+    assert_eq!(trees.first().map(|tree| tree.nodes.len()), Some(7));
+    assert!(counts.is_empty());
+
+    // Collapsing A hides B and C, leaving the rest in order; unknown ids are ignored.
+    let mut collapsed = HashSet::new();
+    collapsed.insert("a".to_string());
+    collapsed.insert("missing".to_string());
+    let (trees, counts) = filter_collapsed(std::slice::from_ref(&tree), &collapsed);
+    assert_eq!(node_ids(&trees[0]), vec!["root", "a", "d", "e", "f"]);
+    assert_eq!(counts.get("a"), Some(&2));
+    assert!(!counts.contains_key("missing"));
+
+    // Nested collapse: B is hidden by A, so only the visible A is counted, and A still counts B's subtree.
+    let mut nested = HashSet::new();
+    nested.insert("a".to_string());
+    nested.insert("b".to_string());
+    let (trees, counts) = filter_collapsed(std::slice::from_ref(&tree), &nested);
+    assert_eq!(node_ids(&trees[0]), vec!["root", "a", "d", "e", "f"]);
+    assert_eq!(counts.get("a"), Some(&2));
+    assert!(!counts.contains_key("b"));
+}
+
+#[test]
+fn filter_collapsed_handles_cycles_in_parent_chains() {
+    let tree = test_tree(vec![
+        test_node("root", None),
+        test_node("e", Some("f")),
+        test_node("f", Some("e")),
+        test_node("self", Some("self")),
+        test_node("child", Some("e")),
+    ]);
+    let mut collapsed = HashSet::new();
+    collapsed.insert("e".to_string());
+    let (trees, counts) = filter_collapsed(std::slice::from_ref(&tree), &collapsed);
+    // F is hidden by E; E is not hidden by itself in the cycle, and the self-parent is ignored.
+    assert_eq!(node_ids(&trees[0]), vec!["root", "e", "self"]);
+    assert_eq!(counts.get("e"), Some(&2));
+}
+
+#[test]
+fn folder_short_and_format_elapsed_edge_cases() {
+    assert_eq!(folder_short("   "), "");
+    assert_eq!(folder_short("/a/"), "a");
+    assert_eq!(folder_short("C:\\work\\repo\\agent-hub"), "repo/agent-hub");
+    assert_eq!(format_elapsed(0.0, None, NOW), "0s");
+    assert_eq!(format_elapsed(f64::NAN, None, NOW), "0s");
+    assert_eq!(format_elapsed(1000.0, Some(f64::NAN), 6000.0), "5s");
+    assert_eq!(format_elapsed(1000.0, Some(1000.0), NOW), "0s");
+    assert_eq!(
+        format_elapsed(1000.0, Some(1000.0 + 59.999 * 1000.0), NOW),
+        "59s"
+    );
+}

@@ -232,6 +232,7 @@ when a check fails.
 | `src/harness-report.js`, `src/helper-role.js` | Turning hook events into chat reports; the role label of a helper |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, opens the browser, ends by the closing rules. `npm run window` runs it |
 | `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats (`sessions.js`), settings, open harnesses (`harness-watch.js`, `watch.ps1`), browser, focus on Windows (`window.ps1`), and the page in `page/` |
+| `rust/` | Native Harness Hub window in Rust, in development and not shipped: `crates/hub-protocol` (messages, settings, presets), `crates/harness-hub-ui` (the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/demo-window.mjs`. See [Native window](#native-window) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
@@ -257,6 +258,19 @@ when a check fails.
 | `docs/` | Reference pages: agents, skills, configuration, search, pipeline, AST and graph, update manager, known gaps |
 | `examples/` | Registration for each app |
 | `logs/`, `run/`, `locks/`, `temporary/`, `local/` (including `local/indexes/`) | Per-machine state and pipeline run artifacts, not in Git |
+
+## Native window
+
+The window in `rust/` is a trial that will replace the browser window later. The hub does not start it yet, and the
+installer does not ship it. It talks to the same `src/harness-hub/server.js` as the page. Building it needs
+[Rust](https://rustup.rs/) and, on Windows, the C++ workload of Visual Studio Build Tools.
+
+| Command | What it does |
+| --- | --- |
+| `cargo build --release --manifest-path rust/Cargo.toml` | Builds the window in `rust/target/release/` |
+| `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute; `--reconnect` also drops the connection once |
+| `cargo test --manifest-path rust/Cargo.toml` | Runs its tests, offline |
+| `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `page/layout.js` or `page/model.js`; `npm test` fails while they are out of date |
 
 ## Removing a checkout
 

@@ -1,0 +1,223 @@
+// Writes the expected results the Rust port must match, by running the page's own JavaScript.
+// Run `node rust/fixtures/generate.mjs` after changing src/harness-hub/page/layout.js or model.js.
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as layout from "../../src/harness-hub/page/layout.js";
+import * as model from "../../src/harness-hub/page/model.js";
+
+export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** Small seeded generator (mulberry32), so every run writes the same cases. */
+function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const entries = (map) => [...map.entries()].map(([id, value]) => ({ id, value }));
+
+function randomTrees(random, index) {
+  const trees = [];
+  const treeCount = 1 + Math.floor(random() * 3);
+  for (let t = 0; t < treeCount; t += 1) {
+    const size = 1 + Math.floor(random() * (index % 4 === 0 ? 24 : 9));
+    const nodes = [];
+    for (let n = 0; n < size; n += 1) {
+      const parentId = n === 0 ? null : `t${t}n${Math.floor(random() * (random() < 0.6 ? Math.min(n, 2) : n))}`;
+      nodes.push({ id: `t${t}n${n}`, parentId, running: random() < 0.5 });
+    }
+    if (index % 7 === 3 && size > 2) nodes[0].parentId = `t${t}n1`; // a cycle through the root
+    if (index % 5 === 2 && size > 2) nodes[size - 1].parentId = "missing"; // a second root
+    trees.push({ key: `t${t}`, rootId: `t${t}n0`, nodes });
+  }
+  return trees;
+}
+
+export function layoutFixture() {
+  const random = seededRandom(20261219);
+  const layouts = [];
+  for (let index = 0; index < 60; index += 1) {
+    const trees = randomTrees(random, index);
+    const ids = trees.flatMap((tree) => tree.nodes.map((node) => node.id));
+    const placed = new Map();
+    const sizes = new Map();
+    const anchors = new Map();
+    for (const id of ids) {
+      if (index % 3 === 1 && random() < 0.25) {
+        placed.set(id, { x: Math.round(random() * 2400 - 600) / 2, y: Math.round(random() * 1600 - 400) / 2 });
+      }
+      if (index % 4 === 2 && random() < 0.5) sizes.set(id, { w: 248, h: 120 + Math.floor(random() * 80) });
+    }
+    if (index % 6 === 5) for (const tree of trees) anchors.set(tree.rootId, Math.round(random() * 3000) / 2);
+    const out = layout.computeLayout(trees, placed, sizes, anchors);
+    layouts.push({
+      trees, placed: entries(placed), sizes: entries(sizes), anchors: entries(anchors),
+      expected: { positions: entries(out.positions), edges: out.edges, bounds: out.bounds, anchors: entries(out.anchors) },
+    });
+  }
+
+  const guides = [];
+  for (let index = 0; index < 80; index += 1) {
+    const near = () => Math.round((random() * 320 - 160) * 2) / 2;
+    const others = Array.from({ length: Math.floor(random() * 5) }, (_, n) => ({
+      id: `n${n}`, value: { x: near(), y: near(), w: 60 + 20 * Math.floor(random() * 4), h: 40 + 20 * Math.floor(random() * 4) },
+    }));
+    const rect = { x: near(), y: near(), w: 100, h: 60 };
+    if (others.length && index % 2 === 0) rect.x = others[0].value.x + Math.round((random() * 12 - 6) * 2) / 2;
+    const options = { threshold: [2, 6, 7, 14][index % 4], snap: index % 3 !== 0 };
+    const positions = new Map(others.map(({ id, value }) => [id, value]));
+    positions.set("moving", { ...rect });
+    guides.push({ rect, positions: entries(positions), options, expected: layout.computeAlignmentGuides("moving", rect, positions, options) });
+  }
+
+  const views = [];
+  for (let index = 0; index < 40; index += 1) {
+    const transform = { x: random() * 800 - 400, y: random() * 600 - 300, scale: layout.clampScale(random() * 2.4) };
+    const rect = { x: random() * 2000 - 500, y: random() * 1500 - 400, w: 248, h: 148 };
+    const bounds = { x: rect.x, y: rect.y, w: index % 10 === 0 ? 0 : random() * 4000, h: random() * 3000 };
+    const viewW = 300 + Math.floor(random() * 1200);
+    const viewH = 200 + Math.floor(random() * 900);
+    const nextScale = random() * 3;
+    const point = { x: random() * viewW, y: random() * viewH };
+    views.push({
+      transform, rect, bounds, viewW, viewH, nextScale, point,
+      fit: layout.computeFitTransform(bounds, viewW, viewH),
+      reveal: layout.revealTransform(transform, rect, viewW, viewH),
+      zoom: layout.zoomAtPoint(transform, nextScale, point.x, point.y),
+    });
+  }
+
+  const rows = [0, 1, 5, 6, 7, 8, 12, 13, 30, 37, 49, 80, 121].map((count) => ({
+    count, expected: layout.splitRows(Array.from({ length: count }, (_, i) => i)).map((row) => row.length),
+  }));
+  return { layouts, guides, views, rows };
+}
+
+const withoutRefs = ({ session, call, ...node }) => node;
+
+function snapshot(state) {
+  const trees = (show) => model.getVisibleTrees(state, show)
+    .map((tree) => ({ key: tree.key, rootId: tree.rootId, nodes: tree.nodes.map(withoutRefs) }));
+  return {
+    settings: state.settings,
+    update: state.update,
+    openHarnesses: state.openHarnesses,
+    closed: state.closed,
+    running: model.countRunningHelpers(state),
+    trees: { task: trees("task"), active: trees("active"), all: trees("all") },
+    chats: model.listChats(state),
+    stats: model.collectCanvasStats(model.getVisibleTrees(state, "all")),
+    items: [...state.calls.values()].map((call) => ({
+      id: call.id, end: call.end,
+      items: call.items.map(({ key, kind, text, state: itemState, detail }) => ({ key, kind, text, state: itemState ?? null, detail })),
+    })),
+  };
+}
+
+const hello = (settings = {}) => ({ type: "hello", v: 2, version: "0.6.0", platform: "win32", canPin: true, settings });
+const session = (key, extra = {}) => ({
+  type: "session",
+  session: {
+    key, harness: key.split(":")[0], title: "", model: "opus", effort: "high", folder: "C:\\work\\repo\\agent-hub",
+    status: "idle", turn: 2, turnAt: 5000, prompt: "Do it", startedAt: 1000, updatedAt: 9000, ...extra,
+  },
+});
+const change = (id, rest) => ({ type: "change", change: { id, ...rest } });
+const info = (extra = {}) => ({ caller: "claude", agent: "deepseek", title: "Job", folder: "/a/b/c", readOnly: false, started: 6000, session: "claude:s1", ...extra });
+
+/** Streams of messages. The snapshot after the last one must match. */
+const STREAMS = {
+  empty: [hello()],
+  junk: [null, "text", { type: "future" }, { type: "change", change: {} }, { type: "session", session: { title: "no key" } }, { type: "drop" }, { type: "harnesses", open: 4 }],
+  settings: [
+    hello({ theme: "dark", show: "active", minimap: false, bogus: 1, open: "invalid", preset: "high" }),
+    { type: "settings", settings: { presetWorker: { agent: "deepseek", alibaba: true, effort: "max" }, presetReader: { agent: "BAD" }, alwaysOnTop: true } },
+    { type: "harnesses", open: ["claude", 42, "", "codex"] },
+  ],
+  nested: [
+    hello(), session("claude:s1", { status: "working" }), session("codex:s2", { startedAt: 500, turn: 1, title: "Codex chat" }),
+    change("grandchild", { info: info({ parent: "child", session: undefined, role: "auditor", readOnly: true }) }),
+    change("child", { info: info({ parent: "top", role: "planner" }), doing: "Reading files" }),
+    change("top", { info: info({ title: "", role: "boss" }), items: [{ key: "a", kind: "text", text: "Hello " }, { key: "b", kind: "tool", text: "read", state: "running" }] }),
+    change("top", { items: [{ key: "a", text: "world ✓", append: true }, { key: "b", state: "failed", detail: "ENOENT" }, { key: "c", text: "no kind" }] }),
+    change("old", { info: info({ started: 2000 }), end: { status: "done", at: 3000, answer: "ok" } }),
+    change("bad", { info: info({ started: 7000, panel: "p1" }), end: { status: "failed", at: 8000, error: "first line\nsecond" } }),
+    change("slow", { info: info({ started: 7000, panel: "p1", model: "m", effort: "max" }), end: { status: "timeout", at: 8000 } }),
+    change("odd", { info: info({ started: 7000 }), end: { status: "nonsense" } }),
+  ],
+  cycle: [
+    hello(), session("claude:s1"),
+    change("a", { info: info({ parent: "b" }) }), change("b", { info: info({ parent: "a" }) }), change("self", { info: info({ parent: "self" }) }),
+  ],
+  orphans: [hello(), change("x", { info: info({ session: undefined, caller: "codex" }) }), change("y", { info: info({ session: "gone:9", caller: "antigravity", started: 100 }) })],
+  reset: [
+    hello(), session("claude:s1"), change("a", { info: info(), items: [{ key: "k", kind: "text", text: "old" }], end: { status: "done", at: 7000 } }),
+    change("a", { reset: true, info: info({ title: "Again" }) }),
+  ],
+  reconnect: [hello(), session("claude:s1"), change("a", { info: info() }), hello({ show: "all" }), session("claude:s9", { status: "closed" })],
+  removal: [
+    hello(), session("claude:s1"), session("codex:s2"), change("a", { info: info() }), change("b", { info: info({ session: "codex:s2" }) }),
+    { type: "drop", ids: ["a", 5, "missing"] }, { type: "session-gone", key: "codex:s2" },
+    { type: "update", update: { available: true, currentVersion: "0.6.0", latestVersion: "0.7.0", packaged: 1, checkedAt: 5 } }, { type: "close" },
+  ],
+  manyItems: [hello(), session("claude:s1"), change("a", { info: info(), items: Array.from({ length: 405 }, (_, i) => ({ key: `k${i}`, kind: "thinking", text: String(i) })) })],
+};
+
+const OVERRIDES = [
+  null, "x", [], {}, { agent: "codex" }, { agent: "Codex" }, { agent: "codex", extra: 1 }, { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+  { agent: "codex", model: "has space" }, { agent: "codex", model: "" }, { agent: "codex", model: "m".repeat(120) }, { agent: "codex", model: "m".repeat(121) },
+  { agent: "codex", effort: "very high" }, { agent: "deepseek", alibaba: true, effort: "max" }, { agent: "deepseek", alibaba: true, model: "x" },
+  { agent: "deepseek", alibaba: "yes" }, { agent: "deepseek", provider: "ali", model: "qwen" }, { agent: "deepseek", provider: "ali" },
+  { agent: "deepseek", provider: "ali", model: "qwen", profile: "desktop" }, { agent: "deepseek", profile: "desktop" }, { agent: "deepseek", provider: "ali", model: "qwen", profile: "other" },
+  { agent: "glm", label: "  GLM  ", effort: "high" }, { agent: "glm", label: "   " }, { agent: "glm", label: "bad\u0007" }, { agent: "glm", label: "Alibaba route", alibaba: true },
+];
+
+export function modelFixture() {
+  const realNow = Date.now;
+  Date.now = () => FIXED_NOW;
+  try {
+    const streams = Object.entries(STREAMS).map(([name, messages]) => {
+      const state = model.createState();
+      const results = messages.map((message) => {
+        const { changed, kind } = model.applyMessage(state, message, FIXED_NOW);
+        return { changed, kind };
+      });
+      return { name, messages, results, expected: snapshot(state) };
+    });
+    const overrides = OVERRIDES.map((input) => {
+      const output = model.normalizeRoleOverride(input);
+      return { input, valid: output !== undefined, output: output ?? null, label: model.formatRoleOverrideLabel(input) };
+    });
+    const presetIds = ["low", "medium", "high", "none"];
+    const labels = presetIds.flatMap((preset) => model.ROLE_OVERRIDE_SETTINGS.map((key) => ({ preset, key, expected: model.presetDefaultRoleLabel(preset, key) })));
+    const roleSets = [
+      {}, { presetWorker: { agent: "deepseek", alibaba: true, effort: "max" }, presetAuditor: { agent: "codex", model: "gpt-6.3-astra" } },
+      { presetBillboardOpus: { agent: "codex", model: "gpt-6.3-astra", effort: "high" }, presetCompiler: { agent: "glm", label: "GLM" }, presetReader: { agent: "BAD" } },
+    ];
+    const rosters = presetIds.flatMap((preset) => roleSets.map((settings) => ({ preset, settings, expected: model.resolvePresetRoster(preset, settings) })));
+    const slots = roleSets.map((settings) => ({ settings, expected: model.resolveBillboardSlotLabels(settings) }));
+    const stageIds = ["plan", "implement", "compile", "billboard", "reconcile", "verify_push", "ready_to_push", "escalated", "Implement ", "unknown", null];
+    const stages = stageIds.flatMap((stage) => ["running", "failed", "completed", null].map((status) => ({ stage, status, expected: model.resolvePipelineStages(stage, status) })));
+    const runKeys = [{ id: "run_01" }, { id: "run_01", folder: "C:/x" }, { id: "run_01", key: "k" }, { folder: "C:/x" }, null]
+      .map((run) => ({ run, expected: model.pipelineRunKey(run) }));
+    const elapsed = [[0, null], [1000, 1000], [1000, 60_999], [1000, 61_000], [1000, 3_661_000], [1000, 90_061_000], [FIXED_NOW - 5000, null], [5000, 1000]]
+      .map(([start, end]) => ({ start, end, expected: model.formatElapsed(start, end, FIXED_NOW) }));
+    return { now: FIXED_NOW, streams, overrides, presets: model.OPERATION_PRESETS, labels, rosters, slots, stages, runKeys, elapsed };
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+export const FIXTURES = { "layout.json": layoutFixture, "model.json": modelFixture };
+export const toText = (value) => JSON.stringify(value) + "\n";
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  for (const [name, build] of Object.entries(FIXTURES)) writeFileSync(join(here, name), toText(build()));
+}
