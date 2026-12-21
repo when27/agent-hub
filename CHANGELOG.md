@@ -2,6 +2,25 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.7.1 (2026-12-20)
+
+### Changed
+
+- **The Harness Hub window opens faster and uses less memory on Windows.** It now tries Vulkan first, then Direct3D 12, then OpenGL. With 12 helpers on a test computer it finished its first UI pass after about 150 ms instead of 265 ms, with about 139 MB of memory instead of 166 MB. Set `WGPU_BACKEND` (for example `dx12` or `gl`) to use only one of them.
+- **A first index with the native addon is faster.** The addon now hands relations to the index in the form they are stored in, instead of one object each. Files are parsed on a background thread while the next ones are read, and the search word index and the symbols of languages without a native parser are made in the same native pass. On a busy development computer a first index of this repository took about 1.5 seconds against 6.1 seconds without the addon (about 4×). The stored index is the same.
+- **Files with emoji use the native word index too.** Before, any character outside the Basic Multilingual Plane sent the whole file to the JavaScript code. Now only the few characters where the two give different words do. New word indexes also use SQLite's simpler `ascii` tokenizer, which is enough because they store only hex digests. Existing indexes keep theirs, and results do not change.
+
+### Fixed
+
+- **Closing the window no longer loses a setting or the window position when Harness Hub is slow to answer.** The window sent its saves one at a time and gave up 5 seconds after you closed it, so later saves could be lost behind a slow one. Now it sends everything left at once when it closes, and Harness Hub ignores a save that arrives after a newer one.
+- **On Windows the hub no longer loses track of the window when another program reads its state file at the wrong moment.** Windows refuses to replace a file that is open, and the hub gave up after a quarter of a second. Now it moves the open file aside and puts the new one in its place. Only the state file is moved this way, so your settings file is never missing, not even for a moment.
+- Four rare characters (U+A7DD, U+A7E2, U+AB6C and U+AB6D) gave different words with and without the addon, so a search could miss them in one of the two modes.
+
+### Upgrading from 0.7.0
+
+- The search addon of 0.7.0 does not load with this version, because the addon's interface changed. The installer and `agent-hub repair` fetch the native files of the same release. In a developer checkout, run `npm run build:native -- --install`. Until then the JavaScript search is used.
+- Restart your agent apps so they load the new hub code.
+
 ## 0.7.0 (2026-12-20)
 
 ### New
