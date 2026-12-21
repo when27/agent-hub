@@ -27,9 +27,11 @@ Things Agent Hub does not do, or that nobody has tested yet.
   with a paid certificate. Windows 11 Smart App Control may block them; the hub then uses the browser window and the
   JavaScript search. They need glibc 2.28 or newer on Linux and macOS 13.5 or newer. Startup speed and memory use of the
   window vary with the graphics driver.
-- **Native search speed.** A first index of this repository is about three times as fast as with JavaScript. Parsing and
-  writing to the database take most of the remaining time. Files with syntax errors can give slightly different symbols
-  with and without the addon.
+- **Native search speed.** A first index of this repository is about four times as fast as with JavaScript (about
+  1.5 seconds against 6.1 seconds on a loaded development computer). Parsing runs on a background thread, and the word
+  index and symbols of non-AST languages are made in the same native pass; the remaining time is mostly scanning,
+  reading and writing SQLite on the main thread. A refresh after an edit reads only the changed files, about 0.3 seconds
+  here. Files with syntax errors can give slightly different symbols with and without the addon.
 - **Foreign MCP servers.** Read-only cannot stop MCP servers configured inside Codex or DeepSeek from writing.
   Antigravity runs in Turbo mode (`toolPermission: "always-proceed"`), so tools not denied by the hub's settings
   proceed without approval, including other MCP servers; its read-only deny rules cover file writes and shell

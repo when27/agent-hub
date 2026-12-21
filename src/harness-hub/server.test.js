@@ -248,6 +248,7 @@ test("open codes work once, expire, need the local page origin, and page files c
   assert.equal(await ok.text(), INDEX);
   const setCookie = ok.headers.get("set-cookie");
   assert.match(setCookie, /^ah_view=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/$/);
+  assert.equal(ok.headers.get("x-hub-window"), "1");
   const cookie = setCookie.split(";")[0];
   const again = await fetch(`${ctx.base}/open`, {
     method: "POST",
@@ -612,6 +613,47 @@ test("window bounds, clear, and show routes behave and broadcast", async (t) => 
   await snapshot.waitFor((line) => line.type === "hello");
   const ids = snapshot.lines.filter((line) => line.type === "change").map((line) => line.change.id);
   assert.deepEqual([...ids].sort(), ["grand", "parent", "running"]);
+});
+
+test("numbered window writes skip one older than the newest applied; the page's unnumbered writes always apply", async (t) => {
+  const boundsSeen = [];
+  const ctx = await withCookie(t, { onBounds: (bounds) => boundsSeen.push(bounds.x) });
+  const save = async (patch, write) => {
+    const response = await fetch(`${ctx.base}/settings`, {
+      method: "POST", headers: pageHeaders(ctx, write ? { "X-Hub-Write": write } : {}), body: JSON.stringify(patch),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const place = async (x, write) => (await fetch(`${ctx.base}/window`, {
+    method: "POST", headers: pageHeaders(ctx, { "X-Hub-Write": write }), body: JSON.stringify({ bounds: { x, y: 0, w: 800, h: 600 } }),
+  })).status;
+
+  assert.equal((await save({ theme: "light", minimap: false }, "1-5")).body.settingsRev, 1);
+  // An older write that arrives second is answered with the newer settings and changes nothing.
+  for (const write of ["1-4", "1-5"]) {
+    const skipped = await save({ theme: "dark" }, write);
+    assert.equal(skipped.status, 200);
+    assert.deepEqual([skipped.body.settings.theme, skipped.body.settingsRev], ["light", 1]);
+  }
+  assert.equal(readSettings(ctx.stateDir).theme, "light");
+  // A window opened later starts its numbers again, and the earlier window's late writes are older.
+  assert.equal((await save({ theme: "dark" }, "2-1")).body.settings.theme, "dark");
+  assert.equal((await save({ theme: "light" }, "1-9")).body.settings.theme, "dark");
+  assert.equal((await save({ theme: "light" })).body.settings.theme, "light");
+  for (const write of ["1", "x-2", "1-2-3", "-1-2", "1-", "1234567890123456-1"]) {
+    const refused = await save({ theme: "dark" }, write);
+    assert.equal(refused.status, 400, write);
+    assert.equal(readSettings(ctx.stateDir).theme, "light");
+  }
+
+  // Bounds keep numbers of their own, apart from settings.
+  assert.equal(await place(10, "1-1"), 200);
+  assert.equal(await place(20, "1-1"), 200);
+  assert.equal(await place(30, "1-2"), 200);
+  assert.equal(await place(40, "0-9"), 200);
+  assert.equal(await place(50, "1-x"), 400);
+  assert.deepEqual(boundsSeen, [10, 30]);
+  assert.equal(ctx.hubWindow.bounds().x, 30);
 });
 
 test("server enforces text, item, hub and signature limits", async (t) => {

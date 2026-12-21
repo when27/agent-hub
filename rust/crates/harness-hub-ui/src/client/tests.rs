@@ -1306,12 +1306,10 @@ fn closing_the_command_channel_ends_the_client() {
     }
 }
 
-#[test]
-fn finish_sends_queued_saves_in_order_and_returns_early() {
-    let settings_count = Arc::new(AtomicUsize::new(0));
-    let server_count = Arc::clone(&settings_count);
+fn finish_client(first_save_delay: Duration) -> (FakeServer, ClientHandle) {
+    let first = Arc::new(AtomicBool::new(true));
     let server = FakeServer::start(move |request, mut stream| {
-        let settings_count = Arc::clone(&server_count);
+        let first = Arc::clone(&first);
         async move {
             match (request.method.as_str(), request.path.as_str()) {
                 ("POST", "/open") => answer_open(&mut stream).await,
@@ -1319,28 +1317,35 @@ fn finish_sends_queued_saves_in_order_and_returns_early() {
                     start_stream(&mut stream).await;
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-                ("POST", "/settings") => {
-                    if settings_count.fetch_add(1, Ordering::SeqCst) == 0 {
-                        tokio::time::sleep(Duration::from_millis(150)).await;
+                ("POST", "/settings" | "/window" | "/clear") => {
+                    if request.path == "/settings" && first.swap(false, Ordering::SeqCst) {
+                        tokio::time::sleep(first_save_delay).await;
                     }
-                    send_response(
-                        &mut stream,
-                        "200 OK",
-                        &[("Content-Type", "application/json")],
-                        b"{\"ok\":true}",
-                    )
-                    .await;
+                    send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
                 }
                 _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
             }
         }
     });
-    let mut handle = start_test_client(server.port());
+    let handle = start_test_client(server.port());
     assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
-    for id in 1u64..=3 {
+    (server, handle)
+}
+
+#[test]
+fn finish_merges_queued_saves_in_order_and_returns_early() {
+    let (server, mut handle) = finish_client(Duration::from_millis(150));
+    for (id, patch) in [
+        serde_json::json!({ "theme": "dark", "minimap": false }),
+        serde_json::json!({ "show": "all" }),
+        serde_json::json!({ "theme": "light" }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         handle.send(ClientCommand::SaveSettings {
-            id,
-            patch: serde_json::json!({ "id": id }),
+            id: id as u64 + 1,
+            patch,
         });
     }
     let started = Instant::now();
@@ -1351,17 +1356,94 @@ fn finish_sends_queued_saves_in_order_and_returns_early() {
         "finish waited too long: {elapsed:?}"
     );
 
-    let requests = wait_for_requests(&server, 5, EVENT_TIMEOUT);
-    let settings: Vec<&RecordedRequest> = requests
+    // A save already in flight may arrive after the merged one.
+    let requests = wait_for_requests(&server, 3, EVENT_TIMEOUT);
+    let newest = requests
         .iter()
         .filter(|request| request.path == "/settings")
-        .collect();
-    assert_eq!(settings.len(), 3);
-    for (index, request) in settings.iter().enumerate() {
-        let body: serde_json::Value =
-            serde_json::from_slice(&request.body).expect("settings JSON body");
-        assert_eq!(body, serde_json::json!({ "id": index as u64 + 1 }));
-    }
+        .max_by_key(|request| write_number(request))
+        .expect("a settings save");
+    assert_eq!(
+        newest.json(),
+        serde_json::json!({ "theme": "light", "minimap": false, "show": "all" })
+    );
+}
+
+/// The write number a request carries in `X-Hub-Write`, after checking the window number.
+fn write_number(request: &RecordedRequest) -> u64 {
+    let header = request.header("x-hub-write").expect("a write number");
+    let seq = header
+        .strip_prefix("7-")
+        .expect("the window number from /open");
+    seq.parse().expect("a numeric write number")
+}
+
+fn queued(seq: u64, request: PostRequest) -> QueuedPost {
+    QueuedPost { seq, request }
+}
+
+fn settings_post(seq: u64, id: u64, patch: serde_json::Value) -> QueuedPost {
+    queued(seq, PostRequest::SaveSettings { id, patch })
+}
+
+fn bounds_post(seq: u64, x: f64) -> QueuedPost {
+    queued(
+        seq,
+        PostRequest::ReportBounds(WindowBounds {
+            x,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+        }),
+    )
+}
+
+#[test]
+fn closing_merges_the_save_in_flight_under_later_saves() {
+    use serde_json::json;
+    let writes = coalesce_finish_posts(
+        Some(settings_post(
+            4,
+            1,
+            json!({ "show": "all", "theme": "dark" }),
+        )),
+        [
+            settings_post(5, 2, json!({ "theme": "light" })),
+            bounds_post(6, 1.0),
+            queued(7, PostRequest::ClearFinished),
+            bounds_post(8, 2.0),
+            settings_post(9, 3, json!({ "minimap": false })),
+            settings_post(10, 4, json!("not an object")),
+        ],
+    );
+    assert_eq!(
+        writes,
+        [
+            queued(7, PostRequest::ClearFinished),
+            settings_post(10, 4, json!("not an object")),
+            settings_post(
+                9,
+                3,
+                json!({ "show": "all", "theme": "light", "minimap": false })
+            ),
+            bounds_post(8, 2.0),
+        ]
+    );
+}
+
+#[test]
+fn closing_does_not_resend_the_write_in_flight_alone() {
+    let in_flight = Some(settings_post(4, 1, serde_json::json!({ "show": "all" })));
+    assert!(coalesce_finish_posts(in_flight.clone(), []).is_empty());
+    assert_eq!(
+        coalesce_finish_posts(in_flight, [bounds_post(5, 3.0)]),
+        [bounds_post(5, 3.0)]
+    );
+    let save = settings_post(5, 2, serde_json::json!({ "theme": "dark" }));
+    assert_eq!(
+        coalesce_finish_posts(Some(bounds_post(4, 1.0)), [save.clone()]),
+        [save]
+    );
 }
 
 #[test]
@@ -1547,18 +1629,7 @@ fn finish_returns_at_its_limit_when_the_server_never_answers() {
 
 #[test]
 fn finish_is_fast_when_called_twice() {
-    let server = FakeServer::start(|request, mut stream| async move {
-        match (request.method.as_str(), request.path.as_str()) {
-            ("POST", "/open") => answer_open(&mut stream).await,
-            ("GET", "/stream") => {
-                start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
-        }
-    });
-    let mut handle = start_test_client(server.port());
-    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+    let (_server, mut handle) = finish_client(Duration::ZERO);
     handle.finish(Duration::from_secs(2));
     let started = Instant::now();
     handle.finish(Duration::from_secs(2));
@@ -1601,6 +1672,100 @@ fn finish_is_fast_after_the_server_closed() {
         started.elapsed() < Duration::from_millis(500),
         "second finish after close waited: {:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn finish_sends_later_writes_when_the_first_answer_is_slow() {
+    let (server, mut handle) = finish_client(Duration::from_secs(1));
+    handle.send(ClientCommand::SaveSettings {
+        id: 1,
+        patch: serde_json::json!({ "show": "all" }),
+    });
+    wait_for_requests(&server, 3, EVENT_TIMEOUT);
+
+    handle.send(ClientCommand::SaveSettings {
+        id: 2,
+        patch: serde_json::json!({ "theme": "light", "minimap": false }),
+    });
+    handle.send(ClientCommand::SaveSettings {
+        id: 3,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    handle.send(ClientCommand::ReportBounds(WindowBounds {
+        x: 1.0,
+        y: 2.0,
+        w: 800.0,
+        h: 600.0,
+    }));
+    handle.send(ClientCommand::ReportBounds(WindowBounds {
+        x: 10.0,
+        y: 20.0,
+        w: 900.0,
+        h: 700.0,
+    }));
+    handle.send(ClientCommand::ClearFinished);
+    let started = Instant::now();
+    handle.finish(Duration::from_millis(300));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "finish waited too long: {elapsed:?}"
+    );
+
+    let requests = wait_for_requests(&server, 6, EVENT_TIMEOUT);
+    let for_path = |path: &str| {
+        requests
+            .iter()
+            .filter(|r| r.path == path)
+            .collect::<Vec<_>>()
+    };
+    let settings = for_path("/settings");
+    assert_eq!(settings.len(), 2);
+    assert_eq!(settings[0].json(), serde_json::json!({ "show": "all" }));
+    assert_eq!(
+        settings[1].json(),
+        serde_json::json!({ "theme": "dark", "minimap": false, "show": "all" })
+    );
+    assert!(write_number(settings[1]) > write_number(settings[0]));
+    let expected_origin = format!("http://127.0.0.1:{}", server.port());
+    let expected_cookie = format!("ah_view={TEST_COOKIE}");
+    assert_eq!(settings[1].header("origin"), Some(expected_origin.as_str()));
+    assert_eq!(settings[1].header("cookie"), Some(expected_cookie.as_str()));
+    let windows = for_path("/window");
+    assert_eq!(windows.len(), 1);
+    write_number(windows[0]);
+    assert_eq!(
+        windows[0].json(),
+        serde_json::json!({ "bounds": { "x": 10.0, "y": 20.0, "w": 900.0, "h": 700.0 } })
+    );
+    let clears = for_path("/clear");
+    assert_eq!(clears.len(), 1);
+    assert_eq!(clears[0].body, b"{}");
+    assert_eq!(clears[0].header("x-hub-write"), None);
+}
+
+#[test]
+fn finish_returns_promptly_when_the_server_is_unreachable() {
+    let (server, mut handle) = finish_client(Duration::ZERO);
+    drop(server);
+    handle.send(ClientCommand::SaveSettings {
+        id: 1,
+        patch: serde_json::json!({ "theme": "dark" }),
+    });
+    handle.send(ClientCommand::ReportBounds(WindowBounds {
+        x: 1.0,
+        y: 2.0,
+        w: 800.0,
+        h: 600.0,
+    }));
+    handle.send(ClientCommand::ClearFinished);
+    let started = Instant::now();
+    handle.finish(Duration::from_secs(2));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "finish waited too long with an unreachable server: {elapsed:?}"
     );
 }
 
@@ -3024,6 +3189,10 @@ struct RecordedRequest {
 }
 
 impl RecordedRequest {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).expect("JSON request body")
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         let wanted = name.to_ascii_lowercase();
         self.headers
@@ -3133,6 +3302,7 @@ async fn answer_open(stream: &mut TcpStream) {
         &[
             ("Set-Cookie", cookie.as_str()),
             ("Content-Type", "text/html; charset=utf-8"),
+            ("X-Hub-Window", "7"),
         ],
         b"<html></html>",
     )

@@ -24,7 +24,7 @@ import {
 } from "./gemini-files.js";
 import { SYMBOL_LIMITS, extractSymbols, languageForPath } from "./symbols.js";
 
-import { passageTokens, passageTokensBatch, projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
+import { projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
 import { vectorGraph } from "./hnsw.js";
 import { runSearch, createFileLabeler, createRangeKindFilter, renderHitSource } from "./advanced-search.js";
 import { buildFilters, checkIndexedKind, hasMatchingFile } from "./symbol-map.js";
@@ -2368,10 +2368,12 @@ class ProjectIndexManager extends IndexContextBase {
       : Infinity;
     let postingBytes = 0;
 
-    for (let batchStart = 0; batchStart < scan.files.length; batchStart += ANALYSIS_BATCH_SIZE) {
+    const prepareBatch = async (batchStart) => {
       const entries = [];
-      const batchFiles = scan.files.slice(batchStart, batchStart + ANALYSIS_BATCH_SIZE);
-      for (const file of batchFiles) {
+      const items = [];
+      const batchEnd = Math.min(batchStart + ANALYSIS_BATCH_SIZE, scan.files.length);
+      for (let index = batchStart; index < batchEnd; index += 1) {
+        const file = scan.files[index];
         const relPath = file.relPath;
         const prev = rebuild ? undefined : prevFiles.get(relPath);
         const sameMeta = Boolean(prev &&
@@ -2442,11 +2444,19 @@ class ProjectIndexManager extends IndexContextBase {
           }
         }
 
+        let analysisIndex = -1;
+        if (text !== null) {
+          const parseAst = Boolean(features.ast && language);
+          const passages = Boolean(features.fts && needSymbols && text);
+          if (parseAst || symbolWanted || passages) {
+            analysisIndex = items.length;
+            items.push({ relPath, text, parseAst, lineSymbols: symbolWanted, passages });
+          }
+        }
         entries.push({
           file,
           relPath,
           replace,
-          language,
           needSymbols,
           symbolState,
           embedState,
@@ -2456,56 +2466,33 @@ class ProjectIndexManager extends IndexContextBase {
           textRead,
           permanentReadFailure,
           symbolWanted,
-          ast: null,
-          symbols: [],
-          symbolUpdate: false,
-          passages: [],
+          analysisIndex,
         });
       }
 
-      const astEntries = entries.filter(entry => entry.text !== null && entry.language && features.ast);
-      if (astEntries.length) {
+      let analysis = null;
+      if (items.length) {
         if (!state.ast) {
           const { AstIndex } = await import("./ast-index.js");
           state.ast = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
         }
-        if (astEntries.length > 1 && typeof state.ast.analyzeBatch === "function") {
-          const results = await state.ast.analyzeBatch(astEntries.map(entry => ({
-            relPath: entry.relPath,
-            text: entry.text,
-          })));
-          for (let i = 0; i < astEntries.length; i += 1) astEntries[i].ast = results[i] ?? null;
-        } else {
-          for (const entry of astEntries) entry.ast = await state.ast.analyze(entry.relPath, entry.text);
-        }
+        analysis = state.ast.analyzeBatchFull(items);
+        analysis.catch(() => {});
       }
+      return { entries, analysis };
+    };
 
+    const finishBatch = ({ entries }, results) => {
       for (const entry of entries) {
-        if (!entry.needSymbols) continue;
-        entry.symbolUpdate = true;
-        if (entry.symbolWanted && entry.text !== null) {
-          entry.symbols = entry.ast?.symbols ?? extractSymbols(entry.relPath, entry.text);
+        const { file, relPath, replace, needSymbols, text, analysisIndex } = entry;
+        const result = analysisIndex >= 0 ? results[analysisIndex] : null;
+        const ast = result?.ast ?? null;
+        const symbols = entry.symbolWanted ? result?.symbols ?? [] : [];
+        if (entry.symbolWanted && text !== null) {
           entry.symbolState = 1;
-        } else if (entry.symbolState === 1) {
+        } else if (needSymbols && entry.symbolState === 1) {
           entry.symbolState = entry.textRead ? (entry.permanentReadFailure ? 2 : 0) : 0;
         }
-      }
-
-      const ftsEntries = entries.filter(entry => features.fts && entry.needSymbols && entry.text);
-      if (ftsEntries.length) {
-        const batchPassages = passageTokensBatch(ftsEntries.map(entry => ({
-          name: entry.relPath,
-          text: entry.text,
-          sections: entry.ast?.chunks,
-        })));
-        for (let i = 0; i < ftsEntries.length; i += 1) {
-          ftsEntries[i].passages = batchPassages[i] ?? [];
-        }
-      }
-
-      for (const entry of entries) {
-        const { file, relPath, replace, needSymbols } = entry;
-        const { ast, symbols, text } = entry;
         let vectors = [];
         let embedUpdate = false;
         let chunksLimited = false;
@@ -2602,17 +2589,17 @@ class ProjectIndexManager extends IndexContextBase {
           symbolsState: entry.symbolState,
           embedState: entry.embedState,
           embedModel: entry.embedModel,
-          symbolUpdate: entry.symbolUpdate,
+          symbolUpdate: needSymbols,
           parsed: Boolean(ast),
-          relations: features.graph ? ast?.relations ?? [] : [],
-          passages: features.fts && needSymbols && text ? entry.passages : [],
+          relations: features.graph ? ast?.relationsEncoded ?? ast?.relations ?? [] : [],
+          passages: features.fts && needSymbols && text ? result?.passages ?? [] : [],
           symbols,
           embedUpdate,
           vectors,
           pendingEmbed: entry.embedState === 1 && entry.needEmbed,
         };
         plan.embedLimited = Boolean(entry.needEmbed && entry.embedState === 1 && chunksLimited);
-        plan.limited = Boolean(plan.passages.limited || ast?.relations.length >= 8000 ||
+        plan.limited = Boolean(plan.passages.limited || (ast?.relationCount ?? ast?.relations?.length ?? 0) >= 8000 ||
           ast?.chunks.length >= 256 || symbols.length >= SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE ||
           plan.embedLimited);
         for (const passage of plan.passages) postingBytes += passage.words.length;
@@ -2630,8 +2617,25 @@ class ProjectIndexManager extends IndexContextBase {
             embedJobs[i].plan = plan;
           }
         }
-        if (replace || entry.symbolUpdate || embedUpdate) plans.push(plan);
+        if (replace || needSymbols || embedUpdate) plans.push(plan);
       }
+    };
+
+    let pendingBatch = null;
+    if (scan.files.length > 0) {
+      pendingBatch = await prepareBatch(0);
+      this.assertOpen();
+    }
+    for (let batchStart = 0; batchStart < scan.files.length; batchStart += ANALYSIS_BATCH_SIZE) {
+      const currentBatch = pendingBatch;
+      const nextStart = batchStart + ANALYSIS_BATCH_SIZE;
+      pendingBatch = nextStart < scan.files.length ? await prepareBatch(nextStart) : null;
+      this.assertOpen();
+      const results = currentBatch.analysis ? await currentBatch.analysis : [];
+      this.assertOpen();
+      // Let the queued analysis start before synchronous planning takes over.
+      await Promise.resolve();
+      finishBatch(currentBatch, results);
     }
 
     if (embedJobs.length) {

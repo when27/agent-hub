@@ -273,3 +273,52 @@ test("storeAnalysis sets files.truncated when embedLimited is true without symbo
   storeAnalysis(db, [{ relPath: "x.js", symbolUpdate: false, embedLimited: true }]);
   assert.equal(db.prepare("SELECT truncated FROM files WHERE rel_path = 'x.js'").get().truncated, 1);
 });
+
+test("new terms tables use the ascii tokenizer and old unicode61 tables keep matching", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const oldTerms = "CREATE VIRTUAL TABLE terms USING fts5(words, content='', contentless_delete=1)";
+  const makeDb = old => {
+    const db = new DatabaseSync(":memory:");
+    t.after(() => db.close());
+    db.exec("PRAGMA foreign_keys=ON; CREATE TABLE files(rel_path TEXT PRIMARY KEY, truncated INTEGER DEFAULT 0);");
+    if (old) {
+      db.exec(`
+        CREATE TABLE passages (
+          id INTEGER PRIMARY KEY, rel_path TEXT NOT NULL REFERENCES files(rel_path) ON DELETE CASCADE,
+          first_line INTEGER NOT NULL, last_line INTEGER NOT NULL
+        );
+        CREATE INDEX passages_path ON passages(rel_path);
+        ${oldTerms};
+        CREATE TRIGGER forget_terms AFTER DELETE ON passages BEGIN
+          DELETE FROM terms WHERE rowid = old.id;
+        END;
+      `);
+    }
+    searchSchema(db);
+    return db;
+  };
+  const oldDb = makeDb(true);
+  const freshDb = makeDb(false);
+  assert.doesNotMatch(
+    oldDb.prepare("SELECT sql FROM sqlite_master WHERE name = 'terms'").get().sql,
+    /tokenize='ascii'/,
+  );
+  assert.match(
+    freshDb.prepare("SELECT sql FROM sqlite_master WHERE name = 'terms'").get().sql,
+    /tokenize='ascii'/,
+  );
+  for (const [relPath, body] of [
+    ["a.js", "const refreshWorkerPool = 'alpha beta';"],
+    ["b.md", "Alpha Beta gamma"],
+  ]) {
+    for (const db of [oldDb, freshDb]) {
+      db.prepare("INSERT INTO files(rel_path) VALUES(?)").run(relPath);
+      storeAnalysis(db, [{ relPath, symbolUpdate: true, parsed: true, symbols: [], relations: [],
+        passages: passageTokens(relPath, body) }]);
+    }
+  }
+  for (const query of ["refreshWorkerPool", "refresh worker pool", "alpha beta", "gamma"]) {
+    const results = db => lexicalMatches(db, query, () => true, 100, { withStrength: true });
+    assert.deepEqual(results(freshDb), results(oldDb), query);
+  }
+});

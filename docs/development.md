@@ -295,6 +295,10 @@ Rules for changes:
 - `[workspace.package] version` in `rust/Cargo.toml` must equal `version` in `package.json`.
 - Every exported function and method has `#[napi(catch_unwind)]`, so a bug in Rust becomes an error instead of ending
   the hub.
+- The AST index exports `analyzeBatchEncoded` and `analyzeBatchFull` run asynchronously (`AsyncTask` on a libuv worker
+  thread). `NativeAstIndex` shares its core behind a mutex and a closed flag so `close()` and `stats()` never block the
+  main thread; keep that rule when adding exports, and keep `analyzeBatchFull` identical to the JavaScript fallback
+  (`analyzeBatchLocked`, `extractSymbols`, `passageTokensBatch`).
 
 [How releases ship them](update-manager.md#native-bundles) is described with the update manager.
 
@@ -312,6 +316,10 @@ The window talks to the same `src/harness-hub/server.js` as the page. To try a b
 The hub opens the browser window instead when the program cannot start, does not connect within 30 seconds, or ends with exit code 3. The program uses exit code 3 when it could show nothing, for example without a usable graphics device, even after it connected. Keep `CANNOT_START` in `main.rs` equal to `NATIVE_UI_CANNOT_START` in `src/harness-hub/native-ui.js`.
 
 When testing native restart or update, move the window and save a setting immediately before the action. The native client sends pending bounds and waits for earlier writes to finish before requesting a restart or update. A failed write does not block the action.
+
+When the window closes it sends the writes it has left at once, so two can reach the server together. Each settings and bounds write therefore carries `X-Hub-Write: <window>-<write>`, where `<window>` is the `X-Hub-Window` number of the `/open` answer, and the server skips a write older than the newest one it applied for that route. The page sends no number and is always applied.
+
+On Windows the window tries Vulkan, then Direct3D 12, then OpenGL, because Vulkan started faster and used less memory where it was measured. `WGPU_BACKEND` (for example `dx12`) picks one and turns the other attempts off.
 
 ## Removing a checkout
 

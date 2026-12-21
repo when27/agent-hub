@@ -19,6 +19,8 @@ struct CacheEntry {
 enum BatchParse {
     TreeSitter {
         tree: Tree,
+        language_id: &'static str,
+        text_len: usize,
         result: AstAnalysisResult,
     },
     PowerShell(AstAnalysisResult),
@@ -129,7 +131,8 @@ impl NativeAstIndexCore {
             self.remove_cached_entry(key);
             return Ok(None);
         };
-        if utf16_len(source) > self.limits.max_text_chars {
+        let text_len = utf16_len(source);
+        if text_len > self.limits.max_text_chars {
             self.remove_cached_entry(key);
             return Ok(None);
         }
@@ -205,14 +208,14 @@ impl NativeAstIndexCore {
 
         let result = extract_document(key, source, language_id, &tree, &self.limits);
 
-        if utf16_len(source) <= self.limits.max_cache_chars {
+        if text_len <= self.limits.max_cache_chars {
             self.cache.push(CacheEntry {
                 key: key.to_string(),
                 tree,
                 text: source.to_string(),
                 language_id,
             });
-            self.cached_chars = self.cached_chars.saturating_add(utf16_len(source));
+            self.cached_chars = self.cached_chars.saturating_add(text_len);
             self.evict_overflow();
         } else {
             drop(tree);
@@ -227,28 +230,36 @@ impl NativeAstIndexCore {
         &mut self,
         items: &[(String, String)],
     ) -> Result<Vec<Option<AstAnalysisResult>>, String> {
+        self.analyze_batch_inputs(items)
+    }
+
+    pub(crate) fn analyze_batch_inputs<S: AsRef<str> + Sync>(
+        &mut self,
+        items: &[(S, S)],
+    ) -> Result<Vec<Option<AstAnalysisResult>>, String> {
         use rayon::prelude::*;
 
         if self.closed {
             return Err("AstIndex is closed.".to_string());
         }
-        let mut eligible: Vec<usize> = Vec::new();
+        let mut eligible = Vec::new();
         {
             let mut seen: HashSet<&str> =
                 self.cache.iter().map(|entry| entry.key.as_str()).collect();
             for (index, (rel_path, text)) in items.iter().enumerate() {
-                let already_seen = !seen.insert(rel_path.as_str());
-                if already_seen {
+                let rel_path = rel_path.as_ref();
+                if !seen.insert(rel_path) {
                     continue;
                 }
                 let Some(language_id) = ast_language_for_path(rel_path) else {
                     continue;
                 };
-                if utf16_len(text) > self.limits.max_text_chars {
+                let text_len = utf16_len(text.as_ref());
+                if text_len > self.limits.max_text_chars {
                     continue;
                 }
                 if language_id == "powershell" || family_for_language(language_id).is_some() {
-                    eligible.push(index);
+                    eligible.push((index, language_id, text_len));
                 }
             }
         }
@@ -257,11 +268,9 @@ impl NativeAstIndexCore {
             let limits = &self.limits;
             eligible
                 .par_iter()
-                .map(|&index| {
+                .map(|&(index, language_id, text_len)| {
                     let (rel_path, text) = &items[index];
-                    let Some(language_id) = ast_language_for_path(rel_path) else {
-                        return (index, Err("Tree-sitter parse failed.".to_string()));
-                    };
+                    let (rel_path, text) = (rel_path.as_ref(), text.as_ref());
                     if language_id == "powershell" {
                         let result =
                             crate::powershell::extract_powershell_document(text, rel_path, limits);
@@ -269,37 +278,43 @@ impl NativeAstIndexCore {
                     }
                     let outcome = parse_tree_sitter_tree(language_id, text).map(|tree| {
                         let result = extract_document(rel_path, text, language_id, &tree, limits);
-                        BatchParse::TreeSitter { tree, result }
+                        BatchParse::TreeSitter {
+                            tree,
+                            language_id,
+                            text_len,
+                            result,
+                        }
                     });
                     (index, outcome)
                 })
                 .collect()
         };
-        let mut preparsed: Vec<Option<Result<BatchParse, String>>> =
-            (0..items.len()).map(|_| None).collect();
-        for (index, outcome) in parsed {
-            preparsed[index] = Some(outcome);
-        }
+        // Indexed parallel collection preserves the input order of eligible files.
+        let mut parsed = parsed.into_iter().peekable();
 
         let mut results: Vec<Option<AstAnalysisResult>> = Vec::with_capacity(items.len());
         for (index, (rel_path, text)) in items.iter().enumerate() {
-            if let Some(outcome) = preparsed[index].take() {
+            let (rel_path, text) = (rel_path.as_ref(), text.as_ref());
+            if let Some((_, outcome)) = parsed.next_if(|(i, _)| *i == index) {
                 match outcome {
                     Ok(BatchParse::PowerShell(result)) => results.push(Some(result)),
-                    Ok(BatchParse::TreeSitter { tree, result }) => {
-                        let language_id = ast_language_for_path(rel_path)
-                            .expect("pre-parsed path has a supported language");
+                    Ok(BatchParse::TreeSitter {
+                        tree,
+                        language_id,
+                        text_len,
+                        result,
+                    }) => {
                         self.languages.insert(language_id);
                         self.parses = self.parses.saturating_add(1);
                         self.full_parses = self.full_parses.saturating_add(1);
-                        if utf16_len(text) <= self.limits.max_cache_chars {
+                        if text_len <= self.limits.max_cache_chars {
                             self.cache.push(CacheEntry {
-                                key: rel_path.clone(),
+                                key: rel_path.to_owned(),
                                 tree,
-                                text: text.clone(),
+                                text: text.to_owned(),
                                 language_id,
                             });
-                            self.cached_chars = self.cached_chars.saturating_add(utf16_len(text));
+                            self.cached_chars = self.cached_chars.saturating_add(text_len);
                             self.evict_overflow();
                         } else {
                             drop(tree);

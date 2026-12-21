@@ -1,7 +1,7 @@
 // What hubs, hooks and the Harness Hub window agree on: names, limits, the state file that says
 // where the window listens, and the report a harness sends about one of its chats.
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export const WINDOW_VERSION = 2;
@@ -26,6 +26,7 @@ const LIMITS = Object.freeze({ id: 128, folder: 120, model: 120, effort: 40, pro
 const BUSY_CODES = new Set(process.platform === "win32" ? ["EPERM", "EACCES", "EBUSY"] : []);
 const BUSY_LIMIT_MS = 250; // this blocks the thread, also in hooks and in the hub
 const BUSY_BURST_MS = 5;
+const REPLACING_MAX_AGE_MS = 2000; // an older moved-aside record was left by a writer that was killed
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -86,20 +87,18 @@ export function windowPaths(stateDir) {
 }
 
 /**
- * Windows refuses to replace a file while another process has it open, and to open it while it is being
- * replaced. Both last well under a millisecond, so try again instead of losing the window. Trying at
- * once matters: Windows wakes all waiting programs on the same clock tick, so a writer that only waits
- * between tries can meet the same readers every time. A wait after each short burst spares the processor
- * when something, such as a virus scanner, holds the file for longer.
+ * Windows can refuse a file operation for a moment while another program holds the file. Retry in short
+ * bursts with a wait between them: readers wake on the same clock tick as a writer that only waits, so it
+ * could meet the same readers every time.
  */
-function retryWhileBusy(action) {
+function retryWhileBusy(action, isBusy = (err) => BUSY_CODES.has(err?.code)) {
   const deadline = performance.now() + BUSY_LIMIT_MS;
   let burstEnd = performance.now() + BUSY_BURST_MS;
   for (;;) {
     try {
       return action();
     } catch (err) {
-      if (!BUSY_CODES.has(err?.code) || performance.now() >= deadline) throw err;
+      if (!isBusy(err) || performance.now() >= deadline) throw err;
       if (performance.now() < burstEnd) continue;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
       burstEnd = performance.now() + BUSY_BURST_MS;
@@ -107,17 +106,69 @@ function retryWhileBusy(action) {
   }
 }
 
-/** Write JSON so that a reader sees the old or the new file, never half of one. */
-export function writeJsonFile(file, value) {
+// Windows delete sharing lets us move an open record aside. Timestamp the name
+// because rename preserves mtime and a crashed writer may leave an old record.
+function replaceFile(file, temp) {
+  try {
+    renameSync(temp, file);
+    return;
+  } catch (err) {
+    if (!BUSY_CODES.has(err?.code)) throw err;
+  }
+  const aside = join(dirname(file), `.${basename(file)}.${Date.now()}.${process.pid}.${randomBytes(4).toString("hex")}.old`);
+  let moved = false;
+  try {
+    retryWhileBusy(() => {
+      if (!moved) {
+        try {
+          renameSync(file, aside);
+          moved = true;
+        } catch (err) {
+          if (err?.code !== "ENOENT") throw err;
+        }
+      }
+      renameSync(temp, file);
+    });
+  } catch (err) {
+    if (moved) {
+      try {
+        renameSync(aside, file);
+      } catch { /* keep the old record aside rather than lose it */ }
+    }
+    throw err;
+  }
+  if (moved) {
+    try { rmSync(aside, { force: true, maxRetries: 3, retryDelay: 10 }); } catch { /* best effort */ }
+  }
+}
+
+function replacementInProgress(file) {
+  const prefix = `.${basename(file)}.`;
+  const now = Date.now();
+  try {
+    return readdirSync(dirname(file)).some((name) => {
+      if (!name.startsWith(prefix) || !name.endsWith(".old")) return false;
+      const madeAt = Number(name.slice(prefix.length).split(".")[0]);
+      return Number.isFinite(madeAt) && Math.abs(now - madeAt) < REPLACING_MAX_AGE_MS;
+    });
+  } catch {
+    return false;
+  }
+}
+
+// A reader sees the old or the new file, never half of one. replaceOpen leaves a moment without the file:
+// only for files whose readers wait for that, as readAnyRecord does.
+export function writeJsonFile(file, value, { replaceOpen = false } = {}) {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const temp = join(dir, `.${basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
     writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
     try { chmodSync(temp, 0o600); } catch { /* Windows ignores file modes */ }
-    retryWhileBusy(() => renameSync(temp, file));
+    if (replaceOpen) replaceFile(file, temp);
+    else retryWhileBusy(() => renameSync(temp, file));
   } catch (err) {
-    rmSync(temp, { force: true });
+    try { rmSync(temp, { force: true }); } catch { /* keep the original error */ }
     throw err;
   }
 }
@@ -136,8 +187,15 @@ export function readWindowRecord(stateDir) {
 
 /** The state file of any version, for the few fields that never change: v, id, state and pid. */
 export function readAnyRecord(stateDir) {
+  const file = windowPaths(stateDir).record;
   try {
-    const record = JSON.parse(retryWhileBusy(() => readFileSync(windowPaths(stateDir).record, "utf8")));
+    const text = retryWhileBusy(
+      () => readFileSync(file, "utf8"),
+      // A writer may have put the new record in place, and removed the old one, since this read failed.
+      (err) => BUSY_CODES.has(err?.code)
+        || (err?.code === "ENOENT" && process.platform === "win32" && (replacementInProgress(file) || existsSync(file))),
+    );
+    const record = JSON.parse(text);
     return isPlainObject(record) ? record : undefined;
   } catch {
     return undefined;
@@ -157,7 +215,7 @@ export function writeWindowRecord(stateDir, record) {
   const { dir, record: file } = windowPaths(stateDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try { chmodSync(dir, 0o700); } catch { /* Windows ignores folder modes */ }
-  writeJsonFile(file, record);
+  writeJsonFile(file, record, { replaceOpen: true });
 }
 
 /**

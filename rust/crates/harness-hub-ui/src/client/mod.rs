@@ -4,7 +4,7 @@ use hub_protocol::StreamMessage;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -350,7 +350,8 @@ fn client_thread(
 }
 
 enum OpenResult {
-    Opened(String),
+    /// The session cookie, and this window's number from the server for `write_header`.
+    Opened(String, u64),
     Gone,
     Failed(String),
 }
@@ -399,13 +400,16 @@ impl CommandOutcome {
     }
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[derive(Clone)]
 enum PostRequest {
     SaveSettings { id: u64, patch: serde_json::Value },
     ClearFinished,
     ReportBounds(WindowBounds),
 }
 
-/// One queued page write with its position in the write order.
+#[cfg_attr(test, derive(Debug, PartialEq))]
+#[derive(Clone)]
 struct QueuedPost {
     seq: u64,
     request: PostRequest,
@@ -484,6 +488,7 @@ impl PostSender {
     }
 }
 
+#[derive(Clone)]
 struct PostContext {
     client: reqwest::Client,
     base_url: String,
@@ -492,6 +497,9 @@ struct PostContext {
     control: UnboundedSender<Control>,
     request_timeout: Duration,
     order: Arc<WriteOrder>,
+    events_alive: Arc<AtomicBool>,
+    /// The number the server gave this window when it opened (see `write_header`).
+    window: u64,
 }
 
 enum PostResult {
@@ -580,8 +588,8 @@ async fn run_client(
             }
         }
     };
-    let cookie = match opened {
-        OpenResult::Opened(cookie) => cookie,
+    let (cookie, window) = match opened {
+        OpenResult::Opened(cookie, window) => (cookie, window),
         OpenResult::Gone => {
             let _ = sink.send(ClientEvent::Close);
             return;
@@ -602,6 +610,7 @@ async fn run_client(
     };
     let (request_tx, request_rx) = tokio::sync::mpsc::channel::<QueuedRequest>(REQUEST_QUEUE_LIMIT);
     let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel::<Control>();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
     let post_handle = tokio::spawn(post_worker(
         PostContext {
             client: client.clone(),
@@ -611,8 +620,11 @@ async fn run_client(
             control: control_tx.clone(),
             request_timeout: config.request_timeout,
             order: Arc::clone(&order),
+            events_alive: Arc::new(AtomicBool::new(true)),
+            window,
         },
         post_rx,
+        finish_rx,
     ));
     let request_handle = tokio::spawn(request_worker(
         RequestClient {
@@ -766,6 +778,7 @@ async fn run_client(
         }
         ClientEnd::Finish { deadline } => {
             order.stop();
+            let _ = finish_tx.send(());
             drop(post_tx);
             drop(request_tx);
             let finish = async {
@@ -817,8 +830,14 @@ async fn open_session(
             status.as_u16()
         ));
     }
+    // A server without window numbers ignores write numbers too.
+    let window = response
+        .headers()
+        .get("x-hub-window")
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(0);
     match view_cookie(response.headers()) {
-        Some(cookie) => OpenResult::Opened(cookie),
+        Some(cookie) => OpenResult::Opened(cookie, window),
         None => OpenResult::Failed("Harness Hub did not send a valid session cookie.".to_string()),
     }
 }
@@ -916,37 +935,112 @@ fn dispatch_request(
     }
 }
 
-/// One task owns every POST so saves reach the server in the order they were sent, and reports
-/// each handled write so restart and update can wait for earlier ones.
-async fn post_worker(context: PostContext, mut queue: UnboundedReceiver<QueuedPost>) {
-    let mut events_alive = true;
-    while let Some(queued) = queue.recv().await {
-        match handle_post(&context, queued.request, &mut events_alive).await {
-            PostResult::Continue => context.order.complete(queued.seq),
-            PostResult::Close => {
-                context.order.stop();
-                let _ = context.control.send(Control::Close);
-                return;
-            }
+/// Serialize writes until close so restart and update can wait for earlier writes.
+async fn post_worker(
+    context: PostContext,
+    mut queue: UnboundedReceiver<QueuedPost>,
+    mut finish: tokio::sync::oneshot::Receiver<()>,
+) {
+    let mut tasks = tokio::task::JoinSet::new();
+    let in_flight = loop {
+        let next = tokio::select! {
+            biased;
+            _ = &mut finish => break None,
+            next = queue.recv() => next,
+        };
+        let Some(queued) = next else {
+            context.order.stop();
+            return;
+        };
+        spawn_post(&mut tasks, &context, queued.clone());
+        let joined = tokio::select! {
+            biased;
+            _ = &mut finish => break Some(queued),
+            joined = tasks.join_next() => joined,
+        };
+        if let Some(Ok(PostResult::Close)) = joined {
+            context.order.stop();
+            let _ = context.control.send(Control::Close);
+            return;
         }
+        // A panicked task must not block the next write: it counts as handled.
+        context.order.complete(queued.seq);
+    };
+
+    // Start every remaining write before waiting for any slow response.
+    let queued = std::iter::from_fn(|| queue.try_recv().ok());
+    for post in coalesce_finish_posts(in_flight, queued) {
+        spawn_post(&mut tasks, &context, post);
     }
-    context.order.stop();
+    while tasks.join_next().await.is_some() {}
 }
 
-async fn handle_post(
+/// A later save must include the in-flight patch in case it reaches the server first.
+/// Only resend that patch as part of a newer save, with the newer write number.
+fn coalesce_finish_posts(
+    in_flight: Option<QueuedPost>,
+    queued: impl IntoIterator<Item = QueuedPost>,
+) -> Vec<QueuedPost> {
+    use PostRequest::{ReportBounds, SaveSettings};
+    use serde_json::Value::Object;
+
+    let mut patch = match in_flight.map(|post| post.request) {
+        Some(SaveSettings {
+            patch: Object(map), ..
+        }) => map,
+        _ => Default::default(),
+    };
+    let mut writes = Vec::new();
+    let mut settings = None;
+    let mut bounds = None;
+    for post in queued {
+        match post.request {
+            SaveSettings {
+                id,
+                patch: Object(map),
+            } => {
+                patch.extend(map);
+                settings = Some((post.seq, id));
+            }
+            ReportBounds(_) => bounds = Some(post),
+            _ => writes.push(post),
+        }
+    }
+    if let Some((seq, id)) = settings {
+        writes.push(QueuedPost {
+            seq,
+            request: SaveSettings {
+                id,
+                patch: Object(patch),
+            },
+        });
+    }
+    writes.extend(bounds);
+    writes
+}
+
+fn spawn_post(
+    tasks: &mut tokio::task::JoinSet<PostResult>,
     context: &PostContext,
-    request: PostRequest,
-    events_alive: &mut bool,
-) -> PostResult {
+    QueuedPost { seq, request }: QueuedPost,
+) {
+    let context = context.clone();
+    tasks.spawn(async move { handle_post(&context, seq, request).await });
+}
+
+/// The server compares (window, write) per route and skips a write older than one it applied.
+fn write_header(context: &PostContext, seq: u64) -> String {
+    format!("{}-{seq}", context.window)
+}
+
+async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> PostResult {
     match request {
         PostRequest::SaveSettings { id, patch } => {
             let body = match serde_json::to_vec(&patch) {
                 Ok(body) => body,
                 Err(_) => {
                     send_setting_event(
-                        &context.sink,
-                        &context.control,
-                        events_alive,
+                        context,
                         ClientEvent::SettingFailed {
                             id,
                             message: "Could not save the setting.".to_string(),
@@ -961,6 +1055,7 @@ async fn handle_post(
                 &url,
                 &context.cookie_header,
                 &context.base_url,
+                Some(write_header(context, seq)),
                 body,
                 context.request_timeout,
             )
@@ -969,9 +1064,7 @@ async fn handle_post(
                 PostOutcome::Gone => PostResult::Close,
                 PostOutcome::Unreachable => {
                     send_setting_event(
-                        &context.sink,
-                        &context.control,
-                        events_alive,
+                        context,
                         ClientEvent::SettingFailed {
                             id,
                             message: "Could not reach Harness Hub.".to_string(),
@@ -984,21 +1077,14 @@ async fn handle_post(
                     if status == reqwest::StatusCode::OK {
                         let (rev, settings) = read_settings_answer(response).await;
                         send_setting_event(
-                            &context.sink,
-                            &context.control,
-                            events_alive,
+                            context,
                             ClientEvent::SettingSaved { id, rev, settings },
                         );
                     } else {
                         let status_code = status.as_u16();
                         let bytes = read_start(response, MAX_ERROR_BODY_BYTES).await;
                         let message = setting_failure_message(status_code, &bytes);
-                        send_setting_event(
-                            &context.sink,
-                            &context.control,
-                            events_alive,
-                            ClientEvent::SettingFailed { id, message },
-                        );
+                        send_setting_event(context, ClientEvent::SettingFailed { id, message });
                     }
                     PostResult::Continue
                 }
@@ -1011,6 +1097,7 @@ async fn handle_post(
                 &url,
                 &context.cookie_header,
                 &context.base_url,
+                None,
                 b"{}".to_vec(),
                 context.request_timeout,
             )
@@ -1031,6 +1118,7 @@ async fn handle_post(
                 &url,
                 &context.cookie_header,
                 &context.base_url,
+                Some(write_header(context, seq)),
                 body,
                 context.request_timeout,
             )
@@ -1046,18 +1134,12 @@ async fn handle_post(
 
 /// Reports one setting result. If the window is gone, tells `run_client` once and keeps draining
 /// the queue so a save that was already queued still reaches the server while the client finishes.
-fn send_setting_event(
-    sink: &EventSink,
-    control: &UnboundedSender<Control>,
-    events_alive: &mut bool,
-    event: ClientEvent,
-) {
-    if !*events_alive {
+fn send_setting_event(context: &PostContext, event: ClientEvent) {
+    if !context.events_alive.load(Ordering::SeqCst) {
         return;
     }
-    if !sink.send(event) {
-        *events_alive = false;
-        let _ = control.send(Control::Stop);
+    if !context.sink.send(event) && context.events_alive.swap(false, Ordering::SeqCst) {
+        let _ = context.control.send(Control::Stop);
     }
 }
 
@@ -1066,18 +1148,19 @@ async fn post_json(
     url: &str,
     cookie_header: &str,
     origin: &str,
+    write: Option<String>,
     body: Vec<u8>,
     timeout: Duration,
 ) -> PostOutcome {
-    let response = client
+    let mut request = client
         .post(url)
         .header(reqwest::header::COOKIE, cookie_header)
         .header(reqwest::header::ORIGIN, origin)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body)
-        .timeout(timeout)
-        .send()
-        .await;
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+    if let Some(write) = write {
+        request = request.header("X-Hub-Write", write);
+    }
+    let response = request.body(body).timeout(timeout).send().await;
     match response {
         Ok(response) if response.status() == reqwest::StatusCode::GONE => PostOutcome::Gone,
         Ok(response) => PostOutcome::Response(response),

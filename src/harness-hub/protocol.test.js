@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import {
   CLOSED_MAX_AGE_MS, WINDOW_VERSION, closedFor, folderLabel, normalizeOrigin, normalizeSession,
@@ -15,6 +16,17 @@ function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "harness-hub-protocol-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/** Replaces a node:fs function for one test, also for modules that imported it by name. */
+function fakeFs(t, name, wrap) {
+  const original = fs[name];
+  fs[name] = wrap(original);
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs[name] = original;
+    syncBuiltinESMExports();
+  });
 }
 
 test("a session report keeps known fields and refuses unusable ones", () => {
@@ -49,6 +61,68 @@ test("the state file is read back, and a broken or foreign one is ignored", (t) 
     writeFileSync(windowPaths(dir).record, body);
     assert.equal(readWindowRecord(dir), undefined);
   }
+});
+
+test("a write replaces a record another reader still has open", (t) => {
+  const dir = tempDir(t);
+  writeWindowRecord(dir, { v: WINDOW_VERSION, id: "old", state: "ready" });
+  const fd = openSync(windowPaths(dir).record, "r");
+  t.after(() => closeSync(fd));
+  writeWindowRecord(dir, { v: WINDOW_VERSION, id: "new", state: "ready" });
+  assert.equal(readWindowRecord(dir)?.id, "new");
+  assert.deepEqual(readdirSync(windowPaths(dir).dir), ["window.json"]);
+});
+
+test("a reader waits for a record being replaced, but not for one a killed writer left aside", { skip: process.platform !== "win32" }, (t) => {
+  const dir = tempDir(t);
+  const { dir: folder } = windowPaths(dir);
+  mkdirSync(folder, { recursive: true });
+  const timeRead = () => {
+    const started = performance.now();
+    assert.equal(readWindowRecord(dir), undefined);
+    return performance.now() - started;
+  };
+  const stale = join(folder, `.window.json.${Date.now() - 60_000}.1.abcd.old`);
+  writeFileSync(stale, "{}");
+  // Waiting for a replacement takes the whole 250 ms busy budget, so anything shorter means no wait.
+  assert.ok(timeRead() < 240, "a stale file aside does not make every read wait");
+  rmSync(stale);
+  writeFileSync(join(folder, `.window.json.${Date.now()}.1.abcd.old`), "{}");
+  assert.ok(timeRead() >= 200, "a record moved aside just now is waited for");
+});
+
+test("a read that misses the record tries again when a writer has just put the new one in place", { skip: process.platform !== "win32" }, (t) => {
+  const dir = tempDir(t);
+  writeWindowRecord(dir, { v: WINDOW_VERSION, id: "new", state: "ready" });
+  const file = windowPaths(dir).record;
+  let reads = 0;
+  // The writer has already removed the old record it moved aside, so no marker is left to find.
+  fakeFs(t, "readFileSync", (original) => (path, ...rest) => {
+    if (path === file && reads++ === 0) throw Object.assign(new Error("moved aside"), { code: "ENOENT" });
+    return original(path, ...rest);
+  });
+  assert.equal(readWindowRecord(dir)?.id, "new");
+  assert.equal(reads, 2);
+});
+
+test("only the window record is moved aside to replace it, so saved settings never go missing", { skip: process.platform !== "win32" }, (t) => {
+  const dir = tempDir(t);
+  saveSettings(dir, { theme: "light" });
+  writeWindowRecord(dir, { v: WINDOW_VERSION, id: "old", state: "ready" });
+  const files = [settingsPath(dir), windowPaths(dir).record];
+  const busyOnce = new Set(files);
+  const movedAside = [];
+  fakeFs(t, "renameSync", (original) => (from, to) => {
+    if (files.includes(from)) movedAside.push(basename(from));
+    // The first rename onto each file fails, as when a reader holds it open.
+    if (busyOnce.delete(to)) throw Object.assign(new Error("in use"), { code: "EPERM" });
+    return original(from, to);
+  });
+  saveSettings(dir, { minimap: false });
+  writeWindowRecord(dir, { v: WINDOW_VERSION, id: "new", state: "ready" });
+  assert.deepEqual(movedAside, ["window.json"]);
+  assert.deepEqual([readSettings(dir).theme, readSettings(dir).minimap], ["light", false]);
+  assert.equal(readWindowRecord(dir)?.id, "new");
 });
 
 test("a window closed by hand stays closed for the chats it knew, not for new ones", () => {

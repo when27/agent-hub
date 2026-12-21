@@ -14,12 +14,13 @@ import {
   resetNativeSearchCache,
 } from "./native-search.js";
 import { NATIVE_API_VERSION, hubVersion } from "./native-files.js";
-import { AstIndex } from "./ast-index.js";
+import { AST_LIMITS, AstIndex, astLanguageForPath } from "./ast-index.js";
 import { createFileIndex, scanWorkspacePaths } from "./file-index.js";
 import { Hnsw, vectorGraph } from "./hnsw.js";
 import { extractPowerShell } from "./powershell.js";
 import { createHelperIndex, createProjectIndex, indexDatabasePath, scoringSearch } from "./project-index.js";
-import { passageTokens, passageTokensBatch, searchSchema } from "./search-store.js";
+import { encodeRelations, passageTokens, passageTokensBatch, searchSchema } from "./search-store.js";
+import { extractSymbols, languageForPath } from "./symbols.js";
 import { runTextSearch } from "./text-search.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -106,6 +107,36 @@ async function withNative(options, fn) {
   } finally {
     restore();
   }
+}
+
+// Count answered batches so JS fallback alone cannot pass a native parity test.
+async function withNativeMethod(addonPath, method, fn) {
+  return withNative({ enabled: true, addonPath }, async () => {
+    const proto = loadNativeSearch()?.NativeAstIndex?.prototype;
+    assert.equal(typeof proto?.[method], "function", `the loaded addon exports ${method}`);
+    const original = proto[method];
+    let batches = 0;
+    proto[method] = async function (...args) {
+      const pending = original.apply(this, args);
+      assert.equal(typeof pending?.then, "function", `${method} returns a Promise`);
+      const results = await pending;
+      if (Array.isArray(results) && results.length === (args[0]?.length ?? 0)) batches += 1;
+      return results;
+    };
+    try {
+      return { ...(await fn()), batches };
+    } finally {
+      proto[method] = original;
+    }
+  });
+}
+
+async function withNativeEncoded(addonPath, fn) {
+  return withNativeMethod(addonPath, "analyzeBatchEncoded", fn);
+}
+
+async function withNativeFull(addonPath, fn) {
+  return withNativeMethod(addonPath, "analyzeBatchFull", fn);
 }
 
 function skipWithoutAddon(t) {
@@ -1285,6 +1316,26 @@ test("PowerShell extraction and AstIndex match pure-JS 1:1", async (t) => {
   assert.ok(js.indexed.single[1].symbols.length > 0);
 });
 
+async function checkPassageParity(addonPath, cases, batches) {
+  const run = () => ({
+    singles: cases.map(item => passageTokens(item.name, item.text, item.sections)),
+    batches: batches.map(({ inputs }) => passageTokensBatch(inputs)),
+  });
+  const js = await withNative({ enabled: false }, run);
+  const native = await withNative({ enabled: true, addonPath }, run);
+  function check(left, right, label) {
+    assert.equal(left.length, right.length, label);
+    assert.equal(left.limited, right.limited, label + " limited");
+    assert.deepEqual(Array.from(left), Array.from(right), label);
+  }
+  cases.forEach(({ label, name }, i) => check(native.singles[i], js.singles[i], label ?? name + " (" + i + ")"));
+  batches.forEach(({ label }, i) => {
+    assert.equal(native.batches[i].length, js.batches[i].length, label);
+    js.batches[i].forEach((expected, j) => check(native.batches[i][j], expected, label + "[" + j + "]"));
+  });
+  return js;
+}
+
 test("non-BMP FTS passage tokens and mixed batches match between JS and native", async (t) => {
   const addonPath = skipWithoutAddon(t);
   if (!addonPath) return;
@@ -1306,32 +1357,7 @@ test("non-BMP FTS passage tokens and mixed batches match between JS and native",
     { label: "non-BMP only", inputs: [cases[0], cases[1]] },
     { label: "BMP only", inputs: [cases[3], cases[5]] },
   ];
-  const runMode = () => ({
-    singles: cases.map(item => passageTokens(item.name, item.text, item.sections)),
-    batches: batches.map(batch => passageTokensBatch(batch.inputs.map(item => ({
-      name: item.name,
-      text: item.text,
-      sections: item.sections,
-    })))),
-  });
-  const js = await withNative({ enabled: false }, runMode);
-  const native = await withNative({ enabled: true, addonPath }, runMode);
-  const assertSamePassages = (nativePassages, jsPassages, label) => {
-    assert.equal(nativePassages.length, jsPassages.length, label);
-    assert.equal(nativePassages.limited, jsPassages.limited, `${label} limited`);
-    assert.deepEqual(Array.from(nativePassages), Array.from(jsPassages), label);
-  };
-  for (let index = 0; index < cases.length; index += 1) {
-    assertSamePassages(native.singles[index], js.singles[index], cases[index].label);
-  }
-  for (let index = 0; index < batches.length; index += 1) {
-    const nativeBatch = native.batches[index];
-    const jsBatch = js.batches[index];
-    assert.equal(nativeBatch.length, jsBatch.length, batches[index].label);
-    for (let entry = 0; entry < jsBatch.length; entry += 1) {
-      assertSamePassages(nativeBatch[entry], jsBatch[entry], `${batches[index].label}[${entry}]`);
-    }
-  }
+  const js = await checkPassageParity(addonPath, cases, batches);
   assert.equal(js.singles[4].limited, true);
   assert.equal(js.singles[5].limited, true);
   assert.equal(js.singles[3].limited, false);
@@ -1370,29 +1396,95 @@ test("all BMP code points produce identical FTS passage tokens in JS and native"
     cases.slice(-4),
     [cases[0], cases[10], cases[18], cases[19], cases[cases.length - 1]],
   ];
-  const runMode = () => ({
-    singles: cases.map(item => passageTokens(item.name, item.text)),
-    batches: batches.map(batch => passageTokensBatch(batch.map(item => ({ name: item.name, text: item.text })))),
-  });
-  const js = await withNative({ enabled: false }, runMode);
-  const native = await withNative({ enabled: true, addonPath }, runMode);
-  const assertSame = (left, right, label) => {
-    assert.equal(left.length, right.length, label);
-    assert.equal(left.limited, right.limited, `${label} limited`);
-    assert.deepEqual(Array.from(left), Array.from(right), label);
-  };
-  for (let index = 0; index < cases.length; index += 1) {
-    assertSame(native.singles[index], js.singles[index], cases[index].name);
+  await checkPassageParity(addonPath, cases, batches.map((inputs, i) => ({ inputs, label: "batch " + i })));
+  assert.ok(cases.length > 200);
+});
+
+test("all Unicode code points produce identical FTS passage tokens in JS and native", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  // Code points where Rust's Unicode tables differ from V8's letter/number class or lowercase mapping.
+  const unsafeRanges = [
+    [0x088F], [0x0C5C], [0x0CDC], [0xA7CE, 0xA7CF],
+    [0xA7D2], [0xA7D4], [0xA7DD], [0xA7E2],
+    [0xA7F1], [0xAB6C, 0xAB6D], [0x10940, 0x10959], [0x10EC5, 0x10EC7],
+    [0x11DB0, 0x11DDB], [0x11DE0, 0x11DE9], [0x16EA0, 0x16EB8], [0x16EBB, 0x16ED3],
+    [0x16FF2, 0x16FF6], [0x187F8, 0x187FF], [0x18D09, 0x18D1E], [0x18D80, 0x18DF2],
+    [0x1DF40], [0x1DF48], [0x1DF4A], [0x1DF4D],
+    [0x1DF51], [0x1DF68], [0x1DF6A], [0x1DF6C],
+    [0x1DF6E], [0x1DF72], [0x1DF74], [0x1DF76],
+    [0x1DF78], [0x1DF7A], [0x1DF7C], [0x1DF7E],
+    [0x1E6C0, 0x1E6DE], [0x1E6E0, 0x1E6E2], [0x1E6E4, 0x1E6E5], [0x1E6E7, 0x1E6ED],
+    [0x1E6F0, 0x1E6F4], [0x1E6FE, 0x1E6FF], [0x2B73A, 0x2B73F], [0x2CEA2, 0x2CEAD],
+    [0x323B0, 0x33479],
+  ];
+  const unsafePoints = new Set();
+  for (const [start, end = start] of unsafeRanges) {
+    for (let cp = start; cp <= end; cp += 1) unsafePoints.add(cp);
   }
-  for (let index = 0; index < batches.length; index += 1) {
-    const nativeBatch = native.batches[index];
-    const jsBatch = js.batches[index];
-    assert.equal(nativeBatch.length, jsBatch.length, `batch ${index}`);
-    for (let entry = 0; entry < jsBatch.length; entry += 1) {
-      assertSame(nativeBatch[entry], jsBatch[entry], `batch ${index}[${entry}]`);
+  const cases = [];
+  const safeChunk = [];
+  const unsafeChunk = [];
+  function flush(chunk) {
+    if (!chunk.length) return;
+    const prefix = chunk === safeChunk ? "safe" : "unsafe";
+    cases.push({ name: prefix + "-" + cases.length + ".txt", text: chunk.join(" ") });
+    chunk.length = 0;
+  }
+  for (let cp = 0; cp <= 0x10FFFF; cp += 1) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const ch = String.fromCodePoint(cp);
+    if (unsafePoints.has(cp)) {
+      unsafeChunk.push("a" + ch + "b");
+      if (unsafeChunk.length === 256) flush(unsafeChunk);
+    } else {
+      safeChunk.push(ch);
+      if (safeChunk.length === 4096) flush(safeChunk);
     }
   }
-  assert.ok(cases.length > 200);
+  flush(safeChunk);
+  flush(unsafeChunk);
+  const extraCases = [
+    { label: "emoji source", name: "emoji.js", text: "const emoji = '😀';\nexport function alphaBeta() { return emoji; }\n" },
+    { label: "emoji filename", name: "file😀.txt", text: "plain text\n" },
+    { label: "mixed emoji and letters", name: "mixed.js", text: "a😀b 😀 alphaBeta 😀_x\n" },
+    { label: "sigma contexts", name: "sigma.txt", text: "AΣ ΣA AΣA ΟΣ Σ 1Σ AΣ1\n" },
+    { label: "lone high surrogate", name: "lone.txt", text: "\uD800" },
+    { label: "lone low surrogate", name: "lone.txt", text: "\uDC00" },
+    { label: "lone surrogates in text", name: "lone.txt", text: "a\uD800b \uDC00 a\uD800\uD800b 😀\uDC00 \uD800😀" },
+    { label: "lone surrogate in name", name: "file\uD800.txt", text: "text" },
+    { label: "valid pair next to lone low", name: "pairs.txt", text: "😀\uDC00 \uD800😀 😀😀" },
+  ];
+  cases.push(...extraCases);
+  const unsafe = cases.find(item => item.name.startsWith("unsafe-"));
+  assert.ok(unsafe);
+  const batches = [
+    cases.slice(0, 8),
+    cases.slice(-8),
+    [cases[0], extraCases[0], extraCases[4], extraCases[6], unsafe, cases.at(-1)],
+  ];
+  await checkPassageParity(addonPath, cases, batches.map((inputs, i) => ({ inputs, label: "batch " + i })));
+  assert.ok(cases.length > 250);
+});
+
+test("emoji files use the native tokenizer while lone surrogates stay in JS", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  await withNative({ enabled: true, addonPath }, () => {
+    const native = loadNativeSearch();
+    assert.ok(native);
+    const spy = t.mock.method(native, "passageTokens");
+    function check(name, text, expected, label) {
+      spy.mock.resetCalls();
+      passageTokens(name, text);
+      assert.equal(spy.mock.callCount(), expected, label);
+    }
+    check("emoji.js", "const emoji = '😀';\n", 1, "valid surrogate pairs use native tokens");
+    check("sigma.txt", "AΣ ΣA AΣA\n", 1, "BMP letters still use native tokens");
+    check("lone.txt", "\uD800", 0, "lone surrogates stay in JS");
+    check(`file${String.fromCodePoint(0x323B0)}.txt`, "text", 0, "differing Unicode code points stay in JS");
+    check("plain.js", "plain ASCII text\n", 1, "plain ASCII uses native tokens");
+  });
 });
 
 function deterministicEmbeddings(dim = 16) {
@@ -1976,4 +2068,1024 @@ test("native AST incremental edits and stats match web-tree-sitter", async (t) =
   for (const field of ["parses", "fullParses", "incrementalParses", "edits", "unchangedReuses", "evictions", "disposals"]) {
     assert.ok(final[field] > 0, `expected non-zero ${field}`);
   }
+});
+
+function repositorySourceFiles(root) {
+  const skipDirectories = new Set([
+    ".git", "node_modules", "temporary", "native", "dist", "dist-native",
+    "local", "logs", "run", "locks", "target",
+  ]);
+  const files = [];
+  const visit = rel => {
+    for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!skipDirectories.has(entry.name)) visit(child);
+      } else if (entry.isFile() && astLanguageForPath(child)) {
+        files.push(child);
+      }
+    }
+  };
+  visit("");
+  return files.sort();
+}
+
+function repositoryCombinedEntries(root = HUB_ROOT) {
+  const skipDirectories = new Set([
+    ".git", "node_modules", "temporary", "native", "dist", "dist-native",
+    "local", "logs", "run", "locks", "target",
+  ]);
+  const files = [];
+  const visit = rel => {
+    for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!skipDirectories.has(entry.name)) visit(child);
+      } else if (entry.isFile() && (astLanguageForPath(child) || languageForPath(child))) {
+        files.push(child);
+      }
+    }
+  };
+  visit("");
+  const extras = ["README.md", "package.json", "docs/development.md", "rust/Cargo.toml"]
+    .filter(relPath => fs.existsSync(path.join(root, ...relPath.split("/"))));
+  return [...new Set([...files.sort(), ...extras])].map(relPath => {
+    const language = languageForPath(relPath);
+    return {
+      relPath,
+      text: fs.readFileSync(path.join(root, ...relPath.split("/")), "utf8"),
+      parseAst: language !== null,
+      lineSymbols: language !== null,
+      passages: true,
+    };
+  });
+}
+
+function relationEdgeEntries() {
+  return [
+    { relPath: "edge/empty.js", text: "// no declarations or relations\n" },
+    {
+      relPath: "edge/relations.js",
+      text: [
+        'import { a } from "./😀 café";',
+        'import { b } from "./😀 café";',
+        "const top = value;",
+        "function f() {",
+        "  a();",
+        "  f.f();",
+        "  call();",
+        "  return helper(1) + helper(2);",
+        "}",
+        "function call() { return helper(); }",
+        "const café = () => 日本語();",
+        "function 日本語() {}",
+        "export class 服务 { 执行() { return this.执行(); } }",
+        "",
+      ].join("\n"),
+    },
+    {
+      relPath: "edge/unicode.py",
+      text: [
+        "import café",
+        "from .模块 import helper",
+        "",
+        "def 函数(变量):",
+        "    return helper(变量) + café",
+        "",
+      ].join("\n"),
+    },
+    {
+      relPath: "edge/script.ps1",
+      text: "function Get-Thing { return 1 }\n",
+    },
+  ];
+}
+
+async function analyzeBoth(entries) {
+  const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+  try {
+    return {
+      objects: await index.analyzeBatch(entries),
+      encoded: await index.analyzeBatchEncoded(entries),
+    };
+  } finally {
+    index.close();
+  }
+}
+
+function checkEncoded({ objects, encoded }, i, relPath) {
+  const object = objects[i];
+  const result = encoded[i];
+  assert.ok(result, relPath);
+  assert.deepEqual(result.symbols, object.symbols, relPath + " symbols");
+  assert.deepEqual(result.chunks, object.chunks, relPath + " chunks");
+  assert.equal(result.relationCount, object.relations.length, relPath + " relationCount");
+  assert.equal(result.relationsEncoded, JSON.stringify(encodeRelations(object.relations)), relPath + " relationsEncoded");
+}
+
+test("native encoded relation strings match the object path for every supported repository source file", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const files = repositorySourceFiles(HUB_ROOT);
+  assert.ok(files.length > 100, `expected repository source files, found ${files.length}`);
+  const entries = files.map(relPath => ({
+    relPath,
+    text: fs.readFileSync(path.join(HUB_ROOT, ...relPath.split("/")), "utf8"),
+  }));
+  const runMode = () => analyzeBoth(entries);
+  const native = await withNativeEncoded(addonPath, runMode);
+  assert.equal(native.batches, 1);
+  let relationCount = 0;
+  for (let index = 0; index < files.length; index += 1) {
+    const relPath = files[index];
+    const object = native.objects[index];
+    const encoded = native.encoded[index];
+    if (object === null || object === undefined) {
+      assert.equal(encoded ?? null, null, relPath);
+      continue;
+    }
+    checkEncoded(native, index, relPath);
+    relationCount += object.relations.length;
+  }
+  assert.ok(relationCount > 10000, `expected many relations, found ${relationCount}`);
+});
+
+test("encoded relations match the object path for edge cases in native and pure JS modes", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const entries = relationEdgeEntries();
+  const runMode = () => analyzeBoth(entries);
+  const js = await withNative({ enabled: false }, runMode);
+  const native = await withNativeEncoded(addonPath, runMode);
+  assert.equal(native.batches, 1);
+  for (let index = 0; index < entries.length; index += 1) {
+    const relPath = entries[index].relPath;
+    checkEncoded(js, index, relPath);
+    checkEncoded(native, index, relPath);
+    assert.deepEqual(native.objects[index], js.objects[index], `${relPath} object parity`);
+    assert.deepEqual(native.encoded[index], js.encoded[index], `${relPath} encoded parity`);
+  }
+  assert.equal(js.encoded[0].relationCount, 0);
+  assert.equal(js.encoded[0].relationsEncoded, '{"strings":[],"tuples":[],"width":6}');
+  const unicodeTargets = JSON.parse(js.encoded[1].relationsEncoded).strings;
+  assert.ok(unicodeTargets.includes("./😀 café"));
+  assert.ok(unicodeTargets.includes("日本語"));
+});
+
+async function runFullMode(entries, options = {}) {
+  const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000, ...options });
+  try {
+    return await index.analyzeBatchFull(entries);
+  } finally {
+    index.close();
+  }
+}
+
+async function runEncodedMode(entries) {
+  const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+  try {
+    return await index.analyzeBatchEncoded(entries);
+  } finally {
+    index.close();
+  }
+}
+
+function fullReferences(entries, results) {
+  const references = results.map((result, index) => {
+    const entry = entries[index];
+    const ast = result.ast;
+    const symbols = ast ? ast.symbols : (entry.lineSymbols ? extractSymbols(entry.relPath, entry.text) : []);
+    return { symbols, passages: null };
+  });
+  const passageIndices = [];
+  const passageInputs = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    if (!entries[index].passages) continue;
+    const ast = results[index].ast;
+    passageIndices.push(index);
+    passageInputs.push({
+      name: entries[index].relPath,
+      text: entries[index].text,
+      sections: ast && ast.chunks.length
+        ? ast.chunks.map(chunk => ({ startLine: chunk.startLine, endLine: chunk.endLine }))
+        : undefined,
+    });
+  }
+  const passages = passageInputs.length ? passageTokensBatch(passageInputs) : [];
+  for (let index = 0; index < passageIndices.length; index += 1) {
+    references[passageIndices[index]].passages = passages[index];
+  }
+  return references;
+}
+
+function assertPassagesMatch(actual, expected, label) {
+  if (expected === null) {
+    assert.equal(actual, null, label);
+    return;
+  }
+  assert.ok(Array.isArray(actual), label);
+  assert.equal(typeof actual.limited, "boolean", `${label} limited flag`);
+  assert.equal(actual.limited, expected.limited, `${label} limited`);
+  assert.deepEqual(Array.from(actual), Array.from(expected), label);
+}
+
+function checkFullParity(nativeResults, jsResults, references, entries) {
+  assert.equal(nativeResults.length, entries.length, "native result length");
+  assert.equal(jsResults.length, entries.length, "JS result length");
+  for (let index = 0; index < entries.length; index += 1) {
+    const relPath = entries[index].relPath;
+    const native = nativeResults[index];
+    const js = jsResults[index];
+    assert.deepEqual(native.ast, js.ast, `${relPath} ast parity`);
+    assert.deepEqual(native.symbols, js.symbols, `${relPath} symbols parity`);
+    assertPassagesMatch(native.passages, js.passages, `${relPath} passages parity`);
+    if (references) {
+      assert.deepEqual(native.symbols, references[index].symbols, `${relPath} symbols reference parity`);
+      assertPassagesMatch(native.passages, references[index].passages, `${relPath} passages reference parity`);
+    }
+  }
+}
+
+function symbolFamilyFixtures() {
+  const js = [
+    "export class Widget {",
+    "  run(value) {",
+    "    return value;",
+    "  }",
+    "}",
+    "export function alpha() {",
+    "  return 1;",
+    "}",
+    "",
+  ].join("\n");
+  const python = [
+    "class Worker:",
+    "    def run(self, value):",
+    "        return value",
+    "",
+    "def top():",
+    "    return Worker()",
+    "",
+  ].join("\n");
+  const go = [
+    "package main",
+    "",
+    "func (r *Receiver) Run() {}",
+    "func Alpha() {}",
+    "type Config struct {}",
+    "type Reader interface {}",
+    "type Alias = int",
+    "var Count = 2",
+    "const Limit = 1",
+    "",
+  ].join("\n");
+  const rust = [
+    "pub async fn run() {}",
+    "pub struct Config {}",
+    "pub enum Mode {}",
+    "pub trait Worker {}",
+    "pub type Alias = u32;",
+    "pub mod inner {}",
+    "pub const LIMIT: usize = 1;",
+    "macro_rules! make {}",
+    "impl Config {}",
+    "",
+  ].join("\n");
+  const jvm = [
+    "public class Service {",
+    "    public static void main(String[] args) {",
+    "    }",
+    "    public void run() {",
+    "    }",
+    "}",
+    "fun helper() {}",
+    "def scalaFunc(x) {}",
+    "",
+  ].join("\n");
+  const csharp = [
+    "namespace App.Server;",
+    "public sealed class Service {",
+    "    public async Task<int> Run(string value) {",
+    "        return 1;",
+    "    }",
+    "}",
+    "public interface IThing {}",
+    "public struct Pair {}",
+    "public enum Mode {}",
+    "public record Item {}",
+    "",
+  ].join("\n");
+  const c = [
+    "#define MAX_SIZE 10",
+    "namespace demo {}",
+    "struct Config { int value; };",
+    "class Widget {};",
+    "union Data {};",
+    "enum Color {};",
+    "int compute(int value) { return value; }",
+    "",
+  ].join("\n");
+  const ruby = [
+    "module Services",
+    "  class Worker",
+    "    def self.build",
+    "    end",
+    "    def run?",
+    "    end",
+    "  end",
+    "end",
+    "",
+  ].join("\n");
+  const php = [
+    "<?php",
+    "class Service {",
+    "  public function run($x) {",
+    "    return $x;",
+    "  }",
+    "}",
+    "interface Thing {}",
+    "trait Helpers {}",
+    "",
+  ].join("\n");
+  const swift = [
+    "public final class Service {",
+    "  func run() {}",
+    "}",
+    "struct Config {}",
+    "enum Mode {}",
+    "protocol Worker {}",
+    "extension Service {",
+    "  func extra() {}",
+    "}",
+    "actor Counter {}",
+    "",
+  ].join("\n");
+  const dart = [
+    "abstract class Base {}",
+    "class Service extends Base {",
+    "  void run() {}",
+    "  String get name {",
+    '    return "x";',
+    "  }",
+    "}",
+    "mixin Helpers {}",
+    "enum Mode { a }",
+    "extension Ext on String {}",
+    "typedef Callback = void Function();",
+    "",
+  ].join("\n");
+  const elixir = [
+    "defmodule MyApp.Service do",
+    "  def run(x) do",
+    "    x",
+    "  end",
+    "  defp helper(x), do: x",
+    "end",
+    "",
+  ].join("\n");
+  const erlang = [
+    "-module(demo).",
+    "run(Arg) ->",
+    "    Arg.",
+    "helper(X) when is_integer(X) ->",
+    "    X.",
+    "",
+  ].join("\n");
+  const lua = [
+    "local function helper(x)",
+    "  return x",
+    "end",
+    "function Service.run()",
+    "end",
+    "",
+  ].join("\n");
+  const r = [
+    "helper <- function(x) {",
+    "  x",
+    "}",
+    "compute = function(y) y",
+    "",
+  ].join("\n");
+  const perl = [
+    "package My::Service;",
+    "sub run {",
+    "    return 1;",
+    "}",
+    "",
+  ].join("\n");
+  const zig = [
+    "pub fn main() void {}",
+    "const Config = struct {};",
+    "const Mode = enum {};",
+    "",
+  ].join("\n");
+  const nim = [
+    "type Config = object",
+    "proc run(x: int) = discard",
+    "func helper(): int = 1",
+    "method go() = discard",
+    "template make() = discard",
+    "macro gen() = discard",
+    "iterator items() = discard",
+    "",
+  ].join("\n");
+  const v = [
+    "pub fn main() {}",
+    "pub struct Config {}",
+    "pub enum Mode {}",
+    "pub interface Worker {}",
+    "pub type Alias = int",
+    "",
+  ].join("\n");
+  const clojure = [
+    "(ns my.app)",
+    "(defn run [x] x)",
+    "(defn- helper [] 1)",
+    "(def value 42)",
+    "",
+  ].join("\n");
+  const shell = [
+    "function alpha() { echo hi; }",
+    "beta() { echo b; }",
+    "function Get-Thing { return 1 }",
+    "Write-Thing() { }",
+    "",
+  ].join("\n");
+  const groups = [
+    { extensions: [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".astro"], text: js },
+    { extensions: [".py", ".pyi"], text: python },
+    { extensions: [".go"], text: go },
+    { extensions: [".rs"], text: rust },
+    { extensions: [".java", ".kt", ".kts", ".scala", ".groovy", ".gradle"], text: jvm },
+    { extensions: [".cs"], text: csharp },
+    { extensions: [".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh"], text: c },
+    { extensions: [".rb"], text: ruby },
+    { extensions: [".php"], text: php },
+    { extensions: [".swift"], text: swift },
+    { extensions: [".dart"], text: dart },
+    { extensions: [".ex", ".exs"], text: elixir },
+    { extensions: [".erl"], text: erlang },
+    { extensions: [".lua"], text: lua },
+    { extensions: [".r"], text: r },
+    { extensions: [".pl", ".pm"], text: perl },
+    { extensions: [".zig"], text: zig },
+    { extensions: [".nim"], text: nim },
+    { extensions: [".v"], text: v },
+    { extensions: [".clj", ".cljs"], text: clojure },
+    { extensions: [".sh", ".bash", ".zsh", ".ps1", ".psm1"], text: shell },
+  ];
+  return groups.flatMap(({ extensions, text }) =>
+    extensions.map(extension => ({ relPath: `family/sample${extension}`, text })));
+}
+
+function oversizedSourceText() {
+  const filler = "// padding line for the AST text size limit\n";
+  const count = Math.ceil((AST_LIMITS.MAX_TEXT_CHARS + 2048) / filler.length);
+  return "export function oversized() { return 1; }\n" + filler.repeat(count);
+}
+
+function edgeFullEntries() {
+  const unsafeChar = String.fromCodePoint(0x16EA0);
+  const unsafeText = [
+    "export function unsafePassage() {}",
+    `const text = "a${unsafeChar}${String.fromCodePoint(0x323B0)}${String.fromCharCode(0x088F)}b";`,
+    "",
+  ].join("\n");
+  const maskingText = [
+    "const fake = () => 1;",
+    'const quote = "function hiddenInString() {}";',
+    "class Widget {",
+    "  // function hiddenInComment() {}",
+    "  /* class HiddenClass { method() {} } */",
+    "  run(value) {",
+    "    const inner = `function hiddenInTemplate() {}`;",
+    "    return inner + value;",
+    "  }",
+    "}",
+    "export function visibleAfterMasking() { return 1; }",
+    "",
+  ].join("\n");
+  const manyWindowsText = Array.from({ length: 12300 }, (_, index) => `word${index + 1}`).join("\n");
+  return [
+    {
+      relPath: "edge/crlf.js",
+      text: "const value = 1;\r\nexport function alpha() {\r\n  return value;\r\n}\r\n",
+      parseAst: true,
+      lineSymbols: true,
+      passages: true,
+    },
+    {
+      relPath: "edge/crlf.rs",
+      text: "pub struct Row {\r\n    value: i32,\r\n}\r\npub fn read_row() -> i32 {\r\n    1\r\n}\r\n",
+      parseAst: false,
+      lineSymbols: true,
+      passages: true,
+    },
+    {
+      relPath: "edge/unicode-ast.js",
+      text: 'const emoji = "😀"; const bmp = "漢字"; export function afterUnicode() { return emoji + bmp; }\n',
+      parseAst: true,
+      lineSymbols: true,
+      passages: true,
+    },
+    {
+      relPath: "edge/unicode-lines.js",
+      text: "class Widget {\n  /*😀漢*/ runAfterComment() {}\n  /*café*/ afterCafe() {}\n}\n",
+      parseAst: false,
+      lineSymbols: true,
+      passages: true,
+    },
+    { relPath: "edge/masking.js", text: maskingText, parseAst: false, lineSymbols: true, passages: true },
+    { relPath: "edge/masking-ast.js", text: maskingText, parseAst: true, lineSymbols: true, passages: true },
+    { relPath: "edge/unsafe-text.js", text: unsafeText, parseAst: false, lineSymbols: true, passages: true },
+    {
+      relPath: `edge/unsafe-${unsafeChar}.txt`,
+      text: "plain passage text\n",
+      parseAst: false,
+      lineSymbols: false,
+      passages: true,
+    },
+    {
+      relPath: "edge/unsafe-lone.txt",
+      text: "lone surrogate \uD800 text\n",
+      parseAst: false,
+      lineSymbols: false,
+      passages: true,
+    },
+    { relPath: "edge/oversized.js", text: oversizedSourceText(), parseAst: true, lineSymbols: true, passages: true },
+    { relPath: "edge/script.ps1", text: syntheticPowerShellText(), parseAst: true, lineSymbols: true, passages: true },
+    {
+      relPath: "edge/line-symbols.ps1",
+      text: "function Get-Thing() { return 1 }\nfunction Write-Thing { }\n",
+      parseAst: false,
+      lineSymbols: true,
+      passages: true,
+    },
+    {
+      relPath: "edge/long-line.js",
+      text: `export const longLine = "${"alpha ".repeat(900)}NEEDLE ${"beta ".repeat(900)}";\n`,
+      parseAst: true,
+      lineSymbols: true,
+      passages: true,
+    },
+    { relPath: "edge/many-windows.txt", text: manyWindowsText, parseAst: false, lineSymbols: false, passages: true },
+    { relPath: "edge/empty-flags.js", text: "export function emptyFlags() {}\n", parseAst: false, lineSymbols: false, passages: false },
+    { relPath: "edge/line-symbols-only.rs", text: "pub fn onlyLineSymbols() {}\n", parseAst: false, lineSymbols: true, passages: false },
+    { relPath: "edge/passages-only.md", text: "# Passages only\n\nSome words here.\n", parseAst: false, lineSymbols: false, passages: true },
+  ];
+}
+
+test("analyzeBatchFull matches between native and pure JS for repository source files", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const entries = repositoryCombinedEntries();
+  const astEntries = entries.filter(entry => astLanguageForPath(entry.relPath));
+  const nonAstEntries = entries.filter(entry => entry.parseAst && !astLanguageForPath(entry.relPath));
+  const plainEntries = entries.filter(entry => !entry.parseAst);
+  assert.ok(astEntries.length > 100, `expected repository AST files, found ${astEntries.length}`);
+  assert.ok(nonAstEntries.length > 0, "expected non-AST language files");
+  assert.ok(plainEntries.length > 0, "expected plain text files");
+  const js = await withNative({ enabled: false }, async () => {
+    return { results: await runFullMode(entries) };
+  });
+  const native = await withNativeFull(addonPath, async () => ({ results: await runFullMode(entries) }));
+  assert.equal(native.batches, 1, "the native combined pass ran");
+  checkFullParity(native.results, js.results, null, entries);
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (astLanguageForPath(entry.relPath)) {
+      assert.ok(native.results[index].ast, `${entry.relPath} parsed AST`);
+    } else {
+      assert.equal(native.results[index].ast, null, `${entry.relPath} has no AST`);
+    }
+  }
+  assert.ok(
+    native.results.some((result, index) => nonAstEntries.includes(entries[index]) && result.symbols.length > 0),
+    "non-AST line symbols were extracted",
+  );
+  for (let index = 0; index < entries.length; index += 1) {
+    if (plainEntries.includes(entries[index])) {
+      assert.deepEqual(native.results[index].symbols, [], `${entries[index].relPath} has no symbols`);
+    }
+  }
+});
+
+test("analyzeBatchFull line symbols match extractSymbols for every symbol family extension", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const fixtures = symbolFamilyFixtures();
+  assert.ok(fixtures.length >= 50, `expected every symbol extension, found ${fixtures.length}`);
+  const entries = fixtures.map(({ relPath, text }) => ({
+    relPath,
+    text,
+    parseAst: false,
+    lineSymbols: true,
+    passages: true,
+  }));
+  for (const fixture of fixtures) {
+    assert.ok(
+      extractSymbols(fixture.relPath, fixture.text).length > 0,
+      `${fixture.relPath} extracts symbols`,
+    );
+  }
+  const js = await withNative({ enabled: false }, async () => {
+    const results = await runFullMode(entries);
+    return { results, references: fullReferences(entries, results) };
+  });
+  const native = await withNativeFull(addonPath, async () => ({ results: await runFullMode(entries) }));
+  assert.equal(native.batches, 1, "the native combined pass ran");
+  checkFullParity(native.results, js.results, js.references, entries);
+});
+
+test("analyzeBatchFull edge fixtures match pure JS, extractSymbols and passageTokensBatch", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const entries = edgeFullEntries();
+  const indexByPath = new Map(entries.map((entry, index) => [entry.relPath, index]));
+  const entryOf = relPath => entries[indexByPath.get(relPath)];
+  const js = await withNative({ enabled: false }, async () => {
+    const results = await runFullMode(entries);
+    return { results, references: fullReferences(entries, results) };
+  });
+  const native = await withNativeFull(addonPath, async () => ({ results: await runFullMode(entries) }));
+  assert.equal(native.batches, 1, "the native combined pass ran");
+  checkFullParity(native.results, js.results, js.references, entries);
+  const resultOf = (relPath, mode = native) => mode.results[indexByPath.get(relPath)];
+
+  const unicodeAst = resultOf("edge/unicode-ast.js");
+  const afterUnicode = unicodeAst.ast.symbols.find(symbol => symbol.name === "afterUnicode");
+  assert.equal(
+    afterUnicode?.column,
+    entryOf("edge/unicode-ast.js").text.indexOf("afterUnicode") + 1,
+    "AST symbol column uses UTF-16 code units",
+  );
+  const unicodeLines = resultOf("edge/unicode-lines.js");
+  assert.ok(unicodeLines.symbols.some(symbol => symbol.name === "runAfterComment"));
+  assert.ok(unicodeLines.symbols.some(symbol => symbol.name === "afterCafe"));
+
+  const masking = extractSymbols("edge/masking.js", entryOf("edge/masking.js").text);
+  const maskingNames = masking.map(symbol => symbol.name);
+  assert.ok(maskingNames.includes("Widget"));
+  assert.ok(maskingNames.includes("run"));
+  assert.ok(maskingNames.includes("visibleAfterMasking"));
+  for (const hidden of ["hiddenInString", "hiddenInComment", "HiddenClass", "hiddenInTemplate"]) {
+    assert.ok(!maskingNames.includes(hidden), `${hidden} is masked out`);
+  }
+
+  const oversized = resultOf("edge/oversized.js");
+  assert.equal(oversized.ast, null);
+  assert.ok(oversized.symbols.length > 0);
+  assert.equal(oversized.passages.limited, true);
+  assert.ok(entryOf("edge/oversized.js").text.length > AST_LIMITS.MAX_TEXT_CHARS);
+  assert.deepEqual(oversized.symbols, extractSymbols("edge/oversized.js", entryOf("edge/oversized.js").text));
+
+  const powerShellAst = resultOf("edge/script.ps1");
+  assert.ok(powerShellAst.ast);
+  assert.ok(powerShellAst.ast.symbols.some(symbol => symbol.name === "Write-Note"));
+  const powerShellLines = resultOf("edge/line-symbols.ps1");
+  assert.equal(powerShellLines.ast, null);
+  assert.deepEqual(powerShellLines.symbols, extractSymbols("edge/line-symbols.ps1", entryOf("edge/line-symbols.ps1").text));
+
+  const longLine = resultOf("edge/long-line.js");
+  assert.ok(longLine.ast && longLine.ast.chunks.length > 0);
+  assert.ok(longLine.ast.chunks.every(chunk => chunk.text.length <= AST_LIMITS.MAX_CHUNK_CHARS));
+
+  const manyWindows = resultOf("edge/many-windows.txt");
+  assert.equal(manyWindows.ast, null);
+  assert.equal(manyWindows.passages.length, 256);
+  assert.equal(manyWindows.passages.limited, true);
+
+  const emptyFlags = resultOf("edge/empty-flags.js");
+  assert.deepEqual(emptyFlags, { ast: null, symbols: [], passages: null });
+  const lineOnly = resultOf("edge/line-symbols-only.rs");
+  assert.equal(lineOnly.ast, null);
+  assert.equal(lineOnly.passages, null);
+  assert.ok(lineOnly.symbols.length > 0);
+  const passagesOnly = resultOf("edge/passages-only.md");
+  assert.equal(passagesOnly.ast, null);
+  assert.deepEqual(passagesOnly.symbols, []);
+  assert.ok(Array.isArray(passagesOnly.passages));
+  assert.equal(passagesOnly.passages.limited, false);
+});
+
+test("analyzeBatchFull limits passages when AST chunks exceed 256", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const text = Array.from({ length: 300 }, (_, index) => `export function fn${index}() { return ${index}; }\n`).join("\n");
+  const entries = [{ relPath: "many/functions.js", text, parseAst: true, lineSymbols: true, passages: true }];
+  const options = { maxChunksPerFile: 300 };
+  const js = await withNative({ enabled: false }, async () => {
+    const results = await runFullMode(entries, options);
+    return { results, references: fullReferences(entries, results) };
+  });
+  const native = await withNativeFull(addonPath, async () => ({ results: await runFullMode(entries, options) }));
+  assert.equal(native.batches, 1, "the native combined pass ran");
+  checkFullParity(native.results, js.results, js.references, entries);
+  assert.equal(native.results[0].ast.chunks.length, 300);
+  assert.equal(native.results[0].passages.length, 256);
+  assert.equal(native.results[0].passages.limited, true);
+});
+
+test("native combined results carry ast, line symbols and passages directly", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  await withNative({ enabled: true, addonPath }, async () => {
+    const addon = loadNativeSearch();
+    const direct = new addon.NativeAstIndex();
+    try {
+      const raw = await direct.analyzeBatchFull([
+        {
+          relPath: "direct/sample.js",
+          text: "export function directAlpha() { return 1; }\n",
+          parseAst: true,
+          lineSymbols: true,
+          passages: true,
+        },
+        {
+          relPath: "direct/sample.rs",
+          text: "pub fn directBeta() {}\n",
+          parseAst: false,
+          lineSymbols: true,
+          passages: false,
+        },
+        {
+          relPath: "direct/notes.md",
+          text: "# notes\n\nplain words\n",
+          parseAst: false,
+          lineSymbols: false,
+          passages: true,
+        },
+      ]);
+      assert.equal(Array.isArray(raw), true);
+      assert.equal(raw.length, 3);
+      assert.ok(raw[0].ast && Array.isArray(raw[0].ast.symbols));
+      assert.ok(raw[0].ast.symbols.some(symbol => symbol.name === "directAlpha"));
+      assert.ok(Array.isArray(raw[0].ast.chunks) && raw[0].ast.chunks.length > 0);
+      assert.equal(typeof raw[0].ast.relationsEncoded, "string");
+      assert.equal(Number.isInteger(raw[0].ast.relationCount), true);
+      assert.ok(raw[0].lineSymbols == null, "line symbols are skipped when the AST exists");
+      assert.ok(Array.isArray(raw[0].passages) && raw[0].passages.length > 0);
+      assert.equal(typeof raw[0].passagesLimited, "boolean");
+      assert.ok(raw[1].ast == null);
+      assert.ok(Array.isArray(raw[1].lineSymbols));
+      assert.ok(raw[1].lineSymbols.some(symbol => symbol.name === "directBeta"));
+      assert.ok(raw[1].passages == null);
+      assert.ok(raw[2].ast == null && raw[2].lineSymbols == null);
+      assert.ok(Array.isArray(raw[2].passages) && raw[2].passages.length > 0);
+      assert.equal(raw[2].passagesLimited, false);
+    } finally {
+      direct.close();
+    }
+  });
+});
+
+test("malformed or incomplete native batches fall back to JavaScript safely", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const entries = [
+    {
+      relPath: "fault/alpha.js",
+      text: "export function faultAlpha() { return 1; }\n",
+      parseAst: true,
+      lineSymbols: true,
+      passages: true,
+    },
+    {
+      relPath: "fault/beta.rs",
+      text: "pub fn faultBeta() {}\n",
+      parseAst: false,
+      lineSymbols: true,
+      passages: true,
+    },
+  ];
+  const reference = await withNative({ enabled: false }, async () => ({
+    full: await runFullMode(entries),
+    encoded: await runEncodedMode(entries),
+  }));
+  await withNative({ enabled: true, addonPath }, async () => {
+    const proto = loadNativeSearch().NativeAstIndex.prototype;
+    const originalFull = proto.analyzeBatchFull;
+    const originalEncoded = proto.analyzeBatchEncoded;
+    const fullFaults = [
+      () => entries.map(() => ({})),
+      () => entries.map(() => ({ ast: { symbols: [], chunks: [] }, lineSymbols: null, passages: null })),
+      () => entries.map(entry => ({
+        ast: null,
+        lineSymbols: entry.lineSymbols ? [null] : null,
+        passages: null,
+      })),
+      () => entries.map(entry => ({
+        ast: null,
+        lineSymbols: entry.lineSymbols ? [] : null,
+        passages: entry.passages ? [null] : null,
+        passagesLimited: false,
+      })),
+    ];
+    try {
+      for (const fault of fullFaults) {
+        proto.analyzeBatchFull = async () => fault();
+        const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+        try {
+          const results = await index.analyzeBatchFull(entries);
+          assert.equal(index._native, null, "malformed native results drop the addon handle");
+          checkFullParity(results, reference.full, null, entries);
+        } finally {
+          index.close();
+        }
+      }
+      const encodedFaults = [
+        () => entries.map(() => ({})),
+        () => entries.map(entry => entry.relPath.endsWith(".js")
+          ? { symbols: [], chunks: [], relationsEncoded: "{}" }
+          : null),
+      ];
+      for (const fault of encodedFaults) {
+        proto.analyzeBatchEncoded = async () => fault();
+        const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+        try {
+          const results = await index.analyzeBatchEncoded(entries);
+          assert.equal(index._native, null, "malformed encoded results drop the addon handle");
+          assert.deepEqual(results, reference.encoded);
+        } finally {
+          index.close();
+        }
+      }
+      proto.analyzeBatchEncoded = async () => entries.map(() => null);
+      const missed = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+      try {
+        const results = await missed.analyzeBatchEncoded(entries);
+        assert.equal(missed._native, null, "a supported-file native miss drops the addon handle");
+        assert.deepEqual(results, reference.encoded);
+      } finally {
+        missed.close();
+      }
+    } finally {
+      proto.analyzeBatchFull = originalFull;
+      proto.analyzeBatchEncoded = originalEncoded;
+    }
+  });
+});
+
+test("malformed single-file native results fall back to JavaScript safely", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const relPath = "fault/single.js";
+  const text = "export function faultSingle() { return 1; }\n";
+  const reference = await withNative({ enabled: false }, async () => {
+    const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+    try {
+      return await index.analyze(relPath, text);
+    } finally {
+      index.close();
+    }
+  });
+  await withNative({ enabled: true, addonPath }, async () => {
+    const proto = loadNativeSearch().NativeAstIndex.prototype;
+    const originalAnalyze = proto.analyze;
+    const faults = [
+      () => ({}),
+      () => ({ symbols: [], chunks: [], relations: [{}] }),
+      () => ({ symbols: [null], chunks: [], relations: [] }),
+      () => ({ symbols: [], chunks: [{}], relations: [] }),
+    ];
+    try {
+      for (const fault of faults) {
+        proto.analyze = () => fault();
+        const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+        try {
+          const result = await index.analyze(relPath, text);
+          assert.equal(index._native, null, "malformed single-file results drop the addon handle");
+          assert.deepEqual(result, reference);
+        } finally {
+          index.close();
+        }
+      }
+    } finally {
+      proto.analyze = originalAnalyze;
+    }
+  });
+});
+
+test("JavaScript batch fallback rejects when the index closes during an await", async () => {
+  const entries = [{ relPath: "fallback/script.ps1", text: "function Get-Thing { return 1 }\n" }];
+  await withNative({ enabled: false }, async () => {
+    for (const method of ["analyzeBatch", "analyzeBatchEncoded"]) {
+      const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+      const pending = index[method](entries);
+      await Promise.resolve();
+      index.close();
+      await assert.rejects(pending, /AstIndex is closed\./);
+    }
+  });
+});
+
+test("analyzeBatchFull closed during parsing rejects cleanly without hanging", { timeout: 30000 }, async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const block = Array.from({ length: 6000 }, (_, index) =>
+    `export function generated${index}(value) {\n  return value + ${index};\n}\n`).join("\n");
+  const entries = Array.from({ length: 3 }, (_, index) => ({
+    relPath: `large${index}.js`,
+    text: block,
+    parseAst: true,
+    lineSymbols: true,
+    passages: true,
+  }));
+  await withNative({ enabled: true, addonPath }, async () => {
+    const proto = loadNativeSearch()?.NativeAstIndex?.prototype;
+    assert.equal(typeof proto?.analyzeBatchFull, "function", "the loaded addon exports analyzeBatchFull");
+    const original = proto.analyzeBatchFull;
+    let calls = 0;
+    proto.analyzeBatchFull = function (...args) {
+      calls += 1;
+      return original.apply(this, args);
+    };
+    const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
+    try {
+      const pending = index.analyzeBatchFull(entries);
+      await new Promise(resolve => setImmediate(resolve));
+      index.close();
+      let timer = null;
+      const outcome = await Promise.race([
+        pending.then(
+          () => ({ status: "resolved" }),
+          error => ({ status: "rejected", error }),
+        ),
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve({ status: "timeout" }), 20000);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      assert.equal(calls, 1, "the native combined pass started before close");
+      assert.equal(outcome.status, "rejected", "analyzeBatchFull rejected after close");
+      assert.equal(outcome.error?.message, "AstIndex is closed.");
+    } finally {
+      index.close();
+      proto.analyzeBatchFull = original;
+    }
+  });
+});
+
+test("stored analysis rows match between the native addon and pure JavaScript", async (t) => {
+  const addonPath = skipWithoutAddon(t);
+  if (!addonPath) return;
+  const base = tempDir(t, "hub-native-analysis-rows-");
+  const project = path.join(base, "project");
+  for (const entry of relationEdgeEntries()) {
+    writeFixture(project, entry.relPath, entry.text);
+  }
+  writeFixture(project, "edge/line-symbols.rs", "pub fn storedLineSymbol() {}\n");
+  for (const relPath of ["src/ast-index.js", "src/search-store.js", "src/native-files.js"]) {
+    writeFixture(project, relPath, fs.readFileSync(path.join(HUB_ROOT, ...relPath.split("/")), "utf8"));
+  }
+  const readTables = async stateBase => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(indexDatabasePath(project, { stateBase }), { readOnly: true });
+    try {
+      return {
+        files: db.prepare(`
+          SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino, symbols_state, embed_state, embed_model, truncated
+          FROM files ORDER BY rel_path
+        `).all(),
+        symbols: db.prepare(`
+          SELECT rel_path, name, kind, line, column, end_line, container
+          FROM symbols ORDER BY rel_path, line, column, kind, name, end_line, container
+        `).all(),
+        analysis: db.prepare("SELECT rel_path, symbols, relations, parsed FROM analysis ORDER BY rel_path").all(),
+        passages: db.prepare("SELECT id, rel_path, first_line, last_line FROM passages ORDER BY id").all(),
+        terms: db.prepare("SELECT rowid FROM terms ORDER BY rowid").all(),
+      };
+    } finally {
+      db.close();
+    }
+  };
+  const build = async () => {
+    const stateBase = tempDir(t, "hub-native-analysis-state-");
+    const manager = createProjectIndex({
+      root: base,
+      stateBase,
+      staleMs: 60000,
+      now: () => 1000,
+    });
+    try {
+      const activated = await manager.activate("project", { embeddings: false });
+      assert.equal(activated.error, undefined, activated.error);
+    } finally {
+      await manager.close();
+    }
+    return { tables: await readTables(stateBase) };
+  };
+  const { tables: jsTables } = await withNative({ enabled: false }, build);
+  const { tables: nativeTables, batches } = await withNativeFull(addonPath, build);
+  assert.ok(batches > 0, "the index used the native combined analysis pass");
+  assert.deepEqual(nativeTables, jsTables);
+  assert.ok(nativeTables.files.some(row => row.rel_path === "edge/relations.js"));
+  assert.ok(nativeTables.analysis.some(row => row.rel_path === "edge/relations.js"));
+  const lineSymbolRow = nativeTables.analysis.find(row => row.rel_path === "edge/line-symbols.rs");
+  assert.ok(lineSymbolRow);
+  assert.ok(JSON.parse(lineSymbolRow.symbols).some(symbol => symbol.name === "storedLineSymbol"));
+  assert.ok(nativeTables.analysis.every(row => typeof row.relations === "string" && row.relations.startsWith('{"strings":')));
+  assert.ok(nativeTables.passages.length > 0 && nativeTables.terms.length > 0);
 });

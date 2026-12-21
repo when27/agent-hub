@@ -71,6 +71,7 @@ Environment variables:
 | `AGENT_HUB_WINDOW_BROWSER` | you, tests | Full path of the browser to use for the Harness Hub window instead of the one the hub finds. It must accept Chromium's options |
 | `AGENT_HUB_NATIVE` | you, tests | `0` turns the [native files](development.md#native-files) off: the hub searches with JavaScript, opens the Harness Hub window in a browser, and the installer does not download them. In tests, `1` makes the tests of the search addon fail instead of skip when it is missing |
 | `AGENT_HUB_NATIVE_SEARCH`, `AGENT_HUB_NATIVE_UI` | you, tests | Full path of the search addon or window program to use instead of the installed one |
+| `WGPU_BACKEND` | you | Graphics interface of the native window, for example `vulkan`, `dx12`, `metal` or `gl`. Without it the window on Windows tries Vulkan, then Direct3D 12, then OpenGL |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
 | `AGENT_HUB_NODE_ARCHIVE` | you, launchers | Path to a local copy of the official Node.js archive for offline installation. The same SHA-256 check applies |
 | `AGENT_HUB_PAYLOAD_ARCHIVE` | you, `install.ps1` | Path to a local copy of `AgentHub-Windows.tar.gz` from the same release, for offline installation with PowerShell. The same SHA-256 check applies |

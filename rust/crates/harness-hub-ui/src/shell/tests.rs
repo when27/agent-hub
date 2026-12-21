@@ -2151,24 +2151,43 @@ fn switching_helpers_resets_the_inspector_scroll_to_the_bottom() {
 #[test]
 fn graphics_options_save_memory() {
     use eframe::{egui_wgpu::WgpuSetup, wgpu};
-    let WgpuSetup::CreateNew(setup) = super::graphics_options().wgpu_setup else {
+    let WgpuSetup::CreateNew(setup) =
+        super::graphics_options(Some(wgpu::Backends::DX12)).wgpu_setup
+    else {
         panic!("eframe must create the graphics device itself");
     };
     if wgpu::PowerPreference::from_env().is_none() {
         assert_eq!(setup.power_preference, wgpu::PowerPreference::LowPower);
     }
-    if cfg!(windows) && wgpu::Backends::from_env().is_none() {
-        let backends = setup.instance_descriptor.backends;
-        assert!(backends.contains(wgpu::Backends::DX12));
-        assert!(
-            backends.contains(wgpu::Backends::GL),
-            "a computer without DirectX 12 needs a fallback"
+    assert_eq!(
+        setup.instance_descriptor.backends,
+        wgpu::Backends::DX12,
+        "two backends at once double the memory use"
+    );
+}
+
+#[test]
+fn windows_tries_one_backend_after_another() {
+    use eframe::wgpu::Backends;
+    let attempts = super::backend_attempts(false);
+    if cfg!(windows) {
+        assert_eq!(
+            attempts,
+            vec![
+                Some(Backends::VULKAN),
+                Some(Backends::DX12),
+                Some(Backends::GL)
+            ],
+            "fastest first, and a computer without Vulkan or DirectX 12 still gets a window"
         );
-        assert!(
-            !backends.contains(wgpu::Backends::VULKAN),
-            "Vulkan doubles the memory use"
-        );
+    } else {
+        assert_eq!(attempts, vec![None]);
     }
+    assert_eq!(
+        super::backend_attempts(true),
+        vec![None],
+        "WGPU_BACKEND keeps eframe's own choice"
+    );
 }
 
 #[test]

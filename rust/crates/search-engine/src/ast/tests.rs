@@ -1751,3 +1751,61 @@ fn analyze_batch_matches_sequential_with_cache_evictions_and_oversized_items() {
     ];
     assert_batch_matches_sequential(&limits, &preload, &batch, &follow_up);
 }
+
+fn relation(
+    kind: &str,
+    target: &str,
+    via: Option<&str>,
+    caller: Option<&str>,
+    line: u32,
+    column: u32,
+) -> AstRelation {
+    AstRelation {
+        kind: kind.to_string(),
+        target: target.to_string(),
+        via: via.map(str::to_string),
+        caller: caller.map(str::to_string),
+        line,
+        column,
+    }
+}
+
+#[test]
+fn encoded_relations_match_javascript_interning_validation_and_duplicates() {
+    assert_eq!(
+        encode_relations_json(&[]),
+        r#"{"strings":[],"tuples":[],"width":6}"#
+    );
+
+    let relations = [
+        relation("import", "./a", None, None, 1, 1),
+        relation("call", "f", Some("f"), Some("f"), 2, 3),
+        relation("call", "x", Some(""), Some(""), 2, 4),
+        relation("", "skipped-empty-kind", None, None, 1, 1),
+        relation("call", "", None, None, 1, 1),
+        relation("core", "line-zero", None, None, 0, 1),
+        relation("core", "column-zero", None, None, 1, 0),
+        relation("reference", "café😀", None, Some("叫"), 3, 4),
+        relation("import", "./a", None, Some("f"), 4, 1),
+    ];
+    assert_eq!(
+        encode_relations_json(&relations),
+        r#"{"strings":["import","./a","f","call","","x","叫","reference","café😀"],"tuples":[0,1,-1,1,1,-1,3,2,2,2,3,2,3,5,-1,2,4,4,7,8,6,3,4,-1,0,1,2,4,1,-1],"width":6}"#
+    );
+}
+
+#[test]
+fn encoded_relations_escape_json_strings_like_json_stringify() {
+    let relations = [relation(
+        "call",
+        "a\"b\\c\n\t\u{0001}😀",
+        Some("v\"x"),
+        None,
+        1,
+        1,
+    )];
+    assert_eq!(
+        encode_relations_json(&relations),
+        r#"{"strings":["v\"x","call","a\"b\\c\n\t\u0001😀"],"tuples":[1,2,-1,1,1,0],"width":6}"#
+    );
+}

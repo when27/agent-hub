@@ -193,6 +193,8 @@ export function createWindowServer({
   const lastMtimeByKey = new Map();
   let openCode = null;
   let openCodeExpiresAt = 0;
+  let windowsOpened = 0;
+  const newestWrites = new Map();
   let checkTimer = null;
   let exiting = false;
   let closeSent = false;
@@ -781,11 +783,28 @@ export function createWindowServer({
       }
       openCode = null;
       openCodeExpiresAt = 0;
+      windowsOpened += 1;
       try { onOpenUsed?.(); } catch { /* the page still loads */ }
       return sendPage(res, 200, loadedPages.index, "text/html; charset=utf-8", {
         "Set-Cookie": `ah_view=${viewToken}; HttpOnly; SameSite=Strict; Path=/`,
+        "X-Hub-Window": String(windowsOpened),
       });
     });
+  }
+
+  // The native window numbers its settings and bounds writes "<window>-<write>", where <window> is
+  // the X-Hub-Window number /open gave it. When it closes it sends its last writes at once, so an
+  // older one can arrive second: it is skipped. The page sends no number and is always applied.
+  function writeNumber(req) {
+    const header = req.headers["x-hub-write"];
+    if (header === undefined) return null;
+    const match = /^(\d{1,15})-(\d{1,15})$/.exec(header);
+    return match ? [Number(match[1]), Number(match[2])] : undefined;
+  }
+
+  function isOlderWrite(route, number) {
+    const newest = newestWrites.get(route);
+    return Boolean(number && newest && (number[0] < newest[0] || (number[0] === newest[0] && number[1] <= newest[1])));
   }
 
   function cookieOk(req) {
@@ -1033,6 +1052,10 @@ export function createWindowServer({
       if (!isPlainObject(b) || !["x", "y", "w", "h"].every((key) => typeof b[key] === "number" && Number.isFinite(b[key]))) {
         return reply(res, 400);
       }
+      const number = writeNumber(req);
+      if (number === undefined) return reply(res, 400);
+      if (isOlderWrite("window", number)) return json(res, 200, { ok: true });
+      if (number) newestWrites.set("window", number);
       bounds = { x: b.x, y: b.y, w: b.w, h: b.h };
       try { onBounds?.(bounds); } catch { /* the page keeps working */ }
       return json(res, 200, { ok: true });
@@ -1051,12 +1074,16 @@ export function createWindowServer({
       try { body = JSON.parse(text); } catch { return reply(res, 400); }
       const invalid = settingsError(body);
       if (invalid) return json(res, 400, { error: invalid });
+      const number = writeNumber(req);
+      if (number === undefined) return json(res, 400, { error: "Invalid write number." });
+      if (isOlderWrite("settings", number)) return json(res, 200, { ok: true, settings, settingsRev });
       let next;
       try {
         next = saveSettings(stateDir, body);
       } catch (err) {
         return json(res, 400, { error: err?.message || "Could not save settings." });
       }
+      if (number) newestWrites.set("settings", number);
       const previous = settings;
       settings = next;
       settingsRev += 1;

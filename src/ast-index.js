@@ -5,9 +5,15 @@
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
-import { SYMBOL_LIMITS } from "./symbols.js";
+import { SYMBOL_LIMITS, extractSymbols } from "./symbols.js";
 import { extractPowerShell } from "./powershell.js";
 import { loadNativeSearch } from "./native-search.js";
+import {
+  canUseNativePassageTokens,
+  encodeRelations,
+  passageTokens,
+  passageTokensBatch,
+} from "./search-store.js";
 
 export const AST_LIMITS = Object.freeze({
   MAX_CACHED_TREES: 32,
@@ -133,38 +139,124 @@ function isNativeDisabled() {
   return String(process.env.AGENT_HUB_NATIVE ?? "") === "0";
 }
 
-function normalizeAstResult(result) {
+// N-API omits unset symbolName fields. Copy only when a chunk needs an explicit null.
+function normalizeNativeChunks(chunks) {
+  if (!Array.isArray(chunks)) return [];
+  let clean = null;
+  for (let index = 0; index < chunks.length; index += 1) {
+    const chunk = chunks[index];
+    if (!chunk || chunk.symbolName !== undefined) continue;
+    clean ??= chunks.slice();
+    clean[index] = {
+      startLine: chunk.startLine,
+      endLine: chunk.endLine,
+      symbolName: null,
+      text: chunk.text,
+    };
+  }
+  return clean ?? chunks;
+}
+
+function normalizeNativeAstResult(result, encoded = false) {
   if (!result || typeof result !== "object") return null;
-  const symbols = (Array.isArray(result.symbols) ? result.symbols : []).map(symbol => {
-    const clean = {
-      name: symbol?.name,
-      kind: symbol?.kind,
-      line: symbol?.line,
-      column: symbol?.column,
-      startLine: symbol?.startLine,
-      endLine: symbol?.endLine,
-    };
-    if (symbol?.container !== undefined && symbol?.container !== null) clean.container = symbol.container;
-    return clean;
-  });
-  const chunks = (Array.isArray(result.chunks) ? result.chunks : []).map(chunk => ({
-    startLine: chunk?.startLine,
-    endLine: chunk?.endLine,
-    symbolName: chunk?.symbolName ?? null,
-    text: chunk?.text,
-  }));
-  const relations = (Array.isArray(result.relations) ? result.relations : []).map(relation => {
-    const clean = {
-      kind: relation?.kind,
-      target: relation?.target,
-    };
-    if (relation?.via !== undefined && relation?.via !== null) clean.via = relation.via;
-    if (relation?.caller !== undefined && relation?.caller !== null) clean.caller = relation.caller;
-    clean.line = relation?.line;
-    clean.column = relation?.column;
-    return clean;
-  });
-  return { symbols, chunks, relations };
+  const symbols = Array.isArray(result.symbols) ? result.symbols : [];
+  const chunks = normalizeNativeChunks(result.chunks);
+  if (!encoded) {
+    return { symbols, chunks, relations: Array.isArray(result.relations) ? result.relations : [] };
+  }
+  return {
+    symbols,
+    chunks,
+    relationsEncoded: typeof result.relationsEncoded === "string"
+      ? result.relationsEncoded
+      : JSON.stringify(encodeRelations([])),
+    relationCount: Number.isInteger(result.relationCount) ? result.relationCount : 0,
+  };
+}
+
+function encodeAstResult(result) {
+  if (!result) return null;
+  const { symbols, chunks, relations } = result;
+  return { symbols, chunks, relationsEncoded: JSON.stringify(encodeRelations(relations)), relationCount: relations.length };
+}
+
+function hasSymbolFields(symbol) {
+  return Boolean(symbol && typeof symbol === "object" &&
+    typeof symbol.name === "string" && typeof symbol.kind === "string" &&
+    Number.isInteger(symbol.line) && Number.isInteger(symbol.column) &&
+    (symbol.container == null || typeof symbol.container === "string"));
+}
+
+function isNativeSymbol(symbol) {
+  return hasSymbolFields(symbol) && Number.isInteger(symbol.startLine) && Number.isInteger(symbol.endLine);
+}
+
+function isNativeChunk(chunk) {
+  return Boolean(chunk && typeof chunk === "object" &&
+    Number.isInteger(chunk.startLine) && Number.isInteger(chunk.endLine) &&
+    typeof chunk.text === "string" &&
+    (chunk.symbolName == null || typeof chunk.symbolName === "string"));
+}
+
+function isNativeRelation(relation) {
+  return Boolean(relation && typeof relation === "object" &&
+    typeof relation.kind === "string" && typeof relation.target === "string" &&
+    Number.isInteger(relation.line) && Number.isInteger(relation.column) &&
+    (relation.via == null || typeof relation.via === "string") &&
+    (relation.caller == null || typeof relation.caller === "string"));
+}
+
+function isNativeAstResult(value, encoded) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!Array.isArray(value.symbols) || !value.symbols.every(isNativeSymbol)) return false;
+  if (!Array.isArray(value.chunks) || !value.chunks.every(isNativeChunk)) return false;
+  if (encoded) {
+    return typeof value.relationsEncoded === "string" &&
+      Number.isInteger(value.relationCount) && value.relationCount >= 0;
+  }
+  return Array.isArray(value.relations) && value.relations.every(isNativeRelation);
+}
+
+function isNativeLineSymbol(symbol) {
+  return hasSymbolFields(symbol) && (symbol.endLine == null || Number.isInteger(symbol.endLine));
+}
+
+function isNativePassage(passage) {
+  return Boolean(passage && typeof passage === "object" &&
+    Number.isInteger(passage.startLine) && Number.isInteger(passage.endLine) &&
+    typeof passage.words === "string");
+}
+
+function isNativeFullResult(value, item, limits) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const hasAst = value.ast != null;
+  if (!item.parseAst && hasAst) return false;
+  if (hasAst && !isNativeAstResult(value.ast, true)) return false;
+  if (!hasAst && item.parseAst && missesSupportedAst(item, limits)) return false;
+  if (!hasAst && item.lineSymbols &&
+      (!Array.isArray(value.lineSymbols) || !value.lineSymbols.every(isNativeLineSymbol))) return false;
+  if (item.passages) {
+    if (!Array.isArray(value.passages) || !value.passages.every(isNativePassage)) return false;
+    if (typeof value.passagesLimited !== "boolean") return false;
+  }
+  return true;
+}
+
+function missesSupportedAst(entry, limits) {
+  return astLanguageForPath(entry?.relPath) !== null &&
+    String(entry?.text ?? "").length <= limits.MAX_TEXT_CHARS;
+}
+
+function normalizeLineSymbol(symbol) {
+  const normalized = {
+    name: symbol.name,
+    kind: symbol.kind,
+    line: symbol.line,
+    column: symbol.column,
+  };
+  if (typeof symbol.container === "string" && symbol.container) normalized.container = symbol.container;
+  if (Number.isInteger(symbol.endLine) && symbol.endLine >= symbol.line) normalized.endLine = symbol.endLine;
+  return normalized;
 }
 
 function cleanName(value, maxLength = AST_LIMITS.MAX_NAME_LENGTH) {
@@ -1096,61 +1188,175 @@ export class AstIndex {
     const key = typeof relPath === "string" ? relPath : String(relPath ?? "");
     const languageId = astLanguageForPath(key);
     const source = typeof text === "string" ? text : String(text ?? "");
-    const task = () => this.analyzeLocked(key, source, languageId);
+    return this.enqueue(() => this.analyzeLocked(key, source, languageId));
+  }
+
+  enqueue(task) {
     const run = this.queue.then(task, task);
     this.queue = run.then(() => undefined, () => undefined);
     return run;
   }
 
   analyzeBatch(entries) {
-    if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
-    const list = Array.isArray(entries) ? entries : [];
-    const task = () => this.analyzeBatchLocked(list);
-    const run = this.queue.then(task, task);
-    this.queue = run.then(() => undefined, () => undefined);
-    return run;
+    return this.queueBatch(entries, false);
   }
 
-  async analyzeBatchLocked(entries) {
+  analyzeBatchEncoded(entries) {
+    return this.queueBatch(entries, true);
+  }
+
+  queueBatch(entries, encoded) {
+    if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
+    const list = Array.isArray(entries) ? entries : [];
+    return this.enqueue(() => this.analyzeBatchLocked(list, encoded));
+  }
+
+  async analyzeBatchLocked(entries, encoded = false) {
     if (this.closed) throw new Error("AstIndex is closed.");
     if (entries.length === 0) return [];
-    if (this._native && !isNativeDisabled() && typeof this._native.analyzeBatch === "function") {
-      let rawResults = null;
+    const method = encoded ? "analyzeBatchEncoded" : "analyzeBatch";
+    if (this._native && !isNativeDisabled() && typeof this._native[method] === "function") {
+      let raw = null;
       try {
-        rawResults = this._native.analyzeBatch(
-          entries.map(entry => ({
-            relPath: String(entry?.relPath ?? ""),
-            text: String(entry?.text ?? ""),
-          }))
-        );
+        raw = await this._native[method](entries.map(entry => ({
+          relPath: String(entry?.relPath ?? ""),
+          text: String(entry?.text ?? ""),
+        })));
       } catch {
-        this.dropNative();
-        rawResults = null;
+        raw = null;
       }
-      if (Array.isArray(rawResults) && rawResults.length === entries.length) {
+      if (this.closed) throw new Error("AstIndex is closed.");
+      const valid = Array.isArray(raw) && raw.length === entries.length &&
+        raw.every((value, index) => value === null
+          ? !missesSupportedAst(entries[index], this.limits)
+          : isNativeAstResult(value, encoded));
+      if (valid) {
         this._nativeUsed = true;
-        const results = [];
-        for (let index = 0; index < entries.length; index += 1) {
-          const entry = entries[index];
-          const key = typeof entry?.relPath === "string" ? entry.relPath : String(entry?.relPath ?? "");
-          const source = typeof entry?.text === "string" ? entry.text : String(entry?.text ?? "");
-          const languageId = astLanguageForPath(key);
-          const raw = rawResults[index];
-          if (raw === null && languageId !== null && source.length <= this.limits.MAX_TEXT_CHARS) {
-            results.push(await this.analyzeLockedJs(key, source, languageId));
-          } else {
-            results.push(normalizeAstResult(raw));
-          }
-        }
-        return results;
+        return raw.map(value => normalizeNativeAstResult(value, encoded));
       }
-      if (rawResults !== null) this.dropNative();
+      this.dropNative();
     }
+
     const results = [];
     for (const entry of entries) {
-      const key = typeof entry?.relPath === "string" ? entry.relPath : String(entry?.relPath ?? "");
-      const source = typeof entry?.text === "string" ? entry.text : String(entry?.text ?? "");
-      results.push(await this.analyzeLocked(key, source, astLanguageForPath(key)));
+      const key = String(entry?.relPath ?? "");
+      const source = String(entry?.text ?? "");
+      const result = await this.analyzeLocked(key, source, astLanguageForPath(key));
+      if (this.closed) throw new Error("AstIndex is closed.");
+      results.push(encoded ? encodeAstResult(result) : result);
+    }
+    return results;
+  }
+
+  analyzeBatchFull(entries) {
+    if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
+    const list = Array.isArray(entries) ? entries : [];
+    return this.enqueue(() => this.analyzeBatchFullLocked(list));
+  }
+
+  async analyzeBatchFullLocked(entries) {
+    if (this.closed) throw new Error("AstIndex is closed.");
+    if (entries.length === 0) return [];
+    const items = entries.map(entry => ({
+      relPath: String(entry?.relPath ?? ""),
+      text: String(entry?.text ?? ""),
+      parseAst: entry?.parseAst === true,
+      lineSymbols: entry?.lineSymbols === true,
+      passages: entry?.passages === true,
+    }));
+
+    let nativeResults = null;
+    let nativeItems = items;
+    if (this._native && !isNativeDisabled() && typeof this._native.analyzeBatchFull === "function") {
+      // Keep the original request for JS fallback. Only unsafe FTS inputs need a copy.
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item.passages || canUseNativePassageTokens(item.relPath, item.text)) continue;
+        if (nativeItems === items) nativeItems = items.slice();
+        nativeItems[i] = { ...item, passages: false };
+      }
+      let raw = null;
+      try {
+        raw = await this._native.analyzeBatchFull(nativeItems);
+      } catch {
+        raw = null;
+      }
+      if (this.closed) throw new Error("AstIndex is closed.");
+      const valid = Array.isArray(raw) && raw.length === entries.length &&
+        raw.every((value, index) => isNativeFullResult(value, nativeItems[index], this.limits));
+      if (valid) {
+        this._nativeUsed = true;
+        nativeResults = raw;
+      } else {
+        this.dropNative();
+      }
+    }
+
+    if (nativeResults) {
+      const results = new Array(entries.length);
+      for (let i = 0; i < entries.length; i += 1) {
+        const item = items[i];
+        const entryResult = nativeResults[i];
+        const ast = item.parseAst ? normalizeNativeAstResult(entryResult.ast, true) : null;
+        let symbols;
+        if (ast) {
+          symbols = ast.symbols;
+        } else if (!item.lineSymbols) {
+          symbols = [];
+        } else {
+          symbols = entryResult.lineSymbols.map(normalizeLineSymbol);
+        }
+        let passages = null;
+        if (item.passages) {
+          if (nativeItems[i].passages) {
+            passages = entryResult.passages.map(passage => ({
+              startLine: passage.startLine,
+              endLine: passage.endLine,
+              words: passage.words,
+            }));
+            passages.limited = entryResult.passagesLimited;
+          } else {
+            passages = passageTokens(item.relPath, item.text, ast?.chunks);
+            if (!Array.isArray(passages)) passages = [];
+            if (typeof passages.limited !== "boolean") passages.limited = false;
+          }
+        }
+        results[i] = { ast, symbols, passages };
+      }
+      return results;
+    }
+
+    const astEntries = items.filter(item => item.parseAst);
+    const astResults = astEntries.length > 0 ? await this.analyzeBatchLocked(astEntries, true) : [];
+    if (this.closed) throw new Error("AstIndex is closed.");
+    let astIndex = 0;
+    const results = new Array(entries.length);
+    const passageIndices = [];
+    const passageInputs = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const item = items[i];
+      const ast = item.parseAst ? (astResults[astIndex++] ?? null) : null;
+      let symbols;
+      if (ast) symbols = ast.symbols;
+      else if (item.lineSymbols) symbols = extractSymbols(item.relPath, item.text);
+      else symbols = [];
+      results[i] = { ast, symbols, passages: null };
+      if (item.passages) {
+        passageIndices.push(i);
+        passageInputs.push({
+          name: item.relPath,
+          text: item.text,
+          sections: ast?.chunks,
+        });
+      }
+    }
+    if (passageInputs.length > 0) {
+      const passageResults = passageTokensBatch(passageInputs);
+      for (let i = 0; i < passageIndices.length; i += 1) {
+        const passages = passageResults[i] ?? [];
+        if (typeof passages.limited !== "boolean") passages.limited = false;
+        results[passageIndices[i]].passages = passages;
+      }
     }
     return results;
   }
@@ -1227,9 +1433,10 @@ export class AstIndex {
         this.dropNative();
       }
       if (raw !== undefined) {
-        if (raw !== null || languageId === null || source.length > this.limits.MAX_TEXT_CHARS) {
+        if (isNativeAstResult(raw, false) ||
+            (raw === null && (languageId === null || source.length > this.limits.MAX_TEXT_CHARS))) {
           this._nativeUsed = true;
-          return normalizeAstResult(raw);
+          return normalizeNativeAstResult(raw);
         }
         this.dropNative();
       }

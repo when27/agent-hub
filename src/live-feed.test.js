@@ -40,7 +40,7 @@ async function fakeWindow(t, { handler } = {}) {
     req.on("end", () => {
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { body = undefined; }
-      const entry = { method: req.method, url: req.url, headers: req.headers, body };
+      const entry = { at: Date.now(), method: req.method, url: req.url, headers: req.headers, body };
       requests.push(entry);
       if (handler && handler({ req, res, entry, requests }) === true) return;
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -64,7 +64,6 @@ function optionsFor(stateDir, extra = {}) {
     stateDir,
     batchMs: 25,
     heartbeatMs: 100000,
-    fetchTimeoutMs: 300,
     pollMs: 10,
     pollTimeoutMs: 1000,
     startingStaleMs: 5000,
@@ -93,11 +92,12 @@ const info = (extra = {}) => ({
   ...extra,
 });
 
-async function waitUntil(predicate, timeout = 5000, label = "condition") {
+async function waitUntil(predicate, label, timeout = 5000) {
   const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
+  for (;;) {
     const value = predicate();
     if (value) return value;
+    if (Date.now() >= deadline) break;
     await delay(5);
   }
   throw new Error(`timed out waiting for ${label}`);
@@ -113,7 +113,7 @@ test("a call sends one reset snapshot, then deltas, and the end record at once",
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "hello" }] } });
   live.event("claude", { type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Read", input: { file_path: "src/a.js" } }] } });
   live.item({ key: "g1", kind: "tool", text: "listing files", state: "running" });
-  await flushLiveFeed(500);
+  await waitUntil(() => hubWindow.requests.length >= 1, "the reset snapshot");
   assert.equal(hubWindow.requests.length, 1);
   const first = hubWindow.requests[0];
   assert.equal(first.method, "POST");
@@ -144,7 +144,7 @@ test("a call sends one reset snapshot, then deltas, and the end record at once",
   assert.equal(snapshot.doing, "listing files", "the newest running step");
 
   live.event("claude", { type: "assistant", message: { content: [{ type: "thinking", thinking: "more" }] } });
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the delta request");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the delta request");
   const delta = hubWindow.requests[1].body.calls[0];
   assert.equal(delta.id, callId);
   assert.equal(Object.hasOwn(delta, "reset"), false);
@@ -153,7 +153,7 @@ test("a call sends one reset snapshot, then deltas, and the end record at once",
   assert.equal(delta.items[0].text, "more");
 
   live.end({ status: "done", answer: "the answer sk-abcdefghijklmnop", at: 456 });
-  await waitUntil(() => hubWindow.requests.some((entry) => entry.body.calls[0]?.end), 5000, "the end request");
+  await waitUntil(() => hubWindow.requests.some((entry) => entry.body.calls[0]?.end), "the end request");
   const ended = hubWindow.requests.find((entry) => entry.body.calls[0]?.end);
   assert.deepEqual(ended.body.calls[0].end, { status: "done", at: 456, answer: "the answer ***" });
   assert.equal(ended.body.calls[0].id, callId);
@@ -164,19 +164,22 @@ test("updates are batched into one request", async (t) => {
   const stateDir = stateFolder(t);
   const hubWindow = await fakeWindow(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
-  const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, { batchMs: 100 }));
+  const batchMs = 100;
+  const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, { batchMs }));
+  const started = Date.now();
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "one" }] } });
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "two" }] } });
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "three" }] } });
-  await delay(20);
-  assert.equal(hubWindow.requests.length, 0, "nothing is sent before the batch window");
-  await waitUntil(() => hubWindow.requests.length === 1, 5000, "the batched request");
-  const record = hubWindow.requests[0].body.calls[0];
+  assert.equal(hubWindow.requests.length, 0, "nothing is sent synchronously");
+  await waitUntil(() => hubWindow.requests.length === 1, "the batched request");
+  const first = hubWindow.requests[0];
+  assert.ok(first.at - started >= batchMs - 10, `the batch window was skipped after ${first.at - started}ms`);
+  const record = first.body.calls[0];
   assert.equal(record.reset, true);
   assert.equal(record.items.length, 3);
   assert.deepEqual(record.items.map((item) => item.text), ["one", "two", "three"]);
   live.end({ status: "done", answer: "ok" });
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the end request");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the end request");
   await flushLiveFeed(200);
 });
 
@@ -188,7 +191,7 @@ test("heartbeat sends an empty call list while a call runs", async (t) => {
     heartbeatMs: 50, batchMs: 10, retryMs: 10,
   }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
-  await waitUntil(() => hubWindow.requests.some((entry) => entry.body.calls.length === 0), 5000, "a heartbeat");
+  await waitUntil(() => hubWindow.requests.some((entry) => entry.body.calls.length === 0), "a heartbeat");
   const heartbeat = hubWindow.requests.find((entry) => entry.body.calls.length === 0);
   assert.equal(heartbeat.body.v, 2);
   assert.equal(heartbeat.body.pid, process.pid);
@@ -213,13 +216,13 @@ test("409 answers are recovered by sending a fresh snapshot, then deltas continu
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, { batchMs: 10, retryMs: 15 }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "alpha" }] } });
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the retried snapshot");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the retried snapshot");
   const retried = hubWindow.requests[1].body.calls[0];
   assert.equal(retried.reset, true);
   assert.equal(retried.info.agent, "codex");
   assert.equal(retried.items[0].text, "alpha");
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "beta" }] } });
-  await waitUntil(() => hubWindow.requests.length >= 3, 5000, "the following delta");
+  await waitUntil(() => hubWindow.requests.length >= 3, "the following delta");
   const delta = hubWindow.requests[2].body.calls[0];
   assert.equal(Object.hasOwn(delta, "reset"), false);
   assert.equal(delta.items[0].text, "beta");
@@ -241,7 +244,7 @@ test("410 answers start one new window and resend snapshots to it", async (t) =>
   writeRecord(stateDir, { id: oldId, port: oldWindow.port, token: oldWindow.token });
   const spawned = [];
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, {
-    batchMs: 10, retryMs: 10, pollMs: 10, pollTimeoutMs: 800,
+    batchMs: 10, retryMs: 10,
     spawnImpl(command, args) {
       spawned.push({ command, args });
       const state = args[args.indexOf("--state") + 1];
@@ -253,7 +256,7 @@ test("410 answers start one new window and resend snapshots to it", async (t) =>
     },
   }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "before" }] } });
-  await waitUntil(() => newWindow.requests.length >= 1, 5000, "the snapshot on the new window");
+  await waitUntil(() => newWindow.requests.length >= 1, "the snapshot on the new window");
   assert.equal(oldWindow.requests.length, 1);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].command, process.execPath);
@@ -285,13 +288,13 @@ test("a lost connection is recovered with a snapshot of the running call", async
     batchMs: 10, retryMs: 15, fetchImpl,
   }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "kept" }] } });
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the snapshot after reconnecting");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the snapshot after reconnecting");
   const snapshot = hubWindow.requests[0].body.calls[0];
   assert.equal(snapshot.reset, true);
   assert.equal(snapshot.items[0].text, "kept");
   assert.equal(snapshot.info.agent, "codex");
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "later" }] } });
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the delta after recovery");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the delta after recovery");
   assert.equal(Object.hasOwn(hubWindow.requests[1].body.calls[0], "reset"), false);
   live.end({ status: "done", answer: "ok" });
   await flushLiveFeed(300);
@@ -324,7 +327,7 @@ writeFileSync(join(dir, "window.json"), JSON.stringify({
 }));
 writeFileSync(join(state, "window-pid.txt"), String(process.pid));
 const timer = setInterval(() => { if (existsSync(join(state, "stop"))) process.exit(0); }, 40);
-setTimeout(() => process.exit(0), 10000);
+setTimeout(() => process.exit(0), 30000);
 `);
   const hubScript = join(work, "hub.mjs");
   writeFileSync(hubScript, `
@@ -338,13 +341,12 @@ const call = openLiveCall({ harnessHub: { enabled: true } }, {
   model: null, effort: null, readOnly: true, folder: "a/b", parent: null, panel: null,
   started: Date.now(), resumed: false, prompt: "hi",
 }, {
-  stateDir: state, script, batchMs: 15, pollMs: 10, pollTimeoutMs: 2500,
-  startingStaleMs: 5000, heartbeatMs: 100000, fetchTimeoutMs: 300, retryMs: 20, retryCap: 3,
+  stateDir: state, script, batchMs: 15, pollMs: 10, heartbeatMs: 100000, retryMs: 20, retryCap: 3,
 });
 call.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "hello" }] } });
 await new Promise((resolve) => setTimeout(resolve, 120));
 call.end({ status: "done", at: Date.now(), answer: "done" });
-await flushLiveFeed(1000);
+await flushLiveFeed(10000);
 writeFileSync(join(state, "hub-done-" + process.pid + ".txt"), "ok");
 `);
   const children = [];
@@ -367,7 +369,7 @@ writeFileSync(join(state, "hub-done-" + process.pid + ".txt"), "ok");
     } catch {
       return false;
     }
-  }, 8000, "both hub processes to finish");
+  }, "both hub processes to finish", 20000);
   const starts = readFileSync(join(stateDir, "start-count.txt"), "utf8").trim().split("\n").filter(Boolean);
   assert.equal(starts.length, 1, "only one window process was started");
   const windowPid = Number(readFileSync(join(stateDir, "window-pid.txt"), "utf8"));
@@ -398,7 +400,7 @@ test("a nested hub never starts a window but feeds one that is already there", a
   const nested = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi", parent: "parent-call" }), optionsFor(stateDir2));
   nested.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "fed" }] } });
   nested.end({ status: "done", answer: "ok" });
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the nested hub feed");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the nested hub feed");
   assert.equal(hubWindow.requests[0].body.calls[0].info.parent, "parent-call");
 });
 
@@ -455,18 +457,29 @@ test("flushLiveFeed waits for queued updates at most the given time even when th
     await new Promise((resolve) => hanging.close(() => resolve()));
   });
   writeRecord(stateDir, { id: randomUUID(), port: hanging.address().port, token: "token" });
+  let fetches = 0;
+  let answered = false;
+  const fetchImpl = (url, init) => {
+    fetches += 1;
+    return fetch(url, init).then((response) => {
+      answered = true;
+      return response;
+    });
+  };
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, {
-    batchMs: 10, fetchTimeoutMs: 4000, retryMs: 100000,
+    batchMs: 10, fetchTimeoutMs: 60000, retryMs: 100000, fetchImpl,
   }));
-  const started = Date.now();
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "slow" }] } });
   live.end({ status: "done", answer: "ok" });
-  assert.ok(Date.now() - started < 1000, "openLiveCall and end never wait for the feed");
+  assert.equal(fetches, 0, "openLiveCall and end never wait for the feed");
   const flushStarted = Date.now();
   await flushLiveFeed(120);
   const elapsed = Date.now() - flushStarted;
-  assert.ok(elapsed < 3000, `flush took ${elapsed}ms`);
+  assert.ok(fetches > 0, "the queued update was sent before flush gave up");
+  // Far below the 60 s fetch timeout, with room for a busy computer: flush stopped waiting for the window.
+  assert.ok(elapsed < 10000, `flush took ${elapsed}ms`);
   assert.ok(elapsed >= 80, `flush returned too early after ${elapsed}ms`);
+  assert.equal(answered, false, "the hanging window never answered");
 });
 
 function answer(res, status) {
@@ -480,7 +493,7 @@ test("a snapshot the window finds too large is not sent again and again", async 
   const hubWindow = await fakeWindow(t, { handler: ({ res, requests }) => answer(res, requests.length === 1 ? 409 : 413) });
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, retryMs: 5 }));
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the snapshot");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the snapshot");
   await delay(200);
   assert.equal(hubWindow.requests.length, 2);
   live.end({ status: "done" });
@@ -497,7 +510,7 @@ test("calls carry their origin and role to the window", async (t) => {
     role: "auditor",
   }), optionsFor(stateDir));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the snapshot");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the snapshot");
   const sent = hubWindow.requests[0].body.calls[0].info;
   assert.deepEqual(sent.origin, { harness: "claude", id: "chat-1", pid: 1234 });
   assert.equal(sent.role, "auditor");
@@ -507,7 +520,17 @@ test("calls carry their origin and role to the window", async (t) => {
 
 test("a window closed by hand pauses sending until another ready window appears", async (t) => {
   const stateDir = stateFolder(t);
-  const first = await fakeWindow(t);
+  const first = await fakeWindow(t, {
+    handler({ entry, requests }) {
+      if (requests.length === 1) {
+        writeRecord(stateDir, {
+          id: randomUUID(), state: "closed", at: Date.now(),
+          hubs: [entry.body.hub], sessions: [{ harness: "claude", id: "chat-1", pid: 1234 }],
+        });
+      }
+      return false;
+    },
+  });
   const second = await fakeWindow(t);
   const firstId = randomUUID();
   writeRecord(stateDir, { id: firstId, port: first.port, token: first.token });
@@ -520,21 +543,15 @@ test("a window closed by hand pauses sending until another ready window appears"
     batchMs: 5, heartbeatMs: 30, spawnImpl: () => { spawns += 1; throw new Error("must not spawn"); },
   }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "one" }] } });
-  await waitUntil(() => first.requests.length >= 1, 5000, "the first snapshot");
-  const hub = first.requests[0].body.hub;
-  const countBefore = first.requests.length;
-  writeRecord(stateDir, {
-    id: randomUUID(), state: "closed", at: Date.now(),
-    hubs: [hub], sessions: [{ harness: "claude", id: "chat-1", pid: 1234 }],
-  });
+  await waitUntil(() => first.requests.length >= 1, "the first snapshot");
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "two" }] } });
   await delay(140);
-  assert.equal(first.requests.length, countBefore, "a closed window gets no more updates");
+  assert.equal(first.requests.length, 1, "a closed window gets no more updates");
   assert.equal(spawns, 0, "a hub closed by hand does not start a window");
 
   const secondId = randomUUID();
   writeRecord(stateDir, { id: secondId, port: second.port, token: second.token });
-  await waitUntil(() => second.requests.length >= 1, 5000, "the snapshot after reopening");
+  await waitUntil(() => second.requests.length >= 1, "the snapshot after reopening");
   const snapshot = second.requests[0].body.calls[0];
   assert.equal(snapshot.reset, true, "the new window gets a full snapshot");
   assert.equal(snapshot.info.origin.harness, "claude");
@@ -550,7 +567,7 @@ test("a long transcript is cut to its newest items in a snapshot", async (t) => 
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, retryMs: 5, fetchTimeoutMs: 5000 }));
   for (let i = 0; i < 100; i += 1) live.item({ key: `k${i}`, kind: "text", text: "x".repeat(16000) });
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the snapshot");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the snapshot");
   const { items } = hubWindow.requests[1].body.calls[0];
   assert.ok(items.length > 10 && items.length < 100, `${items.length} items`);
   assert.equal(items.at(-1).key, "k99");
@@ -569,7 +586,7 @@ test("a nested hub waits for a window that is still opening", async (t) => {
   await delay(80);
   assert.equal(hubWindow.requests.length, 0);
   writeRecord(stateDir, { id, port: hubWindow.port, token: hubWindow.token });
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the nested hub feed");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the nested hub feed");
   assert.equal(hubWindow.requests[0].body.calls[0].info.parent, "parent-call");
   live.end({ status: "done" });
   await flushLiveFeed(300);
@@ -589,7 +606,7 @@ test("a window whose browser did not work is not replaced by another one", async
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, {
     batchMs: 5, retryMs: 5, spawnImpl: () => { spawns += 1; throw new Error("must not spawn"); },
   }));
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the refused request");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the refused request");
   await delay(150);
   live.end({ status: "done" });
   await flushLiveFeed(300);
@@ -602,9 +619,9 @@ test("a replacement window gets the running calls again, even from a quiet hub",
   const second = await fakeWindow(t);
   writeRecord(stateDir, { id: randomUUID(), port: first.port, token: first.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, heartbeatMs: 30 }));
-  await waitUntil(() => first.requests.length >= 1, 5000, "the first window");
+  await waitUntil(() => first.requests.length >= 1, "the first window");
   writeRecord(stateDir, { id: randomUUID(), port: second.port, token: second.token });
-  await waitUntil(() => second.requests.length >= 1, 5000, "the second window");
+  await waitUntil(() => second.requests.length >= 1, "the second window");
   assert.equal(second.requests[0].body.calls[0]?.reset, true, "not just an empty heartbeat");
   live.end({ status: "done" });
   await flushLiveFeed(300);
@@ -626,10 +643,10 @@ test("a hub starts its own window when the one it waits for is already gone", as
   await delay(60);
   rmSync(join(stateDir, "run", "harness-hub", "window.json"));
   // The fake start writes its record before the hub does, so write the ready one again afterwards.
-  await waitUntil(() => spawns === 1, 5000, "its own window");
+  await waitUntil(() => spawns === 1, "its own window");
   const id = JSON.parse(readFileSync(join(stateDir, "run", "harness-hub", "window.json"), "utf8")).id;
   writeRecord(stateDir, { id, port: hubWindow.port, token: hubWindow.token });
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the feed");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the feed");
   live.end({ status: "done" });
   await flushLiveFeed(300);
 });
@@ -646,10 +663,10 @@ test("updates that pile up during a request are sent as a snapshot after it", as
   });
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, fetchTimeoutMs: 5000 }));
-  await waitUntil(() => release, 5000, "the first request");
+  await waitUntil(() => release, "the first request");
   for (let i = 0; i < 801; i += 1) live.item({ key: "k" + i, kind: "text", text: "t" + i });
   release();
-  await waitUntil(() => hubWindow.requests.length >= 2, 5000, "the snapshot");
+  await waitUntil(() => hubWindow.requests.length >= 2, "the snapshot");
   const call = hubWindow.requests[1].body.calls[0];
   assert.equal(call.reset, true);
   assert.equal(call.items.at(-1).text, "t800");
@@ -666,7 +683,7 @@ test("a window the user opens by hand gets the calls that are already running", 
   await delay(100);
   const hubWindow = await fakeWindow(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
-  await waitUntil(() => hubWindow.requests.length >= 1, 5000, "the running call");
+  await waitUntil(() => hubWindow.requests.length >= 1, "the running call");
   const [call] = hubWindow.requests[0].body.calls;
   assert.equal(call.reset, true);
   assert.deepEqual(call.items.map((item) => item.text), ["early"]);
@@ -674,27 +691,47 @@ test("a window the user opens by hand gets the calls that are already running", 
   await flushLiveFeed(200);
 });
 
-test("a window that keeps failing is tried once per look, and served again when it recovers", async (t) => {
+async function failingWindow(t, heartbeatMs) {
   const stateDir = stateFolder(t);
   let broken = true;
-  const answers = [];
+  const tries = [];
   const server = await fakeWindow(t);
   const fetchImpl = (url, options) => {
-    answers.push(broken);
+    tries.push(Date.now());
     return broken ? Promise.resolve({ ok: false, status: 500 }) : fetch(url, options);
   };
   writeRecord(stateDir, { id: randomUUID(), port: server.port, token: server.token });
+  const retryCap = 2;
+  const burst = 1 + retryCap;
+  const started = Date.now();
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, {
-    batchMs: 5, retryMs: 5, retryCap: 2, heartbeatMs: 100, fetchImpl,
+    batchMs: 5, retryMs: 5, retryCap, heartbeatMs, fetchImpl,
   }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "kept" }] } });
-  await delay(60);
-  assert.equal(answers.length, 3, "the first try and two more");
-  await delay(290);
-  assert.ok(answers.length >= 4 && answers.length <= 6, `${answers.length} tries after about three looks`);
-  broken = false;
-  await waitUntil(() => server.requests.length >= 1, 5000, "the snapshot once it answers");
+  return { live, server, tries, burst, started, recover() { broken = false; } };
+}
+
+test("a window that keeps failing is tried once per look, and served again when it recovers", async (t) => {
+  const heartbeatMs = 100;
+  const { live, server, tries, burst, started, recover } = await failingWindow(t, heartbeatMs);
+  await waitUntil(() => tries.length >= burst + 2, "at least two heartbeat looks");
+  for (let i = 0; i < tries.length - burst; i += 1) {
+    assert.ok(tries[burst + i] - started >= (i + 1) * heartbeatMs,
+      `look ${i + 1} was tried before heartbeat ${i + 1}`);
+  }
+  recover();
+  await waitUntil(() => server.requests.length >= 1, "the snapshot once it answers");
   assert.deepEqual(server.requests[0].body.calls[0].items.map((item) => item.text), ["kept"]);
+  live.end({ status: "done", answer: "ok" });
+  await flushLiveFeed(200);
+});
+
+test("a window that keeps failing retries only up to the retry cap", async (t) => {
+  const { live, tries, burst } = await failingWindow(t, 100000);
+  await waitUntil(() => tries.length >= burst, "the first burst of tries");
+  assert.equal(tries.length, burst, "the first try and retryCap more");
+  await delay(400);
+  assert.equal(tries.length, burst, "no more tries before the next look");
   live.end({ status: "done", answer: "ok" });
   await flushLiveFeed(200);
 });

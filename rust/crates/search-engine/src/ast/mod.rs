@@ -14,10 +14,12 @@ mod tests;
 mod text;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use tree_sitter::{Language, Parser, Tree};
 
 pub use chunks::build_ast_chunks;
 pub use core::NativeAstIndexCore;
+pub(crate) use text::{clean_kind, clean_name, js_trim};
 
 use text::{LineIndex, utf16_len};
 
@@ -150,6 +152,58 @@ pub struct AstRelation {
     pub caller: Option<String>,
     pub line: u32,
     pub column: u32,
+}
+
+// Field order and interning order must match JSON.stringify(encodeRelations(...)).
+#[derive(serde::Serialize)]
+struct EncodedRelations<'a> {
+    strings: Vec<&'a str>,
+    tuples: Vec<i64>,
+    width: usize,
+}
+
+pub fn encode_relations_json<'a>(relations: &'a [AstRelation]) -> String {
+    const WIDTH: usize = 6;
+    let mut strings = Vec::with_capacity(relations.len());
+    let mut indices = HashMap::with_capacity(relations.len());
+    let mut intern = |value: &'a str| {
+        *indices.entry(value).or_insert_with(|| {
+            let index = strings.len() as i64;
+            strings.push(value);
+            index
+        })
+    };
+    let mut tuples = Vec::with_capacity(relations.len() * WIDTH);
+    for relation in relations {
+        if relation.kind.is_empty()
+            || relation.target.is_empty()
+            || relation.line == 0
+            || relation.column == 0
+        {
+            continue;
+        }
+        // Empty callers are absent, but an empty via is a real string.
+        let caller = relation
+            .caller
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or(-1, &mut intern);
+        let via = relation.via.as_deref().map_or(-1, &mut intern);
+        tuples.extend([
+            intern(&relation.kind),
+            intern(&relation.target),
+            caller,
+            i64::from(relation.line),
+            i64::from(relation.column),
+            via,
+        ]);
+    }
+    serde_json::to_string(&EncodedRelations {
+        strings,
+        tuples,
+        width: WIDTH,
+    })
+    .expect("strings and integer tuples are JSON serializable")
 }
 
 /// A top-level declaration range used when building chunks.

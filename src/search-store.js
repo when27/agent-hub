@@ -61,7 +61,7 @@ export function searchSchema(db) {
       first_line INTEGER NOT NULL, last_line INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS passages_path ON passages(rel_path);
-    CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(words, content='', contentless_delete=1);
+    CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(words, content='', contentless_delete=1, tokenize='ascii');
     CREATE TRIGGER IF NOT EXISTS forget_terms AFTER DELETE ON passages BEGIN
       DELETE FROM terms WHERE rowid = old.id;
     END;
@@ -71,9 +71,12 @@ export function searchSchema(db) {
 
 // The contentless FTS table indexes digests rather than storing original tokens.
 // Keep a compound token and its parts for camelCase and snake_case lookups.
-const NATIVE_FTS_UNSAFE_RE = /[\uD800-\uDFFF\u088F\u0C5C\u0CDC\uA7CE\uA7CF\uA7D2\uA7D4\uA7F1]/;
+// Valid surrogate pairs are fine; only lone surrogates and code points where Rust's
+// Unicode tables differ from V8's letter/number class or lowercasing fall back to JS.
+const NATIVE_FTS_UNSAFE_RE =
+  /[\u088F\u0C5C\u0CDC\uA7CE\uA7CF\uA7D2\uA7D4\uA7DD\uA7E2\uA7F1\uAB6C\uAB6D\uD800-\uDFFF\u{10940}-\u{10959}\u{10EC5}-\u{10EC7}\u{11DB0}-\u{11DDB}\u{11DE0}-\u{11DE9}\u{16EA0}-\u{16EB8}\u{16EBB}-\u{16ED3}\u{16FF2}-\u{16FF6}\u{187F8}-\u{187FF}\u{18D09}-\u{18D1E}\u{18D80}-\u{18DF2}\u{1DF40}\u{1DF48}\u{1DF4A}\u{1DF4D}\u{1DF51}\u{1DF68}\u{1DF6A}\u{1DF6C}\u{1DF6E}\u{1DF72}\u{1DF74}\u{1DF76}\u{1DF78}\u{1DF7A}\u{1DF7C}\u{1DF7E}\u{1E6C0}-\u{1E6DE}\u{1E6E0}-\u{1E6E2}\u{1E6E4}\u{1E6E5}\u{1E6E7}-\u{1E6ED}\u{1E6F0}-\u{1E6F4}\u{1E6FE}\u{1E6FF}\u{2B73A}-\u{2B73F}\u{2CEA2}-\u{2CEAD}\u{323B0}-\u{33479}]/u;
 
-function canUseNativePassageTokens(name, text) {
+export function canUseNativePassageTokens(name, text) {
   return !NATIVE_FTS_UNSAFE_RE.test(String(name)) && !NATIVE_FTS_UNSAFE_RE.test(String(text));
 }
 
@@ -239,7 +242,8 @@ export function storeAnalysis(db, plans, readStaged) {
     }
     if ("limited" in plan) flag.run(Number(plan.limited), plan.relPath);
     remove.run(plan.relPath);
-    save.run(plan.relPath, JSON.stringify(plan.symbols), JSON.stringify(encodeRelations(plan.relations)), Number(plan.parsed));
+    const relations = typeof plan.relations === "string" ? plan.relations : JSON.stringify(encodeRelations(plan.relations));
+    save.run(plan.relPath, JSON.stringify(plan.symbols), relations, Number(plan.parsed));
     for (const {startLine, endLine, words} of plan.passages ?? readStaged(plan.relPath)) {
       const {lastInsertRowid} = add.run(plan.relPath, startLine, endLine);
       index.run(lastInsertRowid, words);

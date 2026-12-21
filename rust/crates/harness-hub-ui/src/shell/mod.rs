@@ -17,7 +17,7 @@ mod tests;
 use crate::client;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::{egui, wgpu};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const WINDOW_TITLE: &str = "Harness Hub";
 const APP_ID: &str = "agent-hub-harness-hub";
@@ -42,116 +42,159 @@ pub fn run() -> Result<(), String> {
     let wake_ctx: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
     let handle = client::start(startup, deferred_wake(&wake_ctx))
         .map_err(|err| format!("Could not start the client: {err}"))?;
-    let mut graphics = graphics_options();
-    // Opt-in throughput measurement only. Normal windows follow the monitor refresh rate.
-    if benchmark.is_some()
-        && std::env::var_os("AGENT_HUB_WINDOW_UNCAPPED").is_some_and(|v| v == "1")
-    {
-        graphics.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    let handle = Arc::new(Mutex::new(Some(handle)));
+    for &backends in backend_attempts(wgpu::Backends::from_env().is_some()) {
+        let mut graphics = graphics_options(backends);
+        // Opt-in throughput measurement only. Normal windows follow the monitor refresh rate.
+        if benchmark.is_some()
+            && std::env::var_os("AGENT_HUB_WINDOW_UNCAPPED").is_some_and(|v| v == "1")
+        {
+            graphics.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+        }
+        let options = eframe::NativeOptions {
+            viewport: window_options(bounds, always_on_top),
+            wgpu_options: graphics,
+            persist_window: false,
+            ..Default::default()
+        };
+        let wake_ctx = Arc::clone(&wake_ctx);
+        let slot = Arc::clone(&handle);
+        let result = eframe::run_native(
+            WINDOW_TITLE,
+            options,
+            Box::new(move |cc| {
+                let handle = slot
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+                    .ok_or("Could not start the window.")?;
+                Ok(create_app(
+                    cc,
+                    handle,
+                    bounds,
+                    always_on_top,
+                    benchmark,
+                    &wake_ctx,
+                ))
+            }),
+        );
+        if result.is_ok() {
+            return Ok(());
+        }
+        // The window was created and failed later: another backend would not help.
+        if handle.lock().map_or(true, |slot| slot.is_none()) {
+            break;
+        }
     }
-    let options = eframe::NativeOptions {
-        viewport: window_options(bounds, always_on_top),
-        wgpu_options: graphics,
-        persist_window: false,
-        ..Default::default()
+    Err("Could not open the window.".to_string())
+}
+
+/// Loading one Windows driver at a time saves memory. Respect WGPU_BACKEND when set.
+fn backend_attempts(chosen_by_env: bool) -> &'static [Option<wgpu::Backends>] {
+    use wgpu::Backends;
+    if cfg!(windows) && !chosen_by_env {
+        &[
+            Some(Backends::VULKAN),
+            Some(Backends::DX12),
+            Some(Backends::GL),
+        ]
+    } else {
+        &[None]
+    }
+}
+
+fn create_app(
+    cc: &eframe::CreationContext<'_>,
+    handle: client::ClientHandle,
+    bounds: Option<client::WindowBounds>,
+    always_on_top: bool,
+    benchmark: Option<std::time::Instant>,
+    wake_ctx: &OnceLock<egui::Context>,
+) -> Box<dyn eframe::App> {
+    if let Some(start) = benchmark {
+        eprintln!("graphics ready: {} ms", start.elapsed().as_millis());
+    }
+    let ctx = cc.egui_ctx.clone();
+    let _ = wake_ctx.set(ctx.clone());
+    ctx.request_repaint();
+    style::init(&ctx);
+    let (chrome_w, chrome_h, monitors, primary, scale_factor) = match cc.winit_window() {
+        Some(window) => {
+            let outer = window.outer_size();
+            let inner = window.inner_size();
+            let scale = window.scale_factor();
+            let chrome = if scale.is_finite() && scale > 0.0 {
+                (
+                    f64::from(outer.width.saturating_sub(inner.width)) / scale,
+                    f64::from(outer.height.saturating_sub(inner.height)) / scale,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            let monitors: Vec<logic::MonitorRect> = window
+                .available_monitors()
+                .filter_map(|monitor| {
+                    let position = monitor.position();
+                    let size = monitor.size();
+                    logic::monitor_rect(
+                        position.x,
+                        position.y,
+                        size.width,
+                        size.height,
+                        monitor.scale_factor(),
+                    )
+                })
+                .collect();
+            let primary = window.primary_monitor().and_then(|monitor| {
+                let position = monitor.position();
+                let size = monitor.size();
+                logic::monitor_rect(
+                    position.x,
+                    position.y,
+                    size.width,
+                    size.height,
+                    monitor.scale_factor(),
+                )
+            });
+            (chrome.0, chrome.1, monitors, primary, scale)
+        }
+        None => (0.0, 0.0, Vec::new(), None, 1.0),
     };
-    eframe::run_native(
-        WINDOW_TITLE,
-        options,
-        Box::new(
-            move |cc| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
-                if let Some(start) = benchmark {
-                    eprintln!("graphics ready: {} ms", start.elapsed().as_millis());
-                }
-                let ctx = cc.egui_ctx.clone();
-                let _ = wake_ctx.set(ctx.clone());
-                ctx.request_repaint();
-                style::init(&ctx);
-                let (chrome_w, chrome_h, monitors, primary, scale_factor) = match cc.winit_window()
-                {
-                    Some(window) => {
-                        let outer = window.outer_size();
-                        let inner = window.inner_size();
-                        let scale = window.scale_factor();
-                        let chrome = if scale.is_finite() && scale > 0.0 {
-                            (
-                                f64::from(outer.width.saturating_sub(inner.width)) / scale,
-                                f64::from(outer.height.saturating_sub(inner.height)) / scale,
-                            )
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        let monitors: Vec<logic::MonitorRect> = window
-                            .available_monitors()
-                            .filter_map(|monitor| {
-                                let position = monitor.position();
-                                let size = monitor.size();
-                                logic::monitor_rect(
-                                    position.x,
-                                    position.y,
-                                    size.width,
-                                    size.height,
-                                    monitor.scale_factor(),
-                                )
-                            })
-                            .collect();
-                        let primary = window.primary_monitor().and_then(|monitor| {
-                            let position = monitor.position();
-                            let size = monitor.size();
-                            logic::monitor_rect(
-                                position.x,
-                                position.y,
-                                size.width,
-                                size.height,
-                                monitor.scale_factor(),
-                            )
-                        });
-                        (chrome.0, chrome.1, monitors, primary, scale)
-                    }
-                    None => (0.0, 0.0, Vec::new(), None, 1.0),
-                };
-                let max_texture_dimension_2d = cc
-                    .wgpu_render_state
-                    .as_ref()
-                    .map_or(logic::DEFAULT_MAX_TEXTURE_DIMENSION_2D, |render_state| {
-                        render_state.device.limits().max_texture_dimension_2d
-                    });
+    let max_texture_dimension_2d = cc
+        .wgpu_render_state
+        .as_ref()
+        .map_or(logic::DEFAULT_MAX_TEXTURE_DIMENSION_2D, |render_state| {
+            render_state.device.limits().max_texture_dimension_2d
+        });
 
-                // The startup bounds are outer position and outer size, as the browser page reports
-                // them. egui positions by outer position but sizes by inner size, so subtract the
-                // chrome we just measured; dropping it again keeps the window from drifting.
-                let pending_inner_size;
-                let mut pending_position = None;
-                if let Some(bounds) = logic::filter_bounds_for_monitors(bounds, &monitors) {
-                    let (width, height) = logic::limit_inner_size(
-                        (bounds.w - chrome_w).max(logic::MIN_WIDTH),
-                        (bounds.h - chrome_h).max(logic::MIN_HEIGHT),
-                        scale_factor,
-                        max_texture_dimension_2d,
-                    );
-                    pending_inner_size = Some(egui::vec2(width as f32, height as f32));
-                } else {
-                    // Fit first launch and a missing saved monitor on the current desktop.
-                    let monitor = primary.as_ref().or_else(|| monitors.first());
-                    let (w, h) = logic::first_inner_size(monitor, chrome_w, chrome_h);
-                    let (width, height) =
-                        logic::limit_inner_size(w, h, scale_factor, max_texture_dimension_2d);
-                    pending_inner_size = Some(egui::vec2(width as f32, height as f32));
-                    if let Some(monitor) = monitor {
-                        let (x, y) =
-                            logic::center_in_monitor(monitor, width + chrome_w, height + chrome_h);
-                        pending_position = Some(egui::pos2(x as f32, y as f32));
-                    }
-                }
+    // The startup bounds are outer position and outer size, as the browser page reports
+    // them. egui positions by outer position but sizes by inner size, so subtract the
+    // chrome we just measured; dropping it again keeps the window from drifting.
+    let pending_inner_size;
+    let mut pending_position = None;
+    if let Some(bounds) = logic::filter_bounds_for_monitors(bounds, &monitors) {
+        let (width, height) = logic::limit_inner_size(
+            (bounds.w - chrome_w).max(logic::MIN_WIDTH),
+            (bounds.h - chrome_h).max(logic::MIN_HEIGHT),
+            scale_factor,
+            max_texture_dimension_2d,
+        );
+        pending_inner_size = Some(egui::vec2(width as f32, height as f32));
+    } else {
+        // Fit first launch and a missing saved monitor on the current desktop.
+        let monitor = primary.as_ref().or_else(|| monitors.first());
+        let (w, h) = logic::first_inner_size(monitor, chrome_w, chrome_h);
+        let (width, height) = logic::limit_inner_size(w, h, scale_factor, max_texture_dimension_2d);
+        pending_inner_size = Some(egui::vec2(width as f32, height as f32));
+        if let Some(monitor) = monitor {
+            let (x, y) = logic::center_in_monitor(monitor, width + chrome_w, height + chrome_h);
+            pending_position = Some(egui::pos2(x as f32, y as f32));
+        }
+    }
 
-                let mut app =
-                    app::ShellApp::new(handle, pending_inner_size, pending_position, always_on_top);
-                app.benchmark = benchmark.map(app::Benchmark::new);
-                Ok(Box::new(app))
-            },
-        ),
-    )
-    .map_err(|_| "Could not open the window.".to_string())
+    let mut app = app::ShellApp::new(handle, pending_inner_size, pending_position, always_on_top);
+    app.benchmark = benchmark.map(app::Benchmark::new);
+    Box::new(app)
 }
 
 fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sync> {
@@ -163,14 +206,11 @@ fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sy
     })
 }
 
-/// This window stays open all day, so memory counts more than speed. On Windows egui's default loads Vulkan
-/// and DirectX together, which takes about 320 MB; DirectX alone takes less than half. OpenGL is the fallback.
-/// The `WGPU_BACKEND` and `WGPU_POWER_PREF` variables still win, for a computer with a faulty driver.
-fn graphics_options() -> WgpuConfiguration {
+fn graphics_options(backends: Option<wgpu::Backends>) -> WgpuConfiguration {
     let mut options = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
-        if cfg!(windows) && wgpu::Backends::from_env().is_none() {
-            setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
+        if let Some(backends) = backends {
+            setup.instance_descriptor.backends = backends;
         }
         setup.power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
