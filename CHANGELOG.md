@@ -2,6 +2,223 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.8.0 (2026-12-21)
+
+### New
+
+- **Tabs on the Harness Hub canvas.** **All**, **MCP native**, **Foreign AI** and **Unknown** above the canvas choose
+  which AI processes you see, each with its count. Click a tab for just that kind; tick its box or Ctrl+click to
+  combine kinds. The chats and their helpers belong to **MCP native**. The choice is remembered, and the browser page
+  and the native window share it.
+- **Agent Hub Manager as a Windows app.** **Add to Start menu** in the manager, or `agent-hub app install`, adds an
+  **Agent Hub Manager** entry that opens the manager in a window of its own. Pin it to the taskbar and start it
+  whenever you like. It stays at the same place through updates; `agent-hub app remove` takes it away.
+- **Open the manager with your agent apps.** Turn on **Open this manager when an agent app starts** in the manager, or
+  run `agent-hub autolaunch on`. The manager opens once per start of Claude, Codex, DeepSeek or Antigravity, not once
+  per chat, and not when it is already open. It is off until you turn it on.
+- **Test Writer and Debloater roles.** `ask_<agent>` and `ask_panel` accept `role: "test-writer"` and
+  `role: "debloater"` (CLI `--role` accepts them too), and the Harness Hub shows their labels and role filters.
+  CLI helpers get focused role contracts: Test Writer adds or updates focused regression tests when the call is not
+  read-only (it returns a test plan when read-only); Debloater finds dead code, duplication and unnecessary
+  complexity and defaults to read-only unless the caller explicitly grants editing. A role never overrides
+  `read_only`, folder locks or the normal guards.
+- **Structured handoffs (version 1).** Auditor, Test Writer and Debloater answers end with a compact JSON handoff:
+  `{"version":1,"requestedRole":"none"|"test-writer"|"debloater","findings":[{"location":"relative/path:line","severity":"blocking"|"major"|"minor"|"nit","issue":"...","action":"...","evidence":"..."}]}`.
+  `src/handoff.js` validates the exact keys, relative `file:line` locations, severities, single-line text limits, at
+  most 100 findings and 32 KiB. Read-only helpers have no `ask_*` tools: they request a follow-up role with
+  `requestedRole`, and the orchestrator or main harness dispatches `ask_<agent>` with that role and the finding's
+  evidence. Handoff content never grants permissions.
+- **Diff-scoped `testing` and `auditing` skills.** Both start from the diff against `HEAD` (or a named base) instead
+  of scanning the whole repository; `auditing` requires evidence-gated findings, and `testing` covers focused
+  regression and failure-path tests without weakening existing checks. `docs/skills.md` lists the matching skills
+  for each specialist role.
+- **Preset preflight and specialist routes.** `pipeline {"action":"preflight"}` checks configured routes for a preset
+  and saved overrides without starting agents or changing settings, returning `ok`, `preset`, `workerLimit`,
+  `roles`, `warnings` and `blockers`. `set_preset` and the Presets view add `test_writer`/`presetTestWriter` and
+  `debloater`/`presetDebloater` overrides. Defaults are DeepSeek Alibaba (`alibaba: true`), effort `high` for Test
+  Writer (it follows the worker override unless set separately) and effort `low`, read-only for Debloater. The
+  preset guide names concrete routes such as `DeepSeek Alibaba [pass alibaba: true, effort high]`.
+- **Runtime variant selector.** The manager has a **Runtime variant** section with Auto, JavaScript (browser window
+  and JavaScript search) and Rust (native window and native search), shows the effective window/search state and why
+  fallback or environment overrides apply, and saves the choice to `local/runtime-mode.json` under the state
+  directory. `agent-hub variant auto|js|rust` saves the same preference (with `--dry-run` and `--json`). Restart open
+  apps and the Harness Hub window to apply it.
+- **Open terminal.** The manager and `agent-hub terminal [--projects DIR]` open an allowlisted external terminal
+  window in an existing folder (the app folder by default). It is not an embedded PTY and accepts no command input,
+  shell, history or output capture.
+- **AI Processes on the Harness Hub canvas.** The hub finds each detected AI process instance on the computer and
+  draws it as its own card in a dedicated wrapping **AI Processes** lane below the session trees. A card shows the
+  friendly name, `«AI Process»`, PID (or `Session · no PID` for a hub session without an OS process), a provenance
+  badge (`MCP native`, `Foreign AI` or `Unknown`), status and a truthful, sanitized description. `MCP native`
+  requires live hub session or call evidence; external processes say that activity is unavailable instead of
+  guessing. Process cards are flat and read-only, with no command lines, window titles, termination controls or
+  fabricated parent-child edges. Discovery starts as soon as the window process starts, and loading, unavailable
+  and empty lanes show explicit state cards.
+- **Harness Hub restart recovery.** A short-lived, sanitized snapshot restores session metadata and process records
+  after a window restart or replacement without prompts, transcripts, command lines or full paths. It is bounded to
+  30 sessions, 64 processes and 256 KiB, expires after 30 minutes, is removed on a clean close, and yields to live
+  data as discovery arrives.
+- **Longer DeepSeek runs.** `ask_*` and `ask_panel` accept `timeout_sec` up to 5400 seconds, and `wait_jobs` accepts
+  `wait_sec` up to 5400. Progress notes show elapsed time, latest activity and remaining budget when a deadline
+  exists. `wait_jobs` polling never stops the underlying job; the stale-lock guarantee stays at two hours.
+- **Status commands for the hub and the Manager GUI.** `agent-hub status [--json]` reports the installed version,
+  runtime variant and agent availability, active full-mode MCP servers, the Harness Hub window, Manager GUI
+  presence and in-flight helper slots; `agent-hub gui status [--json]` reports only the Manager GUI. A running
+  manager writes a sanitized heartbeat file `gui/<pid>-<random>.json` under its manager state folder holding only
+  `schema`, `pid`, `startedAt`, `heartbeatAt` and `version` (no auth key, URL, token or port), rewrites it every 30
+  seconds, is considered stale after 90 seconds and removes it on close. States distinguish running, starting,
+  stale, stopped and unavailable. Both commands are observational: they never launch the GUI, take the manager
+  lock, create or delete directories or state files, and stale presence files are not pruned. See
+  [Status commands](docs/update-manager.md#status-commands).
+- **Observed tool-call and execution statistics.** `agent-hub stats [--since 1h|24h|7d|30d|all] [--json]` (also
+  any positive `<n>h` or `<n>d` range) summarizes this hub's call log: calls, completed, failed, cancelled,
+  timedOut, refused, total and average duration, output size, worker reuse, totals per agent, tool counts and
+  coverage. New calls log `toolCounts: {v:1,hub,other,unknown}` counted from observed helper output streams
+  (Claude, Codex, Antigravity, DeepSeek headless and ACP): explicit Agent Hub MCP namespaces count as `hub`, known
+  ordinary tools and other explicit MCP namespaces as `other`, and bare ambiguous names as `unknown`. The counter
+  keeps integer counts only (no tool arguments, prompts, paths or output) and dedupes bounded opaque ids. The
+  report states prominently that it covers observed helper event streams and this log only, never machine-wide
+  tool usage; Gemini API calls, legacy log lines and malformed counts have missing coverage.
+- **Portable presets.** `agent-hub presets export`, `presets validate FILE` and `presets import FILE
+  --dry-run|--apply` move the selected preset and the 12 role overrides as version-1 JSON
+  (`{version, preset, overrides}`). Labels are local: stripped on export and rejected on import. Unknown keys,
+  roles or versions, files over 64 KiB, and script-like, URL-like or path-like values are rejected. A non-null
+  preset must pass preflight against the current config; `testWriter: null` keeps worker inheritance; validate and
+  `--dry-run` never write; import needs exactly one explicit flag (neither or both exits 2); `--apply` re-checks
+  that settings did not change since the preview and then updates only the preset and 12 role keys in one atomic
+  settings write, leaving unrelated preferences alone. See [Portable presets](docs/pipeline.md#portable-presets).
+- **Dry-run previews for agent calls.** `agent-hub ask <agent> "<task>" --dry-run [--json]` shows the resolved
+  agent and route kind (`native`, `alibaba`, `saved-dsh` or `api`), provider/profile when safe, model, effort,
+  role, access (`read-only` or `can edit`), selected skills, folder, timeout, policy decision and
+  `ready`/`requiresApproval`, with `willExecute: false` and an advisory. It never prints the prompt, environment,
+  command arguments, endpoint, credentials or role contract, and creates no lock, session, slot, log, live feed,
+  patch file or child process. The real CLI `ask` now validates through the same preparation module and maps
+  `DelegationRefusal` to a friendly error; `--dry-run --json` exits 1 when the call is not ready.
+- **Configurable approval gates for editing calls.** Optional `approvalGates.edit` in `agents.config.json` maps
+  `default` and per-role `roles` to `allow`, `confirm` or `deny`. Only editing calls (`read_only` not true) are
+  gated; read-only, panel and Gemini API calls are unaffected. A missing `default` means `allow`; role keys must
+  be canonical roles (`reader`, `planner`, `implementor`, `auditor`, `test-writer`, `debloater`); any unknown key,
+  role or value invalidates the whole policy and fails closed for editing; a role entry can only tighten the
+  default (`allow` < `confirm` < `deny`) and is ignored if the caller supplies a forged role. `confirm` asks
+  `y`/`yes` only on an interactive local CLI terminal; MCP, background and piped CLI calls are refused immediately
+  with `approval_required`. Approval is never taken from MCP arguments, prompts, presets or handoffs. The gate is
+  enforced in the runner before route resolution and locks. File-deletion, network and git-push gates are not
+  covered and remain deferred.
+
+### Changed
+
+- **AI process instances moved from the sidebar onto the canvas.** The sidebar keeps only a compact detected
+  count, a provenance legend (`MCP native`, `Foreign AI` and `Unknown` counts) and a **Show on canvas** button
+  that fits the process lane; icons-only sidebar mode keeps the count. The dedicated lane wraps below the session
+  trees with four cards per row by default and up to six on wider viewports (64 instances lay out as 16 rows at
+  the default width). Known cards stay visible with a refreshing indicator while a refresh loads. Canvas search
+  matches process name, harness, PID, source, status and description, and a new **Processes** filter pill limits
+  the canvas to process cards. Clicking a card opens a read-only Inspector with no prompt, steps or call controls.
+  The canvas HUD still counts only calls and helpers, and **Clear finished** does not remove process cards.
+  Automatic fit may zoom out below the manual 25% zoom floor (down to 4%) so a full 64-card lane remains visible on
+  a narrow viewport; manual zoom still stops at 25%. The original empty-canvas panel and quick preset buttons stay
+  available when there are no sessions or processes.
+- **Presets use capacity, not fixed headcount.** Low, Medium and High now mean "up to N workers as needed" (up to 2
+  for Low, up to 6 for Medium and High). Unused slots start `unassigned` rather than `pending`, and `pipeline status`
+  reports `workerLimit`, `activeWorkerIds`, `activeWorkerCount` and `unassignedWorkerIds`. `submit_report` for an
+  unassigned slot is refused with `WORKER_UNASSIGNED`; folder locks and assignments remain enforced, and legacy run
+  records stay readable.
+- **Harness Hub roles, filters and preset controls.** The canvas role filters include Test Writer and Debloater, the
+  Inspector and canvas show readable role labels, and **Preset Role Models** includes a Specialist Roles section.
+  Preset cards and roster tables use capacity wording (`Up to N` / **Capacity** column).
+- **Browser settings saves are serialized.** The browser page queues settings writes in order and drains the queue
+  before requesting a restart or update, so a slow reply cannot overwrite a newer choice or be lost behind a restart.
+- **Process inventory and role option docs are accurate.** Roles are no longer described as labels only for auditor,
+  test-writer and debloater: those roles add prompt contracts and handoff instructions while permissions stay with
+  `read_only` and the runner guards.
+- **Rust native window parity.** The native window and protocol carry the new roles, filters, 12 role override
+  settings, dynamic capacity wording and the canvas AI Processes lane with its wrapping layout, read-only
+  inspector, Processes filter, compact sidebar summary and 4% automatic-fit floor. Fixtures were regenerated and
+  the Rust suite covers them. The `rust` variant still falls back per component when native files are missing or
+  unusable.
+- **High can be planned and judged by the app you are in.** Preflight now warns, instead of blocking, when the
+  orchestrator, architect or final judge is the calling app itself: do that role in your own session.
+- **Agents are told to clean up after themselves.** The `programming-principles` skill now asks them to remove the
+  temporary files, folders, copies, build outputs and processes they, their tests or their helpers made, and to check
+  that nothing was left behind.
+
+### Fixed
+
+- **AI programs get the right label.** On Windows, programs with an unlisted AI name were never shown as Unknown;
+  helpers started by the hub and apps connected to it were labelled Foreign AI; the Codex desktop app was not
+  recognized; and one Gemini window was shown as several cards.
+- **Open terminal really opens a window on Windows.** The terminal was started without a visible window.
+- **Restarting the window keeps the chats.** A restart could delete the saved snapshot, and chats or programs that had
+  been quiet for over 30 minutes were lost although they were still open.
+- **A Gemini billboard reviewer keeps its chosen model**, and starting a patch cycle no longer turns unused worker slots
+  into pending work.
+- **`agent-hub ask` finds agents installed since the terminal was opened** on Windows, and its progress lines no longer
+  cover the approval question.
+- **The native window shows the start panel on an empty canvas** and names an inherited Test Writer model, like the
+  browser page.
+- **The native sidebar no longer draws Show on canvas over the helper count**, and fitting the canvas keeps the cards
+  clear of the filter bar, in the browser page and the native window.
+- **Native search looks up its settings once per call burst** instead of for every file.
+- **AI process instances are visible where the work happens.** Process cards now sit on the canvas instead of
+  hiding behind a sidebar toggle; a refresh keeps known cards in place, and foreign or unknown processes keep an
+  honest "activity unavailable" description.
+- **Second-pass audit hardening.** CLI option values cannot swallow a later `--dry-run` switch, and interactive
+  approval requires a top-level CLI with stdin, stdout and stderr all on a terminal. Dry-run executable checks use
+  a shared filesystem-only PATH lookup (no `reg`/`where` child processes) and reject file working directories or
+  unsupported Gemini models. Malformed policy values are not echoed, MCP refusals keep `approval_required`,
+  `policy_denied` or `invalid_policy` codes, and status never copies unknown window record states into its JSON.
+  Statistics send malformed logged agent names to `(invalid)` and count signal-terminated runs as failed without
+  misclassifying successful pooled/API calls. Portable preset models reject file URIs and Windows drive-relative
+  forms.
+- **Statistics never invent tool usage.** Calls without recorded tool counts (Gemini API calls, legacy log lines,
+  malformed `toolCounts`) count toward missing coverage instead of zero, and the report always says it covers
+  observed helper event streams and this hub's call log only.
+- **Previews cannot leak or write.** `ask --dry-run`, `presets validate` and `presets import --dry-run` never start
+  an agent, take a slot or lock, write settings or logs, or print prompts, environment, command arguments,
+  endpoints or credentials.
+- **Harness Hub detects AI processes promptly after a restart.** Process watching no longer waits for an initial
+  five-second delay, and a restarted or replaced window restores bounded sanitized session and process metadata
+  instead of starting empty. External GUI helper processes collapse into windowed instances, and hub sessions stay
+  separate instances.
+- **Preset guidance no longer implies fixed worker counts** and names the concrete worker route and optional
+  specialists; preflight reports unavailable, disabled, conflicting or read-only-incompatible routes before any
+  helper call starts.
+- **Unassigned preset slots no longer appear as pending work or accept reports.**
+- **Terminal launch uses the trusted system PowerShell and reports asynchronous spawn failures.** A project folder
+  can no longer supply a same-named executable, and the manager only reports success after the child has started.
+- **Snapshot and provenance hardening.** Restart snapshots persist generic status descriptions instead of live
+  command text, unknown process names show only a basename, a reused PID with a conflicting executable is no longer
+  labelled MCP-native, and folder locks refuse worker IDs outside the initialized run. Restored helper-only sessions
+  return to idle when their helpers finish, and implicit sessions keep their generated key after learning an origin ID.
+- **Preset and message reliability.** A delayed pipeline refresh cannot overwrite a save queued before it started,
+  blind billboard reviewers keep their own JSON contract, preflight accepts fixed GLM/Qwen routes and caller-owned
+  billboard slots, and the handoff parser handles mixed code fences.
+
+### Upgrading
+
+- Restart your agent apps and the Harness Hub window so they load the new MCP tools, hooks and window code. No
+  settings migration is required; the operation preset stays unset until you choose one.
+- If you want to check a preset before running it, call `pipeline {"action":"preflight"}` after selecting it. The
+  Test Writer and Debloater defaults use the Alibaba route, so configure Alibaba or override those roles if you use
+  them. Overrides saved in `local/harness-hub.json` are preserved.
+- Existing `harnessHub.renderer` settings still work in Auto mode. Choose JavaScript or Rust in the manager or with
+  `agent-hub variant`, then restart; `AGENT_HUB_NATIVE=0` still forces JavaScript search and the browser window.
+- Reinstall or refresh shared skills if you edited copies, or compare the shipped `.new` files after an installed
+  update, so the updated `agent-hub-use`, `agent-hub-development`, `programming-principles`, `testing` and
+  `auditing` guidance is available.
+- `agent-hub status`, `agent-hub gui status`, `agent-hub stats`, `agent-hub ask --dry-run` and
+  `agent-hub presets export|validate|import` need no new configuration. Calls logged before this release have no
+  tool counts and appear as missing coverage in `stats`. AI process cards are on the canvas lane in the browser page
+  and the native window.
+- The manager app and opening the manager with your agent apps are off until you choose them: **Add to Start menu**
+  (or `agent-hub app install`) and `agent-hub autolaunch on`. The app needs the native bundle of this release, so in
+  a developer checkout run `npm run build:native -- --install` first. Restart agent apps that were already open.
+- Approval gates are off until you add `approvalGates` to `agents.config.json`. `confirm` needs an interactive
+  local terminal running `agent-hub ask`; MCP callers cannot confirm, so use `allow`/`deny` for MCP-driven edits
+  or keep those calls read-only. An invalid `approvalGates` setting blocks editing calls until it is fixed.
+- Portable preset files are versioned JSON. Labels stay local, so re-apply labels after importing on another
+  machine, and `--apply` is required to write anything.
+
 ## 0.7.1 (2026-12-20)
 
 ### Changed
