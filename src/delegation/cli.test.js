@@ -52,10 +52,20 @@ test("stats CLI reports observed tool counts and incomplete legacy coverage", (t
   assert.notEqual(invalid.status, 0);
 });
 
+/** The shipped agent config with every command replaced, so a test does not depend on the agents installed here. */
+function writeAgentConfig(file, command) {
+  const config = JSON.parse(readFileSync(join(dirname(HUB), "..", "agents.config.json"), "utf8"));
+  for (const agent of Object.values(config.agents)) if (agent.command) agent.command = command;
+  writeFileSync(file, JSON.stringify(config));
+  return file;
+}
+
 test("presets CLI exports, validates and explicitly applies a portable preset", (t) => {
   const state = temp(t, "hub-cli-presets-");
   const file = join(state, "portable.json");
-  const exported = runCli(["presets", "export"], { stateDir: state });
+  const config = writeAgentConfig(join(state, "agents.json"), "node");
+  const missing = writeAgentConfig(join(state, "agents-missing.json"), "agent-hub-test-missing-command");
+  const exported = runCli(["presets", "export"], { stateDir: state, config });
   assert.equal(exported.status, 0, exported.stderr);
   const document = JSON.parse(exported.stdout);
   assert.equal(document.version, 1);
@@ -64,21 +74,25 @@ test("presets CLI exports, validates and explicitly applies a portable preset", 
   document.preset = "medium";
   document.overrides.worker = { agent: "deepseek", alibaba: true, effort: "high" };
   writeFileSync(file, JSON.stringify(document));
-  const validated = runCli(["presets", "validate", file], { stateDir: state });
-  assert.equal(validated.status, 0, validated.stderr);
+  const blocked = runCli(["presets", "validate", file], { stateDir: state, config: missing });
+  assert.equal(blocked.status, 1, "agents that are not installed block the import");
+  assert.match(blocked.stdout, /command "agent-hub-test-missing-command" for agent "deepseek" was not found on PATH/);
+  assert.match(blocked.stdout, /Import blocked\./);
+  const validated = runCli(["presets", "validate", file], { stateDir: state, config });
+  assert.equal(validated.status, 0, validated.stdout + validated.stderr);
   assert.match(validated.stdout, /Preset: unset -> medium/);
   assert.match(validated.stdout, /Import allowed\./);
   assert.equal(existsSync(join(state, "local", "harness-hub.json")), false, "validation writes nothing");
-  const dry = runCli(["presets", "import", file, "--dry-run"], { stateDir: state });
-  assert.equal(dry.status, 0, dry.stderr);
+  const dry = runCli(["presets", "import", file, "--dry-run"], { stateDir: state, config });
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
   assert.equal(existsSync(join(state, "local", "harness-hub.json")), false, "dry-run writes nothing");
-  const apply = runCli(["presets", "import", file, "--apply"], { stateDir: state });
-  assert.equal(apply.status, 0, apply.stderr);
+  const apply = runCli(["presets", "import", file, "--apply"], { stateDir: state, config });
+  assert.equal(apply.status, 0, apply.stdout + apply.stderr);
   const saved = JSON.parse(readFileSync(join(state, "local", "harness-hub.json"), "utf8"));
   assert.equal(saved.preset, "medium");
   assert.deepEqual(saved.presetWorker, { agent: "deepseek", alibaba: true, effort: "high" });
   assert.equal(saved.theme, "system", "unrelated settings keep their defaults");
-  const ambiguous = runCli(["presets", "import", file], { stateDir: state });
+  const ambiguous = runCli(["presets", "import", file], { stateDir: state, config });
   assert.equal(ambiguous.status, 2, "neither --dry-run nor --apply is refused");
 });
 

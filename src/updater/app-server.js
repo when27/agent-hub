@@ -64,6 +64,10 @@ export async function serveApp({
         ...options, home, keepOpen: true, raise: { key: raiseKey, run: () => say({ type: "raise" }) },
       });
       server = started.server;
+      // After the window is gone, an answered action must not keep the server open on an idle connection.
+      server.on("request", (_request, response) => response.once("finish", () => {
+        if (windowClosed) setImmediate(() => server.closeIdleConnections());
+      }));
       const { origin, hash } = new URL(started.url);
       atomic(file, JSON.stringify({ pid: process.pid, port: server.address().port, raiseKey }));
       say({ type: "ready", origin, key: hash.slice(1) });

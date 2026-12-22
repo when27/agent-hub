@@ -187,11 +187,13 @@ function appWindow(t, home, extra = {}) {
 }
 
 async function until(check) {
-  for (let n = 0; n < 200; n++) {
+  // A clock deadline, not a count of timers: Windows timers tick coarser, which stretched 200 waits to 3 s.
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
     if (check()) return;
     await delay(10);
   }
-  assert.fail("timed out");
+  if (!check()) assert.fail("timed out");
 }
 
 test("one manager window runs at a time: a second start raises the first and ends", async (t) => {

@@ -715,9 +715,13 @@ test("a window that keeps failing is tried once per look, and served again when 
   const heartbeatMs = 100;
   const { live, server, tries, burst, started, recover } = await failingWindow(t, heartbeatMs);
   await waitUntil(() => tries.length >= burst + 2, "at least two heartbeat looks");
+  // Timers count from the event loop's clock, which can trail Date.now() by a few milliseconds on a busy
+  // machine. A look that came from a retry instead of the heartbeat would be about 90 ms early.
+  const clockSlackMs = heartbeatMs / 10;
+  const offsets = tries.map((at) => at - started);
   for (let i = 0; i < tries.length - burst; i += 1) {
-    assert.ok(tries[burst + i] - started >= (i + 1) * heartbeatMs,
-      `look ${i + 1} was tried before heartbeat ${i + 1}`);
+    assert.ok(offsets[burst + i] >= (i + 1) * heartbeatMs - clockSlackMs,
+      `look ${i + 1} was tried before heartbeat ${i + 1}: tries at ${offsets.join(", ")} ms`);
   }
   recover();
   await waitUntil(() => server.requests.length >= 1, "the snapshot once it answers");
