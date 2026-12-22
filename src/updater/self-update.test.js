@@ -549,6 +549,8 @@ function packagedAppFixture(t) {
     "src/locks.js": fs.readFileSync(join(root, "src", "locks.js"), "utf8"),
     "src/runtime-mode.js": fs.readFileSync(join(root, "src", "runtime-mode.js"), "utf8"),
     "src/native-files.js": fs.readFileSync(join(root, "src", "native-files.js"), "utf8"),
+    "src/limited-body.js": fs.readFileSync(join(root, "src", "limited-body.js"), "utf8"),
+    "src/openai-api/key.js": fs.readFileSync(join(root, "src", "openai-api", "key.js"), "utf8"),
     "src/updater/probe.js": "export async function probe(){}\n",
     "src/updater/components/sample/manifest.json": '{"id":"sample","order":1,"version":1}\n',
     "src/updater/components/sample/index.js":
@@ -567,6 +569,8 @@ function packagedAppFixture(t) {
     "components.js",
     "cleanup.js",
     "checks.js",
+    "auto-update.js",
+    "local-models.js",
     "terminal.js",
     "app.js",
   ]) {

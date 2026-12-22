@@ -4,6 +4,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isTestRun } from "../updater/platform.js";
 import { killTree } from "../workers.js";
 
 const DEFAULT_SIZE = { w: 1180, h: 760 }; // until the user's own size is saved
@@ -125,7 +126,7 @@ export function launchBrowser({
   exists = isRunnable,
   home = homedir(),
   spawnImpl = spawn,
-  testContext = Boolean(process.env.NODE_TEST_CONTEXT),
+  testContext = isTestRun(),
   allowInTest = false,
   onExit,
 } = {}) {

@@ -59,6 +59,16 @@ These are defaults, not laws. Project instructions and existing conventions win 
 ## Tests
 
 - Add or update tests for changed behavior, including a meaningful failure case, then run the relevant checks. Load `testing` for the details.
+- Go beyond examples where the code calls for it:
+  - parser, decoder or other untrusted input: **fuzz testing** with a printed seed;
+  - a rule for all inputs, such as a round trip: **property-based testing**;
+  - a security check, limit or other rule that must not break unnoticed: **mutation testing**, which breaks the code on purpose to see whether a test notices;
+  - a rewrite, a faster version or a second language: **differential testing** against the old one;
+  - state, locks and caches: **model-based** and **concurrency testing**;
+  - files, network and processes: **fault injection** at every step;
+  - saved data and public formats: **compatibility testing** with real older samples;
+  - hot paths and long-running programs: **performance and soak testing** against a measured baseline.
+- Make code easy to test: pass in time, randomness, file access and process starts, keep decisions in pure functions, and give loops and input a limit that a test can lower.
 - Do not edit a test just to make it pass. Unless the behavior itself was meant to change, a failing test is telling you something. Do the opposite: make tests harder and prepare for the worst case.
 
 ## Before you say it is done

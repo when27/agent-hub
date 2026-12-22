@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { agyDenyRules } from "./delegation/action-gates.js";
 
 const TEMPLATES = new Set(["edit", "read-only"]);
 
@@ -21,10 +22,11 @@ export function expandAgySettings(template, { home = homedir(), hubRoot }) {
     typeof value === "string" ? value.replace(/\{(home|hubRoot)\}/g, (_match, name) => values[name]) : value);
 }
 
-/** Path of the expanded settings file for agy/<name>.settings.json, written on first use. */
-export function agySettingsPath(name, { hubRoot, home, outDir = join(hubRoot, "local", "agy") }) {
+/** Path of the expanded settings file for agy/<name>.settings.json, written on first use. `blocked`: see action-gates.js. */
+export function agySettingsPath(name, { hubRoot, home, outDir = join(hubRoot, "local", "agy"), blocked = [] }) {
   if (!TEMPLATES.has(name)) throw new Error(`Unknown agy settings template "${name}".`);
   const template = JSON.parse(readFileSync(join(hubRoot, "agy", `${name}.settings.json`), "utf8"));
+  if (blocked.length) template.permissions.deny.push(...agyDenyRules(blocked));
   const text = JSON.stringify(expandAgySettings(template, { home, hubRoot }), null, 2) + "\n";
   const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
   const path = join(outDir, `${name}-${hash}.json`);

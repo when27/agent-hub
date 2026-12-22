@@ -37,10 +37,12 @@ const KNOWN_OTHER_TOOLS = new Set([
   "sedfile", "notebookedit", "applypatch", "patch",
   "glob", "ls", "listdir", "listdirectory", "listfiles", "findbyname",
   "grep", "grepsearch", "search", "searchcode", "searchfiles",
-  "bash", "shell", "runcommand", "powershell", "execcommand", "commandexecution",
+  "bash", "shell", "runcommand", "powershell", "pwsh", "exec", "execcommand", "commandexecution", "wait", "monitor",
+  "joboutput", "joblist", "jobkill", "managetask", "readimage", "toolsearch",
   "executecommand", "cmd", "terminal", "runterminalcmd",
   "websearch", "searchweb", "webfetch", "fetch", "readurl", "readurlcontent", "fetchurl",
-  "task", "agent", "subagent", "skill", "todowrite", "todoread",
+  "task", "agent", "subagent", "invokesubagent", "managesubagents", "waitagent", "skill", "todowrite", "todoread",
+  "creategoal", "getgoal", "updategoal", "updatefocus", "updatesteps",
   "askuserquestion", "exitplanmode", "enterplanmode", "slashcommand",
   "bashoutput", "killshell", "killbash", "taskoutput", "taskstop", "updateplan",
   "sendmessage", "readlints", "geterrors",
@@ -67,7 +69,8 @@ export function classifyToolName(name) {
   }
 }
 
-function classifyCodexMcp(item) {
+/** Classify a Codex MCP invocation item with server and tool names. Never throws. */
+export function classifyCodexMcp(item) {
   const server = typeof item.server === "string" ? item.server.trim().slice(0, MAX_NAME_CHARS) : "";
   const tool = typeof item.tool === "string" ? item.tool.trim().slice(0, MAX_NAME_CHARS) : "";
   if (server) {
@@ -76,6 +79,13 @@ function classifyCodexMcp(item) {
     return "other";
   }
   return classifyToolName(tool);
+}
+
+/** Classify an Antigravity call. Its MCP calls share one tool name and carry the server as a quoted text. */
+export function classifyAntigravityCall(name, args) {
+  if (name !== "call_mcp_tool") return classifyToolName(name);
+  const unquote = (value) => (typeof value === "string" ? value.replace(/^"|"$/g, "") : undefined);
+  return classifyCodexMcp({ server: unquote(args?.ServerName), tool: unquote(args?.ToolName) });
 }
 
 function codexMcpIdentity(item) {
@@ -156,6 +166,16 @@ const CODEX_TOOL_TYPES = new Map([
   ["mcpToolCall", "mcp_tool_call"],
   ["web_search", "web_search"],
   ["webSearch", "web_search"],
+  ["collab_tool_call", "sub_agent"],
+  ["collabAgentToolCall", "sub_agent"],
+  ["dynamicToolCall", "dynamic_tool"],
+  ["imageView", "image_view"],
+  ["imageGeneration", "image_generation"],
+]);
+// Everything else counts as an unknown tool: editFallback must not take a new kind of tool for "nothing was done".
+const CODEX_TEXT_TYPES = new Set([
+  "agent_message", "reasoning", "todo_list", "error",
+  "agentMessage", "userMessage", "hookPrompt", "plan", "contextCompaction", "enteredReviewMode", "exitedReviewMode",
 ]);
 
 function collectCodex(event, ops) {
@@ -171,9 +191,9 @@ function collectCodex(event, ops) {
     return;
   }
   if (!item || typeof item !== "object" || Array.isArray(item)) return;
-  const type = CODEX_TOOL_TYPES.get(item.type);
-  if (!type) return;
-  const bucket = type === "mcp_tool_call" ? classifyCodexMcp(item) : "other";
+  if (typeof item.type !== "string" || CODEX_TEXT_TYPES.has(item.type)) return;
+  const type = CODEX_TOOL_TYPES.get(item.type) ?? "unknown";
+  const bucket = type === "mcp_tool_call" ? classifyCodexMcp(item) : type === "unknown" ? "unknown" : "other";
   const id = firstId(item.id, item.itemId);
   if (!completed && id) {
     ops.push({ op: "identified", bucket, key: digest(`codex:item:${id}`) });
@@ -196,7 +216,7 @@ function collectAntigravity(event, ops) {
   const step = event.step_update;
   if (!step || typeof step !== "object" || Array.isArray(step) || step.step_type !== "tool") return;
   const name = step.tool_name ?? step.name ?? step.tool;
-  const bucket = classifyToolName(name);
+  const bucket = classifyAntigravityCall(name, step.tool_info?.parameters);
   const id = firstId(step.step_id, step.stepId, step.id, step.step_index, step.stepIndex);
   if (id) {
     ops.push({ op: "identified", bucket, key: digest(`antigravity:step:${id}`) });

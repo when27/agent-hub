@@ -46,17 +46,20 @@ export function atomic(file, data, expected = undefined) {
     }
     if (expected !== undefined && read(file) !== expected)
       throw new Error("File changed during update: " + basename(file));
-    for (let n = 0; ; n++) {
-      try {
-        fs.renameSync(tmp, file);
-        break;
-      } catch (e) {
-        if (n >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(e.code)) throw e;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (n + 1));
-      }
-    }
+    retryWhileInUse(() => fs.renameSync(tmp, file));
   } finally {
     fs.rmSync(tmp, { force: true });
+  }
+}
+/** Windows refuses to replace or remove a file while another program, such as a virus scanner, has it open. */
+function retryWhileInUse(change) {
+  for (let n = 0; ; n++) {
+    try {
+      return change();
+    } catch (e) {
+      if (n >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (n + 1));
+    }
   }
 }
 export function lock(dir) {
@@ -142,6 +145,7 @@ export class Transaction {
     this.entries.push(entry);
     this.save();
   }
+  /** `after` null removes the file. */
   write(file, before, after) {
     if (before === after) return;
     const claude = basename(file) === ".claude.json";
@@ -157,7 +161,9 @@ export class Transaction {
       installed: claude ? (JSON.parse(after).mcpServers?.["agent-hub"] ?? null) : undefined,
       ...(createdDirs.length ? { createdDirs } : {}),
     });
-    atomic(file, after, before);
+    if (after !== null) return atomic(file, after, before);
+    if (read(file) !== before) throw new Error("File changed during update: " + basename(file));
+    retryWhileInUse(() => fs.unlinkSync(file));
   }
   commit() {
     if (!this.entries.length) {

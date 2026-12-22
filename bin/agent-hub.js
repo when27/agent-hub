@@ -15,6 +15,7 @@ if (
     "variant",
     "terminal",
     "autolaunch",
+    "autoupdate",
     "app",
     "status",
     "gui",

@@ -9,6 +9,7 @@ import {
   DelegationRefusal,
   MAX_TIMEOUT_SEC,
   PREVIEW_ADVISORY,
+  estimateDelegation,
   formatDelegationPreview,
   prepareDelegation,
   publicPreview,
@@ -245,7 +246,7 @@ test("native editing decision resolves model, effort, role and skills, and previ
 
   const preview = publicPreview(decision);
   assert.deepEqual(Object.keys(preview).sort(), [
-    "access", "advisory", "agent", "cwd", "effort", "model", "policy", "ready",
+    "access", "actions", "advisory", "agent", "cwd", "effort", "model", "policy", "ready",
     "requiresApproval", "role", "routeKind", "skills", "timeoutSec", "willExecute",
   ].sort());
   assert.equal(preview.agent, "fake");
@@ -488,6 +489,20 @@ test("Gemini API calls are forced read-only and refuse skills, sessions and inva
   assert.equal(forced.readOnly, true, "API calls are forced read-only even when readOnly is false");
 });
 
+test("the estimate counts the note about switched-off actions of the route that is used", async () => {
+  const claude = { responseFormat: "claude", modeArgs: { edit: ["--permission-mode", "acceptEdits"], read: [] } };
+  // Only the native route has options of its own that would undo the limits.
+  const dual = withAlibaba({ ...claude, args: ["{mode}", "--tools", "Bash", "{model}"] });
+  dual.alibaba.args = ["{mode}", "{model}"];
+  const agents = { dual };
+  const { env } = makeEnv();
+  const options = baseOptions({ alibaba: true, readOnly: false });
+  const open = makeConfig(agents);
+  const gated = { ...makeConfig(agents), approvalGates: { network: "deny" } };
+  const notes = async (config) => estimateDelegation(config, await prepareDelegation(config, "dual", options, env)).notesTokens;
+  assert.ok(await notes(gated) > await notes(open), "the note is part of what is sent");
+});
+
 test("alibaba routing layers its route and validates route-specific model and effort", async () => {
   const cfg = makeConfig({ dual: withAlibaba() });
   const { env } = makeEnv();
@@ -651,7 +666,7 @@ test("saved DSH route decisions use the injected resolver without patches, endpo
     assert.equal(preview.model, "model-a");
     assert.equal(preview.effort, "turbo");
     assert.deepEqual(Object.keys(preview).sort(), [
-      "access", "advisory", "agent", "cwd", "effort", "model", "policy", "provider", "profile",
+      "access", "actions", "advisory", "agent", "cwd", "effort", "model", "policy", "provider", "profile",
       "ready", "requiresApproval", "role", "routeKind", "skills", "timeoutSec", "willExecute",
     ].sort());
     const serialized = JSON.stringify(preview);
@@ -1042,6 +1057,7 @@ test("publicPreview and formatDelegationPreview handle defaults and neutralize c
     cwd: "/work",
     timeoutSec: 30,
     policy: { decision: "confirm", reasonCode: "approval_required", reason: "needs approval" },
+    actions: { blocked: [], ask: [] },
     ready: true,
     requiresApproval: true,
     willExecute: false,
@@ -1093,6 +1109,7 @@ test("prepareDelegation refusal messages match askAgent on the shared guards", a
     assert.ok(runnerError instanceof HubRefusal, `askAgent did not refuse with HubRefusal: ${runnerError?.message}`);
     assert.ok(prepareError instanceof DelegationRefusal, `prepareDelegation did not refuse: ${prepareError?.message}`);
     assert.equal(prepareError.message, runnerError.message);
+    assert.equal(prepareError.code, runnerError.code, runnerError.message);
     if (pattern) assert.match(runnerError.message, pattern);
   };
 

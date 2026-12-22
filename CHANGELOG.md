@@ -16,20 +16,43 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
   when the step changed files. Choose another agent with the **Debloater** role in Presets & Pipeline.
 - **A canvas that follows the window.** Chats and helpers go into the rows that show them largest in the window you have:
   side by side in a wide one, below each other in a narrow one. They stay where they are until another arrangement is
-  clearly better, and selecting a node never moves them.
-- **A new `debloating` skill**, and stronger `programming-principles`, `testing` and `auditing` skills.
-- **Read-only fallback (off by default).** `readOnlyFallback` in `agents.config.json` names agents to ask when another
-  one has reached its limit, is overloaded, or is not signed in or installed. The answer says who gave it. Editing calls
-  never move. See [Read-only fallback](docs/configuration.md#read-only-fallback).
+  clearly better, and selecting a node never moves them. The automatic view keeps them clear of the small map and the
+  status bar.
+- **A new `debloating` skill**, and stronger `programming-principles`, `testing` and `auditing` skills. `testing` now
+  says when to use fuzz, property-based, mutation, fault injection and ten other kinds of tests, and how.
+- **A terminal in the Harness Hub window.** The native window has a **Terminal** page with your own shell. Its programs
+  keep running while you look at another page, and the window asks before it restarts or updates with one open.
+- **Fallback agents (off by default).** `readOnlyFallback` and `editFallback` in `agents.config.json` name agents to ask
+  when another one has reached its limit, is overloaded, or is not signed in or installed. The answer says who gave it.
+  An editing call moves only when the first agent had not started its work and no earlier conversation is needed. See
+  [Fallback agents](docs/configuration.md#fallback-agents).
+- **Gates for single actions.** `approvalGates` can now switch off deleting files (`delete`), network access (`network`)
+  and contact with Git servers (`push`) for helpers that edit. A guard rail, not a sandbox: see
+  [Approval gates](docs/configuration.md#approval-gates).
+- **`agent-hub serve`**: an endpoint for programs that speak the OpenAI format. It answers on this computer only, needs a
+  key and is always read-only. See [OpenAI-compatible endpoint](docs/openai-endpoint.md).
+- **Preset templates and preview.** Start from one of five ready-made presets on the Presets & Pipeline page or with
+  `presets import template:ID`. `presets preview` shows who would run, and `presets import` also takes an `https` link.
+- **Your settings survive updates.** When you changed `agents.config.json`, an update now joins your changes with the new
+  version's instead of leaving an `agents.config.json.new` to compare. Your values win, and your old file is kept.
+- **`agent-hub autoupdate on`** (off by default) updates the agent apps that are connected to the hub once a day when
+  Harness Hub opens. Open apps are left alone.
+- **`agent-hub stats --computer`** counts the tool calls in the chat logs of Claude Code, Codex, Antigravity and DeepSeek
+  Harness on this computer: names only, nothing is stored or sent.
+- **Dry runs say more:** about how many tokens a call starts with, files that the task names, and switched-off actions.
 - **`agent-hub clients update [ID...]`** updates the installed agent command-line tools, with `--dry-run` to see the
   commands first.
-- **More checks in `agent-hub doctor`**, and **`agent-hub cleanup`** also offers old temporary folders that stopped
-  helpers left behind.
+- **More checks in `agent-hub doctor`**, among them Ollama and LM Studio with the models they offer, and
+  **`agent-hub cleanup`** also offers old temporary folders that stopped helpers left behind.
 
 ### Changed
 
 - The Start menu entry **Agent Hub Manager** from 0.8.0 becomes **Harness Hub** with the first update or repair. A pinned
   Agent Hub Manager keeps working and opens the manager.
+- The preset guide that every chat gets names the route of each role, such as `claude / opus (xhigh)`, instead of the
+  label you gave it.
+- Panel answers and the prompt of the blind billboard review use headings with a random mark, so that text in an answer or
+  a diff cannot pass for another section. [Prompt safety](docs/prompt-safety.md) lists everything the hub puts into prompts.
 - `submit_verdict` with `approve_push` leads a new High run to `debloat` instead of `ready_to_push`. Runs that were
   started before keep the old order.
 
@@ -42,6 +65,8 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 ### Upgrading
 
 - Restart your agent apps and the Harness Hub window after updating.
+- If you edited `agents.config.json`, compare it with `agents.config.json.new` once more after this update. From the next
+  update on, the two are joined for you.
 
 ## 0.8.0 (2026-12-21)
 

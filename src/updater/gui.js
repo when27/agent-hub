@@ -2,7 +2,7 @@ import http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openBrowser, managerHome, root } from "./platform.js";
+import { isTestRun, managerHome, openBrowser, root } from "./platform.js";
 import { actions } from "./manager.js";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { isRuntimeMode } from "../runtime-mode.js";
 import { runtimeModeStatus } from "./runtime-status.js";
 import { startManagerPresence } from "./presence.js";
 import { appStatus, autoLaunchOn } from "./app.js";
+import { autoUpdateOn } from "./auto-update.js";
 
 const GUI_RUN_TIMEOUT_MS = 40 * 60 * 1000;
 const STEP_NAMES = {
@@ -29,6 +30,7 @@ const STEP_NAMES = {
   variant: "Saving runtime variant",
   terminal: "Opening terminal",
   autolaunch: "Saving automatic opening",
+  autoupdate: "Saving automatic updates",
   app: "Changing the Start menu entry",
 };
 
@@ -139,6 +141,7 @@ async function buildStatus(options = {}, progress = null) {
     platform,
     projectsDir,
     autoLaunch: autoLaunchOn(dir),
+    autoUpdate: autoUpdateOn(dir),
     app: appStatus({ home: options.home, root: baseRoot, platform }),
     runtimeMode,
     clients,
@@ -318,7 +321,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
   const explicitHome = options.home !== undefined && options.home !== null && options.home !== "";
   // Tests without an explicit home must not touch a real manager state directory.
   const presence =
-    explicitHome || !process.env.NODE_TEST_CONTEXT
+    explicitHome || !isTestRun()
       ? startManagerPresence({
           home: options.home,
           version: installedVersion(options.root ?? root),

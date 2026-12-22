@@ -127,3 +127,8 @@ export function notify() {
   proc.on("error", () => {});
   proc.unref();
 }
+
+/** True inside `node --test`. With `--test-isolation=none` Node.js does not set NODE_TEST_CONTEXT. */
+export function isTestRun() {
+  return Boolean(process.env.NODE_TEST_CONTEXT) || process.execArgv.includes("--test");
+}

@@ -99,12 +99,24 @@ Things Agent Hub does not do, or that nobody has tested yet.
   Preflight checks configured routes, commands and option compatibility but does not validate credentials, and
   saved DSH routes only warn. The `--apply` stale-settings check is compare-before-save, not a lock or a
   compare-and-swap: a concurrent settings writer that slips in after the check can still be overwritten.
-- **Approval gates cover editing calls only.** `approvalGates.edit` gates the hub's editing delegation boundary by
-  resolved role. It does not cover file deletion, network access or git pushes inside external agents, and no
-  per-action gates exist yet. `confirm` works only at an interactive local CLI terminal; MCP calls, background jobs
+- **Approval gates are a guard rail, not a sandbox.** `edit` decides by resolved role who may edit. `delete`, `network`
+  and `push` take tools away from an editing helper before it starts; they cannot ask about a single command while it
+  works, and a program that is out to get around them can. A Codex call is refused when deleting is switched off.
+  Codex and Antigravity keep the MCP servers you added to them. The `push` gate also stops fetch and clone. The options were checked
+  against the agents' own help and settings, not with paid runs. `confirm` works only at an interactive local CLI terminal; MCP calls, background jobs
   and non-TTY CLI sessions are refused immediately. A malformed setting denies editing calls only (read-only and
   API calls continue). Role entries only tighten the default, and caller-supplied role values are ignored unless
   canonical.
+- **Fallback for editing calls.** Tested with stand-ins for the agents, not with a real one that ran out of quota. A
+  Codex step can hide several tool calls, so such a call counts as started and does not move.
+- **Terminal in the window.** Tried on Windows 11 only; nobody has used it on macOS or Linux yet. It is not part of the
+  browser page, keeps 5000 lines, has one terminal at a time and does not survive a restart of the window. Programs in it
+  get mouse events only in the common (SGR) notation.
+- **Automatic updates of agent apps.** Run for real once, on Windows with winget: one app was updated, one was current,
+  one had not come from winget and an open one was left alone. macOS and Linux were tested with stand-ins only. An app
+  that starts while its own update is running can fail to start until the update is done.
+- **Prompt safety.** Text that an agent reads can still mislead it. [Prompt safety](prompt-safety.md) lists what the hub
+  puts into prompts and what is left.
 - **Status commands use heuristics.** Manager GUI liveness is a pid plus heartbeat check (30-second rewrite, 90
   seconds stale). Stale or invalid presence files are never pruned by status, so crash leftovers remain until
   removed manually; a reused pid or a delayed heartbeat can be misreported. In-flight slot counts are derived from

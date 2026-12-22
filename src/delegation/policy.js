@@ -2,11 +2,13 @@
 // Only editing calls (readOnly !== true) are gated. Read-only and API calls are unaffected by
 // approvalGates, including when the setting is malformed. The setting is trusted config from
 // agents.config.json; role labels supplied by callers can only tighten a rule, never loosen it.
+// `edit` decides about the whole call. The action gates decide what the helper may do in it: see action-gates.js.
 import { ROLES } from "../harness-hub/protocol.js";
+import { ACTION_GATES } from "./action-gates.js";
 
 export const APPROVAL_DECISIONS = Object.freeze(["allow", "confirm", "deny"]);
 
-const GATE_KEYS = Object.freeze(["edit"]);
+const GATE_KEYS = Object.freeze(["edit", ...ACTION_GATES]);
 const EDIT_KEYS = Object.freeze(["default", "roles"]);
 const RESTRICTION_RANK = Object.freeze({ allow: 0, confirm: 1, deny: 2 });
 const ROLE_SET = new Set(ROLES);
@@ -32,11 +34,16 @@ function validateApprovalGates(config) {
   const gates = config?.approvalGates;
   if (gates === undefined) return undefined;
   if (!isPlainObject(gates)) {
-    return "approvalGates in agents.config.json must be an object whose only key is edit.";
+    return `approvalGates in agents.config.json must be an object whose only keys are ${GATE_KEYS.join(", ")}.`;
   }
   const unknownGate = Object.keys(gates).find((key) => !GATE_KEYS.includes(key));
   if (unknownGate !== undefined) {
-    return "approvalGates in agents.config.json has an unknown key. Allowed keys: edit.";
+    return `approvalGates in agents.config.json has an unknown key. Allowed keys: ${GATE_KEYS.join(", ")}.`;
+  }
+  for (const name of ACTION_GATES) {
+    if (gates[name] !== undefined && !APPROVAL_DECISIONS.includes(gates[name])) {
+      return `approvalGates.${name} in agents.config.json has an invalid value. Use ${allowedDecisions()}.`;
+    }
   }
   if (!Object.hasOwn(gates, "edit") || gates.edit === undefined) return undefined;
   const edit = gates.edit;
@@ -118,6 +125,22 @@ export function evaluateDelegationPolicy(config, input = {}) {
     return { decision: "deny", reasonCode: "policy_denied", reason: REASONS.deny };
   }
   return { decision: "allow", reasonCode: "policy_allow", reason: REASONS.allow };
+}
+
+/**
+ * Which actions an editing call must keep from its helper. `ask` lists those a person at the terminal could still
+ * allow: without that approval they are blocked too, so an unattended call never does more than the settings say.
+ */
+export function evaluateActionGates(config, { readOnly = false, approved = false, interactive = false } = {}) {
+  if (readOnly === true) return { blocked: [], ask: [] };
+  if (approvalGateError(config) !== undefined) return { blocked: [...ACTION_GATES], ask: [] };
+  const decision = (name) => config?.approvalGates?.[name] ?? "allow";
+  const ask = ACTION_GATES.filter((name) => decision(name) === "confirm");
+  const isAllowed = interactive === true && approved === true;
+  return {
+    blocked: ACTION_GATES.filter((name) => decision(name) === "deny" || (!isAllowed && ask.includes(name))),
+    ask,
+  };
 }
 
 /**

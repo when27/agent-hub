@@ -31,6 +31,7 @@ Use `--projects "/absolute/path/to/projects"` to set the projects directory, esp
 | `uninstall` | Remove managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. Use `npm unlink -g agent-hub` separately if you linked the CLI. |
 | `clients` / `clients install <ids>` | List agent CLIs and whether their command was found. Install chosen clients with winget or the vendor script. Not recorded in the update journal. |
 | `clients update [ids]` | Update the installed agent CLIs, or only the named ones, the way each was installed. Use `--dry-run` to see the commands first. |
+| `autoupdate on` / `autoupdate off` | [Update the agent apps once a day](#update-the-agent-apps-by-themselves). Off by default. |
 | `notifications on` / `notifications off` | Opt in or out of daily checks at full MCP server startup. Notification delivery depends on the OS and desktop session. No automatic installation. |
 | `variant auto\|js\|rust` | Save the [runtime variant](#runtime-variant) for new hub processes. Use `--dry-run` to preview or `--json` for the event list. |
 | `terminal [--projects DIR]` | Open an external terminal window in an existing folder, or in the Agent Hub app folder when `--projects` is omitted. See [Open terminal](#open-terminal). |
@@ -101,6 +102,15 @@ it again, even after you closed it. It stays closed when a manager is already op
 app that starts its MCP server only with the first chat opens the manager at that moment. Restart apps that were open
 when you installed this version.
 
+## Update the agent apps by themselves
+
+Turn on **Update the agent apps once a day when Harness Hub opens** in the manager, or run `agent-hub autoupdate on`.
+When Harness Hub opens and a day has passed since the last time, it runs `clients update` in the background for the
+agent apps that are connected to the hub. An app that is open is left alone and gets its turn on another day. When the
+hub cannot tell which programs are running, it updates nothing more. On macOS and Linux an app that came from npm or
+Homebrew is left alone too, so that no second copy appears. `agent-hub doctor` shows the last result. The updates come
+from the same sources as `clients update`; they are not recorded for `rollback`.
+
 ## Status commands
 
 `agent-hub status [--json]` collects a read-only snapshot of the hub on this machine. The JSON report has `schema`
@@ -143,6 +153,9 @@ files. In a checkout run them as `node bin/updater.js status [--json]` and `node
 - **Context** checks the hooks with sample events and calls the DeepSeek provider. The full diagnostic starts a fresh MCP process using the chosen Node command, initializes a connection and verifies the tool list without making model calls. Use [the conversation check](skills.md#verify-startup-and-compaction) to verify that a specific client accepts the output.
 - **Restarts** use per-process heartbeats and a fingerprint of the installed code and configuration. Servers launched before this feature cannot report themselves. Restart those clients once. No client is forcibly terminated.
 - **Indexes** under the configured state directory receive additive metadata migrations. The current migration records a missing large-project approval as off. Source scans, symbol rebuilds and vector regeneration happen on the next project activation. The manager never supplies [large-project consent](project-search.md#large-projects).
+- **Local model programs.** `doctor` looks for Ollama and LM Studio on this computer (`127.0.0.1`, their usual ports),
+  names the models they offer and says how to save them in DeepSeek Harness, so that `ask_deepseek` can use them. It also
+  checks whether the port of [`agent-hub serve`](openai-endpoint.md) is free.
 - **Source** updates require a clean `main` and an official GitHub origin. A modified tree or another branch stays in place. Keep local settings out of tracked files by pointing `AGENT_HUB_CONFIG` at your own config file. An update runs newly fetched code from the configured upstream, so use only a trusted checkout.
 
 ## Cleaning up old files
@@ -233,13 +246,17 @@ All platforms use the same `agent-hub.json.gz` package. The manager uses the off
 
 If copying the release is interrupted, run `agent-hub update` again to resume. If a release installs but integration setup fails, close any clients holding dependencies open and run `agent-hub repair`. For packaged updates, `rollback` restores journaled integration changes and keeps the new app files and their dependencies.
 
-When upgrading to 0.4.1, restart your MCP clients after setup. If you customized `agents.config.json`,
-merge the new DeepSeek `dynamicRoutes` and `alibaba` settings, Qwen and GLM entries, Antigravity modes and
-Claude settings from `agents.config.json.new`. Review any updated skill files alongside your customizations.
-Use [model discovery](agents.md#finding-models-saved-in-deepseek-harness) to check saved DSH routes without
-sending a prompt. Antigravity now defaults to [Turbo](agents.md#antigravity-permissions) in both modes.
+The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes.
 
-The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. It preserves modified `agents.config.json` and files under `skills/` and saves the shipped version beside them as `<name>.new` only when the shipped content changed between versions. Compare the two after an upgrade: an `agents.config.json` you edited before 0.4.0 does not list `file_outline`, `text_search`, `symbol_context` and `changed_symbols` in Claude's `modeArgs`, so Claude helpers may not use them until you copy those names over. Other modified shipped files are repaired after your copy is saved under `~/.agent-hub/app/local/replaced/<old version>/`.
+- **Settings.** When you changed `agents.config.json`, an update joins your file with the new one: your values stay, and
+  new settings and changed defaults that you had not touched are taken over. The manager says how many changes it took and which
+  settings both of you changed. Your file from before the update is `local/settings/before-update.json`, and `rollback` puts it back.
+  To do this the hub remembers the file it shipped, so the first update from a version before this one still saves
+  the new file as `agents.config.json.new` for you to compare. Checkouts from Git are left alone.
+- **Skills.** Files under `skills/` that you changed stay as they are. The new version is saved beside them as
+  `<name>.new` when its content changed.
+- **Other files** that were changed are repaired after your copy is saved under
+  `~/.agent-hub/app/local/replaced/<old version>/`.
 
 Optional meaning search can be installed from the browser manager checkbox, `~/.agent-hub/bin/agent-hub install --embeddings`, or `install --component embeddings`. To add the optional Gemini API key, run `~/.agent-hub/bin/agent-hub install --component gemini` and replace `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. To remove an installed copy, run `~/.agent-hub/bin/agent-hub uninstall`, then delete `~/.agent-hub`.
 

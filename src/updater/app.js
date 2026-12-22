@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { isAbsolute, join, relative, win32 } from "node:path";
 import { hubVersion, isInstalledNativeFile, nativeUiFilename } from "../native-files.js";
-import { realHome, root as defaultRoot } from "./platform.js";
+import { isTestRun, realHome, root as defaultRoot } from "./platform.js";
 import { atomic, checkPath, read } from "./transaction.js";
 
 // Keep both names equal to the ones in rust/crates/harness-hub-ui/src/manager/mod.rs.
@@ -182,7 +182,7 @@ export function appWindowProgram({ home, root = defaultRoot, platform = process.
 
 function runShortcut(command, { exe, env = process.env, spawnImpl = spawn }) {
   // A test without its own spawn must not touch the real Start menu.
-  if (process.env.NODE_TEST_CONTEXT && spawnImpl === spawn) return Promise.resolve(false);
+  if (isTestRun() && spawnImpl === spawn) return Promise.resolve(false);
   return new Promise((done) => {
     try {
       const child = spawnImpl(
@@ -227,7 +227,7 @@ export async function removeApp({ home, root = defaultRoot, platform = process.p
 
 /** Start a program on its own. False when it could not start. */
 function start(command, args, { cwd, spawnImpl = spawn }) {
-  if (process.env.NODE_TEST_CONTEXT && spawnImpl === spawn) return Promise.resolve(false);
+  if (isTestRun() && spawnImpl === spawn) return Promise.resolve(false);
   return new Promise((done) => {
     // Not in the folder of the project that an agent app works on: programs there must not be picked up.
     const child = spawnImpl(command, args, { cwd, detached: true, stdio: "ignore", windowsHide: true });

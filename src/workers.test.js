@@ -18,6 +18,7 @@ input.on("line", line => {
   const prompt = JSON.parse(line).message.content;
   if (prompt === "crash") process.exit(1);
   if (prompt === "hang") return;
+  if (prompt === "garble") console.log('{"type":"assist');
   // Ignores stdin EOF, so the pool has to wait out the grace period and kill it.
   if (prompt === "linger") setInterval(() => {}, 1000);
   console.log(JSON.stringify({ type: "result", subtype: "success", session_id: id, result: prompt }));
@@ -54,6 +55,14 @@ test("reuse requires a matching chat and resets after an idle eviction", async t
   assert.equal(resumed.reused, false);
   const separate = await run("four", { scope: "other" });
   assert.notEqual(separate.pid, resumed.pid);
+});
+
+test("a line that cannot be read is remembered for the call", async t => {
+  const { run } = fixture(t);
+  const clean = {}, damaged = {};
+  const { id } = await run("one", { activity: clean });
+  await run("garble", { sessionId: id, activity: damaged });
+  assert.deepEqual([Boolean(clean.hasUnreadEvents), damaged.hasUnreadEvents], [false, true]);
 });
 
 test("crashes and timeouts settle once and leave capacity for another task", async t => {

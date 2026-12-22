@@ -38,6 +38,7 @@ export const actions = [
   "variant",
   "terminal",
   "autolaunch",
+  "autoupdate",
   "app",
 ];
 const RUNTIME_LABELS = Object.freeze({
@@ -198,9 +199,16 @@ async function runManager(options) {
     if (options.background && result.available) notify();
     return events;
   }
+  if (options.due && !(ctx.action === "clients" && options.clientUpdate === true)) throw new Error("--due only works with clients update.");
   if (ctx.action === "clients") {
-    const { installClients, listClients, updateClients } = await import("./clients.js");
     if (options.clientUpdate === true || Array.isArray(options.clientIds)) {
+      if (options.due) {
+        const { runDueClientUpdates } = await import("./auto-update.js");
+        // A helper that is running keeps its app in use. The next window tries again.
+        if (!ctx.preview && !busy(ctx.stateBase)) await runDueClientUpdates(ctx);
+        return events;
+      }
+      const { installClients, listClients, updateClients } = await import("./clients.js");
       ctx.report("clients", "Client changes are not recorded in the update journal.", "info");
       if (options.clientUpdate === true) {
         const results = await updateClients(options.clientIds ?? [], ctx);
@@ -209,6 +217,7 @@ async function runManager(options) {
         await installClients(options.clientIds, ctx);
       }
     } else {
+      const { listClients } = await import("./clients.js");
       for (const client of await listClients(ctx)) {
         const parts = [client.installed ? `${client.title} installed` : `${client.title} not installed`];
         if (client.installed) parts.push(`sign in: ${client.signIn}`);
@@ -299,6 +308,18 @@ async function runManager(options) {
       ctx.report("autolaunch", on
         ? "The manager opens when Claude Code, Codex, Antigravity or DeepSeek starts."
         : "The manager no longer opens by itself.", ctx.preview ? "planned" : "info");
+      return events;
+    }
+    if (ctx.action === "autoupdate") {
+      if (!["on", "off"].includes(options.setting)) throw new Error("Use autoupdate on or off.");
+      const on = options.setting === "on";
+      if (!ctx.preview) {
+        const { saveAutoUpdate } = await import("./auto-update.js");
+        saveAutoUpdate(ctx.dir, on);
+      }
+      ctx.report("autoupdate", on
+        ? "The agent apps are checked and updated once a day when Harness Hub opens. Apps that are open are left alone."
+        : "The agent apps are no longer updated by themselves.", ctx.preview ? "planned" : "info");
       return events;
     }
     if (ctx.action === "app") {

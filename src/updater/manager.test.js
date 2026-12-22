@@ -30,7 +30,8 @@ function fixture(t) {
     claude,
     tempDir,
     run: (action, args = {}) => manage({
-      action, home, tempDir, env: {}, stateBase: home, local: true, commandExists: () => false, ...args,
+      action, home, tempDir, env: {}, stateBase: home, local: true, commandExists: () => false,
+      findLocalModelServers: async () => [], checkPortFree: async () => true, ...args,
     }),
   };
 }
@@ -338,6 +339,9 @@ test("first run status, packaged doctor hints and setup validation stay safe", a
   assert(page.includes("open a NEW terminal and run "));
   assert(page.includes('document.createElement("code")'));
   assert(page.includes("could not be installed. Install it from "));
+  assert(page.includes('id="autoupdate"'));
+  assert(page.includes("Update the agent apps once a day when Harness Hub opens"));
+  assert(page.includes('autoupdate: "Saving automatic updates"'));
   new Script(page.match(/<script>([\s\S]+)<\/script>/)[1]);
 
   const initial = await (await post({ action: "status" })).json();
@@ -346,6 +350,7 @@ test("first run status, packaged doctor hints and setup validation stay safe", a
   assert.equal(initial.version, "9.9.9");
   assert.equal(initial.platform, process.platform);
   assert.equal(initial.notifications, false);
+  assert.equal(initial.autoUpdate, false);
   assert.equal(initial.clients.length, 4);
   for (const client of initial.clients) {
     assert.deepEqual(Object.keys(client).sort(), ["canInstall", "docs", "hasProfile", "id", "installed", "signIn", "title"]);
@@ -610,6 +615,8 @@ test("GUI rejects multi-byte UTF-8 bodies over 2048 bytes and switching old priv
     stateBase: home,
     local: true,
     commandExists: () => false,
+    findLocalModelServers: async () => [],
+    checkPortFree: async () => true,
   });
   assert.equal(
     events.some((event) => event.id === "node" && /Configured runtime missing/.test(event.message)),

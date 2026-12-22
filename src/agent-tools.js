@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { setMaxListeners } from "node:events";
 import { z } from "zod";
-import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, readOnlyFallbackError } from "./config.js";
-import { askWithFallback } from "./read-only-fallback.js";
+import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, fallbackError } from "./config.js";
+import { askWithFallback } from "./fallback.js";
 import { HubRefusal, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
@@ -194,7 +194,8 @@ export function registerAgentTools(server) {
       annotations: { readOnlyHint: true },
     },
     async () => {
-      const fallbackProblem = readOnlyFallbackError(config);
+      const fallbacks = [["readOnlyFallback", "read-only fallback"], ["editFallback", "editing fallback"]]
+        .map(([key, label]) => ({ key, label, problem: fallbackError(config, key) }));
       const lines = Object.entries(config.agents).map(([name, agent]) => {
         const reasons = [];
         if (name === caller) reasons.push("this is you");
@@ -203,8 +204,8 @@ export function registerAgentTools(server) {
         if (inheritedReadOnly() && !supportsReadOnly(agent)) reasons.push("no read-only mode, and you were started read-only");
         const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
         const subHelper = subHelperNote(agent, name);
-        const replacements = fallbackProblem ? [] : config.readOnlyFallback?.[name] ?? [];
-        const fallback = replacements.length ? `; read-only fallback: ${replacements.map((entry) => entry.agent).join(", ")}` : "";
+        const fallback = fallbacks.filter(({ key, problem }) => !problem && config[key]?.[name]?.length)
+          .map(({ key, label }) => `; ${label}: ${config[key][name].map((entry) => entry.agent).join(", ")}`).join("");
         return `- ${name} (${agent.title || name}): ${status}${subHelper ? `; ${subHelper}` : ""}${fallback}`;
       });
       if (currentDepth() === 0) {
@@ -225,7 +226,7 @@ export function registerAgentTools(server) {
       if (subHelperProblems.length) {
         lines.push("", `[agent-hub subHelper] Left out: ${subHelperProblems.join(" ")}`);
       }
-      if (fallbackProblem) lines.push("", `[agent-hub read-only fallback] Off: ${fallbackProblem}`);
+      for (const { label, problem } of fallbacks) if (problem) lines.push("", `[agent-hub ${label}] Off: ${problem}`);
       const jobsProblem = helperJobsError(config);
       if (jobsProblem) {
         lines.push("", `[agent-hub helper jobs] Left out: ${jobsProblem}`);

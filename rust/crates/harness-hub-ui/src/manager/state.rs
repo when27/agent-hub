@@ -52,6 +52,7 @@ pub(crate) struct Progress {
 pub(crate) struct Status {
     pub(crate) notifications: bool,
     pub(crate) auto_launch: bool,
+    pub(crate) auto_update: bool,
     pub(crate) app_supported: bool,
     pub(crate) app_installed: bool,
     pub(crate) first_run: bool,
@@ -139,6 +140,7 @@ pub(crate) enum ButtonId {
     Cleanup,
     Notifications(bool),
     AutoLaunch(bool),
+    AutoUpdate(bool),
     Variant,
     Terminal,
     AppToggle,
@@ -163,6 +165,7 @@ enum ActionKind {
     Uninstall,
     Notifications { on: bool, before: bool },
     AutoLaunch { on: bool, before: bool },
+    AutoUpdate { on: bool, before: bool },
     Variant(String),
     Terminal,
     App(bool),
@@ -467,6 +470,13 @@ impl ManagerState {
                 }
                 self.start_action(ActionKind::AutoLaunch { on, before }, now_ms)
             }
+            ButtonId::AutoUpdate(on) => {
+                let before = self.status.as_ref().is_some_and(|s| s.auto_update);
+                if let Some(status) = &mut self.status {
+                    status.auto_update = on;
+                }
+                self.start_action(ActionKind::AutoUpdate { on, before }, now_ms)
+            }
             ButtonId::Variant => {
                 let setting = normalize_mode(&self.variant_choice).to_string();
                 self.start_action(ActionKind::Variant(setting), now_ms)
@@ -619,6 +629,9 @@ impl ManagerState {
             ActionKind::AutoLaunch { on, .. } => {
                 json!({"action":"autolaunch","setting":on_off(*on)})
             }
+            ActionKind::AutoUpdate { on, .. } => {
+                json!({"action":"autoupdate","setting":on_off(*on)})
+            }
             ActionKind::Variant(setting) => json!({"action":"variant","setting":setting}),
             ActionKind::Terminal if self.terminal_input.trim().is_empty() => {
                 json!({"action":"terminal"})
@@ -770,6 +783,7 @@ impl ManagerState {
                             status.notifications = *before;
                         }
                         ActionKind::AutoLaunch { before, .. } => status.auto_launch = *before,
+                        ActionKind::AutoUpdate { before, .. } => status.auto_update = *before,
                         _ => {}
                     }
                 }
@@ -842,6 +856,7 @@ fn action_step(action: &ActionKind) -> &'static str {
         ActionKind::Uninstall => "Removing integrations",
         ActionKind::Notifications { .. } => "Saving notification preference",
         ActionKind::AutoLaunch { .. } => "Saving automatic opening",
+        ActionKind::AutoUpdate { .. } => "Saving automatic updates",
         ActionKind::Variant(_) => "Saving runtime variant",
         ActionKind::Terminal => "Opening terminal",
         ActionKind::App(_) => "Changing the Start menu entry",
@@ -948,6 +963,7 @@ impl Status {
         Self {
             notifications: bool_field(o, "notifications"),
             auto_launch: bool_field(o, "autoLaunch"),
+            auto_update: bool_field(o, "autoUpdate"),
             app_supported: bool_field(app, "supported"),
             app_installed: bool_field(app, "installed"),
             first_run: bool_field(o, "firstRun"),

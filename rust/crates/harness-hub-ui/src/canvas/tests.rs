@@ -2,7 +2,7 @@ use super::{Canvas, CanvasAction, CanvasInput};
 use crate::layout::{
     Bounds, FIT_MIN_SCALE, MIN_SCALE, NODE_H, NODE_W, PADDING, PROCESS_LANE,
     PROCESS_LANE_DEFAULT_WIDTH, PROCESS_LANE_STATE_H, PROCESS_LANE_STATE_W, Point, Positions,
-    ROW_GAP, Rect, Transform, compute_fit_transform_with_min_scale,
+    ROW_GAP, Rect, Transform, compute_fit_transform_with_min_scale, fit_around_covers,
 };
 use crate::state::{HubState, Node, NodeKind, NodeRole, NodeStatus, ProcessSummary, Tree};
 use crate::theme::{LIGHT, Palette};
@@ -545,6 +545,15 @@ fn fit_below_filter_bar(canvas: &Canvas, bounds: &Bounds) -> Transform {
     }
 }
 
+/// The minimap and the status bar, which lie on the lower corners of the canvas.
+fn boxes_in_corners(canvas: &Canvas, view: egui::Vec2) -> [egui::Rect; 2] {
+    let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, view);
+    [
+        super::minimap::minimap_rect(view_rect),
+        canvas.overlay_hits.hud.expect("status bar"),
+    ]
+}
+
 /// The middle of the part of the view that the filter bar leaves free, where a fit centres the trees.
 fn middle_below_filter_bar(canvas: &Canvas) -> egui::Pos2 {
     let bar = canvas.overlay_hits.filter_bar.expect("filter bar");
@@ -563,7 +572,7 @@ fn fit_reveal_zoom_and_outside_view() {
         max_x: 296.0,
         max_y: 196.0,
     };
-    let fitted = super::view::fit_transform(&bounds, 800.0, 600.0);
+    let fitted = fit_around_covers(&bounds, &[], 800.0, 600.0, 0.0, &[]);
     assert_eq!(
         fitted,
         Transform {
@@ -3103,7 +3112,15 @@ fn center_on_tree_uses_fit_min_scale_for_a_large_session_tree() {
         }
     }
     let subset_bounds = crate::layout::compute_bounds(&subset);
-    let expected = fit_below_filter_bar(&canvas, &subset_bounds);
+    let nodes: Vec<Rect> = subset.iter().map(|(_, rect)| rect).collect();
+    let top = f64::from(canvas.overlay_hits.filter_bar.expect("filter bar").bottom());
+    let boxes = boxes_in_corners(&canvas, VIEW).map(|covered| Rect {
+        x: f64::from(covered.left()),
+        y: f64::from(covered.top()),
+        w: f64::from(covered.width()),
+        h: f64::from(covered.height()),
+    });
+    let expected = fit_around_covers(&subset_bounds, &nodes, 800.0, 600.0, top, &boxes);
     assert!(expected.scale < MIN_SCALE);
     canvas.center_on_tree("s1");
     assert_eq!(canvas.view.transform, expected);
@@ -3769,6 +3786,116 @@ fn a_filter_bar_that_changes_height_fits_again_only_while_following() {
     let moved = canvas.view.transform;
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 32.0);
     assert_eq!(canvas.view.transform, moved);
+}
+
+#[test]
+fn an_automatic_fit_keeps_helpers_clear_of_the_minimap_and_the_status_bar() {
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut moved = 0;
+    for helpers in 1..=9 {
+        let mut trees = [tree_root_only()];
+        let root = trees[0].nodes[0].id.clone();
+        trees[0].nodes.extend((0..helpers).map(|index| {
+            let id = format!("call:{index}");
+            make_node(
+                &id,
+                Some(&root),
+                NodeKind::Call,
+                NodeRole::Implementor,
+                false,
+            )
+        }));
+        for size in [
+            [880.0, 712.0],
+            [1000.0, 640.0],
+            [700.0, 900.0],
+            [1400.0, 800.0],
+        ] {
+            let view = egui::Vec2::from(size);
+            let ctx = egui::Context::default();
+            let mut canvas = Canvas::default();
+            for frame in 0..3 {
+                let _ = idle(
+                    &ctx,
+                    &mut canvas,
+                    &trees,
+                    &hidden,
+                    palette,
+                    view,
+                    f64::from(frame) * 16.0,
+                );
+            }
+            let boxes = boxes_in_corners(&canvas, view);
+            let is_covered = |canvas: &Canvas| {
+                canvas.positions.iter().any(|(_, rect)| {
+                    let shown = screen_rect_of(canvas, rect);
+                    boxes.iter().any(|covered| covered.intersects(shown))
+                })
+            };
+            assert!(
+                !is_covered(&canvas),
+                "{helpers} helpers in {size:?}: one is behind a box"
+            );
+
+            let fitted = canvas.view.transform;
+            canvas.view.transform = fit_below_filter_bar(&canvas, &canvas.get_fit_bounds());
+            if is_covered(&canvas) {
+                moved += 1;
+            } else {
+                assert_eq!(
+                    canvas.view.transform, fitted,
+                    "{helpers} helpers in {size:?}: no box was in the way"
+                );
+            }
+        }
+    }
+    assert!(
+        moved >= 3,
+        "only {moved} windows had a helper behind a box before"
+    );
+}
+
+#[test]
+fn switching_the_minimap_on_makes_room_only_while_following() {
+    let hidden = HashMap::new();
+    let ctx = egui::Context::default();
+    // Seven programs below each other reach the lower left corner.
+    let trees = process_trees(
+        (0..7)
+            .map(|index| canvas_process(&format!("mcp:{index}"), "Planning"))
+            .collect(),
+        ProcessState::Ready,
+    );
+    let view = egui::vec2(700.0, 900.0);
+    let show = |canvas: &mut Canvas, minimap: bool, now_ms: f64| {
+        let _ = run_frame(
+            &ctx,
+            canvas,
+            &trees,
+            &hidden,
+            None,
+            &LIGHT,
+            minimap,
+            now_ms,
+            view,
+            Vec::new(),
+        );
+        canvas.view.transform
+    };
+    let mut canvas = Canvas::default();
+    show(&mut canvas, false, 0.0);
+    let without = show(&mut canvas, false, 16.0);
+    let with = show(&mut canvas, true, 32.0);
+    assert_ne!(with, without, "the minimap takes room");
+    assert_eq!(show(&mut canvas, false, 48.0), without, "and gives it back");
+
+    canvas.view.following = false;
+    assert_eq!(
+        show(&mut canvas, true, 64.0),
+        without,
+        "the user's own view stays"
+    );
 }
 
 #[test]

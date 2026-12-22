@@ -1,6 +1,7 @@
 // Runs one agent CLI for one prompt, with the loop guards, the folder edit lock and a call log.
 import { GeminiReader } from "./gemini-client.js";
-import { helperSkillsNote, workspaceLookupGuide } from "./skill-context.js";
+import { helperNotes, promptNoteFor } from "./helper-prompt.js";
+import { helperSkillsNote } from "./skill-context.js";
 import { WORKSPACE_ROOT_ENV } from "./file-index.js";
 import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
@@ -8,8 +9,9 @@ import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./wor
 import { workerSupportsReadOnly } from "./protocols.js";
 import { noteEvent, toolPhrase } from "./progress.js";
 import { openLiveCall } from "./live-feed.js";
-import { helperRole, roleContract } from "./helper-role.js";
-import { evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
+import { helperRole } from "./helper-role.js";
+import { blockActions } from "./delegation/action-gates.js";
+import { evaluateActionGates, evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -31,9 +33,9 @@ import {
   supportsReadOnly,
 } from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
-import { SUB_HELPER_PROMPT_NOTE, subHelperSettings } from "./sub-helper.js";
+import { subHelperSettings } from "./sub-helper.js";
 
-export { supportsReadOnly };
+export { promptNoteFor, supportsReadOnly };
 
 // AGENT_HUB_STATE_DIR moves the call log, sessions, in-flight slots and locks (tests use a temp folder).
 export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
@@ -59,11 +61,16 @@ export class HubRefusal extends Error {
   }
 }
 
-/** The agent was started and gave no answer. `wasStopped`: by a timeout or a cancelled call, not by its own error. */
+/**
+ * The agent was started and gave no answer. `wasStopped`: by a timeout or a cancelled call, not by its own error.
+ * `usedTools` is false only when its output was readable and showed no tool call, so it cannot have changed a file.
+ */
 export class AgentFailure extends Error {
-  constructor(message, { wasStopped = false } = {}) {
+  constructor(message, { wasStopped = false, usedTools = true, wasResumed = false } = {}) {
     super(message);
     this.wasStopped = wasStopped;
+    this.usedTools = usedTools;
+    this.wasResumed = wasResumed;
   }
 }
 
@@ -118,13 +125,6 @@ export function effortFor(agent, agentName, requested) {
     throw new HubRefusal(`${title} does not take effort "${chosen}". Choose one of: ${allowed.join(", ") || "none configured"}.`);
   }
   return chosen;
-}
-
-/** The agent's own prompt note: one string, or { edit, read } when it differs by mode. */
-export function promptNoteFor(agent, readOnly) {
-  const note = agent.promptNote;
-  if (note && typeof note === "object") return note[readOnly ? "read" : "edit"];
-  return note;
 }
 
 /** Environment variables for one hub-started helper. The workspace root scopes its find_files tool. */
@@ -227,6 +227,12 @@ export async function askAgent(config, agentName, {
     approved: approval?.approved === true,
   });
   if (!gate.allowed) throw new HubRefusal(gate.message, gate.reasonCode);
+  const { blocked } = evaluateActionGates(config, {
+    readOnly: readOnlyCall, interactive: approval?.interactive === true, approved: approval?.actions === true,
+  });
+  const gated = blockActions(agent, blocked, agentName);
+  if (gated.problem) throw new HubRefusal(gated.problem, "action_gate");
+  agent = gated.agent;
 
   let dynamicRoute, dynamicEffort;
   if (dynamicRequested) {
@@ -277,17 +283,11 @@ export async function askAgent(config, agentName, {
   if (signal?.aborted) throw new HubRefusal(`The call to ${agentName} was cancelled before it started.`);
 
   // Preamble, then the agent's own note (e.g. agy cannot get approvals), then the read-only note.
-  const findFiles = !api;
-  const helperTools = findFiles ? helperSettings(config) : null;
-  const notes = [
-    config.preamble?.replaceAll("{caller}", caller),
-    promptNoteFor(agent, readOnlyCall),
-    helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles }),
-    api || blind ? undefined : roleContract(callRole),
-    findFiles ? workspaceLookupGuide({ management: false, tools: helperTools }) : undefined,
-    subHelper ? SUB_HELPER_PROMPT_NOTE : undefined,
-    readOnlyCall && !api ? config.readOnlyNote : undefined,
-  ].filter(Boolean);
+  const notes = helperNotes(config, {
+    agent, caller, api, blind, readOnly: readOnlyCall, role: callRole, subHelper, blockedNote: gated.note,
+    skillsNote: helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles: !api }),
+    helperTools: api ? null : helperSettings(config),
+  });
   const fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;
   // Use the canonical workspace for permission checks and locks, including Windows 8.3 aliases.
   let folder;
@@ -363,9 +363,9 @@ export async function askAgent(config, agentName, {
     // Persistent workers only for tracked conversations in an MCP server that opted in. The standalone
     // CLI, explicit session ids and parallel scratch sessions (no slot) stay one-shot.
     // A worker that cannot be started read-only (DeepSeek's ACP profile) leaves read-only calls to the
-    // one-shot CLI, whose read-only preset is enforced.
+    // one-shot CLI, whose read-only preset is enforced. Blocked actions exist only in the one-shot arguments.
     pooled = Boolean(!api && allowSelfCall !== true && pool && session.slot && agent.responseFormat && !agent.oneShot
-      && (!readOnlyCall || workerSupportsReadOnly(agent)));
+      && !blocked.length && (!readOnlyCall || workerSupportsReadOnly(agent)));
 
     // Guard 3: one editing helper per folder tree, so two agents never overwrite each other's work.
     if (!readOnlyCall && config.editLocks !== false) {
@@ -385,16 +385,19 @@ export async function askAgent(config, agentName, {
       }
     }
 
-    const env = !api && hubEnv(helperEnvVars({
-      depth,
-      callId,
-      scope: session.scope,
-      readOnly: readOnlyCall,
-      sharedSkills: Boolean(config.includeSharedSkills),
-      editTokens: [...inheritedTokens(), editLock?.token],
-      workspaceRoot: folder,
-      subHelper: subHelper ? agentName : "",
-    }));
+    const env = !api && hubEnv({
+      ...helperEnvVars({
+        depth,
+        callId,
+        scope: session.scope,
+        readOnly: readOnlyCall,
+        sharedSkills: Boolean(config.includeSharedSkills),
+        editTokens: [...inheritedTokens(), editLock?.token],
+        workspaceRoot: folder,
+        subHelper: subHelper ? agentName : "",
+      }),
+      ...gated.env,
+    });
 
     // Cancelled while waiting for the locks: stop before anything runs (finally releases them).
     if (signal?.aborted) throw cancelledError();
@@ -551,6 +554,7 @@ export async function askAgent(config, agentName, {
       depth,
       cwd: folder,
       readOnly: readOnlyCall,
+      ...(blocked.length ? { blocked } : {}),
       ...(chosenEffort ? { effort: chosenEffort } : {}),
       ...(alibaba ? { alibaba: true } : {}),
       ms: Date.now() - started,
@@ -569,9 +573,12 @@ export async function askAgent(config, agentName, {
   }
 
   if (refusal) throw refusal;
+  const usedTools = !agent.responseFormat || Boolean(activity.hasUnreadEvents)
+    || Object.values(activity.toolCounter?.snapshot() ?? {}).some((count) => count > 0);
+  const wasResumed = Boolean(session?.id);
   if (failure) {
     throw new AgentFailure(blind ? `${agentName} blind review failed.` : `${agentName} ${failure?.message ?? failure}`, {
-      wasStopped: Boolean(failure?.timedOut || failure?.cancelled || signal?.aborted),
+      wasStopped: Boolean(failure?.timedOut || failure?.cancelled || signal?.aborted), usedTools, wasResumed,
     });
   }
   if (result?.timedOut) {
@@ -579,7 +586,10 @@ export async function askAgent(config, agentName, {
     throw new AgentFailure(blind ? message : `${message}\n${tail(result.stderr)}`, { wasStopped: true });
   }
   if (result && result.exitCode !== 0) {
-    throw new AgentFailure(blind ? `${agentName} exited with code ${result.exitCode}.` : `${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
+    throw new AgentFailure(
+      blind ? `${agentName} exited with code ${result.exitCode}.` : `${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`,
+      { usedTools, wasResumed },
+    );
   }
   return truncate(reply.text.trim(), config.maxOutputChars);
 }
@@ -668,9 +678,13 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
     // Each complete stdout line is a JSON event for the agents that stream; describe it for progress.
     const lines = lineSplitter((line) => {
       trace(name, line);
-      if (!kind || line[0] !== "{" || line.length > MAX_EVENT_PARSE) return;
+      if (!kind || line[0] !== "{") return;
       let event;
-      try { event = JSON.parse(line); } catch { return; }
+      try { event = line.length > MAX_EVENT_PARSE ? undefined : JSON.parse(line); } catch { /* not an event */ }
+      if (event === undefined) {
+        if (activity) activity.hasUnreadEvents = true;
+        return;
+      }
       noteEvent(activity, kind, event);
     }, MAX_TRACE_LINE);
     child.stdout.setEncoding("utf8").on("data", (d) => {
@@ -678,7 +692,10 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
       seen();
       lines(d);
     });
-    child.stdout.on("end", () => lines.flush());
+    child.stdout.on("end", () => {
+      lines.flush();
+      if (activity && lines.hasSkipped) activity.hasUnreadEvents = true;
+    });
     child.stderr.setEncoding("utf8").on("data", (d) => { stderr += d; seen(); });
     child.stdin.on("error", () => { /* EPIPE when the helper exits early; reported through close */ });
     child.on("error", (err) => finish(undefined, err));

@@ -25,6 +25,46 @@ List the behaviors the change adds, changes or could break, then cover the risky
 
 Use the lowest level that shows the real behavior: a unit test for logic, an integration test where parts meet (process, file, protocol, database). Use a fake only for what is slow, paid, random or outside your control, and keep it as strict as the real thing.
 
+## Pick the technique that fits the risk
+
+Example tests are the base. Add another technique where examples miss bugs, and say which ones you chose and why. Two that fit beat ten that do not.
+
+| Technique | Use it for | How |
+| --- | --- | --- |
+| **Property-based** | Rules for all inputs: round trip, sorted, nothing lost, same result twice | Generate inputs, check the rule, reduce a failure to the smallest input |
+| **Fuzz** | Parsers, decoders, protocols, file formats, anything reading untrusted input | Feed random, cut and slightly damaged valid input. It must never crash, hang, grow without limit or leave its folder |
+| **Mutation** | Judging the tests themselves, above all for security checks, limits and money | Break the code in small ways; every change must turn a test red |
+| **Differential** | Two versions of the same thing: old and new, fast and simple, two languages | Same inputs to both, compare the results |
+| **Metamorphic** | No known right answer: search, ranking, layout, models | Change the input in a way with a known effect: other order, same result; stricter filter, never more results |
+| **Model-based** | Things with state: queues, caches, locks, sessions, editors | Random series of operations on the real thing and on a tiny model; compare after each step |
+| **Fault injection** | Recovery: disk full, file locked, connection cut, process killed halfway | Make the dependency fail at every step in turn; check what is left behind |
+| **Concurrency and stress** | Shared state, locks, caches, cancellation | Force the bad order with gates you control, then many parallel rounds |
+| **Combination (pairwise)** | Many options that affect each other | Cover every pair of values instead of every combination |
+| **Contract and compatibility** | APIs, saved files, settings, plugins | Real samples from older versions and other programs must still work |
+| **Golden file** | Large stable output: reports, generated code, pictures | Compare with a reviewed file; read every difference before accepting it |
+| **Performance, load and soak** | Hot paths, servers, long-running programs | Compare with a measured baseline; look for growing memory, handles and files |
+| **Security abuse** | Trust boundaries | Try the attack: traversal, links, injection, huge or nested input, wrong token, replay |
+| **End to end, visual, accessibility** | The few paths users depend on | Few, stable, in the real program; keyboard, contrast and small windows too |
+
+### Fuzz and property tests
+
+- Print the seed and the failing input in the message, and let an environment variable set the seed and the number of rounds. Keep the default run under a few seconds; run a long one by hand and report its rounds.
+- Purely random bytes rarely pass the first check. Start from valid samples and flip, cut, repeat, swap and nest parts of them. Count how many inputs got past the first check, so the test proves it reached deep code; ask for that count only in a full run, so that one round can still repeat a failure.
+- Check more than "no crash": time, size of the result, allowed error types, and that input and files stay unchanged.
+- Turn every failure into a small, fixed regression test before fixing it.
+
+### Mutation tests
+
+- Take the changed code and make one small change at a time: flip a condition, `<` to `<=`, remove a guard or `await`, return early, swap `&&` and `||`, change a limit by one, empty a list. Run only the tests that cover it, with a timeout.
+- A mutant that survives is a missing assertion, dead code, or equal behavior. Decide which. Add a test for the first, report the second, note the third with its reason. Never bend the code or a test only to raise the score.
+- A mutant can lose the very check that kept it away from real files, programs or people. Do not mutate code that deletes, installs, starts programs, pays or sends, unless nothing real can be reached from the copy.
+- Work on a copy of the project in a temporary folder, never in the user's files: an interrupted run would leave broken code behind. First check that the tests pass on the unchanged copy. A mutant counts as caught only when a test fails, not when the file no longer loads.
+- Report caught, survived and equal, with `file:line` for each survivor.
+
+### Tools
+
+Use what the project already has. A seeded loop in plain test code is often enough and needs no dependency. Otherwise look at fast-check (JavaScript), proptest and cargo-fuzz (Rust) or Hypothesis (Python) for generated input; StrykerJS, cargo-mutants, mutmut or PIT for mutation; Miri, loom and the sanitizers for memory and thread errors. Add one only when the task allows a new dependency.
+
 ## Write tests that can fail
 
 - **See it fail first.** For a bug, run the new test on the old code. For new behavior, break the code on purpose for a moment (flip the condition, return early), see red, and restore it. A test that never failed proves nothing.
@@ -32,7 +72,6 @@ Use the lowest level that shows the real behavior: a unit test for logic, an int
 - Assert exact, observable results: values, specific errors, files, exit codes. Avoid bare truthiness, "does not throw", or a snapshot nobody reads. Do not repeat the implementation's formula in the expected value.
 - Check that the interesting path really ran. A parity or fallback test needs proof that both sides were used, and a loop of assertions needs proof that it had items.
 - One reason to fail per test. Use a table for many inputs, with the input in the message.
-- When a rule should hold for all inputs (round trip, order does not matter, two implementations agree), test many generated inputs with a printed seed.
 
 ## Never weaken a test
 
@@ -61,7 +100,7 @@ Run a new timing, process or concurrency test several times, also while the mach
 
 An orchestrator or auditor dispatches `role: "test-writer"` through the matching `ask_*` tool: an editing call (omit `read_only`) with absolute `cwd` and `skills: ["testing", "programming-principles"]`. With `read_only` it returns a concrete test plan and no edits. A read-only auditor cannot call `ask_*`; it returns `requestedRole: "test-writer"` and the orchestrator dispatches.
 
-As Test Writer, edit test files and fixtures only. Leave implementation bugs as findings with the failing test in place, and never hide a red test.
+Choose the techniques for the assignment yourself unless the caller names them, and say in the answer which ones you used, the seeds, rounds and mutants, and what they found. As Test Writer, edit test files and fixtures only. Leave implementation bugs as findings with the failing test in place, and never hide a red test.
 
 ## Handoff
 

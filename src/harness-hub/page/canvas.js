@@ -1,7 +1,6 @@
 // Interactive SVG/HTML canvas for the Harness Hub UML node trees.
 // Uses incremental DOM updates, transform positioning, pointer capture, and requestAnimationFrame.
 import {
-  FIT_MIN_SCALE,
   NODE_H,
   NODE_W,
   PADDING,
@@ -10,7 +9,7 @@ import {
   computeAlignmentGuides,
   computeBounds,
   computeEdges,
-  computeFitTransform,
+  fitAroundCovers,
   computeLayout,
   revealTransform,
   zoomAtPoint,
@@ -144,6 +143,7 @@ export class CanvasController {
     filterBar,
     minimapEl,
     minimapSvg,
+    hudEl,
     zoomLabel,
     onSelectNode,
     onTransformChange,
@@ -161,6 +161,7 @@ export class CanvasController {
     this.filterBar = filterBar;
     this.minimapEl = minimapEl;
     this.minimapSvg = minimapSvg;
+    this.hudEl = hudEl;
     this.zoomLabel = zoomLabel;
     this.onSelectNode = onSelectNode;
     this.onTransformChange = onTransformChange;
@@ -232,6 +233,13 @@ export class CanvasController {
         this.scheduleMinimap();
       }
     }).observe(this.viewport);
+    // The minimap can be switched on and off, and the status bar grows with its text.
+    const corners = new ResizeObserver(() => {
+      const hasContent = this.nodeMap.size > 0 || Boolean(this.lanes?.[PROCESS_LANE]?.empty);
+      if (this.following && !this.selectedId && !this.dragState && hasContent && this.isViewportVisible()) this.fit();
+    });
+    corners.observe(this.minimapEl);
+    corners.observe(this.hudEl);
   }
 
   createProcessLaneState() {
@@ -1211,13 +1219,18 @@ export class CanvasController {
     this.fitTo(fitBounds);
   }
 
-  /** Show these bounds in the part of the view that the filter bar leaves free. */
+  /** Show these bounds in the part of the view that the filter bar, the minimap and the status bar leave free. */
   fitTo(bounds) {
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
     const top = this.filterBar ? Math.min(this.filterBar.offsetTop + this.filterBar.offsetHeight, viewH / 2) : 0;
-    const fitted = computeFitTransform(bounds, viewW, viewH - top, { padding: 48, maxScale: 1.0, minScale: FIT_MIN_SCALE });
-    this.transform = { ...fitted, y: fitted.y + top };
+    const nodes = [...this.positions.values()];
+    const lane = this.lanes?.[PROCESS_LANE];
+    if (lane?.empty) nodes.push(lane);
+    const covers = [this.minimapEl, this.hudEl]
+      .filter((el) => el.offsetWidth > 0)
+      .map((el) => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
+    this.transform = fitAroundCovers(bounds, nodes, viewW, viewH, top, covers);
     this.applyTransform();
     this.scheduleMinimap();
   }

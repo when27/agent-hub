@@ -10,6 +10,7 @@ import {
   nativeUiFilename,
 } from "../native-files.js";
 import { effectiveRuntimeMode } from "../runtime-mode.js";
+import { isTestRun } from "../updater/platform.js";
 import { killTree } from "../workers.js";
 
 const SUPPORTED_PLATFORMS = new Set(NATIVE_TARGETS.map((target) => target.split("-")[0]));
@@ -120,7 +121,7 @@ export function launchNativeUi({
   mode,
   stateDir,
   spawnImpl = spawn,
-  testContext = Boolean(process.env.NODE_TEST_CONTEXT),
+  testContext = isTestRun(),
   allowInTest = false,
   onExit,
 } = {}) {

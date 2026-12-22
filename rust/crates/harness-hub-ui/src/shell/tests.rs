@@ -3,6 +3,7 @@ use super::inspector::{self, InspectorState, InspectorTarget};
 use super::logic::{self, BoundsOutcome, BoundsReporter, MonitorRect, SettingsTracker, ViewModel};
 use super::sidebar;
 use super::style;
+use super::terminal::{self, TerminalView};
 use super::toolbar::{self, ToolbarView};
 use crate::client::{ClientCommand, ClientEvent, Request, WindowBounds};
 use crate::state::{Call, Item, SyncedState};
@@ -12,7 +13,9 @@ use hub_protocol::{
     ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord, SessionStatus,
     ShowMode, StreamMessage, UpdateStatus,
 };
+use hub_terminal::TerminalColors;
 use std::io::Cursor;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
@@ -3006,10 +3009,20 @@ fn run_app_frame(
     time: f64,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
+    run_app_frame_of_height(app, ctx, time, events, 700.0)
+}
+
+fn run_app_frame_of_height(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+    height: f32,
+) -> egui::FullOutput {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1000.0, 700.0),
+            egui::vec2(1000.0, height),
         )),
         time: Some(time),
         predicted_dt: 0.1,
@@ -3950,4 +3963,556 @@ fn choose_sidebar_chat_with_sources(before: &str, after: &str) {
     assert_eq!(patches, expected);
     run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
     assert!(!app.test_canvas_following());
+}
+
+// ---------------------------------------------------------------------------
+// Terminal page and sidebar glyphs
+
+#[derive(Default)]
+struct FakeTerminalState {
+    focused: bool,
+    running: bool,
+    show_calls: usize,
+    read_calls: usize,
+    stop_calls: usize,
+    colors: Option<TerminalColors>,
+}
+
+type FakeTerminalStateRef = Arc<Mutex<FakeTerminalState>>;
+type TestCommands = tokio::sync::mpsc::UnboundedReceiver<ClientCommand>;
+
+struct FakeTerminal {
+    state: FakeTerminalStateRef,
+}
+
+impl TerminalView for FakeTerminal {
+    fn read_output(&mut self, _ctx: &egui::Context) {
+        self.state.lock().expect("fake terminal state").read_calls += 1;
+    }
+
+    fn show(&mut self, _ui: &mut egui::Ui, colors: &TerminalColors) {
+        let mut state = self.state.lock().expect("fake terminal state");
+        state.show_calls += 1;
+        state.colors = Some(*colors);
+    }
+
+    fn has_focus(&self) -> bool {
+        self.state.lock().expect("fake terminal state").focused
+    }
+
+    fn is_running(&self) -> bool {
+        self.state.lock().expect("fake terminal state").running
+    }
+
+    fn stop(&mut self) {
+        let mut state = self.state.lock().expect("fake terminal state");
+        state.stop_calls += 1;
+        state.running = false;
+    }
+}
+
+fn fake_terminal(focused: bool, running: bool) -> (FakeTerminal, FakeTerminalStateRef) {
+    let state = Arc::new(Mutex::new(FakeTerminalState {
+        focused,
+        running,
+        ..FakeTerminalState::default()
+    }));
+    let fake = FakeTerminal {
+        state: Arc::clone(&state),
+    };
+    (fake, state)
+}
+
+fn app_with_terminal(
+    focused: bool,
+    running: bool,
+) -> (app::ShellApp, FakeTerminalStateRef, TestCommands) {
+    let (handle, commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    let (fake, state) = fake_terminal(focused, running);
+    app.test_set_terminal(Box::new(fake));
+    send_message(&mut app, hello_message());
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Fix the bug"), 2.0),
+    );
+    send_message(
+        &mut app,
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    (app, state, commands)
+}
+
+fn take_requested_commands(commands: &mut TestCommands) -> Vec<Request> {
+    let mut requested = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::Request(request) = command {
+            requested.push(request);
+        }
+    }
+    requested
+}
+
+fn click_app_exact(app: &mut app::ShellApp, ctx: &egui::Context, time: &mut f64, exact: &str) {
+    let mut positions = Vec::new();
+    for _ in 0..2 {
+        let output = run_app_frame_of_height(app, ctx, *time, Vec::new(), 3000.0);
+        positions.clear();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        *time += 0.1;
+    }
+    let pos = positions
+        .iter()
+        .find(|(text, _)| text == exact)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| {
+            panic!(
+                "missing {exact:?}; rendered: {:?}",
+                positions
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+            )
+        });
+    let output = run_app_frame_of_height(
+        app,
+        ctx,
+        *time,
+        vec![egui::Event::PointerMoved(pos)],
+        3000.0,
+    );
+    output.drop_without_applying_deltas();
+    *time += 0.1;
+    let output = run_app_frame_of_height(app, ctx, *time, vec![pointer_button(pos, true)], 3000.0);
+    output.drop_without_applying_deltas();
+    *time += 0.1;
+    let output = run_app_frame_of_height(app, ctx, *time, vec![pointer_button(pos, false)], 3000.0);
+    output.drop_without_applying_deltas();
+    *time += 0.1;
+}
+
+#[test]
+fn sidebar_glyphs_exist_in_the_bundled_fonts() {
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    let font = egui::FontId::monospace(12.0);
+    let mut glyphs: Vec<&str> = sidebar::NAV_VIEWS.iter().map(|(_, glyph)| *glyph).collect();
+    glyphs.extend([
+        sidebar::FOLD_GLYPH,
+        sidebar::MANAGER_GLYPH,
+        sidebar::UPDATE_GLYPH,
+    ]);
+    ctx.fonts_mut(|fonts| {
+        for glyph in glyphs {
+            assert!(
+                fonts.has_glyphs(&font, glyph),
+                "bundled fonts lack sidebar glyph {glyph:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn sidebar_lists_terminal_between_presets_and_changelog() {
+    let views: Vec<sidebar::View> = sidebar::NAV_VIEWS.iter().map(|(view, _)| *view).collect();
+    assert_eq!(
+        views,
+        vec![
+            sidebar::View::Canvas,
+            sidebar::View::Presets,
+            sidebar::View::Terminal,
+            sidebar::View::Changelog,
+            sidebar::View::Settings,
+        ]
+    );
+    assert_eq!(sidebar::View::Terminal.title(), "Terminal");
+}
+
+#[test]
+fn terminal_colours_come_from_the_palette() {
+    let light = terminal::colors(&crate::theme::LIGHT);
+    assert_eq!(light.background, crate::theme::LIGHT.code_bg);
+    assert_eq!(light.foreground, crate::theme::LIGHT.fg);
+    assert_eq!(light.muted, crate::theme::LIGHT.fg_muted);
+    assert_eq!(light.accent, crate::theme::LIGHT.accent);
+    assert_eq!(light.selection, crate::theme::LIGHT.accent_soft);
+    assert_eq!(light.error, crate::theme::LIGHT.status_failed);
+
+    let dark = terminal::colors(&crate::theme::DARK);
+    assert_eq!(dark.background, crate::theme::DARK.code_bg);
+    assert_eq!(dark.foreground, crate::theme::DARK.fg);
+    assert_eq!(dark.error, crate::theme::DARK.status_failed);
+}
+
+#[test]
+fn terminal_page_opens_from_the_sidebar_keeps_running_and_returns_to_canvas() {
+    let (mut app, state, mut commands) = app_with_terminal(false, false);
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(r#"{"type":"settings","settings":{"theme":"light"}}"#, 0.0)
+            .expect("settings message"),
+    );
+    let ctx = app_context();
+    let mut time = 0.0;
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_page(), sidebar::View::Canvas);
+    assert_has(&texts, "Terminal");
+    assert_eq!(state.lock().unwrap().show_calls, 0);
+
+    click_app_exact(&mut app, &ctx, &mut time, "Terminal");
+    assert_eq!(app.test_page(), sidebar::View::Terminal);
+    {
+        let state = state.lock().unwrap();
+        assert!(
+            state.show_calls >= 1,
+            "the terminal page must draw the panel"
+        );
+        assert_eq!(state.colors, Some(terminal::colors(&crate::theme::LIGHT)));
+        assert_eq!(state.stop_calls, 0);
+    }
+
+    // Looking at another page hides the terminal but leaves it running.
+    app.test_navigate(sidebar::View::Settings);
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_page(), sidebar::View::Settings);
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.stop_calls, 0);
+    }
+    let (shown_before, read_before) = {
+        let state = state.lock().unwrap();
+        (state.show_calls, state.read_calls)
+    };
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.show_calls, shown_before);
+        assert!(
+            state.read_calls > read_before,
+            "a hidden terminal must keep reading"
+        );
+    }
+
+    // Ctrl+` opens the terminal again and a second press returns to the canvas.
+    let output = run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Backtick, egui::Modifiers::COMMAND)],
+    );
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_page(), sidebar::View::Terminal);
+    let output = run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Backtick, egui::Modifiers::COMMAND)],
+    );
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_page(), sidebar::View::Canvas);
+
+    // The same shortcut leaves the terminal even while it has the keyboard.
+    state.lock().unwrap().focused = true;
+    app.test_navigate(sidebar::View::Terminal);
+    let output = run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::Backtick, egui::Modifiers::COMMAND)],
+    );
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_page(), sidebar::View::Canvas);
+    assert_eq!(state.lock().unwrap().stop_calls, 0);
+
+    // A hidden terminal does not leave its focus blocking the other pages' shortcuts.
+    let output = run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![key_press(egui::Key::P, egui::Modifiers::NONE)],
+    );
+    output.drop_without_applying_deltas();
+    assert_eq!(app.test_page(), sidebar::View::Presets);
+    let _ = take_requested_commands(&mut commands);
+}
+
+fn read_key_actions_when_terminal_focused(
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> app::KeyActions {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let mut actions = app::KeyActions::default();
+    let output = ctx.run_ui(input, |ui| {
+        actions = app::read_keys_for(ui.ctx(), true);
+    });
+    output.drop_without_applying_deltas();
+    actions
+}
+
+#[test]
+fn terminal_focus_keeps_every_window_shortcut_quiet_except_its_toggle() {
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    let events = vec![
+        key_press(egui::Key::P, egui::Modifiers::NONE),
+        key_press(egui::Key::F, egui::Modifiers::NONE),
+        key_press(egui::Key::A, egui::Modifiers::NONE),
+        key_press(egui::Key::Num0, egui::Modifiers::NONE),
+        key_press(egui::Key::Num1, egui::Modifiers::NONE),
+        key_press(egui::Key::Num2, egui::Modifiers::NONE),
+        key_press(egui::Key::Num3, egui::Modifiers::NONE),
+        key_press(egui::Key::Slash, egui::Modifiers::NONE),
+        key_press(egui::Key::Questionmark, egui::Modifiers::SHIFT),
+        key_press(egui::Key::Plus, egui::Modifiers::NONE),
+        key_press(egui::Key::Minus, egui::Modifiers::NONE),
+        key_press(egui::Key::B, egui::Modifiers::COMMAND),
+        key_press(egui::Key::Escape, egui::Modifiers::NONE),
+        key_press(egui::Key::ArrowRight, egui::Modifiers::NONE),
+        key_press(egui::Key::Backtick, egui::Modifiers::COMMAND),
+    ];
+    let actions = read_key_actions_when_terminal_focused(&ctx, 0.0, events);
+    assert_eq!(
+        actions,
+        app::KeyActions {
+            terminal: true,
+            ..app::KeyActions::default()
+        }
+    );
+
+    // Without Ctrl+` the terminal keeps every key for the shell.
+    let actions = read_key_actions_when_terminal_focused(
+        &ctx,
+        0.1,
+        vec![
+            key_press(egui::Key::P, egui::Modifiers::NONE),
+            key_press(egui::Key::Escape, egui::Modifiers::NONE),
+        ],
+    );
+    assert_eq!(actions, app::KeyActions::default());
+}
+
+#[test]
+fn terminal_focus_stops_sidebar_shortcuts_in_the_app() {
+    let (mut app, state, _commands) = app_with_terminal(true, false);
+    state.lock().unwrap().focused = true;
+    let ctx = app_context();
+    let mut time = 0.0;
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+    app.test_select("call:c1");
+    app.test_navigate(sidebar::View::Terminal);
+    for event in [
+        key_press(egui::Key::P, egui::Modifiers::NONE),
+        key_press(egui::Key::Questionmark, egui::Modifiers::SHIFT),
+        key_press(egui::Key::Escape, egui::Modifiers::NONE),
+        key_press(egui::Key::B, egui::Modifiers::COMMAND),
+    ] {
+        let output = run_app_frame(&mut app, &ctx, time, vec![event]);
+        output.drop_without_applying_deltas();
+        time += 0.1;
+    }
+    assert_eq!(app.test_page(), sidebar::View::Terminal);
+    assert!(!app.test_shortcuts_open());
+    assert_eq!(app.test_selected(), Some("call:c1"));
+}
+
+#[test]
+fn terminal_shortcut_row_is_in_the_dialog_reference() {
+    assert!(
+        super::shortcuts::ROWS
+            .iter()
+            .any(|(description, keys)| description.contains("Terminal") && keys.contains('`')),
+        "the shortcuts dialog must list Ctrl+`"
+    );
+}
+
+#[test]
+fn update_and_restart_warn_first_while_the_terminal_runs() {
+    for (request, busy) in [(Request::Update, "update"), (Request::Restart, "restart")] {
+        let (mut app, state, mut commands) = app_with_terminal(false, true);
+        let ctx = app_context();
+        let mut time = 0.0;
+        run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+        time += 0.1;
+        let _ = take_requested_commands(&mut commands);
+
+        app.request(request);
+        assert!(app.test_terminal_confirm_open());
+        assert_eq!(app.busy(), None);
+        // The first frame only measures the dialog.
+        run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+        time += 0.1;
+        let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        time += 0.1;
+        assert_has(
+            &texts,
+            "The terminal is still open. Its programs end when Harness Hub restarts.",
+        );
+        assert_has(&texts, "Continue");
+        assert_has(&texts, "Cancel");
+        assert!(take_requested_commands(&mut commands).is_empty());
+
+        click_app_exact(&mut app, &ctx, &mut time, "Cancel");
+        assert!(!app.test_terminal_confirm_open());
+        assert!(state.lock().unwrap().running);
+        assert_eq!(state.lock().unwrap().stop_calls, 0);
+        assert!(take_requested_commands(&mut commands).is_empty());
+
+        app.request(request);
+        assert!(app.test_terminal_confirm_open());
+        click_app_exact(&mut app, &ctx, &mut time, "Continue");
+        assert!(!app.test_terminal_confirm_open());
+        assert!(!state.lock().unwrap().running);
+        assert_eq!(state.lock().unwrap().stop_calls, 1);
+        assert_eq!(app.busy(), Some(busy));
+        assert_eq!(take_requested_commands(&mut commands), vec![request]);
+    }
+}
+
+#[test]
+fn update_and_restart_skip_the_warning_when_no_terminal_runs() {
+    let (mut app, state, mut commands) = app_with_terminal(false, false);
+    let ctx = app_context();
+    run_app_frame(&mut app, &ctx, 0.0, Vec::new()).drop_without_applying_deltas();
+    let _ = take_requested_commands(&mut commands);
+    app.request(Request::Restart);
+    assert!(!app.test_terminal_confirm_open());
+    assert_eq!(app.busy(), Some("restart"));
+    assert_eq!(
+        take_requested_commands(&mut commands),
+        vec![Request::Restart]
+    );
+    assert_eq!(state.lock().unwrap().stop_calls, 0);
+}
+
+#[test]
+fn closing_the_window_stops_the_terminal() {
+    let (mut app, state, _commands) = app_with_terminal(false, true);
+    let ctx = app_context();
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            outer_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(10.0, 20.0),
+                egui::vec2(900.0, 700.0),
+            )),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    let input = egui::RawInput {
+        viewports,
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        )),
+        time: Some(0.0),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| app.test_tick(ui.ctx()));
+    output.drop_without_applying_deltas();
+    assert!(state.lock().unwrap().stop_calls >= 1);
+    assert!(!state.lock().unwrap().running);
+}
+
+#[test]
+fn template_patch_goes_through_the_page_save_path() {
+    let mut template_settings = serde_json::Map::new();
+    template_settings.insert("preset".to_owned(), serde_json::json!("low"));
+    for key in hub_protocol::RoleKey::ALL {
+        template_settings.insert(key.setting_name().to_owned(), serde_json::Value::Null);
+    }
+    let pipeline = serde_json::json!({
+        "templates": [{
+            "id": "quick",
+            "title": "Quick",
+            "summary": "A small preset.",
+            "preset": "low",
+            "settings": template_settings
+        }]
+    });
+
+    let (mut app, _state, mut commands) = app_with_terminal(false, false);
+    let ctx = app_context();
+    let mut time = 0.0;
+    app.test_navigate(sidebar::View::Presets);
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Pipeline,
+            result: Ok(pipeline),
+        },
+        0.0,
+    );
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    output.drop_without_applying_deltas();
+    time += 0.1;
+
+    click_app_exact(&mut app, &ctx, &mut time, "Use template");
+    let mut saved = None;
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::SaveSettings { id, patch } = command {
+            saved = Some((id, patch));
+        }
+    }
+    let (id, patch) = saved.expect("template save command");
+    let object = patch.as_object().expect("object patch");
+    assert_eq!(object.len(), 13);
+    assert_eq!(object.get("preset"), Some(&serde_json::json!("low")));
+    for key in hub_protocol::RoleKey::ALL {
+        assert!(
+            object.contains_key(key.setting_name()),
+            "missing {}",
+            key.setting_name()
+        );
+    }
+
+    app.handle_event(
+        ClientEvent::SettingFailed {
+            id,
+            message: "Could not save setting.".to_owned(),
+        },
+        0.0,
+    );
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert_has(&texts, "Could not save setting.");
 }

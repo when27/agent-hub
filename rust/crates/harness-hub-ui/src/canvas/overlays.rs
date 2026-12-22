@@ -1391,6 +1391,20 @@ impl Canvas {
             self.pending_shortcuts = true;
         }
         self.overlay_hits.hud = Some(outer);
+        let hud = crate::layout::Rect {
+            x: f64::from(outer.left() - view_rect.right()),
+            y: f64::from(outer.top() - view_rect.bottom()),
+            w: f64::from(outer.width()),
+            h: f64::from(outer.height()),
+        };
+        if self.view.hud != Some(hud) {
+            // The bar grew or shrank with its text: a node may be behind it now.
+            self.view.hud = Some(hud);
+            if self.view.following && !self.has_selection && self.can_apply_requests() {
+                self.apply_fit_now();
+                ctx.request_repaint();
+            }
+        }
         self.overlay_hits.hud_preset = Some(preset);
         self.overlay_hits.hud_follow = Some(follow);
         self.overlay_hits.hud_shortcuts = Some(help);

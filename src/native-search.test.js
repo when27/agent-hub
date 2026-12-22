@@ -2226,7 +2226,7 @@ test("native AST incremental edits and stats match web-tree-sitter", async (t) =
 function repositorySourceFiles(root) {
   const skipDirectories = new Set([
     ".git", "node_modules", "temporary", "native", "dist", "dist-native",
-    "local", "logs", "run", "locks", "target",
+    "local", "logs", "run", "locks", "target", ".agent-hub-stage",
   ]);
   const files = [];
   const visit = rel => {
@@ -2247,7 +2247,7 @@ function repositorySourceFiles(root) {
 function repositoryCombinedEntries(root = HUB_ROOT) {
   const skipDirectories = new Set([
     ".git", "node_modules", "temporary", "native", "dist", "dist-native",
-    "local", "logs", "run", "locks", "target",
+    "local", "logs", "run", "locks", "target", ".agent-hub-stage",
   ]);
   const files = [];
   const visit = rel => {

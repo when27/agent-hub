@@ -92,8 +92,8 @@ test("members run read-only, in parallel up to the cap, and failures stay per me
   assert.equal(activity.members.deepseek.failed, true);
   const text = formatPanel(results);
   assert.match(text, /^Panel: 2 of 3 answered\./);
-  assert.ok(text.indexOf("## antigravity") < text.indexOf("## deepseek"), "answers before failures");
-  assert.match(text, /## deepseek \(\d+s\)\n\nNo answer: deepseek exited/);
+  assert.ok(text.indexOf("] antigravity") < text.indexOf("] deepseek"), "answers before failures");
+  assert.match(text, /\] deepseek \(\d+s\) ---\nNo answer: deepseek exited/);
 });
 
 test("a member refused only because the machine is busy waits and retries", async () => {

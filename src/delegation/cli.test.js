@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,6 +167,60 @@ test("approval gates apply to CLI dry-run and refuse non-interactive confirmatio
   const invalid = runCli(["ask", "fake", "change files", "--cwd", work, "--dry-run", "--json"], { stateDir: state, config });
   assert.equal(invalid.status, 1);
   assert.equal(JSON.parse(invalid.stdout).policy.reasonCode, "invalid_policy");
+});
+
+test("the dry run names switched-off actions, named files and estimated tokens, but never the task", (t) => {
+  const state = temp(t, "hub-cli-estimate-state-");
+  const work = temp(t, "hub-cli-estimate-work-");
+  writeFileSync(join(work, "notes.md"), "x".repeat(4000));
+  const config = join(state, "config.json");
+  writeFileSync(config, JSON.stringify({
+    includeSharedSkills: false, helperTools: ["find_files"],
+    approvalGates: { network: "deny", push: "confirm" },
+    agents: {
+      fake: { enabled: true, command: "node", responseFormat: "claude", args: ["{mode}"], modeArgs: { edit: ["--rw"], read: ["--ro"] } },
+      other: { enabled: true, command: "node", args: ["{mode}"], modeArgs: { edit: ["--rw"], read: ["--ro"] } },
+    },
+  }));
+  const dry = (...args) => runCli(["ask", ...args, "--cwd", work, "--dry-run"], { stateDir: state, config });
+  const json = dry("fake", "SECRET change in notes.md", "--json");
+  assert.equal(json.status, 0, json.stderr);
+  const data = JSON.parse(json.stdout);
+  assert.deepEqual(data.actions, { blocked: ["network", "push"], ask: ["push"] });
+  assert.equal(data.estimate.taskTokens, 7);
+  assert.ok(data.estimate.notesTokens > 50, String(data.estimate.notesTokens));
+  assert.deepEqual(data.estimate.files, [{ path: "notes.md", tokens: 1000 }]);
+  const text = dry("fake", "SECRET change in notes.md");
+  assert.match(text.stdout, /^Switched off: network$/m);
+  assert.match(text.stdout, /^Asked first at a terminal, otherwise off: push$/m);
+  assert.match(text.stdout, /^Files named in the task \(estimated tokens\): notes\.md \(1000\)$/m);
+  assert.equal((json.stdout + text.stdout).includes("SECRET"), false);
+  const refused = dry("other", "change it");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /other has no way to switch off network access/);
+  assert.deepEqual(readdirSync(state), ["config.json"], "a dry run writes nothing");
+});
+
+test("stats --computer counts the chat logs of the home folder it runs in", (t) => {
+  const home = temp(t, "hub-cli-computer-");
+  mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
+  writeFileSync(join(home, ".claude", "projects", "p", "c.jsonl"), JSON.stringify({
+    type: "assistant", timestamp: new Date().toISOString(),
+    message: { content: [{ type: "tool_use", id: "1", name: "Read", input: { file_path: "SECRET" } }, { type: "tool_use", id: "2", name: "mcp__agent-hub__find_files" }] },
+  }) + "\n");
+  const run = (...args) => spawnSync(process.execPath, [HUB, "stats", "--computer", ...args], {
+    encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", DSH_HOME: "", AGENT_HUB_STATE_DIR: home, AGENT_HUB_WINDOW: "0" },
+  });
+  const json = run("--json");
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.since, "7d", "every log on the computer would take too long");
+  assert.deepEqual(report.harnesses.map((entry) => [entry.id, entry.status]), [["claude", "ok"], ["codex", "missing"], ["antigravity", "missing"], ["deepseek", "missing"]]);
+  assert.deepEqual(report.harnesses[0].toolCalls, { hub: 1, other: 1, unknown: 0 });
+  assert.equal(json.stdout.includes("SECRET"), false);
+  assert.match(run("--since", "24h").stdout, /range: 24h/);
+  assert.equal(run("--since", "yesterday").status, 1);
+  assert.equal(run("everything").status, 2);
 });
 
 test("a missing CLI option value is rejected before it can consume --dry-run", (t) => {

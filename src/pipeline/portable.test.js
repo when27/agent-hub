@@ -836,3 +836,187 @@ test("portable model ids reject file URIs and Windows drive-relative forms but k
     assert.equal(exportPortablePreset(baseSettings({ presetWorker: { agent: "deepseek", model } })).overrides.worker.model, model);
   }
 });
+
+test("parsePortablePreset truncates long unknown keys to 80 characters in its errors", () => {
+  const exact = "k".repeat(80);
+  const long = "k".repeat(200);
+  const shownLong = JSON.stringify("k".repeat(77) + "...");
+
+  const topExact = expectParseError({ version: 1, preset: "low", overrides: {}, [exact]: "x" });
+  assert.ok(topExact.error.includes(`unknown top-level key ${JSON.stringify(exact)}.`), topExact.error);
+
+  const topLong = expectParseError({ version: 1, preset: "low", overrides: {}, [long]: "x" });
+  assert.ok(topLong.error.includes(`unknown top-level key ${shownLong}.`), topLong.error);
+  assert.equal(topLong.error.includes("k".repeat(81)), false);
+
+  const roleLong = expectParseError({ version: 1, preset: "low", overrides: { [long]: null } });
+  assert.ok(roleLong.error.includes(`overrides has unknown role ${shownLong}.`), roleLong.error);
+
+  const keyLong = expectParseError({ version: 1, preset: "low", overrides: { worker: { agent: "codex", [long]: "x" } } });
+  assert.ok(keyLong.error.includes(`overrides.worker has unknown key ${shownLong}.`), keyLong.error);
+});
+
+test("parsePortablePreset rejects object values that are not plain JSON data", () => {
+  expectParseError({
+    version: 1,
+    preset: "low",
+    overrides: {},
+    toJSON() {
+      return undefined;
+    },
+  }, /must be plain JSON data/);
+  expectParseError({ version: 1, preset: "low", overrides: {}, huge: 1n }, /must be plain JSON data/);
+});
+
+test("previewPresetImport deep-copies unrelated arrays and objects from current settings", () => {
+  const current = baseSettings({
+    preset: null,
+    history: [1, { nested: [2, 3] }],
+    windowState: { width: 800, nested: { tab: "a" } },
+  });
+  const snapshot = structuredClone(current);
+  const preview = previewPresetImport(current, { version: 1, preset: null, overrides: {} }, {});
+  assert.equal(preview.ok, true, preview.blockers.join("; "));
+  assert.deepEqual(preview.currentSettings, snapshot);
+  assert.deepEqual(preview.nextSettings.history, snapshot.history);
+  assert.deepEqual(preview.nextSettings.windowState, snapshot.windowState);
+  assert.notEqual(preview.currentSettings.history, current.history);
+  assert.notEqual(preview.currentSettings.history[1], current.history[1]);
+  assert.notEqual(preview.currentSettings.history[1].nested, current.history[1].nested);
+  assert.notEqual(preview.currentSettings.windowState, current.windowState);
+  assert.notEqual(preview.currentSettings.windowState.nested, current.windowState.nested);
+  assert.notEqual(preview.nextSettings.history, current.history);
+  assert.notEqual(preview.nextSettings.windowState.nested, current.windowState.nested);
+
+  current.history.push(4);
+  current.history[1].nested.push(5);
+  current.windowState.nested.tab = "mutated";
+  assert.deepEqual(preview.currentSettings, snapshot);
+  assert.deepEqual(preview.nextSettings.history, snapshot.history);
+  assert.deepEqual(preview.nextSettings.windowState, snapshot.windowState);
+});
+
+test("previewPresetImport reports exact blockers for invalid or unreadable current settings", () => {
+  const validDocument = { version: 1, preset: null, overrides: {} };
+  const canonicalDocument = exportPortablePreset({ preset: null });
+  for (const invalidCurrent of [null, undefined, [], "settings", 42]) {
+    const preview = previewPresetImport(invalidCurrent, validDocument, {});
+    assert.equal(preview.ok, false);
+    assert.equal(preview.changed, false);
+    assert.deepEqual(preview.changes, []);
+    assert.equal(preview.nextSettings, null);
+    assert.equal(preview.currentSettings, null);
+    assert.deepEqual(preview.document, canonicalDocument);
+    assert.equal(preview.preflight, null);
+    assert.deepEqual(preview.warnings, []);
+    assert.deepEqual(preview.blockers, ["Current settings must be a plain object."]);
+  }
+
+  const unreadable = {};
+  Object.defineProperty(unreadable, "presetWorker", {
+    enumerable: true,
+    get() {
+      throw new Error("boom");
+    },
+  });
+  const failedClone = previewPresetImport(unreadable, validDocument, {});
+  assert.equal(failedClone.ok, false);
+  assert.equal(failedClone.changed, false);
+  assert.equal(failedClone.nextSettings, null);
+  assert.equal(failedClone.currentSettings, null);
+  assert.deepEqual(failedClone.document, canonicalDocument);
+  assert.deepEqual(failedClone.blockers, ["Current settings could not be read."]);
+
+  const both = previewPresetImport([], { version: 2, preset: "low", overrides: {} }, {});
+  assert.equal(both.ok, false);
+  assert.equal(both.document, null);
+  assert.deepEqual(both.blockers, [
+    "Portable preset version must be exactly 1.",
+    "Current settings must be a plain object.",
+  ]);
+});
+
+test("previewPresetImport normalizes stored presets and role strings before reporting changes", () => {
+  const normalized = previewPresetImport(
+    baseSettings({ preset: "HIGH" }),
+    { version: 1, preset: "high", overrides: {} },
+    { config: preflightConfig(), isAvailable: () => true },
+  );
+  assert.equal(normalized.ok, true, normalized.blockers.join("; "));
+  assert.equal(normalized.changed, false);
+  assert.deepEqual(normalized.changes, []);
+  assert.equal(normalized.currentSettings.preset, "HIGH");
+  assert.equal(normalized.nextSettings.preset, "high");
+  assert.equal(formatPortablePreview(normalized), "No changes.\nImport allowed.");
+
+  const none = previewPresetImport(baseSettings({ preset: "none" }), { version: 1, preset: null, overrides: {} }, {});
+  assert.equal(none.ok, true, none.blockers.join("; "));
+  assert.equal(none.changed, false);
+
+  const unknown = previewPresetImport(baseSettings({ preset: "ultra" }), { version: 1, preset: null, overrides: {} }, {});
+  assert.equal(unknown.ok, true, unknown.blockers.join("; "));
+  assert.equal(unknown.changed, true);
+  assert.deepEqual(unknown.changes, [{ kind: "preset", field: "preset", from: "ultra", to: null }]);
+  assert.equal(formatPortablePreview(unknown), "Preset: ultra -> unset\nImport allowed.");
+
+  const invalidRole = previewPresetImport(
+    baseSettings({ preset: null, presetWorker: { agent: "Bad" } }),
+    { version: 1, preset: null, overrides: {} },
+    {},
+  );
+  assert.equal(invalidRole.ok, true, invalidRole.blockers.join("; "));
+  assert.deepEqual(invalidRole.changes, [
+    { kind: "role", field: "presetWorker", role: "worker", from: { agent: "Bad" }, to: null },
+  ]);
+  assert.match(formatPortablePreview(invalidRole), /^Role worker \(presetWorker\): \{"agent":"Bad"\} -> built-in default$/m);
+
+  const stringRole = previewPresetImport(
+    baseSettings({ preset: null, presetWorker: "codex", presetReader: "default" }),
+    { version: 1, preset: null, overrides: {} },
+    {},
+  );
+  assert.equal(stringRole.ok, true, stringRole.blockers.join("; "));
+  assert.deepEqual(stringRole.changes, [
+    { kind: "role", field: "presetWorker", role: "worker", from: "codex", to: null },
+  ]);
+  const stringText = formatPortablePreview(stringRole);
+  assert.match(stringText, /^Role worker \(presetWorker\): codex -> built-in default$/m);
+  assert.doesNotMatch(stringText, /presetReader/);
+});
+
+test("previewPresetImport forwards a commandExists function to preflight", () => {
+  const config = preflightConfig();
+  const missing = "agent-hub-missing-command-for-test";
+  config.agents.deepseek.command = missing;
+  config.agents.deepseek.alibaba.command = missing;
+  const preview = previewPresetImport(
+    baseSettings({ preset: null }),
+    { version: 1, preset: "low", overrides: {} },
+    { config, commandExists: () => true },
+  );
+  assert.equal(preview.ok, true, preview.blockers.join("; "));
+  assert.equal(preview.preflight.ok, true);
+  assert.deepEqual(preview.blockers, []);
+  assert.ok(preview.preflight.roles.every((role) => role.available === true));
+});
+
+test("formatPortablePreview handles legacy change shapes and missing summaries", () => {
+  const changes = [
+    { field: "preset", from: "low", to: "high" },
+    { field: "presetWorker", role: "worker", from: "codex", to: null },
+    { kind: "other", field: "preset", from: "ignored", to: "ignored" },
+    { field: "theme", from: "dark", to: "light" },
+  ];
+  assert.equal(formatPortablePreview({ ok: true, changes }), [
+    "Preset: low -> high",
+    "Role worker (presetWorker): codex -> built-in default",
+    "Import allowed.",
+  ].join("\n"));
+  assert.equal(formatPortablePreview({ ok: true, changes: [] }), "No changes.\nImport allowed.");
+  assert.equal(formatPortablePreview({}), "No changes.\nImport blocked.");
+  assert.equal(formatPortablePreview(), "No changes.\nImport blocked.");
+  assert.equal(
+    formatPortablePreview({ ok: true, changes: [], warnings: null, blockers: "bad" }),
+    "No changes.\nImport allowed.",
+  );
+});

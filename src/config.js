@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
-import { dshRoutePath, parseRoutePlaceholder } from "./dsh-route.js";
+import { dshAllowedTools, parseActions } from "./delegation/action-gates.js";
+import { dshRoutePath, dshToolsPatch, parseRoutePlaceholder, writeDshPatch } from "./dsh-route.js";
 import { roleOverrideError } from "./pipeline/presets.js";
 import { realHome } from "./updater/platform.js";
 import { buildHubPath, envValue, pathKey } from "./hub-path.js";
@@ -94,9 +95,18 @@ export function hubArgument(value, { helperEnv } = {}) {
   }
   if (value.includes("{agySettings")) {
     // Fail closed: a typo here would otherwise start agy with a settings path that does not exist.
-    const agy = /^\{agySettings:([a-z-]+)\}$/.exec(value);
+    const agy = /^\{agySettings:([a-z-]+)(?::([a-z,]+))?\}$/.exec(value);
     if (!agy) throw new Error(`Malformed agy settings placeholder "${value}". Use {agySettings:edit} or {agySettings:read-only}.`);
-    return agySettingsPath(agy[1], { hubRoot: HUB_ROOT, outDir: join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "agy") });
+    return agySettingsPath(agy[1], {
+      hubRoot: HUB_ROOT, outDir: join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "agy"),
+      blocked: agy[2] ? parseActions(agy[2]) : [],
+    });
+  }
+  if (value.startsWith("{dshTools")) {
+    const tools = /^\{dshTools:([a-z,]+)\}$/.exec(value);
+    if (!tools) throw new Error(`Malformed dsh tools placeholder "${value}".`);
+    const hubTools = ["get_skills", ...LOOKUP_TOOL_NAMES];
+    return writeDshPatch(dshToolsPatch(dshAllowedTools(parseActions(tools[1]), hubTools)), dshPatchDir());
   }
   if (value.startsWith("{dshRoute")) {
     // Fail closed: a typo would otherwise start dsh with no model layer and run its native default.
@@ -126,11 +136,11 @@ function shortValue(value) {
   return text.length > 40 ? text.slice(0, 40) + "…" : text;
 }
 
-/** Why `readOnlyFallback` is invalid, or undefined when it is missing or valid. */
-export function readOnlyFallbackError(config) {
-  const setting = config?.readOnlyFallback;
+/** Why a fallback setting is invalid, or undefined when it is missing or valid. `key`: readOnlyFallback or editFallback. */
+export function fallbackError(config, key) {
+  const setting = config?.[key];
   if (setting === undefined) return undefined;
-  const name = "readOnlyFallback in agents.config.json";
+  const name = `${key} in agents.config.json`;
   if (!setting || typeof setting !== "object" || Array.isArray(setting)) return `${name} must be an object of agent names.`;
   for (const [agent, routes] of Object.entries(setting)) {
     if (!Object.hasOwn(config.agents ?? {}, agent)) return `${name} names an unknown agent.`;
@@ -140,6 +150,7 @@ export function readOnlyFallbackError(config) {
       if (problem) return `${name}: ${agent}: ${problem}`;
       if (!Object.hasOwn(config.agents, route.agent)) return `${name}: ${agent} lists an unknown agent.`;
       if (route.agent === agent) return `${name}: ${agent} cannot replace itself.`;
+      if (key === "editFallback" && config.agents[route.agent].provider === "gemini") return `${name}: ${agent} lists ${route.agent}, which cannot edit files.`;
     }
   }
   return undefined;
@@ -301,8 +312,9 @@ export function clearCommandCache() {
   cachedPath = undefined;
 }
 
+/** The file that `command` starts, or undefined. */
 export function findExecutableOnPath(command, pathValue, platform = process.platform) {
-  if (typeof command !== "string" || command.trim() === "") return false;
+  if (typeof command !== "string" || command.trim() === "") return undefined;
   const delimiter = platform === "win32" ? ";" : ":";
   const paths = platform === "win32" ? win32 : posix;
   const candidates = command.includes("/") || command.includes("\\")
@@ -312,12 +324,12 @@ export function findExecutableOnPath(command, pathValue, platform = process.plat
     try {
       if (!statSync(candidate).isFile()) continue;
       if (platform !== "win32") accessSync(candidate, fsConstants.X_OK);
-      return true;
+      return candidate;
     } catch {
       // Try the next PATH entry.
     }
   }
-  return false;
+  return undefined;
 }
 
 /** True when `command` resolves on the hub's PATH (where on Windows, PATH scan elsewhere). */
@@ -339,7 +351,7 @@ export function commandExists(command, options) {
     const pathValue = options?.path ?? (options?.env
       ? buildHubPath({ current: options.env[pathKey(options.env)] || "", platform, env: options.env })
       : hubPath());
-    found = findExecutableOnPath(command, pathValue, platform);
+    found = findExecutableOnPath(command, pathValue, platform) !== undefined;
   }
   if (!options) commandCache.set(command, found);
   return found;

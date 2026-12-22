@@ -12,8 +12,8 @@ mod view;
 
 use crate::layout::{
     Anchor, Bounds, Edge, Guide, LaneLayout, LayoutLane, LayoutNode, LayoutTree, NODE_H, NODE_W,
-    PADDING, PROCESS_LANE, Point, Positions, Rect, Size, Transform, compute_alignment_guides,
-    compute_bounds, compute_edges, compute_layout_with_lane, zoom_at_point,
+    PADDING, PROCESS_LANE, Point, Positions, Rect, Size, compute_alignment_guides, compute_bounds,
+    compute_edges, compute_layout_with_lane, fit_around_covers, zoom_at_point,
 };
 use crate::state::{CanvasStats, Node, ProcessSummary, Tree};
 use crate::theme::Palette;
@@ -265,6 +265,10 @@ impl Canvas {
             self.clear_guides();
         }
 
+        let has_minimap = input.show_minimap && !self.positions.is_empty();
+        let minimap_changed = has_minimap != self.view.has_minimap;
+        self.view.has_minimap = has_minimap;
+
         if self.can_apply_requests() {
             let requests = std::mem::take(&mut self.requests);
             for request in requests {
@@ -312,7 +316,7 @@ impl Canvas {
                 node_dragging,
                 tree_changes.node_ids_changed,
                 outside,
-                view_changed,
+                view_changed || minimap_changed,
             ) {
                 self.apply_fit_now();
             }
@@ -1364,14 +1368,30 @@ impl Canvas {
         self.fit_to(&self.get_fit_bounds());
     }
 
-    /// Show these bounds in the part of the view that the filter bar leaves free.
+    /// Show these bounds in the part of the view that the filter bar, the minimap and the status bar leave free.
     fn fit_to(&mut self, bounds: &Bounds) {
-        let top = self.view.covered_top.min(self.view.view_h / 2.0);
-        let fitted = view::fit_transform(bounds, self.view.view_w, self.view.view_h - top);
-        self.view.transform = Transform {
-            y: fitted.y + top,
-            ..fitted
-        };
+        let (view_w, view_h) = (self.view.view_w, self.view.view_h);
+        let top = self.view.covered_top.min(view_h / 2.0);
+        let mut nodes: Vec<Rect> = self.positions.iter().map(|(_, rect)| rect).collect();
+        if let Some(lane) = self.lanes.get(PROCESS_LANE).filter(|lane| lane.empty) {
+            nodes.push(Rect {
+                x: lane.x,
+                y: lane.y,
+                w: lane.w,
+                h: lane.h,
+            });
+        }
+        let minimap = self
+            .view
+            .has_minimap
+            .then(|| minimap::minimap_box(view_w, view_h));
+        let hud = self.view.hud.map(|hud| Rect {
+            x: view_w + hud.x,
+            y: view_h + hud.y,
+            ..hud
+        });
+        let covers: Vec<Rect> = [minimap, hud].into_iter().flatten().collect();
+        self.view.transform = fit_around_covers(bounds, &nodes, view_w, view_h, top, &covers);
     }
 
     fn apply_focus_process_lane_now(&mut self) -> bool {

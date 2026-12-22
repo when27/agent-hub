@@ -6,6 +6,7 @@ import { realpathSync, statSync } from "node:fs";
 import {
   currentCaller,
   currentDepth,
+  helperSettings,
   helperToolsError,
   modelAliasEntries,
   supportsReadOnly,
@@ -13,10 +14,14 @@ import {
 import { commandAvailable } from "../executable-lookup.js";
 import { ALLOWED_MODELS } from "../gemini.js";
 import { resolveDshRoute as defaultResolveDshRoute } from "../dsh-route.js";
+import { helperNotes } from "../helper-prompt.js";
 import { helperRole, roleContract } from "../helper-role.js";
+import { helperSkillsNote } from "../skill-context.js";
 import { coreRules, indexedSkills } from "../skills.js";
 import { subHelperSettings } from "../sub-helper.js";
-import { evaluateDelegationPolicy } from "./policy.js";
+import { blockActions } from "./action-gates.js";
+import { namedFiles, textTokens } from "./estimate.js";
+import { evaluateActionGates, evaluateDelegationPolicy } from "./policy.js";
 
 export const MAX_TIMEOUT_SEC = 5400;
 export const PREVIEW_ADVISORY = "No command was run; checks that depend on live runtime state are advisory.";
@@ -182,7 +187,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     if (!readOnlyCall) throw new DelegationRefusal("Self-delegation is only allowed for read-only calls.");
   }
   if (agentName === caller && allowSelfCall !== true) {
-    throw new DelegationRefusal(`${agentName} cannot call itself through the hub.`);
+    throw new DelegationRefusal(`${agentName} cannot call itself through the hub.`, "self_call");
   }
   const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (typeof prompt !== "string" || !prompt.trim()) throw new DelegationRefusal("The prompt is empty.");
@@ -313,6 +318,10 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     reason: policyResult.reason,
     allowedWithoutApproval: policyResult.decision === "allow",
   };
+  const { blocked, ask } = evaluateActionGates(config, { readOnly: readOnlyCall });
+  // What a person can still allow is not a problem yet: they are asked before the call starts.
+  const gated = blockActions(agent, blocked.filter((name) => !ask.includes(name)), agentName);
+  if (gated.problem && policy.decision !== "deny") throw new DelegationRefusal(gated.problem, "action_gate");
   const routeKind = api ? "api" : dynamicRoute ? "saved-dsh" : alibaba === true ? "alibaba" : "native";
   const dynamicRouteInfo = dynamicRoute ? {
     ...(routeProfile ? { profile: routeProfile } : {}),
@@ -320,6 +329,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     model: dynamicRoute.model.id,
     ...(dynamicEffort !== undefined ? { effort: dynamicEffort } : {}),
   } : undefined;
+  const limited = blockActions(agent, blocked, agentName);
   const preparedAt = (typeof env.now === "function" ? env.now : Date.now)();
 
   return {
@@ -344,12 +354,38 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     timeoutSec: chosenTimeoutSec,
     timeoutMs: chosenTimeoutSec * 1000,
     policy,
+    actions: { blocked, ask, problem: limited.problem, note: limited.note },
     preparedAt,
   };
 }
 
+/** Estimated tokens of the notes and skills that the hub sends to a helper before its task. */
+export function estimateNotes(config, { agentName, alibaba = false, readOnly, role, skills, subHelper = false, blockedNote }) {
+  const agent = config.agents[agentName];
+  const api = agent.provider === "gemini";
+  const notes = helperNotes(config, {
+    agent: alibaba ? { ...agent, ...agent.alibaba } : agent,
+    caller: currentCaller(), api, readOnly: readOnly || api, role, subHelper, blockedNote,
+    skillsNote: config.includeSharedSkills
+      ? helperSkillsNote(api ? [] : selectedSkillNames(config, readOnly, skills), { api, findFiles: !api })
+      : undefined,
+    helperTools: api ? null : helperSettings(config),
+  });
+  return textTokens(notes.join("\n\n"));
+}
+
+/** What the call sends at its start and which project files its task names. Token numbers are estimates. */
+export function estimateDelegation(config, decision) {
+  const { agentName, readOnly, skills, subHelper, alibaba, callRole: role, actions: { note: blockedNote } } = decision;
+  return {
+    taskTokens: textTokens(decision.prompt),
+    notesTokens: estimateNotes(config, { agentName, alibaba, readOnly, role, skills, subHelper, blockedNote }),
+    files: namedFiles(decision.prompt, decision.cwd),
+  };
+}
+
 /** Allowlisted dry-run summary. Never includes prompts, environment, command args or endpoints. */
-export function publicPreview(decision) {
+export function publicPreview(decision, estimate) {
   if (!decision || typeof decision !== "object") {
     throw new TypeError("publicPreview expects a prepared delegation decision.");
   }
@@ -367,6 +403,8 @@ export function publicPreview(decision) {
     cwd: decision.cwd,
     timeoutSec: decision.timeoutSec,
     policy: { decision: policy.decision, reasonCode: policy.reasonCode, reason: policy.reason },
+    actions: { blocked: decision.actions?.blocked ?? [], ask: decision.actions?.ask ?? [] },
+    ...(estimate ? { estimate } : {}),
     ready: policy.decision === "allow" || policy.decision === "confirm",
     requiresApproval: policy.decision === "confirm",
     willExecute: false,
@@ -376,6 +414,26 @@ export function publicPreview(decision) {
 
 function oneLine(value) {
   return String(value ?? "").replace(/[\r\n\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ");
+}
+
+function actionLines({ blocked = [], ask = [] } = {}) {
+  const off = blocked.filter((name) => !ask.includes(name));
+  return [
+    ...(off.length ? [`Switched off: ${off.map(oneLine).join(", ")}`] : []),
+    ...(ask.length ? [`Asked first at a terminal, otherwise off: ${ask.map(oneLine).join(", ")}`] : []),
+  ];
+}
+
+function estimateLines(estimate) {
+  if (!estimate) return [];
+  const files = estimate.files.map(({ path, tokens }) => `${oneLine(path)} (${tokens})`);
+  return [
+    `Tokens sent at the start (estimate): ${estimate.taskTokens + estimate.notesTokens}, ${estimate.taskTokens} for the task and ${estimate.notesTokens} for the hub's notes and skills`,
+    files.length
+      ? `Files named in the task (estimated tokens): ${files.join(", ")}`
+      : "Files named in the task: none found in the folder",
+    "Not counted: what the agent reads, runs and answers, and its own system prompt",
+  ];
 }
 
 /** Human-readable preview. Reads only allowlisted preview fields, never a full decision object. */
@@ -399,6 +457,8 @@ export function formatDelegationPreview(preview) {
     `Timeout: ${oneLine(value.timeoutSec)}s`,
     `Policy: ${oneLine(policy.decision)} (${oneLine(policy.reasonCode)}): ${oneLine(policy.reason)}`,
     `Ready: ${value.ready ? "yes" : "no"}`,
+    ...actionLines(value.actions),
+    ...estimateLines(value.estimate),
     `Approval: ${!value.ready ? "blocked" : value.requiresApproval ? "required (interactive confirmation)" : "not required"}`,
     `Will execute: ${value.willExecute === true ? "yes" : "no"}`,
     ...(value.advisory ? [`Advisory: ${oneLine(value.advisory)}`] : []),

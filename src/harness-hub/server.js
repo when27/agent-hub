@@ -9,7 +9,9 @@ import { LIMITS, applyItem, cut, normalizeEnd, normalizeInfo } from "../live-tra
 import { HARNESSES, WINDOW_VERSION, folderLabel, normalizeSession } from "./protocol.js";
 import { DEFAULT_SETTINGS, readSettings, saveSettings, settingsError } from "./settings.js";
 import { loadConfig } from "../config.js";
+import { readRequestBody } from "../limited-body.js";
 import { listRuns, readProjectRoots } from "../pipeline/run.js";
+import { listPresetTemplates } from "../pipeline/templates.js";
 import { PRESETS, PRESET_OVERRIDE_SETTING_KEYS, presetOverridesFromSettings, resolvePreset } from "../pipeline/presets.js";
 import { discoverSelectableModels } from "../pipeline/models-catalog.js";
 import { readModel as probeModel } from "./model-probe.js";
@@ -46,28 +48,6 @@ function cookieValue(header, name) {
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-async function readBody(req, maxBytes) {
-  const chunks = [];
-  let total = 0;
-  let tooLarge = false;
-  try {
-    for await (const chunk of req) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > maxBytes) {
-        tooLarge = true;
-        chunks.length = 0;
-      } else if (!tooLarge) {
-        chunks.push(buf);
-      }
-    }
-  } catch {
-    return { error: true };
-  }
-  if (tooLarge) return { tooLarge: true };
-  return { text: Buffer.concat(chunks).toString("utf8") };
 }
 
 function normalizeItemOp(op) {
@@ -878,7 +858,7 @@ export function createWindowServer({
     if (!hubAuthorized(req, res)) return;
     const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
     if (!contentType.includes("application/json")) return reply(res, 400);
-    return readBody(req, FEED_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, FEED_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       if (exiting) return json(res, 410, { exiting: true });
@@ -916,7 +896,7 @@ export function createWindowServer({
     if (!hubAuthorized(req, res)) return;
     const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
     if (!contentType.includes("application/json")) return reply(res, 400);
-    return readBody(req, SESSION_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, SESSION_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       if (exiting) return json(res, 410, { exiting: true });
@@ -934,7 +914,7 @@ export function createWindowServer({
 
   function showRoute(res, req) {
     if (!hubAuthorized(req, res)) return;
-    return readBody(req, PAGE_LIMIT).then(({ tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(({ tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       if (exiting) return json(res, 410, { exiting: true });
@@ -947,7 +927,7 @@ export function createWindowServer({
     if (req.method !== "POST") return reply(res, 403);
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== "null") return reply(res, 403);
-    return readBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       let code;
@@ -1114,6 +1094,7 @@ export function createWindowServer({
     return json(res, 200, {
       preset: settings.preset ?? null,
       ...overrides,
+      templates: listPresetTemplates(),
       runs,
       activeRunId: runs[0]?.key ?? runs[0]?.id ?? null,
     });
@@ -1218,7 +1199,7 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       let body;
@@ -1244,7 +1225,7 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       let body;
@@ -1276,7 +1257,7 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       if (text.trim()) {
@@ -1306,7 +1287,7 @@ export function createWindowServer({
       if (!cookieOk(req)) return reply(res, 403);
       const port = server.address()?.port;
       if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-      return readBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
+      return readRequestBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
         if (error) return reply(res, 400);
         if (tooLarge) return reply(res, 413);
         if (text.trim()) {
@@ -1346,7 +1327,7 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       if (text.trim()) {

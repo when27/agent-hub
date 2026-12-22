@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 hub-protocol.workspace = true
+hub-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 eframe = "0.38.1"

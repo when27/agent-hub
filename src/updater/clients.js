@@ -2,9 +2,9 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
-import { realHome } from "./platform.js";
+import { isTestRun, realHome } from "./platform.js";
 import {
-  clearCommandCache, commandExists as hubCommandExists,
+  clearCommandCache, commandExists as hubCommandExists, findExecutableOnPath, hubPath,
 } from "../config.js";
 import { discoverManifests, HARNESS_ID, resolveBase } from "./harnesses/manifests.js";
 
@@ -14,6 +14,7 @@ const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
 const WINGET_NO_UPGRADE = -1978335189;
 const WINGET_NOT_FOUND = -1978335212;
 const WINGET_ALREADY_INSTALLED = new Set([WINGET_NO_UPGRADE, -1978335135]);
+const PACKAGE_MANAGER_FOLDERS = /[\\/](?:node_modules|Cellar|Caskroom|pnpm|\.bun|\.volta)[\\/]/;
 const WINGET_ARGS = [
   "--exact",
   "--source",
@@ -36,6 +37,18 @@ export function runProcess(command, args, options = {}) {
     stderr: typeof result.stderr === "string" ? result.stderr : "",
     error: result.error,
   };
+}
+
+/** Installers change the computer, so a test has to bring its own runner. */
+function installerRunner(ctx) {
+  if (!ctx.runner && isTestRun()) throw new Error("Tests must not start a real installer.");
+  return ctx.runner ?? runProcess;
+}
+
+/** The program file behind a command on macOS and Linux, with links followed, or undefined. */
+function findProgram(command, { path = hubPath() } = {}) {
+  const file = findExecutableOnPath(command, path);
+  return file && fs.realpathSync(file);
 }
 
 function isDirectory(path) {
@@ -118,7 +131,7 @@ function installerFolder({ platform = process.platform, env = process.env } = {}
 }
 
 async function runWinget(verb, id, ctx) {
-  const runner = ctx.runner ?? runProcess;
+  const runner = installerRunner(ctx);
   let result;
   try {
     result = await runner("winget", [verb, "--id", id, ...WINGET_ARGS], {
@@ -203,6 +216,9 @@ export async function updateClients(ids, ctx = {}) {
         else if (outcome.kind === "not-winget")
           done(false, `${client.title} was not installed with winget. Update it the way you installed it, or see ${client.docs}.`, "warning");
         else done(false, updateFailureMessage(client), "warning");
+      } else if (PACKAGE_MANAGER_FOLDERS.test((ctx.programPath ?? findProgram)(client.command, ctx) ?? "")) {
+        // The script would install a second copy beside it.
+        done(false, `${client.title} was installed with npm or Homebrew. Update it the same way, or see ${client.docs}.`, "warning");
       } else {
         const outcome = await installWithScript(installer, { ...ctx, ...context });
         if (outcome.ok) done(true, `${client.title} was updated.`);
@@ -261,7 +277,7 @@ async function installWithScript(installer, ctx = {}) {
   const file = join(folder, "install.sh");
   try {
     fs.writeFileSync(file, bytes, { mode: 0o700 });
-    const runner = ctx.runner ?? runProcess;
+    const runner = installerRunner(ctx);
     let result;
     try {
       result = await runner(installer.shell, [file], {

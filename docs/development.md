@@ -246,34 +246,39 @@ when a check fails.
 | `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js`, `dsh/helper-skills.js` | Lifecycle handlers and shared context |
 | `src/runner.js` | One call: checks (including the approval gate), locks, running the helper, injecting role contracts, observing tool counts, logging |
 | `src/helper-role.js`, `src/handoff.js` | Role inference, role prompt contracts (auditor, test-writer, debloater) and the validated version 1 structured handoff parser |
-| `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates |
-| `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats` |
+| `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `estimate.js`: the token estimate of a dry run |
+| `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer` |
 | `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
 | `src/protocols.js` | Each agent's worker protocol |
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
-| `src/read-only-fallback.js` | Optional `readOnlyFallback`: asking another agent when one cannot answer a read-only call |
-| `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`) |
+| `src/fallback.js` | Optional `readOnlyFallback` and `editFallback`: asking another agent when one is unavailable |
+| `src/helper-prompt.js`, `src/marked-sections.js` | The hub's notes before a helper's task, shared with the dry run; headings that text from elsewhere cannot fake. See [Prompt safety](prompt-safety.md) |
+| `src/openai-api/` | [`agent-hub serve`](openai-endpoint.md): the endpoint (`server.js`), the command (`cli.js`) and its key (`key.js`) |
+| `src/limited-body.js` | Reads HTTP answers and requests up to a size limit |
+| `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`), ready-made presets (`templates.js`), presets from a link (`remote-preset.js`), who would run (`run-preview.js`) and the `presets` command (`cli.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js` | Turning hook events into chat reports |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
 | `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), per-instance AI process inventory (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (session trees plus the AI process lane built by `getCanvasTrees`, `buildProcessLane` and `buildProcessNode`, wrapped by `layoutProcessLane`, with the read-only process Inspector) |
-| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
+| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
 | `src/gemini*.js` | The Gemini reader and its budget |
-| `bin/hub.js` | Terminal CLI (`list`, `models`, `presets` export/validate/import, `stats`, `ask` including `--dry-run`, `panel`) |
+| `bin/hub.js` | Terminal CLI (`list`, `models`, `presets`, `stats`, `serve`, `ask` including `--dry-run`, `panel`) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |
 | `src/runtime-mode.js` | Saved `auto` / `js` / `rust` runtime variant and its state-file location |
-| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI, allowlisted external terminal launcher (`terminal.js`), Harness Hub GitHub release check (`release-check.js`), Manager GUI presence heartbeats (`presence.js`), observational hub/GUI status (`status.js`), shared runtime-variant status (`runtime-status.js`), the Harness Hub app for Windows with its Start menu entry (`app.js`), the Node side of the manager window (`app-server.js`), extra `doctor` checks (`checks.js`), opening the manager with an agent app (`autolaunch.js`) |
+| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI, allowlisted external terminal launcher (`terminal.js`), Harness Hub GitHub release check (`release-check.js`), Manager GUI presence heartbeats (`presence.js`), observational hub/GUI status (`status.js`), shared runtime-variant status (`runtime-status.js`), the Harness Hub app for Windows with its Start menu entry (`app.js`), the Node side of the manager window (`app-server.js`), extra `doctor` checks (`checks.js`), opening the manager with an agent app (`autolaunch.js`), updating the agent apps once a day (`auto-update.js`), finding Ollama and LM Studio (`local-models.js`) |
+| `src/updater/components/settings/` | Joins a changed `agents.config.json` with the one of a new version (`merge.js`) |
 | `src/updater/native-bundle.js`, `src/updater/tar.js`, `src/updater/components/native/` | Reading the pinned bundle, checking, trying out and installing the native files; a strict reader and writer for flat tar files; the installer component |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
+| `dev/` | Test tools that are not part of an installation: seeded input for fuzz and property tests (`generated-input.js`) and the mutation test runner (`mutation-testing.js`) |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
@@ -315,14 +320,22 @@ when a check fails.
   `src/delegation/prepare.test.js`, `src/delegation/policy.test.js`, `src/delegation/cli.test.js`. Observed tool
   statistics: `src/metrics/tool-counter.test.js`, `src/metrics/report.test.js`. Runtime variant, terminal and
   manager GUI: `src/updater/runtime-mode.test.js`, `src/updater/terminal.test.js`, `src/updater/gui-runtime.test.js`; Harness Hub app
-  and opening the manager with an agent app: `src/updater/app.test.js`. Read-only fallback:
-  `src/read-only-fallback.test.js`. AI process
+  and opening the manager with an agent app: `src/updater/app.test.js`. Fallback agents:
+  `src/fallback.test.js`. Hostile text in prompts: `src/prompt-safety.test.js`; add a case there when the hub puts a new
+  kind of text into a prompt. AI process
   inventory and restart recovery: `src/harness-hub/process-inventory.test.js`, `src/harness-hub/snapshot.test.js`,
   `src/harness-hub/restart-recovery.test.js`, `src/harness-hub/sessions.test.js`, `src/harness-hub/server.test.js`
   and `src/harness-hub/page/model.test.js`; process lane layout and card/filter/search behavior:
   `src/harness-hub/page/layout.test.js` and `src/harness-hub/page/model.test.js`. Progress and tool counting:
   `src/progress.test.js`. After changing
   `src/harness-hub/page/model.js` or `page/layout.js`, regenerate fixtures with `node rust/fixtures/generate.mjs`.
+- **Fuzz, property and mutation tests.** `*.fuzz.test.js` and similar files run with `npm test` for a few seconds,
+  always with the same input. `FUZZ_ROUNDS=20000 node --test FILE` runs longer, and a failure prints the `FUZZ_SEED`
+  and `FUZZ_ROUNDS=1` that repeat it. `npm run test:mutation -- src/FILE.js [TEST.js...]` breaks the file in small
+  ways, one at a time and only in copies in the temporary folder, and lists each change that no test noticed; without
+  test files it uses `src/FILE.test.js`. `--lines 10-40` limits it to a part, `--max` (60) and `--jobs` (2) bound the
+  work and `--seed` picks other mutants. It refuses files that start programs or delete, move or copy files, because a
+  mutant can lose the check that protects real ones. The `testing` skill says which technique fits which risk.
 - **Second-pass modules.** `src/delegation/prepare.js` must stay side-effect-free and mirror `runner.js` guards;
   `runner.js` imports `policy.js` (not `prepare.js`) and enforces the gate before route resolution and locks.
   MCP callers never pass `approval`; only the local interactive CLI host does. `src/metrics/tool-counter.js` keeps

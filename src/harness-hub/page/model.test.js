@@ -29,6 +29,7 @@ import {
   MAX_PROCESSES,
   mergeSettings,
   nextCanvasSources,
+  isTemplateInUse,
   normalizeRoleOverride,
   pipelineSettingsUpdates,
   pipelineRunKey,
@@ -1911,4 +1912,19 @@ it("the Test Writer default label reflects an inherited worker override", () => 
   );
   assert.equal(presetDefaultRoleLabel("medium", "presetDebloater", { presetWorker: { agent: "codex" } }),
     "DeepSeek Alibaba · low (read-only)");
+});
+
+describe("isTemplateInUse", () => {
+  const template = { settings: { preset: "medium", presetWorker: { agent: "deepseek", effort: "high" }, presetAuditor: null } };
+  it("compares the preset and every role model", () => {
+    for (const [settings, expected] of [
+      [{ preset: "medium", presetWorker: { effort: "high", agent: "deepseek" } }, true],
+      [{ preset: "medium", presetWorker: { agent: "deepseek", effort: "high" }, presetAuditor: undefined, theme: "dark" }, true],
+      [{ preset: "low", presetWorker: { agent: "deepseek", effort: "high" } }, false],
+      [{ preset: "medium" }, false],
+      [{ preset: "medium", presetWorker: { agent: "deepseek", effort: "low" } }, false],
+      [{ preset: "medium", presetWorker: { agent: "deepseek", effort: "high" }, presetBillboardNeon: { agent: "claude" } }, false],
+      [{}, false],
+    ]) assert.equal(isTemplateInUse(template, settings), expected, JSON.stringify(settings));
+  });
 });

@@ -20,6 +20,7 @@ import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
 import { harnessHubSettings, loadConfig } from "../src/config.js";
 import { appWindowProgram, openManager } from "../src/updater/app.js";
+import { startDueClientUpdate } from "../src/updater/auto-update.js";
 import { managerHome } from "../src/updater/platform.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 import { activeServers } from "../src/updater/runtime.js";
@@ -854,3 +855,4 @@ if (normalizedReport) {
 
 startWatcher();
 void startWindow();
+startDueClientUpdate(managerHome());

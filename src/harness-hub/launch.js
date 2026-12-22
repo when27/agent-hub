@@ -11,6 +11,7 @@ import { isAlive as defaultIsAlive, withMutex } from "../locks.js";
 import {
   WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readWindowRecord, windowPaths, writeWindowRecord,
 } from "./protocol.js";
+import { isTestRun } from "../updater/platform.js";
 import { readSettings } from "./settings.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -152,7 +153,7 @@ function noneBlocked(record, options, now = Date.now()) {
  */
 function spawnWindowProcess(stateDir, { report = false, force = false }, options, allowSpawn, writeStarting) {
   // In tests only an explicit script or spawn function may start a process.
-  if (process.env.NODE_TEST_CONTEXT && !allowSpawn) return undefined;
+  if (isTestRun() && !allowSpawn) return undefined;
   if (newerWindowRuns(stateDir, options.isAlive)) return undefined;
   const node = options.nodeCommand || nodeExecutable();
   if (!node) return undefined;

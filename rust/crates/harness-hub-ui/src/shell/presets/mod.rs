@@ -11,6 +11,7 @@ use hub_protocol::{
     pipeline_run_key, preset_role_label, resolve_billboard_slot_labels, resolve_pipeline_stages,
     resolve_preset_roster,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -69,9 +70,15 @@ pub struct Page {
     /// Mirrors `presetRolesDetailsOpen` in `views.js`: `None` follows the default open rule.
     roles_open: Option<bool>,
     selected_run_key: Option<String>,
+    template_choice: Option<String>,
+    saving: bool,
 }
 
 impl Page {
+    pub(super) fn set_saving(&mut self, saving: bool) {
+        self.saving = saving;
+    }
+
     /// Draw the page for one frame. `models` and `pipeline` are the raw `GET /models` and
     /// `GET /pipeline` JSON values.
     pub fn show(
@@ -90,6 +97,7 @@ impl Page {
         let now_ms = now_unix_ms();
         let active_preset = settings.preset;
         let catalog = parse_model_catalog(models);
+        let templates = parse_templates(pipeline);
         let models_has_error = models_error
             .map(str::trim)
             .is_some_and(|text| !text.is_empty())
@@ -136,6 +144,14 @@ impl Page {
                                             &mut action,
                                         );
                                         ui.add_space(20.0);
+                                        show_template_section(
+                                            ui,
+                                            palette,
+                                            self,
+                                            settings,
+                                            &templates,
+                                            &mut action,
+                                        );
                                         show_model_prefs_card(
                                             ui,
                                             palette,
@@ -471,6 +487,75 @@ fn preset_value(id: Option<PresetId>) -> Value {
         Some(id) => serde_json::to_value(id).unwrap_or(Value::Null),
         None => Value::Null,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Preset templates
+
+/// Ready-made settings: a template sets the preset and every role model in one save.
+#[derive(Deserialize)]
+struct PresetTemplate {
+    id: String,
+    title: String,
+    summary: String,
+    settings: Value,
+}
+
+/// None of them when the hub is older or sends something else.
+fn parse_templates(pipeline: Option<&Value>) -> Vec<PresetTemplate> {
+    pipeline
+        .and_then(|pipeline| pipeline.get("templates"))
+        .and_then(|templates| Vec::deserialize(templates).ok())
+        .unwrap_or_default()
+}
+
+fn show_template_section(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    page: &mut Page,
+    settings: &HubSettings,
+    templates: &[PresetTemplate],
+    action: &mut Action,
+) {
+    let wanted = page.template_choice.as_deref();
+    let Some(chosen) = templates
+        .iter()
+        .find(|template| Some(template.id.as_str()) == wanted)
+        .or(templates.first())
+    else {
+        return;
+    };
+    let show_body = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+        egui::ComboBox::from_id_salt("preset_template")
+            .width(ui.available_width().clamp(160.0, 420.0))
+            .truncate()
+            .selected_text(RichText::new(&chosen.title).size(12.0))
+            .show_ui(ui, |ui| {
+                for template in templates {
+                    let label = RichText::new(&template.title).size(12.0);
+                    if ui
+                        .selectable_label(template.id == chosen.id, label)
+                        .clicked()
+                    {
+                        page.template_choice = Some(template.id.clone());
+                    }
+                }
+            });
+        let summary = RichText::new(&chosen.summary)
+            .size(12.0)
+            .color(palette.fg_muted);
+        ui.add(egui::Label::new(summary).wrap());
+        // Merging tells whether anything would change.
+        let is_in_use = !settings.clone().merge(&chosen.settings);
+        let label = if is_in_use { "In use" } else { "Use template" };
+        let button = egui::Button::new(RichText::new(label).size(11.5));
+        if ui.add_enabled(!is_in_use && !page.saving, button).clicked() {
+            action.patch = Some(chosen.settings.clone());
+        }
+    };
+    section_card(ui, palette, "Start from a template", |_, _| {}, show_body);
+    ui.add_space(20.0);
 }
 
 // ---------------------------------------------------------------------------

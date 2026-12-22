@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { forRounds } from "../../../dev/generated-input.js";
 import {
   COL_GAP,
   FIT_MIN_SCALE,
@@ -17,6 +18,7 @@ import {
   computeBounds,
   computeEdges,
   computeFitTransform,
+  fitAroundCovers,
   computeLayout,
   layoutProcessLane,
   revealTransform,
@@ -409,6 +411,109 @@ describe("layout", () => {
     const nextWorldY = (200 - zoomed.y) / zoomed.scale;
     assert.ok(Math.abs(nextWorldX - worldX) < 0.001);
     assert.ok(Math.abs(nextWorldY - worldY) < 0.001);
+  });
+
+  describe("the automatic fit and the boxes in the lower corners", () => {
+    const viewW = 880;
+    const viewH = 712;
+    const top = 100;
+    const map = { x: 14, y: viewH - 126, w: 168, h: 112 };
+    const status = { x: viewW - 500, y: viewH - 58, w: 486, h: 44 };
+    const covers = [map, status];
+    const onScreen = ({ x, y, w, h }, t) => ({ x: x * t.scale + t.x, y: y * t.scale + t.y, w: w * t.scale, h: h * t.scale });
+    const isBehind = (node, box, t) => {
+      const seen = onScreen(node, t);
+      return seen.x < box.x + box.w && box.x < seen.x + seen.w && seen.y < box.y + box.h && box.y < seen.y + seen.h;
+    };
+    const nodeAt = (column, row) => ({ x: column * (NODE_W + COL_GAP), y: row * (NODE_H + ROW_GAP), w: NODE_W, h: NODE_H });
+    const boundsOf = (nodes) => computeBounds(new Map(nodes.map((node, index) => [index, node])));
+    const plainFit = (bounds) => {
+      const fitted = computeFitTransform(bounds, viewW, viewH - top, { minScale: FIT_MIN_SCALE });
+      return { ...fitted, y: fitted.y + top };
+    };
+
+    it("moves a helper out from behind the minimap", () => {
+      const nodes = [nodeAt(1, 0), nodeAt(3, 0), nodeAt(0, 1), nodeAt(1, 1), nodeAt(2, 1), nodeAt(0, 2)];
+      const bounds = boundsOf(nodes);
+      assert.ok(isBehind(nodes[5], map, plainFit(bounds)), "without room for the minimap the last helper is behind it");
+      const fitted = fitAroundCovers(bounds, nodes, viewW, viewH, top, covers);
+      for (const box of covers) assert.deepEqual(nodes.filter((node) => isBehind(node, box, fitted)), []);
+      const all = onScreen(bounds, fitted);
+      assert.ok(all.x >= 0 && all.y >= top && all.x + all.w <= viewW && all.y + all.h <= viewH, JSON.stringify(all));
+    });
+
+    it("changes nothing when no node would be behind a box, or when there is none", () => {
+      const open = [nodeAt(1, 0), nodeAt(0, 1), nodeAt(1, 1)];
+      const bounds = boundsOf(open);
+      assert.deepEqual(fitAroundCovers(bounds, open, viewW, viewH, top, covers), plainFit(bounds));
+      const tall = [nodeAt(1, 0), nodeAt(0, 1), nodeAt(0, 2), nodeAt(0, 3)];
+      assert.deepEqual(fitAroundCovers(boundsOf(tall), tall, viewW, viewH, top, []), plainFit(boundsOf(tall)));
+    });
+
+    it("takes the room where the nodes stay largest: beside or above a box, 12 pixels from it", () => {
+      const fitIn = (bounds, left, right, bottom) => {
+        const fitted = computeFitTransform(bounds, viewW - left - right, viewH - top - bottom, { minScale: FIT_MIN_SCALE });
+        return { x: fitted.x + left, y: fitted.y + top, scale: fitted.scale };
+      };
+      const smallStatus = { x: viewW - 134, y: viewH - 58, w: 120, h: 44 };
+      const tallStatus = { ...smallStatus, y: viewH - 126, h: 112 };
+      const at = (x, y) => ({ x, y, w: NODE_W, h: NODE_H });
+      const cases = [
+        // The margin of 48 pixels counts: 14 + 168 + 12 - 48 beside the minimap, 14 + 112 + 12 - 48 above it.
+        ["beside the minimap", [at(0, 0), at(560, 0), at(0, 424)], [map], [146, 0, 0]],
+        ["above the minimap", [at(0, 0), at(840, 0), at(0, 424)], [map], [0, 0, 90]],
+        ["beside the status bar", [at(0, 0), at(952, 812)], [smallStatus], [0, 98, 0]],
+        ["beside one box and above the other", [at(0, 0), at(0, 852), at(952, 852)], [map, smallStatus], [146, 0, 22]],
+        ["between two boxes", [at(0, 0), at(0, 852), at(952, 852)], [map, tallStatus], [146, 98, 0]],
+        ["above a box as wide as the window", [at(0, 0), at(0, 424)], [{ x: 14, y: viewH - 58, w: viewW - 28, h: 44 }], [0, 0, 22]],
+      ];
+      for (const [name, nodes, boxes, [left, right, bottom]] of cases) {
+        const bounds = boundsOf(nodes);
+        assert.ok(nodes.some((node) => boxes.some((box) => isBehind(node, box, plainFit(bounds)))), `${name}: a node is behind a box at first`);
+        assert.deepEqual(fitAroundCovers(bounds, nodes, viewW, viewH, top, boxes), fitIn(bounds, left, right, bottom), name);
+      }
+    });
+
+    it("stays at the plain fit in a window so small that making room would halve the nodes", () => {
+      const nodes = [nodeAt(2, 2), nodeAt(1, 2), nodeAt(0, 1)];
+      const boxes = [{ x: 14, y: 123, w: 168, h: 112 }, { x: 81, y: 191, w: 236, h: 44 }];
+      const plain = computeFitTransform(boundsOf(nodes), 331, 219, { minScale: FIT_MIN_SCALE });
+      const fitted = fitAroundCovers(boundsOf(nodes), nodes, 331, 249, 30, boxes);
+      assert.deepEqual(fitted, { ...plain, y: plain.y + 30 });
+      assert.ok(nodes.some((node) => boxes.some((box) => isBehind(node, box, fitted))));
+    });
+
+    it("ignores nodes outside the part that is shown", () => {
+      const tree = [nodeAt(0, 0), nodeAt(1, 0)];
+      const elsewhere = Array.from({ length: 40 }, (_, index) => nodeAt((index % 8) - 3, 2 + Math.floor(index / 8)));
+      const bounds = boundsOf(tree);
+      assert.deepEqual(fitAroundCovers(bounds, [...tree, ...elsewhere], viewW, viewH, top, covers), plainFit(bounds));
+    });
+
+    it("keeps every node free in random trees and windows, or stays at the plain fit when that would halve the nodes", async () => {
+      let moved = 0;
+      let kept = 0;
+      await forRounds(3000, (random) => {
+        const w = 340 + random.int(1500);
+        const h = 300 + random.int(1000);
+        const boxes = [{ x: 14, y: h - 126, w: 168, h: 112 }, { x: w - 314, y: h - 58, w: 300, h: 44 }];
+        const nodes = Array.from({ length: 1 + random.int(12) }, () => nodeAt(random.int(8), random.int(6)));
+        const bounds = boundsOf(nodes);
+        const plain = computeFitTransform(bounds, w, h - top, { minScale: FIT_MIN_SCALE });
+        const fitted = fitAroundCovers(bounds, nodes, w, h, top, boxes);
+        const isHidden = (t) => nodes.some((node) => boxes.some((box) => isBehind(node, box, t)));
+        const isPlain = fitted.x === plain.x && fitted.y === plain.y + top && fitted.scale === plain.scale;
+        if (!isHidden({ ...plain, y: plain.y + top })) assert.ok(isPlain, "nothing was hidden, so nothing may move");
+        else if (isPlain) kept += 1;
+        else {
+          moved += 1;
+          assert.ok(!isHidden(fitted), "a node is behind a box");
+          assert.ok(fitted.scale > plain.scale / 2 && fitted.scale <= 1, String(fitted.scale));
+        }
+      });
+      // A few rounds, as when a failure is repeated, need not cover everything.
+      if (!process.env.FUZZ_ROUNDS) assert.ok(moved > 400 && kept <= moved / 10, `moved ${moved}, kept ${kept}`);
+    });
   });
 
   it("automatic fit shows a large process lane on a narrow viewport while manual zoom stays clamped", () => {

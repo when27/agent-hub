@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWindowServer } from "./server.js";
-import { readSettings, saveSettings } from "./settings.js";
+import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
 
 const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
@@ -1161,6 +1161,36 @@ test("presetWorker/presetAuditor settings validate and /models caches and refres
   const pipelineData = await pipelineRes.json();
   assert.deepEqual(pipelineData.presetWorker, { agent: "deepseek", alibaba: true, effort: "max" });
   assert.deepEqual(pipelineData.presetAuditor, { agent: "qwen", effort: "high" });
+
+  // A template from the same answer replaces the preset and every role model in one save.
+  const template = pipelineData.templates.find((entry) => entry.id === "no-alibaba");
+  const applied = await fetch(`${ctx.base}/settings`, {
+    method: "POST",
+    headers: { Cookie: ctx.cookie, Origin: ctx.base, "Content-Type": "application/json" },
+    body: JSON.stringify(template.settings),
+  });
+  assert.equal(applied.status, 200);
+  const settings = (await applied.json()).settings;
+  assert.equal(settings.preset, "medium");
+  assert.deepEqual(settings.presetWorker, { agent: "deepseek", effort: "high" });
+  assert.equal(settings.presetAuditor, null, "the earlier auditor is replaced too");
+});
+
+test("a save keeps the settings that a newer version stored in the same file", (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "hub-settings-newer-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  saveSettings(stateDir, { theme: "dark" });
+  const saved = JSON.parse(readFileSync(settingsPath(stateDir), "utf8"));
+  writeFileSync(settingsPath(stateDir), JSON.stringify({ ...saved, futureSetting: { a: 1 }, theme: "neon" }));
+  const returned = saveSettings(stateDir, { preset: "low" });
+  const after = JSON.parse(readFileSync(settingsPath(stateDir), "utf8"));
+  assert.deepEqual(after.futureSetting, { a: 1 });
+  assert.equal(after.preset, "low");
+  assert.equal(after.theme, "system", "an invalid value of a known setting goes back to its default");
+  assert.equal("futureSetting" in returned, false, "unknown settings are not sent to the window");
+  writeFileSync(settingsPath(stateDir), "[1,2]");
+  assert.equal(saveSettings(stateDir, { theme: "dark" }).theme, "dark");
+  assert.equal(Array.isArray(JSON.parse(readFileSync(settingsPath(stateDir), "utf8"))), false);
 });
 
 test("all preset role override settings validate, persist, and update /pipeline billboard slot labels", async (t) => {

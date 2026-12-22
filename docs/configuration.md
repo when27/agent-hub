@@ -39,13 +39,13 @@ Top level:
 | `helperSkills` | `{"edit":["programming-principles"],"read":[]}` | Skills [preloaded](skills.md#skills-for-delegated-helpers) for every CLI helper in that mode, on top of the caller's picks. Not used for the Gemini reader. |
 | `helperTools` | `["hybrid_search","text_search","find_files","get_symbol_source","find_callers"]` | Lookup tools registered on a helper's skills-only connection. Use `"all"` to give helpers all 15 lookup tools again. `get_skills` is always included and is not part of this list. An invalid value is refused before a helper starts; a broken config falls back to this default on the helper server. |
 | `jobs` | `find`, `implement`, `small-edit`, `second-opinion` in this checkout | Helper choices by job when the user names no helper, shown in main-agent instructions, hooks and `list_agents`. Without the setting no table is shown. A named helper wins and the table is advice only. See [Helper jobs](#helper-jobs). |
-| `readOnlyFallback` | absent (off) | Other agents to ask when one cannot answer a read-only call, see [Read-only fallback](#read-only-fallback) |
+| `readOnlyFallback`, `editFallback` | absent (off) | Other agents to ask when one is unavailable, for read-only and for editing calls. See [Fallback agents](#fallback-agents) |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine. The shipped `agents.config.json` sets `6` to accommodate 6 parallel workers; `3` is the fallback when the setting is omitted |
 | `defaultTimeoutSec` | 600 | Per-call timeout when a call omits `timeout_sec`. MCP `ask_*` and `ask_panel` accept `timeout_sec` up to 5400 seconds |
 | `maxOutputChars` | 60000 | Longer answers are cut |
 | `editLocks` | true | One editor per folder |
-| `approvalGates` | absent (editing calls allowed as before) | Optional editing-call policy with `edit.default` and `edit.roles` decisions `allow`, `confirm` or `deny`. See [Approval gates](#approval-gates) |
+| `approvalGates` | absent (editing calls allowed as before) | Optional policy for editing calls: who may edit (`edit`), and whether a helper may delete files (`delete`), use the network (`network`) or contact Git servers (`push`). See [Approval gates](#approval-gates) |
 | `preamble` | | Put before every prompt: who is asking, and that nobody can answer follow-ups |
 | `readOnlyNote` | | Added to read-only prompts |
 | `sessions` | 20 idle min, 90 min, 12 calls | When conversations rotate (`maxCalls` 0 turns reuse off) |
@@ -92,7 +92,10 @@ The optional top-level `approvalGates` setting adds allow / confirm / deny gates
   "edit": {
     "default": "confirm",
     "roles": { "implementor": "allow", "test-writer": "confirm", "debloater": "deny" }
-  }
+  },
+  "delete": "deny",
+  "network": "confirm",
+  "push": "deny"
 }
 ```
 
@@ -114,8 +117,22 @@ The optional top-level `approvalGates` setting adds allow / confirm / deny gates
   helpers and non-interactive CLI sessions (pipes or redirected stdin/stdout/stderr) cannot approve; they are refused
   immediately with `approval_required` and nothing waits. Approval can never come from MCP arguments, prompts,
   imported presets or handoffs.
-- **What is not covered.** Only the hub's editing delegation boundary is gated. Separate gates for file deletion,
-  network access or git pushes inside external agents are not implemented and remain deferred.
+- **Single actions.** `delete`, `network` and `push` take the same three values and apply to every editing call. The
+  helper still runs; the hub takes the means away before it starts and tells it so:
+
+  | Gate | What the helper loses | Agents |
+  | --- | --- | --- |
+  | `delete` | The shell and every tool that can delete files | Claude, DeepSeek, Qwen, GLM, Antigravity. A Codex call is refused, because Codex cannot work without its shell |
+  | `network` | Web tools and the shell. Codex keeps its shell in a sandbox without network | All |
+  | `push` | Git contact with any server: push, and also fetch, pull and clone | All |
+
+  With `delete` or `network` on `deny`, most helpers cannot run your tests, so run them yourself. `confirm` asks you in
+  the terminal; calls from a chat cannot ask, so there it works like `deny`. An invalid setting blocks editing calls
+  altogether, and a call is refused when your own `args` or `modeArgs` for that agent set the same things, such as
+  Codex's `-c sandbox_workspace_write.network_access=true`.
+- **A guard rail, not a sandbox.** The gates stop a helper that follows its tools, not a program that is out to get
+  around them. MCP servers that you added to Codex or Antigravity stay available. With `push` alone the
+  helper keeps its shell, and a script can still reach the network in another way.
 
 Preview the decision with `agent-hub ask <agent> "<task>" --dry-run --json`; it reports `policy.decision`,
 `requiresApproval` and `ready`, and exits 1 when the call is not ready. See [Approval gates](agents.md#approval-gates)
@@ -143,28 +160,35 @@ the setting again; `AGENT_HUB_SUB_HELPER` only names the agent for a depth-zero 
 every other call. A whitespace-only question is refused without using one of the five calls. See
 [Sub-helper searches](agents.md#sub-helper-searches) for the tool limits.
 
-## Read-only fallback
+## Fallback agents
 
-When an agent cannot answer because its usage limit is reached, its service is overloaded, or it is not signed in,
-installed or enabled, the call normally fails with that reason. `readOnlyFallback` names other agents to ask instead:
+When an agent's usage limit is reached, its service is overloaded, or it is not signed in, installed or enabled, the
+call normally fails with that reason. Two settings name other agents to ask instead:
 
 ```json
 "readOnlyFallback": {
   "antigravity": [{ "agent": "codex", "effort": "high" }, { "agent": "deepseek", "alibaba": true }]
+},
+"editFallback": {
+  "codex": [{ "agent": "deepseek", "alibaba": true }]
 }
 ```
 
-- It is off until you add it, because every agent has its own provider, plan and costs: your question and the files the
-  agent reads go to that provider too.
+- Both are off until you add them, because every agent has its own provider, plan and costs: your question and the files
+  the agent reads go to that provider too.
 - Each agent has a list of at most three, tried in order. An entry takes `agent` and optionally `model`, `effort`,
   `alibaba`, `provider` and `profile`, as in the [preset roles](#harness-hub-settings). The first call's own model and
   effort are not passed on.
 - The answer starts with `[agent-hub fallback]` and names the agent that gave it and why. When nobody can answer, the
   error names each one tried. The list also ends at the first agent that fails for another reason, such as a time-out.
-- It covers `ask_<agent>` and `agent-hub ask` calls that are read-only. Editing calls never move, because the first
-  agent may have changed files already. Panels, calls that continue a `session_id`, time-outs and other errors do not
-  move either. Each agent gets the full `timeout_sec`.
-- `list_agents` shows the fallbacks, or what is wrong with the setting. A wrong setting is not used.
+- **Editing calls** move only when the first agent certainly did nothing: it was not started, or it stopped with one of
+  the reasons above before it used a tool. A call that went on in an earlier conversation does not move either, because
+  the other agent has not seen it. For a question, the answer says so. After its first tool call, or when its output cannot be read, the call fails
+  as usual, so that two agents never mix their changes. A yes that you typed at the terminal counts for the first agent
+  only, so a call that needed one does not move.
+- They cover `ask_<agent>`, `agent-hub ask` and the [endpoint](openai-endpoint.md). Panels, calls that continue a
+  `session_id`, time-outs and other errors do not move. Each agent gets the full `timeout_sec`.
+- `list_agents` shows the fallbacks, or what is wrong with a setting. `doctor` reports a wrong one, which is not used.
 
 ## Helper jobs
 

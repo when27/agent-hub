@@ -612,11 +612,11 @@ fn settings_page(ui: &mut egui::Ui, state: &mut ManagerState, palette: &Palette,
         "Choose how Agent Hub behaves and where it opens a terminal.",
     );
     let enabled = state.controls_enabled();
-    let (notifications, auto_launch) = state
+    let (notifications, auto_launch, auto_update) = state
         .status
         .as_ref()
-        .map(|s| (s.notifications, s.auto_launch))
-        .unwrap_or((false, false));
+        .map(|s| (s.notifications, s.auto_launch, s.auto_update))
+        .unwrap_or((false, false, false));
     card(
         ui,
         palette,
@@ -640,6 +640,15 @@ fn settings_page(ui: &mut egui::Ui, state: &mut ManagerState, palette: &Palette,
                 "Open this manager when an agent app starts",
             ) {
                 state.click(ButtonId::AutoLaunch(value), now_ms);
+            }
+            let mut value = auto_update;
+            if checkbox(
+                ui,
+                enabled,
+                &mut value,
+                "Update the agent apps once a day when Harness Hub opens",
+            ) {
+                state.click(ButtonId::AutoUpdate(value), now_ms);
             }
         },
     );

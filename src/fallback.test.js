@@ -7,9 +7,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { readOnlyFallbackError } from "./config.js";
-import { askWithFallback, unavailableReason } from "./read-only-fallback.js";
-import { AgentFailure, askAgent, HubRefusal } from "./runner.js";
+
+// Set before the imports: the runner takes the folder for its call log from here when it is loaded.
+const state = mkdtempSync(join(tmpdir(), "hub-fallback-state-"));
+process.env.AGENT_HUB_STATE_DIR = state;
+test.after(() => rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+const { fallbackError } = await import("./config.js");
+const { askWithFallback, unavailableReason } = await import("./fallback.js");
+const { AgentFailure, askAgent, HubRefusal } = await import("./runner.js");
 
 for (const name of ["AGENT_HUB_READ_ONLY", "AGENT_HUB_MODE", "AGENT_HUB_DEPTH"]) delete process.env[name];
 
@@ -85,7 +90,7 @@ test("a read-only question moves to the configured agent, which gets its own rou
   assert.deepEqual(calls.map((call) => call.agent), ["claude", "codex"]);
   assert.deepEqual(calls[1].options, {
     prompt: "why?", cwd: "C:/x", skills: ["testing"], readOnly: true, fresh: true,
-    model: "gpt-x", effort: "high", alibaba: undefined, provider: undefined, profile: undefined,
+    model: "gpt-x", effort: "high", alibaba: undefined, provider: undefined, profile: undefined, approval: undefined,
   });
 });
 
@@ -167,9 +172,9 @@ test("a replacement that fails for another reason ends the search", async () => 
 });
 
 test("a setting that names wrong agents or options is explained and never used", async () => {
-  assert.equal(readOnlyFallbackError({ agents }), undefined);
-  assert.equal(readOnlyFallbackError(config), undefined);
-  assert.equal(readOnlyFallbackError({ agents, readOnlyFallback: { claude: [] } }), undefined);
+  assert.equal(fallbackError({ agents }, "readOnlyFallback"), undefined);
+  assert.equal(fallbackError(config, "readOnlyFallback"), undefined);
+  assert.equal(fallbackError({ agents, readOnlyFallback: { claude: [] } }, "readOnlyFallback"), undefined);
   for (const [setting, expected] of [
     [null, /must be an object/], [["codex"], /must be an object/], ["codex", /must be an object/],
     [{ nobody: [{ agent: "codex" }] }, /names an unknown agent/],
@@ -183,7 +188,7 @@ test("a setting that names wrong agents or options is explained and never used",
     [{ claude: [{ agent: "codex", readOnly: false }] }, /unknown key "readOnly"/],
   ]) {
     const broken = { agents, readOnlyFallback: setting };
-    assert.match(readOnlyFallbackError(broken) ?? "", expected, JSON.stringify(setting));
+    assert.match(fallbackError(broken, "readOnlyFallback") ?? "", expected, JSON.stringify(setting));
     const { ask, asked } = fakeAsk({ claude: limitReached(), codex: "no" });
     await assert.rejects(askWithFallback(broken, "claude", { prompt: "q", readOnly: true }, ask), (error) => {
       assert.ok(error.message.startsWith(LIMIT));
@@ -191,6 +196,81 @@ test("a setting that names wrong agents or options is explained and never used",
       return true;
     });
     assert.deepEqual(asked(), ["claude"]);
+  }
+});
+
+const editing = { agents, editFallback: { claude: [{ agent: "codex", effort: "high" }, { agent: "deepseek", alibaba: true }] } };
+const usageLimit = (usedTools) => new AgentFailure(LIMIT, { usedTools });
+
+test("an editing call moves on only when the first agent did nothing", async () => {
+  for (const [label, error] of [
+    ["not installed", new HubRefusal("x", "not_installed")], ["disabled", new HubRefusal("x", "disabled")], ["a limit before any tool", usageLimit(false)],
+  ]) {
+    const { ask, calls } = fakeAsk({ claude: error, codex: "changed it" });
+    const approval = { interactive: true, approved: true, actions: true };
+    const answer = await askWithFallback(editing, "claude", { prompt: "change it", skills: ["testing"], approval }, ask);
+    assert.match(answer, /^\[agent-hub fallback\] claude could not start because .+\. codex did the work instead\.\n\nchanged it$/, label);
+    assert.equal(calls[1].options.readOnly, false, label);
+    assert.equal(calls[1].options.approval, undefined, "the person allowed claude, not codex");
+    assert.equal(calls[1].options.effort, "high");
+    assert.deepEqual(calls[1].options.skills, ["testing"]);
+  }
+  for (const [label, error, options, setup] of [
+    ["it had used a tool", usageLimit(true), {}, editing],
+    ["it is not known what it did", new AgentFailure(LIMIT), {}, editing],
+    ["a timeout", new AgentFailure("claude timed out", { wasStopped: true, usedTools: false }), {}, editing],
+    ["another error", new AgentFailure("claude exited with code 1.\nboom", { usedTools: false }), {}, editing],
+    ["a refused approval", new HubRefusal("approval_denied: usage limit", "approval_denied"), {}, editing],
+    ["a session", usageLimit(false), { sessionId: "s" }, editing],
+    ["a conversation that went on by itself", new AgentFailure(LIMIT, { usedTools: false, wasResumed: true }), {}, editing],
+    ["only the read-only setting", usageLimit(false), {}, config],
+    ["a question with only the editing setting", usageLimit(false), { readOnly: true }, editing],
+  ]) {
+    const { ask, asked } = fakeAsk({ claude: error, codex: "no" });
+    await assert.rejects(askWithFallback(setup, "claude", { prompt: "q", ...options }, ask), (thrown) => thrown === error, label);
+    assert.deepEqual(asked(), ["claude"], label);
+  }
+});
+
+test("a question moves on without its conversation, and the answer says so", async () => {
+  const { ask } = fakeAsk({ claude: new AgentFailure(LIMIT, { wasResumed: true }), codex: "an answer" });
+  const answer = await askWithFallback(config, "claude", { prompt: "and the other file?", readOnly: true }, ask);
+  assert.match(answer, /This answer is from codex, which did not see the earlier conversation with claude\.\n\nan answer$/);
+});
+
+test("a replacement that may have changed files is the last one asked", async () => {
+  const started = fakeAsk({ claude: usageLimit(false), codex: usageLimit(true), deepseek: "no" });
+  await assert.rejects(askWithFallback(editing, "claude", { prompt: "q" }, started.ask), /codex: its usage limit is reached; codex may have changed files already/);
+  assert.deepEqual(started.asked(), ["claude", "codex"]);
+  const idle = fakeAsk({ claude: usageLimit(false), codex: usageLimit(false), deepseek: "ok" });
+  assert.match(await askWithFallback(editing, "claude", { prompt: "q" }, idle.ask), /deepseek did the work instead/);
+  assert.deepEqual(idle.asked(), ["claude", "codex", "deepseek"]);
+});
+
+test("the Gemini reader cannot replace an editing agent", () => {
+  assert.match(fallbackError({ agents, editFallback: { claude: [{ agent: "gemini" }] } }, "editFallback"), /^editFallback in agents\.config\.json: claude lists gemini, which cannot edit files\.$/);
+  assert.equal(fallbackError(editing, "editFallback"), undefined);
+});
+
+test("the real runner reports whether a failed agent had used a tool", async (t) => {
+  const work = mkdtempSync(join(tmpdir(), "hub-fallback-tools-"));
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const text = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "You have hit your usage limit" }] } });
+  const codex = (type) => JSON.stringify({ type: "item.completed", item: { id: "i1", type, text: "You have hit your usage limit" } });
+  const tool = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Write", input: {} }] } });
+  for (const [label, lines, format, usedTools] of [
+    ["text only", [text], "claude", false], ["a tool call", [tool, text], "claude", true], ["a cut event", [text, '{"type":"assist'], "claude", true],
+    ["an event too large to read", [JSON.stringify({ type: "x", text: "y".repeat(9_000_000) })], "claude", true], ["no readable format", [text], undefined, true],
+    ["Codex text only", [codex("agent_message")], "codex", false], ["a Codex sub-agent", [codex("collab_tool_call")], "codex", true],
+  ]) {
+    const script = join(work, "agent.cjs");
+    writeFileSync(script, `process.stdout.write(${JSON.stringify(lines.join("\n") + "\n")}, () => { console.error("status code: 429"); process.exitCode = 1; });`);
+    const one = { enabled: true, title: "One", command: "node", args: [script, "{mode}"], promptVia: "stdin", responseFormat: format, modeArgs: { edit: ["--rw"], read: ["--ro"] } };
+    const error = await askAgent({ agents: { one }, maxDepth: 2, maxInFlight: 50, defaultTimeoutSec: 60, includeSharedSkills: false }, "one", { prompt: "q", cwd: work, fresh: true })
+      .then(() => undefined, (thrown) => thrown);
+    assert.ok(error instanceof AgentFailure, `${label}: ${error?.stack}`);
+    assert.equal(error.usedTools, usedTools, label);
+    assert.equal(error.wasResumed, false, label);
   }
 });
 

@@ -32,7 +32,7 @@ export function trace(name, line) {
 /**
  * Split a text stream into trimmed, non-empty lines. Each chunk is scanned once, so a long line
  * that arrives in many chunks costs linear time. A line longer than maxLine is dropped whole (up to
- * its newline); pass Infinity when every line matters. flush() hands over a last line with no newline.
+ * its newline) and sets hasSkipped; pass Infinity when every line matters. flush() hands over a last line with no newline.
  */
 export function lineSplitter(onLine, maxLine = Infinity) {
   let pending = [];
@@ -60,6 +60,7 @@ export function lineSplitter(onLine, maxLine = Infinity) {
       pending = [];
       pendingLength = 0;
       skipping = true;
+      push.hasSkipped = true;
     }
   };
   push.flush = () => {
@@ -229,7 +230,13 @@ class Worker {
     trace(this.name, line);
     if (this.activity) this.activity.last = Date.now();
     let event;
-    try { event = JSON.parse(line); } catch { return; } // banners and other non-protocol output
+    try {
+      event = JSON.parse(line);
+    } catch {
+      // Banners and other non-protocol output, or a damaged event.
+      if (this.activity && line.trim()) this.activity.hasUnreadEvents = true;
+      return;
+    }
     if (!event || typeof event !== "object") return;
     // Loading an old dsh session replays its history first; that is not this call's work.
     if (this.protocol.inTurn?.() ?? true) noteEvent(this.activity, this.kind, event);

@@ -15,6 +15,7 @@ struct Fixture {
     layouts: Vec<LayoutCase>,
     guides: Vec<GuideCase>,
     views: Vec<ViewCase>,
+    covers: Vec<CoverCase>,
     rows: Vec<RowCase>,
     #[serde(rename = "processLanes", default)]
     process_lanes: Vec<ProcessLaneCase>,
@@ -89,6 +90,18 @@ struct FitBounds {
     y: f64,
     w: f64,
     h: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverCase {
+    bounds: Bounds,
+    nodes: Vec<Rect>,
+    view_w: f64,
+    view_h: f64,
+    top: f64,
+    covers: Vec<Rect>,
+    expected: Transform,
 }
 
 #[derive(Debug, Deserialize)]
@@ -466,6 +479,33 @@ fn fixture_views_match() {
         let zoom = zoom_at_point(case.transform, case.next_scale, case.point);
         assert_transform_close(case_index, "zoom", &zoom, &case.zoom);
     }
+}
+
+#[test]
+fn fixture_covers_match() {
+    let fixture: Fixture = serde_json::from_str(FIXTURE).expect("layout fixture");
+    let mut moved = 0;
+    for (case_index, case) in fixture.covers.iter().enumerate() {
+        let actual = fit_around_covers(
+            &case.bounds,
+            &case.nodes,
+            case.view_w,
+            case.view_h,
+            case.top,
+            &case.covers,
+        );
+        assert_transform_close(case_index, "covers", &actual, &case.expected);
+        let plain = fit_around_covers(
+            &case.bounds,
+            &case.nodes,
+            case.view_w,
+            case.view_h,
+            case.top,
+            &[],
+        );
+        moved += usize::from(plain != actual);
+    }
+    assert!(moved >= 5, "only {moved} cases had a node behind a box");
 }
 
 #[test]

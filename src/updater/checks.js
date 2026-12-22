@@ -1,6 +1,10 @@
 import fs from "node:fs";
+import net from "node:net";
 import { appStatus } from "./app.js";
 import { formatBytes, planCleanup } from "./cleanup.js";
+import { findLocalModelServers } from "./local-models.js";
+import { autoUpdateOn, lastAutoUpdate } from "./auto-update.js";
+import { DEFAULT_API_PORT } from "../openai-api/key.js";
 
 const TWO_GB = 2 * 1024 * 1024 * 1024;
 
@@ -52,7 +56,7 @@ function checkDisk(ctx) {
 }
 
 async function checkConfig(ctx) {
-  const { loadConfig, harnessHubError, helperToolsError, readOnlyFallbackError } = await import("../config.js");
+  const { loadConfig, harnessHubError, helperToolsError, fallbackError } = await import("../config.js");
   const { evaluateDelegationPolicy } = await import("../delegation/policy.js");
   let config;
   try {
@@ -78,7 +82,7 @@ async function checkConfig(ctx) {
       message: 'helperTools in agents.config.json is invalid. Use "all" or a list of lookup tool names, then restart your apps.',
     };
   }
-  const settingError = harnessHubError(config) ?? readOnlyFallbackError(config);
+  const settingError = harnessHubError(config) ?? fallbackError(config, "readOnlyFallback") ?? fallbackError(config, "editFallback");
   if (settingError) return { status: "warning", message: `${settingError} Fix it, then restart your apps.` };
   const policy = evaluateDelegationPolicy(config, { readOnly: false });
   if (policy?.reasonCode === "invalid_policy") {
@@ -115,6 +119,48 @@ function checkApp(ctx) {
   return { status: "info", message: "The Harness Hub app is installed." };
 }
 
+/** Listens on the port for a moment. Nothing connects to it. */
+export function isPortFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => server.close(() => resolve(true)));
+  });
+}
+
+async function checkPort(ctx) {
+  if (await (ctx.isPortFree ?? isPortFree)(DEFAULT_API_PORT)) return null;
+  return {
+    status: "info",
+    message: `Port ${DEFAULT_API_PORT} is in use, by agent-hub serve or another program. Use agent-hub serve --port N if it does not start.`,
+  };
+}
+
+async function checkLocalModels(ctx) {
+  const servers = await (ctx.findLocalModelServers ?? findLocalModelServers)({ env: ctx.env });
+  return servers.filter((server) => server.state !== "off").map(({ title, port, url, state, models }) => {
+    if (state === "other") return { status: "info", message: `Port ${port}, where ${title} usually listens, is used by another program.` };
+    const save = `save ${url} as a provider in DeepSeek Harness (Models page)`;
+    if (!models.length) return { status: "info", message: `${title} is running on port ${port} but has no models. Download one with it, then ${save}.` };
+    const count = models.length === 1 ? "1 model" : `${models.length} models`;
+    const names = models.slice(0, 5).join(", ") + (models.length > 5 ? ` and ${models.length - 5} more` : "");
+    return {
+      status: "info",
+      message: `${title} is running on port ${port} with ${count}: ${names}. To use them through the hub, ${save}. Then agent-hub models deepseek lists them.`,
+    };
+  });
+}
+
+function checkAutoUpdate(ctx) {
+  const last = autoUpdateOn(ctx.dir) ? lastAutoUpdate(ctx.dir) : null;
+  if (!last) return null;
+  const day = new Date(last.at).toISOString().slice(0, 10);
+  return {
+    status: "info",
+    message: `Last automatic update of the agent apps, ${day}: ${last.results.map((result) => result.message).join(" ") || "nothing to update."}`,
+  };
+}
+
 const CHECKS = [
   {
     id: "node",
@@ -146,6 +192,21 @@ const CHECKS = [
     run: checkApp,
     warning: "The Harness Hub app check failed. Run agent-hub app install.",
   },
+  {
+    id: "port",
+    run: checkPort,
+    warning: "The port check failed. Run doctor again.",
+  },
+  {
+    id: "local-models",
+    run: checkLocalModels,
+    warning: "The check for Ollama and LM Studio failed. Run doctor again.",
+  },
+  {
+    id: "autoupdate",
+    run: checkAutoUpdate,
+    warning: "The result of the last automatic update could not be read.",
+  },
 ];
 
 /** Extra doctor checks. Never throws: a failed check becomes a warning for that check only. */
@@ -153,13 +214,8 @@ export async function healthChecks(ctx = {}) {
   const results = [];
   for (const check of CHECKS) {
     try {
-      const result = await check.run(ctx);
-      if (!result) continue;
-      results.push({
-        id: check.id,
-        message: result.message,
-        status: result.status === "warning" ? "warning" : "info",
-      });
+      const found = await check.run(ctx);
+      for (const { message, status } of [found ?? []].flat()) results.push({ id: check.id, message, status: status === "warning" ? "warning" : "info" });
     } catch {
       results.push({ id: check.id, message: check.warning, status: "warning" });
     }

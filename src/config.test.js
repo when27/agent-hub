@@ -86,7 +86,7 @@ test("commandExists scans PATH on POSIX without running which", { skip: process.
   const executable = join(dir, "fake-agent-cli");
   fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n");
   fs.chmodSync(executable, 0o755);
-  assert.equal(findExecutableOnPath("fake-agent-cli", dir, "linux"), true);
+  assert.equal(findExecutableOnPath("fake-agent-cli", dir, "linux"), join(dir, "fake-agent-cli"));
   assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), true);
 });
 

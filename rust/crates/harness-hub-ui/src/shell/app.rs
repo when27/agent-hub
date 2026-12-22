@@ -5,6 +5,7 @@ use super::inspector::{self, InspectorAction, InspectorState, InspectorTarget};
 use super::logic::{self, BoundsOutcome, BoundsReporter, SettingsTracker, ViewModel};
 use super::sidebar::{self, Mode, SidebarAction, View};
 use super::style;
+use super::terminal::{self, TerminalView};
 use super::toolbar::{self, ToolbarView};
 use crate::canvas::{Canvas, CanvasAction, CanvasInput};
 use crate::client::Request;
@@ -13,6 +14,7 @@ use crate::state::{AppliedKind, SyncedState, summarize_processes};
 use crate::theme::Palette;
 use eframe::egui;
 use hub_protocol::{CanvasSources, ProcessSource, ShowMode, StreamMessage, Theme as HubTheme};
+use hub_terminal::TerminalPanel;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -87,6 +89,9 @@ pub struct ShellApp {
     inspector: InspectorState,
     navigation: Option<(u64, String)>,
     page_saves: std::collections::HashSet<u64>,
+    terminal: Box<dyn TerminalView>,
+    terminal_confirm: Option<Request>,
+    terminal_confirm_focus: bool,
     /// Starts true so the note only appears after a stream really dropped.
     connected: bool,
     open_failed: Option<String>,
@@ -133,6 +138,9 @@ impl ShellApp {
             inspector: InspectorState::default(),
             navigation: None,
             page_saves: Default::default(),
+            terminal: Box::new(TerminalPanel::new()),
+            terminal_confirm: None,
+            terminal_confirm_focus: false,
             connected: true,
             open_failed: None,
             server_closing: false,
@@ -257,7 +265,7 @@ impl ShellApp {
         match self.page {
             View::Settings => self.data.error = Some(message),
             View::Presets => self.data.presets_error = Some(message),
-            _ => self.status_message = Some(message),
+            View::Canvas | View::Terminal | View::Changelog => self.status_message = Some(message),
         }
     }
 
@@ -265,7 +273,7 @@ impl ShellApp {
         match self.page {
             View::Settings => self.data.error = None,
             View::Presets => self.data.presets_error = None,
-            _ => {}
+            View::Canvas | View::Terminal | View::Changelog => {}
         }
     }
 
@@ -364,6 +372,20 @@ impl ShellApp {
     }
 
     pub(super) fn request(&mut self, request: Request) {
+        if matches!(request, Request::Update | Request::Restart) {
+            if self.terminal_confirm.is_some() {
+                return;
+            }
+            if self.terminal.is_running() {
+                self.terminal_confirm = Some(request);
+                self.terminal_confirm_focus = true;
+                return;
+            }
+        }
+        self.send_request(request);
+    }
+
+    fn send_request(&mut self, request: Request) {
         let data = &mut self.data;
         match request {
             Request::Models(force) => {
@@ -519,10 +541,16 @@ impl ShellApp {
     }
 
     fn draw_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        if self.page == View::Terminal {
+            self.draw_terminal_page(ui, palette);
+            return;
+        }
         let state = self.state.visible();
+        let saving = !self.page_saves.is_empty();
         let data = &mut self.data;
         match self.page {
             View::Presets => {
+                data.presets_page.set_saving(saving);
                 let action = data.presets_page.show(
                     ui,
                     palette,
@@ -593,7 +621,20 @@ impl ShellApp {
                 }
             }
             View::Canvas => {}
+            View::Terminal => {}
         }
+    }
+
+    fn draw_terminal_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let colors = terminal::colors(palette);
+        let terminal = &mut self.terminal;
+        egui::Frame::new()
+            .fill(colors.background)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                terminal.show(ui, &colors);
+            });
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
@@ -646,7 +687,17 @@ impl ShellApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let actions = read_keys(ctx);
+        if self.terminal_confirm.is_some() {
+            return;
+        }
+        let terminal_focused = self.terminal_has_focus();
+        let actions = read_keys_for(ctx, terminal_focused);
+        if terminal_focused {
+            if actions.terminal {
+                self.toggle_terminal();
+            }
+            return;
+        }
         if self.shortcuts.is_open() {
             if actions.clear_selection || actions.shortcuts {
                 self.shortcuts.close(ctx);
@@ -655,6 +706,10 @@ impl ShellApp {
         }
         if actions.shortcuts {
             self.shortcuts.open(ctx);
+            return;
+        }
+        if actions.terminal {
+            self.toggle_terminal();
             return;
         }
         if actions.clear_selection && !ctx.text_edit_focused() {
@@ -698,6 +753,20 @@ impl ShellApp {
         }
     }
 
+    fn toggle_terminal(&mut self) {
+        let next = if self.page == View::Terminal {
+            View::Canvas
+        } else {
+            View::Terminal
+        };
+        self.navigate(next);
+    }
+
+    /// The terminal's focus only counts while its page is showing; hidden, it keeps no keyboard.
+    fn terminal_has_focus(&self) -> bool {
+        self.page == View::Terminal && self.terminal.has_focus()
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
         let wall_ms = logic::now_unix_ms();
         let viewport = ctx.input(|input| input.viewport().clone());
@@ -716,6 +785,7 @@ impl ShellApp {
         }
         if self.server_closing && !self.close_sent {
             self.close_sent = true;
+            self.terminal.stop();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
@@ -730,6 +800,8 @@ impl ShellApp {
         self.apply_window_level(ctx);
         self.sync_title(ctx);
         self.handle_keys(ctx);
+        // Also while another page is shown: a program stops when nobody reads its output.
+        self.terminal.read_output(ctx);
 
         if !self.server_closing {
             let observed = observed_bounds(&viewport, &mut self.last_normal_bounds);
@@ -744,13 +816,17 @@ impl ShellApp {
             }
         }
         if viewport.close_requested() {
+            self.terminal.stop();
             self.flush_bounds();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
-        self.canvas.set_keys_suppressed(self.shortcuts.is_open());
+        let terminal_focused = self.terminal_has_focus();
+        self.canvas.set_keys_suppressed(
+            self.shortcuts.is_open() || terminal_focused || self.terminal_confirm.is_some(),
+        );
         if self.sidebar_folding.observe(ui.max_rect().width()) && self.sidebar == Mode::Expanded {
             self.sidebar = Mode::Icons;
         }
@@ -872,7 +948,17 @@ impl ShellApp {
             self.save_patch(json!({"preset":preset}));
         }
         if self.page != View::Canvas {
-            egui::CentralPanel::default().show(ui, |ui| self.draw_page(ui, palette));
+            if self.page == View::Terminal {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(palette.bg)
+                            .inner_margin(egui::Margin::ZERO),
+                    )
+                    .show(ui, |ui| self.draw_page(ui, palette));
+            } else {
+                egui::CentralPanel::default().show(ui, |ui| self.draw_page(ui, palette));
+            }
             return;
         }
         let mut inspector_action = InspectorAction::default();
@@ -1051,7 +1137,73 @@ impl ShellApp {
         if open_failed_screen(ui, palette, reason) {
             self.server_closing = true;
             self.close_sent = true;
+            self.terminal.stop();
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn confirm_terminal_request(&mut self, proceed: bool) {
+        let Some(request) = self.terminal_confirm.take() else {
+            return;
+        };
+        if proceed {
+            self.terminal.stop();
+            self.send_request(request);
+        }
+    }
+
+    fn show_terminal_confirm(&mut self, ctx: &egui::Context, palette: &Palette) {
+        if self.terminal_confirm.is_none() {
+            return;
+        }
+        let focus = std::mem::take(&mut self.terminal_confirm_focus);
+        let mut choice: Option<bool> = None;
+        let response = egui::Modal::new(egui::Id::unique("terminal_confirm"))
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border_strong))
+                    .corner_radius(egui::CornerRadius::same(style::RADIUS))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "The terminal is still open. Its programs end when Harness Hub restarts.",
+                        )
+                        .size(13.0)
+                        .color(palette.fg),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let cancel = ui.add(egui::Button::new("Cancel"));
+                    if focus {
+                        cancel.request_focus();
+                    }
+                    let proceed = egui::Button::new(
+                        egui::RichText::new("Continue")
+                            .strong()
+                            .color(palette.accent_fg),
+                    )
+                    .fill(palette.accent)
+                    .stroke(egui::Stroke::new(1.0, palette.accent))
+                    .corner_radius(egui::CornerRadius::same(style::RADIUS_SMALL));
+                    if ui.add(proceed).clicked() {
+                        choice = Some(true);
+                    } else if cancel.clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+        let closed = response.should_close();
+        if choice == Some(true) {
+            self.confirm_terminal_request(true);
+        } else if choice == Some(false) || closed {
+            self.confirm_terminal_request(false);
         }
     }
 }
@@ -1070,6 +1222,7 @@ pub(super) struct KeyActions {
     pub(super) zoom_out: bool,
     pub(super) reset_zoom: bool,
     pub(super) show: Option<ShowMode>,
+    pub(super) terminal: bool,
 }
 
 /// Read the keyboard shortcuts for this frame, consuming the keys that match.
@@ -1083,6 +1236,7 @@ pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
                 egui::Key::B,
             ))
         }),
+        terminal: read_terminal_toggle(ctx),
         ..KeyActions::default()
     };
     if ctx.text_edit_focused() {
@@ -1123,6 +1277,27 @@ pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
         };
     });
     actions
+}
+
+fn read_terminal_toggle(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        input.consume_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND,
+            egui::Key::Backtick,
+        ))
+    })
+}
+
+/// Read the keyboard shortcuts for this frame, but while the terminal has the keyboard only its own
+/// toggle is consumed; every other key must reach the shell.
+pub(super) fn read_keys_for(ctx: &egui::Context, terminal_has_focus: bool) -> KeyActions {
+    if terminal_has_focus {
+        return KeyActions {
+            terminal: read_terminal_toggle(ctx),
+            ..KeyActions::default()
+        };
+    }
+    read_keys(ctx)
 }
 
 /// Match a plain key press, rejecting Ctrl/Cmd and Alt like the page's shortcut guard. egui's own
@@ -1206,9 +1381,12 @@ impl eframe::App for ShellApp {
         if self.shortcuts.is_open() {
             self.shortcuts.show(ui.ctx());
         }
+        let palette = style::palette_for(self.resolved_theme);
+        self.show_terminal_confirm(ui.ctx(), palette);
     }
 
     fn on_exit(&mut self) {
+        self.terminal.stop();
         if !self.server_closing {
             self.flush_bounds();
             self.client.finish(EXIT_FLUSH_LIMIT);
@@ -1228,6 +1406,8 @@ impl ShellApp {
         if self.shortcuts.is_open() {
             self.shortcuts.show(ui.ctx());
         }
+        let palette = style::palette_for(self.resolved_theme);
+        self.show_terminal_confirm(ui.ctx(), palette);
     }
 
     pub(super) fn test_select(&mut self, id: &str) {
@@ -1248,6 +1428,18 @@ impl ShellApp {
 
     pub(super) fn test_navigate(&mut self, page: View) {
         self.navigate(page);
+    }
+
+    pub(super) fn test_set_terminal(&mut self, terminal: Box<dyn TerminalView>) {
+        self.terminal = terminal;
+    }
+
+    pub(super) fn test_page(&self) -> View {
+        self.page
+    }
+
+    pub(super) fn test_terminal_confirm_open(&self) -> bool {
+        self.terminal_confirm.is_some()
     }
 
     pub(super) fn test_canvas_following(&self) -> bool {

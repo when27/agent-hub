@@ -72,6 +72,7 @@ let canvasFilterPill = "all";
 let canvasMatches = [];
 let afterSourceChange = null; // runs once, when the canvas has drawn the newly chosen kinds
 let pipelineFetchInFlight = false;
+let presetTemplates = [];
 let modelsFetchInFlight = false;
 let modelsRefreshQueued = false;
 let shortcutsOpen = false;
@@ -240,6 +241,7 @@ const canvas = new CanvasController({
   filterBar: document.getElementById("canvas-filter-bar"),
   minimapEl: document.getElementById("minimap"),
   minimapSvg: document.getElementById("minimap-svg"),
+  hudEl: document.getElementById("canvas-hud"),
   zoomLabel: dom.zoomLabel,
   onSelectNode: (nodeId) => {
     inspector.open(nodeId, state);
@@ -476,6 +478,7 @@ function renderPresetsIfNeeded(force = false) {
     ...ROLE_OVERRIDE_SETTINGS.map((key) => state.settings[key]),
     state.pipeline.runs,
     state.pipeline.activeRunId,
+    presetTemplates,
     state.models.loading,
     state.models.generatedAt,
     state.models.error,
@@ -499,6 +502,7 @@ function renderPresetsIfNeeded(force = false) {
     settings: state.settings,
     pipeline: state.pipeline,
     models: state.models,
+    templates: presetTemplates,
     onSaveSetting: saveSetting,
     onSaveSettings: saveSettingsBatch,
     onRefreshPipeline: refreshPipeline,
@@ -525,6 +529,7 @@ async function refreshPipeline() {
     });
     if (Object.keys(settingUpdates).length > 0) mergeSettings(state.settings, settingUpdates);
     applyMessage(state, { type: "pipeline", runs });
+    presetTemplates = Array.isArray(record?.templates) ? record.templates : [];
     // Only the initial selection follows the server; a run the user picked stays selected.
     if (!state.pipeline.activeRunId && typeof record?.activeRunId === "string" && record.activeRunId) {
       const preferred = state.pipeline.runs.find(
@@ -962,6 +967,7 @@ async function saveSetting(key, value) {
 async function saveSettingsBatch(patch) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return null;
   const body = {};
+  if (patch.preset === null || Object.hasOwn(OPERATION_PRESETS, patch.preset ?? "")) body.preset = patch.preset;
   for (const [key, value] of Object.entries(patch)) {
     if (!ROLE_OVERRIDE_SETTINGS.includes(key)) continue;
     const normalized = normalizeRoleOverride(value);

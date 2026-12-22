@@ -1,0 +1,71 @@
+# OpenAI-compatible endpoint
+
+`agent-hub serve` lets programs that speak the OpenAI Chat Completions format ask your agents. It runs in the terminal
+where you start it, answers on this computer only, and stops with Ctrl+C.
+
+```sh
+agent-hub serve --cwd C:/path/to/project
+```
+
+- **Address:** `http://127.0.0.1:8791/v1`. Choose another port with `--port`; `0` picks a free one.
+- **Folder:** the agents may read the folder in `--cwd`, or the one you start the command in.
+- **Key:** made at the first start and saved in `local/openai-api.key` in the Agent Hub folder. The command prints where
+  the file is, never the key. Delete the file to get a new key at the next start.
+
+Every call is read-only and starts a new conversation. Each one uses the plan or quota of the agent it goes to, as
+`ask_<agent>` does.
+
+## Models
+
+`GET /v1/models` lists the agents that are installed, enabled and have a read-only mode.
+
+| Model | What answers |
+| --- | --- |
+| `codex` | The agent with its default model |
+| `codex/gpt-6.3-astra` | The agent with that model. `list_models` shows the names |
+| `deepseek:alibaba` | The agent's Alibaba route |
+
+## Examples
+
+```sh
+curl http://127.0.0.1:8791/v1/chat/completions \
+  -H "Authorization: Bearer $AGENT_HUB_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "codex", "messages": [{"role": "user", "content": "What does src/locks.js protect against?"}]}'
+```
+
+```python
+import pathlib
+from openai import OpenAI
+
+key = pathlib.Path("C:/path/to/agent-hub/local/openai-api.key").read_text().strip()
+client = OpenAI(base_url="http://127.0.0.1:8791/v1", api_key=key)
+answer = client.chat.completions.create(model="codex", messages=[{"role": "user", "content": "Explain this folder."}])
+print(answer.choices[0].message.content)
+```
+
+## What it takes
+
+- `messages` with the roles `system`, `developer`, `user` and `assistant`, and text only. One user message is passed on
+  as it is. Several become one prompt with marked sections, because the agents take a single question.
+- `reasoning_effort`, when the agent offers that value.
+- `stream: true` sends the answer in one piece when the agent is done, with a sign of life every 10 seconds before that.
+- `temperature`, `top_p`, `max_tokens`, `seed`, `stop` and the penalties are accepted and have no effect.
+- Tools, images, audio, files, `n` above 1, `logprobs` and JSON formats are refused, and so is every unknown field.
+- `usage` is an estimate: four characters per token.
+
+A request may be up to 1 MiB with 200 messages. Four run at once, within the hub's own `maxInFlight`.
+
+| Status | Meaning |
+| --- | --- |
+| 400 | The request is wrong; the message says what |
+| 401 | The key is missing or wrong |
+| 403 | A web page sent the request, the address is not this computer's, or the agent cannot be called |
+| 404 | No such model or path |
+| 413, 415 | The request is too large, or not JSON |
+| 429 | Too many calls at once |
+| 502 | The agent failed |
+| 503 | The endpoint was stopped before the answer was ready |
+| 504 | The agent ran out of time |
+
+Web pages cannot use the endpoint: requests with an `Origin` header are refused, and so are those for another host name.
+Any program that can read the key file can use it, and with it your agents, so treat the file like a password.

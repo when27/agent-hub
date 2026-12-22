@@ -409,6 +409,7 @@
       </nav>
       <label for="notify"><input id="notify" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
       <label for="autolaunch"><input id="autolaunch" type="checkbox" /> Open this manager when an agent app starts</label>
+      <label for="autoupdate"><input id="autoupdate" type="checkbox" /> Update the agent apps once a day when Harness Hub opens</label>
       <p id="app-row" hidden>
         <button id="app-toggle" type="button">Add to Start menu</button>
         <span class="note">Harness Hub as its own app. Pin it from its taskbar icon.</span>
@@ -685,6 +686,7 @@
         : "agent-hub doctor";
       $("#notify").checked = fresh.notifications;
       $("#autolaunch").checked = fresh.autoLaunch;
+      $("#autoupdate").checked = fresh.autoUpdate;
       $("#app-row").hidden = !fresh.app.supported;
       $("#app-toggle").textContent = fresh.app.installed ? "Remove from Start menu" : "Add to Start menu";
       if (fresh.clients) buildClientList();
@@ -774,6 +776,7 @@
         uninstall: "Removing integrations",
         notifications: "Saving notification preference",
         autolaunch: "Saving automatic opening",
+        autoupdate: "Saving automatic updates",
         app: "Changing the Start menu entry",
       };
       startProgress(labels[action] || "Working");
@@ -942,6 +945,8 @@
     $("#notify").onchange = () => run("notifications");
     $("#autolaunch").onchange = () =>
       run("autolaunch", false, false, undefined, $("#autolaunch").checked ? "on" : "off");
+    $("#autoupdate").onchange = () =>
+      run("autoupdate", false, false, undefined, $("#autoupdate").checked ? "on" : "off");
     $("#app-toggle").onclick = () =>
       run("app", false, false, undefined, status.app.installed ? "remove" : "install");
     $("#runtime-save").onclick = runVariant;

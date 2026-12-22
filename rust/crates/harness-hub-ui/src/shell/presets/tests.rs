@@ -1831,3 +1831,144 @@ fn acceptance_high_pipeline_locks_and_billboard_transition_from_sealed_to_reveal
     assert_has(&texts, "45s left");
     assert_has(&texts, "Expired");
 }
+
+// ---------------------------------------------------------------------------
+// Preset templates
+
+fn template_settings(preset: Option<&str>, worker: Option<Value>) -> Value {
+    let mut map = Map::new();
+    map.insert(
+        "preset".to_owned(),
+        match preset {
+            Some(preset) => Value::String(preset.to_owned()),
+            None => Value::Null,
+        },
+    );
+    for key in RoleKey::ALL {
+        map.insert(key.setting_name().to_owned(), Value::Null);
+    }
+    if let Some(worker) = worker {
+        map.insert("presetWorker".to_owned(), worker);
+    }
+    Value::Object(map)
+}
+
+fn templates_fixture() -> Value {
+    json!({
+        "templates": [
+            {
+                "id": "fast",
+                "title": "Fast",
+                "summary": "Two workers and a reader.",
+                "preset": "medium",
+                "settings": template_settings(Some("medium"), None)
+            },
+            {
+                "id": "deep",
+                "title": "Deep",
+                "summary": "High pipeline with a custom worker.",
+                "preset": "high",
+                "settings": template_settings(Some("high"), Some(json!({
+                    "agent": "deepseek",
+                    "model": "deepseek-v4",
+                    "provider": "alibaba"
+                })))
+            }
+        ]
+    })
+}
+
+#[test]
+fn templates_section_shows_titles_summary_and_sends_all_thirteen_keys() {
+    let settings = HubSettings::default();
+    let pipeline = templates_fixture();
+    let mut fixture = OwnedFixture::new(settings, None, Some(pipeline));
+    fixture.height = 6000.0;
+    let (_, texts) = fixture.render();
+    assert_has(&texts, "START FROM A TEMPLATE");
+    assert_has(&texts, "Fast");
+    assert_has(&texts, "Two workers and a reader.");
+    assert_has(&texts, "Use template");
+
+    let _ = fixture.click_exact("Fast");
+    let action = fixture.click_exact("Deep");
+    assert!(action.patch.is_none(), "picking a template only selects it");
+    let (_, texts) = fixture.render();
+    assert_has(&texts, "High pipeline with a custom worker.");
+
+    let action = fixture.click_exact("Use template");
+    let patch = action.patch.expect("template patch");
+    let object = patch.as_object().expect("object patch");
+    assert_eq!(object.len(), 13);
+    assert_eq!(object.get("preset"), Some(&json!("high")));
+    assert_eq!(
+        object.get("presetWorker"),
+        Some(&json!({
+            "agent": "deepseek",
+            "model": "deepseek-v4",
+            "provider": "alibaba"
+        }))
+    );
+    for key in RoleKey::ALL {
+        assert!(
+            object.contains_key(key.setting_name()),
+            "missing {}",
+            key.setting_name()
+        );
+        if key != RoleKey::Worker {
+            assert_eq!(object.get(key.setting_name()), Some(&Value::Null));
+        }
+    }
+    for key in object.keys() {
+        assert!(
+            key.as_str() == "preset"
+                || RoleKey::ALL
+                    .iter()
+                    .any(|k| k.setting_name() == key.as_str()),
+            "unknown key in patch: {key}"
+        );
+    }
+}
+
+#[test]
+fn templates_section_is_absent_when_the_server_sends_none() {
+    let settings = HubSettings::default();
+    let mut fixture = OwnedFixture::new(settings, None, Some(pipeline_fixture()));
+    let (_, texts) = fixture.render();
+    assert_lacks(&texts, "START FROM A TEMPLATE");
+    assert_lacks(&texts, "Use template");
+
+    for pipeline in [
+        None,
+        Some(json!({"templates": []})),
+        Some(json!({"templates": "text"})),
+        Some(json!({"templates": [{"id": "no settings"}]})),
+    ] {
+        let mut fixture = OwnedFixture::new(HubSettings::default(), None, pipeline);
+        let (_, texts) = fixture.render();
+        assert_lacks(&texts, "START FROM A TEMPLATE");
+    }
+}
+
+#[test]
+fn template_in_use_disables_the_button_and_sends_nothing() {
+    let settings = settings_with(template_settings(Some("medium"), None));
+    let pipeline = templates_fixture();
+    let mut fixture = OwnedFixture::new(settings, None, Some(pipeline));
+    let (_, texts) = fixture.render();
+    assert_has(&texts, "In use");
+    assert_lacks(&texts, "Use template");
+    let action = fixture.click_exact("In use");
+    assert_eq!(action, Action::default());
+}
+
+#[test]
+fn template_button_waits_while_a_save_is_running() {
+    let mut fixture = OwnedFixture::new(HubSettings::default(), None, Some(templates_fixture()));
+    fixture.page.set_saving(true);
+    let (_, texts) = fixture.render();
+    assert_has(&texts, "Use template");
+    assert_lacks(&texts, "In use");
+    let action = fixture.click_exact("Use template");
+    assert_eq!(action, Action::default());
+}

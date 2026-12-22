@@ -5,6 +5,7 @@ import {
   ROLE_OVERRIDE_SETTINGS,
   formatRoleOverrideLabel,
   normalizeRoleOverride,
+  isTemplateInUse,
   presetDefaultRoleLabel,
   pipelineRunKey,
   resolveBillboardSlotLabels,
@@ -147,6 +148,7 @@ const EXTRA_PRESET_CARD_ROLE_KEYS = Object.freeze(
 );
 
 let presetRolesDetailsOpen = null;
+let selectedTemplateId = null;
 
 function normalizedRoleOverride(settings, key) {
   return normalizeRoleOverride(settings?.[key] ?? null) || null;
@@ -1251,6 +1253,48 @@ function buildModelPrefRow({
   return row;
 }
 
+/** Ready-made settings: a template sets the preset and every role model in one save. */
+function buildTemplatesCard({ templates, settings, onSaveSettings, showError, redraw }) {
+  const card = el("section", "presets-section");
+  const head = el("div", "presets-section-head");
+  head.appendChild(el("h2", "presets-section-title", "Start from a template"));
+  card.appendChild(head);
+  const body = el("div", "presets-section-body");
+  const row = el("div", "model-pref-row");
+  const select = el("select", "model-pref-select");
+  select.id = "preset-template";
+  select.setAttribute("aria-label", "Preset template");
+  for (const template of templates) {
+    const option = el("option", "", template.title);
+    option.value = template.id;
+    select.appendChild(option);
+  }
+  const chosen = templates.find((template) => template.id === selectedTemplateId) ?? templates[0];
+  select.value = chosen.id;
+  select.addEventListener("change", () => {
+    selectedTemplateId = select.value;
+    redraw();
+  });
+  const isInUse = isTemplateInUse(chosen, settings);
+  const useBtn = el("button", "presets-refresh-btn", isInUse ? "In use" : "Use template");
+  useBtn.type = "button";
+  useBtn.id = "preset-template-use";
+  useBtn.disabled = isInUse;
+  useBtn.addEventListener("click", async () => {
+    showError("");
+    useBtn.disabled = true;
+    const err = await onSaveSettings(chosen.settings);
+    if (!useBtn.isConnected) return;
+    useBtn.disabled = false;
+    if (err) showError(err);
+    else redraw();
+  });
+  row.append(select, useBtn);
+  body.append(row, el("p", "presets-note", chosen.summary));
+  card.appendChild(body);
+  return card;
+}
+
 function buildModelPrefsCard({
   settings,
   models,
@@ -1630,7 +1674,7 @@ function renderPipelineRun(body, run, settings = {}) {
   body.appendChild(boardBlock);
 }
 
-export function renderPresetsView(root, { settings, pipeline, models, onSaveSetting, onSaveSettings, onRefreshPipeline, onRefreshModels }) {
+export function renderPresetsView(root, { settings, pipeline, models, templates = [], onSaveSetting, onSaveSettings, onRefreshPipeline, onRefreshModels }) {
   if (!root) return;
   let selectedRunKey = pipeline?.activeRunId ?? null;
 
@@ -1685,6 +1729,9 @@ export function renderPresetsView(root, { settings, pipeline, models, onSaveSett
     }
     root.appendChild(cards);
 
+    if (templates.length > 0) {
+      root.appendChild(buildTemplatesCard({ templates, settings, onSaveSettings, showError, redraw: draw }));
+    }
     root.appendChild(buildModelPrefsCard({
       settings,
       models,

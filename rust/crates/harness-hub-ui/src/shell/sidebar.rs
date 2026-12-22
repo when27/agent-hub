@@ -7,6 +7,18 @@ use eframe::egui::{Align, CornerRadius, Layout, RichText, ScrollArea, Sense, UiB
 use hub_protocol::{ProcessRecord, ProcessState};
 
 pub const SIDEBAR_WIDTH: f32 = 236.0;
+pub(super) const FOLD_GLYPH: &str = "«";
+pub(super) const MANAGER_GLYPH: &str = "↗";
+pub(super) const UPDATE_GLYPH: &str = "↑";
+/// The sidebar order and the monospace glyphs used in icons-only mode. The bundled monospace font
+/// has every one of them.
+pub(super) const NAV_VIEWS: [(View, &str); 5] = [
+    (View::Canvas, "▦"),
+    (View::Presets, "≡"),
+    (View::Terminal, "❯"),
+    (View::Changelog, "▤"),
+    (View::Settings, "⊞"),
+];
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -30,6 +42,7 @@ pub enum View {
     #[default]
     Canvas,
     Presets,
+    Terminal,
     Changelog,
     Settings,
 }
@@ -38,6 +51,7 @@ impl View {
         match self {
             Self::Canvas => "Canvas",
             Self::Presets => "Presets & Pipeline",
+            Self::Terminal => "Terminal",
             Self::Changelog => "Changelog",
             Self::Settings => "Settings",
         }
@@ -79,7 +93,7 @@ pub fn show(
     let icons = nav.mode == Mode::Icons;
     if icons {
         action.toggle = ui
-            .button("«")
+            .add(egui::Button::new(glyph_text(FOLD_GLYPH)))
             .on_hover_text("Hide sidebar (Ctrl+B)")
             .clicked();
     } else {
@@ -105,22 +119,27 @@ pub fn show(
         });
     }
     ui.separator();
-    for (view, icon) in [
-        (View::Canvas, "▦"),
-        (View::Presets, "≡"),
-        (View::Changelog, "☷"),
-        (View::Settings, "⚙"),
-    ] {
+    for (view, icon) in NAV_VIEWS {
+        let label = if icons {
+            glyph_text(icon)
+        } else {
+            RichText::new(view.title())
+        };
         if ui
-            .selectable_label(nav.view == view, if icons { icon } else { view.title() })
+            .selectable_label(nav.view == view, label)
             .on_hover_text(view.title())
             .clicked()
         {
             action.view = Some(view);
         }
     }
+    let manager_label = if icons {
+        glyph_text(MANAGER_GLYPH)
+    } else {
+        RichText::new("Manage Agent Hub")
+    };
     if ui
-        .selectable_label(false, if icons { "↗" } else { "Manage Agent Hub" })
+        .selectable_label(false, manager_label)
         .on_hover_text("Set up, update and repair Agent Hub in its own window")
         .clicked()
     {
@@ -243,13 +262,21 @@ fn footer(
         let updating = nav.busy == Some("update");
         let label = super::settings::update_button_label(status, updating);
         let disabled = updating || nav.busy == Some("restart");
-        let button = egui::Button::new(if icons { "↑" } else { &label })
-            .fill(ui.visuals().selection.bg_fill);
+        let button = egui::Button::new(if icons {
+            glyph_text(UPDATE_GLYPH)
+        } else {
+            RichText::new(&label)
+        })
+        .fill(ui.visuals().selection.bg_fill);
         action.update = ui
             .add_enabled(!disabled, button)
             .on_hover_text(label)
             .clicked();
     }
+}
+
+fn glyph_text(glyph: &str) -> RichText {
+    RichText::new(glyph).monospace()
 }
 
 fn chat_item(ui: &mut egui::Ui, palette: &Palette, chat: &Chat, active: bool) -> egui::Response {

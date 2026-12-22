@@ -5,3 +5,7 @@ export * from "./models-catalog.js";
 export * from "./locks.js";
 export * from "./billboard.js";
 export * from "./run.js";
+export * from "./templates.js";
+export * from "./remote-preset.js";
+export * from "./run-preview.js";
+export * from "./cli.js";

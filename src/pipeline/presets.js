@@ -102,7 +102,7 @@ const ROSTER_HIGH = [
   DEBLOATER_ROW,
 ];
 
-function deepFreeze(value) {
+export function deepFreeze(value) {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
     for (const key of Reflect.ownKeys(value)) deepFreeze(value[key]);
     Object.freeze(value);
@@ -522,11 +522,12 @@ function isPresetLike(value) {
   );
 }
 
+/** The guide goes into every chat, so a saved label, which is free text, is replaced by the route it stands for. */
 function guideRoleLabel(fields, fallback) {
-  if (fields && typeof fields.label === "string" && fields.label.trim()) return fields.label.trim();
+  if (fields?.override !== true && typeof fields?.label === "string" && fields.label.trim()) return fields.label.trim();
   const override = {};
   for (const key of ROLE_OVERRIDE_KEYS) {
-    if (fields?.[key] !== undefined) override[key] = fields[key];
+    if (key !== "label" && fields?.[key] !== undefined) override[key] = fields[key];
   }
   return formatRoleOverride(override) || fallback;
 }
@@ -601,7 +602,7 @@ function workerGuideText(preset, implementation, labelLimit = 80) {
 function specialistLabel(preset, roleKey, fallback) {
   const fields = preset[roleKey];
   if (fields?.override !== true) return fallback;
-  return clipGuideLabel(guideRoleLabel(fields, roleKey), preset.id === "high" ? 24 : 40);
+  return clipGuideLabel(guideRoleLabel(fields, roleKey), 40);
 }
 
 /** What follows the audit, in order: missing tests when needed, then always the debloater. */
@@ -641,14 +642,15 @@ export function formatPresetGuide(id, overrides = {}) {
     const customBillboardCount = Array.isArray(preset.billboard)
       ? preset.billboard.filter((slot) => slot?.override === true).length
       : 0;
+    // The hub calls these reviewers itself, so their routes may be shortened.
     const billboardLabelLimit = customBillboardCount > 1 ? 24 : 40;
     const labels = (Array.isArray(preset.billboard) ? preset.billboard : [])
-      .map((slot) => clipGuideLabel(slot.label, billboardLabelLimit))
+      .map((slot) => clipGuideLabel(guideRoleLabel(slot, slot.agent), billboardLabelLimit))
       .join(", ");
     const orchestratorLabel = clipGuideLabel(guideRoleLabel(preset.orchestrator, preset.orchestrator?.agent || "orchestrator"), 40);
     const architectLabel = clipGuideLabel(guideRoleLabel(preset.architect, preset.architect?.label || "architect"), 40);
     const compilerLabel = clipGuideLabel(guideRoleLabel(preset.compiler, preset.compiler?.agent || "compiler"), 40);
-    const compactAuditor = clipGuideLabel(guideRoleLabel(auditor, auditor.agent || "final judge"), 32);
+    const compactAuditor = clipGuideLabel(guideRoleLabel(auditor, auditor.agent || "final judge"), 40);
     const orchestratorText = customOrchestrator
       ? `Orchestrator: ${orchestratorLabel} locks/stages.`
       : "Orchestrator locks/stages.";
@@ -658,7 +660,7 @@ export function formatPresetGuide(id, overrides = {}) {
     const compilerText = customCompiler
       ? `compiler: ${compilerLabel} gates combined.diff/compiled_brief.md;`
       : "Gemini Helium gates combined.diff/compiled_brief.md;";
-    return `${preset.label} preset: DevOps pipeline. ${orchestratorText} ${architectText} workers: ${workerGuideText(preset, implementation, 32)}; ${compilerText} blind billboard (${labels}) locks 4 notes before reveal; final judge: ${compactAuditor}; ${afterAuditGuideText(preset)} pre-push; max ${preset.maxPatchCycles} cycles.`;
+    return `${preset.label} preset: DevOps pipeline. ${orchestratorText} ${architectText} workers: ${workerGuideText(preset, implementation, 40)}; ${compilerText} blind billboard (${labels}) locks 4 notes before reveal; final judge: ${compactAuditor}; ${afterAuditGuideText(preset)} pre-push; max ${preset.maxPatchCycles} cycles.`;
   }
   const architectLabel = customArchitect
     ? clipGuideLabel(guideRoleLabel(preset.architect, preset.architect?.label || "architect"))

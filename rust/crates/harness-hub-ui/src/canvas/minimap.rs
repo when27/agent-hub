@@ -21,6 +21,18 @@ pub fn minimap_rect(view_rect: EguiRect) -> EguiRect {
     )
 }
 
+/// `minimap_rect` in a view of this size, measured from its top left corner.
+pub fn minimap_box(view_w: f64, view_h: f64) -> Rect {
+    let size = vec2(view_w as f32, view_h as f32);
+    let rect = minimap_rect(EguiRect::from_min_size(pos2(0.0, 0.0), size));
+    Rect {
+        x: f64::from(rect.left()),
+        y: f64::from(rect.top()),
+        w: MAP_W,
+        h: MAP_H,
+    }
+}
+
 /// The world-to-minimap mapping of one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MinimapMeta {

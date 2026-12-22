@@ -1,7 +1,7 @@
 //! Keyboard reference shared by the HUD and the question-mark shortcut.
 use eframe::egui;
 
-const ROWS: &[(&str, &str)] = &[
+pub(super) const ROWS: &[(&str, &str)] = &[
     ("Focus node search", "/"),
     ("Reset zoom to 100%", "0"),
     ("Show current task helpers", "1"),
@@ -11,6 +11,7 @@ const ROWS: &[(&str, &str)] = &[
     ("Auto-arrange nodes", "A"),
     ("Zoom in / out", "+  -"),
     ("Open Presets & Pipeline", "P"),
+    ("Open Terminal or return to canvas", "Ctrl  `"),
     ("Previous / next sibling in inspector", "[  ]"),
     ("Toggle this shortcuts dialog", "?"),
     ("Close dialog, clear search, or close inspector", "Esc"),

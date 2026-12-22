@@ -27,7 +27,7 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
   return a compact JSON handoff with evidence, so an orchestrator can dispatch the next step without prose walls.
 - **Keep edits safe.** Reviews and questions can run read-only, and only one helper can edit a folder at a time. An
   optional `approvalGates` policy in `agents.config.json` can `allow`, `confirm` (interactive local terminal only) or
-  `deny` editing calls by role; read-only calls are unaffected.
+  `deny` editing calls by role, and switch off deleting files, network access or Git pushes for a helper.
 - **Stop runaway calls.** Helpers can't call other agents through the hub, and a timeout or cancel stops everything a
   helper started.
 - **Share skills.** Put your instructions in [one folder](skills/) and every agent can load them when a task needs them.
@@ -40,11 +40,16 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
   count, a provenance legend and **Show on canvas**. See [Harness Hub](docs/agents.md#harness-hub).
 - **Preview a call first.** `agent-hub ask codex "Fix the failing test" --dry-run` shows the resolved route, model,
   effort, role, access, skills, folder, timeout and approval decision without running anything or using quota.
-- **Move presets between machines.** `agent-hub presets export`, `validate` and `import --dry-run|--apply` carry
-  the selected preset and all 12 role routes as versioned JSON without labels, scripts or local paths.
+- **Start from a preset template**, or share your own: `agent-hub presets export`, `validate` and
+  `import --dry-run|--apply` carry the selected preset and all 12 role routes as versioned JSON without labels, scripts
+  or local paths, from a file or a link.
+- **Use your agents from other programs.** `agent-hub serve` offers them, read-only, to programs that speak the OpenAI
+  format, on this computer only. See [OpenAI-compatible endpoint](docs/openai-endpoint.md).
+- **Work in one window.** The Harness Hub window on Windows has a **Terminal** page of its own.
 - **Check what is running and what happened.** `agent-hub status` and `agent-hub gui status` report runtime, MCP
   servers, window, manager and in-flight state without changing anything. `agent-hub stats` summarizes observed
-  helper tool calls and call outcomes from this hub's log; it is not machine-wide tool usage. A dashboard still
+  helper tool calls and call outcomes from this hub's log; `--computer` counts the tool names in the chat logs of Claude
+  Code, Codex, Antigravity and DeepSeek Harness instead. A dashboard still
   shows who asked whom and how long it took.
 
 ## Install
@@ -153,6 +158,8 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 | [Install guide](docs/install.md) | Every install route, security warnings, checking downloads, file locations |
 | [Change log](CHANGELOG.md) | What is new, changed and fixed in each version |
 | [Update manager](docs/update-manager.md) | Updates, repair, rollback and publishing a release |
+| [OpenAI-compatible endpoint](docs/openai-endpoint.md) | Using your agents from other programs |
+| [Prompt safety](docs/prompt-safety.md) | What the hub puts into prompts and how it keeps text from posing as orders |
 | [Shared skills](docs/skills.md) | Writing skills and how each agent loads them |
 | [Project search](docs/project-search.md) | Search tools, indexing, privacy and troubleshooting |
 | [AST and graph indexing](docs/ast-graph.md) | How code is parsed and linked |

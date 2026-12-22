@@ -86,6 +86,22 @@ and invalid overrides passed directly to the preflight function are ignored with
 already treated as unset); a `workerLimit` above `maxInFlight` warns that fewer calls can run at once. A read-only
 connection also warns that editing roles cannot edit.
 
+## Templates and preview
+
+**Start from a template** on the Presets & Pipeline page sets the preset and all twelve role models in one step. In a
+terminal:
+
+```sh
+node bin/hub.js presets templates                              # list them
+node bin/hub.js presets import template:no-alibaba --dry-run   # see what would change
+node bin/hub.js presets preview medium                         # who would run, without starting anyone
+```
+
+There are five: `standard-medium`, `small-change`, `no-gemini-api`, `no-alibaba` and `thorough-review`. They live in
+`src/pipeline/templates.js`. `presets preview` shows for each role the agent, model, effort and access, whether it can be
+called here, and about how many tokens of notes and skills it starts with, then the order of the steps. Your task and the
+files a helper reads come on top. Without a level it uses the selected preset, and `--json` prints the same as data.
+
 ## Portable presets
 
 The CLI exports the selected preset and the 12 role overrides as a portable JSON file and imports it on another
@@ -97,7 +113,12 @@ node bin/hub.js presets export > my-presets.json
 node bin/hub.js presets validate my-presets.json
 node bin/hub.js presets import my-presets.json --dry-run
 node bin/hub.js presets import my-presets.json --apply
+node bin/hub.js presets validate https://example.com/team-preset.json
 ```
+
+`validate` and `import` take a file, `template:ID` or an `https` link. A link must lead to a public address, may redirect
+three times and may be 64 KiB; it is read once and never updated by itself. Look at the dry run before you apply a
+preset from someone else: it chooses which agents get your code.
 
 The version 1 document is plain JSON with exactly the top-level keys `version`, `preset` and `overrides`:
 

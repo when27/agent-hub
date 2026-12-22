@@ -47,12 +47,20 @@ export function settingsError(change) {
   return undefined;
 }
 
+/** The file as saved, also with keys this version does not know. Empty when there is no valid file. */
+function readSaved(stateDir) {
+  try {
+    const saved = JSON.parse(readFileSync(settingsPath(stateDir), "utf8"));
+    return saved !== null && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Every setting, with the default for anything missing or invalid. Never throws. */
 export function readSettings(stateDir) {
   const out = { ...DEFAULT_SETTINGS };
-  let saved;
-  try { saved = JSON.parse(readFileSync(settingsPath(stateDir), "utf8")); } catch { return out; }
-  if (saved === null || typeof saved !== "object") return out;
+  const saved = readSaved(stateDir);
   for (const key of Object.keys(CHOICES)) {
     if (Object.hasOwn(saved, key) && CHOICES[key].includes(saved[key])) out[key] = saved[key];
   }
@@ -73,6 +81,7 @@ export function saveSettings(stateDir, change) {
     if (Object.hasOwn(sanitized, key)) sanitized[key] = normalizeRoleOverride(sanitized[key]);
   }
   const next = { ...readSettings(stateDir), ...sanitized };
-  writeJsonFile(settingsPath(stateDir), next);
+  // Settings of a newer version stay in the file, so going back a version and forward again loses nothing.
+  writeJsonFile(settingsPath(stateDir), { ...readSaved(stateDir), ...next });
   return next;
 }

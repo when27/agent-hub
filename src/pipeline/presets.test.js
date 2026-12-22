@@ -411,7 +411,7 @@ test("formatPresetGuide reflects worker and auditor overrides compactly", () => 
   });
   assert.match(low, /Low preset:/);
   assert.match(low, /workers: codex \/ gpt-6\.3-astra \(high\)/);
-  assert.match(low, /auditor: Opus 5\.5/);
+  assert.match(low, /auditor: claude \/ opus \(xhigh\)/, "the route, not the saved label");
   assert.doesNotMatch(low, /DeepSeek/);
   assert.ok(low.length <= 550);
 
@@ -434,7 +434,7 @@ test("formatPresetGuide reflects worker and auditor overrides compactly", () => 
     auditor: { agent: "deepseek", alibaba: true, effort: "max", label: "DeepSeek Max" },
   });
   assert.match(highJudge, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
-  assert.match(highJudge, /final judge: DeepSeek Max/);
+  assert.match(highJudge, /final judge: deepseek \(alibaba, max\)/);
   assert.ok(highJudge.length <= 550);
   assert.equal(
     formatRoleOverride({ agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "GPT-6.3 Astra" }),
@@ -904,7 +904,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     lowReader,
-    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
+    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader: antigravity \/ gemini-4-neon-high \(high\); auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
   );
   assert.doesNotMatch(lowReader, /Gemini \/ Helium/);
   assert.ok(lowReader.length <= 550);
@@ -914,7 +914,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     mediumReader,
-    /^Medium preset: .*; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
+    /^Medium preset: .*; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed only for useful independent non-overlapping assignments; reader: antigravity \/ gemini-4-neon-high \(high\); auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
   );
   assert.ok(mediumReader.length <= 550);
 
@@ -929,7 +929,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     lowArchitect,
-    /^Low preset: Planner Astra; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader Gemini \/ Helium; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
+    /^Low preset: codex \/ gpt-6\.3-astra \(high\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader Gemini \/ Helium; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
   );
   assert.doesNotMatch(lowArchitect, /User-facing AI agent/);
   assert.ok(lowArchitect.length <= 550);
@@ -944,19 +944,19 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   const highArchitect = formatPresetGuide("high", {
     architect: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Planner Astra" },
   });
-  assert.match(highArchitect, /Architect: Planner Astra;/);
+  assert.match(highArchitect, /Architect: codex \/ gpt-6\.3-astra \(high\);/);
   assert.doesNotMatch(highArchitect, /GPT-6\.3 Astra \(temporary\)/);
   assert.match(highArchitect, /Orchestrator locks\/stages\./);
   assert.ok(highArchitect.length <= 550);
 });
 
-test("formatPresetGuide reflects custom orchestrator, compiler and billboard labels on high", () => {
+test("formatPresetGuide reflects custom orchestrator, compiler and billboard routes on high", () => {
   const orchestrated = formatPresetGuide("high", {
     orchestrator: { agent: "claude", model: "opus", effort: "high", label: "Custom Orchestrator" },
   });
   assert.match(
     orchestrated,
-    /^High preset: DevOps pipeline\. Orchestrator: Custom Orchestrator locks\/stages\./,
+    /^High preset: DevOps pipeline\. Orchestrator: claude \/ opus \(high\) locks\/stages\./,
   );
   assert.doesNotMatch(orchestrated, /\. Orchestrator locks\/stages\./);
   assert.match(orchestrated, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
@@ -967,7 +967,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard lab
   const compiled = formatPresetGuide("high", {
     compiler: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Astra Compiler" },
   });
-  assert.match(compiled, /compiler: Astra Compiler gates combined\.diff\/compiled_brief\.md;/);
+  assert.match(compiled, /compiler: codex \/ gpt-6\.3-astra \(high\) gates combined\.diff\/compiled_brief\.md;/);
   assert.doesNotMatch(compiled, /Gemini Helium gates/);
   assert.match(compiled, /Architect plans;/);
   assert.ok(compiled.length <= 550);
@@ -978,7 +978,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard lab
   });
   assert.match(
     billboard,
-    /blind billboard \(Opus GLM \(high\), Qwen4-Max, Opus 5\.5 \(xhigh\), Helium Neon \(high\)\) locks 4 notes before reveal;/,
+    /blind billboard \(claude \/ opus \(high\), Qwen4-Max, Opus 5\.5 \(xhigh\), gemini \/ gemini-helium-…\) locks 4 notes before reveal;/,
   );
   assert.doesNotMatch(billboard, /GLM-5\.4/);
   assert.doesNotMatch(billboard, /Opus 5\.5 \(xhigh\), Neon \(high\)/);
@@ -1005,61 +1005,61 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard lab
   );
 });
 
-test("formatPresetGuide clips long custom role and billboard labels within budget", () => {
+test("formatPresetGuide clips long custom role and billboard routes within budget", () => {
   const lowReader = formatPresetGuide("low", {
-    reader: { agent: "antigravity", model: "m", label: "R".repeat(120) },
+    reader: { agent: "antigravity", model: "R".repeat(120) },
   });
-  assert.ok(lowReader.includes(`${"R".repeat(79)}…`));
+  assert.ok(lowReader.includes(`antigravity / ${"R".repeat(65)}…`));
   assert.equal(lowReader.includes("R".repeat(81)), false);
   assert.ok(lowReader.length <= 550);
 
   const mediumArchitect = formatPresetGuide("medium", {
-    architect: { agent: "codex", model: "m", label: "P".repeat(120) },
+    architect: { agent: "codex", model: "P".repeat(120) },
   });
-  assert.ok(mediumArchitect.includes(`${"P".repeat(79)}…`));
+  assert.ok(mediumArchitect.includes(`codex / ${"P".repeat(71)}…`));
   assert.equal(mediumArchitect.includes("P".repeat(81)), false);
   assert.ok(mediumArchitect.length <= 550);
 
   const highOrchestrator = formatPresetGuide("high", {
-    orchestrator: { agent: "claude", model: "opus", label: "O".repeat(120) },
+    orchestrator: { agent: "claude", model: "O".repeat(120) },
   });
-  assert.ok(highOrchestrator.includes(`${"O".repeat(39)}…`));
+  assert.ok(highOrchestrator.includes(`claude / ${"O".repeat(30)}…`));
   assert.equal(highOrchestrator.includes("O".repeat(41)), false);
   assert.ok(highOrchestrator.length <= 550);
 
   const highCompiler = formatPresetGuide("high", {
-    compiler: { agent: "codex", model: "m", label: "C".repeat(120) },
+    compiler: { agent: "codex", model: "C".repeat(120) },
   });
-  assert.ok(highCompiler.includes(`${"C".repeat(39)}…`));
+  assert.ok(highCompiler.includes(`codex / ${"C".repeat(31)}…`));
   assert.equal(highCompiler.includes("C".repeat(41)), false);
   assert.ok(highCompiler.length <= 550);
 
   const highBillboard = formatPresetGuide("high", {
-    billboardGlm: { agent: "glm", model: "glm-6", label: "B".repeat(120) },
+    billboardGlm: { agent: "glm", model: "B".repeat(120) },
   });
-  assert.ok(highBillboard.includes(`${"B".repeat(39)}…`));
+  assert.ok(highBillboard.includes(`glm / ${"B".repeat(33)}…`));
   assert.equal(highBillboard.includes("B".repeat(41)), false);
   assert.match(highBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
   assert.ok(highBillboard.length <= 550);
 
   const highAll = formatPresetGuide("high", {
-    worker: { agent: "codex", model: "m", label: "W".repeat(120) },
-    auditor: { agent: "claude", model: "m", label: "A".repeat(120) },
-    orchestrator: { agent: "claude", model: "opus", label: "O".repeat(120) },
-    architect: { agent: "codex", model: "m", label: "P".repeat(120) },
-    compiler: { agent: "codex", model: "m", label: "C".repeat(120) },
-    billboardGlm: { agent: "glm", model: "m", label: "B".repeat(120) },
-    billboardQwen: { agent: "glm", model: "m", label: "Q".repeat(120) },
-    billboardOpus: { agent: "glm", model: "m", label: "D".repeat(120) },
-    billboardNeon: { agent: "glm", model: "m", label: "N".repeat(120) },
-    testWriter: { agent: "glm", model: "m", label: "T".repeat(120) },
-    debloater: { agent: "glm", model: "m", label: "X".repeat(120) },
+    worker: { agent: "codex", model: "W".repeat(120) },
+    auditor: { agent: "claude", model: "A".repeat(120) },
+    orchestrator: { agent: "claude", model: "O".repeat(120) },
+    architect: { agent: "codex", model: "P".repeat(120) },
+    compiler: { agent: "codex", model: "C".repeat(120) },
+    billboardGlm: { agent: "glm", model: "B".repeat(120) },
+    billboardQwen: { agent: "glm", model: "Q".repeat(120) },
+    billboardOpus: { agent: "glm", model: "D".repeat(120) },
+    billboardNeon: { agent: "glm", model: "N".repeat(120) },
+    testWriter: { agent: "glm", model: "T".repeat(120) },
+    debloater: { agent: "glm", model: "X".repeat(120) },
   });
-  assert.ok(highAll.length <= 700, `high guide with every long label is ${highAll.length} chars`);
+  assert.ok(highAll.length <= 750, `high guide with every long label is ${highAll.length} chars`);
   assert.equal(highAll.includes("W".repeat(61)), false);
   assert.equal(highAll.includes("A".repeat(61)), false);
-  assert.equal(highAll.includes("T".repeat(25)), false);
-  assert.equal(highAll.includes("X".repeat(25)), false);
+  assert.equal(highAll.includes("T".repeat(40)), false);
+  assert.equal(highAll.includes("X".repeat(40)), false);
 });
 
 test("formatPresetGuide states dynamic capacity, concrete worker routes and specialist roles", () => {
@@ -1101,7 +1101,7 @@ test("every preset ends its roster with a debloater that follows the auditor and
     assert.equal(row.stage, "Debloater", id);
     assert.match(row.model, /Neon/, id);
     assert.doesNotMatch(getPreset(id).roster.at(-1).model, /Neon/, id);
-    assert.match(formatPresetGuide(id, { debloater: override }), /then debloater \(Neon/, id);
+    assert.match(formatPresetGuide(id, { debloater: override }), /then debloater \(antigravity \/ gemini-4-neon-high \(high\)\)/, id);
   }
 });
 

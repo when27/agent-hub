@@ -26,6 +26,11 @@ const DEFAULT_VIEW = Object.freeze({ w: NODE_W * 6 + COL_GAP * 5, h: 960 });
 /** An arrangement stays until another one shows everything this much larger, so growing chats do not jump around. */
 const REARRANGE_GAIN = 1.2;
 
+/** Room between a node and a box in a corner of the canvas. */
+const COVER_GAP = 12;
+/** A fit never gets smaller than this share of the plain one to keep a node clear of such a box. */
+const COVER_MIN_SHARE = 0.5;
+
 function lookup(mapOrObj, key) {
   if (!mapOrObj) return undefined;
   if (typeof mapOrObj.get === "function") return mapOrObj.get(key);
@@ -705,6 +710,52 @@ export function computeFitTransform(bounds, viewW, viewH, { padding = 48, maxSca
   const x = (safeW - bounds.w * scale) / 2 - bounds.x * scale;
   const y = (safeH - bounds.h * scale) / 2 - bounds.y * scale;
   return { x, y, scale };
+}
+
+function overlaps(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/**
+ * The automatic fit: `bounds` below a filter bar of `top` pixels, with its nodes clear of `covers`, the boxes in the
+ * lower corners of the view such as the minimap. Room is taken only when a node would be behind a box, and on the
+ * sides that keep the nodes largest.
+ */
+export function fitAroundCovers(bounds, nodes, viewW, viewH, top, covers) {
+  const padding = PADDING;
+  const fit = (left, right, bottom) => {
+    const fitted = computeFitTransform(bounds, viewW - left - right, viewH - top - bottom, { padding, minScale: FIT_MIN_SCALE });
+    return { x: fitted.x + left, y: fitted.y + top, scale: fitted.scale };
+  };
+  const plain = fit(0, 0, 0);
+  const shown = nodes.filter((node) => overlaps(node, bounds));
+  const isFree = ({ x, y, scale }) => !shown.some((node) => {
+    const onScreen = { x: node.x * scale + x, y: node.y * scale + y, w: node.w * scale, h: node.h * scale };
+    return covers.some((cover) => overlaps(onScreen, cover));
+  });
+
+  // The padding of the fit already keeps a part of this room free.
+  const room = (size) => Math.max(0, size + COVER_GAP - padding);
+  let left = 0;
+  let right = 0;
+  const bottoms = [0];
+  for (const cover of covers) {
+    if (cover.x + cover.w / 2 < viewW / 2) left = Math.max(left, room(cover.x + cover.w));
+    else right = Math.max(right, room(viewW - cover.x));
+    bottoms.push(room(viewH - cover.y));
+  }
+  let best = plain;
+  let bestScale = plain.scale * COVER_MIN_SHARE;
+  for (const bottom of bottoms) {
+    for (const [fromLeft, fromRight] of [[0, 0], [left, 0], [0, right], [left, right]]) {
+      const candidate = fit(fromLeft, fromRight, bottom);
+      if (candidate.scale > bestScale && isFree(candidate)) {
+        best = candidate;
+        bestScale = candidate.scale;
+      }
+    }
+  }
+  return best;
 }
 
 /** Move the view just far enough that this node is inside it. A node larger than the view shows its top left. */

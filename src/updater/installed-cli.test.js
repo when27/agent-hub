@@ -32,6 +32,8 @@ test("installed CLI upgrades in place and runs the new component without repeati
     "bin/agent-hub.js",
     "bin/updater.js",
     "src/locks.js",
+    "src/limited-body.js",
+    "src/openai-api/key.js",
     "src/runtime-mode.js",
     "src/native-files.js",
     "src/hub-path.js",

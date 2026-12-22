@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { installClients, listClients, updateClients, validateClientIds } from "./clients.js";
 import { manage } from "./manager.js";
 
@@ -190,6 +191,7 @@ test("installs clients with winget through the injected runner and continues aft
     env: {},
     platform: "linux",
     commandExists: (command) => command === "claude",
+    programPath: () => "/home/me/.local/bin/claude",
     runner: async () => {
       skippedRunner++;
       return { status: 0 };
@@ -512,6 +514,7 @@ test("client updates preview without running or downloading, use installers on m
     env: {},
     platform: "darwin",
     commandExists: (command) => command === "claude",
+    programPath: () => "/home/me/.local/bin/claude",
     preview: true,
     runner: async () => {
       scriptPreviewCalled++;
@@ -542,6 +545,7 @@ test("client updates preview without running or downloading, use installers on m
     env: {},
     platform: "darwin",
     commandExists: (command) => command === "claude",
+    programPath: () => "/home/me/.local/bin/claude",
     fetch: async (url, options) => {
       fetchCalls.push({ url, options });
       return { ok: true, status: 200, url, arrayBuffer: async () => body };
@@ -562,6 +566,15 @@ test("client updates preview without running or downloading, use installers on m
   assert.equal(updated[0].message, "Claude Code was updated.");
   assert.equal(fs.existsSync(scriptPath), false, "temporary updater script is removed");
   assert(scriptReports.some((report) => report.id === "claude" && report.status === "info"));
+
+  for (const program of ["/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", "/opt/homebrew/Cellar/claude/1/bin/claude"]) {
+    const [other] = await updateClients(["claude"], {
+      home, env: {}, platform: "darwin", commandExists: (command) => command === "claude", programPath: () => program,
+      fetch: async () => assert.fail("a second copy would be installed"),
+    });
+    assert.equal(other.updated, false, program);
+    assert.match(other.message, /was installed with npm or Homebrew\. Update it the same way/);
+  }
 
   const failureReports = [];
   const failedUpdate = await updateClients(["claude"], {
@@ -660,4 +673,17 @@ test("clients manage action updates installed clients, journals the note and rep
   assert.equal(ran, 0);
   assert(preview.some((event) =>
     event.id === "claude" && event.status === "planned" && /winget upgrade/.test(event.message)));
+});
+
+test("a test run is recognised with and without a process per file, a normal start is not", (t) => {
+  const folder = fs.mkdtempSync(join(tmpdir(), "hub-test-run-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const platform = JSON.stringify(new URL("./platform.js", import.meta.url).href);
+  fs.writeFileSync(join(folder, "ask.test.mjs"), `import { isTestRun } from ${platform};\nconsole.log("test run: " + isTestRun());\n`);
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const ask = (...options) => /test run: \w+/.exec(spawnSync(process.execPath, [...options, "ask.test.mjs"], { cwd: folder, env, encoding: "utf8" }).stdout)?.[0];
+  assert.equal(ask("--test", "--test-isolation=process"), "test run: true");
+  assert.equal(ask("--test", "--test-isolation=none"), "test run: true");
+  assert.equal(ask(), "test run: false");
 });

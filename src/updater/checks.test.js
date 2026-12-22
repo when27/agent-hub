@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { healthChecks } from "./checks.js";
+import { healthChecks, isPortFree } from "./checks.js";
+import { saveAutoUpdate } from "./auto-update.js";
 
 function fixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-checks-")));
@@ -33,6 +35,9 @@ function baseContext(fx, extra = {}) {
     nodeCommand: process.execPath,
     commandExists: () => true,
     statfsSync: () => ({ bsize: 1024, bavail: 98 * 1024 * 1024 }),
+    findLocalModelServers: async () => [],
+    isPortFree: async () => true,
+    dir: join(fx.base, "manager"),
     ...extra,
   };
 }
@@ -148,7 +153,7 @@ test("health checks validate config helper tools and approval policy without lea
   assert.match(policy.message, /approvalGates/);
   assert(!policy.message.includes("secret-value-policy"));
 
-  for (const [name, setting] of [["harnessHub", { harnessHub: { enabled: "yes" } }], ["readOnlyFallback", { readOnlyFallback: { nobody: [] } }]]) {
+  for (const [name, setting] of [["harnessHub", { harnessHub: { enabled: "yes" } }], ["readOnlyFallback", { readOnlyFallback: { nobody: [] } }], ["editFallback", { editFallback: { nobody: [] } }]]) {
     const checks = await healthChecks(baseContext(fx, { config: { agents: {}, ...setting } }));
     assert.equal(byId(checks).config.status, "warning", name);
     assert.ok(byId(checks).config.message.startsWith(name + " in agents.config.json"), byId(checks).config.message);
@@ -234,4 +239,70 @@ test("health checks report the Start menu app only on supported Windows", async 
     JSON.stringify({ v: 1, node: process.execPath, root: fx.root, start: "Harness Hub" }));
   const installed = await healthChecks(baseContext(fx, { platform: "win32" }));
   assert.deepEqual(byId(installed).app, { id: "app", message: "The Harness Hub app is installed.", status: "info" });
+});
+
+test("health checks tell how to use the models of a local server through the hub", async (t) => {
+  const fx = fixture(t);
+  const server = (state, models = [], port = 22345) => ({ title: "Ollama", port, url: `http://127.0.0.1:${port}/v1`, state, models });
+  const messages = async (...servers) => (await healthChecks(baseContext(fx, { findLocalModelServers: async () => servers })))
+    .filter((check) => check.id === "local-models").map((check) => `${check.status}: ${check.message}`);
+  assert.deepEqual(await messages(
+    server("running", ["one"]),
+    server("running", ["a", "b", "c", "d", "e", "f"]),
+    server("running"),
+    server("other", [], 22347),
+    server("off"),
+  ), [
+    "info: Ollama is running on port 22345 with 1 model: one. To use them through the hub, save http://127.0.0.1:22345/v1 as a provider in DeepSeek Harness (Models page). Then agent-hub models deepseek lists them.",
+    "info: Ollama is running on port 22345 with 6 models: a, b, c, d, e and 1 more. To use them through the hub, save http://127.0.0.1:22345/v1 as a provider in DeepSeek Harness (Models page). Then agent-hub models deepseek lists them.",
+    "info: Ollama is running on port 22345 but has no models. Download one with it, then save http://127.0.0.1:22345/v1 as a provider in DeepSeek Harness (Models page).",
+    "info: Port 22347, where Ollama usually listens, is used by another program.",
+  ]);
+
+  const failing = await healthChecks(baseContext(fx, { findLocalModelServers: async () => { throw new Error("secret-token"); } }));
+  assert.deepEqual(byId(failing)["local-models"], {
+    id: "local-models", status: "warning", message: "The check for Ollama and LM Studio failed. Run doctor again.",
+  });
+  assert.equal(byId(failing).node.status, "info", "other checks still run");
+});
+
+test("health checks tell when port 8791 is in use and show nothing when it is free", async (t) => {
+  const fx = fixture(t);
+  const taken = await healthChecks(baseContext(fx, { isPortFree: async () => false }));
+  assert.deepEqual(byId(taken).port, {
+    id: "port",
+    status: "info",
+    message: "Port 8791 is in use, by agent-hub serve or another program. Use agent-hub serve --port N if it does not start.",
+  });
+  const free = await healthChecks(baseContext(fx));
+  assert.equal(byId(free).port, undefined);
+
+  const server = http.createServer((req, res) => res.end("{}"));
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  assert.equal(await isPortFree(server.address().port), false);
+  assert.equal(await isPortFree(0), true);
+});
+
+test("health checks show the last automatic update only when it is on", async (t) => {
+  const fx = fixture(t);
+  const ctx = baseContext(fx);
+  fs.mkdirSync(ctx.dir);
+  const save = (results) => fs.writeFileSync(join(ctx.dir, "autoupdate-last"), JSON.stringify({ at: Date.UTC(2026, 0, 2, 3), results }));
+  save([{ id: "claude", updated: true, message: "Claude Code was updated." }, { id: "codex", updated: false, message: "OpenAI Codex is open and was left alone." }]);
+  const line = async () => byId(await healthChecks(ctx)).autoupdate;
+  assert.equal(await line(), undefined);
+
+  saveAutoUpdate(ctx.dir, true);
+  assert.deepEqual(await line(), {
+    id: "autoupdate", status: "info",
+    message: "Last automatic update of the agent apps, 2026-01-02: Claude Code was updated. OpenAI Codex is open and was left alone.",
+  });
+  save([]);
+  assert.match((await line()).message, /2026-01-02: nothing to update\.$/);
+  fs.writeFileSync(join(ctx.dir, "autoupdate-last"), "{");
+  assert.equal(await line(), undefined);
 });

@@ -179,7 +179,7 @@ names none; a named helper always wins, and the table is advice, not permission 
 ## From a terminal
 
 These commands are for a checkout. On an installed copy, use `~/.agent-hub/bin/agent-hub` (or `agent-hub`) with the
-same subcommands (`ask`, `panel`, `stats`, `presets`) and options.
+same subcommands (`ask`, `panel`, `stats`, `presets`, `serve`) and options.
 
 ```powershell
 node bin/hub.js models codex
@@ -196,6 +196,9 @@ node bin/hub.js stats --since 7d --json
 node bin/hub.js presets export
 node bin/hub.js presets validate my-presets.json
 node bin/hub.js presets import my-presets.json --dry-run
+node bin/hub.js presets preview medium
+node bin/hub.js stats --computer --since 7d
+node bin/hub.js serve --cwd C:/path/to/project
 ```
 
 For either command, add `--skills testing,code-review` if those folders exist.
@@ -211,7 +214,8 @@ helper.
 
 **Dry run.** Add `--dry-run` (with `--json` for scripts) to `ask` to see what would run without running it: resolved
 agent and route kind (`api`, `alibaba`, `saved-dsh` or `native`), provider/profile when safe to show, model, effort,
-role, access (`read-only` or `can edit`), selected skills, folder, timeout and policy decision, plus `ready`,
+role, access (`read-only` or `can edit`), selected skills, folder, timeout, the policy decision and switched-off
+actions, an estimate of the tokens the call starts with, and files your task names, plus `ready`,
 `requiresApproval`, `willExecute: false` and an advisory that checks depending on live runtime state are advisory.
 The preview never contains the prompt, environment, command arguments, endpoint, credentials or role contract text,
 and it creates no lock, session, slot, log line, live feed or child process, and no generated patch for a saved
@@ -222,7 +226,7 @@ policy `confirm` shows
 [Approval gates](#approval-gates). MCP tools have no dry-run mode.
 
 `stats` and `presets` are described in [development](development.md#call-log-and-dashboard) and
-[pipeline](pipeline.md#portable-presets). `status` and `gui status` are described with the
+[pipeline](pipeline.md#portable-presets), and `serve` in [OpenAI-compatible endpoint](openai-endpoint.md). `status` and `gui status` are described with the
 [update manager](update-manager.md#status-commands).
 
 ## How a call works
@@ -322,8 +326,9 @@ By default a permitted editing call runs without asking. Add an optional `approv
 - **Reason codes.** MCP refusal text and CLI diagnostics begin with the safe code (`approval_required`,
   `policy_denied` or `invalid_policy`) so callers can distinguish policy outcomes. Malformed policy diagnostics
   name the invalid field and allowed values without echoing the configured contents.
-- **Scope.** This gates the hub's own editing delegation boundary. File-deletion, network and git-push gates inside
-  external agents are not covered and remain deferred.
+- **Single actions.** `approvalGates.delete`, `network` and `push` let an editing helper run without the means to
+  delete files, use the network or contact Git servers. They are a guard rail, not a sandbox: see
+  [what each agent loses](configuration.md#approval-gates).
 
 `agent-hub ask <agent> "<task>" --dry-run --json` shows the policy decision, `requiresApproval` and `ready` without
 running anything, and exits 1 when the call is not ready. See [configuration](configuration.md#approval-gates) for
@@ -444,7 +449,8 @@ outside its `cwd` by absolute path.
 ## Panels
 
 `ask_panel` (CLI `panel`) sends one question to several agents at once and returns one section per agent:
-answers first, then anyone who could not answer and why. Members always run read-only, so a panel never
+answers first, then anyone who could not answer and why. The section headings carry a random mark, so one answer cannot
+[pass for another](prompt-safety.md). Members always run read-only, so a panel never
 edits files. Without `agents`, the panel is every other agent with a read-only mode; the Gemini reader joins
 only when named, because it bills per call, and so do agents with `"defaultPanel": false` (`qwen`, `glm`). A panel costs one call per member.
 One [skill selection](skills.md#skills-for-delegated-helpers) applies to every non-Gemini member.
@@ -516,6 +522,12 @@ or DeepSeek Harness, or when one of them calls a helper. All chats on the machin
   explicit unavailable message when discovery fails, and `No AI processes detected.` when empty. Process watching
   starts as soon as the window process starts. Known external GUI apps collapse their helper processes into
   windowed instances (or one representative when none has a window); hub sessions stay per instance.
+- **Terminal.** The native window has a **Terminal** page with your own shell (PowerShell on Windows, your login shell
+  elsewhere). It starts in your home folder; type another one under **Folder** and choose **New terminal**. Ctrl+C copies a
+  selection and otherwise stops the running command; Ctrl+Shift+C and Ctrl+Shift+V copy and paste, and a paste of several
+  lines asks first. Programs keep running while you look at another page and end when the window closes.
+  **Update** and **Restart** ask first while the terminal is open. The shell belongs to the window alone: nothing in it can be reached or read by agents, the
+  browser page or other programs.
 - **Canvas tabs.** **All**, **MCP native**, **Foreign AI** and **Unknown** above the canvas choose what is drawn, and
   each kind shows its count. Click a tab for only that kind. Tick its box, or Ctrl+click or Shift+click the tab, to add
   or remove a kind; the last one stays on. Chats with their helpers count as **MCP native**. The choice is saved, and it

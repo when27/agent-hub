@@ -21,6 +21,7 @@
     "check:launcher": "node bin/check-launcher.js",
     "check:fresh": "node bin/check-fresh-install.js",
     "test": "node --test",
+    "test:mutation": "node dev/mutation-testing.js",
     "smoke": "node bin/smoke.js",
     "dashboard": "node bin/dashboard.js"
   },

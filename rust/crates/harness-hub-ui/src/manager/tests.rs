@@ -66,12 +66,13 @@ fn confirm_kind(state: &ManagerState) -> Option<ConfirmKind> {
         _ => None,
     }
 }
-fn switch_value(state: &ManagerState, notifications: bool) -> bool {
+fn switch_value(state: &ManagerState, field: &str) -> bool {
     let status = state.status.as_ref().expect("status");
-    if notifications {
-        status.notifications
-    } else {
-        status.auto_launch
+    match field {
+        "notifications" => status.notifications,
+        "autoLaunch" => status.auto_launch,
+        "autoUpdate" => status.auto_update,
+        _ => panic!("unknown switch {field}"),
     }
 }
 
@@ -303,6 +304,7 @@ fn status_json(first_run: bool) -> Value {
     json!({
         "notifications": true,
         "autoLaunch": false,
+        "autoUpdate": false,
         "app": {"supported": true, "installed": false},
         "firstRun": first_run,
         "packaged": false,
@@ -367,6 +369,8 @@ fn status_parses_defensively_and_builds_runtime_sentences() {
     let status = Status::parse(&status_json(false));
     assert!(status.notifications);
     assert!(!status.auto_launch);
+    assert!(!status.auto_update);
+    assert!(Status::parse(&json!({"autoUpdate": true})).auto_update);
     assert!(status.app_supported);
     assert!(!status.app_installed);
     assert_eq!(status.version, "0.7.1");
@@ -692,17 +696,18 @@ fn switch_failures_restore_the_previous_value() {
         ok(json!({"error": "Nope"})),
         Err("Could not reach the manager.".to_string()),
     ];
-    for (button, notifications) in [
-        (ButtonId::Notifications(false), true),
-        (ButtonId::AutoLaunch(true), false),
+    for (button, field) in [
+        (ButtonId::Notifications(false), "notifications"),
+        (ButtonId::AutoLaunch(true), "autoLaunch"),
+        (ButtonId::AutoUpdate(true), "autoUpdate"),
     ] {
         for failure in &failures {
             let mut state = idle_state();
-            let before = switch_value(&state, notifications);
+            let before = switch_value(&state, field);
             let call = call_for(&mut state, button, 0.0);
-            assert_eq!(switch_value(&state, notifications), !before);
+            assert_eq!(switch_value(&state, field), !before);
             reply_result(&mut state, 1.0, call, failure.clone());
-            assert_eq!(switch_value(&state, notifications), before);
+            assert_eq!(switch_value(&state, field), before);
             assert!(state.error.is_some());
             assert!(state.controls_enabled());
         }
@@ -832,6 +837,14 @@ fn immediate_actions_send_the_contract_payload_without_a_question() {
             ButtonId::AutoLaunch(false),
             json!({"action":"autolaunch","setting":"off"}),
         ),
+        (
+            ButtonId::AutoUpdate(true),
+            json!({"action":"autoupdate","setting":"on"}),
+        ),
+        (
+            ButtonId::AutoUpdate(false),
+            json!({"action":"autoupdate","setting":"off"}),
+        ),
     ];
     for (button, payload) in cases {
         let mut state = idle_state();
@@ -881,6 +894,41 @@ fn immediate_actions_send_the_contract_payload_without_a_question() {
             assert!(state.take_outbox().is_empty());
         }
     }
+}
+
+#[test]
+fn auto_update_checkbox_saves_reports_progress_and_rolls_back_on_failure() {
+    let mut state = idle_state();
+    let call = call_for(&mut state, ButtonId::AutoUpdate(true), 0.0);
+    assert_eq!(call.payload, json!({"action":"autoupdate","setting":"on"}));
+    assert_eq!(
+        state
+            .progress_text(0.0)
+            .as_deref()
+            .map(|text| text.split(" · ").next()),
+        Some(Some("Saving automatic updates"))
+    );
+    assert!(state.status.as_ref().unwrap().auto_update);
+    reply_ok(&mut state, 1.0, call, json!([]));
+    let refresh = last_call(&mut state);
+    reply_ok(&mut state, 2.0, refresh, status_json(false));
+    assert!(state.controls_enabled());
+    assert!(!state.status.as_ref().unwrap().auto_update);
+
+    let call = call_for(&mut state, ButtonId::AutoUpdate(true), 3.0);
+    assert!(state.status.as_ref().unwrap().auto_update);
+    reply_result(
+        &mut state,
+        4.0,
+        call,
+        Err("Could not reach the manager.".to_string()),
+    );
+    assert!(
+        !state.status.as_ref().unwrap().auto_update,
+        "a failed save restores the previous setting"
+    );
+    assert!(state.error.is_some());
+    assert!(state.controls_enabled());
 }
 
 #[test]
@@ -1594,6 +1642,7 @@ fn view_renders_pages_controls_and_dark_theme() {
         for label in [
             "Check for updates daily",
             "Open this manager when an agent app starts",
+            "Update the agent apps once a day when Harness Hub opens",
             "Runtime variant",
             "Effective state: Rust native window + Rust native search.",
             "Save runtime variant",

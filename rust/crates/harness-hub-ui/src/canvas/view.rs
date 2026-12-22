@@ -1,9 +1,8 @@
 //! Pure view, gesture and drag maths for the canvas. Nothing here touches `egui::Ui`.
 
 use crate::layout::{
-    Alignment, Bounds, FIT_MIN_SCALE, Point, Positions, Rect, Transform, clamp_scale,
-    compute_alignment_guides, compute_fit_transform_with_min_scale, reveal_transform,
-    zoom_at_point,
+    Alignment, Bounds, Point, Positions, Rect, Transform, clamp_scale, compute_alignment_guides,
+    reveal_transform, zoom_at_point,
 };
 
 pub const DRAG_THRESHOLD_PX: f64 = 5.0;
@@ -137,12 +136,6 @@ pub fn nudge_rect(rect: Rect, left: bool, right: bool, up: bool, down: bool, shi
     }
 }
 
-/// Automatic fit/focus/center fit uses `FIT_MIN_SCALE` (0.04) so a large process lane fits whole;
-/// manual zoom (`zoom_at_point` / `clamp_scale`) keeps its `MIN_SCALE` (0.25) bound.
-pub fn fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Transform {
-    compute_fit_transform_with_min_scale(bounds, view_w, view_h, FIT_MIN_SCALE)
-}
-
 pub fn reveal_for_rect(transform: Transform, rect: Rect, view_w: f64, view_h: f64) -> Transform {
     reveal_transform(transform, rect, view_w, view_h)
 }
@@ -263,6 +256,10 @@ pub struct ViewState {
     pub(super) view_h: f64,
     /// How much of the top of the view the filter bar covers.
     pub(super) covered_top: f64,
+    /// Whether the minimap lies on the view.
+    pub(super) has_minimap: bool,
+    /// The status bar, measured from the bottom right corner of the view.
+    pub(super) hud: Option<Rect>,
     pub(super) last_selected: Option<String>,
     last_view_w: f64,
     last_view_h: f64,
@@ -276,6 +273,8 @@ impl Default for ViewState {
             view_w: 0.0,
             view_h: 0.0,
             covered_top: 0.0,
+            has_minimap: false,
+            hud: None,
             last_selected: None,
             last_view_w: -1.0,
             last_view_h: -1.0,

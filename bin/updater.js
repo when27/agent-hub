@@ -55,6 +55,7 @@ export async function cli(args) {
       app: { type: "boolean" },
       help: { type: "boolean" },
       node: { type: "string" },
+      due: { type: "boolean" },
     },
   });
   const [action, setting] = positionals;
@@ -62,7 +63,7 @@ export async function cli(args) {
     console.log(
       "agent-hub <" +
         [...actions, "status", "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  app install|remove",
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove",
     );
     return;
   }
@@ -73,7 +74,7 @@ export async function cli(args) {
     if (setting === "install" && positionals.length < 3) {
       throw new Error("Specify one or more client ids.");
     }
-  } else if (positionals.length > (["notifications", "variant", "gui", "autolaunch", "app"].includes(action) ? 2 : 1)) {
+  } else if (positionals.length > (["notifications", "variant", "gui", "autolaunch", "autoupdate", "app"].includes(action) ? 2 : 1)) {
     throw new Error("Unexpected argument.");
   }
   if (action === "variant" && !isRuntimeMode(setting)) {
@@ -124,6 +125,7 @@ export async function cli(args) {
     forceDeps: values["force-deps"],
     clientIds: action === "clients" && setting ? positionals.slice(2) : undefined,
     clientUpdate: action === "clients" && setting === "update",
+    due: values.due,
   };
   const events = await manage(options);
   printEvents(events, values.json);

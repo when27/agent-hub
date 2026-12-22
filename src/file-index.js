@@ -770,7 +770,8 @@ export function clearFileIndexes() {
 export function formatFindFilesResult(result) {
   if (!result || typeof result !== "object") return "find_files failed.";
   if (result.error) return result.error;
-  const lines = [...result.matches];
+  // A line break in a file name must not look like another result.
+  const lines = result.matches.map((match) => match.replace(/[\u0000-\u001f\u007f]/g, "?"));
   if (!lines.length) {
     const message = `No workspace source paths matched "${result.query}".`;
     return result.indexTruncated

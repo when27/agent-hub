@@ -275,6 +275,13 @@ export function normalizeRoleOverride(value) {
   return out;
 }
 
+/** Whether the saved preset and all role models are exactly those of a preset template. */
+export function isTemplateInUse(template, settings) {
+  const routes = (values) => ROLE_OVERRIDE_SETTINGS.map((key) => normalizeRoleOverride(values[key] ?? null) ?? null);
+  return (settings.preset ?? null) === template.settings.preset
+    && JSON.stringify(routes(settings)) === JSON.stringify(routes(template.settings));
+}
+
 export function createState() {
   return {
     connected: false,

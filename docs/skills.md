@@ -27,6 +27,8 @@ Agent Hub ships these skills:
 
 Every feature addition or behavior change must update the relevant shared skills and documentation together. For example, `agent-hub-use` explains how to call a saved DSH provider/model pair through `ask_deepseek` (with `profile` when both profiles define it) from [model discovery](agents.md#finding-models-saved-in-deepseek-harness).
 
+`testing` also helps to choose a technique beyond example tests: property-based, fuzz, mutation, differential, metamorphic, model-based, fault injection, concurrency, pairwise, compatibility, golden file, performance, security abuse and end-to-end tests, with what each is for. `programming-principles` names the technique that fits the code being written.
+
 `testing` and `auditing` scope themselves to the diff against `HEAD` (or an explicit base or release tag) by default, so agents look at changed symbols, callers and affected tests instead of scanning or running the whole repository.
 
 `agent-hub-use` also covers specialist role dispatch and handoffs, dynamic presets and preflight, portable presets,
