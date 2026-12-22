@@ -1,0 +1,1 @@
+Use before removing bloat, simplifying, deduplicating or optimizing finished code, or acting as Debloater; behavior stays the same.

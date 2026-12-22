@@ -718,7 +718,7 @@ fn settings_page(ui: &mut egui::Ui, state: &mut ManagerState, palette: &Palette,
             ui,
             palette,
             "Start menu entry",
-            "Add Agent Hub Manager as its own app, so you can open it from the Start menu.",
+            "Add Harness Hub as its own app, so you can open it from the Start menu. It has a button for this manager.",
             |ui| {
                 muted(
                     ui,

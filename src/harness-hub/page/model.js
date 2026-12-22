@@ -80,11 +80,16 @@ const SETTING_CHOICES = Object.freeze({
   preset: [null, "low", "medium", "high"],
 });
 
+const DEBLOATER_ROW = Object.freeze({
+  role: "Debloater", model: "DeepSeek Alibaba (low, read-only)", count: 1,
+  notes: "Runs after the audit fixes: finds dead code, duplication and slow paths without changing behavior.",
+});
+
 export const OPERATION_PRESETS = Object.freeze({
   low: Object.freeze({
     id: "low",
     label: "Low",
-    summary: "Small, focused task with up to 2 DeepSeek workers as needed and one auditor.",
+    summary: "Small, focused task with up to 2 DeepSeek workers as needed, one auditor and a final debloat step.",
     workers: 2,
     reader: "Gemini / Helium",
     auditor: "GPT-6.3 Astra",
@@ -95,12 +100,13 @@ export const OPERATION_PRESETS = Object.freeze({
       Object.freeze({ role: "Implementor", model: "DeepSeek", count: 2, notes: "Up to 2 workers as needed on scoped files." }),
       Object.freeze({ role: "Reader", model: "Gemini / Helium", count: 1, notes: "Read-only research and context gathering." }),
       Object.freeze({ role: "Auditor", model: "GPT-6.3 Astra", count: 1, notes: "Audits the changes before hand-off." }),
+      DEBLOATER_ROW,
     ]),
   }),
   medium: Object.freeze({
     id: "medium",
     label: "Medium",
-    summary: "Standard feature work with up to 6 DeepSeek workers as needed and an independent audit.",
+    summary: "Standard feature work with up to 6 DeepSeek workers as needed, an independent audit and a final debloat step.",
     workers: 6,
     reader: "Gemini / Helium",
     auditor: "GPT-6.3 Astra",
@@ -111,12 +117,13 @@ export const OPERATION_PRESETS = Object.freeze({
       Object.freeze({ role: "Implementor", model: "DeepSeek", count: 6, notes: "Up to 6 workers as needed, working in parallel by area." }),
       Object.freeze({ role: "Reader", model: "Gemini / Helium", count: 1, notes: "Read-only research and context gathering." }),
       Object.freeze({ role: "Auditor", model: "GPT-6.3 Astra", count: 1, notes: "Audits the changes before hand-off." }),
+      DEBLOATER_ROW,
     ]),
   }),
   high: Object.freeze({
     id: "high",
     label: "High",
-    summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, and an Opus judge.",
+    summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, an Opus judge, and a debloat step before push.",
     workers: 6,
     reader: "Gemini Helium (high)",
     auditor: "Opus 5.5 (xhigh)",
@@ -128,6 +135,7 @@ export const OPERATION_PRESETS = Object.freeze({
       "Compile & Diff",
       "Blind Billboard",
       "Opus Judge",
+      "Debloat",
       "Re-Verify & Push",
     ]),
     billboardSlots: Object.freeze([
@@ -143,6 +151,7 @@ export const OPERATION_PRESETS = Object.freeze({
       Object.freeze({ role: "Compiler / Gate", model: "Gemini Helium (high)", count: 1, notes: "Verifies reports against raw combined.diff and test output." }),
       Object.freeze({ role: "Blind Billboard", model: "GLM-5.4 · Qwen4-Max · Opus 5.5 (xhigh) · Neon (high)", count: 4, notes: "Read-isolated model families until all 4 slots lock in." }),
       Object.freeze({ role: "Final Judge", model: "Opus 5.5 (xhigh)", count: 1, notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles." }),
+      DEBLOATER_ROW,
     ]),
   }),
 });
@@ -368,6 +377,7 @@ export function resolvePresetRoster(presetId, overrides = {}) {
   const architectLabel = labelFor("presetArchitect");
   const orchestratorLabel = labelFor("presetOrchestrator");
   const compilerLabel = labelFor("presetCompiler");
+  const debloaterLabel = labelFor("presetDebloater");
   const billboardActive = ["presetBillboardGlm", "presetBillboardQwen", "presetBillboardOpus", "presetBillboardNeon"]
     .some((key) => Boolean(normalizeRoleOverride(source[key] ?? null)));
   const billboardLabel = billboardActive ? resolveBillboardSlotLabels(source).join(" · ") : "";
@@ -380,6 +390,7 @@ export function resolvePresetRoster(presetId, overrides = {}) {
     else if (orchestratorLabel && row.role === "Orchestrator") model = orchestratorLabel;
     else if (compilerLabel && row.role === "Compiler / Gate") model = compilerLabel;
     else if (billboardLabel && row.role === "Blind Billboard") model = billboardLabel;
+    else if (debloaterLabel && row.role === "Debloater") model = debloaterLabel;
     return model ? { ...row, model } : { ...row };
   });
 }
@@ -430,6 +441,7 @@ const PIPELINE_STAGE_IDS = Object.freeze([
   "compile",
   "billboard",
   "reconcile",
+  "debloat",
   "verify_push",
 ]);
 const PIPELINE_FINISHED_VALUES = new Set([
@@ -445,7 +457,7 @@ const PIPELINE_FINISHED_VALUES = new Set([
 const PIPELINE_FAILED_VALUES = new Set(["escalated", "failed", "error", "errored", "timeout"]);
 
 /**
- * Map the backend pipeline stage id and run status to the six display stages.
+ * Map the backend pipeline stage id and run status to the seven display stages.
  * Uses exact stage ids so "implement", "reconcile" and "escalated" never match a label by accident.
  */
 export function resolvePipelineStages(stage, status) {

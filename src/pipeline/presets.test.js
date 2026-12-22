@@ -135,7 +135,7 @@ test("high preset defines the multi-model DevOps pipeline and blind billboard", 
   assert.ok(Array.isArray(high.stages));
   assert.ok(Object.isFrozen(high.stages));
   assert.deepEqual(high.stages.map(stage => stage.id), [
-    "plan", "implement", "compile", "billboard", "reconcile", "verify_push",
+    "plan", "implement", "compile", "billboard", "reconcile", "debloat", "verify_push",
   ]);
   assert.deepEqual(high.roster.map(row => row.stage), [
     "Orchestrator",
@@ -144,6 +144,7 @@ test("high preset defines the multi-model DevOps pipeline and blind billboard", 
     "Compiler / Gate",
     "Blind Billboard",
     "Final Judge",
+    "Debloater",
   ]);
 });
 
@@ -903,7 +904,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     lowReader,
-    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra\./,
+    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
   );
   assert.doesNotMatch(lowReader, /Gemini \/ Helium/);
   assert.ok(lowReader.length <= 550);
@@ -913,7 +914,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     mediumReader,
-    /^Medium preset: .*; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra\./,
+    /^Medium preset: .*; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
   );
   assert.ok(mediumReader.length <= 550);
 
@@ -928,7 +929,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     lowArchitect,
-    /^Low preset: Planner Astra; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader Gemini \/ Helium; auditor: GPT-6\.3 Astra\./,
+    /^Low preset: Planner Astra; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader Gemini \/ Helium; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
   );
   assert.doesNotMatch(lowArchitect, /User-facing AI agent/);
   assert.ok(lowArchitect.length <= 550);
@@ -1069,7 +1070,7 @@ test("formatPresetGuide states dynamic capacity, concrete worker routes and spec
     assert.match(guide, /pass alibaba: true/, id);
     assert.match(guide, /effort high/, id);
     assert.match(guide, /useful independent non-overlapping/, id);
-    assert.match(guide, /Specialists: ask_\* role test-writer\/debloater\./, id);
+    assert.match(guide, /(auditor|final judge): [^;]+; (test-writer if needed; )?then debloater \(deepseek alibaba, low\)/, id);
     assert.ok(guide.length <= 450, `${id} default guide is ${guide.length} chars`);
   }
   const lowOverride = formatPresetGuide("low", {
@@ -1085,6 +1086,23 @@ test("formatPresetGuide states dynamic capacity, concrete worker routes and spec
   assert.equal(presetWorkerLimit({ workers: 4 }), 4);
   assert.equal(presetWorkerLimit({ workerLimit: 3, workers: 6 }), 3);
   assert.equal(presetWorkerLimit(null), 0);
+});
+
+test("every preset ends its roster with a debloater that follows the auditor and takes an override", () => {
+  const override = { agent: "antigravity", model: "gemini-4-neon-high", effort: "high", label: "Neon" };
+  for (const id of PRESET_IDS) {
+    const stages = getPreset(id).roster.map(row => row.stage);
+    const audit = stages.findIndex(stage => stage === "Auditor" || stage === "Final Judge");
+    assert.ok(audit >= 0, `${id} has an auditor`);
+    assert.equal(stages.indexOf("Debloater"), stages.length - 1, id);
+    assert.ok(audit < stages.length - 1, id);
+
+    const row = resolvePreset(id, { debloater: override }).roster.at(-1);
+    assert.equal(row.stage, "Debloater", id);
+    assert.match(row.model, /Neon/, id);
+    assert.doesNotMatch(getPreset(id).roster.at(-1).model, /Neon/, id);
+    assert.match(formatPresetGuide(id, { debloater: override }), /then debloater \(Neon/, id);
+  }
 });
 
 test("formatPresetGuideFromSettings refreshes from current saved settings without stale cache", () => {

@@ -36,6 +36,7 @@ struct PageData {
     loading_changelog: bool,
     changelog_error: Option<String>,
     busy: Option<&'static str>,
+    manager_pending: bool,
     error: Option<String>,
     presets_error: Option<String>,
 }
@@ -388,6 +389,12 @@ impl ShellApp {
                 data.loading_changelog = true;
                 data.changelog_error = None;
             }
+            Request::Manager => {
+                if data.manager_pending {
+                    return;
+                }
+                data.manager_pending = true;
+            }
             _ => {
                 if data.busy.is_some() {
                     return;
@@ -421,6 +428,7 @@ impl ShellApp {
             Request::Models(_) => data.loading_models = false,
             Request::Pipeline => data.loading_pipeline = false,
             Request::Changelog => data.loading_changelog = false,
+            Request::Manager => data.manager_pending = false,
             _ => {
                 if owns_busy {
                     data.busy = None;
@@ -469,6 +477,7 @@ impl ShellApp {
                         data.busy = Some("restart");
                     }
                 }
+                Request::Manager => {}
             },
             Err(message) => {
                 if matches!(request, Request::Models(_)) {
@@ -502,6 +511,11 @@ impl ShellApp {
     #[cfg(test)]
     pub(super) fn busy(&self) -> Option<&'static str> {
         self.data.busy
+    }
+
+    #[cfg(test)]
+    pub(super) fn status_message(&self) -> Option<&str> {
+        self.status_message.as_deref()
     }
 
     fn draw_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
@@ -821,6 +835,9 @@ impl ShellApp {
         }
         if sidebar_action.update {
             self.request(Request::Update);
+        }
+        if sidebar_action.manager {
+            self.request(Request::Manager);
         }
         if let Some(key) = sidebar_action.center_on {
             self.navigate(View::Canvas);

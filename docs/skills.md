@@ -21,6 +21,7 @@ Agent Hub ships these skills:
 | `programming-principles` | Before writing, reviewing or testing code |
 | `testing` | Before adding or updating tests or verifying a change; diff-scoped |
 | `auditing` | Before reviewing or auditing a change or release; diff-scoped |
+| `debloating` | Before removing bloat, simplifying or optimizing finished code |
 | `agent-hub-use` | Before listing models, delegating or using workspace search |
 | `agent-hub-development` | Before changing, testing or releasing Agent Hub itself |
 
@@ -143,7 +144,7 @@ Roles `test-writer` and `debloater` join `reader`, `planner`, `implementor` and 
 | --- | --- | --- |
 | `auditor` | `["auditing", "programming-principles"]` | Pass `read_only: true`. Diff-scoped, evidence-gated findings; no edits. |
 | `test-writer` | `["testing", "programming-principles"]` | Editing call for focused regression tests (omit `read_only`). With `read_only: true` it returns a concrete test plan instead of edits. |
-| `debloater` | `["programming-principles"]` | Finds dead code, duplication and unnecessary complexity without changing behavior. Read-only unless the call explicitly grants editing. |
+| `debloater` | `["debloating", "programming-principles"]` | Finds dead code, duplication and unnecessary complexity without changing behavior. Read-only unless the call explicitly grants editing. |
 
 ```json
 {

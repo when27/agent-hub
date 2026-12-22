@@ -2,13 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import http from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  APP_NAME, appPaths, appStatus, autoLaunchOn, installApp, openApp, openManager, refreshApp, removeApp, saveAutoLaunch,
+  APP_NAME, MANAGER_NAME, appPaths, appStatus, appWindowProgram, autoLaunchOn, installApp, openManager, openManagerApp,
+  refreshApp, removeApp, saveAutoLaunch,
 } from "./app.js";
 import { serveApp } from "./app-server.js";
 import { openManagerForHarness } from "./autolaunch.js";
@@ -51,19 +53,34 @@ function fakeSpawn(calls, code = 0) {
 const text = (path) => fs.readFileSync(path, "utf8");
 const names = (home) => fs.readdirSync(appPaths(home).dir).sort();
 
+/** What versions up to 0.8 left behind: only the manager, with its own Start entry. */
+function managerOnlyApp(env) {
+  const { dir, manager, settings } = appPaths(env.home);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(manager, "program zero");
+  fs.writeFileSync(settings, JSON.stringify({ v: 1, node: process.execPath, root: env.root }));
+}
+
 test("installing the app copies the program, writes its settings and adds a Start entry without command text", async (t) => {
   const env = setup(t);
-  assert.deepEqual(appStatus(env), { supported: true, installed: false });
+  assert.deepEqual(appStatus(env), { supported: true, installed: false, current: false });
   const calls = [];
   const { exe, shortcut } = await installApp({ ...env, nodeCommand: "node", env: ENV, spawnImpl: fakeSpawn(calls) });
   assert.equal(shortcut, true);
+  assert.equal(exe, join(appPaths(env.home).dir, "Harness Hub.exe"));
   assert.equal(text(exe), "program one");
-  assert.deepEqual(JSON.parse(text(appPaths(env.home).settings)), { v: 1, node: process.execPath, root: env.root });
-  assert.deepEqual(appStatus(env), { supported: true, installed: true });
+  assert.equal(text(appPaths(env.home).manager), "program one", "the manager is the same program under its own name");
+  assert.deepEqual(JSON.parse(text(appPaths(env.home).settings)), {
+    v: 1, node: process.execPath, root: env.root, start: "Harness Hub",
+  });
+  assert.deepEqual(appStatus(env), { supported: true, installed: true, current: true });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
   assert.equal(calls[0].args.join(" ").includes(env.home), false, "the path is no part of the command");
   assert.equal(calls[0].options.env.AGENT_HUB_APP_EXE, exe);
+  assert.match(calls[0].args.at(-1), /\$link = Join-Path \$start 'Harness Hub\.lnk'/, "Harness Hub is the Start entry");
+  assert.match(calls[0].args.at(-1), /\$before = Join-Path \$start 'Agent Hub Manager\.lnk'.*Save\(\); if .*Remove-Item -LiteralPath \$before/,
+    "the manager's old entry goes only after the new one was saved");
 
   const failed = await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([], 1) });
   assert.equal(failed.shortcut, false, "a failed Start entry is reported");
@@ -71,20 +88,115 @@ test("installing the app copies the program, writes its settings and adds a Star
 
 test("a new hub version replaces the program at the same path and leaves nothing behind", async (t) => {
   const env = setup(t);
-  refreshApp(env);
+  await refreshApp(env);
   assert.equal(appStatus(env).installed, false, "refreshing never installs");
   await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
-  const { dir, exe } = appPaths(env.home);
-  fs.writeFileSync(join(dir, `${APP_NAME}.${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}.old`), "left by a running window");
+  const { dir, exe, manager } = appPaths(env.home);
+  for (const name of [APP_NAME, MANAGER_NAME]) {
+    fs.writeFileSync(join(dir, `${name}.${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}.old`), "left by a running window");
+  }
   fs.writeFileSync(join(dir, `${APP_NAME}.backup.old`), "the user's own copy");
   fs.writeFileSync(env.program, "program two");
-  refreshApp(env);
-  assert.equal(text(exe), "program two");
-  assert.deepEqual(names(env.home), [`${APP_NAME}.backup.old`, `${APP_NAME}.exe`, `${APP_NAME}.json`]);
-  fs.rmSync(exe);
-  assert.equal(appStatus(env).installed, false);
-  refreshApp(env);
-  assert.equal(text(exe), "program two", "a repair brings a lost program back");
+  const calls = [];
+  await refreshApp({ ...env, env: ENV, spawnImpl: fakeSpawn(calls) });
+  assert.deepEqual([text(exe), text(manager)], ["program two", "program two"]);
+  assert.deepEqual(names(env.home), [`${MANAGER_NAME}.exe`, `${MANAGER_NAME}.json`, `${APP_NAME}.backup.old`, `${APP_NAME}.exe`]);
+  assert.equal(calls.length, 0, "a Start entry the user deleted does not come back");
+  for (const lost of [[exe], [manager], [exe, manager]]) {
+    for (const file of lost) fs.rmSync(file);
+    assert.equal(appStatus(env).installed, lost.length < 2);
+    await refreshApp(env);
+    assert.deepEqual([text(exe), text(manager)], ["program two", "program two"], "a repair brings a lost program back");
+  }
+});
+
+test("an app from before, which was only the manager, becomes Harness Hub once", async (t) => {
+  const env = setup(t);
+  managerOnlyApp(env);
+  assert.equal(appStatus(env).installed, true);
+  const { exe, manager, settings } = appPaths(env.home);
+
+  await refreshApp({ ...env, env: ENV, spawnImpl: fakeSpawn([], 1) });
+  assert.deepEqual([text(exe), text(manager)], ["program one", "program one"]);
+  assert.equal(JSON.parse(text(settings)).start, undefined, "without a new Start entry the next start tries again");
+  const calls = [];
+  await refreshApp({ ...env, env: ENV, spawnImpl: fakeSpawn(calls) });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.env.AGENT_HUB_APP_EXE, exe);
+  assert.equal(JSON.parse(text(settings)).start, "Harness Hub");
+  await refreshApp({ ...env, env: ENV, spawnImpl: fakeSpawn(calls) });
+  assert.equal(calls.length, 1);
+});
+
+test("the Start entries of others stay, and an entry the user deleted does not come back (real PowerShell)", {
+  skip: process.platform !== "win32" && "Windows only",
+}, async (t) => {
+  const env = setup(t);
+  managerOnlyApp(env);
+  const { exe, manager, settings } = appPaths(env.home);
+  const start = tempDir(t, "hub-app-start [1] ");
+  const elsewhere = join(process.env.SystemRoot, "System32", "where.exe");
+  const [link, before] = [APP_NAME, MANAGER_NAME].map((name) => join(start, name + ".lnk"));
+  const power = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const run = (command, variables) => {
+    const done = spawnSync(power, ["-NoProfile", "-NonInteractive", "-Command", command], {
+      env: { ...process.env, ...variables }, encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout.trim();
+  };
+  const point = (path, target) => run(
+    "$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:T_LINK); $l.TargetPath = $env:T_TARGET; $l.Save()",
+    { T_LINK: path, T_TARGET: target },
+  );
+  const targetOf = (path) => fs.existsSync(path) && run(
+    "(New-Object -ComObject WScript.Shell).CreateShortcut($env:T_LINK).TargetPath", { T_LINK: path },
+  ).toLowerCase();
+  // The real commands, on a folder of this test instead of the real Start menu.
+  const spawnImpl = (command, args, options) => {
+    const own = args.at(-1).replace("[Environment]::GetFolderPath('Programs')", "$env:T_START");
+    assert.notEqual(own, args.at(-1));
+    return spawn(command, [...args.slice(0, -1), own], { ...options, env: { ...options.env, T_START: start } });
+  };
+  const app = { ...env, env: process.env, spawnImpl };
+  const forgetStart = () => managerOnlyApp(env);
+
+  await refreshApp(app);
+  assert.deepEqual(fs.readdirSync(start), [], "the user had deleted the manager's entry");
+  assert.equal(JSON.parse(text(settings)).start, APP_NAME);
+
+  forgetStart();
+  point(before, manager);
+  await refreshApp(app);
+  assert.deepEqual([targetOf(link), targetOf(before)], [exe.toLowerCase(), false], "the entry moves to Harness Hub");
+
+  point(link, elsewhere);
+  point(before, elsewhere);
+  assert.equal((await installApp(app)).shortcut, false, "the name is taken, and that is reported");
+  assert.equal(await removeApp(app), true);
+  assert.deepEqual([targetOf(link), targetOf(before)], [elsewhere.toLowerCase(), elsewhere.toLowerCase()]);
+
+  fs.rmSync(link);
+  assert.equal((await installApp(app)).shortcut, true);
+  assert.deepEqual([targetOf(link), targetOf(before)], [exe.toLowerCase(), elsewhere.toLowerCase()]);
+  await removeApp(app);
+  assert.deepEqual(fs.readdirSync(start), [MANAGER_NAME + ".lnk"]);
+});
+
+test("the window runs from the app's program only when this hub added the app", async (t) => {
+  const env = setup(t);
+  assert.equal(appWindowProgram(env), null);
+  assert.deepEqual(fs.readdirSync(env.home), [], "looking installs nothing");
+  await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
+  const before = text(appPaths(env.home).settings);
+  fs.writeFileSync(env.program, "program two");
+  assert.equal(appWindowProgram(env), appPaths(env.home).exe);
+  assert.equal(text(appPaths(env.home).exe), "program two", "an updated hub never shows its old window");
+  assert.equal(text(appPaths(env.home).settings), before, "the Node of an agent app does not become the app's Node");
+  assert.equal(appWindowProgram({ ...setup(t), home: env.home }), null, "the app of another hub");
+  assert.equal(appWindowProgram({ ...env, platform: "linux" }), null);
+  fs.rmSync(env.program);
+  assert.equal(appWindowProgram(env), null, "without native files the window falls back");
 });
 
 test("the app of another hub folder, or a damaged one, is not used, renewed or removed", async (t) => {
@@ -96,8 +208,8 @@ test("the app of another hub folder, or a damaged one, is not used, renewed or r
   const spawnImpl = fakeSpawn(calls);
   for (const damage of [() => {}, () => fs.writeFileSync(settings, "{broken"), () => fs.writeFileSync(settings, "null")]) {
     damage();
-    assert.deepEqual(appStatus(mine), { supported: true, installed: false });
-    refreshApp(mine);
+    assert.deepEqual(appStatus(mine), { supported: true, installed: false, current: false });
+    await refreshApp(mine);
     assert.equal(await removeApp({ ...mine, env: ENV, spawnImpl }), false);
     assert.equal(text(exe), "other program");
     calls.length = 0;
@@ -116,11 +228,11 @@ test("the app of another hub folder, or a damaged one, is not used, renewed or r
 
 test("the app is refused without native files or on other systems", async (t) => {
   const env = setup(t);
-  await assert.rejects(installApp({ ...env, platform: "linux" }), /The manager app is only available on Windows/);
-  assert.deepEqual(appStatus({ ...env, platform: "darwin" }), { supported: false, installed: false });
+  await assert.rejects(installApp({ ...env, platform: "linux" }), /The Harness Hub app is only available on Windows/);
+  assert.deepEqual(appStatus({ ...env, platform: "darwin" }), { supported: false, installed: false, current: false });
   fs.rmSync(env.program);
   assert.equal(appStatus(env).supported, false);
-  await assert.rejects(installApp(env), /The manager app needs the native window files/);
+  await assert.rejects(installApp(env), /The Harness Hub app needs the native window files/);
 });
 
 test("removing the app deletes its files and Start entry only when it was installed", async (t) => {
@@ -130,7 +242,7 @@ test("removing the app deletes its files and Start entry only when it was instal
   assert.equal(calls.length, 0);
   await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
   assert.equal(await removeApp({ ...env, env: ENV, spawnImpl: fakeSpawn(calls) }), true);
-  assert.match(calls[0].args.at(-1), /Remove-Item -LiteralPath \$link/);
+  assert.match(calls[0].args.at(-1), /Remove-Item -LiteralPath \$link .*Remove-Item -LiteralPath \$before/, "also an entry from before");
   await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
   await assert.rejects(removeApp({ ...env, env: ENV, spawnImpl: fakeSpawn([], 1) }), /could not be removed from the Start menu/);
   assert.equal(appStatus(env).installed, true, "a failed removal can be tried again");
@@ -142,14 +254,14 @@ test("the manager opens as the app through Explorer, or in the browser when ther
   const env = setup(t);
   const calls = [];
   const spawnImpl = fakeSpawn(calls);
-  assert.equal(await openApp({ ...env, env: ENV, spawnImpl }), false);
+  assert.equal(await openManagerApp({ ...env, env: ENV, spawnImpl }), false);
   assert.equal(await openManager({ ...env, env: ENV, spawnImpl }), true);
   assert.equal(calls[0].options.cwd, env.root, "never the folder of the user's project");
   assert.deepEqual([calls[0].command, ...calls[0].args], [process.execPath, join(env.root, "bin", "updater.js"), "gui", "--browser"]);
   await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
   assert.equal(await openManager({ ...env, env: ENV, spawnImpl }), true);
-  assert.deepEqual([calls[1].command, ...calls[1].args], ["C:\\Windows\\explorer.exe", appPaths(env.home).exe]);
-  assert.equal(await openApp({ ...env, env: ENV, spawnImpl: fakeSpawn([], null) }), false, "a program that cannot start is not open");
+  assert.deepEqual([calls[1].command, ...calls[1].args], ["C:\\Windows\\explorer.exe", appPaths(env.home).manager]);
+  assert.equal(await openManagerApp({ ...env, env: ENV, spawnImpl: fakeSpawn([], null) }), false, "a program that cannot start is not open");
   assert.equal(await openManager(env), false, "a test never starts a real program");
 });
 
@@ -169,7 +281,7 @@ test("manager actions save automatic opening, change the app and preview without
   await assert.rejects(run("app", "pin"), /Use app install or remove/);
   assert.equal((await run("app", "install", { dryRun: true }))[0].status, "planned");
   assert.equal(appStatus(env).installed, false);
-  assert.match((await run("app", "install"))[0].message, /Pin to taskbar/);
+  assert.match((await run("app", "install"))[0].message, /Added Harness Hub to the Start menu\..*Pin to taskbar/);
   assert.equal(appStatus(env).installed, true);
   assert.match((await run("app", "remove"))[0].message, /Removed/);
 });

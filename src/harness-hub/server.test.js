@@ -213,6 +213,7 @@ test("every response has the security headers; wrong Host and unknown routes are
   assert.equal((await fetch(`${ctx.base}/update`)).status, 403);
   assert.equal((await fetch(`${ctx.base}/update`, { method: "POST" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/restart`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/manager`, { method: "POST" })).status, 403);
   const wrongMethod = await rawRequest(ctx.port, { method: "PUT", path: "/", headers: { Host: ctx.host } });
   assert.equal(wrongMethod.status, 403);
 });
@@ -1089,6 +1090,7 @@ test("preset setting defaults to null, validates choices, and /pipeline returns 
   assert.equal(pipeData.presetBillboardNeon, null);
   assert.equal(pipeData.runs.length, 1);
   assert.equal(pipeData.runs[0].id, "run_01");
+  assert.equal(pipeData.runs[0].debloat, "pending");
   assert.equal(pipeData.runs[0].billboard.unlocked, false);
   assert.equal(pipeData.runs[0].billboard.lockedCount, 1);
   assert.equal(pipeData.runs[0].billboard.slots[0].findingCount, null, "findingCount stays hidden while blind");
@@ -1371,6 +1373,31 @@ test("GET /update reports checkUpdate failures and non-object results as a 200 w
     message: "Update checks are unavailable.",
     warning: null,
   });
+});
+
+test("POST /manager opens the manager for the page only and reports when it could not", async (t) => {
+  const post = (ctx, headers) => fetch(`${ctx.base}/manager`, { method: "POST", headers });
+  const without = await withCookie(t);
+  assert.equal((await post(without, pageHeaders(without))).status, 501);
+
+  let calls = 0;
+  let answer = () => true;
+  const ctx = await withCookie(t, { onManager: async () => { calls += 1; return answer(); } });
+  assert.equal((await post(ctx, { Origin: ctx.base })).status, 403, "no cookie");
+  assert.equal((await post(ctx, pageHeaders(ctx, { Origin: "http://evil.example" }))).status, 403);
+  assert.equal((await fetch(`${ctx.base}/manager`, { headers: pageHeaders(ctx) })).status, 403, "reading opens nothing");
+  assert.equal(calls, 0);
+
+  const opened = await post(ctx, pageHeaders(ctx));
+  assert.equal(opened.status, 200);
+  assert.deepEqual(await opened.json(), { ok: true });
+  assert.equal(calls, 1);
+  for (const failure of [() => false, () => { throw new Error("C:\\private\\path"); }]) {
+    answer = failure;
+    const failed = await post(ctx, pageHeaders(ctx));
+    assert.equal(failed.status, 500);
+    assert.deepEqual(await failed.json(), { ok: false, error: "Could not open the manager. Run agent-hub gui." });
+  }
 });
 
 test("POST /restart needs cookie and origin, rejects concurrency, and reports 501/500/409/200", async (t) => {

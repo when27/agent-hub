@@ -21,7 +21,10 @@ const CORNER_R = 8;
 const BAR_OFFSET = 28;
 const BAR_DROP = ROW_GAP - BAR_OFFSET; // from the bar above a helper down to the helper
 const ROUTE_CLEAR = COL_GAP / 2; // the middle of the gap between two nodes
-const ROW_MAX = 6; // more helpers than this wrap into rows
+/** The view to arrange chats and helpers for while the real one is unknown. */
+const DEFAULT_VIEW = Object.freeze({ w: NODE_W * 6 + COL_GAP * 5, h: 960 });
+/** An arrangement stays until another one shows everything this much larger, so growing chats do not jump around. */
+const REARRANGE_GAIN = 1.2;
 
 function lookup(mapOrObj, key) {
   if (!mapOrObj) return undefined;
@@ -336,17 +339,128 @@ export function computeBounds(positions) {
 }
 
 /**
- * The helpers of one node in rows. Every row but the last has an even number of helpers, so the trunk
- * runs down through the gap in the middle to the rows below.
+ * The helpers of one node in at most `count` rows. Every row but the last has an even number of helpers, so the
+ * trunk runs down through the gap in the middle to the rows below.
  */
-export function splitRows(ids) {
-  if (ids.length <= ROW_MAX) return ids.length ? [ids] : [];
-  const perRow = Math.max(ROW_MAX, Math.round(Math.sqrt(ids.length)));
-  const rowCount = Math.ceil(ids.length / perRow);
-  const even = 2 * Math.ceil(ids.length / rowCount / 2);
+export function splitRows(ids, count) {
+  const perRow = count > 1 ? 2 * Math.ceil(ids.length / count / 2) : ids.length;
   const rows = [];
-  for (let at = 0; at < ids.length; at += even) rows.push(ids.slice(at, at + even));
+  for (let at = 0; at < ids.length; at += perRow) rows.push(ids.slice(at, at + perRow));
   return rows;
+}
+
+/** How far the view must zoom out to show this area; 1 when it fits. */
+function zoomOut(w, h, view) {
+  return Math.max(w / view.w, h / view.h, 1);
+}
+
+/**
+ * Of arrangements in order of preference, the first that shows everything largest. The one that is on the screen
+ * now, if any, wins over a slightly larger one.
+ */
+function pickArrangement(options, current) {
+  let best = options[0];
+  for (const option of options) if (option.zoom < best.zoom) best = option;
+  return current && current.zoom <= best.zoom * REARRANGE_GAIN ? current : best;
+}
+
+/** The space a node needs with its helpers below it in rows that suit the view. `spaces` holds the helpers' own. */
+function arrangeHelpers(own, kids, spaces, view, currentRows) {
+  const widthOf = (ids) => ids.reduce((sum, id) => sum + spaces.get(id).left + spaces.get(id).right, 0)
+    + COL_GAP * Math.max(0, ids.length - 1);
+  const options = [];
+  let fits = false;
+  for (let count = 1; count <= Math.max(1, Math.ceil(kids.length / 2)); count += 1) {
+    const split = splitRows(kids, count);
+    if (count > 1 && split.length !== count) continue; // the same rows as a smaller count
+    const space = { left: own.w / 2, right: own.w / 2, h: own.h, rows: [] };
+    split.forEach((ids, index) => {
+      const isLast = index === split.length - 1;
+      const middle = ids.length / 2;
+      const left = isLast ? widthOf(ids) / 2 : widthOf(ids.slice(0, middle)) + COL_GAP / 2;
+      const right = isLast ? left : widthOf(ids.slice(middle)) + COL_GAP / 2;
+      const h = Math.max(...ids.map((id) => spaces.get(id).h));
+      space.rows.push({ ids, left, h });
+      space.left = Math.max(space.left, left);
+      space.right = Math.max(space.right, right);
+      space.h += ROW_GAP + h;
+    });
+    space.zoom = zoomOut(space.left + space.right, space.h, view);
+    options.push(space);
+    fits ||= space.zoom === 1;
+    if (fits && count >= (currentRows ?? 1)) break; // more rows cannot show it larger
+  }
+  return pickArrangement(options, options.find((option) => option.rows.length === currentRows));
+}
+
+/**
+ * The shelves the chats are on now, from the saved number of each, or undefined when there are none or chats changed
+ * their order. A new chat joins the one before it, and a shelf whose chats all closed is left out.
+ */
+function currentShelves(saved) {
+  const first = saved.find((shelf) => shelf !== undefined);
+  if (first === undefined) return undefined;
+  const shelves = [];
+  let previous = first;
+  for (const value of saved) {
+    const shelf = value ?? previous;
+    if (shelf < previous) return undefined;
+    shelves.push(shelves.length === 0 ? 0 : shelves.at(-1) + (shelf > previous ? 1 : 0));
+    previous = shelf;
+  }
+  return shelves;
+}
+
+/**
+ * The centre of every root of every chat on these shelves, and the zoom that shows them all. With `savedX`, a root
+ * stays where it was unless the chat to its left needs the room.
+ */
+function placeChats(blocks, shelves, view, savedX = () => undefined) {
+  const rows = [];
+  const centers = blocks.map(({ roots, spaces, h }, index) => {
+    const row = rows[shelves[index]] ??= { from: Infinity, to: -Infinity, next: null, h: 0 };
+    const xs = roots.map((id) => {
+      const { left, right } = spaces.get(id);
+      const saved = savedX(id);
+      let x = (row.next ?? PADDING) + left;
+      if (Number.isFinite(saved)) x = row.next === null ? saved : Math.max(saved, x);
+      row.from = Math.min(row.from, x - left);
+      row.to = Math.max(row.to, x + right);
+      row.next = x + right + COL_GAP;
+      return x;
+    });
+    row.next += TREE_GAP - COL_GAP;
+    row.h = Math.max(row.h, h);
+    return xs;
+  });
+  const w = Math.max(...rows.map((row) => row.to)) - Math.min(...rows.map((row) => row.from));
+  const h = rows.reduce((sum, row) => sum + row.h, TREE_GAP * (rows.length - 1));
+  return { shelves, centers, zoom: zoomOut(w, h, view) };
+}
+
+/** Which shelf each chat goes on and where. A shelf is a row of chats side by side. */
+function arrangeShelves(blocks, view, currentShelves, savedX) {
+  const fill = (limit) => {
+    let shelf = 0;
+    let used = 0;
+    return blocks.map((block, index) => {
+      if (index > 0 && used + TREE_GAP + block.w > limit) {
+        shelf += 1;
+        used = 0;
+      }
+      used += (used > 0 ? TREE_GAP : 0) + block.w;
+      return shelf;
+    });
+  };
+  // As wide as all chats, then as all but the last, and so on: the widest arrangement that fits comes first.
+  let limit = blocks.reduce((sum, block) => sum + TREE_GAP + block.w, -TREE_GAP);
+  const options = [];
+  for (let last = blocks.length - 1; last >= 0; last -= 1) {
+    options.push(placeChats(blocks, fill(limit), view));
+    limit -= TREE_GAP + blocks[last].w;
+  }
+  const current = currentShelves && placeChats(blocks, currentShelves, view, savedX);
+  return pickArrangement(current ? [...options, current] : options, current);
 }
 
 /**
@@ -433,14 +547,17 @@ export function layoutProcessLane(nodes, {
 }
 
 /**
- * Layout multiple trees side by side, keeping user-placed nodes where the user put them.
- * `anchors` (root id to the x of its centre, from the last layout) keeps every architect in place
- * while its tree grows; a tree only moves right when its neighbour needs the room.
+ * Lay out the chats on shelves that suit `options.view` ({ w, h } of the canvas at normal size), keeping
+ * user-placed nodes where the user put them. `anchors` comes from the last layout and keeps the picture calm: a
+ * node with helpers keeps its number of rows, and a root its shelf and the x of its centre while its tree grows.
+ * A tree only moves right when its neighbour needs the room.
  */
 export function computeLayout(trees, placed = null, sizes = null, anchors = null, options = {}) {
   const positions = new Map();
   const nextAnchors = new Map();
-  let cursorX = null;
+  const givenView = options?.view;
+  const hasView = givenView?.w > 0 && givenView?.h > 0 && Number.isFinite(givenView.w) && Number.isFinite(givenView.h);
+  const view = hasView ? givenView : DEFAULT_VIEW;
   const sourceTrees = Array.isArray(trees) ? trees : [];
   const sessionTrees = [];
   const laneTrees = [];
@@ -449,56 +566,57 @@ export function computeLayout(trees, placed = null, sizes = null, anchors = null
     else sessionTrees.push(tree);
   }
 
+  const blocks = [];
   for (const tree of sessionTrees) {
     const nodes = Array.isArray(tree.nodes) ? tree.nodes : [];
     if (nodes.length === 0) continue;
     const { byId, children } = buildChildrenMap(nodes);
 
-    // Pick roots: explicit rootId first, else any node with no valid parent inside this tree.
-    const roots = [];
-    if (tree.rootId && byId.has(tree.rootId)) roots.push(tree.rootId);
-    for (const node of nodes) {
-      if (node.id === tree.rootId) continue;
-      if (!node.parentId || !byId.has(node.parentId) || node.parentId === node.id) {
-        roots.push(node.id);
-      }
-    }
+    // Roots: the explicit rootId first, then nodes with no valid parent inside this tree, then what only a cycle holds.
+    const isRoot = ({ id, parentId }) => !parentId || !byId.has(parentId) || parentId === id;
+    const candidates = [...nodes.filter(isRoot), ...nodes].map((node) => node.id);
+    if (byId.has(tree.rootId)) candidates.unshift(tree.rootId);
 
     // Space a subtree needs: to the left and right of its node's centre, and downwards.
     const spaces = new Map();
-    const visiting = new Set();
-    const widthOf = (ids) => ids.reduce((sum, id) => sum + spaces.get(id).left + spaces.get(id).right, 0)
-      + COL_GAP * Math.max(0, ids.length - 1);
-
+    const claimed = new Set();
+    const claim = (id) => !claimed.has(id) && Boolean(claimed.add(id)); // every node has one place, also in a cycle
     const measure = (id) => {
-      if (spaces.has(id)) return spaces.get(id);
-      const own = getSize(sizes, id);
-      const space = { left: own.w / 2, right: own.w / 2, h: own.h, rows: [] };
-      if (visiting.has(id)) return space;
-      visiting.add(id);
-      const kids = (children.get(id) ?? []).filter((kid) => !visiting.has(kid));
+      const kids = (children.get(id) ?? []).filter(claim);
       for (const kid of kids) measure(kid);
-      const rows = splitRows(kids);
-      rows.forEach((ids, index) => {
-        const isLast = index === rows.length - 1;
-        const middle = ids.length / 2;
-        const left = isLast ? widthOf(ids) / 2 : widthOf(ids.slice(0, middle)) + COL_GAP / 2;
-        const right = isLast ? left : widthOf(ids.slice(middle)) + COL_GAP / 2;
-        const h = Math.max(...ids.map((kid) => spaces.get(kid).h));
-        space.rows.push({ ids, left, h });
-        space.left = Math.max(space.left, left);
-        space.right = Math.max(space.right, right);
-        space.h += ROW_GAP + h;
-      });
-      visiting.delete(id);
+      const space = arrangeHelpers(getSize(sizes, id), kids, spaces, view, lookup(anchors, id)?.rows);
+      if (space.rows.length > 0) nextAnchors.set(id, { rows: space.rows.length });
       spaces.set(id, space);
-      return space;
     };
+    const roots = [];
+    for (const id of candidates) {
+      if (!claim(id)) continue;
+      roots.push(id);
+      measure(id);
+    }
+    blocks.push({
+      roots,
+      spaces,
+      w: roots.reduce((sum, id) => sum + spaces.get(id).left + spaces.get(id).right, COL_GAP * (roots.length - 1)),
+      h: Math.max(...roots.map((id) => spaces.get(id).h)),
+    });
+  }
 
-    const assigned = new Set();
+  const current = currentShelves(blocks.map(({ roots }) => lookup(anchors, roots[0])?.shelf));
+  const { shelves, centers } = blocks.length > 0
+    ? arrangeShelves(blocks, view, current, (id) => lookup(anchors, id)?.x)
+    : { shelves: [], centers: [] };
+
+  let shelfTop = PADDING;
+  let shelfHeight = 0;
+  blocks.forEach(({ roots, spaces, h }, index) => {
+    if (index > 0 && shelves[index] !== shelves[index - 1]) {
+      shelfTop += shelfHeight + TREE_GAP;
+      shelfHeight = 0;
+    }
+    shelfHeight = Math.max(shelfHeight, h);
+
     const assign = (id, centerX, topY) => {
-      if (assigned.has(id)) return;
-      assigned.add(id);
       const own = getSize(sizes, id);
       const userPos = lookup(placed, id);
       const isPlaced = Number.isFinite(userPos?.x) && Number.isFinite(userPos?.y);
@@ -520,31 +638,19 @@ export function computeLayout(trees, placed = null, sizes = null, anchors = null
       }
     };
 
-    const place = (id) => {
-      const space = measure(id);
-      const anchor = lookup(anchors, id);
-      let centerX = cursorX === null ? PADDING + space.left : cursorX + space.left;
-      if (Number.isFinite(anchor)) centerX = cursorX === null ? anchor : Math.max(anchor, centerX);
-      nextAnchors.set(id, centerX);
-      assign(id, centerX, PADDING);
-      cursorX = centerX + space.right + COL_GAP;
-    };
-    for (const id of roots) place(id);
-    // Any isolated cycle not reached from a root.
-    for (const node of nodes) if (!assigned.has(node.id)) place(node.id);
-
-    cursorX += TREE_GAP - COL_GAP;
-  }
+    roots.forEach((id, place) => {
+      const x = centers[index][place];
+      nextAnchors.set(id, { ...nextAnchors.get(id), x, shelf: shelves[index] });
+      assign(id, x, shelfTop);
+    });
+  });
 
   const sessionBounds = computeBounds(positions);
   const hasSessionNodes = positions.size > 0;
   const lanes = {};
   let laneTop = hasSessionNodes ? sessionBounds.maxY + TREE_GAP : PADDING;
   const laneLeft = hasSessionNodes ? sessionBounds.minX : PADDING;
-  const requestedLaneWidth = Number.isFinite(options?.laneWidth) && options.laneWidth > 0
-    ? options.laneWidth
-    : PROCESS_LANE_DEFAULT_WIDTH;
-  const laneMaxWidth = Math.min(requestedLaneWidth, PROCESS_LANE_MAX_WIDTH);
+  const laneMaxWidth = Math.min(hasView ? view.w : PROCESS_LANE_DEFAULT_WIDTH, PROCESS_LANE_MAX_WIDTH);
   for (const tree of laneTrees) {
     const laneNodes = Array.isArray(tree.nodes) ? tree.nodes : [];
     const laidLane = layoutProcessLane(laneNodes, {

@@ -64,6 +64,9 @@ export function createIcon(name) {
       add("circle", { cx: 10.5, cy: 8, r: 1.4, fill: "currentColor", stroke: "none" });
       add("circle", { cx: 6.5, cy: 11.5, r: 1.4, fill: "currentColor", stroke: "none" });
       break;
+    case "open":
+      add("path", { d: "M6.5 3.5h-3v9h9v-3M9.5 3h3.5v3.5M13 3L7.5 8.5" });
+      break;
     case "help":
       add("circle", { cx: 8, cy: 8, r: 6 });
       add("path", { d: "M6.2 6.2a1.9 1.9 0 1 1 3 1.5c-.7.5-1.2.9-1.2 1.8" });
@@ -184,7 +187,7 @@ export class CanvasController {
     this.laneStateTitle = null;
     this.laneStateMessage = null;
     this.laneStateVisible = false;
-    this.lastLaneWidth = null;
+    this.lastView = undefined;
 
     this.selectedId = null;
     this.following = true; // keep the whole tree in view until the user moves the view
@@ -207,12 +210,12 @@ export class CanvasController {
     this.applyTransform();
     new ResizeObserver(() => {
       if (!this.isViewportVisible()) return;
-      const laneWidth = this.currentLaneWidth();
+      const view = this.currentView();
       const hasLayout = this.positions.size > 0 || Boolean(this.lanes?.[PROCESS_LANE]);
       if (this.needsRemeasure && hasLayout) {
         this.needsRemeasure = false;
         this.layOut();
-      } else if (!this.dragState && hasLayout && laneWidth !== this.lastLaneWidth) {
+      } else if (!this.dragState && hasLayout && (view?.w !== this.lastView?.w || view?.h !== this.lastView?.h)) {
         this.layOut();
       }
       const hasContent = this.nodeMap.size > 0 || Boolean(this.lanes?.[PROCESS_LANE]?.empty);
@@ -575,21 +578,29 @@ export class CanvasController {
     if (shouldFit) this.fit();
   }
 
-  currentLaneWidth() {
-    if (!this.isViewportVisible()) return null;
-    return Math.max(NODE_W, this.viewport.clientWidth - PADDING * 2);
+  /**
+   * The room for nodes at normal size, or undefined while the canvas is hidden. The inspector next to a selected
+   * node does not count, so that a click on a node never rearranges the chats.
+   */
+  currentView() {
+    if (this.selectedId && this.lastView) return this.lastView;
+    if (!this.isViewportVisible()) return undefined;
+    return {
+      w: Math.max(NODE_W, this.viewport.clientWidth - PADDING * 2),
+      h: Math.max(NODE_H, this.viewport.clientHeight - PADDING * 2),
+    };
   }
 
   layOut() {
     if (!this.isViewportVisible()) this.needsRemeasure = true;
-    const laneWidth = this.currentLaneWidth();
-    this.lastLaneWidth = laneWidth;
+    const view = this.currentView();
+    this.lastView = view;
     const laid = computeLayout(
       this.trees,
       this.placed,
       this.sizes,
       this.anchors,
-      laneWidth === null ? undefined : { laneWidth }
+      { view }
     );
     this.positions = laid.positions;
     this.edges = laid.edges;

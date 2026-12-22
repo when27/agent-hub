@@ -18,12 +18,14 @@ import {
   readProjectRoots,
   registerProjectRoot,
   resolveRunDir,
+  submitDebloatReport,
   submitWorkerReport,
 } from "./run.js";
 import {
   BILLBOARD_SLOTS,
   readBillboardContext,
   readBillboardNotes,
+  startPatchCycle,
   submitBillboardNote,
   submitFinalVerdict,
   vaultDirForRun,
@@ -1028,6 +1030,11 @@ test("full run flow: reports, compile, blind billboard vault, verdict and status
     vaultDir,
   });
   assert.equal(verdict.acceptedBlockers, 0);
+  const approved = getRunStatus(root, "run_01", { now: () => 1550 });
+  assert.equal(approved.stage, "debloat");
+  assert.equal(approved.status, "active");
+  assert.deepEqual(approved.debloat, { status: "pending" });
+  submitDebloatReport(root, "run_01", { summary: "Nothing to remove.", now: () => 1580 });
   const status = getRunStatus(root, "run_01", { now: () => 1600 });
   assert.equal(status.stage, "ready_to_push");
   assert.equal(status.status, "completed");
@@ -1040,6 +1047,97 @@ test("full run flow: reports, compile, blind billboard vault, verdict and status
   assert.equal(status.verdict.summary, "Ready to push.");
   assert.equal(status.verdict.approvePush, true);
   assert.deepEqual(STAGES.includes(status.stage), true);
+});
+
+/** A High run whose billboard is complete, ready for the final verdict. */
+async function reviewedHighRun(t) {
+  const root = tempProject(t);
+  const runDir = runDirOf(root);
+  const vaultDir = vaultDirForRun(runDir, tempState(t));
+  initRun(root, {
+    runId: "run_01",
+    preset: "high",
+    taskSpec: "Ship the feature",
+    assignments: [{ workerId: "worker_01", paths: ["src/a"], task: "A" }],
+    now: () => 1000,
+  });
+  submitWorkerReport(root, "run_01", { workerId: "worker_01", filesTouched: ["src/a/index.js"], now: () => 1100 });
+  await compileRun(root, "run_01", { compiledBrief: "Done.", diffText: "diff --git a/x b/x\n+1\n", now: () => 1200 });
+  for (const slot of BILLBOARD_SLOTS) {
+    submitBillboardNote(runDir, { slot, model: slot, summary: "ok", findings: [], now: () => 1300, vaultDir });
+  }
+  const approve = () => submitFinalVerdict(runDir, {
+    summary: "Approved.", decisions: [], approvePush: true, now: () => 1400, vaultDir,
+  });
+  return { root, runDir, approve };
+}
+
+test("an approved High run is cleared for push only by a verified debloat report", async (t) => {
+  const { root, runDir, approve } = await reviewedHighRun(t);
+  const submit = (report) => () => submitDebloatReport(root, "run_01", { now: () => 1500, ...report });
+
+  assert.throws(submit({ summary: "Too early." }), { code: "DEBLOAT_NOT_DUE" });
+  approve();
+  assert.throws(submit({ summary: "  " }), { code: "SUMMARY_REQUIRED" });
+  assert.throws(submit({ summary: "x", filesTouched: "src/a/index.js" }), { code: "INVALID_FILES" });
+  assert.throws(submit({ summary: "x", commands: {} }), { code: "INVALID_COMMANDS" });
+  assert.throws(submit({ summary: "x", filesTouched: ["../outside.js"] }));
+  for (const commands of [[], [{ command: "npm test" }], [{ exitCode: 0 }], [{ command: " ", exitCode: 0 }], [{ command: "lint", exitCode: 0 }, { command: "npm test", exitCode: 1 }]]) {
+    assert.throws(
+      submit({ summary: "Removed a helper.", filesTouched: ["src/a/index.js"], commands }),
+      { code: "DEBLOAT_UNVERIFIED" },
+      JSON.stringify(commands),
+    );
+  }
+  assert.equal(readRun(root).stage, "debloat", "a refused report leaves the run where it was");
+  assert.equal(fs.existsSync(path.join(runDir, "debloat.md")), false);
+
+  submit({
+    summary: "Removed a helper nobody called.",
+    filesTouched: ["src/a/index.js", "src/a/index.js"],
+    commands: [{ command: "npm test", exitCode: 0 }],
+  })();
+  const status = getRunStatus(root, "run_01", { now: () => 1600 });
+  assert.equal(status.stage, "ready_to_push");
+  assert.equal(status.status, "completed");
+  assert.deepEqual(status.debloat, {
+    status: "done",
+    summary: "Removed a helper nobody called.",
+    filesTouched: ["src/a/index.js"],
+    reportPath: "debloat.md",
+    submittedAt: 1500,
+  });
+  const report = fs.readFileSync(path.join(runDir, "debloat.md"), "utf8");
+  assert.match(report, /Removed a helper nobody called\./);
+  assert.match(report, /npm test/);
+  assert.throws(submit({ summary: "Again." }), { code: "DEBLOAT_NOT_DUE" });
+
+  // Another verdict would reopen the run with its debloat report already in place.
+  const before = readRun(root);
+  assert.throws(approve, { code: "RUN_COMPLETED" });
+  assert.deepEqual(readRun(root), before);
+});
+
+test("a patch cycle after the debloat step archives its report and asks for a new one", async (t) => {
+  const { root, runDir, approve } = await reviewedHighRun(t);
+  approve();
+  submitDebloatReport(root, "run_01", { summary: "First pass.", now: () => 1500 });
+  startPatchCycle(runDir, { reason: "Late bug", now: () => 1600 });
+  assert.deepEqual(getRunStatus(root, "run_01", { now: () => 1700 }).debloat, { status: "pending" });
+  assert.equal(fs.existsSync(path.join(runDir, "debloat.md")), false);
+  assert.match(fs.readFileSync(path.join(runDir, "billboard", "cycle_0", "debloat.md"), "utf8"), /First pass\./);
+});
+
+test("a High run saved before the debloat step existed still goes straight to ready_to_push", async (t) => {
+  const { root, runDir, approve } = await reviewedHighRun(t);
+  const { debloat, ...older } = readRun(root);
+  assert.deepEqual(debloat, { status: "pending" });
+  fs.writeFileSync(path.join(runDir, "run.json"), JSON.stringify(older));
+  approve();
+  const status = getRunStatus(root, "run_01", { now: () => 1500 });
+  assert.equal(status.stage, "ready_to_push");
+  assert.equal(status.status, "completed");
+  assert.equal(status.debloat, null);
 });
 
 test("registerProjectRoot records a bounded unique list of the last 20 project roots", (t) => {

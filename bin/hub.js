@@ -9,7 +9,8 @@
 //   node bin/hub.js panel "Review src/locks.js for races" [--agents codex,deepseek] [--cwd <dir>]
 //   node bin/hub.js presets [low|medium|high]
 import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, loadConfig } from "../src/config.js";
-import { HubRefusal, askAgent } from "../src/runner.js";
+import { askWithFallback, unavailableReason } from "../src/read-only-fallback.js";
+import { HubRefusal } from "../src/runner.js";
 import { killAllChildren } from "../src/workers.js";
 import { askPanel, formatPanel } from "../src/panel.js";
 import { formatModelCatalog, listModels } from "../src/models.js";
@@ -249,17 +250,23 @@ if (command === "list") {
   try {
     const { prepareDelegation, publicPreview, formatDelegationPreview } = await import("../src/delegation/prepare.js");
     const { canPromptForApproval, resolveApproval } = await import("../src/delegation/policy.js");
-    const decision = await prepareDelegation(config, agentName, {
-      prompt, skills, cwd, fresh, sessionId, model, effort, alibaba, provider, profile, timeoutSec, readOnly, role,
-      // A real call also finds programs added to the saved Windows PATH after this shell started, as askAgent does.
-    }, dryRun ? undefined : { commandExists });
-    const preview = publicPreview(decision);
+    let decision;
+    try {
+      decision = await prepareDelegation(config, agentName, {
+        prompt, skills, cwd, fresh, sessionId, model, effort, alibaba, provider, profile, timeoutSec, readOnly, role,
+        // A real call also finds programs added to the saved Windows PATH after this shell started, as askAgent does.
+      }, dryRun ? undefined : { commandExists });
+    } catch (error) {
+      // askAgent refuses an agent that cannot be called for the same reason, and a read-only call may have a fallback.
+      if (dryRun || !unavailableReason(error)) throw error;
+    }
+    const preview = decision && publicPreview(decision);
     if (dryRun) {
       console.log(json ? JSON.stringify(preview, null, 2) : formatDelegationPreview(preview));
       if (!preview.ready) process.exitCode = 1;
     } else {
-      let gate;
-      if (decision.policy.decision === "confirm" && canPromptForApproval({
+      let gate = { allowed: true };
+      if (decision?.policy.decision === "confirm" && canPromptForApproval({
         stdinTTY: process.stdin.isTTY === true,
         stdoutTTY: process.stdout.isTTY === true,
         stderrTTY: process.stderr.isTTY === true,
@@ -273,7 +280,7 @@ if (command === "list") {
         } finally {
           rl.close();
         }
-      } else {
+      } else if (decision) {
         gate = resolveApproval({ policy: decision.policy, interactive: false, approved: false });
       }
       if (!gate.allowed) {
@@ -282,7 +289,7 @@ if (command === "list") {
       } else {
         // Started only now, so progress lines never write over the approval question.
         stop = showProgress(() => agentStatus(agentName, activity, { cli: config.agents[agentName]?.provider !== "gemini" }));
-        console.log(await askAgent(config, agentName, {
+        console.log(await askWithFallback(config, agentName, {
           prompt, skills, cwd, fresh, sessionId, model, effort, alibaba, provider, profile, timeoutSec, readOnly, activity, role, origin,
           ...(gate.reasonCode === "approved" ? { approval: { interactive: true, approved: true } } : {}),
         }));

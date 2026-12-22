@@ -259,7 +259,7 @@ test("launchNativeUi passes the startup line on stdin and never on the command l
   });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, "/opt/fake/harness-hub-ui");
-  assert.deepEqual(calls[0].args, [], "the one-time code is not visible in the process list");
+  assert.deepEqual(calls[0].args, ["--window"], "the one-time code is not visible in the process list");
   assert.deepEqual(calls[0].options.stdio, ["pipe", "ignore", "ignore"]);
   assert.equal(calls[0].options.detached, true);
   assert.equal(calls[0].options.windowsHide, false);
@@ -277,7 +277,7 @@ test("launchNativeUi passes the startup line on stdin and never on the command l
   assert.equal(unrefCalled, 1);
   assert.equal(result.child, child);
   assert.equal(result.command, "/opt/fake/harness-hub-ui");
-  assert.deepEqual(result.args, []);
+  assert.deepEqual(result.args, ["--window"]);
   assert.equal(result.pid, 4321);
   assert.equal(typeof handlers.exit, "function");
   assert.equal(typeof handlers.error, "function");
@@ -292,7 +292,7 @@ test("launchNativeUi passes the startup line on stdin and never on the command l
   assert.equal(second.length, 1);
   assert.equal(second[0].options.windowsHide, true, "a fake Windows console window stays hidden in tests");
   assert.equal(second[0].options.detached, false);
-  assert.deepEqual(second[0].args, []);
+  assert.deepEqual(second[0].args, ["--window"]);
 });
 
 test("closeNativeUi accepts missing or incomplete handles", () => {

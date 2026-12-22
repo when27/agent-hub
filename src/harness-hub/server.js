@@ -181,6 +181,7 @@ export function createWindowServer({
   checkUpdateOnLaunch = false,
   onRestart,
   onUpdate,
+  onManager,
   snapshotDebounceMs = 750,
   snapshotTtlMs = SNAPSHOT_TTL_MS,
   processLimit = INVENTORY_LIMIT,
@@ -938,7 +939,7 @@ export function createWindowServer({
       if (tooLarge) return reply(res, 413);
       if (exiting) return json(res, 410, { exiting: true });
       try { if (onShow?.() === true) broadcast({ type: "focus" }); } catch { /* the page still gets 200 */ }
-      return json(res, 200, { ok: true });
+      return json(res, 200, { ok: true, open: pageConnected });
     });
   }
 
@@ -1037,7 +1038,7 @@ export function createWindowServer({
     return [...roots];
   }
 
-  function formatRunForPage(run, root) {
+  function formatRunForPage(run, root, slotLabels) {
     const activeLocks = Array.isArray(run?.locks?.active) ? run.locks.active : [];
     const expiredLocks = Array.isArray(run?.locks?.expired) ? run.locks.expired : [];
     const locks = [
@@ -1056,7 +1057,7 @@ export function createWindowServer({
     ];
     const unlocked = Boolean(run?.billboard?.unlocked);
     const rawSlots = run?.billboard?.slots ?? {};
-    const slots = Object.entries(billboardSlotLabels()).map(([slotKey, label]) => {
+    const slots = slotLabels.map(([slotKey, label]) => {
       const entry = rawSlots[slotKey] ?? {};
       return {
         slot: slotKey,
@@ -1086,6 +1087,7 @@ export function createWindowServer({
         slots,
       },
       verdict: run.verdict ?? null,
+      debloat: run.debloat?.status ?? null, // null for a run from before that step
     };
   }
 
@@ -1093,6 +1095,7 @@ export function createWindowServer({
     if (req.method !== "GET") return reply(res, 403);
     if (!cookieOk(req)) return reply(res, 403);
     syncSettingsFromDisk();
+    const slotLabels = Object.entries(billboardSlotLabels());
     const runs = [];
     const seen = new Set();
     for (const root of collectPipelineRoots()) {
@@ -1102,7 +1105,7 @@ export function createWindowServer({
         const key = `${root}:${run.runId}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        runs.push(formatRunForPage(run, root));
+        runs.push(formatRunForPage(run, root, slotLabels));
       }
     }
     const overrides = Object.fromEntries(
@@ -1374,6 +1377,19 @@ export function createWindowServer({
     });
   }
 
+  /** Opens the manager window, where Agent Hub is set up, updated and repaired. */
+  async function managerRoute(res, req) {
+    if (req.method !== "POST" || !cookieOk(req)) return reply(res, 403);
+    if (req.headers.origin !== `http://127.0.0.1:${server.address()?.port}`) return reply(res, 403);
+    req.resume();
+    if (exiting) return json(res, 410, { exiting: true });
+    if (typeof onManager !== "function") return json(res, 501, { ok: false, error: "The manager is not available." });
+    let opened = false;
+    try { opened = await onManager(); } catch { /* reported below */ }
+    if (!opened) return json(res, 500, { ok: false, error: "Could not open the manager. Run agent-hub gui." });
+    return json(res, 200, { ok: true });
+  }
+
   const server = http.createServer((req, res) => {
     headers(res);
     const port = server.address()?.port;
@@ -1402,6 +1418,7 @@ export function createWindowServer({
       else if (pathname === "/models") pending = modelsRoute(res, req, url);
       else if (pathname === "/update") pending = updateRoute(res, req, url);
       else if (pathname === "/restart") pending = restartRoute(res, req);
+      else if (pathname === "/manager") pending = managerRoute(res, req);
       else pending = reply(res, 404);
     } catch {
       if (!res.headersSent) reply(res, 400);

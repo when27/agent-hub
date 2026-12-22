@@ -567,7 +567,9 @@ async function runFresh(options) {
     const waitJobs = tools.find(tool => tool.name === "wait_jobs").inputSchema.properties;
     assert.equal(waitJobs.wait_sec?.maximum, 5400, "wait_jobs wait_sec maximum");
     const pipeline = tools.find(tool => tool.name === "pipeline").inputSchema.properties;
-    assert.ok(pipeline.action?.enum?.includes("preflight"), "missing pipeline preflight action");
+    for (const action of ["preflight", "submit_debloat"]) {
+      assert.ok(pipeline.action?.enum?.includes(action), "missing pipeline action " + action);
+    }
     for (const key of ["test_writer", "debloater"]) {
       assert.ok(pipeline[key], "missing pipeline field " + key);
     }

@@ -137,7 +137,9 @@ export function launchNativeUi({
   })}\n`;
   // The fake window of a Windows test is a console program, which would flash and take the focus.
   const hidden = testContext && platform === "win32";
-  const child = spawnImpl(command, [], {
+  // Without this the Start menu copy of the program asks the hub for a window instead of showing one.
+  const args = ["--window"];
+  const child = spawnImpl(command, args, {
     detached: !hidden,
     stdio: ["pipe", "ignore", "ignore"],
     windowsHide: hidden,
@@ -150,7 +152,7 @@ export function launchNativeUi({
     child.once("exit", onExit);
     child.once("error", onExit);
   }
-  return { child, command, args: [], pid: child?.pid };
+  return { child, command, args, pid: child?.pid };
 }
 
 /** Stop a native window process tree started by launchNativeUi. */

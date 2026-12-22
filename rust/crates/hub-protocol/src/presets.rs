@@ -32,12 +32,22 @@ pub struct OperationPreset {
     pub roster: Vec<RosterRow>,
 }
 
+/// `DEBLOATER_ROW` of `page/model.js`.
+fn debloater_row() -> RosterRow {
+    RosterRow {
+        role: "Debloater",
+        model: "DeepSeek Alibaba (low, read-only)".to_owned(),
+        count: 1,
+        notes: "Runs after the audit fixes: finds dead code, duplication and slow paths without changing behavior.",
+    }
+}
+
 pub fn operation_preset(id: PresetId) -> OperationPreset {
     match id {
         PresetId::Low => OperationPreset {
             id: PresetId::Low,
             label: "Low",
-            summary: "Small, focused task with up to 2 DeepSeek workers as needed and one auditor.",
+            summary: "Small, focused task with up to 2 DeepSeek workers as needed, one auditor and a final debloat step.",
             workers: 2,
             reader: "Gemini / Helium",
             auditor: "GPT-6.3 Astra",
@@ -70,12 +80,13 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                     count: 1,
                     notes: "Audits the changes before hand-off.",
                 },
+                debloater_row(),
             ],
         },
         PresetId::Medium => OperationPreset {
             id: PresetId::Medium,
             label: "Medium",
-            summary: "Standard feature work with up to 6 DeepSeek workers as needed and an independent audit.",
+            summary: "Standard feature work with up to 6 DeepSeek workers as needed, an independent audit and a final debloat step.",
             workers: 6,
             reader: "Gemini / Helium",
             auditor: "GPT-6.3 Astra",
@@ -108,12 +119,13 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                     count: 1,
                     notes: "Audits the changes before hand-off.",
                 },
+                debloater_row(),
             ],
         },
         PresetId::High => OperationPreset {
             id: PresetId::High,
             label: "High",
-            summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, and an Opus judge.",
+            summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, an Opus judge, and a debloat step before push.",
             workers: 6,
             reader: "Gemini Helium (high)",
             auditor: "Opus 5.5 (xhigh)",
@@ -125,6 +137,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                 "Compile & Diff",
                 "Blind Billboard",
                 "Opus Judge",
+                "Debloat",
                 "Re-Verify & Push",
             ],
             billboard_slots: vec!["GLM-5.4", "Qwen4-Max", "Neon (high)", "Opus 5.5 (xhigh)"],
@@ -165,6 +178,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                     count: 1,
                     notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles.",
                 },
+                debloater_row(),
             ],
         },
     }
@@ -248,7 +262,6 @@ pub fn resolve_preset_roster(preset: Option<PresetId>, settings: &HubSettings) -
     let architect_label = role_label(RoleKey::Architect);
     let orchestrator_label = role_label(RoleKey::Orchestrator);
     let compiler_label = role_label(RoleKey::Compiler);
-    let test_writer_label = role_label(RoleKey::TestWriter);
     let debloater_label = role_label(RoleKey::Debloater);
     let billboard_active = [
         RoleKey::BillboardGlm,
@@ -281,8 +294,6 @@ pub fn resolve_preset_roster(preset: Option<PresetId>, settings: &HubSettings) -
                 Some(&orchestrator_label)
             } else if !compiler_label.is_empty() && row.role == "Compiler / Gate" {
                 Some(&compiler_label)
-            } else if !test_writer_label.is_empty() && row.role == "Test Writer" {
-                Some(&test_writer_label)
             } else if !debloater_label.is_empty() && row.role == "Debloater" {
                 Some(&debloater_label)
             } else if !billboard_label.is_empty() && row.role == "Blind Billboard" {

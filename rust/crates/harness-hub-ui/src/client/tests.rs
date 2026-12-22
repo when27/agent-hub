@@ -1784,6 +1784,7 @@ fn request_route_maps_every_request_to_the_server_route() {
     assert_eq!(request_route(Request::Update), ("POST", "/update"));
     assert_eq!(request_route(Request::Restart), ("POST", "/restart"));
     assert_eq!(request_route(Request::Changelog), ("GET", "/changelog"));
+    assert_eq!(request_route(Request::Manager), ("POST", "/manager"));
 }
 
 #[test]
@@ -1801,6 +1802,7 @@ fn request_timeouts_cover_the_js_server_deadlines() {
         Request::Models(true),
         Request::CheckUpdate,
         Request::Restart,
+        Request::Manager,
     ] {
         assert_eq!(timeouts.for_request(request), ACTION_REQUEST_TIMEOUT);
         assert!(
@@ -1893,6 +1895,39 @@ fn ok_failure_flags_only_false_update_and_restart_answers() {
 }
 
 #[test]
+fn manager_request_enters_the_pool_without_waiting_for_writes() {
+    let (post_sender, _post_rx) = tokio::sync::mpsc::unbounded_channel();
+    let post_tx = PostSender {
+        sender: post_sender,
+        order: Arc::new(WriteOrder::new()),
+    };
+    // A queued write must not delay this request the way restart and update are delayed.
+    post_tx.order.next_seq();
+    let (request_tx, mut request_rx) = tokio::sync::mpsc::channel(8);
+    let (_control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, _events_rx) = std::sync::mpsc::channel();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let sink = EventSink {
+        events: events_tx,
+        wake,
+    };
+    let outcome = handle_command(
+        ClientCommand::Request(Request::Manager),
+        &post_tx,
+        &request_tx,
+        &mut control_rx,
+        &sink,
+    );
+    assert!(matches!(outcome, CommandOutcome::Continue));
+    let queued = request_rx.try_recv().expect("queued manager request");
+    assert_eq!(queued.request, Request::Manager);
+    assert_eq!(
+        queued.after_write, 0,
+        "a manager request must not wait for earlier page writes"
+    );
+}
+
+#[test]
 fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
     let server = FakeServer::start(|request, mut stream| async move {
         match (request.method.as_str(), request.path.as_str()) {
@@ -1939,6 +1974,9 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
                 )
                 .await;
             }
+            ("POST", "/manager") => {
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+            }
             ("GET", "/update") => {
                 send_json_response(&mut stream, "200 OK", r#"{"wrong":"unrefreshed"}"#).await;
             }
@@ -1983,6 +2021,7 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
             Request::Changelog,
             serde_json::json!({ "version": "1.2.3", "markdown": "# Changes" }),
         ),
+        (Request::Manager, serde_json::json!({ "ok": true })),
     ];
     for (request, expected) in cases {
         handle.send(ClientCommand::Request(request));
@@ -2001,7 +2040,7 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
         }
     }
 
-    let requests = wait_for_requests(&server, 9, EVENT_TIMEOUT);
+    let requests = wait_for_requests(&server, 10, EVENT_TIMEOUT);
     let page_requests: Vec<&RecordedRequest> = requests
         .iter()
         .filter(|request| request.path != "/open" && request.path != "/stream")
@@ -2020,6 +2059,7 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
             ("POST", "/update"),
             ("POST", "/restart"),
             ("GET", "/changelog"),
+            ("POST", "/manager"),
         ]
     );
     let host = format!("127.0.0.1:{port}");
@@ -2089,6 +2129,14 @@ fn page_request_errors_use_server_messages_or_plain_sentences() {
                 )
                 .await;
             }
+            ("POST", "/manager") => {
+                send_json_response(
+                    &mut stream,
+                    "501 Not Implemented",
+                    r#"{"ok":false,"error":"The manager is not available."}"#,
+                )
+                .await;
+            }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
     });
@@ -2133,6 +2181,14 @@ fn page_request_errors_use_server_messages_or_plain_sentences() {
         ClientEvent::Response {
             request: Request::Update,
             result: Err("An update or restart is already in progress.".to_string()),
+        }
+    );
+    handle.send(ClientCommand::Request(Request::Manager));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::Manager,
+            result: Err("The manager is not available.".to_string()),
         }
     );
     handle.send(ClientCommand::Request(Request::Models(true)));

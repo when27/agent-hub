@@ -170,7 +170,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     throw new DelegationRefusal("Choose either alibaba or provider/model/profile selectors, not both.");
   }
   let agent = routedAgent(baseAgent, alibaba);
-  if (!agent.enabled) throw new DelegationRefusal(`${agent.title || agentName} is disabled in agents.config.json.`);
+  if (!agent.enabled) throw new DelegationRefusal(`${agent.title || agentName} is disabled in agents.config.json.`, "disabled");
   const api = agent.provider === "gemini";
   const readOnlyCall = api || Boolean(readOnly) || inheritedRO;
   if (allowSelfCall !== undefined && typeof allowSelfCall !== "boolean") {
@@ -258,7 +258,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
         cwd: env.cwd ?? process.cwd(),
       });
   if (!api && !checkCommand(agent.command)) {
-    throw new DelegationRefusal(`"${agent.command}" is not on PATH, so ${agent.title || agentName} cannot be called yet.`);
+    throw new DelegationRefusal(`"${agent.command}" is not on PATH, so ${agent.title || agentName} cannot be called yet.`, "not_installed");
   }
   if (signal?.aborted) throw new DelegationRefusal(`The call to ${agentName} was cancelled before it started.`);
 

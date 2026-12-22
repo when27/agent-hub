@@ -23,9 +23,9 @@ unset. The choice is saved as `preset` in `local/harness-hub.json` (`null` while
 
 | Preset | Roster |
 | --- | --- |
-| `low` | 1 Architect (the user's active harness), up to 2 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), optional Test Writer and Debloater specialists |
-| `medium` | 1 Architect (the user's active harness), up to 6 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), optional Test Writer and Debloater specialists |
-| `high` | Single-branch, multi-model DevOps pipeline with up to 6 workers as needed, a blind billboard, an Opus judge and optional specialists, described below |
+| `low` | 1 Architect (the user's active harness), up to 2 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), then a read-only Debloater; optional Test Writer |
+| `medium` | 1 Architect (the user's active harness), up to 6 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), then a read-only Debloater; optional Test Writer |
+| `high` | Single-branch, multi-model DevOps pipeline with up to 6 workers as needed, a blind billboard, an Opus judge, a debloat step before the push and an optional Test Writer, described below |
 
 No preset is chosen until the user picks one. Leaving `preset` unset keeps the ordinary manual workflow without a
 preset roster. A preset only records the orchestration scale: the architect is still the user's active harness, and it
@@ -38,6 +38,10 @@ starts the readers, workers and auditors the preset describes.
 - **High** runs the single-branch, multi-model DevOps pipeline below. It avoids `git worktree` overhead: all workers
   edit one branch, and non-overlapping folder locks keep them apart.
 
+In every preset the **Debloater** comes last: once the auditor's (in High the final judge's) blocking and major
+findings are fixed, it looks for dead code, duplication and repeated work in the change. It reports; the architect
+applies what is worth it and runs the tests again.
+
 ## Dynamic capacity and specialists
 
 Worker counts are capacity, not a fixed number of agents that must start. A run creates up to `workerLimit` slots;
@@ -48,7 +52,8 @@ The hub reports `workerLimit`, `activeWorkerIds`, `activeWorkerCount` and `unass
 Assignments beyond the limit are refused before the run is written, and `submit_report` for an unassigned slot is
 refused with `WORKER_UNASSIGNED`.
 
-Every preset also carries optional specialist routes for the `test-writer` and `debloater` roles:
+Every preset also carries routes for the `test-writer` and `debloater` roles. The Test Writer is optional; the
+Debloater runs after the auditor:
 
 | Role | Setting key | Default route | Access |
 | --- | --- | --- | --- |
@@ -56,10 +61,10 @@ Every preset also carries optional specialist routes for the `test-writer` and `
 | `debloater` | `presetDebloater` | DeepSeek Alibaba (`alibaba: true`), effort `low` | Marked read-only; call with `read_only: true` unless editing is explicitly intended |
 
 The `test-writer` route follows a `worker` override unless `presetTestWriter` is set separately. The `debloater`
-route uses its own `presetDebloater` override and stays read-only. Specialist routes are optional and are dispatched
-with `ask_<agent>` and `role` (see [Roles and handoffs](agents.md#roles-and-handoffs)); they are not fixed pipeline
-stages. The generated preset guide states the concrete worker route (for example
-`DeepSeek Alibaba [pass alibaba: true, effort high]; up to 6 workers as needed ...`) and a short specialists line.
+route uses its own `presetDebloater` override and stays read-only. Both are dispatched with `ask_<agent>` and `role`
+(see [Roles and handoffs](agents.md#roles-and-handoffs)). The generated preset guide states the concrete worker route
+(for example `DeepSeek Alibaba [pass alibaba: true, effort high]; up to 6 workers as needed ...`) and what runs after
+the audit.
 
 ## Preflight
 
@@ -154,9 +159,10 @@ folders in the same working tree, and a blind billboard reviews the result befor
 | Compiler / Gate | Gemini Helium (`high`) | 1 | Checks worker reports against raw `combined.diff` and test output, then writes `compiled_brief.md` |
 | Blind Billboard | GLM-5.4, Qwen4-Max, Opus 5.5 (`xhigh`), Neon (`high`) | 4 | Read-isolated panel slots |
 | Final Judge | Opus 5.5 (`xhigh`) | 1 | Unlocks the billboard only after all 4 slots lock, reconciles `accept` / `reject` / `defer`, and dispatches blocking patches |
+| Debloater | Alibaba DeepSeek (`low`) | 1 | Read-only pass over the approved change, before the push |
 
-The optional Test Writer and Debloater specialist routes are available in High runs as well; they are dispatched
-through `ask_*` with the matching role rather than being mandatory pipeline stages.
+The optional Test Writer route is available in High runs as well; it is dispatched through `ask_*` with its role
+rather than being a pipeline stage.
 
 ## Execution flow
 
@@ -173,8 +179,15 @@ through `ask_*` with the matching role rather than being mandatory pipeline stag
 5. **Reconcile Verdict & Dispatch Patches.** After all four slots lock (submit their notes), Opus 5.5 (`xhigh`) as
    Final Judge unlocks the billboard, reads every note, reconciles the `accept` / `reject` / `defer` verdicts into
    `billboard/final_verdict.md` and dispatches blocking patches.
-6. **Re-Verify & Push.** Patches are re-verified against the raw diff, tests and reports before pushing. Patching is
-   capped at **2 patch cycles**; after that the run escalates to the user instead of looping.
+6. **Debloat.** A verdict with `approve_push` moves the run to `debloat`. The debloater reviews the approved change,
+   the architect applies what is worth it, and `submit_debloat` records the result in `debloat.md`. When files changed,
+   it needs the checks that ran afterwards, each with its command and exit code 0, because no reviewer sees those
+   edits.
+7. **Re-Verify & Push.** The run is `ready_to_push`. Patches are re-verified against the raw diff, tests and reports
+   before pushing. Patching is capped at **2 patch cycles**; after that the run escalates to the user instead of
+   looping. A completed run takes no new verdict (`RUN_COMPLETED`); start a patch cycle or a new run instead. Runs
+   started before the debloat step existed go from the verdict straight to `ready_to_push`, and Harness Hub leaves that
+   step out.
 
 ## Workspace layout
 
@@ -197,6 +210,7 @@ temporary/run_01/
   billboard/note_neon.md
   billboard/note_opus.md
   billboard/final_verdict.md
+  debloat.md
 ```
 
 - `run.json` holds the run state: current stage, patch cycle, worker status and billboard slot status.
@@ -207,6 +221,7 @@ temporary/run_01/
 - `compiled_brief.md` is the gate's brief built from worker reports, the raw diff and test output.
 - `worker_01` to `worker_06` hold each worker's `report.md` plus its private `scratch/` folder.
 - `billboard/` holds the four slot notes plus the judge's `final_verdict.md`.
+- `debloat.md` says what the debloat step removed, or that nothing needed it.
 
 Agent Hub's own `.gitignore` includes `temporary/`. Add `temporary/` to `.gitignore` in any external target project as well so run artifacts stay local and out of Git; `src/safe-git.js` also excludes `temporary/` and sensitive files when capturing `combined.diff`. While a Blind Billboard is locked (`< 4/4`), notes are sealed in the hub's isolated vault directory outside the project workspace and materialized into `temporary/<runId>/billboard/note_*.md` only once all four slots lock.
 
@@ -244,7 +259,8 @@ Four rules are built into the pipeline server and do not depend on a prompt bein
 | `billboard_context` | Returns the read-only context for one billboard slot |
 | `submit_note` | Records one billboard slot's note |
 | `read_billboard` | Returns all billboard notes after all four slots have locked in; blocked before that |
-| `submit_verdict` | Records the Final Judge's verdict and blocking patch list |
+| `submit_verdict` | Records the Final Judge's verdict and blocking patch list; with `approve_push` the run goes on to `debloat` |
+| `submit_debloat` | Records the debloat step (`summary`, and `files_touched` with passing `commands` when files changed) and clears the push |
 | `start_patch_cycle` | Starts a patch cycle; refused once the 2-cycle cap is reached |
 
 ## Blind billboard panels

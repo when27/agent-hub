@@ -110,7 +110,8 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | Command | What it does |
 | --- | --- |
 | `agent-hub gui` | Open the setup page again |
-| `agent-hub app install` | Add **Agent Hub Manager** to the Windows Start menu, ready to pin to the taskbar |
+| `agent-hub app install` | Add **Harness Hub** to the Windows Start menu, ready to pin to the taskbar |
+| `agent-hub clients update` | Update the installed agent command-line tools |
 | `agent-hub autolaunch on\|off` | Open the manager when an agent app starts (off by default) |
 | `agent-hub doctor` | Check that everything is set up correctly |
 | `agent-hub list` | Show which agents can be called |

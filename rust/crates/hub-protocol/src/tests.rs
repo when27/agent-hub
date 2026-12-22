@@ -117,6 +117,52 @@ fn test_writer_label_follows_a_changed_worker() {
 }
 
 #[test]
+fn presets_add_the_debloater_row_and_stage() {
+    for id in [PresetId::Low, PresetId::Medium, PresetId::High] {
+        let preset = operation_preset(id);
+        let last = preset.roster.last().expect("debloater row");
+        assert_eq!(last.role, "Debloater");
+        assert_eq!(last.model, "DeepSeek Alibaba (low, read-only)");
+        assert_eq!(last.count, 1);
+        assert_eq!(
+            last.notes,
+            "Runs after the audit fixes: finds dead code, duplication and slow paths without changing behavior."
+        );
+    }
+    let stages = operation_preset(PresetId::High).stages;
+    assert_eq!(
+        stages,
+        vec![
+            "Plan & Lock",
+            "Workers (up to 6)",
+            "Compile & Diff",
+            "Blind Billboard",
+            "Opus Judge",
+            "Debloat",
+            "Re-Verify & Push",
+        ]
+    );
+
+    let role = RoleOverride::from_value(&json!({"agent": "qwen", "label": "Qwen Debloater"}))
+        .expect("valid override")
+        .expect("override");
+    let settings = HubSettings {
+        preset_debloater: Some(role),
+        ..Default::default()
+    };
+    for id in [PresetId::Low, PresetId::Medium, PresetId::High] {
+        let rows = resolve_preset_roster(Some(id), &settings);
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.role == "Debloater")
+                .map(|row| row.model.as_str()),
+            Some("Qwen Debloater"),
+            "debloater override for {id:?}"
+        );
+    }
+}
+
+#[test]
 fn fixture_role_labels_match_javascript() {
     let fixture = fixture();
     let entries = fixture["labels"].as_array().expect("labels array");
@@ -1612,90 +1658,90 @@ fn settings_merge_role_overrides_per_java_script_rules() {
 
 #[test]
 fn pipeline_stages_trim_and_lowercase() {
+    use StageState::{Active, Done, Failed, Pending};
+
     assert_eq!(
         resolve_pipeline_stages(Some("  Implement "), Some(" RUNNING ")),
-        [
-            StageState::Done,
-            StageState::Active,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-        ]
+        [Done, Active, Pending, Pending, Pending, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("plan"), Some("active")),
+        [Active, Pending, Pending, Pending, Pending, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("compile"), Some("active")),
+        [Done, Done, Active, Pending, Pending, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("billboard"), Some("active")),
+        [Done, Done, Done, Active, Pending, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("reconcile"), Some("active")),
+        [Done, Done, Done, Done, Active, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("debloat"), Some("active")),
+        [Done, Done, Done, Done, Done, Active, Pending]
     );
     assert_eq!(
         resolve_pipeline_stages(Some("\tVerify_Push\n"), None),
-        [
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Active,
-        ]
+        [Done, Done, Done, Done, Done, Done, Active]
     );
     assert_eq!(
         resolve_pipeline_stages(Some("\u{feff}PLAN\u{feff}"), None),
-        [
-            StageState::Active,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-        ]
+        [Active, Pending, Pending, Pending, Pending, Pending, Pending]
     );
     assert_eq!(
         resolve_pipeline_stages(Some(" Reconcile "), Some(" FAILED ")),
-        [
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Failed,
-            StageState::Pending,
-        ]
+        [Done, Done, Done, Done, Failed, Pending, Pending]
     );
     assert_eq!(
         resolve_pipeline_stages(Some("  ESCALATED "), Some(" Running ")),
-        [
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Failed,
-        ]
+        [Done, Done, Done, Done, Done, Done, Failed]
     );
     assert_eq!(
         resolve_pipeline_stages(None, Some(" Succeeded ")),
-        [StageState::Done; 6]
+        [Done; 7]
     );
     assert_eq!(
         resolve_pipeline_stages(Some("done"), Some("failed")),
-        [StageState::Done; 6]
+        [Done; 7]
+    );
+    for (stage, status) in [
+        (Some("ready_to_push"), Some("completed")),
+        (Some(""), Some("completed")),
+        (Some(""), Some("done")),
+    ] {
+        assert_eq!(
+            resolve_pipeline_stages(stage, status),
+            [Done; 7],
+            "finished {stage:?}/{status:?}"
+        );
+    }
+    assert_eq!(
+        resolve_pipeline_stages(Some("escalated"), Some("escalated")),
+        [Done, Done, Done, Done, Done, Done, Failed]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("implement"), Some("escalated")),
+        [Done, Failed, Pending, Pending, Pending, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(Some("unknown_phase"), Some("active")),
+        [Active, Pending, Pending, Pending, Pending, Pending, Pending]
+    );
+    assert_eq!(
+        resolve_pipeline_stages(None, None),
+        [Active, Pending, Pending, Pending, Pending, Pending, Pending]
     );
     assert_eq!(
         resolve_pipeline_stages(Some("unknown"), Some("error")),
-        [
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Done,
-            StageState::Failed,
-        ]
+        [Done, Done, Done, Done, Done, Done, Failed]
     );
     assert_eq!(
         resolve_pipeline_stages(Some("plan"), Some("timeout")),
-        [
-            StageState::Failed,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-            StageState::Pending,
-        ]
+        [Failed, Pending, Pending, Pending, Pending, Pending, Pending]
     );
 }
 

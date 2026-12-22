@@ -48,11 +48,22 @@ const CLOSE_GRACE_MS = 3000;
 // reused worker (whose environment was fixed when it started) still matches its own lock.
 const WORKER_TOKEN_SECRET = randomUUID();
 
-/** A guard said no before anything ran. `code` is "busy" when only the in-flight cap stood in the way. */
+/**
+ * A guard said no before anything ran. `code` is "busy" when only the in-flight cap stood in the way, and
+ * "disabled", "not_installed" or "self_call" when this agent cannot be called at all.
+ */
 export class HubRefusal extends Error {
   constructor(message, code) {
     super(message);
     if (code) this.code = code;
+  }
+}
+
+/** The agent was started and gave no answer. `wasStopped`: by a timeout or a cancelled call, not by its own error. */
+export class AgentFailure extends Error {
+  constructor(message, { wasStopped = false } = {}) {
+    super(message);
+    this.wasStopped = wasStopped;
   }
 }
 
@@ -191,7 +202,7 @@ export async function askAgent(config, agentName, {
     throw new HubRefusal("Choose either alibaba or provider/model/profile selectors, not both.");
   }
   let agent = routedAgent(baseAgent, alibaba);
-  if (!agent.enabled) throw new HubRefusal(`${agent.title || agentName} is disabled in agents.config.json.`);
+  if (!agent.enabled) throw new HubRefusal(`${agent.title || agentName} is disabled in agents.config.json.`, "disabled");
   const api = agent.provider === "gemini";
   const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
   if (allowSelfCall !== undefined && typeof allowSelfCall !== "boolean") {
@@ -203,7 +214,7 @@ export async function askAgent(config, agentName, {
     if (!readOnlyCall) throw new HubRefusal("Self-delegation is only allowed for read-only calls.");
   }
   if (agentName === caller && allowSelfCall !== true) {
-    throw new HubRefusal(`${agentName} cannot call itself through the hub.`);
+    throw new HubRefusal(`${agentName} cannot call itself through the hub.`, "self_call");
   }
   const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
@@ -261,7 +272,7 @@ export async function askAgent(config, agentName, {
   }
   if (api && sessionId) throw new HubRefusal("Gemini uses automatic in-memory MCP conversations only.");
   if (!api && !commandExists(agent.command)) {
-    throw new HubRefusal(`"${agent.command}" is not on PATH, so ${agent.title || agentName} cannot be called yet.`);
+    throw new HubRefusal(`"${agent.command}" is not on PATH, so ${agent.title || agentName} cannot be called yet.`, "not_installed");
   }
   if (signal?.aborted) throw new HubRefusal(`The call to ${agentName} was cancelled before it started.`);
 
@@ -558,10 +569,17 @@ export async function askAgent(config, agentName, {
   }
 
   if (refusal) throw refusal;
-  if (failure) throw new Error(blind ? `${agentName} blind review failed.` : `${agentName} ${failure?.message ?? failure}`);
-  if (result?.timedOut) throw new Error(blind ? `${agentName} timed out after ${timeoutMs / 1000}s.` : `${agentName} timed out after ${timeoutMs / 1000}s.\n${tail(result.stderr)}`);
+  if (failure) {
+    throw new AgentFailure(blind ? `${agentName} blind review failed.` : `${agentName} ${failure?.message ?? failure}`, {
+      wasStopped: Boolean(failure?.timedOut || failure?.cancelled || signal?.aborted),
+    });
+  }
+  if (result?.timedOut) {
+    const message = `${agentName} timed out after ${timeoutMs / 1000}s.`;
+    throw new AgentFailure(blind ? message : `${message}\n${tail(result.stderr)}`, { wasStopped: true });
+  }
   if (result && result.exitCode !== 0) {
-    throw new Error(blind ? `${agentName} exited with code ${result.exitCode}.` : `${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
+    throw new AgentFailure(blind ? `${agentName} exited with code ${result.exitCode}.` : `${agentName} exited with code ${result.exitCode}.\n${tail(result.stderr) || tail(result.stdout)}`);
   }
   return truncate(reply.text.trim(), config.maxOutputChars);
 }

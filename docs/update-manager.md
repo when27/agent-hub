@@ -30,13 +30,14 @@ Use `--projects "/absolute/path/to/projects"` to set the projects directory, esp
 | `rollback` | Restore the latest saved transaction. Run with `--dry-run` first. |
 | `uninstall` | Remove managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. Use `npm unlink -g agent-hub` separately if you linked the CLI. |
 | `clients` / `clients install <ids>` | List agent CLIs and whether their command was found. Install chosen clients with winget or the vendor script. Not recorded in the update journal. |
+| `clients update [ids]` | Update the installed agent CLIs, or only the named ones, the way each was installed. Use `--dry-run` to see the commands first. |
 | `notifications on` / `notifications off` | Opt in or out of daily checks at full MCP server startup. Notification delivery depends on the OS and desktop session. No automatic installation. |
 | `variant auto\|js\|rust` | Save the [runtime variant](#runtime-variant) for new hub processes. Use `--dry-run` to preview or `--json` for the event list. |
 | `terminal [--projects DIR]` | Open an external terminal window in an existing folder, or in the Agent Hub app folder when `--projects` is omitted. See [Open terminal](#open-terminal). |
-| `app install` / `app remove` | Add or remove the [manager app](#manager-app) for the Start menu and taskbar (Windows). |
+| `app install` / `app remove` | Add or remove the [Harness Hub app](#harness-hub-app) for the Start menu and taskbar (Windows). |
 | `autolaunch on` / `autolaunch off` | [Open the manager when an agent app starts](#open-with-your-agent-apps). Off by default. |
 | `status [--json]` | Report hub runtime, agent availability, active MCP servers, Harness Hub window, Manager GUI presence and in-flight helper slots without changing anything. See [Status commands](#status-commands). |
-| `gui` | Open the local manager: the [manager app](#manager-app) when it is installed, otherwise a browser page. `gui --browser` always uses the browser. |
+| `gui` | Open the local manager: in its own window when the [Harness Hub app](#harness-hub-app) is installed, otherwise a browser page. `gui --browser` always uses the browser. |
 | `gui status [--json]` | Report only Manager GUI presence, from its heartbeat records. See [Status commands](#status-commands). |
 
 Use `--dry-run` for a preview and `--json` for machine-readable reports. A source update preview reports the remote revision and plans against **currently installed** manifests. It does not execute remote code.
@@ -61,21 +62,33 @@ The manager's **Open terminal** section opens a separate terminal window in an e
 
 Agent Hub only starts an allowlisted terminal program, detached, with the validated folder as its working directory: the trusted system Windows PowerShell (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoExit`) on Windows, Terminal.app via `open -a Terminal` on macOS, and the first available of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xfce4-terminal` or `xterm` on Linux (looked up only on absolute `PATH` entries). The folder must exist and be a directory, with a path of at most 1000 characters. There is no command input, shell, PTY or history: Agent Hub opens the terminal and does not run commands in it. A missing folder or unsupported system gives a friendly error.
 
-## Manager app
+## Harness Hub app
 
-On Windows the manager can be an app of its own. Choose **Add to Start menu** in the manager, or run
-`agent-hub app install`. Then open **Agent Hub Manager** from the Start menu, right-click its taskbar button and
-choose **Pin to taskbar**. Starting it again brings the open window to the front.
+On Windows, Harness Hub can be an app of its own. Choose **Add to Start menu** in the manager, or run
+`agent-hub app install`. Then open **Harness Hub** from the Start menu, right-click its taskbar button and choose
+**Pin to taskbar**. Starting it again brings the open window to the front. **Manage Agent Hub** in its sidebar opens
+the manager in a window of its own. When Harness Hub cannot start, for example because its settings need a repair, the
+same Start menu entry opens the manager instead.
 
-The app is a copy of the native window program at `~/.agent-hub/bin/Agent Hub Manager.exe`, with
-`Agent Hub Manager.json` beside it naming the Node.js and the Agent Hub folder it uses. The path never changes, so a
-pin keeps working; updates and repairs renew the copy. With several Agent Hub folders on one computer, the app belongs
-to the one that added it last, and the others open the browser page. It needs the installed [native bundle](#native-bundles). The
-window starts `updater.js gui --app` in the background and closes it again when you close the window; an action that is
-already running finishes first. A program started by hand from a pin has the same rights as you do and nothing more.
+The app is two copies of the native window program in `~/.agent-hub/bin`: `Harness Hub.exe` and
+`Agent Hub Manager.exe`. `Agent Hub Manager.json` beside them names the Node.js and the Agent Hub folder they use. The
+paths never change, so a pin keeps working; updates and repairs renew the copies, and the window that opens with your
+first chat uses the same program, so it shares the pinned taskbar button. With several Agent Hub folders on one
+computer, the app belongs to the one that added it last, and the others open the manager in the browser. It needs the
+installed [native bundle](#native-bundles). With the [runtime variant](#runtime-variant) **JavaScript**, the Start menu
+entry opens the browser window.
 
-`agent-hub app remove` and a full `uninstall` delete the program, its settings file and the Start menu entry. Unpin
-it from the taskbar yourself.
+The manager window starts `updater.js gui --app` in the background and closes it again when you close the window; an
+action that is already running finishes first. A program started by hand from a pin has the same rights as you do and
+nothing more.
+
+Version 0.8.0 added an **Agent Hub Manager** entry instead. The first update or repair replaces it with **Harness Hub**.
+If you pinned the old one, it keeps opening the manager; pin **Harness Hub** yourself. An entry that you deleted from the
+Start menu does not come back. A shortcut named **Harness Hub** that belongs to another program is never replaced or
+removed: `app install` then says that it could not add the entry.
+
+`agent-hub app remove` and a full `uninstall` delete the programs, their settings file and the Start menu entry. Unpin
+the app from the taskbar yourself.
 
 ## Open with your agent apps
 
@@ -138,7 +151,7 @@ After a successful install or update, the manager lists eligible files with thei
 
 To review the list later, select **Clean up old files** or run `agent-hub cleanup` in a terminal. Press Enter to keep the files or type `yes` to remove them. Dry runs, JSON reports and unattended commands only preview cleanup. If the list changes before confirmation, preview it again.
 
-Cleanup covers older private Node runtimes, leftover staging folders, temporary update files and duplicate model backups. The manager keeps referenced runtimes, rollback and recovery data, edited files saved in `local/replaced` and pending `.new` files. Cleanup itself cannot be undone.
+Cleanup covers older private Node runtimes, leftover staging folders, temporary update files, duplicate model backups, and folders in the system's temporary folder that DSH or the hub's own tools left behind and nothing has touched for three days. Those are found by their exact name with its random ending; one that looks like a word or a number is kept. The manager keeps referenced runtimes, rollback and recovery data, edited files saved in `local/replaced` and pending `.new` files. Cleanup itself cannot be undone.
 
 ## Recovery
 
@@ -208,7 +221,7 @@ Everything lives under the home folder, never AppData:
 | `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/`, `run/` |
 | `~/.agent-hub/app/native/<version>/` | Native search addon and window program of that version |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command |
-| `~/.agent-hub/bin/Agent Hub Manager.exe` and `.json` | The [manager app](#manager-app) and its settings, when added (Windows) |
+| `~/.agent-hub/bin/Harness Hub.exe`, `Agent Hub Manager.exe` and `.json` | The [Harness Hub app](#harness-hub-app), its manager and their settings, when added (Windows) |
 | `~/.agent-hub/manager/<id>/` | Manager state and rollback snapshots |
 | `~/.agent-hub/manager/<id>/gui/<pid>-<random>.json` | Manager GUI presence heartbeat (sanitized; removed on clean exit) |
 

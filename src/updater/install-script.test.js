@@ -85,11 +85,8 @@ function windowsTools(t) {
 
 function createBase(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "hub-install-ps-")));
-  t.after(() => {
-    try {
-      fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 });
-    } catch {}
-  });
+  // A program that was just made or run can stay locked for some seconds.
+  t.after(() => fs.promises.rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   return base;
 }
 

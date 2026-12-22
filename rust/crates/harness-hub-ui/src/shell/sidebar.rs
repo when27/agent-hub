@@ -61,6 +61,7 @@ pub struct SidebarAction {
     pub toggle: bool,
     pub view: Option<View>,
     pub update: bool,
+    pub manager: bool,
     pub center_on: Option<String>,
     pub focus_processes: bool,
 }
@@ -117,6 +118,13 @@ pub fn show(
         {
             action.view = Some(view);
         }
+    }
+    if ui
+        .selectable_label(false, if icons { "↗" } else { "Manage Agent Hub" })
+        .on_hover_text("Set up, update and repair Agent Hub in its own window")
+        .clicked()
+    {
+        action.manager = true;
     }
     ui.separator();
     let update = nav.update.filter(|status| status.available);

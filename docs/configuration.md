@@ -39,6 +39,7 @@ Top level:
 | `helperSkills` | `{"edit":["programming-principles"],"read":[]}` | Skills [preloaded](skills.md#skills-for-delegated-helpers) for every CLI helper in that mode, on top of the caller's picks. Not used for the Gemini reader. |
 | `helperTools` | `["hybrid_search","text_search","find_files","get_symbol_source","find_callers"]` | Lookup tools registered on a helper's skills-only connection. Use `"all"` to give helpers all 15 lookup tools again. `get_skills` is always included and is not part of this list. An invalid value is refused before a helper starts; a broken config falls back to this default on the helper server. |
 | `jobs` | `find`, `implement`, `small-edit`, `second-opinion` in this checkout | Helper choices by job when the user names no helper, shown in main-agent instructions, hooks and `list_agents`. Without the setting no table is shown. A named helper wins and the table is advice only. See [Helper jobs](#helper-jobs). |
+| `readOnlyFallback` | absent (off) | Other agents to ask when one cannot answer a read-only call, see [Read-only fallback](#read-only-fallback) |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine. The shipped `agents.config.json` sets `6` to accommodate 6 parallel workers; `3` is the fallback when the setting is omitted |
 | `defaultTimeoutSec` | 600 | Per-call timeout when a call omits `timeout_sec`. MCP `ask_*` and `ask_panel` accept `timeout_sec` up to 5400 seconds |
@@ -142,6 +143,29 @@ the setting again; `AGENT_HUB_SUB_HELPER` only names the agent for a depth-zero 
 every other call. A whitespace-only question is refused without using one of the five calls. See
 [Sub-helper searches](agents.md#sub-helper-searches) for the tool limits.
 
+## Read-only fallback
+
+When an agent cannot answer because its usage limit is reached, its service is overloaded, or it is not signed in,
+installed or enabled, the call normally fails with that reason. `readOnlyFallback` names other agents to ask instead:
+
+```json
+"readOnlyFallback": {
+  "antigravity": [{ "agent": "codex", "effort": "high" }, { "agent": "deepseek", "alibaba": true }]
+}
+```
+
+- It is off until you add it, because every agent has its own provider, plan and costs: your question and the files the
+  agent reads go to that provider too.
+- Each agent has a list of at most three, tried in order. An entry takes `agent` and optionally `model`, `effort`,
+  `alibaba`, `provider` and `profile`, as in the [preset roles](#harness-hub-settings). The first call's own model and
+  effort are not passed on.
+- The answer starts with `[agent-hub fallback]` and names the agent that gave it and why. When nobody can answer, the
+  error names each one tried. The list also ends at the first agent that fails for another reason, such as a time-out.
+- It covers `ask_<agent>` and `agent-hub ask` calls that are read-only. Editing calls never move, because the first
+  agent may have changed files already. Panels, calls that continue a `session_id`, time-outs and other errors do not
+  move either. Each agent gets the full `timeout_sec`.
+- `list_agents` shows the fallbacks, or what is wrong with the setting. A wrong setting is not used.
+
 ## Helper jobs
 
 When the user wants a helper but names none, the main agent can pick by the optional `jobs` table in
@@ -193,7 +217,8 @@ including for `ask_panel` with `blind_billboard: true`. An invalid saved value i
 window's per-role **Reset** and **Reset all** actions clear them to `null`, and `pipeline {"action":"set_preset"}` can
 set or reset them too.
 
-`presetTestWriter` and `presetDebloater` configure the optional specialist routes for every preset. Their defaults
+`presetTestWriter` and `presetDebloater` configure the optional Test Writer and the Debloater that runs after the
+auditor in every preset. Their defaults
 are DeepSeek Alibaba (`alibaba: true`), effort `high` for Test Writer and effort `low` for Debloater; Debloater is
 marked read-only. `test-writer` follows a `presetWorker` override unless `presetTestWriter` is set separately. These
 routes are advisory: an `ask_<agent>` call still uses its explicit `model`, `alibaba` and `effort` arguments, and its

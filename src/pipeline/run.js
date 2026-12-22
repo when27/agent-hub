@@ -28,6 +28,7 @@ export const STAGES = Object.freeze([
   "compile",
   "billboard",
   "reconcile",
+  "debloat",
   "verify_push",
   "ready_to_push",
   "escalated",
@@ -378,6 +379,18 @@ function sanitizeVerdict(verdict) {
   };
 }
 
+function sanitizeDebloat(debloat) {
+  if (!debloat || typeof debloat !== "object" || Array.isArray(debloat)) return null;
+  if (debloat.status !== "done") return { status: "pending" };
+  return {
+    status: "done",
+    summary: typeof debloat.summary === "string" ? debloat.summary : "",
+    filesTouched: Array.isArray(debloat.filesTouched) ? [...debloat.filesTouched] : [],
+    reportPath: debloat.reportPath ?? null,
+    submittedAt: debloat.submittedAt ?? null,
+  };
+}
+
 export function initRun(
   projectRoot,
   { runId, preset, taskSpec, assignments = [], lockTtlMs, now = Date.now } = {},
@@ -506,6 +519,7 @@ export function initRun(
           slots: createPendingSlots(),
         },
         verdict: null,
+        ...(presetDef.id === "high" && { debloat: { status: "pending" } }),
       };
       writeRunJson(runDir, run);
       return getRunStatus(projectRoot, chosenRunId, { now: () => at });
@@ -632,6 +646,63 @@ export function submitWorkerReport(
     run.updatedAt = at;
     writeRunJson(runDir, run);
     return { workerId, reportPath, lockReleased, outOfScopeFiles };
+  });
+}
+
+/**
+ * Record the Debloater's result, the last step of a High run after the approving verdict. It clears the run
+ * for the push. Changed files need checks that passed, because nobody reviewed them after the billboard.
+ */
+export function submitDebloatReport(
+  projectRoot,
+  runId,
+  { summary = "", filesTouched = [], commands = [], now = Date.now } = {},
+) {
+  const runDir = resolveRunDir(projectRoot, runId);
+  const summaryText = String(summary ?? "").trim();
+  if (!summaryText) {
+    throw createError("SUMMARY_REQUIRED", "Say what the debloater removed or simplified, or that nothing needed it.");
+  }
+  if (!Array.isArray(filesTouched)) throw createError("INVALID_FILES", "filesTouched must be an array.");
+  if (!Array.isArray(commands)) throw createError("INVALID_COMMANDS", "commands must be an array.");
+  const files = [...new Set(filesTouched.map(normalizeScopePath))];
+  const hasPassed = check => typeof check?.command === "string" && check.command.trim() !== "" && check.exitCode === 0;
+  if (files.length && (!commands.length || !commands.every(hasPassed))) {
+    throw createError(
+      "DEBLOAT_UNVERIFIED",
+      "The debloat step changed files, so pass the checks that ran afterwards in commands; each needs its command and exitCode 0.",
+    );
+  }
+  return withRunLock(runDir, () => {
+    const run = readRunJson(runDir);
+    if (run.stage !== "debloat") {
+      throw createError(
+        "DEBLOAT_NOT_DUE",
+        `Run ${runId} is at stage "${run.stage}". The debloat step follows a verdict with approve_push.`,
+      );
+    }
+    const at = currentTime(now);
+    const reportPath = "debloat.md";
+    const reportFile = path.join(runDir, reportPath);
+    assertContained(runDir, reportFile);
+    atomicWriteText(reportFile, [
+      "# Debloat Report",
+      "",
+      summaryText,
+      "",
+      "## Files Touched",
+      ...formatListSection(files),
+      "",
+      "## Commands & Exit Codes",
+      ...formatCommands(commands),
+      "",
+    ].join("\n"));
+    run.debloat = { status: "done", summary: summaryText, filesTouched: files, reportPath, submittedAt: at };
+    run.stage = "ready_to_push";
+    run.status = "completed";
+    run.updatedAt = at;
+    writeRunJson(runDir, run);
+    return { runId, stage: run.stage, status: run.status, debloat: sanitizeDebloat(run.debloat) };
   });
 }
 
@@ -852,6 +923,7 @@ export function getRunStatus(projectRoot, runId, { now = Date.now } = {}) {
     compiled: run.compiled ?? null,
     billboard: sanitizeBillboard(run.billboard, patchCycle),
     verdict: sanitizeVerdict(run.verdict),
+    debloat: sanitizeDebloat(run.debloat),
     createdAt: run.createdAt ?? null,
     updatedAt: run.updatedAt ?? null,
     escalatedAt: run.escalatedAt ?? null,

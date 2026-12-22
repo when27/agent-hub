@@ -854,6 +854,19 @@ fn pipeline_runs_choose_active_or_selected_and_show_stage_states() {
             StageState::Active,
             StageState::Pending,
             StageState::Pending,
+            StageState::Pending,
+            StageState::Pending
+        ]
+    );
+    assert_eq!(
+        resolve_run_stages(&json!({ "stage": "debloat", "status": "active" })),
+        [
+            StageState::Done,
+            StageState::Done,
+            StageState::Done,
+            StageState::Done,
+            StageState::Done,
+            StageState::Active,
             StageState::Pending
         ]
     );
@@ -865,17 +878,30 @@ fn pipeline_runs_choose_active_or_selected_and_show_stage_states() {
             StageState::Done,
             StageState::Done,
             StageState::Failed,
+            StageState::Pending,
             StageState::Pending
         ]
     );
     assert_eq!(
         resolve_run_stages(&json!({ "stage": "done" })),
-        [StageState::Done; 6]
+        [StageState::Done; 7]
     );
+    let names = operation_preset(PresetId::High).stages;
+    let shown = |run: Value| shown_run_stages(&run, &names);
+    let (old_stages, old_states) = shown(json!({ "stage": "done", "debloat": null }));
+    assert!(!old_stages.contains(&"Debloat"));
+    assert_eq!((old_stages.len(), old_states.len()), (6, 6));
+    for run in [
+        json!({ "stage": "done", "debloat": "done" }),
+        json!({ "stage": "done" }),
+    ] {
+        assert_eq!(shown(run).0, names);
+    }
     assert_eq!(
         resolve_run_stages(&json!({ "status": "working" })),
         [
             StageState::Active,
+            StageState::Pending,
             StageState::Pending,
             StageState::Pending,
             StageState::Pending,
@@ -944,7 +970,7 @@ fn headless_default_page_shows_cards_roles_roster_and_pipeline_explainer() {
     );
     assert_has(
         &texts,
-        "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, and an Opus judge.",
+        "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, an Opus judge, and a debloat step before push.",
     );
     assert_has(&texts, "Up to 2 workers as needed");
     assert_has(&texts, "Up to 6 workers as needed");
@@ -1241,6 +1267,7 @@ fn headless_pipeline_shows_unlocked_board_and_switches_runs() {
         "Compile & Diff",
         "Blind Billboard",
         "Opus Judge",
+        "Debloat",
         "Re-Verify & Push",
     ] {
         assert_has(&texts, stage);

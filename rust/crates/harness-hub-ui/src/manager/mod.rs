@@ -17,7 +17,11 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const WINDOW_TITLE: &str = "Agent Hub Manager";
+/// Keep equal to `APP_NAME` in `src/updater/app.js`.
+const APP_NAME: &str = "Harness Hub";
+/// Keep equal to `MANAGER_NAME` in `src/updater/app.js`.
+const MANAGER_NAME: &str = "Agent Hub Manager";
+const WINDOW_TITLE: &str = MANAGER_NAME;
 const APP_ID: &str = "agent-hub-manager";
 const WINDOW_SIZE: (f32, f32) = (900.0, 680.0);
 const MIN_SIZE: (f32, f32) = (560.0, 420.0);
@@ -28,6 +32,7 @@ const STOPPED_EARLY: &str = "The manager service stopped before it was ready.";
 pub enum Mode {
     VersionOnly,
     Manager(PathBuf),
+    Launcher(PathBuf),
     HarnessHub,
 }
 
@@ -39,23 +44,33 @@ pub fn choose_mode(args: &[OsString], exe: &Path) -> Mode {
     if args.len() == 2 && args[0].as_os_str() == "--manager" {
         return Mode::Manager(PathBuf::from(args[1].clone()));
     }
+    if args.len() == 1 && args[0].as_os_str() == "--window" {
+        return Mode::HarnessHub;
+    }
     if args.is_empty()
         && let Some(name) = exe.file_name().and_then(|name| name.to_str())
-        && name
-            .get(..WINDOW_TITLE.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(WINDOW_TITLE))
     {
-        let base = match name
-            .len()
-            .checked_sub(4)
-            .and_then(|at| name.split_at_checked(at))
-        {
-            Some((base, end)) if end.eq_ignore_ascii_case(".exe") => base,
-            _ => name,
-        };
-        return Mode::Manager(exe.with_file_name(format!("{base}.json")));
+        if has_name_prefix(name, MANAGER_NAME) {
+            let base = match name
+                .len()
+                .checked_sub(4)
+                .and_then(|at| name.split_at_checked(at))
+            {
+                Some((base, end)) if end.eq_ignore_ascii_case(".exe") => base,
+                _ => name,
+            };
+            return Mode::Manager(exe.with_file_name(format!("{base}.json")));
+        }
+        if has_name_prefix(name, APP_NAME) {
+            return Mode::Launcher(exe.with_file_name(format!("{MANAGER_NAME}.json")));
+        }
     }
     Mode::HarnessHub
+}
+
+fn has_name_prefix(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 enum First {
@@ -180,6 +195,17 @@ pub fn run(settings_file: PathBuf) -> Result<(), String> {
         }
     }
     Err("Could not open the window.".to_string())
+}
+
+/// Ask the hub to open or raise its Harness Hub window. When that fails, open the manager window
+/// instead, where the user can run diagnostics and repair.
+pub fn launch(settings_file: PathBuf) -> Result<(), String> {
+    if let Ok(settings) = process::Settings::load(&settings_file)
+        && process::launch_window(&settings)
+    {
+        return Ok(());
+    }
+    run(settings_file)
 }
 
 fn create_app(

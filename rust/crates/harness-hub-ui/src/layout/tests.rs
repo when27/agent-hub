@@ -28,7 +28,8 @@ struct LayoutCase {
     trees: Vec<LayoutTree>,
     placed: Vec<IdValue<Point>>,
     sizes: Vec<IdValue<Size>>,
-    anchors: Vec<IdValue<f64>>,
+    anchors: Vec<IdValue<Anchor>>,
+    view: Option<Size>,
     expected: ExpectedLayout,
 }
 
@@ -37,7 +38,7 @@ struct ExpectedLayout {
     positions: Vec<IdValue<Rect>>,
     edges: Vec<ExpectedEdge>,
     bounds: Bounds,
-    anchors: Vec<IdValue<f64>>,
+    anchors: Vec<IdValue<Anchor>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +94,7 @@ struct FitBounds {
 #[derive(Debug, Deserialize)]
 struct RowCase {
     count: usize,
+    wanted: usize,
     expected: Vec<usize>,
 }
 
@@ -128,10 +130,10 @@ struct ExpectedProcessLane {
 struct ProcessLayoutCase {
     tree: LayoutTree,
     lane: LayoutLane,
-    lane_width: Option<f64>,
+    view: Option<Size>,
     placed: Vec<IdValue<Point>>,
     sizes: Vec<IdValue<Size>>,
-    anchors: Vec<IdValue<f64>>,
+    anchors: Vec<IdValue<Anchor>>,
     expected: ExpectedProcessLayout,
 }
 
@@ -141,7 +143,7 @@ struct ExpectedProcessLayout {
     positions: Vec<IdValue<Rect>>,
     edges: Vec<ExpectedEdge>,
     bounds: Bounds,
-    anchors: Vec<IdValue<f64>>,
+    anchors: Vec<IdValue<Anchor>>,
     lanes: HashMap<String, LaneLayout>,
     session_bounds: Bounds,
 }
@@ -165,6 +167,32 @@ fn assert_rect_exact(case: usize, field: &str, actual: Rect, expected: Rect) {
     assert_f64_exact("layout", case, &format!("{field}.y"), actual.y, expected.y);
     assert_f64_exact("layout", case, &format!("{field}.w"), actual.w, expected.w);
     assert_f64_exact("layout", case, &format!("{field}.h"), actual.h, expected.h);
+}
+
+fn assert_anchor_exact(case: usize, field: &str, actual: Option<&Anchor>, expected: &Anchor) {
+    let Some(actual) = actual else {
+        panic!("layout case {case}: {field}: missing (expected {expected:?})");
+    };
+    assert_eq!(
+        actual.rows, expected.rows,
+        "layout case {case}: {field}.rows: got {:?}, expected {:?}",
+        actual.rows, expected.rows
+    );
+    assert_eq!(
+        actual.shelf, expected.shelf,
+        "layout case {case}: {field}.shelf: got {:?}, expected {:?}",
+        actual.shelf, expected.shelf
+    );
+    match (actual.x, expected.x) {
+        (Some(actual), Some(expected)) => {
+            assert_f64_exact("layout", case, &format!("{field}.x"), actual, expected);
+        }
+        (actual, expected) => assert_eq!(
+            actual.is_some(),
+            expected.is_some(),
+            "layout case {case}: {field}.x: got {actual:?}, expected {expected:?}"
+        ),
+    }
 }
 
 fn assert_bounds_exact(case: usize, actual: &Bounds, expected: &Bounds) {
@@ -274,12 +302,13 @@ fn fixture_layouts_match() {
             .iter()
             .map(|entry| (entry.id.clone(), entry.value))
             .collect();
-        let anchors: HashMap<String, f64> = case
+        let anchors: HashMap<String, Anchor> = case
             .anchors
             .iter()
             .map(|entry| (entry.id.clone(), entry.value))
             .collect();
-        let actual = compute_layout(&case.trees, &placed, &sizes, &anchors);
+        let actual =
+            compute_layout_with_lane(&case.trees, None, &placed, &sizes, &anchors, case.view);
 
         let actual_positions: Vec<(&str, Rect)> = actual.positions.iter().collect();
         let expected_positions: Vec<(&str, Rect)> = case
@@ -373,13 +402,12 @@ fn fixture_layouts_match() {
         );
         for entry in &case.expected.anchors {
             let field = format!("anchors[{}]", entry.id);
-            match actual.anchors.get(&entry.id) {
-                Some(value) => assert_f64_exact("layout", case_index, &field, *value, entry.value),
-                None => panic!(
-                    "layout case {case_index}: {field}: missing (expected {})",
-                    entry.value
-                ),
-            }
+            assert_anchor_exact(
+                case_index,
+                &field,
+                actual.anchors.get(&entry.id),
+                &entry.value,
+            );
         }
     }
 }
@@ -444,12 +472,12 @@ fn fixture_views_match() {
 fn fixture_rows_match() {
     let fixture: Fixture = serde_json::from_str(FIXTURE).expect("layout fixture");
     for (case_index, case) in fixture.rows.iter().enumerate() {
-        let actual = split_rows(case.count);
+        let actual = split_rows(case.count, case.wanted);
         let expected = &case.expected;
         assert_eq!(
             &actual, expected,
-            "row case {case_index}: rows for count {}: got {:?}, expected {:?}",
-            case.count, actual, expected
+            "row case {case_index}: rows for count {} in {}: got {:?}, expected {:?}",
+            case.count, case.wanted, actual, expected
         );
     }
 }
@@ -485,14 +513,24 @@ fn sample_tree() -> Vec<LayoutTree> {
 fn layout_simple(trees: &[LayoutTree]) -> Layout {
     let placed: HashMap<String, Point> = HashMap::new();
     let sizes: HashMap<String, Size> = HashMap::new();
-    let anchors: HashMap<String, f64> = HashMap::new();
+    let anchors: HashMap<String, Anchor> = HashMap::new();
     compute_layout(trees, &placed, &sizes, &anchors)
 }
 
-fn layout_with_anchors(trees: &[LayoutTree], anchors: &HashMap<String, f64>) -> Layout {
+fn layout_with_anchors(trees: &[LayoutTree], anchors: &HashMap<String, Anchor>) -> Layout {
     let placed: HashMap<String, Point> = HashMap::new();
     let sizes: HashMap<String, Size> = HashMap::new();
     compute_layout(trees, &placed, &sizes, anchors)
+}
+
+fn layout_with_view(
+    trees: &[LayoutTree],
+    anchors: &HashMap<String, Anchor>,
+    view: Option<Size>,
+) -> Layout {
+    let placed: HashMap<String, Point> = HashMap::new();
+    let sizes: HashMap<String, Size> = HashMap::new();
+    compute_layout_with_lane(trees, None, &placed, &sizes, anchors, view)
 }
 
 fn wide_tree(count: usize, extra: Vec<LayoutNode>) -> LayoutTree {
@@ -650,7 +688,7 @@ fn preserves_user_placed_nodes_when_the_tree_grows() {
     let mut placed: HashMap<String, Point> = HashMap::new();
     placed.insert("call:a".to_string(), Point { x: 900.0, y: 400.0 });
     let sizes: HashMap<String, Size> = HashMap::new();
-    let anchors: HashMap<String, f64> = HashMap::new();
+    let anchors: HashMap<String, Anchor> = HashMap::new();
     let first = compute_layout(&trees, &placed, &sizes, &anchors);
     assert_eq!(
         first.positions.get("call:a").map(|rect| rect.x),
@@ -741,14 +779,21 @@ fn routes_edges_around_both_nodes_when_a_helper_is_dragged_beside_or_above() {
 
 #[test]
 fn wraps_many_helpers_into_rows_that_keep_the_trunk_free() {
-    assert_eq!(split_rows(0), Vec::<usize>::new());
-    assert_eq!(split_rows(6), vec![6]);
-    assert_eq!(split_rows(7), vec![4, 3]);
+    assert_eq!(split_rows(0, 1), Vec::<usize>::new());
+    assert_eq!(split_rows(6, 1), vec![6]);
+    assert_eq!(split_rows(7, 2), vec![4, 3]);
     for count in [7usize, 8, 13, 30, 80] {
-        let rows = split_rows(count);
-        assert_eq!(rows.iter().sum::<usize>(), count);
-        let (_, rest) = rows.split_last().expect("at least one row");
-        assert!(rest.iter().all(|length| length % 2 == 0), "{count}");
+        for wanted in [1usize, 2, 3, count] {
+            let rows = split_rows(count, wanted);
+            assert_eq!(rows.iter().sum::<usize>(), count, "{count} in {wanted}");
+            assert!(rows.iter().all(|&length| length > 0), "{count} in {wanted}");
+            assert!(rows.len() <= wanted, "{count} in {wanted}");
+            let (_, rest) = rows.split_last().expect("at least one row");
+            assert!(
+                rest.iter().all(|length| length % 2 == 0),
+                "{count} in {wanted}"
+            );
+        }
         let extra = vec![
             LayoutNode {
                 id: "n1".to_string(),
@@ -786,7 +831,7 @@ fn leads_the_line_to_a_dragged_helper_around_the_nodes_in_between() {
         },
     );
     let sizes: HashMap<String, Size> = HashMap::new();
-    let anchors: HashMap<String, f64> = HashMap::new();
+    let anchors: HashMap<String, Anchor> = HashMap::new();
     let laid = compute_layout(&trees, &placed, &sizes, &anchors);
     assert_clear(&laid);
     assert_eq!(
@@ -822,6 +867,319 @@ fn keeps_the_architects_in_place_while_a_tree_grows() {
     let wider_r2 = wider.positions.get("r2").expect("r2 wider");
     assert!(wider_r2.x > before_r2.x, "a neighbour makes room");
     assert_apart(&wider.positions);
+}
+
+fn rows_of(layout: &Layout, count: usize) -> Vec<usize> {
+    let tops: Vec<f64> = (0..count)
+        .map(|index| {
+            layout
+                .positions
+                .get(&format!("h{index}"))
+                .expect("helper position")
+                .y
+        })
+        .collect();
+    let mut distinct: Vec<f64> = Vec::new();
+    for &top in &tops {
+        if !distinct.contains(&top) {
+            distinct.push(top);
+        }
+    }
+    distinct
+        .iter()
+        .map(|&top| tops.iter().filter(|&&y| y == top).count())
+        .collect()
+}
+
+fn chats(sizes: &[usize]) -> Vec<LayoutTree> {
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(tree_index, &helpers)| {
+            let root_id = format!("t{tree_index}");
+            let mut nodes = vec![LayoutNode {
+                id: root_id.clone(),
+                parent_id: None,
+                running: true,
+            }];
+            for helper in 0..helpers {
+                nodes.push(LayoutNode {
+                    id: format!("t{tree_index}h{helper}"),
+                    parent_id: Some(root_id.clone()),
+                    running: true,
+                });
+            }
+            LayoutTree { root_id, nodes }
+        })
+        .collect()
+}
+
+fn shelves_of(layout: &Layout, trees: &[LayoutTree]) -> Vec<f64> {
+    trees
+        .iter()
+        .map(|tree| {
+            layout
+                .positions
+                .get(&tree.root_id)
+                .expect("root position")
+                .y
+        })
+        .collect()
+}
+
+fn distinct_count(values: &[f64]) -> usize {
+    let mut distinct: Vec<f64> = Vec::new();
+    for &value in values {
+        if !distinct.contains(&value) {
+            distinct.push(value);
+        }
+    }
+    distinct.len()
+}
+
+fn anchor_shelves(layout: &Layout, ids: &[&str]) -> Vec<Option<usize>> {
+    assert_eq!(
+        layout.anchors.len(),
+        ids.len(),
+        "anchors for every chat only"
+    );
+    ids.iter()
+        .map(|id| layout.anchors.get(*id).and_then(|anchor| anchor.shelf))
+        .collect()
+}
+
+fn layout_in_view(trees: &[LayoutTree], view: Size) -> Layout {
+    layout_with_view(trees, &HashMap::new(), Some(view))
+}
+
+#[test]
+fn gives_helpers_as_many_rows_as_the_window_needs_to_show_them_largest() {
+    let rows_in = |count: usize, w: f64, h: f64| {
+        rows_of(
+            &layout_in_view(&wide(count, Vec::new()), Size { w, h }),
+            count,
+        )
+    };
+    assert_eq!(rows_in(6, 1700.0, 900.0), vec![6], "one row when it fits");
+    assert_eq!(
+        rows_in(6, 820.0, 900.0),
+        vec![2, 2, 2],
+        "a narrow window gets narrow rows"
+    );
+    assert_eq!(
+        rows_in(8, 2300.0, 500.0),
+        vec![8],
+        "a wide, low window keeps one row"
+    );
+    assert_eq!(rows_in(8, 1200.0, 900.0), vec![4, 4]);
+    assert_eq!(
+        rows_in(2, 300.0, 900.0),
+        vec![2],
+        "a pair is never split, so its trunk stays free"
+    );
+}
+
+#[test]
+fn puts_chats_on_shelves_when_one_row_of_them_would_be_too_wide_for_the_window() {
+    let trees = chats(&[2, 0, 3, 1]);
+    let wide_view = layout_in_view(
+        &trees,
+        Size {
+            w: 5000.0,
+            h: 900.0,
+        },
+    );
+    assert_eq!(distinct_count(&shelves_of(&wide_view, &trees)), 1);
+    let narrow = layout_in_view(
+        &trees,
+        Size {
+            w: 1000.0,
+            h: 1200.0,
+        },
+    );
+    let tops = shelves_of(&narrow, &trees);
+    assert!(distinct_count(&tops) > 1);
+    let mut sorted = tops.clone();
+    sorted.sort_by(f64::total_cmp);
+    assert_eq!(tops, sorted, "chats keep their order");
+    assert_apart(&narrow.positions);
+    assert_clear(&narrow);
+    assert!(narrow.bounds.w < wide_view.bounds.w);
+}
+
+#[test]
+fn keeps_the_arrangement_while_the_window_or_a_chat_changes_a_little() {
+    let trees = chats(&[1, 1, 1]);
+    let first = layout_in_view(
+        &trees,
+        Size {
+            w: 1010.0,
+            h: 1200.0,
+        },
+    );
+    assert_eq!(distinct_count(&shelves_of(&first, &trees)), 1);
+    let nudged = layout_with_view(
+        &trees,
+        &first.anchors,
+        Some(Size {
+            w: 900.0,
+            h: 1200.0,
+        }),
+    );
+    assert_eq!(
+        nudged.positions, first.positions,
+        "a slightly narrower window moves nothing"
+    );
+    let fresh = layout_in_view(
+        &trees,
+        Size {
+            w: 900.0,
+            h: 1200.0,
+        },
+    );
+    assert!(
+        distinct_count(&shelves_of(&fresh, &trees)) > 1,
+        "without a picture to keep it would use shelves"
+    );
+    let half = layout_with_view(
+        &trees,
+        &first.anchors,
+        Some(Size {
+            w: 560.0,
+            h: 1200.0,
+        }),
+    );
+    assert!(
+        distinct_count(&shelves_of(&half, &trees)) > 1,
+        "a much narrower one does"
+    );
+    assert_apart(&half.positions);
+
+    let rows = layout_in_view(
+        &wide(6, Vec::new()),
+        Size {
+            w: 1700.0,
+            h: 900.0,
+        },
+    );
+    let kept_rows = layout_with_view(
+        &wide(6, Vec::new()),
+        &rows.anchors,
+        Some(Size {
+            w: 1500.0,
+            h: 900.0,
+        }),
+    );
+    assert_eq!(rows_of(&kept_rows, 6), vec![6]);
+    let narrow_rows = layout_with_view(
+        &wide(6, Vec::new()),
+        &rows.anchors,
+        Some(Size { w: 800.0, h: 900.0 }),
+    );
+    assert_eq!(rows_of(&narrow_rows, 6), vec![2, 2, 2]);
+}
+
+#[test]
+fn lets_a_new_chat_join_the_last_shelf_and_closes_the_gap_a_finished_shelf_leaves() {
+    let view = Size {
+        w: 700.0,
+        h: 1200.0,
+    };
+    let trees = chats(&[1, 1, 1, 1]);
+    let before = layout_in_view(&trees[..3], view);
+    assert_eq!(
+        anchor_shelves(&before, &["t0", "t1", "t2"]),
+        vec![Some(0), Some(0), Some(1)]
+    );
+    let joined = layout_with_view(&trees, &before.anchors, Some(view));
+    assert_eq!(
+        anchor_shelves(&joined, &["t0", "t1", "t2", "t3"]),
+        vec![Some(0), Some(0), Some(1), Some(1)]
+    );
+    for (id, rect) in before.positions.iter() {
+        assert_eq!(joined.positions.get(id), Some(rect), "{id} stays");
+    }
+    let closed = layout_with_view(&trees[2..], &joined.anchors, Some(view));
+    assert_eq!(
+        anchor_shelves(&closed, &["t2", "t3"]),
+        vec![Some(0), Some(0)]
+    );
+    assert_eq!(
+        closed.positions.get("t2").map(|rect| rect.y),
+        before.positions.get("t0").map(|rect| rect.y),
+        "the rest moves up"
+    );
+}
+
+#[test]
+fn never_overlaps_crosses_a_node_or_shows_less_than_one_long_row() {
+    let mut seed = 7.0f64;
+    let mut random = || {
+        seed = (seed * 1_103_515_245.0 + 12_345.0) % 2_147_483_648.0;
+        seed / 2_147_483_648.0
+    };
+    let zoom = |layout: &Layout, view: Size| {
+        js_max(
+            js_max(layout.bounds.w / view.w, layout.bounds.h / view.h),
+            1.0,
+        )
+    };
+    for round in 0..60 {
+        let chat_count = 1 + (random() * 6.0).floor() as usize;
+        let sizes: Vec<usize> = (0..chat_count)
+            .map(|_| (random() * 9.0).floor() as usize)
+            .collect();
+        let mut trees = chats(&sizes);
+        for tree in &mut trees {
+            let first_helper_id = tree.nodes.get(1).map(|node| node.id.clone());
+            for node in tree.nodes.iter_mut().skip(2) {
+                if random() < 0.3
+                    && let Some(parent_id) = &first_helper_id
+                {
+                    node.parent_id = Some(parent_id.clone());
+                }
+            }
+        }
+        let view = Size {
+            w: 300.0 + random() * 2500.0,
+            h: 250.0 + random() * 1300.0,
+        };
+        let laid = layout_in_view(&trees, view);
+        assert_apart(&laid.positions);
+        assert_clear(&laid);
+        let flat = layout_in_view(&trees, Size { w: 1e6, h: 250.0 });
+        assert!(
+            zoom(&laid, view) <= zoom(&flat, view) + 0.01,
+            "round {round}"
+        );
+    }
+}
+
+#[test]
+fn ignores_a_view_that_is_no_size() {
+    let usual = layout_simple(&wide(9, Vec::new()));
+    let cases = [
+        None,
+        Some(Size {
+            w: f64::NAN,
+            h: 500.0,
+        }),
+        Some(Size { w: 0.0, h: 500.0 }),
+        Some(Size {
+            w: 500.0,
+            h: f64::INFINITY,
+        }),
+        Some(Size { w: -1.0, h: -1.0 }),
+        Some(Size { w: 0.0, h: 0.0 }),
+        Some(Size {
+            w: f64::NAN,
+            h: f64::NAN,
+        }),
+    ];
+    for view in cases {
+        let laid = layout_with_view(&wide(9, Vec::new()), &HashMap::new(), view);
+        assert_eq!(laid.positions, usual.positions, "view {view:?}");
+    }
 }
 
 #[test]
@@ -1820,6 +2178,9 @@ fn duplicate_node_ids_do_not_panic_or_loop() {
     }];
     let laid = layout_simple(&trees);
     assert_eq!(laid.positions.len(), 3);
+    for (_, rect) in laid.positions.iter() {
+        assert_eq!(rect.x, PADDING, "each node has one place");
+    }
     assert!(laid.positions.get("r").is_some());
     assert!(laid.positions.get("a").is_some());
     assert!(laid.positions.get("b").is_some());
@@ -1912,7 +2273,10 @@ fn process_lane_max_width_caps_rows_at_six_cards_and_honors_narrow_viewports() {
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
-        Some(5000.0),
+        Some(Size {
+            w: 5000.0,
+            h: 1400.0,
+        }),
     );
     let lane = capped.lanes.get(PROCESS_LANE).expect("process lane");
     assert_eq!(lane.w, PROCESS_LANE_MAX_WIDTH);
@@ -1926,7 +2290,7 @@ fn process_lane_max_width_caps_rows_at_six_cards_and_honors_narrow_viewports() {
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
-        Some(888.0),
+        Some(Size { w: 888.0, h: 600.0 }),
     );
     let lane = three.lanes.get(PROCESS_LANE).expect("process lane");
     assert_eq!(lane.w, NODE_W * 3.0 + COL_GAP * 2.0);
@@ -2312,7 +2676,7 @@ fn fixture_process_layouts_match_javascript() {
             .iter()
             .map(|entry| (entry.id.clone(), entry.value))
             .collect();
-        let anchors: HashMap<String, f64> = case
+        let anchors: HashMap<String, Anchor> = case
             .anchors
             .iter()
             .map(|entry| (entry.id.clone(), entry.value))
@@ -2323,7 +2687,7 @@ fn fixture_process_layouts_match_javascript() {
             &placed,
             &sizes,
             &anchors,
-            case.lane_width,
+            case.view,
         );
         assert_bounds_exact(case_index, &actual.bounds, &case.expected.bounds);
         assert_bounds_exact(
@@ -2375,11 +2739,12 @@ fn fixture_process_layouts_match_javascript() {
             "process layout case {case_index}: anchor count"
         );
         for entry in &case.expected.anchors {
-            assert_eq!(
+            let field = format!("anchors[{}]", entry.id);
+            assert_anchor_exact(
+                case_index,
+                &field,
                 actual.anchors.get(&entry.id),
-                Some(&entry.value),
-                "process layout case {case_index}: anchor {}",
-                entry.id
+                &entry.value,
             );
         }
     }
@@ -2435,7 +2800,7 @@ fn fit_min_scale_projects_the_whole_64_card_lane_on_800x600_while_manual_zoom_ke
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
-        Some(704.0),
+        Some(Size { w: 704.0, h: 600.0 }),
     );
     let narrow_lane = narrow.lanes.get(PROCESS_LANE).expect("narrow lane");
     assert_eq!(narrow_lane.rows, 32);

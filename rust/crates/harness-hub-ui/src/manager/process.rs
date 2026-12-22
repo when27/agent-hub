@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 
 pub(crate) const MAX_SETTINGS_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_LINE_BYTES: usize = 8 * 1024;
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(45);
+const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settings {
@@ -164,23 +167,29 @@ pub(crate) struct ProcessHandle {
     _child: Child,
 }
 
-pub(crate) fn spawn(
-    settings: &Settings,
-    wake: Arc<dyn Fn() + Send + Sync>,
-) -> Result<ProcessHandle, String> {
+/// The shared Node command setup: the hub folder as working directory, no stderr output, and on
+/// Windows no console window.
+fn node_command(settings: &Settings) -> Command {
     let mut command = Command::new(&settings.node);
-    command
-        .arg(settings.root.join("bin").join("updater.js"))
-        .args(["gui", "--app"])
-        .current_dir(&settings.root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.current_dir(&settings.root).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
+    command
+}
+
+pub(crate) fn spawn(
+    settings: &Settings,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Result<ProcessHandle, String> {
+    let mut command = node_command(settings);
+    command
+        .arg(settings.root.join("bin").join("updater.js"))
+        .args(["gui", "--app"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
     let failed = || "Could not start the manager service.".to_string();
     let mut child = command.spawn().map_err(|_| failed())?;
     let stdout = child.stdout.take().ok_or_else(failed)?;
@@ -193,6 +202,43 @@ pub(crate) fn spawn(
         events,
         _child: child,
     })
+}
+
+/// Ask the hub to open or raise its Harness Hub window. True only when the helper exited cleanly
+/// within the deadline; a slow child is left running.
+pub(crate) fn launch_window(settings: &Settings) -> bool {
+    let mut command = node_command(settings);
+    command
+        .arg(settings.root.join("bin").join("harness-hub.js"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let deadline = Instant::now() + LAUNCH_TIMEOUT;
+    wait_until(deadline, LAUNCH_POLL_INTERVAL, || match child.try_wait() {
+        Ok(Some(status)) => Some(status.success()),
+        Ok(None) => None,
+        Err(_) => Some(false),
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn wait_until<T>(
+    deadline: Instant,
+    poll_interval: Duration,
+    mut poll: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    loop {
+        if let Some(value) = poll() {
+            return Some(value);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        std::thread::sleep(poll_interval.min(remaining));
+    }
 }
 
 fn read_lines(

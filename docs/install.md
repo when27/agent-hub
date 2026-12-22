@@ -97,7 +97,7 @@ Everything is under your home folder, never AppData, because packaged desktop ap
 | `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/` and `run/` |
 | `~/.agent-hub/app/native/<version>/` | Native search addon and Harness Hub window program for your system, downloaded from the same release (about 9 MB on Windows x64) and SHA-256 checked. Without them Agent Hub uses JavaScript search and the browser window |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command; run `~/.agent-hub/bin/agent-hub doctor` |
-| `~/.agent-hub/bin/Agent Hub Manager.exe` | The [manager app](update-manager.md#manager-app), if you add it (Windows) |
+| `~/.agent-hub/bin/Harness Hub.exe`, `Agent Hub Manager.exe` | The [Harness Hub app](update-manager.md#harness-hub-app) and the manager it opens, if you add it (Windows) |
 | `~/.agent-hub/manager/<id>/` | Update manager state and snapshots |
 
 ## Offline or custom Node.js

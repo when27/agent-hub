@@ -253,12 +253,13 @@ when a check fails.
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
+| `src/read-only-fallback.js` | Optional `readOnlyFallback`: asking another agent when one cannot answer a read-only call |
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js` | Turning hook events into chat reports |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
 | `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), per-instance AI process inventory (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (session trees plus the AI process lane built by `getCanvasTrees`, `buildProcessLane` and `buildProcessNode`, wrapped by `layoutProcessLane`, with the read-only process Inspector) |
-| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, and the manager app in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
+| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
@@ -268,7 +269,7 @@ when a check fails.
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |
 | `src/runtime-mode.js` | Saved `auto` / `js` / `rust` runtime variant and its state-file location |
-| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI, allowlisted external terminal launcher (`terminal.js`), Harness Hub GitHub release check (`release-check.js`), Manager GUI presence heartbeats (`presence.js`), observational hub/GUI status (`status.js`), shared runtime-variant status (`runtime-status.js`), the Windows manager app and its Start menu entry (`app.js`), the Node side of its window (`app-server.js`), opening the manager with an agent app (`autolaunch.js`) |
+| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI, allowlisted external terminal launcher (`terminal.js`), Harness Hub GitHub release check (`release-check.js`), Manager GUI presence heartbeats (`presence.js`), observational hub/GUI status (`status.js`), shared runtime-variant status (`runtime-status.js`), the Harness Hub app for Windows with its Start menu entry (`app.js`), the Node side of the manager window (`app-server.js`), extra `doctor` checks (`checks.js`), opening the manager with an agent app (`autolaunch.js`) |
 | `src/updater/native-bundle.js`, `src/updater/tar.js`, `src/updater/components/native/` | Reading the pinned bundle, checking, trying out and installing the native files; a strict reader and writer for flat tar files; the installer component |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
@@ -313,8 +314,9 @@ when a check fails.
   Status commands and presence: `src/updater/status.test.js`. Delegation dry-run, policy and CLI:
   `src/delegation/prepare.test.js`, `src/delegation/policy.test.js`, `src/delegation/cli.test.js`. Observed tool
   statistics: `src/metrics/tool-counter.test.js`, `src/metrics/report.test.js`. Runtime variant, terminal and
-  manager GUI: `src/updater/runtime-mode.test.js`, `src/updater/terminal.test.js`, `src/updater/gui-runtime.test.js`; manager app and
-  opening it with an agent app: `src/updater/app.test.js`. AI process
+  manager GUI: `src/updater/runtime-mode.test.js`, `src/updater/terminal.test.js`, `src/updater/gui-runtime.test.js`; Harness Hub app
+  and opening the manager with an agent app: `src/updater/app.test.js`. Read-only fallback:
+  `src/read-only-fallback.test.js`. AI process
   inventory and restart recovery: `src/harness-hub/process-inventory.test.js`, `src/harness-hub/snapshot.test.js`,
   `src/harness-hub/restart-recovery.test.js`, `src/harness-hub/sessions.test.js`, `src/harness-hub/server.test.js`
   and `src/harness-hub/page/model.test.js`; process lane layout and card/filter/search behavior:

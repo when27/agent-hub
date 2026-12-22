@@ -93,6 +93,7 @@ const dom = {
   navPresets: document.getElementById("nav-presets"),
   navChangelog: document.getElementById("nav-changelog"),
   navSettings: document.getElementById("nav-settings"),
+  openManager: document.getElementById("open-manager"),
   sidebarChats: document.getElementById("sidebar-chats"),
   openHarnesses: document.getElementById("open-harnesses"),
   aiProcesses: document.getElementById("ai-processes"),
@@ -150,6 +151,7 @@ dom.navCanvas.querySelector(".icon-slot").appendChild(createIcon("canvas"));
 dom.navPresets.querySelector(".icon-slot").appendChild(createIcon("presets"));
 dom.navChangelog.querySelector(".icon-slot").appendChild(createIcon("changelog"));
 dom.navSettings.querySelector(".icon-slot").appendChild(createIcon("settings"));
+dom.openManager.querySelector(".icon-slot").appendChild(createIcon("open"));
 dom.zoomOutBtn.appendChild(createIcon("minus"));
 dom.zoomInBtn.appendChild(createIcon("plus"));
 dom.emptyIcon.appendChild(createIcon("empty"));
@@ -370,6 +372,16 @@ async function checkForUpdates(force = false) {
     renderSidebarUpdateButton();
     if (activeView === "settings") renderSettingsIfActive(false);
   }
+}
+
+async function openManager() {
+  const label = dom.openManager.querySelector(".sidebar-text");
+  dom.openManager.disabled = true;
+  let ok = false;
+  try { ok = (await fetch("/manager", { method: "POST" })).ok; } catch { /* shown below */ }
+  dom.openManager.disabled = false;
+  label.textContent = ok ? "Manage Agent Hub" : "Manager did not open";
+  dom.liveRegion.textContent = ok ? "The manager opens in its own window." : "Could not open the manager. Run agent-hub gui.";
 }
 
 async function restartHarnessHub() {
@@ -1134,6 +1146,7 @@ dom.navCanvas.addEventListener("click", () => setView("canvas"));
 dom.navPresets.addEventListener("click", () => setView("presets"));
 dom.navChangelog.addEventListener("click", () => setView("changelog"));
 dom.navSettings.addEventListener("click", () => setView("settings"));
+dom.openManager.addEventListener("click", openManager);
 dom.sidebarUpdateBtn.addEventListener("click", () => {
   void runUpdateAndRestart();
 });

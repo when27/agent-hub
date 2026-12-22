@@ -1,23 +1,37 @@
-// The Agent Hub Manager app on Windows: a copy of the native window program at a fixed path plus a Start
-// menu entry, so it can be pinned to the taskbar and still work after an update. Next to the copy lies a small
-// settings file that says which Node and which hub folder the window uses.
+// The Harness Hub app on Windows: a copy of the native window program at a fixed path plus a Start menu entry, so
+// it can be pinned to the taskbar and still work after an update. The manager is a second copy, because the
+// file name tells the program what to open. Next to them lies a small settings file that says which
+// Node and which hub folder both use.
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { dirname, isAbsolute, join, relative, win32 } from "node:path";
+import { isAbsolute, join, relative, win32 } from "node:path";
 import { hubVersion, isInstalledNativeFile, nativeUiFilename } from "../native-files.js";
 import { realHome, root as defaultRoot } from "./platform.js";
 import { atomic, checkPath, read } from "./transaction.js";
 
-export const APP_NAME = "Agent Hub Manager";
-const LEFTOVER = new RegExp(`^${APP_NAME}\\.[a-f0-9-]{36}\\.(?:old|new)$`);
+// Keep both names equal to the ones in rust/crates/harness-hub-ui/src/manager/mod.rs.
+export const APP_NAME = "Harness Hub";
+export const MANAGER_NAME = "Agent Hub Manager";
+const LEFTOVER = new RegExp(`^(?:${APP_NAME}|${MANAGER_NAME})\\.[a-f0-9-]{36}\\.(?:old|new)$`);
 const SHORTCUT_TIMEOUT_MS = 20_000;
-// The program path travels in the environment, never as command text.
-const SHORTCUT_PATH = "$ErrorActionPreference = 'Stop'; $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Hub Manager.lnk'; ";
-const ADD_SHORTCUT = SHORTCUT_PATH
-  + "$entry = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $entry.TargetPath = $env:AGENT_HUB_APP_EXE; "
-  + "$entry.WorkingDirectory = Split-Path $env:AGENT_HUB_APP_EXE; $entry.Description = 'Set up, update and repair Agent Hub'; $entry.Save()";
-const REMOVE_SHORTCUT = SHORTCUT_PATH + "if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }";
+// The program path travels in the environment, never as command text. A shortcut of the same name that opens something
+// else belongs to somebody else: it is never replaced or removed.
+const SHORTCUTS = "$ErrorActionPreference = 'Stop'; $start = [Environment]::GetFolderPath('Programs'); "
+  + `$link = Join-Path $start '${APP_NAME}.lnk'; $before = Join-Path $start '${MANAGER_NAME}.lnk'; `
+  + "$dir = Split-Path $env:AGENT_HUB_APP_EXE; $shell = New-Object -ComObject WScript.Shell; "
+  + "function Test-Own($path) { if (-not (Test-Path -LiteralPath $path)) { return $false }; "
+  + "$target = $shell.CreateShortcut($path).TargetPath; return [bool]$target -and ((Split-Path $target) -eq $dir) }; ";
+// Up to version 0.8 the Start menu entry opened the manager.
+const REMOVE_OLD_SHORTCUT = "if (Test-Own $before) { Remove-Item -LiteralPath $before }";
+const SAVE_SHORTCUT = "if ((Test-Path -LiteralPath $link) -and -not (Test-Own $link)) { exit 1 }; "
+  + "$entry = $shell.CreateShortcut($link); $entry.TargetPath = $env:AGENT_HUB_APP_EXE; "
+  + "$entry.WorkingDirectory = Split-Path $env:AGENT_HUB_APP_EXE; $entry.Description = 'See your AI chats and their helpers'; "
+  + "$entry.Save(); " + REMOVE_OLD_SHORTCUT;
+const ADD_SHORTCUT = SHORTCUTS + SAVE_SHORTCUT;
+// Without the old entry, the user had deleted it and gets no new one.
+const MOVE_SHORTCUT = SHORTCUTS + "if (-not (Test-Own $before)) { exit 0 }; " + SAVE_SHORTCUT;
+const REMOVE_SHORTCUT = SHORTCUTS + "if (Test-Own $link) { Remove-Item -LiteralPath $link }; " + REMOVE_OLD_SHORTCUT;
 
 function systemFile(env, ...parts) {
   const base = env?.SystemRoot || env?.windir || "C:\\Windows";
@@ -40,7 +54,12 @@ export function saveAutoLaunch(dir, on) {
 
 export function appPaths(home) {
   const dir = join(realHome(home), ".agent-hub", "bin");
-  return { dir, exe: join(dir, APP_NAME + ".exe"), settings: join(dir, APP_NAME + ".json") };
+  return {
+    dir,
+    exe: join(dir, APP_NAME + ".exe"),
+    manager: join(dir, MANAGER_NAME + ".exe"),
+    settings: join(dir, MANAGER_NAME + ".json"),
+  };
 }
 
 /** The installed native window program that the app is a copy of, or null. */
@@ -50,27 +69,36 @@ function appSource(root) {
   return isInstalledNativeFile(root, version, name) ? join(root, "native", version, name) : null;
 }
 
-/** Whether the app was added from this hub folder. Another hub on this computer may have added its own. */
-function ownsApp(home, root) {
-  const { exe, settings } = appPaths(home);
+function readAppSettings(home) {
   try {
-    checkPath(exe);
-    const owner = JSON.parse(read(settings))?.root;
-    return typeof owner === "string" && isAbsolute(owner) && relative(owner, root) === "";
+    return JSON.parse(read(appPaths(home).settings));
   } catch {
-    return false; // missing, damaged or redirected
+    return null; // missing or damaged
   }
 }
 
-function appInstalled(home, root, platform) {
-  return platform === "win32" && ownsApp(home, root) && fs.existsSync(appPaths(home).exe);
+/** Whether the app was added from this hub folder. Another hub on this computer may have added its own. */
+function ownsApp(home, root, platform) {
+  if (platform !== "win32") return false;
+  const { exe, manager } = appPaths(home);
+  try {
+    checkPath(exe);
+    checkPath(manager);
+  } catch {
+    return false; // redirected
+  }
+  const owner = readAppSettings(home)?.root;
+  return typeof owner === "string" && isAbsolute(owner) && relative(owner, root) === "";
 }
 
-/** `supported`: the app can be added here. `installed`: it was added. */
+/** `supported`: the app can be added here. `installed`: it was added. `current`: as Harness Hub, not only as the manager. */
 export function appStatus({ home, root = defaultRoot, platform = process.platform } = {}) {
+  const { exe, manager } = appPaths(home);
+  const installed = ownsApp(home, root, platform) && (fs.existsSync(exe) || fs.existsSync(manager));
   return {
     supported: platform === "win32" && appSource(root) !== null,
-    installed: appInstalled(home, root, platform),
+    installed,
+    current: installed && readAppSettings(home)?.start === APP_NAME,
   };
 }
 
@@ -82,46 +110,77 @@ function sameFile(a, b) {
   }
 }
 
-/** Put the current program and settings in place. Windows lets a running program be renamed, not overwritten. */
-function placeApp({ home, root, nodeCommand }) {
-  const { dir, exe, settings } = appPaths(home);
+/** Copy a program over one that may be running: Windows lets that one be renamed, not overwritten. */
+function placeProgram(source, target) {
+  if (sameFile(source, target)) return;
+  const base = `${target.slice(0, -".exe".length)}.${randomUUID()}`;
+  const [fresh, old] = [base + ".new", base + ".old"];
+  fs.copyFileSync(source, fresh, fs.constants.COPYFILE_EXCL);
+  const replaced = fs.existsSync(target);
+  if (replaced) fs.renameSync(target, old);
+  try {
+    fs.renameSync(fresh, target);
+  } catch (error) {
+    if (replaced) fs.renameSync(old, target);
+    throw error;
+  }
+  try { fs.rmSync(old, { force: true }); } catch { /* it still runs; the next start removes it */ }
+}
+
+/** Put the current program in place under both names. */
+function placePrograms({ home, root }) {
+  const { dir, exe, manager } = appPaths(home);
   const source = appSource(root);
-  if (!source) throw new Error("The manager app needs the native window files, which are not installed here.");
+  if (!source) throw new Error("The Harness Hub app needs the native window files, which are not installed here.");
   checkPath(exe);
-  checkPath(settings);
+  checkPath(manager);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const name of fs.readdirSync(dir)) {
     if (LEFTOVER.test(name)) {
       try { fs.rmSync(join(dir, name), { force: true }); } catch { /* an old copy still runs */ }
     }
   }
-  if (!sameFile(source, exe)) {
-    const id = randomUUID();
-    const fresh = join(dir, `${APP_NAME}.${id}.new`);
-    const old = join(dir, `${APP_NAME}.${id}.old`);
-    fs.copyFileSync(source, fresh, fs.constants.COPYFILE_EXCL);
-    const replaced = fs.existsSync(exe);
-    if (replaced) fs.renameSync(exe, old);
-    try {
-      fs.renameSync(fresh, exe);
-    } catch (error) {
-      if (replaced) fs.renameSync(old, exe);
-      throw error;
-    }
-    try { fs.rmSync(old, { force: true }); } catch { /* it still runs; the next start removes it */ }
-  }
-  const node = nodeCommand && isAbsolute(nodeCommand) ? nodeCommand : process.execPath;
-  const text = JSON.stringify({ v: 1, node, root }, null, 2) + "\n";
-  if (read(settings) !== text) atomic(settings, text);
+  placeProgram(source, exe);
+  placeProgram(source, manager);
   return exe;
 }
 
-/** Renew or repair an app that was added from this hub. A running window keeps its old program until it closes. */
-export function refreshApp({ home, root = defaultRoot, platform = process.platform, nodeCommand } = {}) {
-  if (platform === "win32" && ownsApp(home, root) && appSource(root)) placeApp({ home, root, nodeCommand });
+/** `start` names the Start menu entry that was made or deleted by the user, so that it does not come back. */
+function saveAppSettings({ home, root, nodeCommand, start = readAppSettings(home)?.start }) {
+  const { settings } = appPaths(home);
+  checkPath(settings);
+  const node = nodeCommand && isAbsolute(nodeCommand) ? nodeCommand : process.execPath;
+  const text = JSON.stringify({ v: 1, node, root, start }, null, 2) + "\n";
+  if (read(settings) !== text) atomic(settings, text);
 }
 
-function runShortcut(command, { exe = "", env = process.env, spawnImpl = spawn }) {
+async function addShortcut({ home, root, nodeCommand, env, spawnImpl }, command = ADD_SHORTCUT) {
+  const added = await runShortcut(command, { exe: appPaths(home).exe, env, spawnImpl });
+  if (added) saveAppSettings({ home, root, nodeCommand, start: APP_NAME });
+  return added;
+}
+
+/** Renew or repair an app that was added from this hub. A running window keeps its old program until it closes. */
+export async function refreshApp({ home, root = defaultRoot, platform = process.platform, nodeCommand, env, spawnImpl } = {}) {
+  if (!ownsApp(home, root, platform) || !appSource(root)) return;
+  placePrograms({ home, root });
+  saveAppSettings({ home, root, nodeCommand });
+  if (readAppSettings(home)?.start !== APP_NAME) await addShortcut({ home, root, nodeCommand, env, spawnImpl }, MOVE_SHORTCUT);
+}
+
+/**
+ * The app's own program for the Harness Hub window, or null when the app was not added from this hub. The window
+ * runs from it so that its taskbar button is the one that Start and a pin open.
+ */
+export function appWindowProgram({ home, root = defaultRoot, platform = process.platform } = {}) {
+  try {
+    return ownsApp(home, root, platform) && appSource(root) ? placePrograms({ home, root }) : null;
+  } catch {
+    return null; // the window also works from the hub folder
+  }
+}
+
+function runShortcut(command, { exe, env = process.env, spawnImpl = spawn }) {
   // A test without its own spawn must not touch the real Start menu.
   if (process.env.NODE_TEST_CONTEXT && spawnImpl === spawn) return Promise.resolve(false);
   return new Promise((done) => {
@@ -141,24 +200,27 @@ function runShortcut(command, { exe = "", env = process.env, spawnImpl = spawn }
 
 /** Add the app or renew it. Returns { exe, shortcut } where `shortcut` is false when Start has no entry. */
 export async function installApp({ home, root = defaultRoot, platform = process.platform, nodeCommand, env, spawnImpl } = {}) {
-  if (platform !== "win32") throw new Error("The manager app is only available on Windows.");
-  const exe = placeApp({ home, root, nodeCommand });
-  return { exe, shortcut: await runShortcut(ADD_SHORTCUT, { exe, env, spawnImpl }) };
+  if (platform !== "win32") throw new Error("The Harness Hub app is only available on Windows.");
+  const exe = placePrograms({ home, root });
+  saveAppSettings({ home, root, nodeCommand });
+  return { exe, shortcut: await addShortcut({ home, root, nodeCommand, env, spawnImpl }) };
 }
 
 /** Remove the app and its Start menu entry. Returns false when this hub did not add it. */
 export async function removeApp({ home, root = defaultRoot, platform = process.platform, env, spawnImpl } = {}) {
-  const { exe, settings } = appPaths(home);
-  if (platform !== "win32" || !ownsApp(home, root)) return false;
+  const { exe, manager, settings } = appPaths(home);
+  if (!ownsApp(home, root, platform)) return false;
   // The files go last, so a failed attempt can be repeated.
-  if (!await runShortcut(REMOVE_SHORTCUT, { env, spawnImpl }))
-    throw new Error("The manager app could not be removed from the Start menu. Try again.");
+  if (!await runShortcut(REMOVE_SHORTCUT, { exe, env, spawnImpl }))
+    throw new Error("The Harness Hub app could not be removed from the Start menu. Try again.");
   fs.rmSync(settings, { force: true });
-  try {
-    fs.rmSync(exe, { force: true });
-  } catch {
-    // The window that asked for this still runs from it; a later install removes the renamed file.
-    fs.renameSync(exe, join(dirname(exe), `${APP_NAME}.${randomUUID()}.old`));
+  for (const program of [exe, manager]) {
+    try {
+      fs.rmSync(program, { force: true });
+    } catch {
+      // A window still runs from it; a later install removes the renamed file.
+      fs.renameSync(program, `${program.slice(0, -".exe".length)}.${randomUUID()}.old`);
+    }
   }
   return true;
 }
@@ -176,17 +238,17 @@ function start(command, args, { cwd, spawnImpl = spawn }) {
 }
 
 /**
- * Open the installed app. Explorer starts it, so the window does not belong to the agent app that asked:
+ * Open the manager in its own window. Explorer starts it, so the window does not belong to the agent app that asked:
  * it survives when that app closes, and it sees the real AppData folder that packaged apps are kept away from.
  */
-export async function openApp({ home, root = defaultRoot, platform = process.platform, env = process.env, spawnImpl } = {}) {
-  if (!appInstalled(home, root, platform)) return false;
-  const { dir, exe } = appPaths(home);
-  return start(systemFile(env, "explorer.exe"), [exe], { cwd: dir, spawnImpl });
+export async function openManagerApp({ home, root = defaultRoot, platform = process.platform, env = process.env, spawnImpl } = {}) {
+  const { dir, manager } = appPaths(home);
+  if (!ownsApp(home, root, platform) || !fs.existsSync(manager)) return false;
+  return start(systemFile(env, "explorer.exe"), [manager], { cwd: dir, spawnImpl });
 }
 
-/** Open the manager: the app when it is installed, else the page in the browser. */
+/** Open the manager: its own window when the app is installed, else the page in the browser. */
 export async function openManager({ home, root = defaultRoot, platform, env, spawnImpl } = {}) {
-  return await openApp({ home, root, platform, env, spawnImpl })
+  return await openManagerApp({ home, root, platform, env, spawnImpl })
     || start(process.execPath, [join(root, "bin", "updater.js"), "gui", "--browser"], { cwd: root, spawnImpl });
 }

@@ -83,6 +83,6 @@ export async function serveApp({
   }
   // The record stays: nobody answers its key any more, and the next window replaces it.
   if (windowClosed || input.readableEnded || input.destroyed) server.close();
-  try { refreshApp({ home }); } catch { /* the next start tries again */ }
+  try { await refreshApp({ home }); } catch { /* the next start tries again */ }
   return server;
 }

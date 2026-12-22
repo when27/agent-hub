@@ -170,6 +170,8 @@ pub enum Request {
     Restart,
     /// `GET /changelog`.
     Changelog,
+    /// `POST /manager`, opens the Agent Hub Manager window.
+    Manager,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1178,6 +1180,7 @@ fn request_route(request: Request) -> (&'static str, &'static str) {
         Request::Update => ("POST", "/update"),
         Request::Restart => ("POST", "/restart"),
         Request::Changelog => ("GET", "/changelog"),
+        Request::Manager => ("POST", "/manager"),
     }
 }
 
@@ -1203,7 +1206,9 @@ impl RequestTimeouts {
     fn for_request(self, request: Request) -> Duration {
         match request {
             Request::Update => self.update,
-            Request::Models(_) | Request::CheckUpdate | Request::Restart => self.action,
+            Request::Models(_) | Request::CheckUpdate | Request::Restart | Request::Manager => {
+                self.action
+            }
             Request::Pipeline | Request::Changelog => self.default,
         }
     }

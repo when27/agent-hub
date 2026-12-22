@@ -162,13 +162,17 @@ describe("layout", () => {
   };
 
   it("wraps many helpers into rows that keep the trunk free", () => {
-    assert.deepEqual(splitRows([]), []);
-    assert.deepEqual(splitRows([1, 2, 3, 4, 5, 6]).map((row) => row.length), [6]);
-    assert.deepEqual(splitRows([1, 2, 3, 4, 5, 6, 7]).map((row) => row.length), [4, 3]);
+    assert.deepEqual(splitRows([], 1), []);
+    assert.deepEqual(splitRows([1, 2, 3, 4, 5, 6], 1).map((row) => row.length), [6]);
+    assert.deepEqual(splitRows([1, 2, 3, 4, 5, 6, 7], 2).map((row) => row.length), [4, 3]);
     for (const count of [7, 8, 13, 30, 80]) {
-      const rows = splitRows(Array.from({ length: count }, (_, i) => i));
-      assert.equal(rows.flat().length, count);
-      assert.ok(rows.slice(0, -1).every((row) => row.length % 2 === 0), `${count}`);
+      const ids = Array.from({ length: count }, (_, i) => i);
+      for (const wanted of [1, 2, 3, count]) {
+        const rows = splitRows(ids, wanted);
+        assert.deepEqual(rows.flat(), ids);
+        assert.ok(rows.length <= wanted);
+        assert.ok(rows.slice(0, -1).every((row) => row.length % 2 === 0), `${count} in ${wanted}`);
+      }
       // Some helpers have helpers of their own, which makes their column wider and their row higher.
       const laid = computeLayout(wide(count, [
         { id: "n1", parentId: "h1", running: true }, { id: "n2", parentId: "h1", running: true }, { id: "n3", parentId: "h5", running: true },
@@ -198,6 +202,107 @@ describe("layout", () => {
     assert.equal(wider.positions.get("root").x, before.positions.get("root").x);
     assert.ok(wider.positions.get("r2").x > before.positions.get("r2").x, "a neighbour makes room");
     assertApart(wider.positions);
+  });
+
+  const rowsOf = ({ positions }, count) => {
+    const tops = Array.from({ length: count }, (_, i) => positions.get(`h${i}`).y);
+    return [...new Set(tops)].map((top) => tops.filter((y) => y === top).length);
+  };
+  const chats = (sizes) => sizes.map((helpers, t) => ({
+    key: `t${t}`,
+    rootId: `t${t}`,
+    nodes: [
+      { id: `t${t}`, parentId: null, running: true },
+      ...Array.from({ length: helpers }, (_, i) => ({ id: `t${t}h${i}`, parentId: `t${t}`, running: true })),
+    ],
+  }));
+  const shelvesOf = ({ positions }, trees) => trees.map(({ rootId }) => positions.get(rootId).y);
+
+  it("gives helpers as many rows as the window needs to show them largest", () => {
+    const rowsIn = (count, w, h) => rowsOf(computeLayout(wide(count), null, null, null, { view: { w, h } }), count);
+    assert.deepEqual(rowsIn(6, 1700, 900), [6], "one row when it fits");
+    assert.deepEqual(rowsIn(6, 820, 900), [2, 2, 2], "a narrow window gets narrow rows");
+    assert.deepEqual(rowsIn(8, 2300, 500), [8], "a wide, low window keeps one row");
+    assert.deepEqual(rowsIn(8, 1200, 900), [4, 4]);
+    assert.deepEqual(rowsIn(6, 1600, 700), [4, 2], "the first arrangement is the best one, also when one row is nearly as good");
+    assert.deepEqual(rowsIn(2, 300, 900), [2], "a pair is never split, so its trunk stays free");
+  });
+
+  it("puts chats on shelves when one row of them would be too wide for the window", () => {
+    const trees = chats([2, 0, 3, 1]);
+    const wideView = computeLayout(trees, null, null, null, { view: { w: 5000, h: 900 } });
+    assert.equal(new Set(shelvesOf(wideView, trees)).size, 1);
+    const narrow = computeLayout(trees, null, null, null, { view: { w: 1000, h: 1200 } });
+    const tops = shelvesOf(narrow, trees);
+    assert.ok(new Set(tops).size > 1);
+    assert.deepEqual(tops, [...tops].sort((a, b) => a - b), "chats keep their order");
+    assertApart(narrow.positions);
+    assertClear(narrow);
+    assert.ok(narrow.bounds.w < wideView.bounds.w);
+  });
+
+  it("keeps the arrangement while the window or a chat changes a little, and rearranges when it pays", () => {
+    const trees = chats([1, 1, 1]);
+    const first = computeLayout(trees, null, null, null, { view: { w: 1010, h: 1200 } });
+    assert.deepEqual(new Set(shelvesOf(first, trees)).size, 1);
+    const nudged = computeLayout(trees, null, null, first.anchors, { view: { w: 900, h: 1200 } });
+    assert.deepEqual([...nudged.positions], [...first.positions], "a slightly narrower window moves nothing");
+    const fresh = computeLayout(trees, null, null, null, { view: { w: 900, h: 1200 } });
+    assert.ok(new Set(shelvesOf(fresh, trees)).size > 1, "without a picture to keep it would use shelves");
+    const half = computeLayout(trees, null, null, first.anchors, { view: { w: 560, h: 1200 } });
+    assert.ok(new Set(shelvesOf(half, trees)).size > 1, "a much narrower one does");
+    assertApart(half.positions);
+
+    const rows = computeLayout(wide(6), null, null, null, { view: { w: 1700, h: 900 } });
+    const keptRows = computeLayout(wide(6), null, null, rows.anchors, { view: { w: 1500, h: 900 } });
+    assert.deepEqual(rowsOf(keptRows, 6), [6]);
+    assert.deepEqual(rowsOf(computeLayout(wide(6), null, null, rows.anchors, { view: { w: 800, h: 900 } }), 6), [2, 2, 2]);
+  });
+
+  it("lets a new chat join the last shelf and closes the gap a finished shelf leaves", () => {
+    const view = { w: 700, h: 1200 };
+    const trees = chats([1, 1, 1, 1]);
+    const before = computeLayout(trees.slice(0, 3), null, null, null, { view });
+    assert.deepEqual([...before.anchors.values()].map((anchor) => anchor.shelf), [0, 0, 1]);
+    const joined = computeLayout(trees, null, null, before.anchors, { view });
+    assert.deepEqual([...joined.anchors.values()].map((anchor) => anchor.shelf), [0, 0, 1, 1]);
+    for (const [id, rect] of before.positions) assert.deepEqual(joined.positions.get(id), rect, `${id} stays`);
+    const closed = computeLayout(trees.slice(2), null, null, joined.anchors, { view });
+    assert.deepEqual([...closed.anchors.values()].map((anchor) => anchor.shelf), [0, 0]);
+    assert.equal(closed.positions.get("t2").y, before.positions.get("t0").y, "the rest moves up");
+  });
+
+  it("never overlaps, crosses a node or shows less than one long row, whatever the chats and the window", () => {
+    let seed = 7;
+    const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const zoom = ({ bounds }, view) => Math.max(bounds.w / view.w, bounds.h / view.h, 1);
+    for (let round = 0; round < 60; round += 1) {
+      const trees = chats(Array.from({ length: 1 + Math.floor(random() * 6) }, () => Math.floor(random() * 9)));
+      for (const { nodes } of trees) {
+        for (const node of nodes.slice(2)) if (random() < 0.3) node.parentId = nodes[1].id;
+      }
+      const view = { w: 300 + random() * 2500, h: 250 + random() * 1300 };
+      const laid = computeLayout(trees, null, null, null, { view });
+      assertApart(laid.positions);
+      assertClear(laid);
+      const flat = computeLayout(trees, null, null, null, { view: { w: 1e6, h: 250 } });
+      assert.ok(zoom(laid, view) <= zoom(flat, view) + 0.01, `round ${round}`);
+
+      // Then a chat closes and the window changes: still apart, and laying out the same again moves nothing.
+      const left = trees.filter((_, index) => index !== 1);
+      const next = { w: 300 + random() * 2500, h: 250 + random() * 1300 };
+      const moved = computeLayout(left, null, null, laid.anchors, { view: next });
+      assertApart(moved.positions);
+      const again = computeLayout(left, null, null, moved.anchors, { view: next });
+      assert.deepEqual([...again.positions], [...moved.positions], `round ${round}`);
+    }
+  });
+
+  it("ignores a view that is no size", () => {
+    const usual = computeLayout(wide(9));
+    for (const view of [null, {}, { w: 0, h: 500 }, { w: NaN, h: 500 }, { w: 500, h: Infinity }, { w: -1, h: -1 }]) {
+      assert.deepEqual([...computeLayout(wide(9), null, null, null, { view }).positions], [...usual.positions]);
+    }
   });
 
   it("lays out multiple trees side by side without overlap", () => {
@@ -233,6 +338,36 @@ describe("layout", () => {
     const result = computeLayout(trees);
     assert.ok(result.positions.has("a"));
     assert.ok(result.positions.has("b"));
+  });
+
+  it("keeps the rows of helpers in a window that grows until one row fits as well", () => {
+    const trees = chats([4]);
+    let anchors = computeLayout(trees, null, null, null, { view: { w: 650, h: 600 } }).anchors;
+    const rows = (w) => {
+      anchors = computeLayout(trees, null, null, anchors, { view: { w, h: 600 } }).anchors;
+      return anchors.get(trees[0].rootId).rows;
+    };
+    assert.deepEqual([650, 1087, 1088, 3000].map(rows), [2, 2, 2, 2], "both show everything at full size");
+    assert.equal(computeLayout(trees, null, null, null, { view: { w: 1088, h: 600 } }).anchors.get(trees[0].rootId).rows, 1);
+  });
+
+  it("closes the gap of chats that went away once it makes everything much smaller", () => {
+    const all = chats([0, 0, 0, 0, 0]);
+    const wide = { w: 1600, h: 900 };
+    const { anchors } = computeLayout(all, null, null, null, { view: wide });
+    const left = [all[0], all[4]];
+    const xs = (view) => [...computeLayout(left, null, null, anchors, { view }).positions.values()].map(({ x }) => x);
+    const before = [anchors.get(all[0].rootId).x, anchors.get(all[4].rootId).x].map((x) => x - NODE_W / 2);
+    assert.deepEqual(xs(wide), before, "while there is room nothing moves");
+    assert.deepEqual(xs({ w: 600, h: 900 }), [PADDING, PADDING + NODE_W + TREE_GAP]);
+  });
+
+  it("gives a node that is listed twice one place and keeps its helpers", () => {
+    const nodes = [["r", null], ["a", "r"], ["a", "r"], ["b", "a"], ["r", null]].map(([id, parentId]) => ({ id, parentId, running: false }));
+    const { positions } = computeLayout([{ key: "d", rootId: "r", nodes }]);
+    assert.deepEqual([...positions.keys()], ["r", "a", "b"]);
+    assert.deepEqual([...positions.values()].map(({ x }) => x), [48, 48, 48]);
+    assertApart(positions);
   });
 
   it("moves the view only as far as a node needs to be seen, and never zooms", () => {
@@ -653,14 +788,14 @@ describe("process lane layout", () => {
     });
 
     // Even an oversized requested width is capped at six cards per row.
-    const capped = computeLayout([laneTree(7)], null, null, null, { laneWidth: 100000 });
+    const capped = computeLayout([laneTree(7)], null, null, null, { view: { w: 100000, h: 900 } });
     assert.equal(capped.lanes[PROCESS_LANE].w, PROCESS_LANE_MAX_WIDTH);
     assert.equal(capped.lanes[PROCESS_LANE].rows, 2);
     assert.equal(capped.lanes[PROCESS_LANE].h, NODE_H * 2 + ROW_GAP);
 
     // An explicit viewport-derived row width wraps three cards per row.
     const threePerRow = NODE_W * 3 + COL_GAP * 2;
-    const viewport = computeLayout([laneTree(7)], null, null, null, { laneWidth: threePerRow });
+    const viewport = computeLayout([laneTree(7)], null, null, null, { view: { w: threePerRow, h: 900 } });
     assert.equal(viewport.lanes[PROCESS_LANE].w, threePerRow);
     assert.equal(viewport.lanes[PROCESS_LANE].rows, 3);
   });

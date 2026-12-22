@@ -14,6 +14,7 @@ import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./clea
 import { isRuntimeMode, readRuntimeMode, writeRuntimeMode } from "../runtime-mode.js";
 import { launchTerminal } from "./terminal.js";
 import { installApp, refreshApp, removeApp, saveAutoLaunch } from "./app.js";
+import { healthChecks } from "./checks.js";
 
 function reportCleanup(ctx, events) {
   const candidates = planCleanup(ctx);
@@ -111,9 +112,9 @@ export async function phase(ctx, tx) {
   // Here and not after the commit, because after an update only this part runs the new version.
   if (!ctx.preview && !ctx.uninstall && !ctx.component) {
     try {
-      refreshApp(ctx);
+      await refreshApp(ctx);
     } catch {
-      ctx.report("app", "Could not renew Agent Hub Manager. Close it and run agent-hub repair.", "warning");
+      ctx.report("app", "Could not renew the Harness Hub app. Close Harness Hub and run agent-hub repair.", "warning");
     }
   }
   for (const id of ctx.restarts) (ctx.state.changedAt ??= {})[id] = Date.now();
@@ -151,16 +152,16 @@ async function changeApp(ctx) {
   if (!["install", "remove"].includes(ctx.setting)) throw new Error("Use app install or remove.");
   const install = ctx.setting === "install";
   if (ctx.preview) {
-    ctx.report("app", install ? "Would add Agent Hub Manager to the Start menu." : "Would remove Agent Hub Manager.", "planned");
+    ctx.report("app", install ? "Would add Harness Hub to the Start menu." : "Would remove Harness Hub from the Start menu.", "planned");
     return;
   }
   if (!install) {
-    ctx.report("app", await removeApp(ctx) ? "Removed Agent Hub Manager." : "Agent Hub Manager is not installed.");
+    ctx.report("app", await removeApp(ctx) ? "Removed Harness Hub from the Start menu." : "Harness Hub is not in the Start menu.");
     return;
   }
   const { exe, shortcut } = await installApp(ctx);
-  if (shortcut) ctx.report("app", "Added Agent Hub Manager to the Start menu. To pin it, open it, right-click its taskbar icon and choose Pin to taskbar.");
-  else ctx.report("app", "Could not add the Start menu entry. Open " + exe + " instead.", "warning");
+  if (shortcut) ctx.report("app", "Added Harness Hub to the Start menu. To pin it, open it, right-click its taskbar icon and choose Pin to taskbar.");
+  else ctx.report("app", "Could not add the Start menu entry. Another program may already use the name Harness Hub there. Open " + exe + " instead.", "warning");
 }
 function busy(base) {
   const folder = join(base, "run");
@@ -198,10 +199,15 @@ async function runManager(options) {
     return events;
   }
   if (ctx.action === "clients") {
-    const { installClients, listClients } = await import("./clients.js");
-    if (Array.isArray(options.clientIds)) {
+    const { installClients, listClients, updateClients } = await import("./clients.js");
+    if (options.clientUpdate === true || Array.isArray(options.clientIds)) {
       ctx.report("clients", "Client changes are not recorded in the update journal.", "info");
-      await installClients(options.clientIds, ctx);
+      if (options.clientUpdate === true) {
+        const results = await updateClients(options.clientIds ?? [], ctx);
+        if (!results.length) ctx.report("clients", "No agent apps are installed.");
+      } else {
+        await installClients(options.clientIds, ctx);
+      }
     } else {
       for (const client of await listClients(ctx)) {
         const parts = [client.installed ? `${client.title} installed` : `${client.title} not installed`];
@@ -263,6 +269,7 @@ async function runManager(options) {
       ctx.report("version", "Interrupted package installation. Run agent-hub update to resume.", "warning");
     const message = marker?.status === "installing" ? null : installedVersionMessage(marker);
     if (message) ctx.report("version", message);
+    for (const check of await healthChecks(ctx)) ctx.report(check.id, check.message, check.status);
   }
   const tx = new Transaction(ctx.dir);
   let started = false;
@@ -376,9 +383,9 @@ async function runManager(options) {
     if (!ctx.preview && ctx.uninstall && !ctx.only && !ctx.component) {
       try {
         if (await removeApp(ctx))
-          ctx.report("app", "Removed Agent Hub Manager.");
+          ctx.report("app", "Removed Harness Hub from the Start menu.");
       } catch {
-        ctx.report("app", "Could not remove Agent Hub Manager. Close it and run agent-hub app remove.", "warning");
+        ctx.report("app", "Could not remove Harness Hub from the Start menu. Close it and run agent-hub app remove.", "warning");
       }
     }
     if (!ctx.preview && ["install", "update"].includes(ctx.action) && !ctx.uninstall) {

@@ -574,6 +574,70 @@ fn busy_reset_on_hello_ignores_stale_answers() {
 }
 
 #[test]
+fn manage_agent_hub_request_ignores_a_second_click_and_shows_failures() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    while commands.try_recv().is_ok() {}
+
+    app.request(Request::Manager);
+    assert_eq!(app.busy(), None);
+    assert_eq!(app.status_message(), None);
+    app.request(Request::Manager);
+    let mut requests = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::Request(request) = command {
+            requests.push(request);
+        }
+    }
+    assert_eq!(
+        requests,
+        vec![Request::Manager],
+        "a second click while the first request is running does nothing"
+    );
+
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Manager,
+            result: Ok(serde_json::json!({ "ok": true })),
+        },
+        0.0,
+    );
+    assert_eq!(app.status_message(), None, "success shows nothing");
+    app.request(Request::Manager);
+    let mut requests = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::Request(request) = command {
+            requests.push(request);
+        }
+    }
+    assert_eq!(
+        requests,
+        vec![Request::Manager],
+        "another click works after the first answer"
+    );
+
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Manager,
+            result: Err("Could not open the manager. Run agent-hub gui.".to_owned()),
+        },
+        0.0,
+    );
+    assert_eq!(
+        app.status_message(),
+        Some("Could not open the manager. Run agent-hub gui."),
+        "failure shows the server's error text"
+    );
+    assert_eq!(
+        app.busy(),
+        None,
+        "manager requests keep update buttons enabled"
+    );
+}
+
+#[test]
 fn synced_preloads_models_and_keeps_failure_in_the_card_error() {
     let mut app = test_app();
     send_message(&mut app, hello_message());
@@ -1963,6 +2027,80 @@ fn clicking_a_chat_name_folder_or_status_centers_on_the_chat() {
         let _ = run(vec![pointer_button(center, true)]);
         let (action, _) = run(vec![pointer_button(center, false)]);
         assert_eq!(action.as_deref(), Some("s1"), "clicking {needle:?}");
+    }
+}
+
+#[test]
+fn sidebar_manage_agent_hub_is_an_action_in_both_modes() {
+    let palette = light_palette();
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    ctx.set_theme(egui::ThemePreference::Light);
+    style::apply_visuals(&ctx, palette, egui::Theme::Light);
+    let mut frame = 0u32;
+    let mut run = |mode: sidebar::Mode, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            time: Some(f64::from(frame) * 0.1),
+            events,
+            ..Default::default()
+        };
+        frame += 1;
+        let mut action = sidebar::SidebarAction::default();
+        let output = ctx.run_ui(input, |ui| {
+            egui::Panel::left("sidebar")
+                .exact_size(sidebar::SIDEBAR_WIDTH)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.surface_subtle)
+                        .inner_margin(egui::Margin::symmetric(8, 8)),
+                )
+                .show(ui, |ui| {
+                    action = sidebar::show(
+                        ui,
+                        palette,
+                        &[],
+                        "0.6.0",
+                        0,
+                        sidebar::Navigation {
+                            mode,
+                            view: sidebar::View::Settings,
+                            ..Default::default()
+                        },
+                    );
+                });
+        });
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        (action, positions)
+    };
+
+    for (mode, label) in [
+        (sidebar::Mode::Expanded, "Manage Agent Hub"),
+        (sidebar::Mode::Icons, "↗"),
+    ] {
+        let (_, positions) = run(mode, Vec::new());
+        let center = positions
+            .iter()
+            .find(|entry| entry.0 == label)
+            .map(|entry| entry.1.center())
+            .unwrap_or_else(|| panic!("missing sidebar control {label:?}"));
+        let _ = run(mode, vec![egui::Event::PointerMoved(center)]);
+        let _ = run(mode, vec![pointer_button(center, true)]);
+        let (action, _) = run(mode, vec![pointer_button(center, false)]);
+        assert!(action.manager, "clicking {label:?} must set manager");
+        assert_eq!(action.view, None, "clicking {label:?} must not pick a view");
+        assert!(!action.toggle);
+        assert!(!action.update);
+        assert!(!action.focus_processes);
+        assert_eq!(action.center_on, None);
     }
 }
 

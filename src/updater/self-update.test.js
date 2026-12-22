@@ -566,6 +566,7 @@ function packagedAppFixture(t) {
     "origin.js",
     "components.js",
     "cleanup.js",
+    "checks.js",
     "terminal.js",
     "app.js",
   ]) {
@@ -626,6 +627,7 @@ test("packaged manager update re-enters the NEW manager and reports restart guid
     commandExists: () => false,
     nodeCommand: process.execPath,
     stateBase: join(base, "state"),
+    tempDir: join(base, "temp"),
   };
   const preview = await manage({ ...options, dryRun: true });
   assert(preview.some((event) => event.status === "available"));
@@ -645,7 +647,9 @@ test("packaged manager update re-enters the NEW manager and reports restart guid
 
   calls.length = 0;
   const events = await manage({ ...options, platform: "win32" });
-  assert.equal(fs.readFileSync(join(bin, "Agent Hub Manager.exe"), "utf8"), "program 2", "an update renews the manager app");
+  for (const name of ["Harness Hub.exe", "Agent Hub Manager.exe"]) {
+    assert.equal(fs.readFileSync(join(bin, name), "utf8"), "program 2", "an update renews the app");
+  }
   assert.deepEqual(calls.map((call) => call.url), [
     RELEASE_API,
     "https://github.com/when27/agent-hub/releases/download/v2.0.0/agent-hub.json.gz",

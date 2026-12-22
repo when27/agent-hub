@@ -341,7 +341,8 @@ Test Writer and Debloater are assigned only explicitly.
   the diff rather than scanning the whole repository, and never weakens checks to get green. It edits test files
   only when the call is not read-only; with `read_only: true` it returns a concrete test plan.
 - **Debloater (`debloater`)** finds dead code, duplication and unnecessary complexity while preserving behavior. It
-  defaults to read-only: pass `read_only: true` unless an editing call is explicitly intended.
+  defaults to read-only: pass `read_only: true` unless an editing call is explicitly intended. In the
+  [presets](pipeline.md#operation-presets) it runs after the auditor.
 
 For CLI helpers, the hub puts the chosen role contract into the prompt before the task. The Gemini API reader gets
 no role contract. A role never grants permission: `read_only`, folder locks and the normal guards still decide what
@@ -528,6 +529,7 @@ or DeepSeek Harness, or when one of them calls a helper. All chats on the machin
 | To | Do this |
 | --- | --- |
 | Move a node | Drag it, or select it and use the arrow keys. The lines follow and lead around other nodes. **Auto arrange** or `A` puts everything back |
+| Give the canvas another shape | Resize the window. Chats and helpers go into the rows that show them largest, and stay where they are until another arrangement is clearly better |
 | Move the canvas | Drag the background or scroll |
 | Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree |
 | Read a helper's prompt, steps and answer | Click its node, or select it and press Enter |

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { setMaxListeners } from "node:events";
 import { z } from "zod";
-import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError } from "./config.js";
-import { HubRefusal, askAgent, inheritedReadOnly, supportsReadOnly } from "./runner.js";
+import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, readOnlyFallbackError } from "./config.js";
+import { askWithFallback } from "./read-only-fallback.js";
+import { HubRefusal, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
 import { formatModelCatalog, listModels } from "./models.js";
@@ -53,6 +54,7 @@ import {
   roleOverrideError,
   startPatchCycle,
   submitBillboardNote,
+  submitDebloatReport,
   submitFinalVerdict,
   submitWorkerReport,
 } from "./pipeline/index.js";
@@ -192,6 +194,7 @@ export function registerAgentTools(server) {
       annotations: { readOnlyHint: true },
     },
     async () => {
+      const fallbackProblem = readOnlyFallbackError(config);
       const lines = Object.entries(config.agents).map(([name, agent]) => {
         const reasons = [];
         if (name === caller) reasons.push("this is you");
@@ -200,7 +203,9 @@ export function registerAgentTools(server) {
         if (inheritedReadOnly() && !supportsReadOnly(agent)) reasons.push("no read-only mode, and you were started read-only");
         const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
         const subHelper = subHelperNote(agent, name);
-        return `- ${name} (${agent.title || name}): ${status}${subHelper ? `; ${subHelper}` : ""}`;
+        const replacements = fallbackProblem ? [] : config.readOnlyFallback?.[name] ?? [];
+        const fallback = replacements.length ? `; read-only fallback: ${replacements.map((entry) => entry.agent).join(", ")}` : "";
+        return `- ${name} (${agent.title || name}): ${status}${subHelper ? `; ${subHelper}` : ""}${fallback}`;
       });
       if (currentDepth() === 0) {
         lines.push("- ask_panel: ask several of these at once, read-only, answers side by side (or blind_billboard for High preset)");
@@ -220,6 +225,7 @@ export function registerAgentTools(server) {
       if (subHelperProblems.length) {
         lines.push("", `[agent-hub subHelper] Left out: ${subHelperProblems.join(" ")}`);
       }
+      if (fallbackProblem) lines.push("", `[agent-hub read-only fallback] Off: ${fallbackProblem}`);
       const jobsProblem = helperJobsError(config);
       if (jobsProblem) {
         lines.push("", `[agent-hub helper jobs] Left out: ${jobsProblem}`);
@@ -359,7 +365,7 @@ export function registerAgentTools(server) {
             requestSignal: extra?.signal,
             run: async (signal) => {
               try {
-                const answer = await askAgent(config, name, {
+                const answer = await askWithFallback(config, name, {
                   prompt,
                   skills,
                   cwd,
@@ -581,14 +587,14 @@ export function registerAgentTools(server) {
         description:
           "Manage operation presets (low/medium/high, unset by default) and the High single-branch DevOps pipeline under temporary/: " +
           "non-overlapping folder locks with TTL/heartbeat, worker reports, safe-git combined.diff gate, 4-family blind billboard " +
-          "(blocked until all 4 lock), Opus verdict reconciliation, and hard 2-cycle patch cap. Worker counts are capacity (up to N); " +
+          "(blocked until all 4 lock), Opus verdict reconciliation, a debloat step before push, and hard 2-cycle patch cap. Worker counts are capacity (up to N); " +
           "preflight checks configured routes before starting agents.",
         inputSchema: {
           action: z.enum([
             "preset_info", "set_preset", "preflight", "init", "status", "list",
             "lock_acquire", "lock_heartbeat", "lock_release", "lock_list",
             "submit_report", "compile", "billboard_context", "submit_note",
-            "read_billboard", "submit_verdict", "start_patch_cycle",
+            "read_billboard", "submit_verdict", "submit_debloat", "start_patch_cycle",
           ]).describe("Pipeline or preset action to run."),
           cwd: z.string().optional().describe("Absolute project root folder. Defaults to the hub's working folder."),
           preset: z.enum([...PRESET_IDS, "none"]).optional().describe("Preset name for preset_info, set_preset, preflight, or init."),
@@ -614,7 +620,7 @@ export function registerAgentTools(server) {
           files_touched: z.array(z.string()).optional().describe("Files modified by the worker for submit_report."),
           requirements_met: z.array(z.string()).optional().describe("Requirements completed for submit_report."),
           requirements_skipped: z.array(z.string()).optional().describe("Requirements skipped for submit_report."),
-          commands: z.array(z.object({ command: z.string(), exitCode: z.number().int().optional(), note: z.string().optional() })).optional().describe("Commands run with exit codes for submit_report."),
+          commands: z.array(z.object({ command: z.string().min(1), exitCode: z.number().int().optional(), note: z.string().optional() })).optional().describe("Commands run with exit codes for submit_report."),
           assumptions: z.array(z.string()).optional().describe("Known assumptions for submit_report."),
           notes: z.string().optional().describe("Extra notes for submit_report."),
           release_lock: z.boolean().optional().describe("Release worker folder lock on submit_report (default true)."),
@@ -624,10 +630,10 @@ export function registerAgentTools(server) {
           base_ref: z.string().optional().describe("Git base ref for compile (default HEAD). Raw combined.diff is always captured via safe-git."),
           slot: z.enum(BILLBOARD_SLOTS).optional().describe("Blind billboard slot: glm, qwen, neon, or opus."),
           model: z.string().optional().describe("Reviewer model label for submit_note."),
-          summary: z.string().optional().describe("Summary for submit_note or submit_verdict."),
+          summary: z.string().optional().describe("Summary for submit_note, submit_verdict or submit_debloat."),
           findings: z.array(pipelineFinding).optional().describe("Evidence-gated findings for submit_note."),
           decisions: z.array(pipelineDecision).optional().describe("Reconciliation decisions (accept/reject/defer) for submit_verdict."),
-          approve_push: z.boolean().optional().describe("Clear final push in submit_verdict (refused if accepted blockers remain)."),
+          approve_push: z.boolean().optional().describe("Approve in submit_verdict (refused if accepted blockers remain); submit_debloat then clears the push."),
           reason: z.string().optional().describe("Reason for start_patch_cycle."),
           blockers: z.array(z.string()).optional().describe("Remaining blocking issues for start_patch_cycle / escalation."),
         },
@@ -801,6 +807,18 @@ export function registerAgentTools(server) {
                 summary: args.summary ?? "",
                 decisions: args.decisions ?? [],
                 approvePush: Boolean(args.approve_push),
+              });
+              if (getRunStatus(root, args.run_id).stage === "debloat") {
+                payload = { ...payload, stage: "debloat", next: "Approved. Run the preset's debloater (role debloater), apply what is worth it, rerun the checks, then call submit_debloat to clear the push." };
+              }
+              break;
+            }
+            case "submit_debloat": {
+              if (!args.run_id) throw new HubRefusal("Pass run_id for submit_debloat.");
+              payload = submitDebloatReport(root, args.run_id, {
+                summary: args.summary,
+                filesTouched: args.files_touched ?? [],
+                commands: args.commands ?? [],
               });
               break;
             }

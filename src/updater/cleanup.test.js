@@ -17,9 +17,11 @@ function fixture(t) {
   const home = join(base, "home");
   const root = join(base, "root");
   const dir = join(home, ".agent-hub", "manager", "checkout");
+  const tempDir = join(base, "temp");
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(dir, { recursive: true });
-  return { base, home, root, dir };
+  fs.mkdirSync(tempDir, { recursive: true });
+  return { base, home, root, dir, tempDir };
 }
 
 function write(file, text = "") {
@@ -47,7 +49,7 @@ function linkDirectory(target, link) {
 }
 
 test("cleanup preview selects obsolete runtimes and staging while protecting references and rollback data", (t) => {
-  const { base, home, root, dir } = fixture(t);
+  const { base, home, root, dir, tempDir } = fixture(t);
   const runtimeRoot = join(home, ".agent-hub", "runtime");
   const oldRuntime = join(runtimeRoot, "node-v22.0.0-win-x64");
   write(join(oldRuntime, "node.exe"), "old");
@@ -120,6 +122,7 @@ test("cleanup preview selects obsolete runtimes and staging while protecting ref
     home,
     root,
     dir,
+    tempDir,
     nodeCommand: join(requestedRuntime, "node.exe"),
   });
   const paths = new Set(candidates.map((item) => item.path));
@@ -172,7 +175,7 @@ test("runtime cleanup requires an older launcher-managed version and no installe
 });
 
 test("cleanup rejects linked candidates and missing rollback snapshots stay protected", (t) => {
-  const { base, home, root, dir } = fixture(t);
+  const { base, home, root, dir, tempDir } = fixture(t);
   const runtimeRoot = join(home, ".agent-hub", "runtime");
   const obsolete = join(runtimeRoot, "node-v20.0.0-win-x64");
   write(join(obsolete, "node.exe"), "old");
@@ -196,7 +199,7 @@ test("cleanup rejects linked candidates and missing rollback snapshots stay prot
   write(join(modelDir, "model_quantized.onnx." + orphan + ".bak"), "current");
   write(join(dir, "last"), "damaged rollback snapshot");
 
-  const candidates = planCleanup({ home, root, dir });
+  const candidates = planCleanup({ home, root, dir, tempDir });
   assert(candidates.some((item) => item.path === obsolete));
   if (madeLink) assert.equal(candidates.some((item) => item.path === linked), false);
   if (madeInsideLink) assert.equal(candidates.some((item) => item.path === linkedInside), false);
@@ -206,7 +209,7 @@ test("cleanup rejects linked candidates and missing rollback snapshots stay prot
 });
 
 test("apply cleanup removes safe candidates and preserves user changes, links and latest rollback data", (t) => {
-  const { base, home, root, dir } = fixture(t);
+  const { base, home, root, dir, tempDir } = fixture(t);
   const runtimeRoot = join(home, ".agent-hub", "runtime");
   const obsolete = join(runtimeRoot, "node-v22.0.0-win-x64");
   write(join(obsolete, "node.exe"), "old");
@@ -242,7 +245,7 @@ test("apply cleanup removes safe candidates and preserves user changes, links an
   write(join(root, "local", "replaced", "1.0.0", "src", "a.js"), "unique user change");
   write(join(root, "skills", "demo", "SKILL.md.new"), "pending merge");
 
-  const options = { home, root, dir };
+  const options = { home, root, dir, tempDir };
   const planId = cleanupPlanId(planCleanup(options));
   assert.equal(applyCleanup(options).removed.length, 0);
   const result = applyCleanup({ ...options, confirmed: true, planId });
@@ -262,17 +265,18 @@ test("apply cleanup removes safe candidates and preserves user changes, links an
   assert.equal(read(join(root, "local", "replaced", "1.0.0", "src", "a.js")), "unique user change");
   assert.equal(read(join(root, "skills", "demo", "SKILL.md.new")), "pending merge");
   if (madeLink) assert.equal(fs.existsSync(linkedRuntime), true);
-  assert.deepEqual(planCleanup({ home, root, dir }).map((item) => item.path), []);
+  assert.deepEqual(planCleanup({ home, root, dir, tempDir }).map((item) => item.path), []);
 });
 
 test("manager cleanup requires confirmation, recomputes under lock, and install/update only preview candidates", async (t) => {
-  const { home, root } = fixture(t);
+  const { home, root, tempDir } = fixture(t);
   const runtimeRoot = join(home, ".agent-hub", "runtime");
   const obsolete = join(runtimeRoot, "node-v22.0.0-win-x64");
   write(join(obsolete, "node.exe"), "old");
   write(join(obsolete, ".complete"), "a".repeat(64));
   const baseOptions = {
     home,
+    tempDir,
     env: {},
     stateBase: home,
     local: true,
@@ -366,7 +370,7 @@ test("GUI asks only after install/update and confirms cleanup without accepting 
 });
 
 test("browser confirmation removes only the reviewed runtime and rejects an outdated preview", async (t) => {
-  const { home } = fixture(t);
+  const { home, tempDir } = fixture(t);
   const runtime = join(home, ".agent-hub", "runtime");
   const old = join(runtime, "node-v18.0.1-win-x64");
   const other = join(runtime, "node-v18.0.2-win-x64");
@@ -376,8 +380,12 @@ test("browser confirmation removes only the reviewed runtime and rejects an outd
   }
   write(join(home, ".agent-hub/manager/0123456789abcdef/state.json"),
     JSON.stringify({ nodeCommand: join(other, "node.exe") }));
-  const { url, server } = await launch(false, options => manage({ ...options, home, stateBase: home }),
-    false, { home, env: {}, commandExists: () => false });
+  const { url, server } = await launch(
+    false,
+    options => manage({ ...options, home, stateBase: home, tempDir }),
+    false,
+    { home, tempDir, env: {}, commandExists: () => false },
+  );
   t.after(() => server.close());
   const { origin, hash } = new URL(url);
   async function request(options) {
@@ -408,11 +416,18 @@ test("browser confirmation removes only the reviewed runtime and rejects an outd
 });
 
 test("CLI cleanup preview is non-destructive when noninteractive and JSON", (t) => {
-  const { home } = fixture(t);
+  const { home, tempDir } = fixture(t);
   const obsolete = join(home, ".agent-hub", "runtime", "node-v22.0.0-win-x64");
   write(join(obsolete, "node.exe"), "old");
   write(join(obsolete, ".complete"), "a".repeat(64));
-  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    TMPDIR: tempDir,
+    TEMP: tempDir,
+    TMP: tempDir,
+  };
   for (const key of Object.keys(env)) if (key.startsWith("AGENT_HUB_")) delete env[key];
   const result = spawnSync(process.execPath,
     [fileURLToPath(new URL("../../bin/agent-hub.js", import.meta.url)), "cleanup", "--json"],
@@ -423,4 +438,157 @@ test("CLI cleanup preview is non-destructive when noninteractive and JSON", (t) 
   assert(events.some((event) =>
     event.id === "cleanup" && event.message.includes(obsolete) && event.status === "planned"));
   assert.equal(fs.existsSync(join(obsolete, "node.exe")), true);
+});
+
+const HELPER_TEMP_DAY_MS = 24 * 60 * 60 * 1000;
+
+function ageTree(target, when) {
+  for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const child = join(target, entry.name);
+    if (entry.isDirectory()) ageTree(child, when);
+    else fs.utimesSync(child, when, when);
+  }
+  fs.utimesSync(target, when, when);
+}
+
+test("helper temp cleanup finds old matching folders and refuses recent, deep recent, similar names, files and links", (t) => {
+  const { base, home, root, dir, tempDir } = fixture(t);
+  const now = Date.now();
+  const old = new Date(now - 4 * HELPER_TEMP_DAY_MS);
+  const recent = new Date(now - 60_000);
+  const matching = [
+    "dsh-Ab12Cd",
+    "dsh-subprocess-Ab12Cd",
+    "dsh-spill-Ab12Cd",
+    "dsh-acl-skill-Ab12Cd",
+    "agent-hub-git-Ab12Cd",
+    "agent-hub-client-Ab12Cd",
+    "agent-hub-build-Ab12Cd",
+    "agent-hub-build-native-Ab12Cd",
+    "agent-hub-fresh-Ab12Cd",
+    "agent-hub-smoke-Ab12Cd",
+    "agent-hub-benchmark-tasks-Ab12Cd",
+  ];
+  for (const name of matching) {
+    write(join(tempDir, name, "nested", "file.txt"), "old helper data");
+    ageTree(join(tempDir, name), old);
+  }
+
+  const recentFolder = join(tempDir, "agent-hub-client-Re1c2X");
+  write(join(recentFolder, "file.txt"), "old file");
+  ageTree(recentFolder, old);
+  fs.utimesSync(recentFolder, recent, recent);
+
+  const deepRecent = join(tempDir, "dsh-De1p2X");
+  write(join(deepRecent, "level", "leaf.txt"), "retouched deep inside");
+  ageTree(deepRecent, old);
+  fs.utimesSync(join(deepRecent, "level", "leaf.txt"), recent, recent);
+
+  const similar = [
+    "dsh-acl-locks",
+    "dsh-Ab12C",
+    "dsh-Ab12Cde",
+    "dsh-backup",
+    "dsh-Backup",
+    "dsh-BACKUP",
+    "dsh-202501",
+    "dsh-test01",
+    "dsh-V20251",
+    "agent-hub-build-config",
+    "dsh-other-Ab12Cd",
+    "dsh_Ab12Cd",
+    "agent-hub-other-Ab12Cd",
+    "agent-hub-client-Ab12C",
+    "agent-hub-client-Ab12Cd2",
+    "agent-hub-client-Ab-12Cd",
+  ];
+  for (const name of similar) {
+    write(join(tempDir, name, "keep.txt"), "keep");
+    ageTree(join(tempDir, name), old);
+  }
+  const matchingFile = join(tempDir, "agent-hub-client-Fi1e2X");
+  write(matchingFile, "not a directory");
+  fs.utimesSync(matchingFile, old, old);
+
+  const outside = join(base, "outside-helper");
+  write(join(outside, "keep.txt"), "outside");
+  ageTree(outside, old);
+  const linked = join(tempDir, "agent-hub-git-Li1k2X");
+  const madeLink = linkDirectory(outside, linked);
+
+  const candidates = planCleanup({ home, root, dir, tempDir, now });
+  assert.deepEqual(
+    candidates.map((item) => item.path),
+    matching.map((name) => join(tempDir, name)).sort(),
+  );
+  assert(candidates.every((item) => item.kind === "helper-temp"));
+  assert.match(cleanupMessage(candidates[0]), /Old temporary helper folder/);
+  assert.equal(candidates.some((item) => item.path === join(tempDir, "dsh-acl-locks")), false);
+  if (madeLink) assert.equal(candidates.some((item) => item.path === linked), false);
+  assert.equal(candidates.some((item) => item.path === matchingFile), false);
+  assert.equal(candidates.some((item) => item.path === recentFolder), false);
+  assert.equal(candidates.some((item) => item.path === deepRecent), false);
+
+  const linkRoot = join(base, "temp-link");
+  if (linkDirectory(tempDir, linkRoot)) {
+    const viaLink = planCleanup({ home, root, dir, tempDir: linkRoot, now });
+    assert.deepEqual(viaLink.map((item) => item.path), candidates.map((item) => item.path));
+  }
+});
+
+test("helper temp cleanup removes old folders and refuses a plan whose deep folder changed", (t) => {
+  const { home, root, dir, tempDir } = fixture(t);
+  const now = Date.now();
+  const old = new Date(now - 4 * HELPER_TEMP_DAY_MS);
+  const removedFolder = join(tempDir, "agent-hub-client-O1d2Xa");
+  write(join(removedFolder, "a.txt"), "old");
+  ageTree(removedFolder, old);
+  const recentFolder = join(tempDir, "agent-hub-client-R1c2Xa");
+  write(join(recentFolder, "a.txt"), "recent");
+  ageTree(recentFolder, old);
+  fs.utimesSync(recentFolder, new Date(now - 60_000), new Date(now - 60_000));
+  const options = { home, root, dir, tempDir, now };
+  const preview = planCleanup(options);
+  assert.deepEqual(preview.map((item) => item.path), [removedFolder]);
+  const result = applyCleanup({ ...options, confirmed: true, planId: cleanupPlanId(preview) });
+  assert.deepEqual(result.removed.map((item) => item.path), [removedFolder]);
+  assert.equal(fs.existsSync(removedFolder), false);
+  assert.equal(fs.existsSync(recentFolder), true);
+  assert.deepEqual(planCleanup(options), []);
+
+  const changedFolder = join(tempDir, "dsh-C1a2Xa");
+  write(join(changedFolder, "nested", "a.txt"), "old");
+  ageTree(changedFolder, old);
+  const changedPreview = planCleanup(options);
+  assert.deepEqual(changedPreview.map((item) => item.path), [changedFolder]);
+  const planId = cleanupPlanId(changedPreview);
+  write(join(changedFolder, "nested", "a.txt"), "new contents");
+  fs.utimesSync(join(changedFolder, "nested", "a.txt"), new Date(now - 60_000), new Date(now - 60_000));
+  fs.utimesSync(changedFolder, old, old);
+  fs.utimesSync(join(changedFolder, "nested"), old, old);
+  const stale = applyCleanup({ ...options, confirmed: true, planId });
+  assert.equal(stale.changed, true);
+  assert.deepEqual(stale.removed, []);
+  assert.equal(fs.existsSync(changedFolder), true);
+});
+
+test("helper temp cleanup changed plan between preview and apply removes nothing", (t) => {
+  const { home, root, dir, tempDir } = fixture(t);
+  const now = Date.now();
+  const old = new Date(now - 4 * HELPER_TEMP_DAY_MS);
+  const first = join(tempDir, "dsh-F1r2Xa");
+  write(join(first, "a.txt"), "old");
+  ageTree(first, old);
+  const options = { home, root, dir, tempDir, now };
+  const preview = planCleanup(options);
+  const planId = cleanupPlanId(preview);
+  const added = join(tempDir, "dsh-A1d2Xa");
+  write(join(added, "a.txt"), "new old candidate");
+  ageTree(added, old);
+  const result = applyCleanup({ ...options, confirmed: true, planId });
+  assert.equal(result.changed, true);
+  assert.deepEqual(result.removed, []);
+  assert.equal(fs.existsSync(first), true);
+  assert.equal(fs.existsSync(added), true);
 });

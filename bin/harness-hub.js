@@ -19,6 +19,7 @@ import {
 import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
 import { harnessHubSettings, loadConfig } from "../src/config.js";
+import { appWindowProgram, openManager } from "../src/updater/app.js";
 import { managerHome } from "../src/updater/platform.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 import { activeServers } from "../src/updater/runtime.js";
@@ -306,9 +307,10 @@ const linuxDisplay = process.platform !== "linux" || Boolean(process.env.DISPLAY
 const browserPath = browserOverride ?? (testContext ? undefined : findBrowser({ platform: process.platform, env: process.env }));
 let renderer = "auto";
 try { renderer = harnessHubSettings(loadConfig()).renderer; } catch { /* the default renderer still works */ }
-const nativeBinary = linuxDisplay
+let nativeBinary = linuxDisplay
   ? chooseNativeUi({ renderer, env: process.env, platform: process.platform, stateDir })
   : undefined;
+if (nativeBinary && !testContext && !process.env.AGENT_HUB_NATIVE_UI?.trim()) nativeBinary = appWindowProgram() ?? nativeBinary;
 
 let hubWindow;
 let browserState = null;
@@ -806,6 +808,7 @@ try {
     checkUpdateOnLaunch: !testContext,
     onRestart: () => spawnReplacementWindow(),
     onUpdate: () => performUpdateAndRestart(),
+    onManager: testContext ? undefined : () => openManager(),
   });
 } catch {
   await removeStartingIfOurs();

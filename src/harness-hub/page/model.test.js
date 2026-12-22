@@ -629,13 +629,14 @@ describe("model", () => {
     assert.equal(OPERATION_PRESETS.low.maxPatchCycles, 0);
     assert.equal(OPERATION_PRESETS.medium.maxPatchCycles, 0);
     assert.equal(OPERATION_PRESETS.high.maxPatchCycles, 2);
-    assert.equal(OPERATION_PRESETS.high.stages.length, 6);
+    assert.equal(OPERATION_PRESETS.high.stages.length, 7);
     assert.deepEqual(OPERATION_PRESETS.high.stages, [
       "Plan & Lock",
       "Workers (up to 6)",
       "Compile & Diff",
       "Blind Billboard",
       "Opus Judge",
+      "Debloat",
       "Re-Verify & Push",
     ]);
     assert.deepEqual(OPERATION_PRESETS.high.billboardSlots, ["GLM-5.4", "Qwen4-Max", "Neon (high)", "Opus 5.5 (xhigh)"]);
@@ -665,24 +666,25 @@ describe("model", () => {
     assert.equal(highWorkers.count, 6);
   });
 
-  it("maps every backend pipeline stage id and status to the six display stages", () => {
-    assert.deepEqual(resolvePipelineStages("plan", "active"), ["active", "pending", "pending", "pending", "pending", "pending"]);
-    assert.deepEqual(resolvePipelineStages("implement", "active"), ["done", "active", "pending", "pending", "pending", "pending"]);
-    assert.deepEqual(resolvePipelineStages("compile", "active"), ["done", "done", "active", "pending", "pending", "pending"]);
-    assert.deepEqual(resolvePipelineStages("billboard", "active"), ["done", "done", "done", "active", "pending", "pending"]);
-    assert.deepEqual(resolvePipelineStages("reconcile", "active"), ["done", "done", "done", "done", "active", "pending"]);
-    assert.deepEqual(resolvePipelineStages("verify_push", "active"), ["done", "done", "done", "done", "done", "active"]);
-    assert.deepEqual(resolvePipelineStages("ready_to_push", "completed"), ["done", "done", "done", "done", "done", "done"]);
-    assert.deepEqual(resolvePipelineStages("", "completed"), ["done", "done", "done", "done", "done", "done"]);
-    assert.deepEqual(resolvePipelineStages("", "done"), ["done", "done", "done", "done", "done", "done"]);
+  it("maps every backend pipeline stage id and status to the seven display stages", () => {
+    assert.deepEqual(resolvePipelineStages("plan", "active"), ["active", "pending", "pending", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("implement", "active"), ["done", "active", "pending", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("compile", "active"), ["done", "done", "active", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("billboard", "active"), ["done", "done", "done", "active", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("reconcile", "active"), ["done", "done", "done", "done", "active", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("debloat", "active"), ["done", "done", "done", "done", "done", "active", "pending"]);
+    assert.deepEqual(resolvePipelineStages("verify_push", "active"), ["done", "done", "done", "done", "done", "done", "active"]);
+    assert.deepEqual(resolvePipelineStages("ready_to_push", "completed"), ["done", "done", "done", "done", "done", "done", "done"]);
+    assert.deepEqual(resolvePipelineStages("", "completed"), ["done", "done", "done", "done", "done", "done", "done"]);
+    assert.deepEqual(resolvePipelineStages("", "done"), ["done", "done", "done", "done", "done", "done", "done"]);
 
     // Escalated runs must show a failed stage, never the first stage as active.
-    assert.deepEqual(resolvePipelineStages("reconcile", "escalated"), ["done", "done", "done", "done", "failed", "pending"]);
-    assert.deepEqual(resolvePipelineStages("escalated", "escalated"), ["done", "done", "done", "done", "done", "failed"]);
-    assert.deepEqual(resolvePipelineStages("implement", "escalated"), ["done", "failed", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("reconcile", "escalated"), ["done", "done", "done", "done", "failed", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("escalated", "escalated"), ["done", "done", "done", "done", "done", "done", "failed"]);
+    assert.deepEqual(resolvePipelineStages("implement", "escalated"), ["done", "failed", "pending", "pending", "pending", "pending", "pending"]);
 
-    assert.deepEqual(resolvePipelineStages("unknown_phase", "active"), ["active", "pending", "pending", "pending", "pending", "pending"]);
-    assert.deepEqual(resolvePipelineStages(null, null), ["active", "pending", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages("unknown_phase", "active"), ["active", "pending", "pending", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(resolvePipelineStages(null, null), ["active", "pending", "pending", "pending", "pending", "pending", "pending"]);
   });
 
   it("applies pipeline stream messages safely and ignores malformed payloads", () => {

@@ -1898,7 +1898,6 @@ fn dragging_moves_only_the_node_and_hold_still_does_nothing() {
 #[test]
 fn tab_revealed_node_stays_visible_at_minimum_zoom() {
     let ctx = egui::Context::default();
-    // Enough trees that automatic fit hits the FIT_MIN_SCALE=0.04 floor on 800x600.
     let tree_count: usize = 80;
     let trees: Vec<Tree> = (0..tree_count)
         .map(|index| {
@@ -1925,6 +1924,12 @@ fn tab_revealed_node_stays_visible_at_minimum_zoom() {
     let hidden = HashMap::new();
     let palette = &LIGHT;
     let mut canvas = Canvas::default();
+    // The last tree was dragged so far away that automatic fit hits the FIT_MIN_SCALE=0.04 floor on 800x600.
+    let far_away = Point {
+        x: 40_000.0,
+        y: 48.0,
+    };
+    canvas.placed.insert("session:s79".to_string(), far_away);
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     assert!(approx(canvas.view.transform.scale, FIT_MIN_SCALE));
     let view = egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW);
@@ -3860,4 +3865,94 @@ fn filtered_lane_keeps_process_placement_until_the_process_really_disappears() {
     let gone = process_trees(vec![], ProcessState::Empty);
     let _ = idle(&ctx, &mut canvas, &gone, &hidden, palette, VIEW, 48.0);
     assert_eq!(canvas.placed_at("process:mcp:4200"), None);
+}
+
+#[test]
+fn a_much_narrower_window_lays_out_chats_again_once_without_a_process_lane() {
+    let ctx = egui::Context::default();
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut canvas = Canvas::default();
+    let trees: Vec<Tree> = (0..4)
+        .map(|index| {
+            let id = format!("session:s{index}");
+            Tree {
+                key: format!("s{index}"),
+                root_id: Some(id.clone()),
+                nodes: vec![make_node(
+                    &id,
+                    None,
+                    NodeKind::Session,
+                    NodeRole::Reader,
+                    false,
+                )],
+                lane: None,
+                state: None,
+                refreshing: false,
+                filtered: false,
+                message: String::new(),
+            }
+        })
+        .collect();
+    let wide = egui::vec2(1400.0, 800.0);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, wide, 0.0);
+    let wide_tops: Vec<f64> = (0..trees.len())
+        .map(|index| world_rect(&canvas, &format!("session:s{index}")).y)
+        .collect();
+    assert!(
+        wide_tops.windows(2).all(|pair| pair[0] == pair[1]),
+        "the wide window puts all chats on one shelf: {wide_tops:?}"
+    );
+    let recomputes_before = canvas.layout_recomputes;
+    let narrow = egui::vec2(600.0, 800.0);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, narrow, 16.0);
+    let narrow_tops: Vec<f64> = (0..trees.len())
+        .map(|index| world_rect(&canvas, &format!("session:s{index}")).y)
+        .collect();
+    let mut distinct = narrow_tops.clone();
+    distinct.sort_by(f64::total_cmp);
+    distinct.dedup();
+    assert!(
+        distinct.len() > 1,
+        "the narrower window puts the chats on more shelves: {narrow_tops:?}"
+    );
+    assert_eq!(
+        canvas.layout_recomputes,
+        recomputes_before + 1,
+        "one resize lays out exactly once"
+    );
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, narrow, 32.0);
+    assert_eq!(
+        canvas.layout_recomputes,
+        recomputes_before + 1,
+        "staying at that size does not lay out again"
+    );
+
+    // The inspector of a selected node takes room, but must not move the chats, and neither must closing it.
+    let mut select = |selected: Option<&str>, size: egui::Vec2, now_ms: f64| {
+        let _ = run_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            selected,
+            palette,
+            true,
+            now_ms,
+            size,
+            vec![],
+        );
+        let tops: Vec<f64> = (0..trees.len())
+            .map(|index| world_rect(&canvas, &format!("session:s{index}")).y)
+            .collect();
+        (canvas.layout_recomputes, tops)
+    };
+    let before = select(None, wide, 48.0);
+    assert_eq!(select(Some("session:s1"), narrow, 64.0), before);
+    assert_eq!(select(None, wide, 80.0), before);
+    assert_eq!(
+        select(None, narrow, 96.0).0,
+        before.0 + 1,
+        "without a selection it lays out again"
+    );
 }

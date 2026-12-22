@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { managerHome, realHome, root as defaultRoot } from "./platform.js";
 import { Transaction } from "./transaction.js";
@@ -10,6 +11,10 @@ const TRANSACTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const MODEL_BACKUP = /^(tokenizer\.json|tokenizer_config\.json|model_quantized\.onnx)\.([0-9a-f-]{36})\.bak$/;
 const UPDATE_TEMP = /^update-([0-9a-f-]{36})\.json\.gz$/;
 const ATOMIC_TEMP = /^(?:state\.json|pending|notifications|last-check)\.([0-9a-f-]{36})\.tmp$/;
+// Folders that DSH and the hub's own tools make, with the random end that Node.js gives them. An end that a person could
+// have typed, such as a word, a number or a word with a number, is left alone. So are about 3% of the random ones.
+const HELPER_TEMP = /^(?:dsh-(?:subprocess-|spill-|acl-skill-)?|agent-hub-(?:git|client|build|build-native|fresh|smoke|benchmark-tasks)-)(?!(?:[A-Za-z]?[a-z]*|[A-Z]*)\d*$)[A-Za-z0-9]{6}$/;
+const HELPER_TEMP_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const MODEL_DIR = ["local", "models", "minilm-751bff37"];
 const KIND_ORDER = {
   runtime: 0,
@@ -17,6 +22,7 @@ const KIND_ORDER = {
   "dependency-staging": 2,
   "model-backup": 3,
   "manager-temp": 4,
+  "helper-temp": 5,
 };
 const KIND_LABEL = {
   runtime: "Old private Node runtime",
@@ -24,7 +30,34 @@ const KIND_LABEL = {
   "dependency-staging": "Orphaned dependency staging folder",
   "model-backup": "Orphaned model backup",
   "manager-temp": "Leftover update temporary file",
+  "helper-temp": "Old temporary helper folder",
 };
+
+function resolveNow(value) {
+  let now;
+  try {
+    now = typeof value === "function" ? value() : value instanceof Date ? value.getTime() : value;
+  } catch {
+    now = NaN;
+  }
+  return typeof now === "number" && Number.isFinite(now) && Math.abs(now) <= 8.64e15
+    ? now
+    : Date.now();
+}
+
+function resolveHelperTempRoot(options) {
+  let real;
+  try {
+    real = fs.realpathSync.native(options.tempDir ?? tmpdir());
+  } catch {
+    return null;
+  }
+  try {
+    return fs.lstatSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
 
 function lstatOrNull(target) {
   try {
@@ -97,8 +130,10 @@ function inspectTree(target, boundary) {
   const rootStat = lstatOrNull(target);
   if (!rootStat || isLinkedPath(target, rootStat)) return null;
   let bytes = 0;
+  let newestMtimeMs = rootStat.mtimeMs;
   const identity = createHash("sha256");
   const visit = (path, stat) => {
+    if (stat.mtimeMs > newestMtimeMs) newestMtimeMs = stat.mtimeMs;
     identity.update(JSON.stringify([path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]));
     if (stat.isSymbolicLink() && process.platform !== "win32") {
       // POSIX Node archives ship relative npm/npx links. Never traverse them.
@@ -130,7 +165,7 @@ function inspectTree(target, boundary) {
     return false;
   };
   if (!visit(target, rootStat)) return null;
-  return { bytes, identity: identity.digest("hex") };
+  return { bytes, identity: identity.digest("hex"), newestMtimeMs };
 }
 
 function runtimeInstallerActive(runtimeRoot) {
@@ -254,6 +289,8 @@ function managedState(options = {}) {
   const base = join(home, ".agent-hub");
   const root = resolve(options.root ?? defaultRoot);
   const dir = options.dir ?? managerHome(home);
+  const now = resolveNow(options.now);
+  const helperTempRoot = resolveHelperTempRoot(options);
   const runtimeRoot = join(base, "runtime");
   const runtimeSafe = isSafeDirectory(home, runtimeRoot);
   const runtimeActive = runtimeSafe && runtimeInstallerActive(runtimeRoot);
@@ -279,6 +316,8 @@ function managedState(options = {}) {
     modelSafe,
     managerSafe,
     rollback,
+    helperTempRoot,
+    helperTempCutoff: now - HELPER_TEMP_MIN_AGE_MS,
   };
 }
 
@@ -316,6 +355,10 @@ function classify(state, boundary, name, path, stat) {
     const match = UPDATE_TEMP.exec(name) ?? ATOMIC_TEMP.exec(name);
     if (match && TRANSACTION_ID.test(match[1])) return "manager-temp";
   }
+  if (state.helperTempRoot && boundary === state.helperTempRoot && stat.isDirectory() &&
+      HELPER_TEMP.test(name) && stat.mtimeMs < state.helperTempCutoff) {
+    return "helper-temp";
+  }
   if (!state.rollback.safe) return;
   if (boundary === state.stageRoot && state.stageSafe && stat.isDirectory() && TRANSACTION_ID.test(name) &&
       !state.rollback.ids.has(name)) {
@@ -336,7 +379,7 @@ export function planCleanup(options = {}) {
   const found = [];
   for (const boundary of [
     state.runtimeSafe && state.runtimeRoot, state.stageSafe && state.stageRoot,
-    state.modelSafe && state.modelDir, state.managerSafe && state.dir,
+    state.modelSafe && state.modelDir, state.managerSafe && state.dir, state.helperTempRoot,
   ]) {
     if (!boundary) continue;
     for (const name of fs.readdirSync(boundary)) {
@@ -346,7 +389,9 @@ export function planCleanup(options = {}) {
       const kind = classify(state, boundary, name, path, stat);
       if (!kind) continue;
       const inspected = inspectTree(path, boundary);
-      if (inspected) found.push({ kind, path, ...inspected });
+      if (!inspected) continue;
+      if (kind === "helper-temp" && !(inspected.newestMtimeMs < state.helperTempCutoff)) continue;
+      found.push({ kind, path, ...inspected });
     }
   }
   return found.sort((a, b) =>
@@ -354,7 +399,7 @@ export function planCleanup(options = {}) {
   );
 }
 
-function formatBytes(bytes) {
+export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.trunc(bytes || 0))} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let value = bytes;
@@ -370,6 +415,14 @@ export function cleanupMessage(item) {
   return `${KIND_LABEL[item.kind]}: ${item.path} (${formatBytes(item.bytes)})`;
 }
 
+function boundaryFor(state, kind) {
+  if (kind.startsWith("runtime")) return state.runtimeRoot;
+  if (kind === "dependency-staging") return state.stageRoot;
+  if (kind === "model-backup") return state.modelDir;
+  if (kind === "helper-temp") return state.helperTempRoot;
+  return state.dir;
+}
+
 export function applyCleanup(options = {}) {
   const candidates = planCleanup(options);
   if (options.confirmed !== true || options.dryRun || options.planId !== cleanupPlanId(candidates))
@@ -378,16 +431,20 @@ export function applyCleanup(options = {}) {
   const failed = [];
   for (const item of candidates) {
     const state = managedState(options);
-    const boundary = item.kind.startsWith("runtime") ? state.runtimeRoot :
-      item.kind === "dependency-staging" ? state.stageRoot :
-      item.kind === "model-backup" ? state.modelDir : state.dir;
+    const boundary = boundaryFor(state, item.kind);
+    if (!boundary) {
+      failed.push({ candidate: item, message: "No longer safe to remove." });
+      continue;
+    }
     const stat = lstatOrNull(item.path);
     if (!stat || isLinkedPath(item.path, stat) ||
         classify(state, boundary, relative(boundary, item.path), item.path, stat) !== item.kind) {
       failed.push({ candidate: item, message: "No longer safe to remove." });
       continue;
     }
-    if (inspectTree(item.path, boundary)?.identity !== item.identity) {
+    const inspected = inspectTree(item.path, boundary);
+    if (!inspected || inspected.identity !== item.identity ||
+        (item.kind === "helper-temp" && !(inspected.newestMtimeMs < state.helperTempCutoff))) {
       failed.push({ candidate: item, message: "Files changed after review. Preview again." });
       continue;
     }

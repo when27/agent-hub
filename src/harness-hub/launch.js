@@ -23,6 +23,7 @@ const DEFAULT_OPTIONS = {
   pollTimeoutMs: 15000,
   startingStaleMs: 20000,
   noneCooldownMs: 10 * 60 * 1000,
+  openTimeoutMs: 40_000, // below LAUNCH_TIMEOUT of the native program, which opens the manager instead
   script: resolve(HUB_ROOT, "bin", "harness-hub.js"),
   isAlive: defaultIsAlive,
   spawnImpl: spawn,
@@ -220,7 +221,8 @@ async function postJson(options, record, path, body, timeoutMs) {
       init.body = JSON.stringify(body);
     }
     const response = await options.fetchImpl(`http://127.0.0.1:${record.port}${path}`, init);
-    return { ok: response?.ok === true, status: Number(response?.status ?? 0) };
+    const answer = await response?.json?.().catch(() => undefined); // read within the timeout
+    return { ok: response?.ok === true, status: Number(response?.status ?? 0), answer };
   } catch {
     return { ok: false, status: 0 };
   } finally {
@@ -411,7 +413,33 @@ export async function ensureWindow(input) {
   }
 }
 
-/** Open the window with --force, or raise it with POST /show, whatever settings and records say. */
+/** A window of version 0.8.0 does not say whether its page is there. */
+const showsPage = ({ ok, answer }) => ok && answer?.open !== false;
+
+/** Raise the window as soon as its page is there. False when it closes or finds no way to show itself. */
+async function raiseWhenOpen(dir, opts) {
+  const deadline = performance.now() + opts.openTimeoutMs;
+  let missing = 0;
+  while (performance.now() < deadline) {
+    const record = readWindowRecord(dir);
+    if (usableReady(record, undefined, opts.isAlive)) {
+      missing = 0;
+      if (showsPage(await postShow(opts, record))) return true;
+    } else if (startingLive(record, undefined, opts)) {
+      missing = 0;
+    } else {
+      missing += 1; // read twice, in case the window is being replaced
+      if (missing > 1) return false;
+    }
+    await delay(opts.pollMs);
+  }
+  return false;
+}
+
+/**
+ * Open the window with --force, or raise it with POST /show, whatever settings and records say. True once it shows its
+ * page: a process that was started may still find no way to draw a window.
+ */
 export async function showWindow(stateDir, options) {
   try {
     const { raw, opts } = mergeOptions(options);
@@ -421,7 +449,7 @@ export async function showWindow(stateDir, options) {
     const first = readWindowRecord(dir);
     if (usableReady(first, undefined, opts.isAlive)) {
       const raised = await postShow(opts, first);
-      if (raised.ok) return true;
+      if (raised.ok) return showsPage(raised) || await raiseWhenOpen(dir, opts);
       failedId = first.id;
     }
     let plan;
@@ -432,7 +460,7 @@ export async function showWindow(stateDir, options) {
         return;
       }
       if (startingLive(current, undefined, opts)) {
-        plan = { starting: true, record: current, spawned: false };
+        plan = { starting: true };
         return;
       }
       const free = !usableReady(current, undefined, opts.isAlive);
@@ -441,21 +469,15 @@ export async function showWindow(stateDir, options) {
     });
     if (plan?.sendTo) {
       const raised = await postShow(opts, plan.sendTo);
-      if (raised.ok) return true;
+      if (raised.ok) return showsPage(raised) || await raiseWhenOpen(dir, opts);
       let child;
       await withMutex(windowPaths(dir).lock, () => {
         const free = !usableReady(readWindowRecord(dir), undefined, opts.isAlive);
         child = spawnWindowProcess(dir, { force: true }, opts, allowSpawn, free);
       });
-      return Boolean(child);
+      return Boolean(child) && await raiseWhenOpen(dir, opts);
     }
-    if (plan?.starting) {
-      const polled = await pollWindow(opts, dir, plan, undefined, {}, readSettings(dir));
-      if (!polled.ready) return false;
-      await postShow(opts, polled.record);
-      return true;
-    }
-    return Boolean(plan?.child);
+    return Boolean(plan?.starting || plan?.child) && await raiseWhenOpen(dir, opts);
   } catch {
     return false;
   }

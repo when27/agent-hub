@@ -627,6 +627,9 @@ export function submitFinalVerdict(
     const run = readRun(runDir);
     assertHighPreset(run);
     assertNotEscalated(run);
+    if (run.status === "completed") {
+      throw createError("RUN_COMPLETED", "The run is already cleared for the push. Use start_patch_cycle to change and review it again.");
+    }
     const vault = resolveVaultDir(runDir, vaultDir);
     const pending = pendingSlotNames(runDir, run, { vaultDir: vault });
     if (run.billboard?.unlocked !== true || pending.length) {
@@ -674,8 +677,10 @@ export function submitFinalVerdict(
     const verdictFile = path.join(runDir, "billboard", "final_verdict.md");
     assertContained(runDir, verdictFile);
     atomicWriteText(verdictFile, formatFinalVerdict(verdict, normalizedDecisions));
-    run.stage = verdict.approvePush ? "ready_to_push" : "reconcile";
-    run.status = verdict.approvePush ? "completed" : "active";
+    // The debloat step comes after the audit. Runs from before that step have no `debloat` field.
+    const debloatFirst = verdict.approvePush && run.debloat?.status === "pending";
+    run.stage = debloatFirst ? "debloat" : verdict.approvePush ? "ready_to_push" : "reconcile";
+    run.status = verdict.approvePush && !debloatFirst ? "completed" : "active";
     run.verdict = verdict;
     run.updatedAt = at;
     writeRun(runDir, run);
@@ -739,6 +744,7 @@ export function startPatchCycle(runDir, { reason = "", blockers = [], now = Date
     };
     archiveOne(path.join(runDir, "combined.diff"), "combined.diff");
     archiveOne(path.join(runDir, "compiled_brief.md"), "compiled_brief.md");
+    archiveOne(path.join(runDir, "debloat.md"), "debloat.md");
     for (const entry of fs.readdirSync(billboardDir, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       if (!/^note_.+\.md$/.test(entry.name) && entry.name !== "final_verdict.md") continue;
@@ -758,6 +764,7 @@ export function startPatchCycle(runDir, { reason = "", blockers = [], now = Date
     run.patchCycle = nextCycle;
     run.compiled = null;
     run.verdict = null;
+    if (run.debloat) run.debloat = { status: "pending" };
     if (run.workers && typeof run.workers === "object" && !Array.isArray(run.workers)) {
       for (const worker of Object.values(run.workers)) {
         // Slots the plan never used stay unassigned in every cycle.

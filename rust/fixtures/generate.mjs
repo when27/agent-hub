@@ -55,10 +55,20 @@ export function layoutFixture() {
       }
       if (index % 4 === 2 && random() < 0.5) sizes.set(id, { w: 248, h: 120 + Math.floor(random() * 80) });
     }
-    if (index % 6 === 5) for (const tree of trees) anchors.set(tree.rootId, Math.round(random() * 3000) / 2);
-    const out = layout.computeLayout(trees, placed, sizes, anchors);
+    const randomView = () => ({ w: 300 + Math.floor(random() * 2600), h: 250 + Math.floor(random() * 1300) });
+    const view = index % 5 === 0 ? undefined : randomView();
+    if (index % 2 === 1) {
+      // The picture before this one: other sizes of the window, and without the newest chat.
+      const before = layout.computeLayout(trees.slice(0, Math.max(1, trees.length - 1)), placed, sizes, null, {
+        view: view && (index % 4 === 1 ? randomView() : { w: view.w * 1.1, h: view.h }),
+      });
+      for (const [id, anchor] of before.anchors) anchors.set(id, anchor);
+      if (index % 6 === 5) anchors.delete(trees[0].rootId); // a new chat before the others
+      if (index % 10 === 9) for (const anchor of anchors.values()) if (anchor.shelf !== undefined) anchor.shelf = Math.floor(random() * 3);
+    }
+    const out = layout.computeLayout(trees, placed, sizes, anchors, { view });
     layouts.push({
-      trees, placed: entries(placed), sizes: entries(sizes), anchors: entries(anchors),
+      trees, placed: entries(placed), sizes: entries(sizes), anchors: entries(anchors), view: view ?? null,
       expected: { positions: entries(out.positions), edges: out.edges, bounds: out.bounds, anchors: entries(out.anchors) },
     });
   }
@@ -95,9 +105,9 @@ export function layoutFixture() {
     });
   }
 
-  const rows = [0, 1, 5, 6, 7, 8, 12, 13, 30, 37, 49, 80, 121].map((count) => ({
-    count, expected: layout.splitRows(Array.from({ length: count }, (_, i) => i)).map((row) => row.length),
-  }));
+  const rows = [0, 1, 5, 6, 7, 8, 12, 13, 30, 37, 49, 80, 121].flatMap((count) => [1, 2, 3, 5, 9].map((wanted) => ({
+    count, wanted, expected: layout.splitRows(Array.from({ length: count }, (_, i) => i), wanted).map((row) => row.length),
+  })));
 
   const laneNodes = (count) => Array.from({ length: count }, (_, index) => ({
     id: `process:p${String(index).padStart(2, "0")}`,
@@ -147,7 +157,7 @@ export function layoutFixture() {
       { id: "t0n2", parentId: "t0n0", running: false },
     ],
   };
-  const processLayouts = [undefined, 888, 5000].map((laneWidth) => {
+  const processLayouts = [undefined, { w: 888, h: 600 }, { w: 5000, h: 1400 }].map((view) => {
     const nodes = laneNodes(9);
     const placed = new Map([["process:p05", { x: 700, y: 40 }]]);
     const sizes = new Map();
@@ -156,10 +166,10 @@ export function layoutFixture() {
     const tree = { ...lane, lane: layout.PROCESS_LANE, rootId: null, message: "" };
     const out = layout.computeLayout(
       [sessionTree, tree], placed, sizes, anchors,
-      laneWidth === undefined ? undefined : { laneWidth },
+      { view },
     );
     return {
-      tree: sessionTree, lane, laneWidth: laneWidth ?? null,
+      tree: sessionTree, lane, view: view ?? null,
       placed: entries(placed), sizes: entries(sizes), anchors: entries(anchors),
       expected: {
         positions: entries(out.positions), edges: out.edges, bounds: out.bounds,

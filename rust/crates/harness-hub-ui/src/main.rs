@@ -13,58 +13,25 @@ const CANNOT_START: u8 = 3;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if is_version_only(&args) {
-        print_version();
-        return ExitCode::SUCCESS;
-    }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::new());
-    match harness_hub_ui::manager::choose_mode(&args, &exe) {
+    let result = match harness_hub_ui::manager::choose_mode(&args, &exe) {
         harness_hub_ui::manager::Mode::VersionOnly => {
-            print_version();
-            ExitCode::SUCCESS
+            let _ = writeln!(
+                std::io::stdout(),
+                "harness-hub-ui {}",
+                env!("CARGO_PKG_VERSION")
+            );
+            return ExitCode::SUCCESS;
         }
-        harness_hub_ui::manager::Mode::Manager(file) => match harness_hub_ui::manager::run(file) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("harness-hub-ui: {message}");
-                ExitCode::from(CANNOT_START)
-            }
-        },
-        harness_hub_ui::manager::Mode::HarnessHub => match harness_hub_ui::shell::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("harness-hub-ui: {message}");
-                ExitCode::from(CANNOT_START)
-            }
-        },
-    }
-}
-
-fn print_version() {
-    let _ = writeln!(
-        std::io::stdout(),
-        "harness-hub-ui {}",
-        env!("CARGO_PKG_VERSION")
-    );
-}
-
-fn is_version_only(args: &[OsString]) -> bool {
-    args.len() == 1 && args[0].as_os_str() == "--version"
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn version_flag_is_only_the_single_version_argument() {
-        assert!(is_version_only(&[OsString::from("--version")]));
-        assert!(!is_version_only(&[]));
-        assert!(!is_version_only(&[
-            OsString::from("--version"),
-            OsString::from("--other")
-        ]));
-        assert!(!is_version_only(&[OsString::from("--help")]));
-        assert!(!is_version_only(&[OsString::from("version")]));
+        harness_hub_ui::manager::Mode::Manager(file) => harness_hub_ui::manager::run(file),
+        harness_hub_ui::manager::Mode::Launcher(file) => harness_hub_ui::manager::launch(file),
+        harness_hub_ui::manager::Mode::HarnessHub => harness_hub_ui::shell::run(),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("harness-hub-ui: {message}");
+            ExitCode::from(CANNOT_START)
+        }
     }
 }

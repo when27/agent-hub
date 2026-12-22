@@ -11,8 +11,8 @@ mod tests;
 mod view;
 
 use crate::layout::{
-    Bounds, Edge, Guide, LaneLayout, LayoutLane, LayoutNode, LayoutTree, NODE_W, PADDING,
-    PROCESS_LANE, Point, Positions, Rect, Size, Transform, compute_alignment_guides,
+    Anchor, Bounds, Edge, Guide, LaneLayout, LayoutLane, LayoutNode, LayoutTree, NODE_H, NODE_W,
+    PADDING, PROCESS_LANE, Point, Positions, Rect, Size, Transform, compute_alignment_guides,
     compute_bounds, compute_edges, compute_layout_with_lane, zoom_at_point,
 };
 use crate::state::{CanvasStats, Node, ProcessSummary, Tree};
@@ -153,13 +153,14 @@ pub struct Canvas {
     running_ids: HashSet<String>,
     process_ids: HashSet<String>,
     placed: HashMap<String, Point>,
-    anchors: HashMap<String, f64>,
+    anchors: HashMap<String, Anchor>,
     positions: Positions,
     edges: Vec<Edge>,
     bounds: Bounds,
     session_bounds: Bounds,
     lanes: HashMap<String, LaneLayout>,
-    last_lane_width: Option<f64>,
+    last_view: Option<Size>,
+    has_selection: bool,
     laid_out: bool,
     layout_dirty: bool,
     /// Test-only count of full layout runs, so drag tests can prove only edges move.
@@ -243,17 +244,14 @@ impl Canvas {
             }
         });
 
+        self.has_selection = input.selected.is_some();
         let tree_changes = self.sync_trees(input);
         let view_changed = self.view.set_size(view_w, view_h);
         if view_changed {
             self.view.covered_top = self.filter_bar_bottom(ui.ctx(), view_rect, input);
         }
         let node_dragging = matches!(&self.gesture, view::Gesture::Node { .. });
-        if view_changed
-            && !node_dragging
-            && self.laid_out
-            && self.layout_lane.is_some()
-            && self.current_lane_width() != self.last_lane_width
+        if view_changed && !node_dragging && self.laid_out && self.current_view() != self.last_view
         {
             self.layout_dirty = true;
         }
@@ -1090,15 +1088,15 @@ impl Canvas {
         {
             self.layout_recomputes += 1;
         }
-        let lane_width = self.current_lane_width();
-        self.last_lane_width = lane_width;
+        let view = self.current_view();
+        self.last_view = view;
         let layout = compute_layout_with_lane(
             &self.layout_trees,
             self.layout_lane.as_ref(),
             &self.placed,
             &self.sizes,
             &self.anchors,
-            lane_width,
+            view,
         );
         self.positions = layout.positions;
         self.edges = layout.edges;
@@ -1110,11 +1108,19 @@ impl Canvas {
         self.layout_dirty = false;
     }
 
-    fn current_lane_width(&self) -> Option<f64> {
+    /// The room for nodes at normal size, or `None` while the canvas is hidden. The inspector next to a selected
+    /// node does not count, so that a click on a node never rearranges the chats.
+    fn current_view(&self) -> Option<Size> {
+        if self.has_selection && self.last_view.is_some() {
+            return self.last_view;
+        }
         if !self.view.is_valid() {
             return None;
         }
-        Some((self.view.view_w - PADDING * 2.0).max(NODE_W))
+        Some(Size {
+            w: (self.view.view_w - PADDING * 2.0).max(NODE_W),
+            h: (self.view.view_h - PADDING * 2.0).max(NODE_H),
+        })
     }
 
     fn layout_node_of(node: &Node) -> LayoutNode {
@@ -1192,7 +1198,8 @@ impl Canvas {
                 ids.insert(node.id.clone());
             }
         }
-        self.anchors.retain(|id, _| session_ids.contains(id));
+        // Like the page's `nextNodes`, keep anchors only for nodes that still exist.
+        self.anchors.retain(|id, _| ids.contains(id));
         // A vanished process must not leave a stale manual placement behind.
         let stale_processes: Vec<String> = self
             .placed

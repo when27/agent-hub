@@ -13,12 +13,13 @@ pub enum StageState {
     Failed,
 }
 
-const PIPELINE_STAGE_IDS: [&str; 6] = [
+const PIPELINE_STAGE_IDS: [&str; 7] = [
     "plan",
     "implement",
     "compile",
     "billboard",
     "reconcile",
+    "debloat",
     "verify_push",
 ];
 
@@ -43,20 +44,20 @@ fn is_failed(value: &str) -> bool {
     )
 }
 
-/// `resolvePipelineStages`: the six display stages for a backend stage id and run status.
-pub fn resolve_pipeline_stages(stage: Option<&str>, status: Option<&str>) -> [StageState; 6] {
+/// `resolvePipelineStages`: the seven display stages for a backend stage id and run status.
+pub fn resolve_pipeline_stages(stage: Option<&str>, status: Option<&str>) -> [StageState; 7] {
     let stage_id = stage.map(trim_js).unwrap_or("").to_lowercase();
     let run_status = status.map(trim_js).unwrap_or("").to_lowercase();
 
     if is_finished(&stage_id) || is_finished(&run_status) {
-        return [StageState::Done; 6];
+        return [StageState::Done; 7];
     }
     if is_failed(&stage_id) || is_failed(&run_status) {
         let known_index = PIPELINE_STAGE_IDS
             .iter()
             .position(|id| *id == stage_id.as_str());
         let failed_index = known_index.unwrap_or(PIPELINE_STAGE_IDS.len() - 1);
-        let mut states = [StageState::Pending; 6];
+        let mut states = [StageState::Pending; 7];
         for (index, state) in states.iter_mut().enumerate() {
             *state = if index < failed_index {
                 StageState::Done
@@ -73,7 +74,7 @@ pub fn resolve_pipeline_stages(stage: Option<&str>, status: Option<&str>) -> [St
         .iter()
         .position(|id| *id == stage_id.as_str());
     let active_index = known_index.unwrap_or(0);
-    let mut states = [StageState::Pending; 6];
+    let mut states = [StageState::Pending; 7];
     for (index, state) in states.iter_mut().enumerate() {
         *state = if index < active_index {
             StageState::Done

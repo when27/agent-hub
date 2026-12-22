@@ -74,6 +74,7 @@ test("release update stages packages, re-enters the new engine and recovers fail
     "platform",
     "components",
     "cleanup",
+    "checks",
     "terminal",
     "app",
   ]) {
@@ -106,7 +107,7 @@ test("release update stages packages, re-enters the new engine and recovers fail
   commit();
   git(base, "clone", "-q", remote, work);
   const { manage } = await import(pathToFileURL(join(work, "src/updater/manager.js")).href);
-  const run = (action, extra = {}) => manage({ action, home, ...extra });
+  const run = (action, extra = {}) => manage({ action, home, tempDir: join(base, "temp"), ...extra });
   await run("install");
   const marker = join(work, "node_modules", "before");
   fs.mkdirSync(join(work, "node_modules"));

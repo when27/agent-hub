@@ -111,12 +111,12 @@ Things Agent Hub does not do, or that nobody has tested yet.
   `run/*.json` pid and mtime. Harness Hub window state comes from its record and pid, and a `starting` record older
   than 20 seconds is stale. Neither status command launches the GUI, takes the manager lock or mutates state.
   Dry-run previews are advisory for checks that depend on live runtime state such as slots and locks.
-- **Manager app.** Windows only, and used on one Windows 11 computer. It needs the native bundle; elsewhere the manager
-  stays a browser page. The program is not signed, so Smart App Control may block it. Windows offers no supported way for
+- **Harness Hub app.** Windows only, and used on one Windows 11 computer. It needs the native bundle; elsewhere the
+  window opens with your first chat and the manager stays a browser page. The program is not signed, so Smart App Control may block it. Windows offers no supported way for
   a program to pin itself, so you pin it by hand.
 - **Browser manager key.** The browser page gets its key in the address that is handed to the browser. On a computer
   shared with other accounts, macOS and Linux may show that address to them in the process list while the manager is
-  open. The manager app passes the key through a private pipe instead.
+  open. The manager's own window passes the key through a private pipe instead.
 - **Opening the manager with an agent app** depends on the app starting the hub's MCP server. An app that is not
   registered, or that starts its servers later, opens the manager later or not at all.
 - **Restart snapshot.** The Harness Hub restart snapshot is short-lived and bounded: 30-minute TTL, at most 30
@@ -134,9 +134,8 @@ Things Agent Hub does not do, or that nobody has tested yet.
   variant still falls back per component when native files are unavailable. A live screenshot comparison across
   every OS/theme was not done.
 - **Deferred revamp work.** Still open from the revamp request: embedded terminal/PTY, automatic updates of all
-  connected harnesses, general inbound work endpoints and outbound application adapters, multi-workspace and
-  remote/headless orchestration, language databases, game-archive and general specialist parsers, the full canvas
-  branching redesign, plugin manifests and community presets, event-driven triggers, full statistics accounting,
-  complete snapshots and replay, broad automatic provider failover, non-DeepSeek timeout expansion, per-action
-  approval gates (file deletion, network, git push), and a comprehensive injection audit beyond the changed role,
-  preset and handoff paths.
+  connected harnesses (`agent-hub clients update` runs on request), general inbound work endpoints and outbound
+  application adapters, multi-workspace and remote/headless orchestration, language databases, game-archive and
+  general specialist parsers, plugin manifests and community presets, event-driven triggers, machine-wide statistics,
+  complete snapshots and replay, provider failover for editing calls, per-action approval gates (file deletion,
+  network, git push), and a comprehensive injection audit beyond the changed role, preset and handoff paths.

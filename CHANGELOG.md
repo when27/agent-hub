@@ -2,6 +2,47 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### New
+
+- **Harness Hub in the Start menu.** **Add to Start menu** in the manager, or `agent-hub app install`, now adds
+  **Harness Hub** itself (Windows). Pin it to the taskbar: the window that opens with your first chat uses the same
+  button. **Manage Agent Hub** in its sidebar opens the manager in its own window, and when Harness Hub cannot start,
+  the entry opens the manager so you can repair it.
+- **A debloater in every preset.** Low, Medium and High now end with a read-only Debloater that runs after the auditor
+  and looks for dead code, duplication and repeated work. In a High run an approved verdict moves on to a new
+  **Debloat** step; `pipeline {"action":"submit_debloat"}` records it and clears the push, and asks for passing checks
+  when the step changed files. Choose another agent with the **Debloater** role in Presets & Pipeline.
+- **A canvas that follows the window.** Chats and helpers go into the rows that show them largest in the window you have:
+  side by side in a wide one, below each other in a narrow one. They stay where they are until another arrangement is
+  clearly better, and selecting a node never moves them.
+- **A new `debloating` skill**, and stronger `programming-principles`, `testing` and `auditing` skills.
+- **Read-only fallback (off by default).** `readOnlyFallback` in `agents.config.json` names agents to ask when another
+  one has reached its limit, is overloaded, or is not signed in or installed. The answer says who gave it. Editing calls
+  never move. See [Read-only fallback](docs/configuration.md#read-only-fallback).
+- **`agent-hub clients update [ID...]`** updates the installed agent command-line tools, with `--dry-run` to see the
+  commands first.
+- **More checks in `agent-hub doctor`**, and **`agent-hub cleanup`** also offers old temporary folders that stopped
+  helpers left behind.
+
+### Changed
+
+- The Start menu entry **Agent Hub Manager** from 0.8.0 becomes **Harness Hub** with the first update or repair. A pinned
+  Agent Hub Manager keeps working and opens the manager.
+- `submit_verdict` with `approve_push` leads a new High run to `debloat` instead of `ready_to_push`. Runs that were
+  started before keep the old order.
+
+### Fixed
+
+- The tests of the native search addon no longer leave folders in the temporary folder on Windows.
+- A High run that is already cleared for the push no longer accepts another verdict (`RUN_COMPLETED`). Start a patch
+  cycle to change and review it again.
+
+### Upgrading
+
+- Restart your agent apps and the Harness Hub window after updating.
+
 ## 0.8.0 (2026-12-21)
 
 ### New

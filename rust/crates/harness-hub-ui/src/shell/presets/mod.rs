@@ -1987,8 +1987,8 @@ fn render_pipeline_run(
     now_ms: f64,
 ) {
     let preset = operation_preset(PresetId::High);
-    let stage_states = resolve_run_stages(run);
-    render_stepper(ui, palette, &preset.stages, &stage_states);
+    let (stages, states) = shown_run_stages(run, &preset.stages);
+    render_stepper(ui, palette, &stages, &states);
     ui.add_space(12.0);
 
     let raw_locks = run
@@ -2005,7 +2005,18 @@ fn render_pipeline_run(
     render_billboard(ui, palette, &board);
 }
 
-fn resolve_run_stages(run: &Value) -> [StageState; 6] {
+/// The stages of a run and their states. A run from before the debloat step skipped it and does not show it.
+fn shown_run_stages(run: &Value, stages: &[&'static str]) -> (Vec<&'static str>, Vec<StageState>) {
+    let has_debloat = !run.get("debloat").is_some_and(Value::is_null);
+    stages
+        .iter()
+        .copied()
+        .zip(resolve_run_stages(run))
+        .filter(|(name, _)| has_debloat || *name != "Debloat")
+        .unzip()
+}
+
+fn resolve_run_stages(run: &Value) -> [StageState; 7] {
     let object = run.as_object();
     let stage = object.and_then(|record| {
         first_non_null_keys(record, &["stage", "currentStage", "current_stage", "phase"])

@@ -62,15 +62,15 @@ export async function cli(args) {
     console.log(
       "agent-hub <" +
         [...actions, "status", "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  app install|remove",
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  app install|remove",
     );
     return;
   }
   if (action === "clients") {
-    if (positionals.length > 1 && positionals[1] !== "install") {
-      throw new Error("Use agent-hub clients or agent-hub clients install <ids>.");
+    if (positionals.length > 1 && !["install", "update"].includes(setting)) {
+      throw new Error("Use agent-hub clients, agent-hub clients install <ids> or agent-hub clients update [ids].");
     }
-    if (positionals[1] === "install" && positionals.length < 3) {
+    if (setting === "install" && positionals.length < 3) {
       throw new Error("Specify one or more client ids.");
     }
   } else if (positionals.length > (["notifications", "variant", "gui", "autolaunch", "app"].includes(action) ? 2 : 1)) {
@@ -95,8 +95,8 @@ export async function cli(args) {
       return serveApp();
     }
     if (!values["no-open"] && !values.browser) {
-      const { openApp } = await import("../src/updater/app.js");
-      if (await openApp()) return console.log("Opened Agent Hub Manager.");
+      const { openManagerApp } = await import("../src/updater/app.js");
+      if (await openManagerApp()) return console.log("Opened Agent Hub Manager.");
     }
     const { launch } = await import("../src/updater/gui.js");
     return launch(!values["no-open"]);
@@ -122,9 +122,8 @@ export async function cli(args) {
     component: values.component,
     embeddings: values.embeddings,
     forceDeps: values["force-deps"],
-    clientIds: action === "clients" && positionals[1] === "install"
-      ? positionals.slice(2)
-      : undefined,
+    clientIds: action === "clients" && setting ? positionals.slice(2) : undefined,
+    clientUpdate: action === "clients" && setting === "update",
   };
   const events = await manage(options);
   printEvents(events, values.json);

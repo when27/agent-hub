@@ -274,6 +274,38 @@ test("pipeline MCP tool enforces presets, real safe-git diff, vault blindness, d
   });
   assert.equal(postEscalation.isError, true);
 
+  // A second run: the approval asks for the debloat step, and only that step clears the push.
+  assert.equal((await callPipe({
+    action: "init", run_id: "run_02", preset: "high", task_spec: "Small follow-up",
+    assignments: [{ workerId: "worker_01", paths: ["src/b"], task: "B" }],
+  })).isError, false);
+  mkdirSync(join(projectDir, "src", "b"), { recursive: true });
+  writeFileSync(join(projectDir, "src", "b", "index.js"), "export const b = 2;\n");
+  for (const args of [
+    { action: "submit_report", worker_id: "worker_01", files_touched: ["src/b/index.js"] },
+    { action: "compile", compiled_brief: "Checked." },
+    ...["glm", "qwen", "neon", "opus"].map((slot) => ({ action: "submit_note", slot, model: slot, summary: "ok", findings: [] })),
+  ]) {
+    const step = await callPipe({ run_id: "run_02", ...args });
+    assert.equal(step.isError, false, step.text);
+  }
+  const approved = await callPipe({
+    action: "submit_verdict", run_id: "run_02", summary: "Good.", decisions: [], approve_push: true,
+  });
+  assert.equal(approved.isError, false, approved.text);
+  assert.equal(JSON.parse(approved.text).stage, "debloat");
+  assert.match(JSON.parse(approved.text).next, /submit_debloat/);
+  const unverified = await callPipe({
+    action: "submit_debloat", run_id: "run_02", summary: "Removed a helper", files_touched: ["src/b/index.js"],
+  });
+  assert.equal(unverified.isError, true);
+  const cleared = await callPipe({
+    action: "submit_debloat", run_id: "run_02", summary: "Removed a helper", files_touched: ["src/b/index.js"],
+    commands: [{ command: "npm test", exitCode: 0 }],
+  });
+  assert.equal(cleared.isError, false, cleared.text);
+  assert.equal(JSON.parse((await callPipe({ action: "status", run_id: "run_02" })).text).stage, "ready_to_push");
+
   // Unset preset back to null
   const unset = await callPipe({ action: "set_preset", preset: "none" });
   assert.equal(unset.isError, false);

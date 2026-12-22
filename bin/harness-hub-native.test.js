@@ -242,7 +242,7 @@ test("auto renderer starts the native window with stdin startup data and closes 
     return value?.state === "ready" && value.id === id ? value : undefined;
   }, 10000, "the ready window record");
   const log = await fx.waitForLog((value) => value.lines?.includes("synced"), "native connect");
-  assert.deepEqual(log.argv, [], "the native command line carries no startup code");
+  assert.deepEqual(log.argv, ["--window"], "the native command line carries no startup code");
   assert.equal(log.startup.validCode, true);
   assert.equal(log.startup.port, record.port);
   assert.deepEqual(log.startup.bounds, bounds);
@@ -280,7 +280,7 @@ for (const mode of ["fail", "after-open", "no-graphics"]) {
     assert.equal(log.mode, mode);
     if (mode === "after-open") await fx.waitForLog(value => value.opened, "native used its code");
     if (mode === "no-graphics") await fx.waitForLog(value => value.lines?.includes("synced"), "native streamed first");
-    assert.deepEqual(log.argv, []);
+    assert.deepEqual(log.argv, ["--window"]);
     await waitFor(() => existsSync(fx.argsFile) && existsSync(fx.browserPidFile), 10000, "the browser fallback");
     const browserArgs = JSON.parse(readFileSync(fx.argsFile, "utf8"));
     assert.ok(browserArgs.includes("--window-size=960,640"));

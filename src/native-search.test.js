@@ -1,5 +1,7 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,19 +29,19 @@ import { runTextSearch } from "./text-search.js";
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const HUB_ROOT = path.resolve(SRC_DIR, "..");
 
+const tempDirs = [];
+
+// A cleanup that fails must fail the test: silent leftovers here once filled the disk.
 function tempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => cleanupDir(dir));
+  tempDirs.push(dir);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return dir;
 }
 
-function cleanupDir(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  } catch {
-    // Windows keeps a loaded addon DLL locked until the test process exits.
-  }
-}
+after(() => {
+  assert.deepEqual(tempDirs.filter(dir => fs.existsSync(dir)), [], "the tests left folders in Temp");
+});
 
 function writeFixture(root, relPath, content = "fixture\n") {
   const full = path.join(root, ...relPath.split("/"));
@@ -72,12 +74,43 @@ function findBuiltAddon() {
   return null;
 }
 
+// One copy of the addon in Temp, for a Temp folder on another drive than the build. It is never deleted
+// while its build is current, so there is at most one per build.
+function sharedAddonCopy(source, dir = path.join(os.tmpdir(), "agent-hub-test-addon")) {
+  const sha256 = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const name = sha256(source) + ".node";
+  const shared = path.join(dir, name);
+  fs.mkdirSync(dir, { recursive: true });
+  assert(!fs.lstatSync(dir).isSymbolicLink(), `${dir} must not lead to another folder`);
+  // Anything may have been put there under this name, and it will be loaded as a program.
+  if (!fs.existsSync(shared) || sha256(shared) + ".node" !== name) {
+    const fresh = path.join(dir, `${randomUUID()}.new`);
+    fs.copyFileSync(source, fresh);
+    fs.renameSync(fresh, shared);
+  }
+  for (const old of fs.readdirSync(dir)) {
+    if (old === name || !/^(?:[0-9a-f]{64}\.node|[0-9a-f-]{36}\.new)$/.test(old)) continue;
+    try { fs.rmSync(path.join(dir, old), { force: true }); } catch { /* Another test run still uses it; a later run removes it. */ }
+  }
+  return shared;
+}
+
+// Windows cannot delete a loaded addon, except when the same file has another hard link. So tests load links
+// to the build (or to the shared copy), and their folders can be removed while the addon is still loaded.
+function placeAddon(source, target) {
+  if (process.platform !== "win32") return fs.copyFileSync(source, target);
+  try {
+    fs.linkSync(source, target);
+  } catch {
+    fs.linkSync(sharedAddonCopy(source), target);
+  }
+}
+
 function prepareAddon(t) {
   const source = findBuiltAddon();
   if (!source) return null;
-  const dir = tempDir(t, "hub-native-addon-");
-  const target = path.join(dir, "agent-hub-search.node");
-  fs.copyFileSync(source, target);
+  const target = path.join(tempDir(t, "hub-native-addon-"), "agent-hub-search.node");
+  placeAddon(source, target);
   return target;
 }
 
@@ -318,6 +351,36 @@ test("built addon exposes the expected native API version", (t) => {
   assert.equal(addon.nativeApiVersion(), NATIVE_API_VERSION);
 });
 
+test("a loaded addon does not keep its test folder in Temp", (t) => {
+  const source = findBuiltAddon();
+  if (!source) return t.skip("native search addon is not built");
+  const shared = tempDir(t, "hub-native-shared-");
+  fs.writeFileSync(path.join(shared, "0".repeat(64) + ".node"), "older build");
+  fs.writeFileSync(path.join(shared, "notes.txt"), "not ours");
+  const copy = sharedAddonCopy(source, shared);
+  const { ino } = fs.statSync(copy);
+  assert.equal(sharedAddonCopy(source, shared), copy);
+  assert.equal(fs.statSync(copy).ino, ino, "the copy is reused");
+  assert.deepEqual(fs.readdirSync(shared).sort(), [path.basename(copy), "notes.txt"].sort(),
+    "one copy per build: older builds are removed, and nothing else");
+  fs.writeFileSync(copy, "not the addon");
+  sharedAddonCopy(source, shared);
+  assert.equal(fs.readFileSync(copy).equals(fs.readFileSync(source)), true, "a copy with other contents is never loaded");
+  // A child process loads the addon and removes its folder while the addon is still loaded. Only the
+  // child holds the shared copy, so this test can remove that folder afterwards.
+  const script = `const { nativeApiVersion } = require(process.argv[1]);
+    require("node:fs").rmSync(require("node:path").dirname(process.argv[1]), { recursive: true });
+    console.log(nativeApiVersion());`;
+  for (const [label, from] of [["the build", source], ["the shared copy", copy]]) {
+    const dir = tempDir(t, "hub-native-loaded-");
+    const addon = path.join(dir, "addon.node");
+    placeAddon(from, addon);
+    const child = spawnSync(process.execPath, ["-e", script, addon], { encoding: "utf8" });
+    assert.equal(child.stdout.trim(), String(NATIVE_API_VERSION), `${label}: ${child.stderr}`);
+    assert.equal(fs.existsSync(dir), false, `the folder with a loaded link to ${label} is removed`);
+  }
+});
+
 test("the remembered addon answer still follows environment changes at once", (t) => {
   t.after(setNativeEnv({ enabled: false }));
   assert.equal(loadNativeSearch(), null);
@@ -411,7 +474,7 @@ test("saved runtime mode controls native search, explicit env overrides win and 
   const hub = tempDir(t, "hub-native-mode-installed-");
   fs.writeFileSync(path.join(hub, "package.json"), JSON.stringify({ name: "agent-hub", version: "1.2.3" }));
   fs.mkdirSync(path.join(hub, "native", "1.2.3"), { recursive: true });
-  fs.copyFileSync(addonPath, path.join(hub, "native", "1.2.3", filename));
+  placeAddon(addonPath, path.join(hub, "native", "1.2.3", filename));
 
   writeRuntimeMode(hub, "auto");
   assert.ok(loadNativeSearch({ hubRoot: hub, env: {} }), "auto uses an installed addon");
@@ -451,7 +514,7 @@ test("a packaged addon loads only from folders reached without a link", (t) => {
     fs.writeFileSync(path.join(hub, "package.json"), JSON.stringify({ name: "agent-hub", version: "1.2.3" }));
     const real = path.join(hub, "elsewhere", "1.2.3");
     fs.mkdirSync(real, { recursive: true });
-    fs.copyFileSync(addonPath, path.join(real, filename));
+    placeAddon(addonPath, path.join(real, filename));
     return { hub, real };
   };
   resetNativeSearchCache();

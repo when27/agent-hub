@@ -560,20 +560,31 @@ test("showWindow raises a ready window or starts one with --force whatever the r
   saveSettings(closedDir, { open: "never" });
   writeWindowRecord(closedDir, { v: 2, id: "closed", state: "closed", at: Date.now(), sessions: [], hubs: [] });
   const spawned = [];
+  const states = [];
+  const page = { open: false };
+  const started = await fakeServer(t, ({ res, requests }) => {
+    page.open = requests.length > 2;
+    res.end(JSON.stringify({ ok: true, open: page.open }));
+    return true;
+  });
   assert.equal(await showWindow(closedDir, {
-    script: "fake-window.js",
+    script: "fake-window.js", isAlive: () => true, pollMs: 5,
     spawnImpl(command, args, opts) {
-      const child = fakeChild(888);
-      spawned.push({ command, args, opts, child });
-      return child;
+      spawned.push({ command, args, opts });
+      setTimeout(() => {
+        states.push(readWindowRecord(closedDir).state);
+        writeWindowRecord(closedDir, readyRecord(started.port, started.token, { id: args[args.indexOf("--id") + 1] }));
+      }, 20);
+      return fakeChild(888);
     },
   }), true);
+  assert.equal(page.open, true, "a window counts only once its page is there");
+  assert.deepEqual(states, ["starting"]);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].args.includes("--force"), true);
   assert.equal(spawned[0].args.includes("--report"), false);
   assert.equal(spawned[0].args.includes("--linger"), false);
   assert.equal(spawned[0].opts.stdio, "ignore");
-  assert.equal(readWindowRecord(closedDir).state, "starting");
 
   const refused = tempDir(t);
   const refusing = await fakeServer(t, ({ res }) => {
@@ -584,8 +595,12 @@ test("showWindow raises a ready window or starts one with --force whatever the r
   writeWindowRecord(refused, readyRecord(refusing.port, refusing.token));
   let forced = 0;
   assert.equal(await showWindow(refused, {
-    script: "fake-window.js",
-    spawnImpl: () => { forced += 1; return fakeChild(); },
+    script: "fake-window.js", pollMs: 5,
+    spawnImpl: () => {
+      forced += 1;
+      setTimeout(() => writeWindowRecord(refused, readyRecord(server.port, server.token)), 20);
+      return fakeChild();
+    },
   }), true);
   assert.equal(forced, 1, "an unresponsive ready window is replaced");
 
@@ -607,6 +622,29 @@ test("showWindow raises a ready window or starts one with --force whatever the r
   await withEnv({ NODE_TEST_CONTEXT: "child-v8" }, async () => {
     assert.equal(await showWindow(testDir, {}), false);
   });
+});
+
+test("showWindow is false when the started window finds no way to show itself, or never answers", async (t) => {
+  const start = (dir, onSpawn, extra = {}) => showWindow(dir, {
+    script: "fake-window.js", isAlive: () => true, pollMs: 5,
+    spawnImpl: (command, args) => { onSpawn(args[args.indexOf("--id") + 1]); return fakeChild(888); }, ...extra,
+  });
+  const failed = tempDir(t);
+  const began = performance.now();
+  assert.equal(await start(failed, (id) => {
+    setTimeout(() => writeWindowRecord(failed, { v: WINDOW_VERSION, id, state: "none", at: Date.now() }), 20);
+  }), false);
+  assert.ok(performance.now() - began < 10_000, "it does not wait for the whole time limit");
+
+  const gone = tempDir(t);
+  assert.equal(await start(gone, () => setTimeout(() => rmSync(windowPaths(gone).record), 20)), false);
+
+  const silent = tempDir(t);
+  const noPage = await fakeServer(t, ({ res }) => { res.end('{"ok":true,"open":false}'); return true; });
+  assert.equal(await start(silent, (id) => {
+    setTimeout(() => writeWindowRecord(silent, readyRecord(noPage.port, noPage.token, { id })), 20);
+  }, { openTimeoutMs: 200 }), false);
+  assert.ok(noPage.requests.length > 1);
 });
 
 test("finding Node searches PATH once and remembers the full path", async (t) => {

@@ -187,7 +187,7 @@ test("manager terminal action launches at the app root or a supplied folder with
   assert.equal(calls.length, 2, "rejected requests never spawn a terminal");
 });
 
-test("CLI help lists variant and terminal and rejects invalid variants before running", async () => {
+test("CLI help lists variant, terminal and clients and rejects invalid arguments before running", async () => {
   const { cli } = await import("../../bin/updater.js");
   const lines = [];
   const original = console.log;
@@ -200,6 +200,10 @@ test("CLI help lists variant and terminal and rejects invalid variants before ru
   const help = lines.join("\n");
   assert.match(help, /variant auto\|js\|rust/);
   assert.match(help, /terminal \[--projects DIR\]/);
+  assert.match(help, /clients \[install ID\.\.\.\|update \[ID\.\.\.\]\]/);
+  await assert.rejects(() => cli(["clients", "upgrade"]), /Use agent-hub clients/);
+  await assert.rejects(() => cli(["clients", "install"]), /Specify one or more client ids/);
+  await assert.rejects(() => cli(["clients", "update", "nobody", "--dry-run"]), /Unknown client selection/);
   await assert.rejects(() => cli(["variant", "bogus"]), /Use variant auto, js or rust/);
   await assert.rejects(() => cli(["variant", "js", "extra"]), /Unexpected argument/);
 });

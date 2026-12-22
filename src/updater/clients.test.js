@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installClients, listClients, validateClientIds } from "./clients.js";
+import { installClients, listClients, updateClients, validateClientIds } from "./clients.js";
 import { manage } from "./manager.js";
 
 function tempHome(t) {
@@ -69,10 +69,10 @@ test("profile folders alone do not mark a client installed; winget exit codes an
       const id = args[args.indexOf("--id") + 1];
       if (id === "OpenAI.Codex") {
         found.add("codex");
-        return { status: -1978335189, stdout: "Kein passendes Upgrade gefunden", stderr: "" };
+        return { status: 2316632107, stdout: "Kein passendes Upgrade gefunden", stderr: "" };
       }
       found.add("claude");
-      return { status: -1978335135, stdout: "", stderr: "" };
+      return { status: 2316632161, stdout: "", stderr: "" };
     },
     report: () => {},
   });
@@ -342,4 +342,322 @@ test("clients manage action lists clients and its preview is not journaled", asy
   assert(preview.some(event =>
     event.id === "claude" && event.status === "planned" &&
     /winget install Anthropic\.ClaudeCode/.test(event.message)));
+});
+
+const WINGET_UPDATE_FLAGS = [
+  "--exact",
+  "--source",
+  "winget",
+  "--silent",
+  "--accept-package-agreements",
+  "--accept-source-agreements",
+  "--disable-interactivity",
+];
+
+test("updates every installed client when no ids are given and warns for requested missing clients", async (t) => {
+  const home = tempHome(t);
+  const found = new Set(["claude", "codex"]);
+  const calls = [];
+  const reports = [];
+  const results = await updateClients([], {
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: (command) => found.has(command),
+    runner: async (command, args, options) => {
+      calls.push({ command, args, cwd: options.cwd });
+      const id = args[args.indexOf("--id") + 1];
+      if (id === "Anthropic.ClaudeCode") return { status: 0, stdout: "", stderr: "" };
+      if (id === "OpenAI.Codex") return { status: 2316632107, stdout: "", stderr: "" };
+      return { status: 1 };
+    },
+    report: (id, message, status) => reports.push({ id, message, status }),
+  });
+  assert.deepEqual(calls.map((call) => call.command), ["winget", "winget"]);
+  assert.deepEqual(calls.map((call) => call.cwd), Array(2).fill("C:\\Windows\\System32"),
+    "Windows would run a winget.exe from the user's folder first");
+  assert.deepEqual(calls[0].args, [
+    "upgrade", "--id", "Anthropic.ClaudeCode", ...WINGET_UPDATE_FLAGS,
+  ]);
+  assert.deepEqual(calls[1].args, [
+    "upgrade", "--id", "OpenAI.Codex", ...WINGET_UPDATE_FLAGS,
+  ]);
+  assert.deepEqual(results.map((result) => [result.id, result.updated]), [
+    ["claude", true],
+    ["codex", true],
+  ]);
+  assert.equal(results[0].message, "Claude Code was updated.");
+  assert.equal(results[1].message, "OpenAI Codex is already up to date.");
+  assert(reports.some((report) => report.id === "claude" && report.status === "info"));
+
+  const missingReports = [];
+  let ran = 0;
+  const missing = await updateClients(["deepseek"], {
+    home: tempHome(t),
+    env: {},
+    platform: "win32",
+    commandExists: () => false,
+    runner: async () => {
+      ran++;
+      return { status: 0 };
+    },
+    report: (id, message, status) => missingReports.push({ id, message, status }),
+  });
+  assert.equal(ran, 0);
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].updated, false);
+  assert.match(missing[0].message, /agent-hub clients install deepseek/);
+  assert(missingReports.some((report) =>
+    report.status === "warning" && report.message.includes("agent-hub clients install deepseek")));
+
+  const none = await updateClients([], {
+    home: tempHome(t),
+    env: {},
+    platform: "win32",
+    commandExists: () => false,
+    report: () => {},
+  });
+  assert.deepEqual(none, []);
+  await assert.rejects(updateClients(["unknown"], { home, env: {} }), /Unknown client selection/);
+});
+
+test("winget update exit codes produce updated, current, manual-update and retry warnings without stopping others", async (t) => {
+  const home = tempHome(t);
+  const found = new Set(["claude", "codex", "agy", "dsh"]);
+  const calls = [];
+  const reports = [];
+  const results = await updateClients([], {
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: (command) => found.has(command),
+    runner: async (command, args) => {
+      assert.equal(command, "winget");
+      const id = args[args.indexOf("--id") + 1];
+      calls.push(id);
+      if (id === "Google.AntigravityCLI") return { status: -1, stdout: "", stderr: "failed" };
+      if (id === "Anthropic.ClaudeCode") return { status: 0, stdout: "", stderr: "" };
+      if (id === "OpenAI.Codex") return { status: null, error: { code: "ENOENT" } };
+      if (id === "DeepSeek.DeepSeekHarness") return { status: 2316632084, stdout: "", stderr: "" };
+      return { status: 1 };
+    },
+    report: (id, message, status) => reports.push({ id, message, status }),
+  });
+  assert.equal(calls.length, 4);
+  const byClient = Object.fromEntries(results.map((result) => [result.id, result]));
+  assert.equal(byClient.antigravity.updated, false);
+  assert.match(byClient.antigravity.message, /could not be updated/);
+  assert.match(byClient.antigravity.message, /Close it and try again/);
+  assert(byClient.antigravity.message.includes("https://antigravity.google/docs/cli"));
+  assert.equal(byClient.claude.updated, true);
+  assert.equal(byClient.claude.message, "Claude Code was updated.");
+  assert.equal(byClient.codex.updated, false);
+  assert.match(byClient.codex.message, /could not be updated/);
+  assert(byClient.codex.message.includes("https://developers.openai.com/codex/cli/"));
+  assert.equal(byClient.deepseek.updated, false);
+  assert.equal(
+    byClient.deepseek.message,
+    "DeepSeek Harness was not installed with winget. Update it the way you installed it, or see https://github.com/deepseek-ai/deepseek-harness.",
+  );
+  assert(reports.some((report) => report.id === "antigravity" && report.status === "warning"));
+  assert(reports.some((report) => report.id === "claude" && report.status === "info"));
+
+  const thrown = [];
+  const thrownResults = await updateClients(["codex", "claude"], {
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: () => true,
+    runner: async () => {
+      thrown.push(1);
+      if (thrown.length === 1) throw new Error("spawn failed");
+      return { status: 0 };
+    },
+    report: () => {},
+  });
+  assert.equal(thrown.length, 2, "a thrown runner error does not stop the next client");
+  assert.equal(thrownResults[0].updated, false);
+  assert.equal(thrownResults[1].updated, true);
+});
+
+test("client updates preview without running or downloading, use installers on macOS and Linux, and warn when no installer exists", async (t) => {
+  const home = tempHome(t);
+  let called = 0;
+  const previewReports = [];
+  const preview = await updateClients(["claude"], {
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: (command) => command === "claude",
+    preview: true,
+    runner: async () => {
+      called++;
+      return { status: 0 };
+    },
+    fetch: async () => {
+      called++;
+      throw new Error("must not download");
+    },
+    report: (id, message, status) => previewReports.push({ id, message, status }),
+  });
+  assert.equal(called, 0);
+  assert.equal(preview[0].updated, false);
+  assert(previewReports.some((report) =>
+    report.status === "planned" && /winget upgrade Anthropic\.ClaudeCode/.test(report.message)));
+
+  let scriptPreviewCalled = 0;
+  const scriptPreviewReports = [];
+  const scriptPreview = await updateClients(["claude"], {
+    home,
+    env: {},
+    platform: "darwin",
+    commandExists: (command) => command === "claude",
+    preview: true,
+    runner: async () => {
+      scriptPreviewCalled++;
+      return { status: 0 };
+    },
+    fetch: async () => {
+      scriptPreviewCalled++;
+      return {
+        ok: true, status: 200, url: "https://claude.ai/install.sh",
+        arrayBuffer: async () => Buffer.from("#!/bin/bash\n"),
+      };
+    },
+    report: (id, message, status) => scriptPreviewReports.push({ id, message, status }),
+  });
+  assert.equal(scriptPreviewCalled, 0);
+  assert.equal(scriptPreview[0].updated, false);
+  assert(scriptPreviewReports.some((report) =>
+    report.status === "planned" &&
+    /Download and run https:\/\/claude\.ai\/install\.sh with bash/.test(report.message)));
+
+  const body = Buffer.from("#!/bin/bash\necho updating\n");
+  const fetchCalls = [];
+  const runCalls = [];
+  const scriptReports = [];
+  let scriptPath;
+  const updated = await updateClients(["claude"], {
+    home,
+    env: {},
+    platform: "darwin",
+    commandExists: (command) => command === "claude",
+    fetch: async (url, options) => {
+      fetchCalls.push({ url, options });
+      return { ok: true, status: 200, url, arrayBuffer: async () => body };
+    },
+    runner: async (command, args) => {
+      runCalls.push({ command, args });
+      scriptPath = args[0];
+      assert.equal(command, "bash");
+      assert.equal(fs.readFileSync(scriptPath, "utf8"), body.toString("utf8"));
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    report: (id, message, status) => scriptReports.push({ id, message, status }),
+  });
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, "https://claude.ai/install.sh");
+  assert.equal(runCalls.length, 1);
+  assert.equal(updated[0].updated, true);
+  assert.equal(updated[0].message, "Claude Code was updated.");
+  assert.equal(fs.existsSync(scriptPath), false, "temporary updater script is removed");
+  assert(scriptReports.some((report) => report.id === "claude" && report.status === "info"));
+
+  const failureReports = [];
+  const failedUpdate = await updateClients(["claude"], {
+    home,
+    env: {},
+    platform: "darwin",
+    commandExists: () => true,
+    fetch: async () => ({
+      ok: false, status: 404, url: "https://claude.ai/install.sh", arrayBuffer: async () => body,
+    }),
+    runner: async () => {
+      throw new Error("must not run");
+    },
+    report: (id, message, status) => failureReports.push({ id, message, status }),
+  });
+  assert.equal(failedUpdate[0].updated, false);
+  assert(failureReports.some((report) =>
+    report.status === "warning" &&
+    /could not be updated/.test(report.message) &&
+    report.message.includes("https://docs.claude.com/en/docs/claude-code/overview")));
+
+  let runnerCalls = 0;
+  const noInstallerReports = [];
+  const noInstaller = await updateClients(["deepseek"], {
+    home,
+    env: {},
+    platform: "linux",
+    commandExists: (command) => command === "dsh",
+    runner: async () => {
+      runnerCalls++;
+      return { status: 0 };
+    },
+    report: (id, message, status) => noInstallerReports.push({ id, message, status }),
+  });
+  assert.equal(runnerCalls, 0);
+  assert.equal(noInstaller[0].updated, false);
+  assert(noInstallerReports.some((report) =>
+    report.status === "warning" &&
+    /No automatic updater/.test(report.message) &&
+    report.message.includes("https://github.com/deepseek-ai/deepseek-harness")));
+});
+
+test("clients manage action updates installed clients, journals the note and reports when none are installed", async (t) => {
+  const home = tempHome(t);
+  const none = await manage({
+    action: "clients",
+    clientUpdate: true,
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: () => false,
+  });
+  assert(none.some((event) =>
+    event.id === "clients" && /not recorded in the update journal/.test(event.message)));
+  assert(none.some((event) => event.id === "clients" && event.message === "No agent apps are installed."));
+  assert.equal(none.some((event) => event.id === "claude"), false);
+
+  const calls = [];
+  const updated = await manage({
+    action: "clients",
+    clientUpdate: true,
+    clientIds: ["claude"],
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: (command) => command === "claude",
+    runner: async (command, args) => {
+      assert.equal(command, "winget");
+      calls.push(args);
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "upgrade");
+  assert(updated.some((event) =>
+    event.id === "clients" && /not recorded in the update journal/.test(event.message)));
+  assert(updated.some((event) =>
+    event.id === "claude" && event.status === "info" && /was updated/.test(event.message)));
+  assert.equal(updated.some((event) => event.message === "No agent apps are installed."), false);
+
+  let ran = 0;
+  const preview = await manage({
+    action: "clients",
+    clientUpdate: true,
+    clientIds: ["claude"],
+    dryRun: true,
+    home,
+    env: {},
+    platform: "win32",
+    commandExists: (command) => command === "claude",
+    runner: async () => {
+      ran++;
+      return { status: 0 };
+    },
+  });
+  assert.equal(ran, 0);
+  assert(preview.some((event) =>
+    event.id === "claude" && event.status === "planned" && /winget upgrade/.test(event.message)));
 });

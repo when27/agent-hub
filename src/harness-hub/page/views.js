@@ -1532,6 +1532,7 @@ function renderPipelineRun(body, run, settings = {}) {
   const stepper = document.createElement("ol");
   stepper.className = "pipeline-stepper";
   stages.forEach((name, index) => {
+    if (name === "Debloat" && run.debloat === null) return; // a run from before that step skipped it
     const status = stageStatuses[index];
     const item = el("li", `pipeline-stage is-${status}`);
     item.appendChild(el("span", "pipeline-stage-index", status === "done" ? "✓" : String(index + 1)));

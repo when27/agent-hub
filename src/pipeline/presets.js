@@ -1,3 +1,11 @@
+// The last step of every preset: it runs after the auditor (in High after the final judge).
+const DEBLOATER_ROW = {
+  stage: "Debloater",
+  model: "DeepSeek Alibaba",
+  setting: "low effort, read-only",
+  responsibility: "After the audit fixes, finds dead code, duplication and slow paths; behavior stays the same",
+};
+
 const ROSTER_LOW = [
   {
     stage: "Architect (Planner)",
@@ -23,6 +31,7 @@ const ROSTER_LOW = [
     setting: "high effort",
     responsibility: "Audits implementation and findings",
   },
+  DEBLOATER_ROW,
 ];
 
 const ROSTER_MEDIUM = [
@@ -50,6 +59,7 @@ const ROSTER_MEDIUM = [
     setting: "high effort",
     responsibility: "Audits implementation and findings",
   },
+  DEBLOATER_ROW,
 ];
 
 const ROSTER_HIGH = [
@@ -89,6 +99,7 @@ const ROSTER_HIGH = [
     setting: "xhigh effort",
     responsibility: "Unlocks billboard, reconciles notes against own verdict, approves patches, clears final push",
   },
+  DEBLOATER_ROW,
 ];
 
 function deepFreeze(value) {
@@ -268,35 +279,13 @@ function roleRouteParts(override) {
 
 function applyWorkerOverride(preset, override) {
   const count = preset.workers ?? preset.implementation?.count ?? 1;
-  const implementation = { ...preset.implementation };
-  for (const key of ROLE_OVERRIDE_KEYS) delete implementation[key];
-  Object.assign(implementation, roleOverrideFields(override), { override: true });
-  implementation.label ??= formatRoleOverride(override);
-  preset.implementation = implementation;
+  preset.implementation = applyRoleFieldsOverride(preset.implementation, override);
   const row = Array.isArray(preset.roster) ? preset.roster.find((item) => item.stage === "Implementation") : undefined;
   if (!row) return;
   const routeParts = roleRouteParts(override);
   if (!routeParts.length) routeParts.push(override.agent === "deepseek" ? "Native route" : "Custom route");
   row.model = `${roleRowLabel(override)} (up to ${count} worker${count === 1 ? "" : "s"} as needed${override.effort ? `, ${override.effort} effort` : ""})`;
   row.setting = routeParts.join(", ");
-}
-
-function applyAuditorOverride(preset, override) {
-  const auditorKey = preset.id === "high" ? "finalJudge" : "auditor";
-  const current = preset[auditorKey];
-  if (!current || typeof current !== "object") return;
-  const updated = { ...current };
-  for (const key of ROLE_OVERRIDE_KEYS) delete updated[key];
-  Object.assign(updated, roleOverrideFields(override), { override: true });
-  updated.label ??= formatRoleOverride(override);
-  preset[auditorKey] = updated;
-  const stage = preset.id === "high" ? "Final Judge" : "Auditor";
-  const row = Array.isArray(preset.roster) ? preset.roster.find((item) => item.stage === stage) : undefined;
-  if (!row) return;
-  const parts = roleRouteParts(override);
-  if (override.effort) parts.push(`${override.effort} effort`);
-  row.model = roleRowLabel(override);
-  row.setting = parts.length ? parts.join(", ") : "Custom override";
 }
 
 function roleRowSetting(override) {
@@ -320,28 +309,10 @@ function updateRoleRosterRow(preset, stage, override) {
   row.setting = roleRowSetting(override);
 }
 
-function applyReaderOverride(preset, override) {
-  if (!preset.reader || typeof preset.reader !== "object") return;
-  preset.reader = applyRoleFieldsOverride(preset.reader, override);
-  updateRoleRosterRow(preset, "Reader", override);
-}
-
-function applyOrchestratorOverride(preset, override) {
-  if (!preset.orchestrator || typeof preset.orchestrator !== "object") return;
-  preset.orchestrator = applyRoleFieldsOverride(preset.orchestrator, override);
-  updateRoleRosterRow(preset, "Orchestrator", override);
-}
-
-function applyArchitectOverride(preset, override) {
-  if (!preset.architect || typeof preset.architect !== "object") return;
-  preset.architect = applyRoleFieldsOverride(preset.architect, override);
-  updateRoleRosterRow(preset, "Architect (Planner)", override);
-}
-
-function applyCompilerOverride(preset, override) {
-  if (!preset.compiler || typeof preset.compiler !== "object") return;
-  preset.compiler = applyRoleFieldsOverride(preset.compiler, override);
-  updateRoleRosterRow(preset, "Compiler / Gate", override);
+function applyRoleOverride(preset, field, stage, override) {
+  if (!preset[field] || typeof preset[field] !== "object") return;
+  preset[field] = applyRoleFieldsOverride(preset[field], override);
+  updateRoleRosterRow(preset, stage, override);
 }
 
 function applyBillboardOverride(preset, role, override) {
@@ -363,6 +334,7 @@ function applySpecialistOverride(preset, roleKey, override) {
   updated.role = roleKey === "testWriter" ? "test-writer" : "debloater";
   updated.readOnly = roleKey === "debloater";
   preset[roleKey] = updated;
+  if (roleKey === "debloater") updateRoleRosterRow(preset, "Debloater", override);
 }
 
 /** Apply valid role overrides to a copy of a built-in preset. */
@@ -379,11 +351,16 @@ export function resolvePreset(id, overrides = {}) {
   }
   if (normalized.testWriter) applySpecialistOverride(resolved, "testWriter", normalized.testWriter);
   if (normalized.debloater) applySpecialistOverride(resolved, "debloater", normalized.debloater);
-  if (normalized.reader) applyReaderOverride(resolved, normalized.reader);
-  if (normalized.auditor) applyAuditorOverride(resolved, normalized.auditor);
-  if (normalized.orchestrator) applyOrchestratorOverride(resolved, normalized.orchestrator);
-  if (normalized.architect) applyArchitectOverride(resolved, normalized.architect);
-  if (normalized.compiler) applyCompilerOverride(resolved, normalized.compiler);
+  const judged = resolved.id === "high" ? ["finalJudge", "Final Judge"] : ["auditor", "Auditor"];
+  for (const [role, field, stage] of [
+    ["reader", "reader", "Reader"],
+    ["auditor", ...judged],
+    ["orchestrator", "orchestrator", "Orchestrator"],
+    ["architect", "architect", "Architect (Planner)"],
+    ["compiler", "compiler", "Compiler / Gate"],
+  ]) {
+    if (normalized[role]) applyRoleOverride(resolved, field, stage, normalized[role]);
+  }
   let billboardChanged = false;
   for (const role of Object.keys(BILLBOARD_OVERRIDE_SLOTS)) {
     const override = normalized[role];
@@ -429,7 +406,7 @@ export const PRESETS = deepFreeze({
   low: {
     id: "low",
     label: "Low",
-    summary: "1 Architect, up to 2 DeepSeek workers as needed (Alibaba, high effort), 1 reader (Gemini/Helium), 1 auditor (GPT-6.3 Astra), optional test-writer/debloater specialists",
+    summary: "1 Architect, up to 2 DeepSeek workers as needed (Alibaba, high effort), 1 reader (Gemini/Helium), 1 auditor (GPT-6.3 Astra), then a read-only debloater, optional test-writer specialist",
     workers: 2,
     workerLimit: 2,
     architect: { role: "architect", label: "User-facing AI agent (active harness)" },
@@ -444,7 +421,7 @@ export const PRESETS = deepFreeze({
   medium: {
     id: "medium",
     label: "Medium",
-    summary: "1 Architect, up to 6 DeepSeek workers as needed (Alibaba, high effort), 1 reader (Gemini/Helium), 1 auditor (GPT-6.3 Astra), optional test-writer/debloater specialists",
+    summary: "1 Architect, up to 6 DeepSeek workers as needed (Alibaba, high effort), 1 reader (Gemini/Helium), 1 auditor (GPT-6.3 Astra), then a read-only debloater, optional test-writer specialist",
     workers: 6,
     workerLimit: 6,
     architect: { role: "architect", label: "User-facing AI agent (active harness)" },
@@ -459,7 +436,7 @@ export const PRESETS = deepFreeze({
   high: {
     id: "high",
     label: "High",
-    summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, Helium diff gate, 4-family blind billboard, Opus Final Judge, and optional test-writer/debloater specialists",
+    summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, Helium diff gate, 4-family blind billboard, Opus Final Judge, a debloat step before push, and an optional test-writer specialist",
     workers: 6,
     workerLimit: 6,
     panelMode: "blind-billboard",
@@ -511,6 +488,7 @@ export const PRESETS = deepFreeze({
       { id: "compile", label: "Compile" },
       { id: "billboard", label: "Blind Billboard" },
       { id: "reconcile", label: "Reconcile" },
+      { id: "debloat", label: "Debloat" },
       { id: "verify_push", label: "Verify & Push" },
     ],
     roster: ROSTER_HIGH,
@@ -620,14 +598,20 @@ function workerGuideText(preset, implementation, labelLimit = 80) {
   return `${base}${hint}${tail}`;
 }
 
-function specialistGuideText(preset) {
-  const customTestWriter = preset.testWriter?.override === true;
-  const customDebloater = preset.debloater?.override === true;
-  if (!customTestWriter && !customDebloater) return "Specialists: ask_* role test-writer/debloater.";
-  const limit = preset.id === "high" ? 24 : 40;
-  const testWriter = customTestWriter ? clipGuideLabel(guideRoleLabel(preset.testWriter, "test-writer"), limit) : undefined;
-  const debloater = customDebloater ? clipGuideLabel(guideRoleLabel(preset.debloater, "debloater"), limit) : undefined;
-  return `Specialists: ask_* role test-writer${testWriter ? ` (${testWriter})` : ""}, debloater${debloater ? ` (${debloater})` : ""}.`;
+function specialistLabel(preset, roleKey, fallback) {
+  const fields = preset[roleKey];
+  if (fields?.override !== true) return fallback;
+  return clipGuideLabel(guideRoleLabel(fields, roleKey), preset.id === "high" ? 24 : 40);
+}
+
+/** What follows the audit, in order: missing tests when needed, then always the debloater. */
+function afterAuditGuideText(preset) {
+  const testWriter = specialistLabel(preset, "testWriter", "");
+  const debloater = specialistLabel(preset, "debloater", "deepseek alibaba, low");
+  const steps = [`then debloater (${debloater})`];
+  if (testWriter) steps.unshift(`test-writer (${testWriter}) if needed`);
+  else if (preset.id !== "high") steps.unshift("test-writer if needed");
+  return steps.join("; ");
 }
 
 export function formatPresetGuide(id, overrides = {}) {
@@ -674,7 +658,7 @@ export function formatPresetGuide(id, overrides = {}) {
     const compilerText = customCompiler
       ? `compiler: ${compilerLabel} gates combined.diff/compiled_brief.md;`
       : "Gemini Helium gates combined.diff/compiled_brief.md;";
-    return `${preset.label} preset: DevOps pipeline. ${orchestratorText} ${architectText} workers: ${workerGuideText(preset, implementation, 32)}; ${compilerText} blind billboard (${labels}) locks 4 notes before reveal; final judge: ${compactAuditor}; max ${preset.maxPatchCycles} cycles. ${specialistGuideText(preset)}`;
+    return `${preset.label} preset: DevOps pipeline. ${orchestratorText} ${architectText} workers: ${workerGuideText(preset, implementation, 32)}; ${compilerText} blind billboard (${labels}) locks 4 notes before reveal; final judge: ${compactAuditor}; ${afterAuditGuideText(preset)} pre-push; max ${preset.maxPatchCycles} cycles.`;
   }
   const architectLabel = customArchitect
     ? clipGuideLabel(guideRoleLabel(preset.architect, preset.architect?.label || "architect"))
@@ -685,7 +669,7 @@ export function formatPresetGuide(id, overrides = {}) {
   const auditorLabel = customAuditor
     ? clipGuideLabel(guideRoleLabel(auditor, auditor.agent || "auditor"))
     : (auditor.label || "auditor");
-  return `${preset.label} preset: ${architectLabel}; workers: ${workerGuideText(preset, implementation)}; ${readerText}; auditor: ${auditorLabel}. ${specialistGuideText(preset)} Standard panel, ${preset.maxPatchCycles} patch cycles. Keep edits inside assigned folder locks and report changed files.`;
+  return `${preset.label} preset: ${architectLabel}; workers: ${workerGuideText(preset, implementation)}; ${readerText}; auditor: ${auditorLabel}; ${afterAuditGuideText(preset)}. Standard panel, ${preset.maxPatchCycles} patch cycles. Edit only assigned folders; report changed files.`;
 }
 
 /** Fresh preset guidance from saved settings, always re-reading the current preset and overrides. */

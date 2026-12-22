@@ -27,7 +27,13 @@ const CORNER_R: f64 = 8.0;
 const BAR_OFFSET: f64 = 28.0;
 const BAR_DROP: f64 = ROW_GAP - BAR_OFFSET;
 const ROUTE_CLEAR: f64 = COL_GAP / 2.0;
-const ROW_MAX: usize = 6;
+/// The view to arrange chats and helpers for while the real one is unknown.
+const DEFAULT_VIEW: Size = Size {
+    w: PROCESS_LANE_MAX_WIDTH,
+    h: 960.0,
+};
+/// An arrangement stays until another one shows everything this much larger, so growing chats do not jump around.
+const REARRANGE_GAIN: f64 = 1.2;
 const GUIDE_SPAN_PAD: f64 = 16.0;
 const GUIDE_MATCH_EPS: f64 = 0.5;
 
@@ -49,6 +55,17 @@ pub struct Rect {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+}
+
+/// A saved place of one node from the last layout: its helper rows, and for a root its centre x and shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Anchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<usize>,
 }
 
 /// What the layout needs to know about a node. `T` in `LayoutTree` may carry more.
@@ -305,8 +322,8 @@ pub struct Layout {
     pub positions: Positions,
     pub edges: Vec<Edge>,
     pub bounds: Bounds,
-    /// Root id to the x of its centre; pass it to the next call.
-    pub anchors: HashMap<String, f64>,
+    /// Node id to its saved rows, and for a root its centre x and shelf; pass it to the next call.
+    pub anchors: HashMap<String, Anchor>,
     /// Laid-out synthetic lanes keyed by lane id (`processes`).
     pub lanes: HashMap<String, LaneLayout>,
     /// Bounds of the session nodes only, before the process lane is placed.
@@ -414,38 +431,23 @@ pub fn compute_bounds(positions: &Positions) -> Bounds {
 }
 
 /// `splitRows`, as the length of each row.
-pub fn split_rows(count: usize) -> Vec<usize> {
+pub fn split_rows(count: usize, wanted: usize) -> Vec<usize> {
     if count == 0 {
         return Vec::new();
     }
-    if count <= ROW_MAX {
-        return vec![count];
-    }
     let total = count as f64;
-    let per_row = js_max(ROW_MAX as f64, js_round(total.sqrt()));
-    let row_count = (total / per_row).ceil();
-    let even = 2.0 * ((total / row_count / 2.0).ceil());
+    let per_row = if wanted > 1 {
+        2.0 * ((total / wanted as f64) / 2.0).ceil()
+    } else {
+        total
+    };
     let mut rows = Vec::new();
     let mut at = 0.0;
     while at < total {
-        let row_len = js_min(even, total - at);
-        rows.push(row_len as usize);
-        at += even;
+        rows.push(js_min(per_row, total - at) as usize);
+        at += per_row;
     }
     rows
-}
-
-fn layout_size(sizes: Option<&HashMap<String, Size>>, id: &str) -> Size {
-    let size = sizes.and_then(|map| map.get(id)).copied();
-    let w = match size {
-        Some(size) if size.w.is_finite() && size.w > 0.0 => size.w,
-        _ => NODE_W,
-    };
-    let h = match size {
-        Some(size) if size.h.is_finite() && size.h > 0.0 => size.h,
-        _ => NODE_H,
-    };
-    Size { w, h }
 }
 
 /// `layoutProcessLane`: wrap flat process cards into rows under the session trees.
@@ -499,7 +501,13 @@ pub fn layout_process_lane(
     let mut current: Vec<(String, Size)> = Vec::new();
     let mut current_width = 0.0f64;
     for id in valid {
-        let own = layout_size(sizes, id);
+        let own = sizes.map_or(
+            Size {
+                w: NODE_W,
+                h: NODE_H,
+            },
+            |map| get_size(map, id),
+        );
         if !current.is_empty() && current_width + COL_GAP + own.w > limit {
             wrapped.push(std::mem::take(&mut current));
             current_width = 0.0;
@@ -564,31 +572,39 @@ pub fn layout_process_lane(
     }
 }
 
-/// Layout multiple trees side by side, keeping user-placed nodes where the user put them.
-/// `anchors` (root id to the x of its centre, from the last layout) keeps every architect in place
-/// while its tree grows; a tree only moves right when its neighbour needs the room.
+/// Layout multiple trees on shelves that suit `view`, keeping user-placed nodes where the user put them.
+/// `anchors` comes from the last layout and keeps the picture calm: a node with helpers keeps its number of
+/// rows, and a root its shelf and the x of its centre while its tree grows. A tree only moves right when its
+/// neighbour needs the room.
 pub fn compute_layout(
     trees: &[LayoutTree],
     placed: &HashMap<String, Point>,
     sizes: &HashMap<String, Size>,
-    anchors: &HashMap<String, f64>,
+    anchors: &HashMap<String, Anchor>,
 ) -> Layout {
     compute_layout_with_lane(trees, None, placed, sizes, anchors, None)
 }
 
-/// `computeLayout` with the optional dedicated process lane. Session-tree geometry, edges and
+/// `computeLayout` with the optional dedicated process lane and view. Session-tree geometry, edges and
 /// anchors are computed exactly as without a lane; the lane starts below the session bounds.
 pub fn compute_layout_with_lane(
     trees: &[LayoutTree],
     lane: Option<&LayoutLane>,
     placed: &HashMap<String, Point>,
     sizes: &HashMap<String, Size>,
-    anchors: &HashMap<String, f64>,
-    lane_width: Option<f64>,
+    anchors: &HashMap<String, Anchor>,
+    view: Option<Size>,
 ) -> Layout {
     let mut positions = Positions::default();
-    let mut next_anchors: HashMap<String, f64> = HashMap::new();
-    let mut cursor_x: Option<f64> = None;
+    let mut next_anchors: HashMap<String, Anchor> = HashMap::new();
+    let has_view = view.is_some_and(|size| {
+        size.w > 0.0 && size.h > 0.0 && size.w.is_finite() && size.h.is_finite()
+    });
+    let view = match view {
+        Some(size) if has_view => size,
+        _ => DEFAULT_VIEW,
+    };
+    let mut blocks: Vec<Block> = Vec::new();
 
     for tree in trees {
         let nodes = &tree.nodes;
@@ -597,64 +613,106 @@ pub fn compute_layout_with_lane(
         }
         let maps = build_children_map(nodes);
 
+        // Roots: the explicit root id first, then nodes with no valid parent inside this tree, then what only a cycle
+        // holds.
+        let is_root = |node: &&LayoutNode| match node.parent_id.as_deref() {
+            Some(parent_id) if !parent_id.is_empty() => {
+                !maps.by_id.contains_key(parent_id) || parent_id == node.id.as_str()
+            }
+            _ => true,
+        };
+        let explicit = Some(&tree.root_id).filter(|id| maps.by_id.contains_key(*id));
+        let candidates = explicit.into_iter().chain(
+            nodes
+                .iter()
+                .filter(is_root)
+                .chain(nodes)
+                .map(|node| &node.id),
+        );
         let mut roots: Vec<String> = Vec::new();
-        if !tree.root_id.is_empty() && maps.by_id.contains_key(&tree.root_id) {
-            roots.push(tree.root_id.clone());
-        }
-        for node in nodes {
-            if node.id == tree.root_id {
+        let mut spaces: HashMap<String, Space> = HashMap::new();
+        let mut claimed: HashSet<String> = HashSet::new();
+        for id in candidates {
+            if !claimed.insert(id.clone()) {
                 continue;
             }
-            let is_root = match node.parent_id.as_deref() {
-                Some(parent_id) if !parent_id.is_empty() => {
-                    !maps.by_id.contains_key(parent_id) || parent_id == node.id.as_str()
-                }
-                _ => true,
-            };
-            if is_root {
-                roots.push(node.id.clone());
-            }
-        }
-
-        let mut spaces: HashMap<String, Space> = HashMap::new();
-        let mut visiting: HashSet<String> = HashSet::new();
-        let mut assigned: HashSet<String> = HashSet::new();
-
-        for id in &roots {
-            place_node(
+            roots.push(id.clone());
+            measure_space(
                 id,
                 &maps.children,
                 sizes,
-                placed,
                 anchors,
+                view,
                 &mut spaces,
-                &mut visiting,
-                &mut assigned,
-                &mut positions,
+                &mut claimed,
                 &mut next_anchors,
-                &mut cursor_x,
             );
         }
-        for node in nodes {
-            if !assigned.contains(&node.id) {
-                place_node(
-                    &node.id,
-                    &maps.children,
-                    sizes,
-                    placed,
-                    anchors,
-                    &mut spaces,
-                    &mut visiting,
-                    &mut assigned,
-                    &mut positions,
-                    &mut next_anchors,
-                    &mut cursor_x,
-                );
-            }
+        let w =
+            roots.iter().fold(
+                COL_GAP * (roots.len() as f64 - 1.0),
+                |sum, id| match spaces.get(id) {
+                    Some(space) => sum + space.left + space.right,
+                    None => sum,
+                },
+            );
+        let mut h = f64::NEG_INFINITY;
+        for id in &roots {
+            let space_h = match spaces.get(id) {
+                Some(space) => space.h,
+                None => get_size(sizes, id).h,
+            };
+            h = js_max(h, space_h);
         }
+        blocks.push(Block {
+            roots,
+            spaces,
+            w,
+            h,
+        });
+    }
 
-        let cursor = cursor_x.unwrap_or(0.0);
-        cursor_x = Some(cursor + (TREE_GAP - COL_GAP));
+    let saved_shelves: Vec<Option<usize>> = blocks
+        .iter()
+        .map(|block| {
+            block
+                .roots
+                .first()
+                .and_then(|id| anchors.get(id))
+                .and_then(|anchor| anchor.shelf)
+        })
+        .collect();
+    let current = current_shelves(&saved_shelves);
+    let (shelves, centers) = if blocks.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let saved_x = |id: &str| anchors.get(id).and_then(|anchor| anchor.x);
+        let arranged = arrange_shelves(&blocks, view, current, saved_x);
+        (arranged.shelves, arranged.centers)
+    };
+
+    let mut shelf_top = PADDING;
+    let mut shelf_height = 0.0f64;
+    for (index, block) in blocks.iter().enumerate() {
+        if index > 0 && shelves[index] != shelves[index - 1] {
+            shelf_top += shelf_height + TREE_GAP;
+            shelf_height = 0.0;
+        }
+        shelf_height = js_max(shelf_height, block.h);
+        for (id, x) in block.roots.iter().zip(&centers[index]) {
+            let anchor = next_anchors.entry(id.clone()).or_default();
+            anchor.x = Some(*x);
+            anchor.shelf = Some(shelves[index]);
+            assign_tree(
+                id,
+                *x,
+                shelf_top,
+                sizes,
+                placed,
+                &block.spaces,
+                &mut positions,
+            );
+        }
     }
 
     let session_bounds = compute_bounds(&positions);
@@ -671,11 +729,14 @@ pub fn compute_layout_with_lane(
         } else {
             PADDING
         };
-        let requested_lane_width = match lane_width {
-            Some(width) if width.is_finite() && width > 0.0 => width,
-            _ => PROCESS_LANE_DEFAULT_WIDTH,
-        };
-        let lane_max_width = js_min(requested_lane_width, PROCESS_LANE_MAX_WIDTH);
+        let lane_max_width = js_min(
+            if has_view {
+                view.w
+            } else {
+                PROCESS_LANE_DEFAULT_WIDTH
+            },
+            PROCESS_LANE_MAX_WIDTH,
+        );
         let laid = layout_process_lane(
             &lane.nodes,
             lane_left,
@@ -1209,15 +1270,7 @@ struct Space {
     right: f64,
     h: f64,
     rows: Vec<SpaceRow>,
-}
-
-fn initial_space(own: Size) -> Space {
-    Space {
-        left: own.w / 2.0,
-        right: own.w / 2.0,
-        h: own.h,
-        rows: Vec::new(),
-    }
+    zoom: f64,
 }
 
 /// Falls back to a node's own width when a cycle kept its measured space out of the map.
@@ -1237,105 +1290,292 @@ fn width_of(ids: &[String], spaces: &HashMap<String, Space>, sizes: &HashMap<Str
     sum + COL_GAP * js_max(0.0, count - 1.0)
 }
 
+/// How far the view must zoom out to show this area; 1 when it fits.
+fn zoom_out(w: f64, h: f64, view: Size) -> f64 {
+    js_max(js_max(w / view.w, h / view.h), 1.0)
+}
+
+/// Of arrangements in order of preference, the first that shows everything largest. The one that is on the
+/// screen now, if any, wins over a slightly larger one.
+fn pick_arrangement<T>(
+    options: &[T],
+    zoom_of: impl Fn(&T) -> f64,
+    current: Option<usize>,
+) -> usize {
+    let mut best = 0usize;
+    let mut best_zoom = zoom_of(&options[0]);
+    for (index, option) in options.iter().enumerate().skip(1) {
+        let zoom = zoom_of(option);
+        if zoom < best_zoom {
+            best = index;
+            best_zoom = zoom;
+        }
+    }
+    match current {
+        Some(index) if zoom_of(&options[index]) <= best_zoom * REARRANGE_GAIN => index,
+        _ => best,
+    }
+}
+
+/// The space a node needs with its helpers below it in rows that suit the view. `spaces` holds the helpers' own.
+fn arrange_helpers(
+    own: Size,
+    kids: &[String],
+    spaces: &HashMap<String, Space>,
+    sizes: &HashMap<String, Size>,
+    view: Size,
+    current_rows: Option<usize>,
+) -> Space {
+    let max_count = kids.len().div_ceil(2).max(1);
+    let mut options: Vec<Space> = Vec::new();
+    let mut fits = false;
+    for count in 1..=max_count {
+        let row_lengths = split_rows(kids.len(), count);
+        if count > 1 && row_lengths.len() != count {
+            continue; // the same rows as a smaller count
+        }
+        let mut space = Space {
+            left: own.w / 2.0,
+            right: own.w / 2.0,
+            h: own.h,
+            rows: Vec::new(),
+            zoom: 0.0,
+        };
+        let mut offset = 0usize;
+        let row_count = row_lengths.len();
+        for (index, row_len) in row_lengths.into_iter().enumerate() {
+            let ids: Vec<String> = match kids.get(offset..offset.saturating_add(row_len)) {
+                Some(slice) => slice.to_vec(),
+                None => kids
+                    .get(offset..)
+                    .map(|slice| slice.to_vec())
+                    .unwrap_or_default(),
+            };
+            offset = offset.saturating_add(row_len);
+            let is_last = index + 1 == row_count;
+            let middle = ids.len() / 2;
+            let left = if is_last {
+                width_of(&ids, spaces, sizes) / 2.0
+            } else {
+                let first = ids.get(..middle).unwrap_or(&[]);
+                width_of(first, spaces, sizes) + COL_GAP / 2.0
+            };
+            let right = if is_last {
+                left
+            } else {
+                let second = ids.get(middle..).unwrap_or(&[]);
+                width_of(second, spaces, sizes) + COL_GAP / 2.0
+            };
+            let mut h = f64::NEG_INFINITY;
+            for kid in &ids {
+                let kid_h = match spaces.get(kid) {
+                    Some(kid_space) => kid_space.h,
+                    None => get_size(sizes, kid).h,
+                };
+                h = js_max(h, kid_h);
+            }
+            space.rows.push(SpaceRow { ids, left, h });
+            space.left = js_max(space.left, left);
+            space.right = js_max(space.right, right);
+            space.h += ROW_GAP + h;
+        }
+        space.zoom = zoom_out(space.left + space.right, space.h, view);
+        fits = fits || space.zoom == 1.0;
+        options.push(space);
+        if fits && count >= current_rows.unwrap_or(1) {
+            break; // more rows cannot show it larger
+        }
+    }
+    let current = options
+        .iter()
+        .position(|option| current_rows == Some(option.rows.len()));
+    let picked = pick_arrangement(&options, |option| option.zoom, current);
+    options.swap_remove(picked)
+}
+
+/// The shelves the chats are on now, from the saved number of each, or `None` when there are none or chats
+/// changed their order. A new chat joins the one before it, and a shelf whose chats all closed is left out.
+fn current_shelves(saved: &[Option<usize>]) -> Option<Vec<usize>> {
+    let first = saved.iter().copied().flatten().next()?;
+    let mut shelves = Vec::with_capacity(saved.len());
+    let mut previous = first;
+    for value in saved {
+        let shelf = value.unwrap_or(previous);
+        if shelf < previous {
+            return None;
+        }
+        let next = match shelves.last() {
+            Some(last) => *last + if shelf > previous { 1 } else { 0 },
+            None => 0,
+        };
+        shelves.push(next);
+        previous = shelf;
+    }
+    Some(shelves)
+}
+
+struct Block {
+    roots: Vec<String>,
+    spaces: HashMap<String, Space>,
+    w: f64,
+    h: f64,
+}
+
+/// Chats on their shelves: the shelf of each chat, the centre of each of its roots, and the zoom that shows them all.
+struct Shelves {
+    shelves: Vec<usize>,
+    centers: Vec<Vec<f64>>,
+    zoom: f64,
+}
+
+struct ShelfRow {
+    from: f64,
+    to: f64,
+    next: Option<f64>,
+    h: f64,
+}
+
+/// Places every chat on these shelves, which are numbered from 0 without gaps. With `saved_x`, a root stays where it
+/// was unless the chat to its left needs the room.
+fn place_chats(
+    blocks: &[Block],
+    shelves: Vec<usize>,
+    view: Size,
+    saved_x: impl Fn(&str) -> Option<f64>,
+) -> Shelves {
+    let mut rows: Vec<ShelfRow> = Vec::new();
+    let mut centers = Vec::with_capacity(blocks.len());
+    for (block, shelf) in blocks.iter().zip(&shelves) {
+        if *shelf >= rows.len() {
+            rows.push(ShelfRow {
+                from: f64::INFINITY,
+                to: f64::NEG_INFINITY,
+                next: None,
+                h: 0.0,
+            });
+        }
+        let Some(row) = rows.last_mut() else { break };
+        let mut xs = Vec::with_capacity(block.roots.len());
+        for id in &block.roots {
+            let (left, right) = block
+                .spaces
+                .get(id)
+                .map_or((0.0, 0.0), |space| (space.left, space.right));
+            let mut x = row.next.unwrap_or(PADDING) + left;
+            if let Some(saved) = saved_x(id).filter(|saved| saved.is_finite()) {
+                x = match row.next {
+                    Some(_) => js_max(saved, x),
+                    None => saved,
+                };
+            }
+            row.from = js_min(row.from, x - left);
+            row.to = js_max(row.to, x + right);
+            row.next = Some(x + right + COL_GAP);
+            xs.push(x);
+        }
+        row.next = row.next.map(|next| next + (TREE_GAP - COL_GAP));
+        row.h = js_max(row.h, block.h);
+        centers.push(xs);
+    }
+    let from = rows
+        .iter()
+        .fold(f64::INFINITY, |least, row| js_min(least, row.from));
+    let to = rows
+        .iter()
+        .fold(f64::NEG_INFINITY, |most, row| js_max(most, row.to));
+    let h = rows
+        .iter()
+        .fold(TREE_GAP * (rows.len() as f64 - 1.0), |sum, row| sum + row.h);
+    Shelves {
+        shelves,
+        centers,
+        zoom: zoom_out(to - from, h, view),
+    }
+}
+
+/// Which shelf each chat goes on and where. A shelf is a row of chats side by side.
+fn arrange_shelves(
+    blocks: &[Block],
+    view: Size,
+    current: Option<Vec<usize>>,
+    saved_x: impl Fn(&str) -> Option<f64>,
+) -> Shelves {
+    let fill = |limit: f64| -> Vec<usize> {
+        let mut shelf = 0usize;
+        let mut used = 0.0f64;
+        let mut out = Vec::with_capacity(blocks.len());
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 && used + TREE_GAP + block.w > limit {
+                shelf += 1;
+                used = 0.0;
+            }
+            used += (if used > 0.0 { TREE_GAP } else { 0.0 }) + block.w;
+            out.push(shelf);
+        }
+        out
+    };
+    // As wide as all chats, then as all but the last, and so on: the widest arrangement that fits comes first.
+    let mut limit = blocks
+        .iter()
+        .fold(-TREE_GAP, |sum, block| sum + TREE_GAP + block.w);
+    let mut options: Vec<Shelves> = Vec::with_capacity(blocks.len() + 1);
+    for block in blocks.iter().rev() {
+        options.push(place_chats(blocks, fill(limit), view, |_| None));
+        limit -= TREE_GAP + block.w;
+    }
+    let current = current.map(|shelves| {
+        options.push(place_chats(blocks, shelves, view, saved_x));
+        options.len() - 1
+    });
+    let picked = pick_arrangement(&options, |option| option.zoom, current);
+    options.swap_remove(picked)
+}
+
 struct MeasureFrame {
     id: String,
-    space: Space,
     kids: Vec<String>,
     next_kid: usize,
 }
 
-/// Mirrors the recursive entry checks, so a node met again in a cycle is not stored.
-fn start_measure(
+/// The helpers of a node that have no place yet, claimed for it: every node has one place, also in a cycle.
+fn start_measure_frame(
     id: &str,
     children: &HashMap<String, Vec<String>>,
-    sizes: &HashMap<String, Size>,
-    spaces: &HashMap<String, Space>,
-    visiting: &mut HashSet<String>,
-) -> Option<MeasureFrame> {
-    if spaces.contains_key(id) {
-        return None;
-    }
-    let own = get_size(sizes, id);
-    let space = initial_space(own);
-    if visiting.contains(id) {
-        return None;
-    }
-    visiting.insert(id.to_string());
-    let kids: Vec<String> = match children.get(id) {
-        Some(list) => list
-            .iter()
-            .filter(|kid| !visiting.contains((*kid).as_str()))
+    claimed: &mut HashSet<String>,
+) -> MeasureFrame {
+    let kids = children.get(id).into_iter().flatten();
+    MeasureFrame {
+        id: id.to_owned(),
+        kids: kids
+            .filter(|kid| claimed.insert((*kid).clone()))
             .cloned()
             .collect(),
-        None => Vec::new(),
-    };
-    Some(MeasureFrame {
-        id: id.to_string(),
-        space,
-        kids,
         next_kid: 0,
-    })
+    }
 }
 
 fn finalize_measure(
     frame: MeasureFrame,
     sizes: &HashMap<String, Size>,
+    anchors: &HashMap<String, Anchor>,
+    view: Size,
     spaces: &mut HashMap<String, Space>,
-    visiting: &mut HashSet<String>,
-) -> Space {
-    let row_lengths = split_rows(frame.kids.len());
-    let rows_len = row_lengths.len();
-    let mut offset = 0usize;
-    let mut new_rows: Vec<SpaceRow> = Vec::new();
-    let mut space_left = frame.space.left;
-    let mut space_right = frame.space.right;
-    let mut space_h = frame.space.h;
-    for (index, row_len) in row_lengths.iter().copied().enumerate() {
-        let ids: Vec<String> = match frame.kids.get(offset..offset.saturating_add(row_len)) {
-            Some(slice) => slice.to_vec(),
-            None => frame
-                .kids
-                .get(offset..)
-                .map(|slice| slice.to_vec())
-                .unwrap_or_default(),
-        };
-        offset = offset.saturating_add(row_len);
-        let is_last = index + 1 == rows_len;
-        let middle = ids.len() / 2;
-        let left = if is_last {
-            width_of(&ids, spaces, sizes) / 2.0
-        } else {
-            let first = ids.get(..middle).unwrap_or(&[]);
-            width_of(first, spaces, sizes) + COL_GAP / 2.0
-        };
-        let right = if is_last {
-            left
-        } else {
-            let second = ids.get(middle..).unwrap_or(&[]);
-            width_of(second, spaces, sizes) + COL_GAP / 2.0
-        };
-        let mut h = f64::NEG_INFINITY;
-        for kid in &ids {
-            let kid_h = match spaces.get(kid) {
-                Some(space) => space.h,
-                None => get_size(sizes, kid).h,
-            };
-            h = js_max(h, kid_h);
-        }
-        new_rows.push(SpaceRow { ids, left, h });
-        space_left = js_max(space_left, left);
-        space_right = js_max(space_right, right);
-        space_h += ROW_GAP + h;
+    next_anchors: &mut HashMap<String, Anchor>,
+) {
+    let own = get_size(sizes, &frame.id);
+    let current_rows = anchors.get(&frame.id).and_then(|anchor| anchor.rows);
+    let space = arrange_helpers(own, &frame.kids, spaces, sizes, view, current_rows);
+    if !space.rows.is_empty() {
+        next_anchors.insert(
+            frame.id.clone(),
+            Anchor {
+                rows: Some(space.rows.len()),
+                x: None,
+                shelf: None,
+            },
+        );
     }
-    visiting.remove(&frame.id);
-    let space = Space {
-        left: space_left,
-        right: space_right,
-        h: space_h,
-        rows: new_rows,
-    };
-    spaces.insert(frame.id, space.clone());
-    space
+    spaces.insert(frame.id, space);
 }
 
 /// Measures one subtree with an explicit stack, so deep helper chains cannot overflow the call stack.
@@ -1343,33 +1583,22 @@ fn measure_space(
     start_id: &str,
     children: &HashMap<String, Vec<String>>,
     sizes: &HashMap<String, Size>,
+    anchors: &HashMap<String, Anchor>,
+    view: Size,
     spaces: &mut HashMap<String, Space>,
-    visiting: &mut HashSet<String>,
-) -> Option<Space> {
-    if let Some(existing) = spaces.get(start_id) {
-        return Some(existing.clone());
-    }
-    let mut stack: Vec<MeasureFrame> = Vec::new();
-    match start_measure(start_id, children, sizes, spaces, visiting) {
-        Some(frame) => stack.push(frame),
-        None => return spaces.get(start_id).cloned(),
-    }
-    let mut result = None;
+    claimed: &mut HashSet<String>,
+    next_anchors: &mut HashMap<String, Anchor>,
+) {
+    let mut stack: Vec<MeasureFrame> = vec![start_measure_frame(start_id, children, claimed)];
     while let Some(top) = stack.last_mut() {
         if let Some(kid) = top.kids.get(top.next_kid).cloned() {
             top.next_kid += 1;
-            if let Some(frame) = start_measure(&kid, children, sizes, spaces, visiting) {
-                stack.push(frame);
-            }
+            stack.push(start_measure_frame(&kid, children, claimed));
             continue;
         }
         let Some(frame) = stack.pop() else { break };
-        let space = finalize_measure(frame, sizes, spaces, visiting);
-        if stack.is_empty() {
-            result = Some(space);
-        }
+        finalize_measure(frame, sizes, anchors, view, spaces, next_anchors);
     }
-    result
 }
 
 struct AssignTask {
@@ -1386,7 +1615,6 @@ fn assign_tree(
     sizes: &HashMap<String, Size>,
     placed: &HashMap<String, Point>,
     spaces: &HashMap<String, Space>,
-    assigned: &mut HashSet<String>,
     positions: &mut Positions,
 ) {
     let mut stack = vec![AssignTask {
@@ -1395,10 +1623,6 @@ fn assign_tree(
         top_y,
     }];
     while let Some(task) = stack.pop() {
-        if assigned.contains(&task.id) {
-            continue;
-        }
-        assigned.insert(task.id.clone());
         let own = get_size(sizes, &task.id);
         let user_pos = placed.get(&task.id).copied();
         let is_placed = match user_pos {
@@ -1445,44 +1669,6 @@ fn assign_tree(
             stack.push(child);
         }
     }
-}
-
-fn place_node(
-    id: &str,
-    children: &HashMap<String, Vec<String>>,
-    sizes: &HashMap<String, Size>,
-    placed: &HashMap<String, Point>,
-    anchors: &HashMap<String, f64>,
-    spaces: &mut HashMap<String, Space>,
-    visiting: &mut HashSet<String>,
-    assigned: &mut HashSet<String>,
-    positions: &mut Positions,
-    next_anchors: &mut HashMap<String, f64>,
-    cursor_x: &mut Option<f64>,
-) {
-    let measured = measure_space(id, children, sizes, spaces, visiting);
-    let space = match measured {
-        Some(space) => space,
-        None => initial_space(get_size(sizes, id)),
-    };
-    let anchor = anchors.get(id).copied();
-    let mut center_x = match *cursor_x {
-        None => PADDING + space.left,
-        Some(cursor) => cursor + space.left,
-    };
-    if let Some(anchor_value) = anchor
-        && anchor_value.is_finite()
-    {
-        center_x = match *cursor_x {
-            None => anchor_value,
-            Some(_) => js_max(anchor_value, center_x),
-        };
-    }
-    next_anchors.insert(id.to_string(), center_x);
-    assign_tree(
-        id, center_x, PADDING, sizes, placed, spaces, assigned, positions,
-    );
-    *cursor_x = Some(center_x + space.right + COL_GAP);
 }
 
 fn path_hits_rect(points: &[Point], rect: Rect) -> bool {

@@ -5,6 +5,7 @@ import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
 import { dshRoutePath, parseRoutePlaceholder } from "./dsh-route.js";
+import { roleOverrideError } from "./pipeline/presets.js";
 import { realHome } from "./updater/platform.js";
 import { buildHubPath, envValue, pathKey } from "./hub-path.js";
 export { buildHubPath };
@@ -22,6 +23,8 @@ export function leanPatchArgs(agent) {
   const listed = args.some((arg, index) => arg === "--patch" && configured.includes(args[index + 1]));
   return listed ? ["--patch", LEAN_PATCH_PATH] : [];
 }
+
+const MAX_FALLBACK_AGENTS = 3;
 
 export const LOOKUP_TOOL_NAMES = Object.freeze([
   "find_files", "find_symbol", "hybrid_search", "keyword_search", "semantic_search", "text_search",
@@ -121,6 +124,25 @@ function shortValue(value) {
     text = "?";
   }
   return text.length > 40 ? text.slice(0, 40) + "…" : text;
+}
+
+/** Why `readOnlyFallback` is invalid, or undefined when it is missing or valid. */
+export function readOnlyFallbackError(config) {
+  const setting = config?.readOnlyFallback;
+  if (setting === undefined) return undefined;
+  const name = "readOnlyFallback in agents.config.json";
+  if (!setting || typeof setting !== "object" || Array.isArray(setting)) return `${name} must be an object of agent names.`;
+  for (const [agent, routes] of Object.entries(setting)) {
+    if (!Object.hasOwn(config.agents ?? {}, agent)) return `${name} names an unknown agent.`;
+    if (!Array.isArray(routes) || routes.length > MAX_FALLBACK_AGENTS) return `${name}: ${agent} needs a list of at most ${MAX_FALLBACK_AGENTS} agents.`;
+    for (const route of routes) {
+      const problem = route ? roleOverrideError(route, "an entry") : "an entry is empty.";
+      if (problem) return `${name}: ${agent}: ${problem}`;
+      if (!Object.hasOwn(config.agents, route.agent)) return `${name}: ${agent} lists an unknown agent.`;
+      if (route.agent === agent) return `${name}: ${agent} cannot replace itself.`;
+    }
+  }
+  return undefined;
 }
 
 /** Why the harnessHub setting is invalid, or undefined when it is missing or valid. Never throws. */

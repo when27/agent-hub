@@ -14,7 +14,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const HIDDEN: &str = "[hidden]";
@@ -79,6 +79,7 @@ fn switch_value(state: &ManagerState, notifications: bool) -> bool {
 fn mode_choice_handles_flags_exe_name_and_settings_path() {
     let dir = std::env::temp_dir();
     let exe = dir.join("harness-hub-ui.exe");
+    let launcher_settings = dir.join("Agent Hub Manager.json");
     assert_eq!(
         choose_mode(&[OsString::from("--version")], &exe),
         Mode::VersionOnly
@@ -115,6 +116,14 @@ fn mode_choice_handles_flags_exe_name_and_settings_path() {
     );
     assert_eq!(choose_mode(&[], &exe), Mode::HarnessHub);
     assert_eq!(
+        choose_mode(&[OsString::from("--window")], &exe),
+        Mode::HarnessHub
+    );
+    assert_eq!(
+        choose_mode(&[OsString::from("--window"), OsString::from("extra")], &exe),
+        Mode::HarnessHub
+    );
+    assert_eq!(
         choose_mode(&[OsString::from("--other")], &exe),
         Mode::HarnessHub
     );
@@ -134,8 +143,53 @@ fn mode_choice_handles_flags_exe_name_and_settings_path() {
             choose_mode(&[], &dir.join(name)),
             Mode::Manager(dir.join(format!("{stem}.json")))
         );
+        assert_eq!(
+            choose_mode(&[OsString::from("--window")], &dir.join(name)),
+            Mode::HarnessHub,
+            "--window with {name}"
+        );
     }
-    assert_eq!(choose_mode(&[], &exe), Mode::HarnessHub);
+    for name in [
+        "Harness Hub.exe",
+        "harness hub.EXE",
+        "Harness Hub 2.exe",
+        "Harness Hub",
+    ] {
+        assert_eq!(
+            choose_mode(&[], &dir.join(name)),
+            Mode::Launcher(launcher_settings.clone()),
+            "no arguments with {name}"
+        );
+        assert_eq!(
+            choose_mode(&[OsString::from("--window")], &dir.join(name)),
+            Mode::HarnessHub,
+            "--window with {name}"
+        );
+    }
+}
+
+#[test]
+fn launch_wait_polls_until_exit_or_deadline() {
+    let far = Instant::now() + Duration::from_secs(30);
+    let mut polls = 0;
+    let result = process::wait_until(far, Duration::ZERO, || {
+        polls += 1;
+        if polls < 3 { None } else { Some(true) }
+    });
+    assert_eq!(result, Some(true));
+    assert_eq!(polls, 3);
+
+    let mut polls = 0;
+    let result = process::wait_until(far, Duration::ZERO, || {
+        polls += 1;
+        Some(false)
+    });
+    assert_eq!(result, Some(false));
+    assert_eq!(polls, 1);
+
+    let expired = Instant::now();
+    let timed_out: Option<bool> = process::wait_until(expired, Duration::ZERO, || None);
+    assert_eq!(timed_out, None);
 }
 
 #[test]

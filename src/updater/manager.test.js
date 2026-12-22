@@ -21,13 +21,16 @@ function fixture(t) {
   const claude = join(home, ".claude.json");
   fs.writeFileSync(claude, JSON.stringify({ unrelated: "private fixture text" }));
   const dir = managerHome(home);
+  const tempDir = join(home, "temp");
+  fs.mkdirSync(tempDir, { recursive: true });
   return {
     home,
     dir,
     file,
     claude,
+    tempDir,
     run: (action, args = {}) => manage({
-      action, home, env: {}, stateBase: home, local: true, commandExists: () => false, ...args,
+      action, home, tempDir, env: {}, stateBase: home, local: true, commandExists: () => false, ...args,
     }),
   };
 }
@@ -532,10 +535,13 @@ test("absent agents report Not installed once without duplicate skipped paths", 
 test("rollback removes newly created profile folders and uninstall cleans home Claude config without .claude", async (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-profile-rollback-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  const tempDir = join(home, "temp");
+  fs.mkdirSync(tempDir, { recursive: true });
   const run = (action, extra = {}) =>
     manage({
       action,
       home,
+      tempDir,
       env: {},
       stateBase: home,
       local: true,
@@ -599,6 +605,7 @@ test("GUI rejects multi-byte UTF-8 bodies over 2048 bytes and switching old priv
   const events = await manage({
     action: "doctor",
     home,
+    tempDir: join(home, "temp-doctor"),
     env: {},
     stateBase: home,
     local: true,
