@@ -257,6 +257,55 @@ test("acquireFolderLock writes a lock, rejects overlaps and treats non-overlaps 
   assert.equal(readLocks(runDir, { now: () => now }).active.length, 2);
 });
 
+test("acquireFolderLock activates an unassigned worker slot and records its paths and owner", (t) => {
+  const { runDir } = tempRun(t, {
+    workers: {
+      worker_01: { workerId: "worker_01", status: "pending", owner: "owner-a", paths: ["src/a"] },
+      worker_02: { workerId: "worker_02", status: "unassigned", owner: "", paths: [] },
+    },
+  });
+  const acquired = acquireFolderLock(runDir, {
+    workerId: "worker_02",
+    paths: ["./src\\b//"],
+    owner: "owner-b",
+    now: () => 4000,
+  });
+  assert.deepEqual(acquired.lock.paths, ["src/b"]);
+  const runFile = path.join(runDir, "run.json");
+  const run = JSON.parse(fs.readFileSync(runFile, "utf8"));
+  assert.equal(run.workers.worker_02.status, "pending");
+  assert.deepEqual(run.workers.worker_02.paths, ["src/b"]);
+  assert.equal(run.workers.worker_02.owner, "owner-b");
+  assert.equal(run.workers.worker_01.status, "pending");
+  assert.equal(run.workers.worker_01.owner, "owner-a");
+  assert.equal(run.updatedAt, 4000);
+
+  acquireFolderLock(runDir, {
+    workerId: "worker_02",
+    paths: ["src/b", "src/c"],
+    owner: "",
+    now: () => 5000,
+  });
+  const renewed = JSON.parse(fs.readFileSync(runFile, "utf8"));
+  assert.equal(renewed.workers.worker_02.status, "pending");
+  assert.equal(renewed.workers.worker_02.owner, "owner-b");
+  assert.deepEqual(renewed.workers.worker_02.paths, ["src/b", "src/c"]);
+  assert.equal(renewed.updatedAt, 5000);
+});
+
+test("acquireFolderLock refuses a worker outside the initialized run without writing a lock", (t) => {
+  const { runDir } = tempRun(t);
+  const locksFile = path.join(runDir, "locks.json");
+  assert.throws(
+    () => acquireFolderLock(runDir, { workerId: "worker_03", paths: ["src/c"], now: () => 4000 }),
+    (error) => error.code === "UNKNOWN_WORKER" && /worker_03/.test(error.message),
+  );
+  assert.equal(fs.existsSync(locksFile), false);
+  assert.equal(fs.existsSync(path.join(runDir, "worker_03")), false);
+  const clean = acquireFolderLock(runDir, { workerId: "worker_02", paths: ["src/b"], now: () => 4000 });
+  assert.equal(clean.lock.workerId, "worker_02");
+});
+
 test("acquireFolderLock renews the same worker lock and preserves acquiredAt", (t) => {
   const { runDir } = tempRun(t);
   const first = acquireFolderLock(runDir, {

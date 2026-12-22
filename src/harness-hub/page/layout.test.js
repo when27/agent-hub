@@ -1,13 +1,24 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  COL_GAP,
+  FIT_MIN_SCALE,
   NODE_H,
   NODE_W,
+  PADDING,
+  PROCESS_LANE,
+  PROCESS_LANE_DEFAULT_WIDTH,
+  PROCESS_LANE_MAX_WIDTH,
+  PROCESS_LANE_STATE_H,
+  PROCESS_LANE_STATE_W,
+  ROW_GAP,
+  TREE_GAP,
   computeAlignmentGuides,
   computeBounds,
   computeEdges,
   computeFitTransform,
   computeLayout,
+  layoutProcessLane,
   revealTransform,
   splitRows,
   roundedOrthPath,
@@ -265,6 +276,26 @@ describe("layout", () => {
     assert.ok(Math.abs(nextWorldY - worldY) < 0.001);
   });
 
+  it("automatic fit shows a large process lane on a narrow viewport while manual zoom stays clamped", () => {
+    const nodes = Array.from({ length: 64 }, (_, index) => ({ id: `process:p${index}` }));
+    const lane = layoutProcessLane(nodes, { x: PADDING, y: PADDING, maxWidth: 752 });
+    assert.equal(lane.rowCount, 32);
+    assert.ok(lane.bounds.h > 6720 - 1);
+    const viewW = 800;
+    const viewH = 600;
+    const fit = computeFitTransform(lane.bounds, viewW, viewH, { padding: 48, maxScale: 1, minScale: FIT_MIN_SCALE });
+    assert.ok(fit.scale < 0.25, "a 64-card lane needs zoom below the manual minimum to fit");
+    assert.ok(fit.scale >= FIT_MIN_SCALE);
+    const left = fit.x + lane.bounds.minX * fit.scale;
+    const top = fit.y + lane.bounds.minY * fit.scale;
+    const right = fit.x + lane.bounds.maxX * fit.scale;
+    const bottom = fit.y + lane.bounds.maxY * fit.scale;
+    assert.ok(left >= -0.5 && top >= -0.5 && right <= viewW + 0.5 && bottom <= viewH + 0.5,
+      `fit bounds on screen: ${left},${top} -> ${right},${bottom}`);
+    assert.equal(computeFitTransform(lane.bounds, viewW, viewH).scale, 0.25, "default fit keeps the manual clamp");
+    assert.equal(zoomAtPoint({ x: 0, y: 0, scale: fit.scale }, fit.scale * 0.5, 400, 300).scale, 0.25);
+  });
+
   it("detects segment/rect intersection and builds rounded orthogonal paths", () => {
     const rect = { x: 100, y: 100, w: 100, h: 100 };
     assert.equal(segmentIntersectsRect({ x: 0, y: 150 }, { x: 300, y: 150 }, rect), true);
@@ -443,5 +474,244 @@ describe("alignment guides", () => {
     const nullOptions = computeAlignmentGuides("moving", { x: 104, y: 300, w: 60, h: 100 }, positionsOf(other), null);
     assert.equal(nullOptions.x, 100);
     assert.equal(nullOptions.snappedX, true);
+  });
+});
+
+describe("process lane layout", () => {
+  const laneTree = (count, extra = {}) => ({
+    key: "lane:processes",
+    lane: PROCESS_LANE,
+    rootId: null,
+    state: "ready",
+    refreshing: false,
+    message: "",
+    nodes: Array.from({ length: count }, (_, index) => ({
+      id: `process:p${String(index).padStart(2, "0")}`,
+      kind: "process",
+      parentId: null,
+      role: "process",
+    })),
+    ...extra,
+  });
+
+  const assertApart = (positions) => {
+    const entries = [...positions.entries()];
+    for (let i = 0; i < entries.length; i += 1) {
+      for (let j = i + 1; j < entries.length; j += 1) {
+        const [idA, a] = entries[i];
+        const [idB, b] = entries[j];
+        assert.ok(
+          a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y,
+          `${idA} overlaps ${idB}`
+        );
+      }
+    }
+  };
+
+  it("places the process lane beneath session bounds without changing session geometry", () => {
+    const sessions = sampleTree();
+    const bare = computeLayout(sessions);
+    const mixed = computeLayout([...sessions, laneTree(3)]);
+
+    for (const id of bare.positions.keys()) {
+      assert.deepEqual(mixed.positions.get(id), bare.positions.get(id), id);
+    }
+    assert.deepEqual(mixed.sessionBounds, bare.bounds);
+    assert.deepEqual(mixed.edges, bare.edges);
+    assert.deepEqual(mixed.anchors, bare.anchors);
+    const lane = mixed.lanes[PROCESS_LANE];
+    assert.equal(lane.lane, PROCESS_LANE);
+    assert.equal(lane.key, "lane:processes");
+    assert.equal(lane.x, bare.bounds.minX);
+    assert.equal(lane.y, bare.bounds.maxY + TREE_GAP);
+    assert.equal(lane.count, 3);
+    assert.equal(lane.rows, 1);
+    assert.equal(lane.empty, false);
+    assert.equal(lane.w, NODE_W * 3 + COL_GAP * 2);
+    assert.equal(lane.h, NODE_H);
+    for (const index of [0, 1, 2]) {
+      const rect = mixed.positions.get(`process:p0${index}`);
+      assert.equal(rect.y, lane.y);
+      assert.equal(rect.x, lane.x + index * (NODE_W + COL_GAP));
+      assert.equal(rect.w, NODE_W);
+      assert.equal(rect.h, NODE_H);
+    }
+    assert.equal(mixed.edges.length, bare.edges.length, "processes add no tree edges");
+    for (const edge of mixed.edges) {
+      assert.equal(edge.parentId.startsWith("process:"), false);
+      assert.equal(edge.childId.startsWith("process:"), false);
+    }
+    assert.equal(mixed.bounds.maxY, lane.y + lane.h);
+  });
+
+  it("keeps session geometry unchanged when no processes exist and exposes the empty lane", () => {
+    const sessions = sampleTree();
+    const bare = computeLayout(sessions);
+    const emptyLane = laneTree(0, {
+      state: "loading",
+      refreshing: true,
+      message: "Looking for AI processes…",
+    });
+    const laid = computeLayout([...sessions, emptyLane]);
+
+    for (const id of bare.positions.keys()) {
+      assert.deepEqual(laid.positions.get(id), bare.positions.get(id), id);
+    }
+    assert.deepEqual(laid.sessionBounds, bare.bounds);
+    assert.deepEqual(laid.edges, bare.edges);
+    assert.deepEqual(laid.anchors, bare.anchors);
+    const lane = laid.lanes[PROCESS_LANE];
+    assert.deepEqual(lane, {
+      key: "lane:processes",
+      lane: PROCESS_LANE,
+      state: "loading",
+      refreshing: true,
+      x: bare.bounds.minX,
+      y: bare.bounds.maxY + TREE_GAP,
+      w: PROCESS_LANE_STATE_W,
+      h: PROCESS_LANE_STATE_H,
+      rows: 0,
+      count: 0,
+      empty: true,
+    });
+    // Even the overall node bounds stay unchanged until an actual process card exists.
+    assert.deepEqual(laid.bounds, bare.bounds);
+
+    // A malformed parent link in a lane tree still never draws an edge.
+    const linked = laneTree(2);
+    linked.nodes[1].parentId = linked.nodes[0].id;
+    assert.deepEqual(computeLayout([linked]).edges, []);
+  });
+
+  it("lays out a process-only lane at canvas padding and bounds 64 cards into a grid", () => {
+    const laid = computeLayout([laneTree(64)]);
+    const lane = laid.lanes[PROCESS_LANE];
+    assert.equal(lane.x, PADDING);
+    assert.equal(lane.y, PADDING);
+    assert.equal(lane.count, 64);
+    assert.equal(lane.rows, 16, "four default cards per row");
+    assert.equal(lane.w, PROCESS_LANE_DEFAULT_WIDTH);
+    assert.equal(lane.h, 16 * NODE_H + 15 * ROW_GAP);
+    assert.ok(lane.h < 64 * NODE_H / 2, "not a single tall column");
+    assert.equal(laid.bounds.w, lane.w);
+    assert.equal(laid.bounds.h, lane.h);
+    assert.equal(laid.bounds.x, PADDING);
+    assert.equal(laid.bounds.y, PADDING);
+    assert.deepEqual(laid.sessionBounds, { x: 0, y: 0, w: 0, h: 0, minX: 0, minY: 0, maxX: 0, maxY: 0 });
+    assert.deepEqual(laid.edges, []);
+    assert.equal(laid.positions.size, 64);
+    for (let index = 0; index < 64; index += 1) {
+      const id = `process:p${String(index).padStart(2, "0")}`;
+      const rect = laid.positions.get(id);
+      const row = Math.floor(index / 4);
+      const column = index % 4;
+      assert.equal(rect.x, PADDING + column * (NODE_W + COL_GAP), id);
+      assert.equal(rect.y, PADDING + row * (NODE_H + ROW_GAP), id);
+      assert.ok(rect.x + rect.w <= lane.x + lane.w);
+      assert.ok(rect.y + rect.h <= lane.y + lane.h);
+    }
+    assertApart(laid.positions);
+  });
+
+  it("wraps rows from measured widths and heights and caps the lane width", () => {
+    const nodes = Array.from({ length: 5 }, (_, index) => ({
+      id: `process:m${index}`,
+      kind: "process",
+      parentId: null,
+    }));
+    const sizes = new Map([
+      ["process:m0", { w: 300, h: 100 }],
+      ["process:m1", { w: 100, h: 80 }],
+      ["process:m2", { w: 100, h: 160 }],
+      ["process:m3", { w: 100, h: 80 }],
+      ["process:m4", { w: 100, h: 80 }],
+    ]);
+    const laid = layoutProcessLane(nodes, { x: 10, y: 20, maxWidth: 464, sizes });
+    assert.deepEqual(laid.rows, [
+      ["process:m0", "process:m1"],
+      ["process:m2", "process:m3", "process:m4"],
+    ]);
+    assert.equal(laid.rowCount, 2);
+    assert.deepEqual(laid.positions.get("process:m0"), { x: 10, y: 20, w: 300, h: 100 });
+    assert.deepEqual(laid.positions.get("process:m1"), { x: 10 + 300 + COL_GAP, y: 20, w: 100, h: 80 });
+    // The second row starts below the tallest card of the first row.
+    assert.deepEqual(laid.positions.get("process:m2"), { x: 10, y: 20 + 100 + ROW_GAP, w: 100, h: 160 });
+    assert.deepEqual(laid.positions.get("process:m3"), { x: 10 + 100 + COL_GAP, y: 20 + 100 + ROW_GAP, w: 100, h: 80 });
+    assert.deepEqual(
+      laid.positions.get("process:m4"),
+      { x: 10 + 2 * (100 + COL_GAP), y: 20 + 100 + ROW_GAP, w: 100, h: 80 }
+    );
+    assert.deepEqual(laid.bounds, {
+      x: 10,
+      y: 20,
+      w: 300 + COL_GAP + 100,
+      h: 100 + ROW_GAP + 160,
+      minX: 10,
+      minY: 20,
+      maxX: 10 + 300 + COL_GAP + 100,
+      maxY: 20 + 100 + ROW_GAP + 160,
+    });
+
+    // Even an oversized requested width is capped at six cards per row.
+    const capped = computeLayout([laneTree(7)], null, null, null, { laneWidth: 100000 });
+    assert.equal(capped.lanes[PROCESS_LANE].w, PROCESS_LANE_MAX_WIDTH);
+    assert.equal(capped.lanes[PROCESS_LANE].rows, 2);
+    assert.equal(capped.lanes[PROCESS_LANE].h, NODE_H * 2 + ROW_GAP);
+
+    // An explicit viewport-derived row width wraps three cards per row.
+    const threePerRow = NODE_W * 3 + COL_GAP * 2;
+    const viewport = computeLayout([laneTree(7)], null, null, null, { laneWidth: threePerRow });
+    assert.equal(viewport.lanes[PROCESS_LANE].w, threePerRow);
+    assert.equal(viewport.lanes[PROCESS_LANE].rows, 3);
+  });
+
+  it("keeps manual process placements pinned in mixed trees and includes them in bounds", () => {
+    const sessions = sampleTree();
+    const trees = [...sessions, laneTree(4)];
+    const placed = new Map([
+      ["call:a", { x: 900, y: 400 }],
+      ["process:p02", { x: 1200, y: 40 }],
+    ]);
+    const baseline = computeLayout(trees, new Map([["call:a", { x: 900, y: 400 }]]));
+    const laid = computeLayout(trees, placed);
+    const sessionBare = computeLayout(sessions, placed);
+    assert.deepEqual(laid.positions.get("call:a"), sessionBare.positions.get("call:a"));
+    assert.deepEqual(laid.positions.get("process:p02"), { x: 1200, y: 40, w: NODE_W, h: NODE_H });
+    assert.deepEqual(laid.positions.get("process:p00"), baseline.positions.get("process:p00"));
+    assert.deepEqual(laid.positions.get("process:p03"), baseline.positions.get("process:p03"));
+    assert.ok(laid.bounds.maxX >= 1200 + NODE_W);
+    assert.ok(laid.bounds.minY <= 40);
+    assert.equal(laid.lanes[PROCESS_LANE].count, 4);
+    assertApart(laid.positions);
+  });
+
+  it("handles empty process-only lanes and malformed lane nodes safely", () => {
+    const laid = computeLayout([laneTree(0, { state: "unavailable", message: "AI process detection is unavailable right now." })]);
+    assert.equal(laid.positions.size, 0);
+    assert.equal(laid.edges.length, 0);
+    assert.equal(laid.lanes[PROCESS_LANE].state, "unavailable");
+    assert.equal(laid.lanes[PROCESS_LANE].empty, true);
+    assert.deepEqual(laid.lanes[PROCESS_LANE], {
+      key: "lane:processes",
+      lane: PROCESS_LANE,
+      state: "unavailable",
+      refreshing: false,
+      x: PADDING,
+      y: PADDING,
+      w: PROCESS_LANE_STATE_W,
+      h: PROCESS_LANE_STATE_H,
+      rows: 0,
+      count: 0,
+      empty: true,
+    });
+    assert.deepEqual(laid.bounds, { x: 0, y: 0, w: 0, h: 0, minX: 0, minY: 0, maxX: 0, maxY: 0 });
+    const narrow = layoutProcessLane([], { x: 5, y: 6, maxWidth: 100 });
+    assert.equal(narrow.bounds.w, 100);
+    assert.equal(narrow.bounds.h, PROCESS_LANE_STATE_H);
+    assert.deepEqual(
+      layoutProcessLane([null, "bad", {}, { id: "" }, { id: "process:a" }, { id: "process:a" }]).rows,
+      [["process:a"]]
+    );
+    assert.equal(layoutProcessLane(null).bounds.w, PROCESS_LANE_STATE_W);
   });
 });

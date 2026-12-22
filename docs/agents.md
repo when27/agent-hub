@@ -10,6 +10,8 @@ helper may do, and what stops a call from going wrong. To install Agent Hub or t
 - [From a terminal](#from-a-terminal)
 - [How a call works](#how-a-call-works)
 - [Read-only calls](#read-only-calls)
+- [Approval gates](#approval-gates)
+- [Roles and handoffs](#roles-and-handoffs)
 - [Sub-helper searches](#sub-helper-searches)
 - [One editor per folder](#one-editor-per-folder)
 - [Panels](#panels)
@@ -63,7 +65,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
-| `pipeline` | Full-mode operation presets and the High-preset pipeline: preset info, run init/status/list, folder locks, worker reports, compile, blind billboard notes/verdict and patch cycles. See [Pipeline and operation presets](pipeline.md). |
+| `pipeline` | Full-mode operation presets and the High-preset pipeline: preset info, route preflight, run init/status/list, folder locks, worker reports, compile, blind billboard notes/verdict and patch cycles. Worker counts are capacity (up to N as needed); see [Pipeline and operation presets](pipeline.md). |
 | `list_agents` | Shows who can be called from here, why not, and the helper job guide. It leaves out jobs for disabled or uninstalled programs and your own agent, and reports an invalid job table. |
 | `list_models` | Lists available models, defaults, aliases and effort levels for an agent (on-demand CLI discovery when supported), including saved DSH providers that `ask_deepseek` can call |
 | `ask_<agent>` | Asks that agent and returns its final answer |
@@ -86,12 +88,12 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `profile` | `ask_deepseek` only, with `provider` and `model`. Saved DSH profile `desktop` or `headless` when both profiles define the pair. CLI: `--profile`. |
 | `alibaba` | `ask_deepseek` only. `true` runs `deepseek-v4.1-flash-1214` on Alibaba, one-shot. `false` or omitted keeps native `deepseek-flash`. Anything but a real boolean is refused, and it cannot be combined with `provider`, `model` or `profile`. CLI: `--alibaba`. |
 | `effort` | Reasoning effort for this call (Claude, Codex, Antigravity, DeepSeek, Qwen, GLM). Configured agents offer the values in `efforts`; a saved DSH route accepts only the efforts declared by its model in `list_models`. Without one, the agent's `effort` default from agents.config.json applies, and without that the CLI's own default (Codex's comes from `~/.codex/config.toml`). |
-| `timeout_sec` | Give up after this many seconds (default 600). |
+| `timeout_sec` | Give up after this many seconds (default 600; at most 5400 on `ask_*` and `ask_panel`). Long DeepSeek runs may go past one hour. |
 | `background` | If `true`, start the helper in the background and return a `job_id` immediately for `wait_jobs`. |
-| `yield_after_sec` | Optional: if still running after this many seconds, return a background `job_id` instead of blocking so hosts with short MCP RPC timeouts (e.g. Antigravity's 3-minute cap, which defaults to 150 s via `AGENT_HUB_YIELD_AFTER_SEC`) do not cancel the job. Continue with `wait_jobs`. |
-| `role` | What the helper does for you: `reader`, `planner`, `implementor` or `auditor`. Only a label in the [Harness Hub](#harness-hub). CLI: `--role`. |
+| `yield_after_sec` | Optional (at most 3600): if still running after this many seconds, return a background `job_id` instead of blocking so hosts with short MCP RPC timeouts (e.g. Antigravity's 3-minute cap, which defaults to 150 s via `AGENT_HUB_YIELD_AFTER_SEC`) do not cancel the job. Continue with `wait_jobs`. |
+| `role` | What the helper does: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`. See [Roles and handoffs](#roles-and-handoffs). CLI: `--role`. |
 
-`ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec`, `background`, `yield_after_sec` and `role`. For the High
+`ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec` (up to 5400), `background`, `yield_after_sec` (up to 3600) and `role` (same values). Members always run read-only. For the High
 preset pipeline it also accepts optional `blind_billboard` and `run_id` parameters to run read-isolated billboard
 slots inside an existing run; see [Pipeline and operation presets](pipeline.md#blind-billboard-panels).
 
@@ -176,8 +178,8 @@ names none; a named helper always wins, and the table is advice, not permission 
 
 ## From a terminal
 
-These commands are for a checkout. On an installed copy, use `~/.agent-hub/bin/agent-hub ask` and `agent-hub panel` with
-the same options.
+These commands are for a checkout. On an installed copy, use `~/.agent-hub/bin/agent-hub` (or `agent-hub`) with the
+same subcommands (`ask`, `panel`, `stats`, `presets`) and options.
 
 ```powershell
 node bin/hub.js models codex
@@ -189,23 +191,46 @@ node bin/hub.js ask codex --effort medium --skills programming-principles --cwd 
 node bin/hub.js ask antigravity --read-only --model gemini-4-neon-high --effort high "Audit src/protocols.js"
 node bin/hub.js panel --agents codex,claude,deepseek "Is this retry logic safe?"
 node bin/hub.js panel "What does src/locks.js protect against?" --agents codex,claude
+node bin/hub.js ask codex "Fix the failing test" --cwd C:/path/to/project --dry-run --json
+node bin/hub.js stats --since 7d --json
+node bin/hub.js presets export
+node bin/hub.js presets validate my-presets.json
+node bin/hub.js presets import my-presets.json --dry-run
 ```
 
 For either command, add `--skills testing,code-review` if those folders exist.
 Direct Gemini calls and Gemini-only panels reject a nonempty skill selection.
 
 `ask` options: `--cwd <dir>`, `--skills a,b`, `--read-only`, `--fresh`, `--session <id>`, `--model <name>`, `--provider <id>`,
-`--profile <desktop|headless>`, `--timeout <sec>`, `--effort <level>`, `--alibaba`, `--as <caller>`. `--model` with `--provider`
+`--profile <desktop|headless>`, `--timeout <sec>`, `--effort <level>`, `--alibaba`, `--as <caller>`, `--role <role>`,
+`--dry-run`, `--json`. `--model` with `--provider`
 selects a saved DSH route on `deepseek`; `--profile` is optional when both profiles define the pair. `panel` options:
 `--agents a,b`, `--skills a,b`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt
 to read it from stdin. On a terminal, the CLI prints progress to stderr every 15 seconds, and Ctrl+C stops the
 helper.
 
+**Dry run.** Add `--dry-run` (with `--json` for scripts) to `ask` to see what would run without running it: resolved
+agent and route kind (`api`, `alibaba`, `saved-dsh` or `native`), provider/profile when safe to show, model, effort,
+role, access (`read-only` or `can edit`), selected skills, folder, timeout and policy decision, plus `ready`,
+`requiresApproval`, `willExecute: false` and an advisory that checks depending on live runtime state are advisory.
+The preview never contains the prompt, environment, command arguments, endpoint, credentials or role contract text,
+and it creates no lock, session, slot, log line, live feed or child process, and no generated patch for a saved
+route or Alibaba model. The real `ask` validates through the same preparation module and reports its refusals as
+friendly errors. The preview exits 1 when the call is not ready (for example policy `deny` or an invalid policy); a
+policy `confirm` shows
+`requiresApproval: true` and stays `ready: true` because an interactive terminal can approve it at run time. See
+[Approval gates](#approval-gates). MCP tools have no dry-run mode.
+
+`stats` and `presets` are described in [development](development.md#call-log-and-dashboard) and
+[pipeline](pipeline.md#portable-presets). `status` and `gui status` are described with the
+[update manager](update-manager.md#status-commands).
+
 ## How a call works
 
 1. **Checks.** The hub refuses the call when it is too many hops deep, when too many calls are already running
-   on the machine, or, for an editing call, when another helper is editing that folder. Refusals come back at
-   once, before anything runs.
+   on the machine, when the [approval gate](#approval-gates) denies an editing call or needs confirmation that the
+   caller cannot give, or, for an editing call, when another helper is editing that folder. Refusals come back at
+   once, before anything runs. The approval gate is evaluated before route resolution and locks.
 2. **Run.** It starts the helper's CLI, or sends the prompt to a worker that is already running for this
    conversation. A short preamble tells the helper who is asking and that nobody can answer follow-up questions.
 3. **Progress.** Every 15 seconds the MCP client gets a progress note saying what the helper is doing.
@@ -262,6 +287,81 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 `npm run smoke` checks for file writes in read-only mode. Third-party MCP servers configured inside Codex,
 DeepSeek Harness or Antigravity may still write files. See [Antigravity permissions](#antigravity-permissions)
 for how Turbo applies to those tools.
+
+## Approval gates
+
+By default a permitted editing call runs without asking. Add an optional `approvalGates.edit` object to
+`agents.config.json` to allow, confirm or deny editing calls at the hub boundary:
+
+```json
+"approvalGates": {
+  "edit": {
+    "default": "confirm",
+    "roles": { "implementor": "allow", "debloater": "deny", "test-writer": "confirm" }
+  }
+}
+```
+
+- **Only editing calls are gated.** A call with `read_only: true`, every Gemini API call and every panel member are
+  never gated, even when the setting is malformed. Any call that is not read-only is treated as editing, including
+  one that omits `read_only`.
+- **Decisions.** `allow` runs the call. `deny` refuses it (`policy_denied`) before route resolution or locks. `confirm`
+  runs only after you answer `y` or `yes` at an interactive local terminal running `agent-hub ask` (or
+  `node bin/hub.js ask`). Any other answer refuses the call.
+- **Roles.** Entries are keyed only by the canonical role the hub resolved: `reader`, `planner`, `implementor`,
+  `auditor`, `test-writer` or `debloater`. A role entry can only make the global `default` stricter
+  (`allow` < `confirm` < `deny`); it can never loosen it. A missing `default` means `allow`. An unrecognized role
+  value from a caller is ignored and the hub infers the role as usual, so it cannot loosen the policy either.
+- **Invalid policy fails closed.** Any unknown key, unknown role, wrong shape or value other than `allow`, `confirm`
+  or `deny` invalidates the whole `approvalGates` setting. Editing calls are then denied with `invalid_policy` until
+  it is fixed; read-only calls still work.
+- **Where approval can come from.** Only the trusted local CLI host asks you. MCP calls (`ask_*`, including
+  background jobs), helpers, and non-interactive CLI sessions (pipes or redirected stdin/stdout/stderr) never
+  confirm: a `confirm` decision is refused immediately with `approval_required`, nothing waits, and no slot or lock is
+  taken. Prompts, MCP arguments, imported presets and handoffs can never approve a call.
+- **Reason codes.** MCP refusal text and CLI diagnostics begin with the safe code (`approval_required`,
+  `policy_denied` or `invalid_policy`) so callers can distinguish policy outcomes. Malformed policy diagnostics
+  name the invalid field and allowed values without echoing the configured contents.
+- **Scope.** This gates the hub's own editing delegation boundary. File-deletion, network and git-push gates inside
+  external agents are not covered and remain deferred.
+
+`agent-hub ask <agent> "<task>" --dry-run --json` shows the policy decision, `requiresApproval` and `ready` without
+running anything, and exits 1 when the call is not ready. See [configuration](configuration.md#approval-gates) for
+the setting shape.
+
+## Roles and handoffs
+
+`role` names the helper's job: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`.
+Without it, the hub infers reader, planner, implementor or auditor as described under [Harness Hub](#harness-hub);
+Test Writer and Debloater are assigned only explicitly.
+
+- **Auditor** works read-only. Its contract scopes review to the diff against `HEAD` (or the named base), changed
+  symbols, callers and affected tests, and asks for evidence-backed findings only. Pass `read_only: true`.
+- **Test Writer (`test-writer`)** adds or updates focused regression tests for the changed behavior, starting from
+  the diff rather than scanning the whole repository, and never weakens checks to get green. It edits test files
+  only when the call is not read-only; with `read_only: true` it returns a concrete test plan.
+- **Debloater (`debloater`)** finds dead code, duplication and unnecessary complexity while preserving behavior. It
+  defaults to read-only: pass `read_only: true` unless an editing call is explicitly intended.
+
+For CLI helpers, the hub puts the chosen role contract into the prompt before the task. The Gemini API reader gets
+no role contract. A role never grants permission: `read_only`, folder locks and the normal guards still decide what
+the helper may do.
+
+Auditor, Test Writer and Debloater answers end with a compact JSON handoff (version 1):
+
+```json
+{"version":1,"requestedRole":"test-writer","findings":[{"location":"src/parse.js:42","severity":"major","issue":"...","action":"...","evidence":"..."}]}
+```
+
+`requestedRole` is `none`, `test-writer` or `debloater`. Each finding has `location` (relative `path:line`),
+`severity` (`blocking`, `major`, `minor`, `nit`), `issue`, `action` and `evidence`. The parser reads the last fenced
+JSON block, or the whole answer, and allows only these keys, single-line text without control characters, at most
+100 findings and 32 KiB ([src/handoff.js](../src/handoff.js)). Handoff text never grants permission.
+
+A read-only helper has no `ask_*` tools. It requests follow-up with `requestedRole`; the orchestrator, or a main
+harness with full tools, dispatches `ask_<agent>` with `role: "test-writer"` or `role: "debloater"`, passing the
+finding's location, issue, action and evidence in a standalone prompt. See
+[Specialist roles and skill selection](skills.md#specialist-roles-and-skill-selection) for the matching skills.
 
 ## Sub-helper searches
 
@@ -380,11 +480,12 @@ the reverse). The nested [`delegate_search`](#sub-helper-searches) call is alway
 ## Progress
 
 MCP clients that send a `progressToken` get a progress note every 15 seconds: elapsed time, what the helper is
-doing and how long ago it last printed anything. The hub reads the step from each agent's own event stream:
+doing, remaining budget when the call has a timeout, and how long ago it last printed anything. The hub reads the
+step from each agent's own event stream:
 reading, editing or writing a file, running a command, searching. Obvious credentials in commands and URLs
 (bearer tokens, `--token` values, `*_KEY=` assignments, query strings) are masked. Panels report each member,
-e.g. `Panel: 2 of 4 done (1 failed). Waiting on deepseek (reading src/x.js, last output 2s ago).` Clients that
-reset their timeout on progress keep long tasks alive. Whether you see the notes depends on the app.
+e.g. `Panel: 2 of 4 done (1 failed). Waiting on deepseek (reading src/x.js, 120s remaining, last output 2s ago).`
+Clients that reset their timeout on progress keep long tasks alive. Whether you see the notes depends on the app.
 
 ## Harness Hub
 
@@ -395,10 +496,34 @@ or DeepSeek Harness, or when one of them calls a helper. All chats on the machin
   running and whether it is working or idle.
 - **Helpers** hang below the agent that asked them, and a helper's own searches hang below that helper. Each node shows
   its role, model, effort, access, folder, latest step and status.
-- **Roles** are `reader`, `planner`, `implementor` and `auditor`. Pass `role` (CLI `--role`) to choose one. Otherwise
-  a helper that can edit is an implementor, a read-only one whose prompt asks for a review or audit is an auditor, one
-  that asks for a plan or design is a planner, and any other is a reader. A role is only a label: it never changes what
-  a helper may do.
+- **Roles** are `reader`, `planner`, `implementor`, `auditor`, `test-writer` and `debloater`. Pass `role` (CLI
+  `--role`) to choose one. Otherwise a helper that can edit is an implementor, a read-only one whose prompt asks for
+  a review or audit is an auditor, one that asks for a plan or design is a planner, and any other is a reader.
+  Auditor, Test Writer and Debloater also receive [role contracts and a handoff format](#roles-and-handoffs); a role
+  never changes what a helper may do.
+- **AI Processes on the canvas.** Every detected AI process instance on the computer is its own card in a dedicated
+  **AI Processes** lane that wraps below the session trees. A card shows the friendly harness or app name, the
+  stereotype `«AI Process»`, `PID <n>` (or `Session · no PID` for a hub session without an OS process), the
+  provenance badge (`MCP native`, `Foreign AI` or `Unknown`), its status (`working`, `idle` or `unknown`) and a
+  truthful, sanitized description. While a refresh is loading, cards that are already known stay in place and show a
+  refreshing indicator. `MCP native` means live hub session or call evidence ties the process to the hub;
+  `Foreign AI` is a known harness or external AI app without that evidence; `Unknown` is a process matched by name.
+  Connected cards show hub-reported activity such as the latest step or helper count; for foreign and unknown
+  cards the description says `Running externally · activity unavailable` rather than guessing. Process cards are
+  flat (no fabricated parent-child edges), read-only, and have no command lines, window titles or termination
+  controls. When the lane has no cards it shows its own state: `Looking for AI processes…` while loading, an
+  explicit unavailable message when discovery fails, and `No AI processes detected.` when empty. Process watching
+  starts as soon as the window process starts. Known external GUI apps collapse their helper processes into
+  windowed instances (or one representative when none has a window); hub sessions stay per instance.
+- **Canvas tabs.** **All**, **MCP native**, **Foreign AI** and **Unknown** above the canvas choose what is drawn, and
+  each kind shows its count. Click a tab for only that kind. Tick its box, or Ctrl+click or Shift+click the tab, to add
+  or remove a kind; the last one stays on. Chats with their helpers count as **MCP native**. The choice is saved, and it
+  only filters the drawing: totals and calls are unaffected. A tab without a matching process says so in the lane.
+- **AI Processes sidebar summary.** The sidebar no longer lists processes. It keeps a compact detected count, a
+  provenance legend with `MCP native`, `Foreign AI` and `Unknown` counts, and a **Show on canvas** button that fits
+  the process lane in view. In icons-only sidebar mode the count stays visible. The browser page and Rust native
+  window implement this layout. Automatic fit may zoom out to 4% to show a full 64-card lane on a narrow viewport;
+  manual zoom (`+`, `-`, the wheel) keeps its 25% floor.
 
 | To | Do this |
 | --- | --- |
@@ -406,13 +531,15 @@ or DeepSeek Harness, or when one of them calls a helper. All chats on the machin
 | Move the canvas | Drag the background or scroll |
 | Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree |
 | Read a helper's prompt, steps and answer | Click its node, or select it and press Enter |
+| Show AI processes | They sit in the lane below the session trees; **Show on canvas** in the sidebar fits the lane, and clicking a card opens its read-only Inspector |
+| Show only some kinds of AI process | The **MCP native**, **Foreign AI** and **Unknown** tabs above the canvas; tick the boxes to combine them |
 | Choose which helpers you see | **Current task**, **Running** or **All** |
-| Remove finished helpers | **Clear finished** |
+| Remove finished helpers | **Clear finished**; process cards are not removed |
 | Fold or hide the sidebar | The button at its top, or Ctrl+B: full, icons only, hidden |
 | Choose an operation preset | The **Preset** switcher in the topbar: Low, Medium, High, or unset. See [Operation presets](pipeline.md#operation-presets) |
 | See a preset's roster and the active pipeline run | **Presets & Pipeline** view in the sidebar |
-| Find or filter nodes | Use Canvas search, or the role filter (`reader`, `planner`, `implementor`, `auditor`, panel) |
-| Read live totals | The canvas HUD shows running, done and failed helpers |
+| Find or filter nodes | Use Canvas search, or the role filter (`processes`, `reader`, `planner`, `implementor`, `auditor`, `test-writer`, `debloater`, panel, failed). Search matches a process card by name, harness, PID, source, status or description as well as call fields |
+| Read live totals | The canvas HUD shows running, done and failed helpers; AI process cards are counted separately in the sidebar |
 | Work inside a helper | Resize the Inspector, filter its steps, or move between sibling calls; press `?` for the shortcuts |
 
 **Opening and closing.** The window stays open until you close it, or until all four harnesses have been closed for
@@ -430,7 +557,8 @@ How it works:
   ends. They give up after less than a second, never change what your agent sees, and do nothing inside helpers. Claude
   Code does not name its model in a hook, so the window reads it from the end of that chat's transcript.
 - **One process.** The first prompt or call starts `bin/harness-hub.js`, which serves the window on `127.0.0.1`.
-  It starts the [native window](development.md#native-window) when that is installed, unless you select `browser`. The
+  It starts the [native window](development.md#native-window) when that is installed and selected by the
+  [runtime variant](configuration.md#runtime-variant) (`auto` by default). The
   native window receives its one-time code over stdin. If it is missing or cannot connect, the hub opens the page as an
   app window in Microsoft Edge, Chrome, Brave or Chromium with a temporary profile of its own. Your normal browser
   profile is not used, and the temporary one is removed at the end. If there is no such browser, if it cannot show the
@@ -438,14 +566,25 @@ How it works:
 - **It never holds up a call.** The hub sends updates in the background with short timeouts. If the window fails, calls go
   on without it.
 - **What it can read.** Only the hub and its hooks can write to it, with a random token from
-  `run/harness-hub/window.json`, and only the window it opened can read it. Prompts, steps and answers are kept in memory,
-  never in a file, and are gone when the window closes. Common API key formats and logins in URLs are masked, and
-  commands are masked as in the progress notes.
+  `run/harness-hub/window.json`, and only the window it opened can read it. Prompts, steps and answers are kept only
+  in memory, never in a file, and are gone when the window closes. Common API key formats and logins in URLs are
+  masked, and commands are masked as in the progress notes. A short-lived restart snapshot
+  (`run/harness-hub/snapshot.json` under the state directory) keeps sanitized session metadata and process records so
+  a restarted or replaced window can restore them: at most 30 sessions, 64 processes and 256 KiB, expiring after
+  30 minutes. It contains no prompts, transcripts, command lines or full paths; it is removed on a clean close, and
+  live data replaces restored records as discovery arrives. Browser settings saves are sent one at a time and
+  drained before a restart or update request, so an older reply cannot overwrite a newer choice.
 - **What it shows.** Your latest prompt in each chat and the calls made through the hub, not your agent's own replies or
   its built-in subagents. Antigravity reports its steps as they happen but its text only at the end. Very long texts are
   cut. A call keeps its newest 400 entries, and the window keeps up to 30 chats and 80 calls.
 
 ## Timeouts and cancelling
+
+`ask_*` and `ask_panel` accept `timeout_sec` up to 5400 seconds (90 minutes), and `wait_jobs` accepts `wait_sec` up
+to 5400. `yield_after_sec` stays at most 3600. On Antigravity, `wait_jobs` still clamps its wait to 165 seconds to
+stay inside the host's MCP RPC limit; polling again never stops the underlying job. A wait that returns running
+status is not a failure: the call keeps running until it finishes, its own timeout expires, or it is cancelled (or
+the app disconnects). The stale-lock guarantee stays at two hours, which is longer than the 5400-second call cap.
 
 When a call times out or fails, the hub stops the helper and every process it started (`taskkill /T /F` on
 Windows, the process group elsewhere) before reporting and releasing the folder lock. This matters on Windows,

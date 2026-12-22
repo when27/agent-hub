@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// The exit code when the window could not be shown at all, for example without a usable graphics
@@ -13,20 +14,38 @@ const CANNOT_START: u8 = 3;
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if is_version_only(&args) {
-        let _ = writeln!(
-            std::io::stdout(),
-            "harness-hub-ui {}",
-            env!("CARGO_PKG_VERSION")
-        );
+        print_version();
         return ExitCode::SUCCESS;
     }
-    match harness_hub_ui::shell::run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("harness-hub-ui: {message}");
-            ExitCode::from(CANNOT_START)
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::new());
+    match harness_hub_ui::manager::choose_mode(&args, &exe) {
+        harness_hub_ui::manager::Mode::VersionOnly => {
+            print_version();
+            ExitCode::SUCCESS
         }
+        harness_hub_ui::manager::Mode::Manager(file) => match harness_hub_ui::manager::run(file) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("harness-hub-ui: {message}");
+                ExitCode::from(CANNOT_START)
+            }
+        },
+        harness_hub_ui::manager::Mode::HarnessHub => match harness_hub_ui::shell::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("harness-hub-ui: {message}");
+                ExitCode::from(CANNOT_START)
+            }
+        },
     }
+}
+
+fn print_version() {
+    let _ = writeln!(
+        std::io::stdout(),
+        "harness-hub-ui {}",
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 fn is_version_only(args: &[OsString]) -> bool {

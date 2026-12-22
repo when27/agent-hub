@@ -89,6 +89,7 @@ export function layoutFixture() {
     views.push({
       transform, rect, bounds, viewW, viewH, nextScale, point,
       fit: layout.computeFitTransform(bounds, viewW, viewH),
+      fitMin: layout.computeFitTransform(bounds, viewW, viewH, { padding: 48, maxScale: 1.0, minScale: layout.FIT_MIN_SCALE }),
       reveal: layout.revealTransform(transform, rect, viewW, viewH),
       zoom: layout.zoomAtPoint(transform, nextScale, point.x, point.y),
     });
@@ -97,7 +98,76 @@ export function layoutFixture() {
   const rows = [0, 1, 5, 6, 7, 8, 12, 13, 30, 37, 49, 80, 121].map((count) => ({
     count, expected: layout.splitRows(Array.from({ length: count }, (_, i) => i)).map((row) => row.length),
   }));
-  return { layouts, guides, views, rows };
+
+  const laneNodes = (count) => Array.from({ length: count }, (_, index) => ({
+    id: `process:p${String(index).padStart(2, "0")}`,
+    parentId: null,
+    running: false,
+  }));
+  const processLaneCases = [
+    { count: 64 },
+    { count: 64, x: 10, y: 20, maxWidth: layout.PROCESS_LANE_MAX_WIDTH },
+    { count: 64, maxWidth: 888 },
+    {
+      count: 5, x: 10, y: 20, maxWidth: 464,
+      placed: [["process:p02", { x: 900, y: 40 }]],
+      sizes: [
+        ["process:p00", { w: 300, h: 100 }], ["process:p01", { w: 100, h: 80 }],
+        ["process:p02", { w: 100, h: 160 }], ["process:p03", { w: 100, h: 80 }],
+        ["process:p04", { w: 100, h: 80 }],
+      ],
+    },
+    { count: 0, x: 5, y: 6, maxWidth: 100 },
+    { count: 0 },
+  ];
+  const processLanes = processLaneCases.map((item) => {
+    const nodes = laneNodes(item.count);
+    const placed = new Map(item.placed ?? []);
+    const sizes = new Map(item.sizes ?? []);
+    const options = {};
+    if (item.x !== undefined) options.x = item.x;
+    if (item.y !== undefined) options.y = item.y;
+    if (item.maxWidth !== undefined) options.maxWidth = item.maxWidth;
+    const out = layout.layoutProcessLane(nodes, { ...options, placed, sizes });
+    return {
+      nodes, placed: entries(placed), sizes: entries(sizes),
+      options: {
+        x: item.x ?? null, y: item.y ?? null, maxWidth: item.maxWidth ?? null,
+      },
+      expected: {
+        positions: entries(out.positions), rows: out.rows, rowCount: out.rowCount, bounds: out.bounds,
+      },
+    };
+  });
+  const sessionTree = {
+    key: "t0", rootId: "t0n0",
+    nodes: [
+      { id: "t0n0", parentId: null, running: false },
+      { id: "t0n1", parentId: "t0n0", running: true },
+      { id: "t0n2", parentId: "t0n0", running: false },
+    ],
+  };
+  const processLayouts = [undefined, 888, 5000].map((laneWidth) => {
+    const nodes = laneNodes(9);
+    const placed = new Map([["process:p05", { x: 700, y: 40 }]]);
+    const sizes = new Map();
+    const anchors = new Map();
+    const lane = { key: "lane:processes", state: "ready", refreshing: false, nodes };
+    const tree = { ...lane, lane: layout.PROCESS_LANE, rootId: null, message: "" };
+    const out = layout.computeLayout(
+      [sessionTree, tree], placed, sizes, anchors,
+      laneWidth === undefined ? undefined : { laneWidth },
+    );
+    return {
+      tree: sessionTree, lane, laneWidth: laneWidth ?? null,
+      placed: entries(placed), sizes: entries(sizes), anchors: entries(anchors),
+      expected: {
+        positions: entries(out.positions), edges: out.edges, bounds: out.bounds,
+        anchors: entries(out.anchors), lanes: out.lanes, sessionBounds: out.sessionBounds,
+      },
+    };
+  });
+  return { layouts, guides, views, rows, processLanes, processLayouts };
 }
 
 const withoutRefs = ({ session, call, ...node }) => node;
@@ -109,6 +179,8 @@ function snapshot(state) {
     settings: state.settings,
     update: state.update,
     openHarnesses: state.openHarnesses,
+    processes: state.processes,
+    processesState: state.processesState,
     closed: state.closed,
     running: model.countRunningHelpers(state),
     trees: { task: trees("task"), active: trees("active"), all: trees("all") },
@@ -135,7 +207,7 @@ const info = (extra = {}) => ({ caller: "claude", agent: "deepseek", title: "Job
 /** Streams of messages. The snapshot after the last one must match. */
 const STREAMS = {
   empty: [hello()],
-  junk: [null, "text", { type: "future" }, { type: "change", change: {} }, { type: "session", session: { title: "no key" } }, { type: "drop" }, { type: "harnesses", open: 4 }],
+  junk: [null, "text", { type: "future" }, { type: "change", change: {} }, { type: "session", session: { title: "no key" } }, { type: "drop" }, { type: "harnesses", open: 4 }, { type: "processes", state: "broken", processes: [] }, { type: "processes", state: "ready", processes: "nope" }],
   settings: [
     hello({ theme: "dark", show: "active", minimap: false, bogus: 1, open: "invalid", preset: "high" }),
     { type: "settings", settings: { presetWorker: { agent: "deepseek", alibaba: true, effort: "max" }, presetReader: { agent: "BAD" }, alwaysOnTop: true } },
@@ -168,6 +240,49 @@ const STREAMS = {
     { type: "update", update: { available: true, currentVersion: "0.6.0", latestVersion: "0.7.0", packaged: 1, checkedAt: 5 } }, { type: "close" },
   ],
   manyItems: [hello(), session("claude:s1"), change("a", { info: info(), items: Array.from({ length: 405 }, (_, i) => ({ key: `k${i}`, kind: "thinking", text: String(i) })) })],
+  processes: [
+    hello(),
+    {
+      type: "processes", state: "loading",
+      processes: [{
+        id: "session:claude:s1", pid: null, harness: "claude", name: "Claude Code", source: "mcp", status: "idle",
+        description: "Idle · connected to Hub", lastSeenAt: 1700000000000,
+      }],
+    },
+    {
+      type: "processes", state: "ready",
+      processes: [
+        {
+          id: "mcp:4200", pid: 4200, harness: "claude", name: "Claude Code", source: "mcp", status: "working",
+          description: "Building the canvas UI", lastSeenAt: 1700000000000,
+        },
+        { id: "foreign:5100", pid: 5100, harness: "codex", name: "codex", source: "foreign", status: "idle", description: "Running externally · activity unavailable" },
+        { id: "foreign:5101", pid: 5101, harness: "codex", name: "codex", source: "foreign", status: "unknown", description: "  second   instance\nwith whitespace  " },
+      ],
+    },
+    {
+      type: "processes", state: "ready",
+      processes: [
+        null, "claude", [], { id: "", pid: 1, harness: "claude" }, { id: "bad-pid:missing", harness: "claude" },
+        { id: "session-only", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle", description: "Idle · connected to Hub" },
+        { id: "odd-source", pid: 77, harness: "custom-app", source: "hacked", status: "sleeping", description: "" },
+        { id: "dup", pid: 1, harness: "claude", source: "mcp", status: "working", description: "old" },
+        { id: "dup", pid: 1, harness: "claude", source: "mcp", status: "idle", description: "new" },
+      ],
+    },
+    { type: "processes", state: "empty", processes: [] },
+    {
+      type: "processes", state: "ready",
+      processes: [{ id: "a", pid: 1, harness: "claude", source: "mcp", status: "working", description: "x" }],
+    },
+    { type: "processes", state: "unavailable", processes: [] },
+    { type: "processes", state: "ready", processes: [{ id: "bad", pid: -1 }] },
+    hello({ show: "all" }),
+    {
+      type: "processes", state: "ready",
+      processes: [{ id: "mcp:2", pid: 2, harness: "codex", name: "codex", source: "foreign", status: "idle", description: "External" }],
+    },
+  ],
 };
 
 const OVERRIDES = [
@@ -209,7 +324,93 @@ export function modelFixture() {
       .map((run) => ({ run, expected: model.pipelineRunKey(run) }));
     const elapsed = [[0, null], [1000, 1000], [1000, 60_999], [1000, 61_000], [1000, 3_661_000], [1000, 90_061_000], [FIXED_NOW - 5000, null], [5000, 1000]]
       .map(([start, end]) => ({ start, end, expected: model.formatElapsed(start, end, FIXED_NOW) }));
-    return { now: FIXED_NOW, streams, overrides, presets: model.OPERATION_PRESETS, labels, rosters, slots, stages, runKeys, elapsed };
+    const canvasSourceValues = ["all", "mcp", "foreign", "unknown", "mcp+foreign", "mcp+unknown", "foreign+unknown"];
+    const nextCanvasSources = canvasSourceValues.flatMap((current) =>
+      ["all", "mcp", "foreign", "unknown"].flatMap((source) =>
+        [false, true].map((add) => ({
+          current,
+          source,
+          add,
+          expected: model.nextCanvasSources(current, source, add),
+        }))
+      )
+    );
+    const processNode = (id, source) => ({ id: `process:${id}`, kind: "process", parentId: null, source });
+    const laneTree = (state, nodes) => ({
+      key: "lane:processes",
+      lane: "processes",
+      rootId: null,
+      state,
+      refreshing: state === "loading",
+      message: state === "loading"
+        ? "Looking for AI processes…"
+        : state === "unavailable"
+          ? "AI process detection is unavailable right now."
+          : state === "empty"
+            ? "No AI processes detected."
+            : "",
+      nodes,
+    });
+    const sessionTree = {
+      key: "claude:s1",
+      rootId: "session:claude:s1",
+      nodes: [
+        { id: "session:claude:s1", parentId: null, source: null },
+        { id: "call:c1", parentId: "session:claude:s1", source: null },
+      ],
+    };
+    const mixedTrees = [
+      sessionTree,
+      laneTree("ready", [
+        processNode("mcp:1", "mcp"),
+        processNode("foreign:2", "foreign"),
+        processNode("unknown:3", "unknown"),
+      ]),
+    ];
+    const readyOnlyMcp = [laneTree("ready", [processNode("mcp:1", "mcp")])];
+    const loadingOnlyMcp = [laneTree("loading", [processNode("mcp:1", "mcp")])];
+    const filterCases = [
+      ...canvasSourceValues.map((value) => ({ name: `mixed ${value}`, value, trees: mixedTrees })),
+      { name: "ready foreign empty", value: "foreign", trees: readyOnlyMcp },
+      { name: "ready foreign+unknown empty", value: "foreign+unknown", trees: readyOnlyMcp },
+      { name: "loading filtered empty", value: "foreign", trees: loadingOnlyMcp },
+      { name: "loading without nodes", value: "foreign", trees: [laneTree("loading", [])] },
+      { name: "unavailable keeps state", value: "foreign", trees: [laneTree("unavailable", [])] },
+      { name: "empty keeps state", value: "foreign", trees: [laneTree("empty", [])] },
+    ];
+    const normalizeTree = (tree) => ({
+      key: tree?.key ?? "",
+      rootId: tree?.rootId ?? null,
+      lane: tree?.lane ?? null,
+      state: tree?.state ?? null,
+      message: tree?.message ?? "",
+      filtered: tree?.filtered === true,
+      refreshing: tree?.refreshing === true,
+      nodes: (Array.isArray(tree?.nodes) ? tree.nodes : []).map((node) => ({
+        id: node.id,
+        source: node.source ?? null,
+      })),
+    });
+    const filterTrees = filterCases.map(({ name, value, trees }) => ({
+      name,
+      value,
+      trees,
+      expected: model.filterTreesBySource(trees, value).map(normalizeTree),
+    }));
+    return {
+      now: FIXED_NOW,
+      streams,
+      overrides,
+      presets: model.OPERATION_PRESETS,
+      labels,
+      rosters,
+      slots,
+      stages,
+      runKeys,
+      elapsed,
+      filterTrees,
+      nextCanvasSources,
+    };
   } finally {
     Date.now = realNow;
   }

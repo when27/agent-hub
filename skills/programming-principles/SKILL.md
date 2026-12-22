@@ -6,6 +6,7 @@
 - Validate inputs at trust boundaries. Keep secrets out of code, logs, and examples.
 - Do not leak any sensitive information into code. Always ask if there seems to be sensitive information like non-public api keys in the code or file. 
 - Add or update tests for changed behavior, including a meaningful failure case. Run the relevant checks.
+- Always clean up after yourself. Before you finish, remove the temporary files, folders, copies, build outputs and processes that you, your tests or your helpers created, and check that nothing was left behind: a cleanup step that fails quietly still leaves files.
 - Report what changed, what you verified, and any remaining uncertainty.
 - Use SOLID Principles, strong programming, defensive programming, security principles, and other good programming principles that may be relevant. However this does not mean that this is a must do rule. Sometimes not following these principles can be the better option. This is for you the agent to decide
 - Optimize the code, cosnider scope of variables and functions, and make readeable code over fancy (niche techniques) code. If you must use some niche trick, explain why we need it. Consider if the code is too inflated (bloated), if so, try to reduce it as much as possible. 

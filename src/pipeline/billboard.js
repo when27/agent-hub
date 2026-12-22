@@ -760,7 +760,8 @@ export function startPatchCycle(runDir, { reason = "", blockers = [], now = Date
     run.verdict = null;
     if (run.workers && typeof run.workers === "object" && !Array.isArray(run.workers)) {
       for (const worker of Object.values(run.workers)) {
-        if (worker && typeof worker === "object" && !Array.isArray(worker)) worker.status = "pending";
+        // Slots the plan never used stay unassigned in every cycle.
+        if (worker && typeof worker === "object" && !Array.isArray(worker) && worker.status !== "unassigned") worker.status = "pending";
       }
     }
     run.billboard = {

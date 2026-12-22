@@ -1,12 +1,16 @@
 # Pipeline and operation presets
 
 Operation Presets choose the orchestration scale and roster for a task. They are not thinking effort: `effort` still
-sets the reasoning effort of each model call, while the preset only selects who works, how many workers run and how
-reviews are gathered. No preset is set by default. The user chooses `low`, `medium`, `high`, or leaves the preset
+sets the reasoning effort of each model call, while the preset only selects who works, the worker capacity and how
+reviews are gathered. Worker counts are capacity ("up to N workers as needed"), not required headcount. No preset
+is set by default. The user chooses `low`, `medium`, `high`, or leaves the preset
 unset. The choice is saved as `preset` in `local/harness-hub.json` (`null` while unset; see
 [configuration](configuration.md#harness-hub-settings)).
 
 - [Operation presets](#operation-presets)
+- [Dynamic capacity and specialists](#dynamic-capacity-and-specialists)
+- [Preflight](#preflight)
+- [Portable presets](#portable-presets)
 - [High preset pipeline](#high-preset-pipeline)
 - [Execution flow](#execution-flow)
 - [Workspace layout](#workspace-layout)
@@ -19,20 +23,123 @@ unset. The choice is saved as `preset` in `local/harness-hub.json` (`null` while
 
 | Preset | Roster |
 | --- | --- |
-| `low` | 1 Architect (the user's active harness), 2 Alibaba DeepSeek implementor workers, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra) |
-| `medium` | 1 Architect (the user's active harness), 6 Alibaba DeepSeek implementor workers, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra) |
-| `high` | Single-branch, multi-model DevOps pipeline with a blind billboard and an Opus judge, described below |
+| `low` | 1 Architect (the user's active harness), up to 2 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), optional Test Writer and Debloater specialists |
+| `medium` | 1 Architect (the user's active harness), up to 6 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), optional Test Writer and Debloater specialists |
+| `high` | Single-branch, multi-model DevOps pipeline with up to 6 workers as needed, a blind billboard, an Opus judge and optional specialists, described below |
 
 No preset is chosen until the user picks one. Leaving `preset` unset keeps the ordinary manual workflow without a
 preset roster. A preset only records the orchestration scale: the architect is still the user's active harness, and it
 starts the readers, workers and auditors the preset describes.
 
-- **Low** is for small, focused tasks: one architect, two Alibaba DeepSeek implementor workers, one read-only
-  Gemini / Helium reader and one GPT-6.3 Astra auditor.
-- **Medium** is for standard feature work: the same architect, reader and auditor, with six Alibaba DeepSeek
-  implementor workers divided by area.
+- **Low** is for small, focused tasks: one architect, up to two Alibaba DeepSeek implementor workers as needed, one
+  read-only Gemini / Helium reader and one GPT-6.3 Astra auditor.
+- **Medium** is for standard feature work: the same architect, reader and auditor, with capacity for up to six
+  Alibaba DeepSeek implementor workers divided by area as needed.
 - **High** runs the single-branch, multi-model DevOps pipeline below. It avoids `git worktree` overhead: all workers
   edit one branch, and non-overlapping folder locks keep them apart.
+
+## Dynamic capacity and specialists
+
+Worker counts are capacity, not a fixed number of agents that must start. A run creates up to `workerLimit` slots;
+slots with no assignment are `unassigned`, not pending work. An explicit assignment, an acquired folder lock or a
+report on an active slot counts as participation. Existing run records without `workerLimit` stay readable: the
+limit falls back to the preset or the existing worker count, and a later folder lock can activate an unassigned slot.
+The hub reports `workerLimit`, `activeWorkerIds`, `activeWorkerCount` and `unassignedWorkerIds` in `status`.
+Assignments beyond the limit are refused before the run is written, and `submit_report` for an unassigned slot is
+refused with `WORKER_UNASSIGNED`.
+
+Every preset also carries optional specialist routes for the `test-writer` and `debloater` roles:
+
+| Role | Setting key | Default route | Access |
+| --- | --- | --- | --- |
+| `test-writer` | `presetTestWriter` | DeepSeek Alibaba (`alibaba: true`), effort `high` | Editing when called without `read_only` |
+| `debloater` | `presetDebloater` | DeepSeek Alibaba (`alibaba: true`), effort `low` | Marked read-only; call with `read_only: true` unless editing is explicitly intended |
+
+The `test-writer` route follows a `worker` override unless `presetTestWriter` is set separately. The `debloater`
+route uses its own `presetDebloater` override and stays read-only. Specialist routes are optional and are dispatched
+with `ask_<agent>` and `role` (see [Roles and handoffs](agents.md#roles-and-handoffs)); they are not fixed pipeline
+stages. The generated preset guide states the concrete worker route (for example
+`DeepSeek Alibaba [pass alibaba: true, effort high]; up to 6 workers as needed ...`) and a short specialists line.
+
+## Preflight
+
+`pipeline {"action":"preflight","preset":"high"}` checks a preset's configured routes before any helper starts. It
+uses `preset` from the argument, or the saved preset when omitted; `"none"` checks the no-preset error. It uses the
+currently saved role overrides and never starts agents, reads secrets or changes settings. Save new routes with
+`set_preset` before checking them.
+
+The result contains `ok` (true when there are no blockers), `preset`, `workerLimit`, `roles`, `warnings` and
+`blockers`. Each role entry reports `role`, `settingKey`, `agent`, optional `model`, `effort`, `alibaba`, `provider`
+and `profile`, `readOnly`, `available`, and `reasons` when unavailable. Blockers cover unknown or disabled agents,
+commands missing from `PATH`, models or efforts the route does not support, roles that run read-only without a
+no-edit mode, editing roles pointed at the read-only Gemini API reader, contradictory `alibaba` plus provider/model
+selectors, and self-calls. The orchestrator, architect and final judge may be the calling harness itself: that is a
+warning to do the role in your own session. Fixed-model billboard shortcuts such as GLM and Qwen are checked using the arguments
+actually dispatched, and a billboard slot owned by the calling harness is a warning to submit that slot manually with
+`submit_note`, not a blocker. Saved DSH provider/model routes produce a warning that they are checked when called,
+and invalid overrides passed directly to the preflight function are ignored with a warning (invalid saved values are
+already treated as unset); a `workerLimit` above `maxInFlight` warns that fewer calls can run at once. A read-only
+connection also warns that editing roles cannot edit.
+
+## Portable presets
+
+The CLI exports the selected preset and the 12 role overrides as a portable JSON file and imports it on another
+machine. In a checkout use `node bin/hub.js presets ...`; an installed copy exposes the same commands as
+`agent-hub presets ...`.
+
+```sh
+node bin/hub.js presets export > my-presets.json
+node bin/hub.js presets validate my-presets.json
+node bin/hub.js presets import my-presets.json --dry-run
+node bin/hub.js presets import my-presets.json --apply
+```
+
+The version 1 document is plain JSON with exactly the top-level keys `version`, `preset` and `overrides`:
+
+```json
+{
+  "version": 1,
+  "preset": "medium",
+  "overrides": {
+    "worker": { "agent": "deepseek", "alibaba": true, "effort": "high" },
+    "reader": null
+  }
+}
+```
+
+`preset` is `"low"`, `"medium"`, `"high"` or `null` (unset). `overrides` uses the 12 role keys `worker`, `reader`,
+`auditor`, `orchestrator`, `architect`, `compiler`, `billboardGlm`, `billboardQwen`, `billboardOpus`,
+`billboardNeon`, `testWriter` and `debloater` (omitted roles are read as `null`). Each value is `null` (preset
+default) or an object with `agent` and optionally `model`, `effort`, `alibaba`, `provider` and `profile`. In
+`local/harness-hub.json` these roles correspond to `presetWorker`, `presetReader`, `presetAuditor`,
+`presetOrchestrator`, `presetArchitect`, `presetCompiler`, `presetBillboardGlm`, `presetBillboardQwen`,
+`presetBillboardOpus`, `presetBillboardNeon`, `presetTestWriter` and `presetDebloater`.
+
+- **Export** (`exportPortablePreset`, `formatPortablePreset` in `src/pipeline/portable.js`) prints deterministic
+  pretty JSON with every role key present. Display `label`s are local-only and stripped. A `testWriter` override
+  that only inherits the worker stays `null` in the file, so an import keeps inheriting the worker instead of
+  baking in the exporter's current worker route.
+- **Validate** (`parsePortablePreset` plus `previewPresetImport`) checks the file against the current settings and
+  config, prints the preview and writes nothing; it exits 1 when the document is invalid or blocked. The preview
+  runs preflight whenever `preset` is non-null, so a blocked route stops the import; `null` unsets the preset
+  without preflight.
+- **Import** needs exactly one explicit flag. `--dry-run` previews changes, warnings and blockers and never writes.
+  `--apply` is the only form that saves; it previews first, then re-reads settings and refuses if they changed
+  between preview and save (nothing is written; retry). Passing neither flag or both flags exits 2.
+- **What is applied.** Only `preset` and the 12 role override keys are written, in one atomic settings update;
+  unrelated preferences in `local/harness-hub.json` are left untouched. A document with no changes still reports
+  success without rewriting. The stale-settings check is a compare-before-save guard, not a lock or a
+  compare-and-swap: a concurrent writer that slips in after the check can still be overwritten.
+- **What is rejected.** Documents over 64 KiB (`MAX_PORTABLE_PRESET_BYTES`), any version other than 1, unknown
+  top-level keys, unknown roles, unknown override keys, `label` (labels stay local and must be set again after an
+  import), wrong shapes or types, and model or text values that look like scripts, URLs, environment references
+  or paths. `parsePortablePreset` applies the same rules to JSON text or an object and never throws: it returns
+  `{ok: true, document}` or `{ok: false, error}`. `exportPortablePreset` throws safely on malformed stored
+  settings.
+
+The module also exports `PORTABLE_PRESET_VERSION` (1), `MAX_PORTABLE_PRESET_BYTES` (65536), `PORTABLE_OVERRIDE_KEYS`
+(`agent`, `model`, `effort`, `alibaba`, `provider`, `profile`), `previewPresetImport`, `sameSettings` and
+`formatPortablePreview`, all re-exported from `src/pipeline/index.js`.
 
 ## High preset pipeline
 
@@ -43,16 +150,19 @@ folders in the same working tree, and a blind billboard reviews the result befor
 | --- | --- | --- | --- |
 | Orchestrator | Normal Claude (`ultracode` off) | 1 | Coordinates the single-branch run |
 | Architect / Planner | GPT-6.3 Astra temporary, then Opus 5.5 (`xhigh`) | 1 | Plans the task, then locks the implementation directories |
-| Implementation | Alibaba DeepSeek workers | 6 | Non-overlapping folder locks, each with `report.md` and `scratch/` |
+| Implementation | Alibaba DeepSeek workers | Up to 6 as needed | Non-overlapping folder locks, each with `report.md` and `scratch/` |
 | Compiler / Gate | Gemini Helium (`high`) | 1 | Checks worker reports against raw `combined.diff` and test output, then writes `compiled_brief.md` |
 | Blind Billboard | GLM-5.4, Qwen4-Max, Opus 5.5 (`xhigh`), Neon (`high`) | 4 | Read-isolated panel slots |
 | Final Judge | Opus 5.5 (`xhigh`) | 1 | Unlocks the billboard only after all 4 slots lock, reconciles `accept` / `reject` / `defer`, and dispatches blocking patches |
+
+The optional Test Writer and Debloater specialist routes are available in High runs as well; they are dispatched
+through `ask_*` with the matching role rather than being mandatory pipeline stages.
 
 ## Execution flow
 
 1. **Plan & Lock.** The architect writes `task_spec.md` and records non-overlapping folder locks in `locks.json`.
    Locks keep parallel workers out of each other's folders.
-2. **Parallel Implementation.** Up to six Alibaba DeepSeek workers edit their locked folders. Each maintains
+2. **Parallel Implementation.** Up to six Alibaba DeepSeek workers as needed edit their locked folders. Each maintains
    `worker_NN/report.md` and its own `worker_NN/scratch/` folder, heartbeats its locks while working and releases
    them when done.
 3. **Compile Brief & Check Ground Truth.** Gemini Helium (`high`) acts as compiler and gate: it checks each worker
@@ -119,16 +229,17 @@ Four rules are built into the pipeline server and do not depend on a prompt bein
 
 | Action | Does |
 | --- | --- |
-| `preset_info` | Shows the available presets, the current preset and each preset's roster |
-| `set_preset` | Chooses `"low"`, `"medium"`, `"high"` or clears the preset (`"none"` -> `null`), and optionally overrides role models: `worker`, `auditor`, `reader` (dedicated reader), `architect`, `orchestrator`, `compiler`, and the four High Blind Billboard slots (`billboard_glm`, `billboard_qwen`, `billboard_opus`, `billboard_neon`). Pass `"default"` for any role to reset it. Saved in `local/harness-hub.json` |
-| `init` | Creates a run workspace and its starting files under `temporary/run_NN/` |
-| `status` | Shows a run's stage, worker reports, locks, billboard slots and patch cycle |
+| `preset_info` | Shows the available presets, the current preset, each preset's roster, role settings and fresh guide |
+| `set_preset` | Chooses `"low"`, `"medium"`, `"high"` or clears the preset (`"none"` -> `null`), and optionally overrides role models: `worker`, `auditor`, `reader` (dedicated reader), `architect`, `orchestrator`, `compiler`, `test_writer`, `debloater`, and the four High Blind Billboard slots (`billboard_glm`, `billboard_qwen`, `billboard_opus`, `billboard_neon`). Pass `"default"` for any role to reset it. Saved in `local/harness-hub.json` |
+| `preflight` | Checks the configured routes for a preset and saved overrides without starting agents; returns `ok`, `preset`, `workerLimit`, `roles`, `warnings` and `blockers` |
+| `init` | Creates a run workspace and its starting files under `temporary/run_NN/`; slots without assignments start `unassigned` |
+| `status` | Shows a run's stage, `workerLimit`, `activeWorkerIds`, `activeWorkerCount`, `unassignedWorkerIds`, worker reports, locks, billboard slots and patch cycle |
 | `list` | Lists known runs |
 | `lock_acquire` | Takes a folder lock for a worker |
 | `lock_heartbeat` | Refreshes a held lock's TTL |
 | `lock_release` | Releases a held lock |
 | `lock_list` | Lists held locks and their remaining TTLs |
-| `submit_report` | Records a worker's `report.md` and changed files |
+| `submit_report` | Records a worker's `report.md` and changed files; refused with `WORKER_UNASSIGNED` for an unassigned slot |
 | `compile` | Captures the authoritative raw `combined.diff` via `src/safe-git.js` (excluding `temporary/` and sensitive files), writes `compiled_brief.md`, and advances the run to `billboard` |
 | `billboard_context` | Returns the read-only context for one billboard slot |
 | `submit_note` | Records one billboard slot's note |
@@ -144,7 +255,9 @@ Opus 5.5 `xhigh` and Neon `high`) against the run context, and each slot returns
 other's notes. Any saved `presetBillboard*` slot overrides in `local/harness-hub.json` are respected; unset slots keep
 their default model. The hub enforces this at the tool layer: reading `billboard/note_*.md` stays blocked until all
 four slots lock in, whether the caller uses `ask_panel` or the `pipeline` tool. See
-[Panels](agents.md#panels) for ordinary panels.
+[Panels](agents.md#panels) for ordinary panels. Blind slots answer only with their dedicated reviewer JSON
+(`summary` plus `findings`); the generic role-contract and handoff block is not injected into a blind review. When a
+slot belongs to the calling harness, the caller submits that slot manually with `pipeline {"action":"submit_note"}`.
 
 ## Harness Hub GUI controls
 
@@ -153,16 +266,27 @@ The Harness Hub window exposes the presets and the pipeline run alongside the us
 - **Topbar Preset Switcher.** Choose Low, Medium or High, or leave the operation preset unset. The choice is the same
   `preset` value saved in `local/harness-hub.json`, controls orchestration scale rather than thinking effort, and takes
   effect on your very next prompt in Claude Code, Codex and Antigravity without interrupting in-flight tasks.
-- **Presets & Pipeline view.** Shows the selected preset's roster, **Preset Role Models** with dedicated **Preferred
+- **Presets & Pipeline view.** Shows the selected preset's roster with a **Capacity** column and **Preset Role Models** with dedicated **Preferred
   Worker**, **Preferred Reader** and **Preferred Auditor** model/effort selectors plus customizable **Architect**,
-  **Orchestrator**, **Compiler / Gate** and all four **Blind Billboard** slots—each showing the active preset's model
+  **Orchestrator**, **Compiler / Gate**, **Specialist Roles** (Test Writer and Debloater) and all four
+  **Blind Billboard** slots—each showing the active preset's model
   and thinking effort inline on its `Preset default (<model · effort>)` option and populated automatically via
   `list_models` (`GET /models`, with on-demand refresh), with per-role **Reset** and **Reset all** actions—and the
   active pipeline run: stage, worker locks, compiled brief, billboard slots, verdict and patch cycle.
-- **Canvas search, role filters and alignment guides.** Search node text and filter nodes by role (`reader`, `planner`,
-  `implementor`, `auditor`, panel) to find helpers in a busy tree. Dragging or arrow-nudging a node shows positioning
+- **Canvas search, role filters and alignment guides.** Search node text and filter nodes by role (`processes`, `reader`, `planner`,
+  `implementor`, `auditor`, `test-writer`, `debloater`, panel, failed) to find helpers or AI processes in a busy canvas. Search matches a process card by name, harness, PID, source, status or description. Dragging or arrow-nudging a node shows positioning
   guide lines and tick marks for edge/center alignment against neighboring nodes (`Alt+drag` bypasses snapping;
   `Shift+drag` snaps to the 20 px grid).
+- **AI process lane.** Every detected AI process instance is a flat, read-only card in a dedicated wrapping lane
+  below the session trees, with its friendly name, `«AI Process»`, `PID <n>` or `Session · no PID`, provenance
+  badge (`MCP native`, `Foreign AI`, `Unknown`), status and sanitized description; a loading refresh shows a
+  refreshing indicator. The lane's default width fits four cards per row (narrower viewports fit fewer) and it
+  widens to at most six on wider viewports (64 cards lay out as 16 rows at the default width); it never draws
+  parent-child edges and has no command lines,
+  window titles or termination controls. Loading, unavailable and empty lanes show their own state card. The
+  sidebar keeps only a compact count, provenance legend and **Show on canvas** button (icons-only mode keeps the
+  count). **Clear finished** does not remove process cards, the HUD counts calls/helpers only, and clicking a
+  process card opens a read-only Inspector with no prompt or call controls.
 - **App & Updates (Settings & sidebar).** Harness Hub checks GitHub releases on launch (`GET /update`). Settings
   includes an **App & Updates** section with a **Check for updates** action and a **Restart** button (`POST /restart`).
   When a newer release is available, an **Update & Restart** button (`POST /update`) appears in both Settings and the

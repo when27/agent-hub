@@ -11,6 +11,9 @@ import {
 import { activeServers, fingerprint } from "./runtime.js";
 import { isAlive } from "../locks.js";
 import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./cleanup.js";
+import { isRuntimeMode, readRuntimeMode, writeRuntimeMode } from "../runtime-mode.js";
+import { launchTerminal } from "./terminal.js";
+import { installApp, refreshApp, removeApp, saveAutoLaunch } from "./app.js";
 
 function reportCleanup(ctx, events) {
   const candidates = planCleanup(ctx);
@@ -31,7 +34,16 @@ export const actions = [
   "check",
   "notifications",
   "clients",
+  "variant",
+  "terminal",
+  "autolaunch",
+  "app",
 ];
+const RUNTIME_LABELS = Object.freeze({
+  auto: "Auto (native when available)",
+  js: "JavaScript (browser window and JavaScript search)",
+  rust: "Rust (native window and native search)",
+});
 function context(options, events) {
   const home = realHome(options.home);
   const dir = managerHome(home);
@@ -63,9 +75,15 @@ function context(options, events) {
     previous,
     state,
     report,
-    root,
+    root: options.root || root,
     env: options.env || process.env,
-    stateBase: resolve(options.stateBase || process.env.AGENT_HUB_STATE_DIR || root),
+    stateBase: resolve(
+      options.stateBase ||
+        (typeof options.env?.AGENT_HUB_STATE_DIR === "string" && options.env.AGENT_HUB_STATE_DIR.trim()) ||
+        process.env.AGENT_HUB_STATE_DIR ||
+        options.root ||
+        root,
+    ),
     preview:
       !!options.dryRun ||
       options.action === "doctor" ||
@@ -89,6 +107,14 @@ export async function phase(ctx, tx) {
     ctx.state.version = version;
     ctx.state.nodeCommand = ctx.nodeCommand;
     if (ctx.projectsDir) ctx.state.projectsDir = ctx.projectsDir;
+  }
+  // Here and not after the commit, because after an update only this part runs the new version.
+  if (!ctx.preview && !ctx.uninstall && !ctx.component) {
+    try {
+      refreshApp(ctx);
+    } catch {
+      ctx.report("app", "Could not renew Agent Hub Manager. Close it and run agent-hub repair.", "warning");
+    }
   }
   for (const id of ctx.restarts) (ctx.state.changedAt ??= {})[id] = Date.now();
   for (const server of activeServers(ctx.dir)) {
@@ -120,6 +146,21 @@ function recover(ctx, tx, manual) {
     }
     if (!manual) ctx.report("manager", "Recovered interrupted transaction");
   });
+}
+async function changeApp(ctx) {
+  if (!["install", "remove"].includes(ctx.setting)) throw new Error("Use app install or remove.");
+  const install = ctx.setting === "install";
+  if (ctx.preview) {
+    ctx.report("app", install ? "Would add Agent Hub Manager to the Start menu." : "Would remove Agent Hub Manager.", "planned");
+    return;
+  }
+  if (!install) {
+    ctx.report("app", await removeApp(ctx) ? "Removed Agent Hub Manager." : "Agent Hub Manager is not installed.");
+    return;
+  }
+  const { exe, shortcut } = await installApp(ctx);
+  if (shortcut) ctx.report("app", "Added Agent Hub Manager to the Start menu. To pin it, open it, right-click its taskbar icon and choose Pin to taskbar.");
+  else ctx.report("app", "Could not add the Start menu entry. Open " + exe + " instead.", "warning");
 }
 function busy(base) {
   const folder = join(base, "run");
@@ -170,6 +211,26 @@ async function runManager(options) {
         events.push({ id: client.id, message: parts.join("; "), status: "info" });
       }
     }
+    return events;
+  }
+  if (ctx.action === "terminal") {
+    const result = await launchTerminal({
+      dir: options.projectsDir || ctx.root,
+      platform: options.platform,
+      env: ctx.env,
+      exists: options.exists,
+      statSync: options.statSync,
+      spawnImpl: options.spawnImpl,
+      dryRun: ctx.preview,
+    });
+    ctx.report(
+      "terminal",
+      ctx.preview
+        ? `Would open a terminal window in ${result.dir}.`
+        : `Opened a terminal window in ${result.dir}.`,
+      ctx.preview ? "planned" : "info",
+    );
+    events[events.length - 1].folder = result.dir;
     return events;
   }
   if (ctx.action === "cleanup") {
@@ -224,6 +285,45 @@ async function runManager(options) {
       if (!ctx.preview) atomic(join(ctx.dir, "notifications"), options.setting);
       return events;
     }
+    if (ctx.action === "autolaunch") {
+      if (!["on", "off"].includes(options.setting)) throw new Error("Use autolaunch on or off.");
+      const on = options.setting === "on";
+      if (!ctx.preview) saveAutoLaunch(ctx.dir, on);
+      ctx.report("autolaunch", on
+        ? "The manager opens when Claude Code, Codex, Antigravity or DeepSeek starts."
+        : "The manager no longer opens by itself.", ctx.preview ? "planned" : "info");
+      return events;
+    }
+    if (ctx.action === "app") {
+      await changeApp(ctx);
+      return events;
+    }
+    if (ctx.action === "variant") {
+      if (!isRuntimeMode(options.setting)) throw new Error("Use variant auto, js or rust.");
+      const mode = options.setting;
+      const previous = readRuntimeMode(ctx.stateBase);
+      if (ctx.preview) {
+        ctx.report("variant", `Would save runtime variant: ${RUNTIME_LABELS[mode]}.`, "planned");
+        events[events.length - 1].mode = mode;
+        events[events.length - 1].restartRequired = false;
+        return events;
+      }
+      try {
+        writeRuntimeMode(ctx.stateBase, mode);
+      } catch {
+        throw new Error("Could not save the runtime variant. Check that the Agent Hub state folder is writable.");
+      }
+      const changed = previous !== mode;
+      ctx.report(
+        "variant",
+        changed
+          ? `Runtime variant saved: ${RUNTIME_LABELS[mode]}. Restart open agent apps and the Harness Hub window to load it.`
+          : `Runtime variant is already ${RUNTIME_LABELS[mode]}.`,
+      );
+      events[events.length - 1].mode = mode;
+      events[events.length - 1].restartRequired = changed;
+      return events;
+    }
     if (!ctx.preview && busy(ctx.stateBase) && !ctx.component)
       throw new Error("Agent calls in progress. Retry after they finish.");
     if (!ctx.preview && packageMarker()?.status === "installing" &&
@@ -273,6 +373,14 @@ async function runManager(options) {
       }
     } else await phase(ctx, tx);
     if (!ctx.preview) tx.commit();
+    if (!ctx.preview && ctx.uninstall && !ctx.only && !ctx.component) {
+      try {
+        if (await removeApp(ctx))
+          ctx.report("app", "Removed Agent Hub Manager.");
+      } catch {
+        ctx.report("app", "Could not remove Agent Hub Manager. Close it and run agent-hub app remove.", "warning");
+      }
+    }
     if (!ctx.preview && ["install", "update"].includes(ctx.action) && !ctx.uninstall) {
       try {
         reportCleanup(ctx, events);

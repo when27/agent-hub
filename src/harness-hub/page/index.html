@@ -39,6 +39,34 @@
         </button>
       </nav>
 
+      <section id="ai-processes" class="ai-processes" aria-labelledby="ai-processes-title">
+        <div class="ai-processes-head">
+          <h2 id="ai-processes-title" class="ai-processes-title sidebar-text">AI Processes</h2>
+          <span id="ai-processes-count" class="ai-processes-count hidden" title="Detected AI processes"></span>
+        </div>
+        <div id="ai-processes-list" class="ai-processes-summary sidebar-text">
+          <div id="ai-processes-note" class="ai-processes-note is-loading" role="status">Looking for AI processes…</div>
+          <ul id="ai-processes-legend" class="ai-processes-legend hidden" aria-label="Detected AI processes by source">
+            <li class="ai-processes-legend-item" data-source="mcp">
+              <span class="ai-process-source-dot is-mcp" aria-hidden="true"></span>
+              <span class="ai-processes-legend-label">MCP native</span>
+              <span class="ai-processes-legend-count" data-source="mcp">0</span>
+            </li>
+            <li class="ai-processes-legend-item" data-source="foreign">
+              <span class="ai-process-source-dot is-foreign" aria-hidden="true"></span>
+              <span class="ai-processes-legend-label">Foreign AI</span>
+              <span class="ai-processes-legend-count" data-source="foreign">0</span>
+            </li>
+            <li class="ai-processes-legend-item" data-source="unknown">
+              <span class="ai-process-source-dot is-unknown" aria-hidden="true"></span>
+              <span class="ai-processes-legend-label">Unknown</span>
+              <span class="ai-processes-legend-count" data-source="unknown">0</span>
+            </li>
+          </ul>
+          <button id="ai-processes-locate" class="ai-processes-locate" type="button" title="Fit the AI process lane on the canvas">Show on canvas</button>
+        </div>
+      </section>
+
       <div class="sidebar-footer">
         <div id="open-harnesses" class="open-harnesses" aria-label="Open harnesses"></div>
         <button id="sidebar-update-btn" class="sidebar-update-btn hidden" type="button" title="Update and restart Harness Hub"></button>
@@ -94,16 +122,43 @@
             </div>
 
             <div id="canvas-filter-bar" class="canvas-filter-bar canvas-overlay" role="search" aria-label="Filter nodes">
+              <div id="canvas-source-tabs" class="source-tabs" role="group" aria-label="Kinds of AI processes to show">
+                <button type="button" class="filter-pill source-tab" data-source-tab="all" aria-pressed="true" title="Show every kind">All</button>
+                <div class="source-tab-group">
+                  <input type="checkbox" class="source-tab-box" data-source-box="mcp" aria-label="Include MCP native" />
+                  <button type="button" class="filter-pill source-tab" data-source-tab="mcp" aria-pressed="true" title="Show only MCP native. Ctrl+click or use the box to combine kinds.">
+                    <span class="source-tab-label">MCP native</span>
+                    <span class="source-tab-count" data-source-count="mcp">0</span>
+                  </button>
+                </div>
+                <div class="source-tab-group">
+                  <input type="checkbox" class="source-tab-box" data-source-box="foreign" aria-label="Include Foreign AI" />
+                  <button type="button" class="filter-pill source-tab" data-source-tab="foreign" aria-pressed="true" title="Show only Foreign AI. Ctrl+click or use the box to combine kinds.">
+                    <span class="source-tab-label">Foreign AI</span>
+                    <span class="source-tab-count" data-source-count="foreign">0</span>
+                  </button>
+                </div>
+                <div class="source-tab-group">
+                  <input type="checkbox" class="source-tab-box" data-source-box="unknown" aria-label="Include Unknown" />
+                  <button type="button" class="filter-pill source-tab" data-source-tab="unknown" aria-pressed="true" title="Show only Unknown. Ctrl+click or use the box to combine kinds.">
+                    <span class="source-tab-label">Unknown</span>
+                    <span class="source-tab-count" data-source-count="unknown">0</span>
+                  </button>
+                </div>
+              </div>
               <div class="canvas-search-wrap">
                 <input id="canvas-search" class="canvas-search" type="search" placeholder="Filter nodes… (/)" aria-label="Filter nodes" autocomplete="off" spellcheck="false" />
                 <button id="canvas-search-clear" class="icon-btn canvas-search-clear hidden" type="button" title="Clear search" aria-label="Clear search"></button>
               </div>
               <div class="filter-pills" role="group" aria-label="Filter by role or status">
                 <button type="button" class="filter-pill is-active" data-role-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-pill" data-role-filter="processes" aria-pressed="false">Processes</button>
                 <button type="button" class="filter-pill" data-role-filter="implementor" aria-pressed="false">Implementor</button>
                 <button type="button" class="filter-pill" data-role-filter="reader" aria-pressed="false">Reader</button>
                 <button type="button" class="filter-pill" data-role-filter="planner" aria-pressed="false">Planner</button>
                 <button type="button" class="filter-pill" data-role-filter="auditor" aria-pressed="false">Auditor</button>
+                <button type="button" class="filter-pill" data-role-filter="test-writer" aria-pressed="false">Test Writer</button>
+                <button type="button" class="filter-pill" data-role-filter="debloater" aria-pressed="false">Debloater</button>
                 <button type="button" class="filter-pill" data-role-filter="panel" aria-pressed="false">Panel</button>
                 <button type="button" class="filter-pill" data-role-filter="failed" aria-pressed="false">Failed</button>
               </div>
@@ -115,8 +170,8 @@
               <h2 class="empty-title">Waiting for a harness</h2>
               <p class="empty-body">Prompt Claude Code, OpenAI Codex, Google Antigravity, or DeepSeek Harness to see its architect and helper tree here.</p>
               <div id="empty-presets" class="empty-presets" role="group" aria-label="Quick presets">
-                <button type="button" class="empty-preset-btn" data-empty-preset="low">Low (2 workers)</button>
-                <button type="button" class="empty-preset-btn" data-empty-preset="medium">Medium (6 workers)</button>
+                <button type="button" class="empty-preset-btn" data-empty-preset="low">Low (up to 2 workers)</button>
+                <button type="button" class="empty-preset-btn" data-empty-preset="medium">Medium (up to 6 workers)</button>
                 <button type="button" class="empty-preset-btn" data-empty-preset="high">High (Blind Billboard)</button>
               </div>
             </div>

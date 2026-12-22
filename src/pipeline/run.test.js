@@ -28,6 +28,7 @@ import {
   submitFinalVerdict,
   vaultDirForRun,
 } from "./billboard.js";
+import { acquireFolderLock } from "./locks.js";
 import * as pipeline from "./index.js";
 
 function tempProject(t) {
@@ -51,6 +52,48 @@ const dirLink = (target, linkPath) => fs.symlinkSync(
   linkPath,
   process.platform === "win32" ? "junction" : "dir",
 );
+
+function writeLegacyRun(root, { runId = "run_01", assignments = [], workerPaths = {} } = {}) {
+  const runDir = path.join(root, TEMPORARY_DIR, runId);
+  fs.mkdirSync(runDir, { recursive: true });
+  const slots = Object.fromEntries(BILLBOARD_SLOTS.map((slot) => [slot, {
+    status: "pending",
+    model: "",
+    submittedAt: null,
+  }]));
+  const workers = Object.fromEntries(Array.from({ length: MAX_WORKERS }, (_, index) => {
+    const workerId = `worker_0${index + 1}`;
+    return [workerId, {
+      workerId,
+      status: "pending",
+      owner: "",
+      task: "",
+      paths: Array.isArray(workerPaths[workerId]) ? [...workerPaths[workerId]] : [],
+      reportPath: null,
+      reportedAt: null,
+      filesTouched: [],
+      outOfScopeFiles: [],
+    }];
+  }));
+  const run = {
+    version: 1,
+    runId,
+    preset: "high",
+    stage: "implement",
+    status: "active",
+    createdAt: 100,
+    updatedAt: 100,
+    patchCycle: 0,
+    maxPatchCycles: 2,
+    assignments,
+    workers,
+    compiled: null,
+    billboard: { cycle: 0, unlocked: false, unlockedAt: null, slots },
+    verdict: null,
+  };
+  fs.writeFileSync(path.join(runDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
+  return runDir;
+}
 
 test("resolveRunDir validates ids (rejecting run_00) and always stays under temporary", (t) => {
   const root = tempProject(t);
@@ -94,7 +137,11 @@ test("initRun creates the full workspace, locks assignments, preserves tasks and
   assert.equal(status.workers.worker_01.task, "Build A");
   assert.deepEqual(status.workers.worker_02.paths, ["src/b"]);
   assert.equal(status.workers.worker_02.task, "Build B");
-  assert.equal(status.workers.worker_03.status, "pending");
+  assert.equal(status.workers.worker_03.status, "unassigned");
+  assert.equal(status.workerLimit, 6);
+  assert.deepEqual(status.activeWorkerIds, ["worker_01", "worker_02"]);
+  assert.equal(status.activeWorkerCount, 2);
+  assert.deepEqual(status.unassignedWorkerIds, ["worker_03", "worker_04", "worker_05", "worker_06"]);
   assert.equal(status.locks.active.length, 2);
   assert.equal(status.locks.expired.length, 0);
   assert.equal(status.compiled, null);
@@ -117,6 +164,8 @@ test("initRun creates the full workspace, locks assignments, preserves tasks and
   assert.equal(run.assignments[0].task, "Build A");
   assert.equal(run.workers.worker_01.task, "Build A");
   assert.equal(run.workers.worker_02.owner, "owner-b");
+  assert.equal(run.workers.worker_03.status, "unassigned");
+  assert.equal(run.workerLimit, 6);
   assert.deepEqual(run.billboard.slots.glm, {
     status: "pending",
     model: "",
@@ -301,6 +350,16 @@ test("initRun requires explicit preset, allows empty assignments and atomically 
   const first = initRun(root, { preset: "high", taskSpec: "First run", now: () => 1100 });
   assert.equal(first.runId, "run_01");
   assert.equal(first.preset, "high");
+  assert.equal(first.workerLimit, 6);
+  assert.equal(first.activeWorkerCount, 0);
+  assert.deepEqual(first.activeWorkerIds, []);
+  assert.deepEqual(first.unassignedWorkerIds, [
+    "worker_01", "worker_02", "worker_03", "worker_04", "worker_05", "worker_06",
+  ]);
+  for (const workerId of first.unassignedWorkerIds) {
+    assert.equal(first.workers[workerId].status, "unassigned");
+    assert.deepEqual(first.workers[workerId].paths, []);
+  }
   assert.equal(first.locks.active.length, 0);
   assert.deepEqual(readJson(path.join(runDirOf(root), "locks.json")), { version: 1, locks: [] });
 
@@ -315,7 +374,12 @@ test("initRun requires explicit preset, allows empty assignments and atomically 
   assert.equal(low.runId, "run_03");
   assert.equal(low.maxPatchCycles, 0);
   assert.equal(low.workers.worker_03, undefined);
-  assert.equal(low.workers.worker_02.status, "pending");
+  assert.equal(low.workers.worker_02.status, "unassigned");
+  assert.equal(low.workers.worker_01.status, "pending");
+  assert.equal(low.workerLimit, 2);
+  assert.deepEqual(low.activeWorkerIds, ["worker_01"]);
+  assert.equal(low.activeWorkerCount, 1);
+  assert.deepEqual(low.unassignedWorkerIds, ["worker_02"]);
   assert.ok(fs.existsSync(path.join(runDirOf(root, "run_03"), "worker_02", "scratch")));
   assert.equal(fs.existsSync(path.join(runDirOf(root, "run_03"), "worker_03")), false);
 
@@ -328,6 +392,166 @@ test("initRun requires explicit preset, allows empty assignments and atomically 
   fs.mkdirSync(path.join(collisionRoot, "temporary", "run_01"), { recursive: true });
   const skipped = initRun(collisionRoot, { preset: "high", taskSpec: "Next", now: () => 500 });
   assert.equal(skipped.runId, "run_02");
+});
+
+test("one-assignment Medium activates one worker, six assignments succeed and a seventh fails before writing", (t) => {
+  const root = tempProject(t);
+  const medium = initRun(root, {
+    runId: "run_01",
+    preset: "medium",
+    taskSpec: "Incremental",
+    assignments: [{ workerId: "worker_01", paths: ["src/a"], task: "A" }],
+    now: () => 1000,
+  });
+  assert.equal(medium.workerLimit, 6);
+  assert.equal(medium.activeWorkerCount, 1);
+  assert.deepEqual(medium.activeWorkerIds, ["worker_01"]);
+  assert.deepEqual(medium.unassignedWorkerIds, [
+    "worker_02", "worker_03", "worker_04", "worker_05", "worker_06",
+  ]);
+  assert.equal(medium.workers.worker_01.status, "pending");
+  for (const workerId of medium.unassignedWorkerIds) {
+    assert.equal(medium.workers[workerId].status, "unassigned");
+    assert.deepEqual(medium.workers[workerId].paths, []);
+    assert.equal(fs.statSync(path.join(runDirOf(root), workerId, "scratch")).isDirectory(), true);
+  }
+  assert.equal(readRun(root).workerLimit, 6);
+
+  const sixRoot = tempProject(t);
+  const sixAssignments = Array.from({ length: 6 }, (_, index) => ({
+    workerId: `worker_0${index + 1}`,
+    paths: [`src/p${index + 1}`],
+    task: `Task ${index + 1}`,
+  }));
+  const six = initRun(sixRoot, {
+    runId: "run_01",
+    preset: "medium",
+    taskSpec: "Six workers",
+    assignments: sixAssignments,
+    now: () => 1000,
+  });
+  assert.equal(six.activeWorkerCount, 6);
+  assert.deepEqual(six.activeWorkerIds, [
+    "worker_01", "worker_02", "worker_03", "worker_04", "worker_05", "worker_06",
+  ]);
+  assert.deepEqual(six.unassignedWorkerIds, []);
+  assert.equal(six.locks.active.length, 6);
+
+  const badRoot = tempProject(t);
+  assert.throws(
+    () => initRun(badRoot, {
+      runId: "run_01",
+      preset: "medium",
+      taskSpec: "Seven workers",
+      assignments: [...sixAssignments, { workerId: "worker_07", paths: ["src/p7"] }],
+    }),
+    (error) => error.code === "WORKER_LIMIT",
+  );
+  assert.equal(fs.existsSync(path.join(badRoot, "temporary")), false);
+
+  const outOfRangeRoot = tempProject(t);
+  assert.throws(
+    () => initRun(outOfRangeRoot, {
+      runId: "run_01",
+      preset: "medium",
+      taskSpec: "Out of range",
+      assignments: [{ workerId: "worker_07", paths: ["src/p7"] }],
+    }),
+    (error) => error.code === "INVALID_WORKER_ID",
+  );
+  assert.equal(fs.existsSync(path.join(outOfRangeRoot, "temporary")), false);
+});
+
+test("a later folder lock activates an unassigned slot and enables its report", (t) => {
+  const root = tempProject(t);
+  initRun(root, {
+    runId: "run_01",
+    preset: "medium",
+    taskSpec: "Incremental lock activation",
+    assignments: [{ workerId: "worker_01", paths: ["src/a"], task: "A" }],
+    lockTtlMs: 60_000,
+    now: () => 1000,
+  });
+  const runDir = runDirOf(root);
+  const beforeRun = fs.readFileSync(path.join(runDir, "run.json"), "utf8");
+  assert.throws(
+    () => submitWorkerReport(root, "run_01", {
+      workerId: "worker_04",
+      filesTouched: ["src/d/x.js"],
+      now: () => 1200,
+    }),
+    (error) => error.code === "WORKER_UNASSIGNED",
+  );
+  assert.equal(fs.existsSync(path.join(runDir, "worker_04", "report.md")), false);
+  assert.equal(fs.readFileSync(path.join(runDir, "run.json"), "utf8"), beforeRun);
+  assert.equal(getRunStatus(root, "run_01", { now: () => 1200 }).workers.worker_04.status, "unassigned");
+
+  const acquired = acquireFolderLock(runDir, {
+    workerId: "worker_04",
+    paths: ["src/d"],
+    owner: "owner-d",
+    ttlMs: 60_000,
+    now: () => 2000,
+  });
+  assert.deepEqual(acquired.lock.paths, ["src/d"]);
+  const activated = getRunStatus(root, "run_01", { now: () => 2000 });
+  assert.equal(activated.workers.worker_04.status, "pending");
+  assert.deepEqual(activated.workers.worker_04.paths, ["src/d"]);
+  assert.equal(activated.workers.worker_04.owner, "owner-d");
+  assert.deepEqual(activated.activeWorkerIds, ["worker_01", "worker_04"]);
+  assert.equal(activated.activeWorkerCount, 2);
+  assert.deepEqual(activated.unassignedWorkerIds, ["worker_02", "worker_03", "worker_05", "worker_06"]);
+  assert.equal(readRun(root).workers.worker_04.status, "pending");
+  assert.deepEqual(readRun(root).workers.worker_04.paths, ["src/d"]);
+
+  const result = submitWorkerReport(root, "run_01", {
+    workerId: "worker_04",
+    filesTouched: ["src/d/x.js"],
+    notes: "Done D.",
+    now: () => 3000,
+  });
+  assert.equal(result.reportPath, "worker_04/report.md");
+  assert.equal(result.lockReleased, true);
+  assert.deepEqual(result.outOfScopeFiles, []);
+  const reported = getRunStatus(root, "run_01", { now: () => 3000 });
+  assert.equal(reported.workers.worker_04.status, "reported");
+  assert.deepEqual(reported.activeWorkerIds, ["worker_01", "worker_04"]);
+  assert.deepEqual(reported.unassignedWorkerIds, ["worker_02", "worker_03", "worker_05", "worker_06"]);
+});
+
+test("legacy run records with six pending workers load meaningfully without being rewritten", (t) => {
+  const root = tempProject(t);
+  const legacyDir = writeLegacyRun(root, {
+    assignments: [{ workerId: "worker_02", paths: ["src/b"], owner: "owner-b", task: "B" }],
+    workerPaths: { worker_02: ["src/b"] },
+  });
+  const before = fs.readFileSync(path.join(legacyDir, "run.json"), "utf8");
+  const status = getRunStatus(root, "run_01", { now: () => 5000 });
+  assert.equal(status.preset, "high");
+  assert.equal(status.workerLimit, 6);
+  assert.equal(Object.keys(status.workers).length, 6);
+  for (const worker of Object.values(status.workers)) assert.equal(worker.status, "pending");
+  assert.deepEqual(status.activeWorkerIds, ["worker_02"]);
+  assert.equal(status.activeWorkerCount, 1);
+  assert.deepEqual(status.unassignedWorkerIds, [
+    "worker_01", "worker_03", "worker_04", "worker_05", "worker_06",
+  ]);
+  assert.equal(fs.readFileSync(path.join(legacyDir, "run.json"), "utf8"), before);
+  assert.throws(
+    () => submitWorkerReport(root, "run_01", { workerId: "worker_03", filesTouched: ["src/c/x.js"], now: () => 5000 }),
+    (error) => error.code === "WORKER_UNASSIGNED",
+  );
+  assert.equal(fs.readFileSync(path.join(legacyDir, "run.json"), "utf8"), before);
+
+  const emptyRoot = tempProject(t);
+  writeLegacyRun(emptyRoot);
+  const empty = getRunStatus(emptyRoot, "run_01", { now: () => 5000 });
+  assert.equal(empty.workerLimit, 6);
+  assert.equal(empty.activeWorkerCount, 0);
+  assert.deepEqual(empty.activeWorkerIds, []);
+  assert.deepEqual(empty.unassignedWorkerIds, [
+    "worker_01", "worker_02", "worker_03", "worker_04", "worker_05", "worker_06",
+  ]);
 });
 
 test("listRuns returns empty when temporary is missing and skips invalid folders", (t) => {
@@ -888,6 +1112,8 @@ test("assertContained and readBoundedFile reject symlinks, junctions, escapes an
 test("index.js re-exports the pipeline public API", () => {
   for (const name of [
     "PRESET_IDS", "PRESETS", "getPreset", "normalizePreset", "formatPresetGuide",
+    "PRESET_ROLE_SETTING_MAP", "PRESET_OVERRIDE_SETTING_KEYS", "formatPresetGuideFromSettings",
+    "resolveRoleRoute", "presetWorkerLimit", "preflightPreset",
     "DEFAULT_LOCK_TTL_MS", "normalizeScopePath", "pathsOverlap", "readLocks", "acquireFolderLock",
     "withRunLock", "isDescendantPath",
     "BILLBOARD_SLOTS", "BILLBOARD_FILES", "validateFinding", "submitBillboardNote", "readBillboardNotes",

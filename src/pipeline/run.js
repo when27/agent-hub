@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HUB_ROOT } from "../config.js";
-import { PRESET_IDS, PRESETS, getPreset } from "./presets.js";
+import { PRESET_IDS, PRESETS, getPreset, presetWorkerLimit } from "./presets.js";
 import {
   DEFAULT_LOCK_TTL_MS,
   MAX_LOCK_TTL_MS,
@@ -242,13 +242,14 @@ function createPendingSlots() {
 }
 
 function normalizeAssignments(preset, assignments) {
+  const capacity = Math.min(presetWorkerLimit(preset) || MAX_WORKERS, MAX_WORKERS);
   if (!Array.isArray(assignments)) {
     throw createError("INVALID_ASSIGNMENTS", "assignments must be an array.");
   }
-  if (assignments.length > preset.workers) {
+  if (assignments.length > capacity) {
     throw createError(
       "WORKER_LIMIT",
-      `Preset "${preset.id}" allows at most ${preset.workers} worker assignments.`,
+      `Preset "${preset.id}" allows at most ${capacity} worker assignments.`,
     );
   }
   const seenWorkers = new Set();
@@ -259,10 +260,10 @@ function normalizeAssignments(preset, assignments) {
     const workerId = assignment.workerId === undefined ? workerIdForIndex(index) : assignment.workerId;
     validateWorkerId(workerId);
     const workerNumber = Number(workerId.slice(-2));
-    if (workerNumber > preset.workers) {
+    if (workerNumber > capacity) {
       throw createError(
         "WORKER_LIMIT",
-        `Preset "${preset.id}" only has ${preset.workers} workers; ${workerId} is out of range.`,
+        `Preset "${preset.id}" only has ${capacity} workers; ${workerId} is out of range.`,
       );
     }
     if (seenWorkers.has(workerId)) {
@@ -394,6 +395,7 @@ export function initRun(
     throw createError("INVALID_TTL", `ttlMs must be between ${MIN_LOCK_TTL_MS} and ${MAX_LOCK_TTL_MS}.`);
   }
   const normalizedAssignments = normalizeAssignments(presetDef, assignments);
+  const capacity = Math.min(presetWorkerLimit(presetDef) || MAX_WORKERS, MAX_WORKERS);
   const explicitRunId = runId !== undefined && runId !== null;
   if (explicitRunId) resolveRunDir(projectRoot, runId);
 
@@ -434,7 +436,7 @@ export function initRun(
   let completed = false;
   try {
     const status = withRunLock(runDir, () => {
-      const workerIds = Array.from({ length: presetDef.workers }, (_, index) => workerIdForIndex(index));
+      const workerIds = Array.from({ length: capacity }, (_, index) => workerIdForIndex(index));
       for (const workerId of workerIds) {
         fs.mkdirSync(path.join(runDir, workerId, "scratch"), { recursive: true });
       }
@@ -467,7 +469,7 @@ export function initRun(
         const assignment = assignmentByWorker.get(workerId);
         workers[workerId] = {
           workerId,
-          status: "pending",
+          status: assignment ? "pending" : "unassigned",
           owner: assignment?.owner ?? "",
           task: assignment?.task ?? "",
           paths: assignment ? [...assignment.paths] : [],
@@ -482,6 +484,7 @@ export function initRun(
         version: 1,
         runId: chosenRunId,
         preset: presetDef.id,
+        workerLimit: capacity,
         stage: "implement",
         status: "active",
         createdAt: at,
@@ -566,11 +569,20 @@ export function submitWorkerReport(
   }
   return withRunLock(runDir, () => {
     const run = readRunJson(runDir);
-    if (!run.workers || !run.workers[workerId]) {
+    const workerState = run.workers ? run.workers[workerId] : undefined;
+    if (!workerState || typeof workerState !== "object" || Array.isArray(workerState)) {
       throw createError("UNKNOWN_WORKER", `Worker "${workerId}" is not part of run ${runId}.`);
     }
+    const at = currentTime(now);
+    const assignedPaths = Array.isArray(workerState.paths) ? workerState.paths : [];
+    const activeLocks = readLocks(runDir, { now: () => at }).active;
+    if (!workerIsParticipating(workerId, workerState, workerParticipationSets(run, activeLocks))) {
+      throw createError(
+        "WORKER_UNASSIGNED",
+        `Worker "${workerId}" is unassigned in run ${runId}; acquire a folder lock or assign work before submitting a report.`,
+      );
+    }
     const normalizedFiles = [...new Set(filesTouched.map(normalizeScopePath))];
-    const assignedPaths = Array.isArray(run.workers[workerId].paths) ? run.workers[workerId].paths : [];
     const outOfScopeFiles = normalizedFiles.filter(file => {
       if (!assignedPaths.length) return true;
       return !assignedPaths.some(assigned => isDescendantPath(assigned, file));
@@ -603,14 +615,13 @@ export function submitWorkerReport(
     assertContained(runDir, reportFile);
     atomicWriteText(reportFile, lines.join("\n"));
 
-    const at = currentTime(now);
     let lockReleased = false;
     if (releaseLock !== false) {
       const releaseResult = releaseFolderLock(runDir, { workerId, now: () => at });
       lockReleased = releaseResult.released;
     }
     run.workers[workerId] = {
-      ...run.workers[workerId],
+      ...workerState,
       workerId,
       status: "reported",
       reportPath,
@@ -762,12 +773,67 @@ export async function compileRun(
   });
 }
 
+function resolveRunWorkerLimit(run, workers) {
+  const preset = getPreset(run?.preset);
+  const candidates = [run?.workerLimit, preset ? presetWorkerLimit(preset) : 0];
+  for (const candidate of candidates) {
+    if (Number.isInteger(candidate) && candidate > 0) return Math.min(candidate, MAX_WORKERS);
+  }
+  const existing = Object.keys(workers).filter(workerId => WORKER_ID_PATTERN.test(workerId)).length;
+  return Math.min(existing, MAX_WORKERS);
+}
+
+function workerParticipationSets(run, activeLocks) {
+  const assignmentIds = new Set();
+  for (const assignment of Array.isArray(run.assignments) ? run.assignments : []) {
+    if (assignment && typeof assignment === "object" && typeof assignment.workerId === "string"
+        && Array.isArray(assignment.paths) && assignment.paths.length > 0) {
+      assignmentIds.add(assignment.workerId);
+    }
+  }
+  const activeLockIds = new Set(
+    (Array.isArray(activeLocks) ? activeLocks : [])
+      .map(lock => lock?.workerId)
+      .filter(workerId => typeof workerId === "string"),
+  );
+  return { assignmentIds, activeLockIds };
+}
+
+function workerIsParticipating(workerId, worker, { assignmentIds, activeLockIds }) {
+  const paths = Array.isArray(worker?.paths) ? worker.paths : [];
+  const reported = worker?.status === "reported" || Boolean(worker?.reportPath)
+    || worker?.reportedAt != null
+    || (Array.isArray(worker?.filesTouched) && worker.filesTouched.length > 0);
+  return assignmentIds.has(workerId) || paths.length > 0 || activeLockIds.has(workerId) || reported
+    || Boolean(worker && worker.status !== "unassigned" && (worker.task || worker.owner));
+}
+
+function computeWorkerParticipation(run, workers, activeLocks, workerLimit) {
+  const participation = workerParticipationSets(run, activeLocks);
+  const slotIds = new Set();
+  for (let index = 0; index < workerLimit; index += 1) slotIds.add(workerIdForIndex(index));
+  for (const workerId of Object.keys(workers)) {
+    if (WORKER_ID_PATTERN.test(workerId)) slotIds.add(workerId);
+  }
+  const activeWorkerIds = [];
+  const unassignedWorkerIds = [];
+  for (const workerId of [...slotIds].sort()) {
+    const worker = workers[workerId];
+    if (workerIsParticipating(workerId, worker, participation)) activeWorkerIds.push(workerId);
+    else unassignedWorkerIds.push(workerId);
+  }
+  return { activeWorkerIds, activeWorkerCount: activeWorkerIds.length, unassignedWorkerIds };
+}
+
 export function getRunStatus(projectRoot, runId, { now = Date.now } = {}) {
   const runDir = resolveRunDir(projectRoot, runId);
   const run = readRunJson(runDir);
   const at = currentTime(now);
   const locks = readLocks(runDir, { now: () => at });
   const patchCycle = Number.isFinite(run.patchCycle) ? run.patchCycle : 0;
+  const workers = sanitizeWorkers(run.workers);
+  const workerLimit = resolveRunWorkerLimit(run, workers);
+  const participation = computeWorkerParticipation(run, workers, locks.active, workerLimit);
   return {
     runId: run.runId ?? runId,
     preset: run.preset ?? null,
@@ -777,7 +843,11 @@ export function getRunStatus(projectRoot, runId, { now = Date.now } = {}) {
     maxPatchCycles: Number.isFinite(run.maxPatchCycles)
       ? run.maxPatchCycles
       : (getPreset(run.preset)?.maxPatchCycles ?? 0),
-    workers: sanitizeWorkers(run.workers),
+    workerLimit,
+    workers,
+    activeWorkerIds: participation.activeWorkerIds,
+    activeWorkerCount: participation.activeWorkerCount,
+    unassignedWorkerIds: participation.unassignedWorkerIds,
     locks: { active: locks.active, expired: locks.expired },
     compiled: run.compiled ?? null,
     billboard: sanitizeBillboard(run.billboard, patchCycle),

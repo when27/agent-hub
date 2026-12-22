@@ -1,9 +1,10 @@
 //! Canvas background, dot grid, alignment guides and the empty-state line.
 
+use super::node;
 use crate::canvas::view;
 use crate::layout::{Guide, GuideKind, GuideOrientation, Transform};
 use crate::theme::Palette;
-use eframe::egui::{self, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use eframe::egui::{self, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, pos2};
 use std::sync::Arc as StdArc;
 
 /// World to screen point, including the view's top-left corner. `None` for non-finite input.
@@ -181,4 +182,187 @@ pub fn draw_empty_icon(painter: &Painter, rect: Rect, color: egui::Color32) {
     painter.line_segment([p(4.25, 10.5), p(4.25, 8.0)], stroke);
     painter.line_segment([p(4.25, 8.0), p(11.75, 8.0)], stroke);
     painter.line_segment([p(11.75, 8.0), p(11.75, 10.5)], stroke);
+}
+
+/// Copy shown by the process lane's empty/loading/unavailable state card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneStateText {
+    pub title: String,
+    pub message: String,
+    pub hint: String,
+}
+
+pub fn lane_state_text(state: &str, tree_message: &str, has_sessions: bool) -> LaneStateText {
+    let fallback_message = match state {
+        "loading" => "Looking for AI processes…",
+        "unavailable" => "AI process detection is unavailable right now.",
+        _ => "No AI processes detected.",
+    };
+    let title = if state == "loading" {
+        "AI Processes · refreshing…".to_owned()
+    } else {
+        "AI Processes".to_owned()
+    };
+    let message = if tree_message.is_empty() {
+        fallback_message.to_owned()
+    } else {
+        tree_message.to_owned()
+    };
+    let hint = if has_sessions {
+        String::new()
+    } else {
+        "Waiting for a harness — prompt Claude Code, OpenAI Codex, Google Antigravity, or DeepSeek Harness."
+            .to_owned()
+    };
+    LaneStateText {
+        title,
+        message,
+        hint,
+    }
+}
+
+/// Draw the visible loading/empty/unavailable state card for an empty process lane.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_process_lane_state(
+    painter: &Painter,
+    view_rect: Rect,
+    view_min: Pos2,
+    transform: Transform,
+    world: crate::layout::Rect,
+    state: &str,
+    tree_message: &str,
+    has_sessions: bool,
+    palette: &Palette,
+) {
+    let Some(screen) = rect_to_screen(view_min, transform, world) else {
+        return;
+    };
+    if !screen.is_finite() || !screen.is_positive() {
+        return;
+    }
+    let scale_f = transform.scale as f32;
+    if !scale_f.is_finite() || scale_f <= 0.0 {
+        return;
+    }
+    let clip = screen.intersect(view_rect);
+    if !clip.is_positive() {
+        return;
+    }
+    let scale = scale_f;
+    let radius_f = 6.0 * scale;
+    let radius = radius_f.round().clamp(0.0, 255.0) as u8;
+    painter.rect_filled(screen, CornerRadius::same(radius), palette.surface);
+    let dash = (4.0 * scale).max(1.0);
+    let gap = (3.0 * scale).max(1.0);
+    let border = Stroke::new((1.0 * scale).max(0.01), palette.border_strong);
+    let left = screen.left();
+    let top = screen.top();
+    let right = screen.right();
+    let bottom = screen.bottom();
+    painter.extend(Shape::dashed_line(
+        &[pos2(left, top), pos2(right, top)],
+        border,
+        dash,
+        gap,
+    ));
+    painter.extend(Shape::dashed_line(
+        &[pos2(right, top), pos2(right, bottom)],
+        border,
+        dash,
+        gap,
+    ));
+    painter.extend(Shape::dashed_line(
+        &[pos2(right, bottom), pos2(left, bottom)],
+        border,
+        dash,
+        gap,
+    ));
+    painter.extend(Shape::dashed_line(
+        &[pos2(left, bottom), pos2(left, top)],
+        border,
+        dash,
+        gap,
+    ));
+    let accent_color = if state == "unavailable" {
+        palette.status_warn
+    } else {
+        palette.role_process
+    };
+    let bar_w = (3.0 * scale).max(1.0);
+    painter.rect_filled(
+        Rect::from_min_max(pos2(left, top), pos2(left + bar_w, bottom)),
+        CornerRadius {
+            nw: radius,
+            sw: radius,
+            ne: 0,
+            se: 0,
+        },
+        accent_color,
+    );
+
+    let text = lane_state_text(state, tree_message, has_sessions);
+    let content = painter.with_clip_rect(clip);
+    let pad_x = 14.0 * scale;
+    let inner_left = left + pad_x;
+    let inner_right = right - pad_x;
+    let inner_width = (inner_right - inner_left).max(0.0);
+    if inner_width <= 1.0 {
+        return;
+    }
+    let title_color = if state == "loading" {
+        palette.accent
+    } else {
+        palette.fg_faint
+    };
+    let message_color = if state == "unavailable" {
+        palette.status_warn
+    } else {
+        palette.fg_muted
+    };
+    let title = node::text_galley(
+        &content,
+        &text.title,
+        egui::FontId::monospace(10.0 * scale),
+        title_color,
+        inner_width,
+    );
+    let message = Some(content.layout(
+        text.message.clone(),
+        egui::FontId::proportional(12.0 * scale),
+        message_color,
+        inner_width,
+    ));
+    let hint = if text.hint.is_empty() {
+        None
+    } else {
+        Some(content.layout(
+            text.hint.clone(),
+            egui::FontId::proportional(11.0 * scale),
+            palette.fg_faint,
+            inner_width,
+        ))
+    };
+    let gap_y = 3.0 * scale;
+    let title_h = title.as_ref().map_or(0.0, |g| g.size().y);
+    let message_h = message.as_ref().map_or(0.0, |g| g.size().y);
+    let hint_h = hint.as_ref().map_or(0.0, |g| g.size().y);
+    let total_h = title_h
+        + if message_h > 0.0 {
+            gap_y + message_h
+        } else {
+            0.0
+        }
+        + if hint_h > 0.0 { gap_y + hint_h } else { 0.0 };
+    let mut y = screen.center().y - total_h / 2.0;
+    if let Some(galley) = title {
+        content.galley(pos2(inner_left, y), galley, title_color);
+        y += title_h + gap_y;
+    }
+    if let Some(galley) = message {
+        content.galley(pos2(inner_left, y), galley, message_color);
+        y += message_h + gap_y;
+    }
+    if let Some(galley) = hint {
+        content.galley(pos2(inner_left, y), galley, palette.fg_faint);
+    }
 }

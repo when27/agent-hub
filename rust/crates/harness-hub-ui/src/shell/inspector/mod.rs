@@ -2,7 +2,7 @@
 
 use super::logic;
 use super::style;
-use crate::state::{Call, Item, Node, NodeKind, NodeRole, NodeStatus};
+use crate::state::{Call, Item, Node, NodeKind, NodeStatus};
 use crate::theme::Palette;
 use eframe::egui;
 use eframe::egui::{Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke};
@@ -33,8 +33,18 @@ pub struct InspectorAction {
 }
 
 pub enum InspectorTarget<'a> {
-    Chat { id: &'a str, node: &'a Node },
-    Helper { id: &'a str, call: &'a Call },
+    Chat {
+        id: &'a str,
+        node: &'a Node,
+    },
+    Helper {
+        id: &'a str,
+        call: &'a Call,
+    },
+    Process {
+        id: &'a str,
+        process: &'a hub_protocol::ProcessRecord,
+    },
 }
 
 impl InspectorTarget<'_> {
@@ -42,6 +52,7 @@ impl InspectorTarget<'_> {
         match self {
             Self::Chat { id, .. } => id,
             Self::Helper { id, .. } => id,
+            Self::Process { id, .. } => id,
         }
     }
 }
@@ -91,7 +102,7 @@ impl NavEntry {
         Self {
             id: node.id.clone(),
             title: node.title.clone(),
-            role: role_label(node.role),
+            role: node.role.id(),
             model: node.model.clone(),
             status_text: node.status_text.clone(),
             status: node.status,
@@ -103,7 +114,7 @@ impl NavEntry {
     fn matches_node(&self, node: &Node) -> bool {
         self.id == node.id
             && self.title == node.title
-            && self.role == role_label(node.role)
+            && self.role == node.role.id()
             && self.model == node.model
             && self.status_text == node.status_text
             && self.status == node.status
@@ -206,6 +217,12 @@ impl Navigation {
                     .unwrap_or((None, None));
                 self.parent.as_deref() == parent && self.prev == prev && self.next == next
             }
+            NodeKind::Process => {
+                self.helpers.is_empty()
+                    && self.parent.is_none()
+                    && self.prev.is_none()
+                    && self.next.is_none()
+            }
         }
     }
 }
@@ -240,10 +257,9 @@ fn parent_of<'a>(
     if direct.is_some() {
         return direct;
     }
-    if tree.root_id != node.id && node_exists(trees, &tree.root_id) {
-        Some(tree.root_id.as_str())
-    } else {
-        None
+    match tree.root_id.as_deref() {
+        Some(root_id) if root_id != node.id && node_exists(trees, root_id) => Some(root_id),
+        _ => None,
     }
 }
 
@@ -262,16 +278,6 @@ fn call_sibling_links(
         .map(|id| format!("call:{id}"));
     let next = siblings.get(index + 1).map(|id| format!("call:{id}"));
     (prev, next)
-}
-
-fn role_label(role: NodeRole) -> &'static str {
-    match role {
-        NodeRole::Architect => "architect",
-        NodeRole::Reader => "reader",
-        NodeRole::Planner => "planner",
-        NodeRole::Implementor => "implementor",
-        NodeRole::Auditor => "auditor",
-    }
 }
 
 /// Interaction state that outlives a frame.
@@ -323,6 +329,9 @@ impl InspectorState {
 
     /// The previous or next sibling of the selected node, for the `[` and `]` shortcuts.
     pub fn sibling(&self, next: bool) -> Option<String> {
+        if self.navigation.selected.starts_with("process:") {
+            return None;
+        }
         if next {
             self.navigation.next.clone()
         } else {
@@ -451,8 +460,15 @@ fn contents(
         InspectorTarget::Helper { id, call } => {
             let call = *call;
             let role = logic::call_role(call);
+            let role_name = crate::state::role_label(role);
             let title = logic::format_call_title(call);
-            action.close = header(ui, palette, role, &title, style::role_color(palette, role));
+            action.close = header(
+                ui,
+                palette,
+                role_name,
+                &title,
+                style::role_color(palette, role),
+            );
             ui.separator();
             toolbar(ui, palette, target, now_ms, state, &mut action);
             ui.separator();
@@ -480,6 +496,27 @@ fn contents(
                 jump_button(ui, palette, state);
             }
         }
+        InspectorTarget::Process { id, process } => {
+            let process = *process;
+            let title = crate::state::process_display_name(process);
+            action.close = header(
+                ui,
+                palette,
+                crate::state::role_label(crate::state::PROCESS_ROLE),
+                &title,
+                palette.role_process,
+            );
+            ui.separator();
+            toolbar(ui, palette, target, now_ms, state, &mut action);
+            ui.separator();
+            let id = *id;
+            ScrollArea::vertical()
+                .id_salt(("inspector_scroll", id, state.generation))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    padded(ui, |ui| process_contents(ui, palette, process));
+                });
+        }
     }
     action
 }
@@ -501,6 +538,8 @@ fn toolbar(
         None => (None, None, None),
     };
     let copy_label = state.copy_label("copy_md", "Copy MD", now_ms);
+    let is_process =
+        matches!(target, InspectorTarget::Process { .. }) || target.id().starts_with("process:");
     egui::Frame::new()
         .fill(palette.surface_subtle)
         .inner_margin(Margin::symmetric(10, 6))
@@ -548,7 +587,17 @@ fn toolbar(
                 if toolbar_button(ui, "Reset pos", true, "Reset node position") {
                     action.reset_position = true;
                 }
-                if toolbar_button(ui, &copy_label, true, "Copy Markdown summary") {
+                if toolbar_button(
+                    ui,
+                    &copy_label,
+                    !is_process,
+                    if is_process {
+                        "Processes are read-only"
+                    } else {
+                        "Copy Markdown summary"
+                    },
+                ) && !is_process
+                {
                     let markdown = build_markdown(target, &state.navigation, now_ms);
                     state.copy_text(ui, "copy_md", &markdown, now_ms);
                 }
@@ -702,6 +751,45 @@ fn chat_contents(
     }
 }
 
+/// Compact read-only details for an AI process card: no prompt, steps, or call controls.
+fn process_contents(ui: &mut egui::Ui, palette: &Palette, process: &hub_protocol::ProcessRecord) {
+    meta_row(
+        ui,
+        palette,
+        "Provenance",
+        crate::state::process_source_label(process.source),
+    );
+    meta_row(
+        ui,
+        palette,
+        "PID",
+        &crate::state::process_pid_label(process.pid),
+    );
+    meta_row(
+        ui,
+        palette,
+        "Status",
+        crate::state::process_status_label(process.status),
+    );
+    if let Some(seen) = process
+        .last_seen_at
+        .and_then(crate::state::format_last_seen)
+    {
+        meta_row(ui, palette, "Last seen", &seen);
+    }
+    ui.add_space(10.0);
+    section_label(ui, palette, "Description");
+    text_box(ui, palette.surface_subtle, palette.border, |ui| {
+        text_block(
+            ui,
+            &crate::state::process_description(process),
+            12.5,
+            palette.fg,
+            false,
+        );
+    });
+}
+
 fn helper_link(ui: &mut egui::Ui, palette: &Palette, entry: &NavEntry) -> bool {
     let frame = egui::Frame::new()
         .fill(palette.surface)
@@ -728,10 +816,11 @@ fn helper_link(ui: &mut egui::Ui, palette: &Palette, entry: &NavEntry) -> bool {
                             .truncate()
                             .selectable(false),
                         );
+                        let role_label = crate::state::role_label(entry.role);
                         let role_model = if entry.model.is_empty() {
-                            format!("«{}»", entry.role)
+                            format!("«{role_label}»")
                         } else {
-                            format!("«{}» · {}", entry.role, entry.model)
+                            format!("«{role_label}» · {}", entry.model)
                         };
                         ui.add(
                             egui::Label::new(
@@ -778,7 +867,7 @@ fn helper_contents(
     } else {
         hub_protocol::harness_label(&call.info.caller)
     };
-    meta_row(ui, palette, "Role", role);
+    meta_row(ui, palette, "Role", crate::state::role_label(role));
     meta_row(ui, palette, "Status", status);
     meta_row(
         ui,
@@ -1308,6 +1397,7 @@ fn build_markdown(target: &InspectorTarget<'_>, navigation: &Navigation, now_ms:
             build_session_markdown(node, helpers)
         }
         InspectorTarget::Helper { call, .. } => build_call_markdown(call, now_ms),
+        InspectorTarget::Process { .. } => String::new(),
     }
 }
 
@@ -1315,7 +1405,10 @@ fn build_call_markdown(call: &Call, now_ms: f64) -> String {
     let mut lines = Vec::new();
     lines.push(format!("# {}", logic::format_call_title(call)));
     lines.push(String::new());
-    lines.push(format!("- Role: {}", logic::call_role(call)));
+    lines.push(format!(
+        "- Role: {}",
+        crate::state::role_label(logic::call_role(call))
+    ));
     lines.push(format!("- Status: {}", logic::call_status_label(call)));
     if let Some(model) = call.info.model.as_deref().filter(|value| !value.is_empty()) {
         lines.push(format!("- Model: {model}"));
@@ -1424,7 +1517,9 @@ fn build_session_markdown(node: &Node, helpers: &[NavEntry]) -> String {
         for helper in helpers {
             lines.push(format!(
                 "- {} ({}, {})",
-                helper.title, helper.role, helper.status_text
+                helper.title,
+                crate::state::role_label(helper.role),
+                helper.status_text
             ));
         }
     }

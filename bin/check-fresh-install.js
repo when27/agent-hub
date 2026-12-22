@@ -558,6 +558,19 @@ async function runFresh(options) {
     for (const key of ["provider", "model", "profile", "alibaba", "effort"]) {
       assert.ok(fields[key], "missing ask_deepseek field " + key);
     }
+    for (const role of ["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]) {
+      assert.ok(fields.role?.enum?.includes(role), "missing ask role " + role);
+    }
+    assert.equal(fields.timeout_sec?.maximum, 5400, "ask timeout_sec maximum");
+    const panel = tools.find(tool => tool.name === "ask_panel").inputSchema.properties;
+    assert.equal(panel.timeout_sec?.maximum, 5400, "ask_panel timeout_sec maximum");
+    const waitJobs = tools.find(tool => tool.name === "wait_jobs").inputSchema.properties;
+    assert.equal(waitJobs.wait_sec?.maximum, 5400, "wait_jobs wait_sec maximum");
+    const pipeline = tools.find(tool => tool.name === "pipeline").inputSchema.properties;
+    assert.ok(pipeline.action?.enum?.includes("preflight"), "missing pipeline preflight action");
+    for (const key of ["test_writer", "debloater"]) {
+      assert.ok(pipeline[key], "missing pipeline field " + key);
+    }
     // These catalogs never start a model or need credentials.
     for (const agent of ["deepseek", "glm", "qwen", "gemini"]) {
       const result = await client.callTool({ name: "list_models", arguments: { agent } });

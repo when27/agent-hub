@@ -299,6 +299,38 @@ test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and loc
   assert.ok(unlocked.notes.glm && unlocked.notes.qwen && unlocked.notes.neon && unlocked.notes.opus);
 });
 
+test("askBlindBillboard passes a saved Gemini model on to the Gemini reader", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "hub-billboard-gemini-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const projectDir = join(base, "project");
+  const stateDir = join(base, "state");
+  saveSettings(stateDir, { presetBillboardNeon: { agent: "gemini", model: "gemini-3.1-flash-lite" } });
+  initRun(projectDir, {
+    runId: "run_01", preset: "high", taskSpec: "Add feature G",
+    assignments: [{ workerId: "worker_01", paths: ["src/g"], task: "Implement G" }],
+  });
+  await compileRun(projectDir, "run_01", {
+    compiledBrief: "Compiled brief for G",
+    diffText: "diff --git a/src/g.js b/src/g.js\n+export const g = 1;\n",
+  });
+  const models = {};
+  await askBlindBillboard({
+    maxInFlight: 4,
+    defaultTimeoutSec: 60,
+    agents: {
+      glm: cli(), qwen: cli(), claude: cli(), antigravity: cli(), codex: cli(),
+      gemini: { enabled: true, provider: "gemini", model: "gemini-3.5-flash-lite" },
+    },
+  }, {
+    projectRoot: projectDir, runId: "run_01", caller: "codex", stateDir,
+    ask: async (cfg, name, options) => {
+      models[name] = options.model;
+      return JSON.stringify({ summary: name, findings: [] });
+    },
+  });
+  assert.equal(models.gemini, "gemini-3.1-flash-lite");
+});
+
 test("askBlindBillboard uses saved billboard overrides, including two slots sharing an agent", async (t) => {
   const base = mkdtempSync(join(tmpdir(), "hub-billboard-overrides-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));

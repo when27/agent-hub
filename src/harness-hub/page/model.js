@@ -8,7 +8,18 @@ export const HARNESS_LABELS = Object.freeze({
   deepseek: "DeepSeek Harness",
 });
 
-export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor"]);
+export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]);
+
+export const ROLE_LABELS = Object.freeze({
+  architect: "Architect",
+  reader: "Reader",
+  planner: "Planner",
+  implementor: "Implementor",
+  auditor: "Auditor",
+  "test-writer": "Test Writer",
+  debloater: "Debloater",
+  process: "AI Process",
+});
 
 export const STATUS_LABELS = Object.freeze({
   working: "working",
@@ -22,11 +33,23 @@ export const STATUS_LABELS = Object.freeze({
   closed: "closed",
 });
 
+export const CANVAS_SOURCES = Object.freeze(["mcp", "foreign", "unknown"]);
+export const CANVAS_SOURCE_CHOICES = Object.freeze([
+  "all",
+  "mcp",
+  "foreign",
+  "unknown",
+  "mcp+foreign",
+  "mcp+unknown",
+  "foreign+unknown",
+]);
+
 export const DEFAULT_SETTINGS = Object.freeze({
   open: "prompt",
   reopen: "new-chat",
   theme: "system",
   show: "task",
+  canvasSources: "all",
   closeWithHarnesses: true,
   alwaysOnTop: false,
   minimap: true,
@@ -41,6 +64,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   presetBillboardQwen: null,
   presetBillboardOpus: null,
   presetBillboardNeon: null,
+  presetTestWriter: null,
+  presetDebloater: null,
 });
 
 const SETTING_CHOICES = Object.freeze({
@@ -48,6 +73,7 @@ const SETTING_CHOICES = Object.freeze({
   reopen: ["new-chat", "prompt"],
   theme: ["system", "light", "dark"],
   show: ["task", "active", "all"],
+  canvasSources: CANVAS_SOURCE_CHOICES,
   closeWithHarnesses: [true, false],
   alwaysOnTop: [true, false],
   minimap: [true, false],
@@ -58,7 +84,7 @@ export const OPERATION_PRESETS = Object.freeze({
   low: Object.freeze({
     id: "low",
     label: "Low",
-    summary: "Small, focused task with two DeepSeek workers and one auditor.",
+    summary: "Small, focused task with up to 2 DeepSeek workers as needed and one auditor.",
     workers: 2,
     reader: "Gemini / Helium",
     auditor: "GPT-6.3 Astra",
@@ -66,7 +92,7 @@ export const OPERATION_PRESETS = Object.freeze({
     maxPatchCycles: 0,
     roster: Object.freeze([
       Object.freeze({ role: "Architect", model: "User's harness", count: 1, notes: "Plans the task and reviews the result." }),
-      Object.freeze({ role: "Implementor", model: "DeepSeek", count: 2, notes: "Focused workers on scoped files." }),
+      Object.freeze({ role: "Implementor", model: "DeepSeek", count: 2, notes: "Up to 2 workers as needed on scoped files." }),
       Object.freeze({ role: "Reader", model: "Gemini / Helium", count: 1, notes: "Read-only research and context gathering." }),
       Object.freeze({ role: "Auditor", model: "GPT-6.3 Astra", count: 1, notes: "Audits the changes before hand-off." }),
     ]),
@@ -74,7 +100,7 @@ export const OPERATION_PRESETS = Object.freeze({
   medium: Object.freeze({
     id: "medium",
     label: "Medium",
-    summary: "Standard feature work with six DeepSeek workers and an independent audit.",
+    summary: "Standard feature work with up to 6 DeepSeek workers as needed and an independent audit.",
     workers: 6,
     reader: "Gemini / Helium",
     auditor: "GPT-6.3 Astra",
@@ -82,7 +108,7 @@ export const OPERATION_PRESETS = Object.freeze({
     maxPatchCycles: 0,
     roster: Object.freeze([
       Object.freeze({ role: "Architect", model: "User's harness", count: 1, notes: "Plans the task and reviews the result." }),
-      Object.freeze({ role: "Implementor", model: "DeepSeek", count: 6, notes: "Parallel workers divided by area." }),
+      Object.freeze({ role: "Implementor", model: "DeepSeek", count: 6, notes: "Up to 6 workers as needed, working in parallel by area." }),
       Object.freeze({ role: "Reader", model: "Gemini / Helium", count: 1, notes: "Read-only research and context gathering." }),
       Object.freeze({ role: "Auditor", model: "GPT-6.3 Astra", count: 1, notes: "Audits the changes before hand-off." }),
     ]),
@@ -90,7 +116,7 @@ export const OPERATION_PRESETS = Object.freeze({
   high: Object.freeze({
     id: "high",
     label: "High",
-    summary: "Single-branch multi-model DevOps pipeline with a blind billboard and an Opus judge.",
+    summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, and an Opus judge.",
     workers: 6,
     reader: "Gemini Helium (high)",
     auditor: "Opus 5.5 (xhigh)",
@@ -98,7 +124,7 @@ export const OPERATION_PRESETS = Object.freeze({
     maxPatchCycles: 2,
     stages: Object.freeze([
       "Plan & Lock",
-      "6× Workers",
+      "Workers (up to 6)",
       "Compile & Diff",
       "Blind Billboard",
       "Opus Judge",
@@ -113,7 +139,7 @@ export const OPERATION_PRESETS = Object.freeze({
     roster: Object.freeze([
       Object.freeze({ role: "Orchestrator", model: "Normal Claude (ultracode off)", count: 1, notes: "Coordinates the single-branch run." }),
       Object.freeze({ role: "Architect (Planner)", model: "GPT-6.3 Astra (temporary) → Opus 5.5 (xhigh)", count: 1, notes: "Plans, then locks the implementation directories." }),
-      Object.freeze({ role: "Implementation", model: "DeepSeek workers (Alibaba, locked directories)", count: 6, notes: "Each writes report.md and scratch/ in its locked directory." }),
+      Object.freeze({ role: "Implementation", model: "DeepSeek workers (Alibaba, locked directories)", count: 6, notes: "Up to 6 workers as needed; each writes report.md and scratch/ in its locked directory." }),
       Object.freeze({ role: "Compiler / Gate", model: "Gemini Helium (high)", count: 1, notes: "Verifies reports against raw combined.diff and test output." }),
       Object.freeze({ role: "Blind Billboard", model: "GLM-5.4 · Qwen4-Max · Opus 5.5 (xhigh) · Neon (high)", count: 4, notes: "Read-isolated model families until all 4 slots lock in." }),
       Object.freeze({ role: "Final Judge", model: "Opus 5.5 (xhigh)", count: 1, notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles." }),
@@ -126,6 +152,30 @@ const SESSION_STATUSES = new Set(["working", "idle", "closed"]);
 const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
 const ITEM_STATES = new Set(["running", "done", "failed"]);
 const MAX_ITEMS = 400;
+export const MAX_PROCESSES = 100;
+export const PROCESS_ROLE = "process";
+export const PROCESS_LANE = "processes";
+export const PROCESS_LANE_KEY = "lane:processes";
+export const PROCESS_SOURCE_LABELS = Object.freeze({
+  mcp: "MCP native",
+  foreign: "Foreign AI",
+  unknown: "Unknown",
+});
+export const PROCESS_STATUS_LABELS = Object.freeze({
+  working: "working",
+  idle: "idle",
+  unknown: "unknown",
+});
+// "loading" can still carry restored records from a previous window snapshot.
+const PROCESS_STATES = new Set(["loading", "ready", "unavailable", "empty"]);
+const PROCESS_SOURCES = new Set(["mcp", "foreign", "unknown"]);
+const PROCESS_STATUSES = new Set(["working", "idle", "unknown"]);
+const PROCESS_ID_MAX = 200;
+const PROCESS_HARNESS_MAX = 64;
+const PROCESS_NAME_MAX = 120;
+const PROCESS_DESCRIPTION_MAX = 400;
+const CONTROL_TEXT_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu;
+const PROCESS_ID_BAD_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 const ORPHAN_SESSION_PREFIX = "orphan:";
 const ROLE_OVERRIDE_KEYS = Object.freeze(["agent", "model", "effort", "alibaba", "provider", "profile", "label"]);
 const ROLE_OVERRIDE_KEY_SET = new Set(ROLE_OVERRIDE_KEYS);
@@ -140,6 +190,8 @@ export const ROLE_OVERRIDE_SETTINGS = Object.freeze([
   "presetBillboardQwen",
   "presetBillboardOpus",
   "presetBillboardNeon",
+  "presetTestWriter",
+  "presetDebloater",
 ]);
 const ROLE_AGENT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const ROLE_EFFORT_PATTERN = /^[a-z0-9_-]{1,32}$/i;
@@ -204,7 +256,7 @@ export function normalizeRoleOverride(value) {
     out.label = label;
   }
 
-  if (out.alibaba === true && (Object.hasOwn(out, "provider") || Object.hasOwn(out, "model") || Object.hasOwn(out, "profile"))) {
+  if (Object.hasOwn(out, "alibaba") && (Object.hasOwn(out, "provider") || Object.hasOwn(out, "model") || Object.hasOwn(out, "profile"))) {
     return undefined;
   }
   if (Object.hasOwn(out, "provider") && !Object.hasOwn(out, "model")) return undefined;
@@ -222,6 +274,8 @@ export function createState() {
     update: null,
     settings: { ...DEFAULT_SETTINGS },
     openHarnesses: null,
+    processes: [],
+    processesState: "loading",
     sessions: new Map(),
     calls: new Map(),
     pipeline: { runs: [], activeRunId: null },
@@ -334,7 +388,7 @@ export function resolvePresetRoster(presetId, overrides = {}) {
  * Concise built-in default label for a preset role override setting.
  * Low and Medium keep their own defaults; High (and any unknown preset) uses the high defaults.
  */
-export function presetDefaultRoleLabel(presetId, settingKey) {
+export function presetDefaultRoleLabel(presetId, settingKey, settings = null) {
   const lowOrMedium = presetId === "low" || presetId === "medium";
   switch (settingKey) {
     case "presetWorker":
@@ -357,6 +411,14 @@ export function presetDefaultRoleLabel(presetId, settingKey) {
       return "Opus 5.5 · xhigh";
     case "presetBillboardNeon":
       return "Neon · high";
+    case "presetTestWriter":
+      if (settings && isPlainRecord(settings)) {
+        const worker = normalizeRoleOverride(settings.presetWorker ?? null);
+        if (worker) return `${formatRoleOverrideLabel(worker)} · inherits worker`;
+      }
+      return "DeepSeek Alibaba · high";
+    case "presetDebloater":
+      return "DeepSeek Alibaba · low (read-only)";
     default:
       return "";
   }
@@ -423,6 +485,11 @@ export function harnessLabel(harness) {
   return Object.hasOwn(HARNESS_LABELS, harness) ? HARNESS_LABELS[harness] : harness;
 }
 
+export function roleLabel(role) {
+  if (typeof role !== "string" || !role) return "Helper";
+  return Object.hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role] : role;
+}
+
 export function statusLabel(status) {
   if (typeof status !== "string") return "idle";
   return Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status] : status;
@@ -445,6 +512,375 @@ export function formatElapsed(startedAt, endedAt, nowMs = Date.now()) {
   const secs = totalSec % 60;
   if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
   return `${mins}m ${String(secs).padStart(2, "0")}s`;
+}
+
+function cleanProcessText(value, max) {
+  if (typeof value !== "string") return "";
+  const text = value.replace(CONTROL_TEXT_PATTERN, " ").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function normalizeProcessEntry(raw) {
+  if (!isPlainObject(raw)) return null;
+  if (typeof raw.id !== "string") return null;
+  const id = raw.id.trim();
+  if (!id || id.length > PROCESS_ID_MAX || PROCESS_ID_BAD_PATTERN.test(id)) return null;
+  let pid = null;
+  if (raw.pid !== null) {
+    if (!Number.isSafeInteger(raw.pid) || raw.pid <= 0) return null;
+    pid = raw.pid;
+  }
+  const source = PROCESS_SOURCES.has(raw.source) ? raw.source : "unknown";
+  const status = PROCESS_STATUSES.has(raw.status) ? raw.status : "unknown";
+  return {
+    id,
+    pid,
+    harness: cleanProcessText(raw.harness, PROCESS_HARNESS_MAX) || "unknown",
+    name: cleanProcessText(raw.name, PROCESS_NAME_MAX),
+    source,
+    status,
+    description: cleanProcessText(raw.description, PROCESS_DESCRIPTION_MAX),
+    lastSeenAt: Number.isFinite(raw.lastSeenAt) ? raw.lastSeenAt : null,
+  };
+}
+
+/** Settings values a delayed pipeline refresh may safely merge without reverting a pending save. */
+export function pipelineSettingsUpdates(record, keys, startRevisions, {
+  revisionFor = () => 0,
+  isPending = () => false,
+  pendingAtStart = new Set(),
+} = {}) {
+  const updates = {};
+  for (const key of keys) {
+    if (!record || !Object.hasOwn(record, key)) continue;
+    if (pendingAtStart.has(key) || isPending(key)) continue;
+    if (revisionFor(key) !== startRevisions?.get?.(key)) continue;
+    updates[key] = record[key];
+  }
+  return updates;
+}
+
+/**
+ * Validate a process list from the backend. Malformed entries are dropped, duplicate ids keep
+ * the last entry, and at most MAX_PROCESSES instances survive. Instances with different ids
+ * stay separate even when they belong to the same harness.
+ */
+export function normalizeProcessList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map();
+  for (const entry of raw) {
+    const process = normalizeProcessEntry(entry);
+    if (!process) continue;
+    if (!byId.has(process.id) && byId.size >= MAX_PROCESSES) continue;
+    byId.set(process.id, process);
+  }
+  return [...byId.values()];
+}
+
+/** Friendly harness or application name for one AI process instance. */
+export function processDisplayName(process) {
+  if (!isPlainObject(process)) return "AI process";
+  const harness = typeof process.harness === "string" ? process.harness.trim() : "";
+  const name = typeof process.name === "string" ? process.name.trim() : "";
+  if (harness && Object.hasOwn(HARNESS_LABELS, harness)) return HARNESS_LABELS[harness];
+  if (name) return name;
+  if (harness && harness !== "unknown") return harness;
+  return "AI process";
+}
+
+/** "MCP native" only for MCP-backed instances; everything else stays clearly labelled. */
+export function processSourceLabel(source) {
+  return Object.hasOwn(PROCESS_SOURCE_LABELS, source) ? PROCESS_SOURCE_LABELS[source] : PROCESS_SOURCE_LABELS.unknown;
+}
+
+export function processStatusLabel(status) {
+  return Object.hasOwn(PROCESS_STATUS_LABELS, status) ? PROCESS_STATUS_LABELS[status] : "unknown";
+}
+
+/** PID line for an instance; hub sessions without an OS process keep their own wording. */
+export function processPidLabel(pid) {
+  return Number.isSafeInteger(pid) && pid > 0 ? `PID ${pid}` : "Session · no PID";
+}
+
+/** What an instance is doing, with a truthful fallback when no activity was reported. */
+export function processDescription(process) {
+  const description = isPlainObject(process) ? cleanProcessText(process.description, PROCESS_DESCRIPTION_MAX) : "";
+  if (description) return description;
+  if (process?.source === "mcp") {
+    return process.status === "working" ? "Working through MCP" : "Connected through MCP · activity unavailable";
+  }
+  return "Running externally · activity unavailable";
+}
+
+/** Empty-state copy for the AI Processes list. Empty string means the list has rows to show. */
+export function processesStateMessage(processesState, count = 0) {
+  if (processesState === "loading") return count > 0 ? "" : "Looking for AI processes…";
+  if (processesState === "unavailable") return "AI process detection is unavailable right now.";
+  if (processesState === "empty" || count === 0) return "No AI processes detected.";
+  return "";
+}
+
+/** Stable canvas node id for one normalized AI process record. */
+export function processNodeId(processId) {
+  return `process:${typeof processId === "string" ? processId : ""}`;
+}
+
+/**
+ * One canvas node for an AI process record. Processes are flat, read-only canvas nodes:
+ * they have no parent and carry no call prompt, steps, or timing fields.
+ */
+function processNodeFromRecord(proc, refreshing) {
+  const description = processDescription(proc);
+  return {
+    id: processNodeId(proc.id),
+    kind: "process",
+    processId: proc.id,
+    parentId: null,
+    role: PROCESS_ROLE,
+    title: processDisplayName(proc),
+    subtitle: processPidLabel(proc.pid),
+    provenance: processSourceLabel(proc.source),
+    source: proc.source,
+    harness: proc.harness,
+    processName: proc.name,
+    status: proc.status,
+    statusText: processStatusLabel(proc.status),
+    description,
+    doing: description,
+    pid: proc.pid,
+    lastSeenAt: proc.lastSeenAt,
+    running: proc.status === "working",
+    refreshing: Boolean(refreshing),
+    process: proc,
+  };
+}
+
+export function buildProcessNode(rawProcess, { refreshing = false } = {}) {
+  const proc = normalizeProcessEntry(rawProcess);
+  return proc ? processNodeFromRecord(proc, refreshing) : null;
+}
+
+/**
+ * Synthetic process lane tree. Process nodes are ordered by their stable record id so an
+ * activity-only refresh (or a reordered snapshot) never reshuffles the lane.
+ */
+export function buildProcessLane(processes, processesState = "ready") {
+  const rawList = Array.isArray(processes) ? processes : [];
+  let state;
+  if (processesState === "loading") state = "loading";
+  else if (processesState === "unavailable") state = "unavailable";
+  else if (processesState === "empty") state = "empty";
+  else state = rawList.length > 0 ? "ready" : "empty";
+  const list = state === "loading" || state === "ready" ? normalizeProcessList(rawList) : [];
+  if (state === "ready" && list.length === 0) state = "empty";
+  list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const refreshing = state === "loading";
+  const nodes = list.map((proc) => processNodeFromRecord(proc, refreshing));
+  return {
+    key: PROCESS_LANE_KEY,
+    lane: PROCESS_LANE,
+    rootId: null,
+    state,
+    refreshing,
+    message: processesStateMessage(state, nodes.length),
+    nodes,
+  };
+}
+
+export function canvasSourceSet(value) {
+  if (value === "all" || !CANVAS_SOURCE_CHOICES.includes(value)) return new Set(CANVAS_SOURCES);
+  const parts = new Set(String(value).split("+"));
+  return new Set(CANVAS_SOURCES.filter((source) => parts.has(source)));
+}
+
+function canvasSourcesValue(sources) {
+  const on = CANVAS_SOURCES.filter((source) => sources.has(source));
+  return on.length === CANVAS_SOURCES.length ? "all" : on.join("+");
+}
+
+export function nextCanvasSources(current, source, add = false) {
+  if (source === "all") return "all";
+  const currentSet = canvasSourceSet(current);
+  if (!CANVAS_SOURCES.includes(source)) return canvasSourcesValue(currentSet);
+  if (!add) return currentSet.size === 1 && currentSet.has(source) ? "all" : source;
+  const next = new Set(currentSet);
+  if (next.has(source)) {
+    if (next.size === 1) return canvasSourcesValue(next);
+    next.delete(source);
+  } else {
+    next.add(source);
+  }
+  return canvasSourcesValue(next);
+}
+
+export function countProcessSources(processes) {
+  const counts = { mcp: 0, foreign: 0, unknown: 0 };
+  for (const proc of Array.isArray(processes) ? processes : []) {
+    if (proc && Object.hasOwn(counts, proc.source)) counts[proc.source] += 1;
+  }
+  return counts;
+}
+
+export function filterTreesBySource(trees, value) {
+  if (!Array.isArray(trees)) return [];
+  const sources = canvasSourceSet(value);
+  if (sources.size === CANVAS_SOURCES.length) return trees;
+  const keepSessions = sources.has("mcp");
+  const result = [];
+  for (const tree of trees) {
+    if (tree?.lane === PROCESS_LANE) {
+      const nodes = (Array.isArray(tree.nodes) ? tree.nodes : [])
+        .filter((node) => sources.has(node?.source));
+      const nextLane = { ...tree, nodes, filtered: true };
+      const hadNodes = Array.isArray(tree.nodes) && tree.nodes.length > 0;
+      if (hadNodes && nodes.length === 0 && (tree.state === "ready" || tree.state === "loading")) {
+        const labels = CANVAS_SOURCES.filter((source) => sources.has(source)).map(processSourceLabel);
+        nextLane.state = "empty";
+        nextLane.message = `No ${labels.join(" or ")} processes detected.`;
+      }
+      result.push(nextLane);
+    } else if (keepSessions) {
+      result.push(tree);
+    }
+  }
+  return result;
+}
+
+/**
+ * Serialized settings save queue.
+ *
+ * Only one POST is in flight at a time and queued saves are sent in the order they were requested,
+ * so the server applies them in that same order. Each save gets a monotonically increasing local
+ * revision. When a response returns, only values for keys whose revision is still the latest are
+ * applied; a response for an older local choice never overwrites a newer one. `meta.latest` is true
+ * only when no newer save was requested at all, which is when the server snapshot can be merged.
+ */
+export function createSettingsSaveQueue({ send, onApply, onReject } = {}) {
+  if (typeof send !== "function") throw new TypeError("createSettingsSaveQueue needs a send function");
+  let nextRevision = 0;
+  let active = null;
+  const waiting = [];
+  const idleWaiters = [];
+  const latestByKey = new Map();
+  const latestEntryByKey = new Map();
+
+  const isIdle = () => active === null && waiting.length === 0;
+  const notifyIdle = () => {
+    if (!isIdle()) return;
+    while (idleWaiters.length > 0) idleWaiters.shift()();
+  };
+
+  const freshKeysOf = (entry) => entry.keys.filter((key) => latestByKey.get(key) === entry.revision);
+
+  const releasePending = (entry) => {
+    for (const key of entry.keys) {
+      if (latestEntryByKey.get(key) === entry) latestEntryByKey.delete(key);
+    }
+  };
+
+  const fail = (entry, message) => {
+    const freshKeys = freshKeysOf(entry);
+    const error = freshKeys.length > 0 ? message : null;
+    if (error !== null && typeof onReject === "function") onReject(error, { keys: freshKeys, revision: entry.revision });
+    return { ok: false, error, stale: freshKeys.length === 0, applied: [], latest: entry.revision === nextRevision };
+  };
+
+  async function run(entry) {
+    active = entry;
+    let result;
+    try {
+      const response = await send(entry.body, { revision: entry.revision, keys: entry.keys });
+      const status = Number.isFinite(response?.status) ? response.status : 200;
+      const ok = Boolean(response) && response.ok !== false && status >= 200 && status < 300;
+      if (ok) {
+        const data = isPlainObject(response.data) ? response.data : {};
+        const freshKeys = freshKeysOf(entry);
+        const values = {};
+        for (const key of freshKeys) values[key] = entry.body[key];
+        const latest = entry.revision === nextRevision;
+        releasePending(entry);
+        if (freshKeys.length > 0 && typeof onApply === "function") {
+          onApply(values, { keys: freshKeys, latest, data, revision: entry.revision });
+        }
+        result = { ok: true, error: null, stale: freshKeys.length === 0, applied: freshKeys, latest, data };
+      } else {
+        const data = isPlainObject(response?.data) ? response.data : {};
+        const detail = typeof data.error === "string" && data.error ? data.error : null;
+        const message = detail ?? `${entry.errorPrefix} (HTTP ${status}).`;
+        releasePending(entry);
+        result = fail(entry, message);
+      }
+    } catch {
+      releasePending(entry);
+      result = fail(entry, entry.networkError);
+    }
+    active = null;
+    entry.resolve(result);
+    pump();
+  }
+
+  function pump() {
+    if (active !== null) return;
+    const next = waiting.shift();
+    if (!next) {
+      notifyIdle();
+      return;
+    }
+    void run(next);
+  }
+
+  function save(body, options = {}) {
+    if (!isPlainObject(body)) {
+      return Promise.resolve({ ok: false, error: "Invalid settings payload.", stale: false, applied: [], latest: false });
+    }
+    const keys = Object.keys(body);
+    if (keys.length === 0) {
+      return Promise.resolve({ ok: true, error: null, stale: false, applied: [], latest: true });
+    }
+    const revision = ++nextRevision;
+    const entry = {
+      body: { ...body },
+      keys,
+      revision,
+      errorPrefix: typeof options.errorPrefix === "string" ? options.errorPrefix : "Could not save setting",
+      networkError: typeof options.networkError === "string" && options.networkError
+        ? options.networkError
+        : "Could not reach Harness Hub to save setting.",
+      resolve: null,
+    };
+    for (const key of keys) {
+      latestByKey.set(key, revision);
+      latestEntryByKey.set(key, entry);
+    }
+    const promise = new Promise((resolve) => {
+      entry.resolve = resolve;
+    });
+    waiting.push(entry);
+    pump();
+    return promise;
+  }
+
+  function drain() {
+    if (isIdle()) return Promise.resolve();
+    return new Promise((resolve) => {
+      idleWaiters.push(resolve);
+    });
+  }
+
+  return {
+    save,
+    drain,
+    isPending: (key) => latestEntryByKey.has(key),
+    /** The newest not-yet-settled local value for a key, or undefined when none is pending. */
+    pendingValue: (key) => {
+      const entry = latestEntryByKey.get(key);
+      return entry ? entry.body[key] : undefined;
+    },
+    /** Latest local revision assigned to a key (0 when never saved). */
+    revisionFor: (key) => latestByKey.get(key) ?? 0,
+    pendingCount: () => waiting.length + (active ? 1 : 0),
+  };
 }
 
 export function callStatus(call) {
@@ -471,7 +907,7 @@ export function accessLabel(readOnly) {
 export function formatCallTitle(call) {
   const info = call?.info;
   if (!info) return "Helper";
-  return info.title || info.agent || roleForCall(call);
+  return info.title || info.agent || roleLabel(roleForCall(call));
 }
 
 export function countRunningHelpers(state) {
@@ -753,6 +1189,9 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
       // Every chat and call follows: what is not sent again after a reconnect no longer exists.
       state.sessions.clear();
       state.calls.clear();
+      // The server sends a fresh processes snapshot after harnesses on every connect.
+      state.processes = [];
+      state.processesState = "loading";
       return { changed: true, kind: "hello" };
     }
     case "update": {
@@ -770,6 +1209,21 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
         return { changed: false, kind: "harnesses" };
       }
       return { changed: true, kind: "harnesses" };
+    }
+    case "processes": {
+      if (!PROCESS_STATES.has(msg.state) || !Array.isArray(msg.processes)) {
+        return { changed: false, kind: "processes" };
+      }
+      const processes = msg.state === "ready" || msg.state === "loading"
+        ? normalizeProcessList(msg.processes)
+        : [];
+      const processesState = msg.state === "ready" && processes.length === 0 ? "empty" : msg.state;
+      const changed = processesState !== state.processesState
+        || JSON.stringify(processes) !== JSON.stringify(state.processes);
+      if (!changed) return { changed: false, kind: "processes" };
+      state.processesState = processesState;
+      state.processes = processes;
+      return { changed: true, kind: "processes" };
     }
     case "session": {
       const session = normalizeSessionPayload(msg.session);
@@ -1044,6 +1498,20 @@ export function getVisibleTrees(state, showMode = state.settings.show) {
   return trees;
 }
 
+/**
+ * Canvas projection: collapsed session trees plus the dedicated AI process lane.
+ * getVisibleTrees stays session-only for chats and existing callers. The process lane is
+ * always appended, including an empty lane that carries its loading/unavailable/empty state.
+ */
+export function getCanvasTrees(state, showMode = state.settings.show, collapsedIds = null) {
+  // Chats count as MCP native, so without that tab their trees are not built at all.
+  const sessionTrees = canvasSourceSet(state.settings.canvasSources).has("mcp")
+    ? filterTreesWithCollapse(getVisibleTrees(state, showMode), collapsedIds)
+    : [];
+  const trees = [...sessionTrees, buildProcessLane(state.processes, state.processesState)];
+  return filterTreesBySource(trees, state.settings.canvasSources);
+}
+
 export function getSessionHelpers(state, sessionKey) {
   const list = [];
   for (const call of state.calls.values()) {
@@ -1102,16 +1570,20 @@ export function matchesNodeFilter(node, { query = "", roleFilter = "all", status
   const statusWant = typeof statusFilter === "string" && statusFilter ? statusFilter.toLowerCase() : "all";
   const role = typeof node.role === "string" ? node.role.toLowerCase() : "";
   const status = typeof node.status === "string" ? node.status.toLowerCase() : "";
+  const isProcess = node.kind === "process" || role === PROCESS_ROLE;
 
   if (roleWant !== "all") {
     if (roleWant === "panel") {
-      if (node.subtitle !== "panel") return false;
+      if (isProcess || node.subtitle !== "panel") return false;
+    } else if (roleWant === "processes" || roleWant === "process") {
+      if (!isProcess) return false;
     } else if (role !== roleWant) {
       return false;
     }
   }
 
   if (statusWant !== "all") {
+    if (isProcess && statusWant === "failed") return false;
     const running = Boolean(node.running) || status === "working" || status === "running";
     const failed = status === "failed" || status === "timeout";
     if (statusWant === "running" && !running) return false;
@@ -1125,12 +1597,21 @@ export function matchesNodeFilter(node, { query = "", roleFilter = "all", status
     node.title,
     node.subtitle,
     node.role,
+    roleLabel(node.role),
     node.model,
     node.effort,
     node.folder,
     node.doing,
     node.statusText,
     node.prompt,
+    node.description,
+    node.provenance,
+    node.source,
+    node.harness,
+    node.processName,
+    node.status,
+    Number.isFinite(node.pid) ? `pid ${node.pid}` : "",
+    Number.isFinite(node.pid) ? String(node.pid) : "",
   ]
     .filter((value) => typeof value === "string" && value)
     .join("\n")
@@ -1149,6 +1630,7 @@ export function filterTreesWithCollapse(trees, collapsedIds) {
     : new Set(Array.isArray(collapsedIds) ? collapsedIds : []);
   return trees.map((tree) => {
     const nodes = Array.isArray(tree?.nodes) ? tree.nodes : [];
+    if (tree?.lane === PROCESS_LANE) return { ...tree, nodes: nodes.slice() };
     if (collapsed.size === 0 || nodes.length === 0) return { ...tree, nodes };
 
     const byId = new Map();
@@ -1214,8 +1696,9 @@ export function collectCanvasStats(trees) {
   if (!Array.isArray(trees)) return stats;
   const panelGroups = new Set();
   for (const tree of trees) {
+    if (tree?.lane === PROCESS_LANE) continue;
     for (const node of tree?.nodes ?? []) {
-      if (!isPlainObject(node)) continue;
+      if (!isPlainObject(node) || node.kind === "process") continue;
       stats.total += 1;
       const status = typeof node.status === "string" ? node.status : "";
       if (node.running || status === "working" || status === "running") stats.running += 1;

@@ -14,6 +14,12 @@ const IDLE_MS = 10 * 60 * 1000;
 const GONE_MS = 20 * 1000;
 const MODEL_MAX = 120;
 const EFFORT_MAX = 40;
+const HUB_ID_MAX = 128;
+const TITLE_MAX = 120;
+const KEY_MAX = 160;
+const ID_MAX = 128;
+const RESTORE_MAX_AGE_MS = 30 * 60 * 1000;
+const RESTORE_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 /** Add to a set that keeps only the latest entries: every terminal call is a hub of its own. */
 export function rememberRecent(set, value) {
@@ -82,6 +88,99 @@ export function sessionSnapshot(session) {
     updatedAt: session.updatedAt,
     implicit: Boolean(session.implicit),
   };
+}
+
+function finiteTime(value, fallback = 0) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function aliveCheck(isAlive, pid) {
+  try { return Boolean(isAlive(pid)); } catch { return false; }
+}
+
+/**
+ * Sanitized session metadata for a restart snapshot: never prompts, transcripts or paths.
+ * Only active and idle sessions belong in a snapshot.
+ */
+export function snapshotSessionRecord(session) {
+  return {
+    key: session.key,
+    harness: session.harness,
+    id: session.id ?? null,
+    pid: positiveId(session.pid) ?? null,
+    hubId: typeof session.hubId === "string" && session.hubId ? clamp(session.hubId, HUB_ID_MAX) : null,
+    title: clamp(session.title, TITLE_MAX) ?? titleFor(session.harness, ""),
+    model: session.model ?? null,
+    effort: session.effort ?? null,
+    folder: typeof session.folder === "string" ? session.folder : "",
+    status: session.status === "working" ? "working" : "idle",
+    activeTurn: session.activeTurn === true,
+    turn: Number.isSafeInteger(session.turn) && session.turn >= 0 ? session.turn : 0,
+    turnAt: finiteTime(session.turnAt),
+    startedAt: finiteTime(session.startedAt),
+    updatedAt: finiteTime(session.updatedAt),
+    lastReportAt: finiteTime(session.lastReportAt),
+    implicit: Boolean(session.implicit),
+  };
+}
+
+/** Validate one persisted session record and keep only its public metadata fields. */
+export function sanitizeSessionSnapshot(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const harness = typeof raw.harness === "string" ? raw.harness.toLowerCase() : "";
+  if (!Object.hasOwn(HARNESSES, harness)) return undefined;
+  if (raw.status !== "working" && raw.status !== "idle") return undefined;
+  let id = null;
+  if (raw.id !== undefined && raw.id !== null) {
+    if (typeof raw.id !== "string" || !raw.id || raw.id.length > ID_MAX) return undefined;
+    id = raw.id;
+  }
+  const key = typeof raw.key === "string" && raw.key && raw.key.length <= KEY_MAX
+    ? raw.key
+    : (id ? `${harness}:${id}` : "");
+  if (!key || !key.startsWith(`${harness}:`)) return undefined;
+  const canonical = id ? key === `${harness}:${id}` : true;
+  const generated = id && key.startsWith(`${harness}:~`) && /^[a-z][a-z0-9_-]*:~[1-9]\d*$/.test(key);
+  if (!canonical && !generated) return undefined;
+  if (typeof raw.updatedAt !== "number" || !Number.isFinite(raw.updatedAt) || raw.updatedAt < 0) return undefined;
+  const updatedAt = raw.updatedAt;
+  let pid = null;
+  if (raw.pid !== undefined && raw.pid !== null) {
+    if (!Number.isSafeInteger(raw.pid) || raw.pid <= 0) return undefined;
+    pid = raw.pid;
+  }
+  return {
+    key,
+    harness,
+    id,
+    pid,
+    hubId: typeof raw.hubId === "string" && raw.hubId ? clamp(raw.hubId, HUB_ID_MAX) : null,
+    title: clamp(raw.title, TITLE_MAX) ?? titleFor(harness, ""),
+    model: clamp(raw.model, MODEL_MAX),
+    effort: clamp(raw.effort, EFFORT_MAX),
+    folder: folderOf(raw.folder),
+    status: raw.status,
+    activeTurn: raw.activeTurn === true,
+    turn: Number.isSafeInteger(raw.turn) && raw.turn >= 0 ? raw.turn : 0,
+    turnAt: finiteTime(raw.turnAt, updatedAt),
+    startedAt: finiteTime(raw.startedAt, updatedAt),
+    updatedAt,
+    lastReportAt: finiteTime(raw.lastReportAt, updatedAt),
+    implicit: raw.implicit === true,
+    // When the chat's program was last seen running. A quiet chat keeps an old updatedAt.
+    ...(typeof raw.seenAt === "number" && Number.isFinite(raw.seenAt) && raw.seenAt >= updatedAt ? { seenAt: raw.seenAt } : {}),
+  };
+}
+
+/** Validate a persisted session for restoration at `at`, rejecting stale or future entries. */
+export function sanitizeRestoredSession(raw, { at = Date.now(), maxAgeMs = RESTORE_MAX_AGE_MS } = {}) {
+  const clean = sanitizeSessionSnapshot(raw);
+  if (!clean) return undefined;
+  const t = Number.isFinite(at) ? at : Date.now();
+  const maxAge = Number.isFinite(maxAgeMs) && maxAgeMs >= 0 ? maxAgeMs : RESTORE_MAX_AGE_MS;
+  const seenAt = clean.seenAt ?? clean.updatedAt;
+  if (t - seenAt > maxAge || seenAt > t + RESTORE_FUTURE_SKEW_MS) return undefined;
+  return clean;
 }
 
 export function createSessions({
@@ -594,6 +693,71 @@ export function createSessions({
     return result;
   }
 
+  /** Sanitized active/idle session metadata for the restart snapshot, newest first and bounded. */
+  function snapshotSessions() {
+    return [...sessions.values()]
+      .filter((session) => !session.closed && (session.status === "working" || session.status === "idle"))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (b.startedAt ?? 0) - (a.startedAt ?? 0))
+      .slice(0, limits.chats)
+      .map((session) => ({
+        ...snapshotSessionRecord(session),
+        ...(session.pid && aliveCheck(isAlive, session.pid) ? { seenAt: Math.max(now(), session.updatedAt ?? 0) } : {}),
+      }));
+  }
+
+  /** Metadata needed to tie live processes to hub sessions, without prompts or transcripts. */
+  function inventorySessions() {
+    return [...sessions.values()]
+      .filter((session) => !session.closed && (session.status === "working" || session.status === "idle"))
+      .map((session) => ({
+        key: session.key,
+        harness: session.harness,
+        id: session.id ?? null,
+        pid: session.pid ?? null,
+        status: session.status,
+        updatedAt: session.updatedAt,
+      }));
+  }
+
+  /** Restore fresh sanitized sessions; existing keys are never duplicated. */
+  function restoreSessions(rawList, { at = now(), maxAgeMs = RESTORE_MAX_AGE_MS } = {}) {
+    const result = newResult();
+    if (!Array.isArray(rawList)) return result;
+    const t = Number.isFinite(at) ? at : now();
+    for (const raw of rawList) {
+      if (sessions.size >= limits.chats) break;
+      const clean = sanitizeRestoredSession(raw, { at: t, maxAgeMs });
+      if (!clean || sessions.has(clean.key)) continue;
+      if (clean.pid && !aliveCheck(isAlive, clean.pid)) continue;
+      const session = {
+        key: clean.key,
+        harness: clean.harness,
+        id: clean.id,
+        pid: clean.pid,
+        hubId: clean.hubId,
+        title: clean.title,
+        model: clean.model,
+        effort: clean.effort,
+        folder: clean.folder,
+        prompt: null,
+        status: clean.activeTurn ? "working" : "idle",
+        turn: clean.turn,
+        turnAt: clean.turnAt,
+        startedAt: clean.startedAt,
+        updatedAt: clean.updatedAt,
+        implicit: clean.implicit,
+        activeTurn: clean.activeTurn,
+        closed: false,
+        transcript: null,
+        transcriptAt: null,
+        lastReportAt: clean.lastReportAt,
+      };
+      sessions.set(session.key, session);
+      emitSession(session, result);
+    }
+    return result;
+  }
+
   /** Is the program of this chat gone? Without a process id only the list of open harnesses tells. */
   function programGone(session, openHarnesses, t) {
     if (session.pid) return !isAlive(session.pid);
@@ -722,6 +886,9 @@ export function createSessions({
     removeCall,
     setCallChars,
     updateTranscript,
+    snapshotSessions,
+    inventorySessions,
+    restoreSessions,
     sweep,
     restartWaits,
     clearFinished,

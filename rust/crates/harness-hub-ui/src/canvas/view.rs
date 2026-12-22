@@ -1,8 +1,9 @@
 //! Pure view, gesture and drag maths for the canvas. Nothing here touches `egui::Ui`.
 
 use crate::layout::{
-    Alignment, Bounds, Point, Positions, Rect, Transform, clamp_scale, compute_alignment_guides,
-    compute_fit_transform, reveal_transform, zoom_at_point,
+    Alignment, Bounds, FIT_MIN_SCALE, Point, Positions, Rect, Transform, clamp_scale,
+    compute_alignment_guides, compute_fit_transform_with_min_scale, reveal_transform,
+    zoom_at_point,
 };
 
 pub const DRAG_THRESHOLD_PX: f64 = 5.0;
@@ -136,8 +137,10 @@ pub fn nudge_rect(rect: Rect, left: bool, right: bool, up: bool, down: bool, shi
     }
 }
 
+/// Automatic fit/focus/center fit uses `FIT_MIN_SCALE` (0.04) so a large process lane fits whole;
+/// manual zoom (`zoom_at_point` / `clamp_scale`) keeps its `MIN_SCALE` (0.25) bound.
 pub fn fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Transform {
-    compute_fit_transform(bounds, view_w, view_h)
+    compute_fit_transform_with_min_scale(bounds, view_w, view_h, FIT_MIN_SCALE)
 }
 
 pub fn reveal_for_rect(transform: Transform, rect: Rect, view_w: f64, view_h: f64) -> Transform {
@@ -249,6 +252,7 @@ pub enum Request {
     ResetZoom,
     CenterOnTree(String),
     CenterOnNode(String),
+    FocusProcessLane,
 }
 
 /// View state that outlives a frame, without any egui type.
@@ -257,6 +261,8 @@ pub struct ViewState {
     pub(super) following: bool,
     pub(super) view_w: f64,
     pub(super) view_h: f64,
+    /// How much of the top of the view the filter bar covers.
+    pub(super) covered_top: f64,
     pub(super) last_selected: Option<String>,
     last_view_w: f64,
     last_view_h: f64,
@@ -269,6 +275,7 @@ impl Default for ViewState {
             following: true,
             view_w: 0.0,
             view_h: 0.0,
+            covered_top: 0.0,
             last_selected: None,
             last_view_w: -1.0,
             last_view_h: -1.0,

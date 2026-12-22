@@ -620,7 +620,7 @@ fn markdown_for_a_helper_matches_the_page_format() {
     assert_eq!(
         build_call_markdown(&call, 10_000.0),
         "# Fix bug\n\n\
-- Role: implementor\n\
+        - Role: Implementor\n\
 - Status: failed\n\
 - Model: deepseek-v4\n\
 - Effort: high\n\
@@ -652,7 +652,7 @@ The error"
     };
     assert_eq!(
         build_call_markdown(&minimal, 10_000.0),
-        "# reader\n\n- Role: reader\n- Status: working\n- Elapsed: 0s"
+        "# Reader\n\n- Role: Reader\n- Status: working\n- Elapsed: 0s"
     );
 }
 
@@ -688,9 +688,9 @@ fn markdown_for_a_chat_matches_the_page_format() {
 ## Last prompt\n\n\
 Please fix the bug\n\n\
 ## Helpers\n\n\
-- Running helper (implementor, working)\n\
-- Broken helper (implementor, failed)\n\
-- Old helper (implementor, done)"
+        - Running helper (Implementor, working)\n\
+        - Broken helper (Implementor, failed)\n\
+        - Old helper (Implementor, done)"
     );
 
     let mut empty = node.clone();
@@ -1097,7 +1097,7 @@ fn chat_helper_links_select_the_helper() {
     assert_has(&texts, "Running helper");
     assert_has(&texts, "Broken helper");
     assert_has(&texts, "Old helper");
-    assert_has(&texts, "«implementor» · deepseek-v4");
+    assert_has(&texts, "«Implementor» · deepseek-v4");
 
     let ctx = egui::Context::default();
     style::init(&ctx);
@@ -1146,6 +1146,60 @@ fn chat_helper_links_select_the_helper() {
     let _ = run(vec![pointer_button(center, true)]);
     let (action, _) = run(vec![pointer_button(center, false)]);
     assert_eq!(action.select.as_deref(), Some("call:c1"));
+}
+
+#[test]
+fn specialist_roles_render_in_inspector_and_markdown() {
+    for (role, label) in [
+        (Role::TestWriter, "Test Writer"),
+        (Role::Debloater, "Debloater"),
+    ] {
+        let call = Call {
+            id: "c-specialist".to_owned(),
+            order: 1,
+            info: CallInfo {
+                caller: "claude".to_owned(),
+                title: "Specialist work".to_owned(),
+                role: Some(role),
+                read_only: Some(role == Role::Debloater),
+                model: Some("deepseek-v4".to_owned()),
+                started: 2000.0,
+                ..CallInfo::default()
+            },
+            doing: String::new(),
+            items: Vec::new(),
+            end: Some(EndRecord {
+                status: EndStatus::Done,
+                at: 5000.0,
+                answer: "Finished".to_owned(),
+                error: String::new(),
+            }),
+        };
+        let markdown = build_call_markdown(&call, 6000.0);
+        assert!(
+            markdown.contains(&format!("- Role: {label}")),
+            "markdown for {label}: {markdown}"
+        );
+        let palette = light_palette();
+        let texts = render(1000.0, 800.0, |ui| {
+            let mut ui_state = InspectorState::default();
+            let _ = panel(
+                ui,
+                palette,
+                InspectorTarget::Helper {
+                    id: "call:c-specialist",
+                    call: &call,
+                },
+                6000.0,
+                &mut ui_state,
+            );
+        });
+        assert_has(&texts, &format!("«{label}»"));
+        assert!(
+            texts.iter().any(|text| text == label),
+            "role metadata for {label}: {texts:?}"
+        );
+    }
 }
 
 #[test]
@@ -1322,4 +1376,51 @@ fn inspector_shows_full_text_without_preview_buttons() {
     assert_has(&texts, "PROMPT-TAIL");
     assert_lacks(&texts, "Show all");
     assert_lacks(&texts, "Show less");
+}
+
+#[test]
+fn process_inspector_has_no_call_navigation_and_cannot_copy_markdown() {
+    let process = hub_protocol::ProcessRecord {
+        id: "mcp:4200".to_owned(),
+        pid: Some(4200),
+        harness: "claude".to_owned(),
+        name: "claude.exe".to_owned(),
+        source: hub_protocol::ProcessSource::Mcp,
+        status: hub_protocol::ProcessStatus::Working,
+        description: "Building the canvas UI".to_owned(),
+        last_seen_at: Some(1_700_000_000_000.0),
+    };
+    let state = base_state(vec![
+        session_message("s1", "Claude Code", Some("Please fix the bug"), 2.0),
+        StreamMessage::Processes {
+            state: hub_protocol::ProcessState::Ready,
+            processes: vec![process.clone()],
+        },
+    ]);
+    let trees = state.visible().visible_trees(ShowMode::All, 1000.0);
+    let navigation = Navigation::from_trees(state.visible(), &trees, "process:mcp:4200");
+    assert!(navigation.parent.is_none());
+    assert!(navigation.prev.is_none());
+    assert!(navigation.next.is_none());
+    assert!(navigation.helpers.is_empty());
+    let target = InspectorTarget::Process {
+        id: "process:mcp:4200",
+        process: &process,
+    };
+    assert!(super::build_markdown(&target, &navigation, 1000.0).is_empty());
+    let mut ui_state = InspectorState::default();
+    ui_state.set_navigation(state.visible(), &trees, "process:mcp:4200");
+    assert_eq!(ui_state.sibling(true), None);
+    assert_eq!(ui_state.sibling(false), None);
+    assert!(ui_state.navigation_for("process:mcp:4200").is_some());
+    assert!(
+        ui_state
+            .navigation_for("process:mcp:4200")
+            .is_some_and(|nav| {
+                nav.parent.is_none()
+                    && nav.prev.is_none()
+                    && nav.next.is_none()
+                    && nav.helpers.is_empty()
+            })
+    );
 }

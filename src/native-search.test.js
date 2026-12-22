@@ -14,6 +14,7 @@ import {
   resetNativeSearchCache,
 } from "./native-search.js";
 import { NATIVE_API_VERSION, hubVersion } from "./native-files.js";
+import { writeRuntimeMode } from "./runtime-mode.js";
 import { AST_LIMITS, AstIndex, astLanguageForPath } from "./ast-index.js";
 import { createFileIndex, scanWorkspacePaths } from "./file-index.js";
 import { Hnsw, vectorGraph } from "./hnsw.js";
@@ -317,6 +318,17 @@ test("built addon exposes the expected native API version", (t) => {
   assert.equal(addon.nativeApiVersion(), NATIVE_API_VERSION);
 });
 
+test("the remembered addon answer still follows environment changes at once", (t) => {
+  t.after(setNativeEnv({ enabled: false }));
+  assert.equal(loadNativeSearch(), null);
+  process.env.AGENT_HUB_NATIVE = "1";
+  process.env.AGENT_HUB_NATIVE_SEARCH = path.join(tempDir(t, "hub-native-remember-"), "missing.node");
+  assert.equal(loadNativeSearch(), null);
+  delete process.env.AGENT_HUB_NATIVE_SEARCH;
+  delete process.env.AGENT_HUB_NATIVE;
+  assert.equal(loadNativeSearch(), loadNativeSearch({}), "a remembered answer equals a fresh one");
+});
+
 test("loader disables cleanly and never throws for missing or broken addons", (t) => {
   const dir = tempDir(t, "hub-native-loader-");
   const broken = path.join(dir, "broken.node");
@@ -345,6 +357,84 @@ test("loader disables cleanly and never throws for missing or broken addons", (t
   assert.equal(loadNativeSearch({
     platform: "win32", arch: "x64", hubRoot: dir, env: { AGENT_HUB_NATIVE_SEARCH: dir },
   }), null, "a directory override is not loadable");
+});
+
+test("saved runtime mode controls native search, explicit env overrides win and cache follows the mode", (t) => {
+  const state = tempDir(t, "hub-native-mode-");
+  const fake = path.join(state, "fake-addon.cjs");
+  fs.writeFileSync(fake, `module.exports = {
+  nativeApiVersion: () => ${NATIVE_API_VERSION},
+  scanWorkspace() {},
+  textSearch() { return []; },
+};\n`);
+  resetNativeSearchCache();
+  t.after(resetNativeSearchCache);
+
+  const empty = {
+    platform: "win32", arch: "x64", hubRoot: state, env: {}, stateDir: state,
+  };
+  for (const mode of ["auto", "js", "rust"]) {
+    writeRuntimeMode(state, mode);
+    assert.equal(loadNativeSearch(empty), null, mode + " falls back cleanly without native files");
+  }
+
+  writeRuntimeMode(state, "js");
+  const withOverride = { ...empty, env: { AGENT_HUB_NATIVE_SEARCH: fake } };
+  assert.equal(
+    loadNativeSearch(withOverride)?.nativeApiVersion?.(),
+    NATIVE_API_VERSION,
+    "an explicit addon path wins over saved js",
+  );
+  assert.equal(
+    loadNativeSearch({ ...withOverride, mode: "js" })?.nativeApiVersion?.(),
+    NATIVE_API_VERSION,
+  );
+  assert.equal(
+    loadNativeSearch({
+      ...withOverride,
+      env: { AGENT_HUB_NATIVE: "0", AGENT_HUB_NATIVE_SEARCH: fake },
+    }),
+    null,
+    "AGENT_HUB_NATIVE=0 beats an explicit override and saved mode",
+  );
+  assert.equal(
+    loadNativeSearch({ ...withOverride, env: { AGENT_HUB_NATIVE: "1", AGENT_HUB_NATIVE_SEARCH: fake } })
+      ?.nativeApiVersion?.(),
+    NATIVE_API_VERSION,
+    "AGENT_HUB_NATIVE=1 still allows native search",
+  );
+
+  const addonPath = prepareAddon(t);
+  if (!addonPath) return;
+  const filename = nativeSearchFilename();
+  assert.ok(filename);
+  const hub = tempDir(t, "hub-native-mode-installed-");
+  fs.writeFileSync(path.join(hub, "package.json"), JSON.stringify({ name: "agent-hub", version: "1.2.3" }));
+  fs.mkdirSync(path.join(hub, "native", "1.2.3"), { recursive: true });
+  fs.copyFileSync(addonPath, path.join(hub, "native", "1.2.3", filename));
+
+  writeRuntimeMode(hub, "auto");
+  assert.ok(loadNativeSearch({ hubRoot: hub, env: {} }), "auto uses an installed addon");
+  writeRuntimeMode(hub, "js");
+  assert.equal(loadNativeSearch({ hubRoot: hub, env: {} }), null, "saved js ignores an installed addon");
+  writeRuntimeMode(hub, "rust");
+  assert.ok(loadNativeSearch({ hubRoot: hub, env: {} }), "saved rust uses the addon after a mode change");
+  assert.equal(
+    loadNativeSearch({ hubRoot: hub, env: { AGENT_HUB_NATIVE: "0" } }),
+    null,
+    "AGENT_HUB_NATIVE=0 beats saved rust",
+  );
+  assert.ok(
+    loadNativeSearch({ hubRoot: hub, env: { AGENT_HUB_NATIVE: "1" } }),
+    "AGENT_HUB_NATIVE=1 still loads saved rust",
+  );
+
+  writeRuntimeMode(state, "js");
+  assert.equal(loadNativeSearch({ hubRoot: hub, env: {}, stateDir: state }), null, "stateDir selects the saved js mode");
+  writeRuntimeMode(state, "rust");
+  assert.ok(loadNativeSearch({ hubRoot: hub, env: {}, stateDir: state }), "stateDir selects saved rust");
+  writeRuntimeMode(state, "js");
+  assert.ok(loadNativeSearch({ hubRoot: hub, env: {}, stateDir: state, mode: "rust" }), "explicit mode option wins");
 });
 
 /** Link a folder: a junction on Windows, which needs no extra rights there. */

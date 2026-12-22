@@ -4,17 +4,23 @@ import {
   PRESETS,
   PRESET_IDS,
   PRESET_OVERRIDE_SETTING_KEYS,
+  PRESET_ROLE_KEYS,
   PRESET_ROLE_SETTING_MAP,
   formatPresetGuide,
+  formatPresetGuideFromSettings,
   formatRoleOverride,
   getPreset,
   isValidPresetChoice,
   normalizePreset,
   normalizeRoleOverride,
   presetOverridesFromSettings,
+  presetWorkerLimit,
+  resolveRoleRoute,
   resolvePreset,
   roleOverrideError,
 } from "./presets.js";
+import { preflightPreset } from "./preflight.js";
+import { loadConfig } from "../config.js";
 
 test("defines the three operation presets with no default", () => {
   assert.deepEqual([...PRESET_IDS], ["low", "medium", "high"]);
@@ -72,13 +78,36 @@ test("low and medium presets have scoped workers, reader, auditor and rosters", 
       assert.deepEqual(Object.keys(row).sort(), ["model", "responsibility", "setting", "stage"]);
     }
   }
-  assert.match(getPreset("low").summary, /2 DeepSeek workers/);
-  assert.match(getPreset("medium").summary, /6 DeepSeek workers/);
+  assert.match(getPreset("low").summary, /up to 2 DeepSeek workers as needed/);
+  assert.match(getPreset("medium").summary, /up to 6 DeepSeek workers as needed/);
+  assert.equal(getPreset("low").workerLimit, 2);
+  assert.equal(getPreset("medium").workerLimit, 6);
+  assert.deepEqual(getPreset("low").testWriter, {
+    role: "test-writer",
+    agent: "deepseek",
+    alibaba: true,
+    effort: "high",
+    readOnly: false,
+    label: "DeepSeek Alibaba · high",
+  });
+  assert.deepEqual(getPreset("low").debloater, {
+    role: "debloater",
+    agent: "deepseek",
+    alibaba: true,
+    effort: "low",
+    readOnly: true,
+    label: "DeepSeek Alibaba · low (read-only)",
+  });
+  assert.match(
+    getPreset("low").roster.find((row) => row.stage === "Implementation").model,
+    /up to 2 workers as needed/,
+  );
 });
 
 test("high preset defines the multi-model DevOps pipeline and blind billboard", () => {
   const high = getPreset("high");
   assert.equal(high.workers, 6);
+  assert.equal(high.workerLimit, 6);
   assert.equal(high.panelMode, "blind-billboard");
   assert.equal(high.maxPatchCycles, 2);
   assert.equal(high.orchestrator.agent, "claude");
@@ -175,6 +204,7 @@ test("roleOverrideError rejects invalid shapes, keys and field values", () => {
   assert.match(roleOverrideError({ agent: "deepseek", alibaba: "true" }), /override\.alibaba must be true or false/);
   for (const value of [
     { agent: "deepseek", alibaba: true, model: "m" },
+    { agent: "deepseek", alibaba: false, model: "m" },
     { agent: "deepseek", alibaba: true, provider: "p", model: "m" },
     { agent: "deepseek", alibaba: true, provider: "p", model: "m", profile: "desktop" },
   ]) {
@@ -273,11 +303,15 @@ test("resolvePreset returns a fresh copy and applies valid worker overrides", ()
     override: true,
   });
   const row = resolved.roster.find((item) => item.stage === "Implementation");
-  assert.equal(row.model, "Codex Astra (2 workers, high effort)");
+  assert.equal(row.model, "Codex Astra (up to 2 workers as needed, high effort)");
   assert.equal(row.setting, "Custom route");
   assert.equal(row.responsibility, base.roster.find((item) => item.stage === "Implementation").responsibility);
   assert.deepEqual(resolved.roster.find((item) => item.stage === "Auditor"), base.roster.find((item) => item.stage === "Auditor"));
   assert.deepEqual(resolved.auditor, base.auditor);
+  assert.equal(resolved.testWriter.agent, "codex");
+  assert.equal(resolved.testWriter.model, "gpt-6.3-astra");
+  assert.equal(resolved.testWriter.readOnly, false);
+  assert.equal(resolved.debloater.agent, "deepseek");
   assert.equal(getPreset("low").implementation.agent, "deepseek");
   assert.equal(getPreset("low").implementation.alibaba, true);
 
@@ -291,13 +325,13 @@ test("resolvePreset returns a fresh copy and applies valid worker overrides", ()
     override: true,
   });
   const alibabaRow = alibaba.roster.find((item) => item.stage === "Implementation");
-  assert.equal(alibabaRow.model, "deepseek (6 workers, max effort)");
+  assert.equal(alibabaRow.model, "deepseek (up to 6 workers as needed, max effort)");
   assert.equal(alibabaRow.setting, "Alibaba route");
 
   const native = resolvePreset("low", { worker: { agent: "deepseek" } });
   assert.deepEqual(native.implementation, { count: 2, agent: "deepseek", label: "deepseek", override: true });
   const nativeRow = native.roster.find((item) => item.stage === "Implementation");
-  assert.equal(nativeRow.model, "deepseek (2 workers)");
+  assert.equal(nativeRow.model, "deepseek (up to 2 workers as needed)");
   assert.equal(nativeRow.setting, "Native route");
 
   const routed = resolvePreset("low", {
@@ -307,7 +341,7 @@ test("resolvePreset returns a fresh copy and applies valid worker overrides", ()
   assert.equal(routed.implementation.profile, "desktop");
   assert.equal(routed.implementation.label, "deepseek [alibaba-deepseek/qwen4-max] (desktop, high)");
   const routedRow = routed.roster.find((item) => item.stage === "Implementation");
-  assert.equal(routedRow.model, "deepseek [alibaba-deepseek/qwen4-max] (2 workers, high effort)");
+  assert.equal(routedRow.model, "deepseek [alibaba-deepseek/qwen4-max] (up to 2 workers as needed, high effort)");
   assert.equal(routedRow.setting, "Saved DSH route (desktop)");
 
   const builtLabel = resolvePreset("medium", { worker: { agent: "codex", model: "m", effort: "high" } });
@@ -398,7 +432,7 @@ test("formatPresetGuide reflects worker and auditor overrides compactly", () => 
   const highJudge = formatPresetGuide("high", {
     auditor: { agent: "deepseek", alibaba: true, effort: "max", label: "DeepSeek Max" },
   });
-  assert.match(highJudge, /workers: DeepSeek \(6 workers\)/);
+  assert.match(highJudge, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
   assert.match(highJudge, /final judge: DeepSeek Max/);
   assert.ok(highJudge.length <= 550);
   assert.equal(
@@ -432,7 +466,7 @@ test("formatPresetGuide handles invalid overrides and keeps long labels within b
   }
 });
 
-test("exports the ten preset role setting keys in a frozen map and list", () => {
+test("exports the twelve preset role setting keys in a frozen map, list and role key list", () => {
   const expectedMap = {
     worker: "presetWorker",
     reader: "presetReader",
@@ -444,13 +478,17 @@ test("exports the ten preset role setting keys in a frozen map and list", () => 
     billboardQwen: "presetBillboardQwen",
     billboardOpus: "presetBillboardOpus",
     billboardNeon: "presetBillboardNeon",
+    testWriter: "presetTestWriter",
+    debloater: "presetDebloater",
   };
   assert.deepEqual(PRESET_ROLE_SETTING_MAP, expectedMap);
   assert.deepEqual(Object.keys(PRESET_ROLE_SETTING_MAP), Object.keys(expectedMap));
+  assert.deepEqual([...PRESET_ROLE_KEYS], Object.keys(expectedMap));
   assert.deepEqual([...PRESET_OVERRIDE_SETTING_KEYS], Object.values(expectedMap));
-  assert.equal(new Set(PRESET_OVERRIDE_SETTING_KEYS).size, 10);
+  assert.equal(new Set(PRESET_OVERRIDE_SETTING_KEYS).size, 12);
   assert.ok(Object.isFrozen(PRESET_ROLE_SETTING_MAP));
   assert.ok(Object.isFrozen(PRESET_OVERRIDE_SETTING_KEYS));
+  assert.ok(Object.isFrozen(PRESET_ROLE_KEYS));
   for (const settingKey of PRESET_OVERRIDE_SETTING_KEYS) {
     assert.match(settingKey, /^preset[A-Z][A-Za-z0-9]*$/);
   }
@@ -466,6 +504,8 @@ test("presetOverridesFromSettings returns normalized overrides and null for miss
     presetCompiler: "none",
     presetBillboardGlm: { agent: "glm", model: "glm-6", effort: "high" },
     presetBillboardQwen: "  NONE  ",
+    presetTestWriter: { agent: "codex", model: "m", effort: "high" },
+    presetDebloater: { agent: "antigravity", model: "gemini-4-neon-low", effort: "low" },
   });
   assert.deepEqual(overrides, {
     worker: { agent: "codex", model: "m", label: "Worker" },
@@ -478,6 +518,8 @@ test("presetOverridesFromSettings returns normalized overrides and null for miss
     billboardQwen: null,
     billboardOpus: null,
     billboardNeon: null,
+    testWriter: { agent: "codex", model: "m", effort: "high" },
+    debloater: { agent: "antigravity", model: "gemini-4-neon-low", effort: "low" },
   });
   assert.deepEqual(Object.keys(overrides).sort(), Object.keys(PRESET_ROLE_SETTING_MAP).sort());
   const allNull = {
@@ -491,6 +533,8 @@ test("presetOverridesFromSettings returns normalized overrides and null for miss
     billboardQwen: null,
     billboardOpus: null,
     billboardNeon: null,
+    testWriter: null,
+    debloater: null,
   };
   for (const value of [{}, undefined, null, "presetWorker", [], 42, true]) {
     assert.deepEqual(presetOverridesFromSettings(value), allNull, JSON.stringify(value));
@@ -521,6 +565,8 @@ test("presetOverridesFromSettings never throws and keeps valid roles when anothe
   assert.equal(overrides.billboardGlm, null);
   assert.equal(overrides.billboardQwen, null);
   assert.equal(overrides.billboardOpus, null);
+  assert.equal(overrides.testWriter, null);
+  assert.equal(overrides.debloater, null);
 
   const hostile = new Proxy({}, { get() { throw new Error("denied"); } });
   assert.doesNotThrow(() => presetOverridesFromSettings(hostile));
@@ -857,7 +903,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     lowReader,
-    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek \(2 workers\); reader: Neon Reader; auditor: GPT-6\.3 Astra\./,
+    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra\./,
   );
   assert.doesNotMatch(lowReader, /Gemini \/ Helium/);
   assert.ok(lowReader.length <= 550);
@@ -867,7 +913,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     mediumReader,
-    /^Medium preset: .*; workers: DeepSeek \(6 workers\); reader: Neon Reader; auditor: GPT-6\.3 Astra\./,
+    /^Medium preset: .*; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed only for useful independent non-overlapping assignments; reader: Neon Reader; auditor: GPT-6\.3 Astra\./,
   );
   assert.ok(mediumReader.length <= 550);
 
@@ -882,7 +928,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(
     lowArchitect,
-    /^Low preset: Planner Astra; workers: DeepSeek \(2 workers\); reader Gemini \/ Helium; auditor: GPT-6\.3 Astra\./,
+    /^Low preset: Planner Astra; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader Gemini \/ Helium; auditor: GPT-6\.3 Astra\./,
   );
   assert.doesNotMatch(lowArchitect, /User-facing AI agent/);
   assert.ok(lowArchitect.length <= 550);
@@ -899,7 +945,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   });
   assert.match(highArchitect, /Architect: Planner Astra;/);
   assert.doesNotMatch(highArchitect, /GPT-6\.3 Astra \(temporary\)/);
-  assert.match(highArchitect, /Orchestrator manages locks and stages\./);
+  assert.match(highArchitect, /Orchestrator locks\/stages\./);
   assert.ok(highArchitect.length <= 550);
 });
 
@@ -909,20 +955,20 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard lab
   });
   assert.match(
     orchestrated,
-    /^High preset: multi-model DevOps pipeline\. Orchestrator: Custom Orchestrator manages locks and stages\./,
+    /^High preset: DevOps pipeline\. Orchestrator: Custom Orchestrator locks\/stages\./,
   );
-  assert.doesNotMatch(orchestrated, /\. Orchestrator manages locks and stages\./);
-  assert.match(orchestrated, /workers: DeepSeek \(6 workers\)/);
-  assert.match(orchestrated, /Gemini Helium compiler gates combined\.diff with compiled_brief\.md;/);
-  assert.match(orchestrated, /blind billboard \(GLM-5\.4, Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks notes;/);
+  assert.doesNotMatch(orchestrated, /\. Orchestrator locks\/stages\./);
+  assert.match(orchestrated, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
+  assert.match(orchestrated, /Gemini Helium gates combined\.diff\/compiled_brief\.md;/);
+  assert.match(orchestrated, /blind billboard \(GLM-5\.4, Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
   assert.ok(orchestrated.length <= 550);
 
   const compiled = formatPresetGuide("high", {
     compiler: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Astra Compiler" },
   });
-  assert.match(compiled, /compiler: Astra Compiler gates combined\.diff with compiled_brief\.md;/);
-  assert.doesNotMatch(compiled, /Gemini Helium compiler/);
-  assert.match(compiled, /Architect plans tasks;/);
+  assert.match(compiled, /compiler: Astra Compiler gates combined\.diff\/compiled_brief\.md;/);
+  assert.doesNotMatch(compiled, /Gemini Helium gates/);
+  assert.match(compiled, /Architect plans;/);
   assert.ok(compiled.length <= 550);
 
   const billboard = formatPresetGuide("high", {
@@ -931,11 +977,11 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard lab
   });
   assert.match(
     billboard,
-    /blind billboard \(Opus GLM \(high\), Qwen4-Max, Opus 5\.5 \(xhigh\), Helium Neon \(high\)\) locks notes;/,
+    /blind billboard \(Opus GLM \(high\), Qwen4-Max, Opus 5\.5 \(xhigh\), Helium Neon \(high\)\) locks 4 notes before reveal;/,
   );
   assert.doesNotMatch(billboard, /GLM-5\.4/);
   assert.doesNotMatch(billboard, /Opus 5\.5 \(xhigh\), Neon \(high\)/);
-  assert.match(billboard, /Architect plans tasks;/);
+  assert.match(billboard, /Architect plans;/);
   assert.ok(billboard.length <= 550);
 
   const builtBillboard = formatPresetGuide("high", {
@@ -943,7 +989,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard lab
   });
   assert.match(
     builtBillboard,
-    /blind billboard \(GLM-5\.4, Qwen4-Max, claude \/ opus-6 \(xhigh\), Neon \(high\)\) locks notes;/,
+    /blind billboard \(GLM-5\.4, Qwen4-Max, claude \/ opus-6 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/,
   );
   assert.doesNotMatch(builtBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon/);
   assert.ok(builtBillboard.length <= 550);
@@ -992,7 +1038,7 @@ test("formatPresetGuide clips long custom role and billboard labels within budge
   });
   assert.ok(highBillboard.includes(`${"B".repeat(39)}…`));
   assert.equal(highBillboard.includes("B".repeat(41)), false);
-  assert.match(highBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks notes;/);
+  assert.match(highBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
   assert.ok(highBillboard.length <= 550);
 
   const highAll = formatPresetGuide("high", {
@@ -1005,8 +1051,501 @@ test("formatPresetGuide clips long custom role and billboard labels within budge
     billboardQwen: { agent: "glm", model: "m", label: "Q".repeat(120) },
     billboardOpus: { agent: "glm", model: "m", label: "D".repeat(120) },
     billboardNeon: { agent: "glm", model: "m", label: "N".repeat(120) },
+    testWriter: { agent: "glm", model: "m", label: "T".repeat(120) },
+    debloater: { agent: "glm", model: "m", label: "X".repeat(120) },
   });
   assert.ok(highAll.length <= 700, `high guide with every long label is ${highAll.length} chars`);
   assert.equal(highAll.includes("W".repeat(61)), false);
   assert.equal(highAll.includes("A".repeat(61)), false);
+  assert.equal(highAll.includes("T".repeat(25)), false);
+  assert.equal(highAll.includes("X".repeat(25)), false);
+});
+
+test("formatPresetGuide states dynamic capacity, concrete worker routes and specialist roles", () => {
+  for (const [id, limit] of [["low", 2], ["medium", 6], ["high", 6]]) {
+    const guide = formatPresetGuide(id);
+    assert.match(guide, new RegExp(`up to ${limit} workers as needed`), id);
+    assert.match(guide, /DeepSeek Alibaba/, id);
+    assert.match(guide, /pass alibaba: true/, id);
+    assert.match(guide, /effort high/, id);
+    assert.match(guide, /useful independent non-overlapping/, id);
+    assert.match(guide, /Specialists: ask_\* role test-writer\/debloater\./, id);
+    assert.ok(guide.length <= 450, `${id} default guide is ${guide.length} chars`);
+  }
+  const lowOverride = formatPresetGuide("low", {
+    worker: { agent: "deepseek", alibaba: true, effort: "max" },
+    testWriter: { agent: "codex", model: "m", effort: "high" },
+    debloater: { agent: "antigravity", model: "gemini-4-neon-low", effort: "low" },
+  });
+  assert.match(lowOverride, /deepseek \(alibaba, max\) \[pass alibaba: true, effort max\]; up to 2 workers as needed/);
+  assert.match(lowOverride, /test-writer \(codex \/ m \(high\)\)/);
+  assert.match(lowOverride, /debloater \(antigravity \/ gemini-4-neon-low \(low\)\)/);
+  assert.ok(lowOverride.length <= 550);
+  assert.equal(presetWorkerLimit(getPreset("low")), 2);
+  assert.equal(presetWorkerLimit({ workers: 4 }), 4);
+  assert.equal(presetWorkerLimit({ workerLimit: 3, workers: 6 }), 3);
+  assert.equal(presetWorkerLimit(null), 0);
+});
+
+test("formatPresetGuideFromSettings refreshes from current saved settings without stale cache", () => {
+  const settings = {
+    preset: "low",
+    presetWorker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+  };
+  const first = formatPresetGuideFromSettings(settings);
+  assert.match(first, /^Low preset:/);
+  assert.match(first, /workers: codex \/ gpt-6\.3-astra \(high\)/);
+  assert.doesNotMatch(first, /DeepSeek Alibaba/);
+
+  settings.preset = "medium";
+  settings.presetWorker = { agent: "deepseek", alibaba: true, effort: "max" };
+  const second = formatPresetGuideFromSettings(settings);
+  assert.match(second, /^Medium preset:/);
+  assert.match(second, /workers: deepseek \(alibaba, max\) \[pass alibaba: true, effort max\]; up to 6 workers as needed/);
+  assert.notEqual(second, first);
+
+  settings.preset = "none";
+  assert.equal(formatPresetGuideFromSettings(settings), undefined);
+  assert.equal(formatPresetGuideFromSettings(null), undefined);
+  assert.equal(formatPresetGuideFromSettings("weird"), undefined);
+});
+
+test("resolvePreset applies specialist overrides and lets test-writer follow the worker route", () => {
+  const base = getPreset("medium");
+  const resolved = resolvePreset("medium", {
+    worker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+    testWriter: { agent: "claude", model: "opus", effort: "xhigh" },
+    debloater: { agent: "antigravity", model: "gemini-4-neon-low", effort: "low" },
+  });
+  assert.deepEqual(resolved.testWriter, {
+    role: "test-writer",
+    agent: "claude",
+    model: "opus",
+    effort: "xhigh",
+    readOnly: false,
+    label: "claude / opus (xhigh)",
+    override: true,
+  });
+  assert.deepEqual(resolved.debloater, {
+    role: "debloater",
+    agent: "antigravity",
+    model: "gemini-4-neon-low",
+    effort: "low",
+    readOnly: true,
+    label: "antigravity / gemini-4-neon-low (low)",
+    override: true,
+  });
+  assert.equal(base.testWriter.agent, "deepseek");
+  assert.equal(base.debloater.agent, "deepseek");
+  assert.equal(base.testWriter.override, undefined);
+  assert.equal(base.debloater.override, undefined);
+
+  const followed = resolvePreset("low", { worker: { agent: "codex", model: "m", effort: "high" } });
+  assert.equal(followed.testWriter.agent, "codex");
+  assert.equal(followed.testWriter.model, "m");
+  assert.equal(followed.testWriter.effort, "high");
+  assert.equal(followed.testWriter.readOnly, false);
+  assert.equal(followed.debloater.agent, "deepseek");
+  assert.equal(followed.debloater.effort, "low");
+  assert.equal(followed.debloater.readOnly, true);
+
+  const nativeWorker = resolvePreset("low", { worker: { agent: "deepseek" } });
+  assert.equal(nativeWorker.testWriter.agent, "deepseek");
+  assert.equal(nativeWorker.testWriter.alibaba, undefined);
+  assert.equal(nativeWorker.testWriter.effort, undefined);
+  assert.equal(nativeWorker.testWriter.readOnly, false);
+
+  for (const id of PRESET_IDS) {
+    assert.deepEqual(resolvePreset(id, { testWriter: { agent: "Bad" }, debloater: { provider: "p" } }), getPreset(id), id);
+  }
+});
+
+test("resolveRoleRoute returns pure specialist routes with overrides and defaults", () => {
+  assert.deepEqual(resolveRoleRoute("test-writer"), {
+    agent: "deepseek",
+    effort: "high",
+    alibaba: true,
+    readOnly: false,
+  });
+  assert.deepEqual(resolveRoleRoute("testWriter"), resolveRoleRoute("test-writer"));
+  assert.deepEqual(resolveRoleRoute("debloater"), {
+    agent: "deepseek",
+    effort: "low",
+    alibaba: true,
+    readOnly: true,
+  });
+  assert.deepEqual(resolveRoleRoute("worker"), {
+    agent: "deepseek",
+    effort: "high",
+    alibaba: true,
+    readOnly: false,
+  });
+  assert.equal(resolveRoleRoute("unknown"), null);
+  assert.equal(resolveRoleRoute(null), null);
+
+  assert.deepEqual(resolveRoleRoute("test-writer", { worker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" } }), {
+    agent: "codex",
+    model: "gpt-6.3-astra",
+    effort: "high",
+    readOnly: false,
+  });
+  assert.deepEqual(resolveRoleRoute("test-writer", {
+    worker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+    presetTestWriter: { agent: "claude", model: "opus", effort: "xhigh" },
+  }), {
+    agent: "claude",
+    model: "opus",
+    effort: "xhigh",
+    readOnly: false,
+  });
+  assert.deepEqual(resolveRoleRoute("debloater", {
+    presetDebloater: { agent: "antigravity", provider: "saved", model: "gemini-4-neon-low", profile: "desktop", effort: "low" },
+  }), {
+    agent: "antigravity",
+    model: "gemini-4-neon-low",
+    effort: "low",
+    provider: "saved",
+    profile: "desktop",
+    readOnly: true,
+  });
+  assert.deepEqual(resolveRoleRoute("test-writer", { presetTestWriter: { agent: "Bad" } }), resolveRoleRoute("test-writer"));
+  assert.deepEqual(resolveRoleRoute("worker", { presetWorker: { agent: "deepseek", alibaba: false } }), {
+    agent: "deepseek",
+    alibaba: false,
+    readOnly: false,
+  });
+});
+
+function preflightConfig() {
+  const modes = { edit: ["--edit"], read: ["--read"] };
+  const cli = (command, efforts = ["low", "medium", "high", "xhigh", "max"], modelArgs = ["--model", "{model}"]) => ({
+    enabled: true,
+    command,
+    args: ["{mode}", "{model}", "{effort}"],
+    modelArgs,
+    effortArgs: ["--effort", "{effort}"],
+    efforts: [...efforts],
+    modeArgs: { edit: [...modes.edit], read: [...modes.read] },
+  });
+  return {
+    maxInFlight: 6,
+    agents: {
+      gemini: { enabled: true, provider: "gemini" },
+      deepseek: {
+        ...cli("dsh", ["low", "high", "max"]),
+        dynamicRoutes: true,
+        alibaba: {
+          command: "dsh",
+          args: ["{mode}", "{effort}"],
+          effortArgs: ["--effort", "{effort}"],
+          efforts: ["low", "medium", "high", "max"],
+          modeArgs: { edit: [...modes.edit], read: [...modes.read] },
+        },
+      },
+      antigravity: cli("agy", ["none", "low", "medium", "high", "xhigh", "max"]),
+      claude: cli("claude"),
+      codex: cli("codex", ["low", "medium", "high", "xhigh", "max"], ["--model={model}"]),
+      glm: cli("dsh", ["low", "medium", "high", "max"]),
+      qwen: cli("dsh", ["low", "medium", "high", "max"]),
+    },
+  };
+}
+
+test("preflightPreset reports available routes and capacity for every preset", () => {
+  const config = preflightConfig();
+  for (const [id, limit] of [["low", 2], ["medium", 6], ["high", 6]]) {
+    const result = preflightPreset(config, id, {}, { isAvailable: () => true });
+    assert.deepEqual(Object.keys(result).sort(), ["blockers", "ok", "preset", "roles", "warnings", "workerLimit"]);
+    assert.equal(result.ok, true, `${id}: ${result.blockers.join("; ")}`);
+    assert.equal(result.preset, id);
+    assert.equal(result.workerLimit, limit);
+    assert.equal(result.blockers.length, 0);
+    const worker = result.roles.find((role) => role.role === "worker");
+    assert.deepEqual(worker, {
+      role: "worker",
+      settingKey: "presetWorker",
+      agent: "deepseek",
+      effort: "high",
+      alibaba: true,
+      readOnly: false,
+      available: true,
+    });
+    const testWriter = result.roles.find((role) => role.role === "test-writer");
+    assert.equal(testWriter.settingKey, "presetTestWriter");
+    assert.equal(testWriter.agent, "deepseek");
+    assert.equal(testWriter.alibaba, true);
+    assert.equal(testWriter.effort, "high");
+    assert.equal(testWriter.readOnly, false);
+    assert.equal(testWriter.available, true);
+    const debloater = result.roles.find((role) => role.role === "debloater");
+    assert.equal(debloater.settingKey, "presetDebloater");
+    assert.equal(debloater.effort, "low");
+    assert.equal(debloater.readOnly, true);
+    assert.equal(debloater.available, true);
+    for (const role of result.roles) {
+      assert.equal(typeof role.available, "boolean");
+      assert.equal(typeof role.readOnly, "boolean");
+      if (!role.available) assert.ok(role.reasons?.length > 0);
+    }
+    if (id === "high") {
+      assert.deepEqual(result.roles.map((role) => role.role), [
+        "orchestrator", "architect", "worker", "compiler",
+        "billboardGlm", "billboardQwen", "billboardOpus", "billboardNeon",
+        "finalJudge", "test-writer", "debloater",
+      ]);
+      const judge = result.roles.find((role) => role.role === "finalJudge");
+      assert.equal(judge.settingKey, "presetAuditor");
+      assert.equal(judge.agent, "claude");
+      assert.equal(judge.readOnly, true);
+    } else {
+      assert.deepEqual(result.roles.map((role) => role.role), [
+        "worker", "reader", "auditor", "test-writer", "debloater",
+      ]);
+      assert.equal(result.roles.find((role) => role.role === "reader").agent, "gemini");
+    }
+  }
+});
+
+test("preflightPreset surfaces disabled and unknown agents with actionable blockers", () => {
+  const config = preflightConfig();
+  const disabledConfig = structuredClone(config);
+  disabledConfig.agents.codex.enabled = false;
+  const disabled = preflightPreset(disabledConfig, "low", {}, { isAvailable: () => true });
+  assert.equal(disabled.ok, false);
+  const auditor = disabled.roles.find((role) => role.role === "auditor");
+  assert.equal(auditor.available, false);
+  assert.match(auditor.reasons.join(" "), /agent "codex" is disabled in agents\.config\.json/);
+  assert.ok(disabled.blockers.some((blocker) => /^auditor \(presetAuditor\): .*disabled/.test(blocker)));
+
+  const unknown = preflightPreset(config, "low", {
+    presetAuditor: { agent: "ghost" },
+    presetTestWriter: { agent: "also-ghost" },
+  }, { isAvailable: () => true });
+  assert.equal(unknown.ok, false);
+  const ghostAuditor = unknown.roles.find((role) => role.role === "auditor");
+  assert.equal(ghostAuditor.agent, "ghost");
+  assert.equal(ghostAuditor.available, false);
+  assert.match(ghostAuditor.reasons.join(" "), /unknown agent "ghost"/);
+  assert.match(unknown.roles.find((role) => role.role === "test-writer").reasons.join(" "), /unknown agent "also-ghost"/);
+  assert.ok(unknown.blockers.some((blocker) => /^auditor \(presetAuditor\): .*unknown agent "ghost"/.test(blocker)));
+
+  const readerFallback = preflightPreset(config, "low", {}, { isAvailable: () => true });
+  assert.equal(readerFallback.roles.find((role) => role.role === "reader").agent, "gemini");
+  const noGemini = structuredClone(config);
+  noGemini.agents.gemini.enabled = false;
+  const fallback = preflightPreset(noGemini, "low", {}, { isAvailable: () => true });
+  assert.equal(fallback.ok, true, fallback.blockers.join("; "));
+  assert.equal(fallback.roles.find((role) => role.role === "reader").agent, "antigravity");
+  assert.ok(fallback.warnings.some((warning) => /Role reader: preferred agent is unavailable.*using "antigravity"/.test(warning)));
+  noGemini.agents.antigravity.enabled = false;
+  const noReader = preflightPreset(noGemini, "low", {}, { isAvailable: () => true });
+  assert.equal(noReader.ok, false);
+  const reader = noReader.roles.find((role) => role.role === "reader");
+  assert.equal(reader.available, false);
+  assert.match(reader.reasons.join(" "), /"gemini".*disabled/);
+  assert.match(reader.reasons.join(" "), /"antigravity".*disabled/);
+});
+
+test("preflightPreset surfaces missing CLI commands and availability callback failures", () => {
+  const config = preflightConfig();
+  const missing = preflightPreset(config, "medium", {}, { isAvailable: (command) => command !== "dsh" });
+  assert.equal(missing.ok, false);
+  for (const roleName of ["worker", "test-writer", "debloater"]) {
+    const role = missing.roles.find((entry) => entry.role === roleName);
+    assert.equal(role.available, false, roleName);
+    assert.match(role.reasons.join(" "), /command "dsh" for agent "deepseek" was not found on PATH/);
+  }
+  assert.ok(missing.blockers.some((blocker) => /^worker \(presetWorker\): .*command "dsh"/.test(blocker)));
+  assert.equal(missing.roles.find((entry) => entry.role === "auditor").available, true);
+
+  const throwing = preflightPreset(config, "low", {}, {
+    isAvailable: (command) => {
+      if (command === "dsh") throw new Error("boom");
+      return true;
+    },
+  });
+  assert.equal(throwing.ok, false);
+  assert.match(throwing.roles.find((role) => role.role === "worker").reasons.join(" "), /availability check failed for command "dsh"/);
+
+  const missingCommandField = structuredClone(config);
+  delete missingCommandField.agents.codex.command;
+  const noCommand = preflightPreset(missingCommandField, "low", {}, { isAvailable: () => true });
+  assert.equal(noCommand.ok, false);
+  assert.match(noCommand.roles.find((role) => role.role === "auditor").reasons.join(" "), /has no command configured/);
+});
+
+test("preflightPreset surfaces self-call conflicts and read-only restrictions", () => {
+  const config = preflightConfig();
+  const selfMedium = preflightPreset(config, "medium", {}, { caller: "deepseek", isAvailable: () => true });
+  assert.equal(selfMedium.ok, false);
+  for (const roleName of ["worker", "test-writer", "debloater"]) {
+    const role = selfMedium.roles.find((entry) => entry.role === roleName);
+    assert.equal(role.available, false, roleName);
+    assert.match(role.reasons.join(" "), /agent "deepseek" is the calling harness; self-calls are refused/);
+  }
+  assert.equal(selfMedium.roles.find((entry) => entry.role === "auditor").available, true);
+  assert.equal(preflightPreset(config, "medium", {}, { caller: "codex", isAvailable: () => true }).ok, false);
+  assert.equal(preflightPreset(config, "low", {}, { caller: "claude", isAvailable: () => true }).ok, true);
+
+  const selfHigh = preflightPreset(config, "high", {}, { caller: "claude", isAvailable: () => true });
+  assert.equal(selfHigh.ok, true, selfHigh.blockers.join("; "));
+  for (const role of ["orchestrator", "finalJudge"]) {
+    assert.ok(selfHigh.warnings.some((warning) => warning.startsWith(`Role ${role}:`) && /calling harness.*own session/.test(warning)), role);
+  }
+  // Work the caller cannot do itself still blocks.
+  const selfWorker = preflightPreset(config, "high", {}, { caller: "deepseek", isAvailable: () => true });
+  assert.ok(selfWorker.blockers.some((blocker) => blocker.startsWith("worker (")), selfWorker.blockers.join("; "));
+  const selfOwnedSlot = selfHigh.roles.find((role) => role.role === "billboardOpus");
+  assert.equal(selfOwnedSlot.available, true);
+  assert.ok(selfHigh.warnings.some((warning) => /billboardOpus.*calling harness.*submit.*manually/i.test(warning)));
+
+  // A billboard slot may use any allowed Gemini model, not only the configured default.
+  config.agents.gemini.model = "gemini-3.5-flash-lite";
+  const neonAs = (model) => preflightPreset(config, "high", { presetBillboardNeon: { agent: "gemini", model } }, { isAvailable: () => true });
+  assert.equal(neonAs("gemini-3.1-flash-lite").ok, true, neonAs("gemini-3.1-flash-lite").blockers.join("; "));
+  assert.match(neonAs("gemini-unlisted").blockers.join(" "), /not allowed for Gemini reader/);
+
+  const readOnlyContext = preflightPreset(config, "low", {}, { readOnly: true, isAvailable: () => true });
+  assert.equal(readOnlyContext.ok, true, readOnlyContext.blockers.join("; "));
+  assert.ok(readOnlyContext.warnings.some((warning) => warning === "Connection is read-only; role worker cannot edit files."));
+  assert.ok(readOnlyContext.warnings.some((warning) => warning === "Connection is read-only; role test-writer cannot edit files."));
+  assert.equal(readOnlyContext.roles.find((role) => role.role === "debloater").readOnly, true);
+
+  const noReadMode = structuredClone(config);
+  delete noReadMode.agents.codex.modeArgs.read;
+  const blocked = preflightPreset(noReadMode, "low", {}, { readOnly: true, isAvailable: () => true });
+  assert.equal(blocked.ok, false);
+  const auditor = blocked.roles.find((role) => role.role === "auditor");
+  assert.equal(auditor.available, false);
+  assert.match(auditor.reasons.join(" "), /agent "codex" has no read-only mode and role auditor runs read-only/);
+
+  // A read-only role is checked even on a normal (editing-capable) connection.
+  const blockedOnNormalConnection = preflightPreset(noReadMode, "low", {}, { isAvailable: () => true });
+  assert.equal(blockedOnNormalConnection.ok, false);
+  assert.match(
+    blockedOnNormalConnection.roles.find((role) => role.role === "auditor").reasons.join(" "),
+    /has no read-only mode and role auditor runs read-only/,
+  );
+  // The Gemini API reader cannot fill an editing role just because the connection can edit.
+  const apiWorker = preflightPreset(config, "low", {
+    presetWorker: { agent: "gemini", model: "gemini-3.5-flash-lite" },
+  }, { isAvailable: () => true });
+  assert.equal(apiWorker.ok, false);
+  assert.match(
+    apiWorker.roles.find((role) => role.role === "worker").reasons.join(" "),
+    /read-only \(Gemini API reader\) and cannot fill editing role "worker"/,
+  );
+});
+
+test("preflightPreset validates efforts and routes, and warns for saved routes and maxInFlight", () => {
+  const config = preflightConfig();
+  const badEffort = preflightPreset(config, "medium", {
+    presetWorker: { agent: "deepseek", alibaba: true, effort: "xhigh" },
+  }, { isAvailable: () => true });
+  assert.equal(badEffort.ok, false);
+  const worker = badEffort.roles.find((role) => role.role === "worker");
+  assert.equal(worker.available, false);
+  assert.match(worker.reasons.join(" "), /does not support effort "xhigh"; supported: low, medium, high, max/);
+  assert.equal(badEffort.roles.find((role) => role.role === "test-writer").available, false);
+  assert.equal(badEffort.roles.find((role) => role.role === "debloater").available, true);
+
+  const badAlibaba = preflightPreset(config, "low", {
+    presetTestWriter: { agent: "codex", alibaba: true },
+  }, { isAvailable: () => true });
+  assert.equal(badAlibaba.ok, false);
+  assert.match(
+    badAlibaba.roles.find((role) => role.role === "test-writer").reasons.join(" "),
+    /agent "codex" has no Alibaba route \(alibaba: true is unsupported\)/,
+  );
+
+  const badGeminiModel = preflightPreset(config, "low", {
+    presetDebloater: { agent: "gemini", model: "not-a-model" },
+  }, { isAvailable: () => true });
+  assert.equal(badGeminiModel.ok, false);
+  assert.match(
+    badGeminiModel.roles.find((role) => role.role === "debloater").reasons.join(" "),
+    /model "not-a-model" is not allowed for Gemini reader/,
+  );
+
+  const badModelOnly = preflightPreset(config, "low", {
+    presetWorker: { agent: "deepseek", model: "m" },
+  }, { isAvailable: () => true });
+  assert.equal(badModelOnly.ok, false);
+  assert.match(
+    badModelOnly.roles.find((role) => role.role === "worker").reasons.join(" "),
+    /takes a model only together with provider/,
+  );
+
+  const badSavedRoute = preflightPreset(config, "low", {
+    presetWorker: { agent: "codex", provider: "lab", model: "m" },
+  }, { isAvailable: () => true });
+  assert.equal(badSavedRoute.ok, false);
+  assert.match(
+    badSavedRoute.roles.find((role) => role.role === "worker").reasons.join(" "),
+    /does not support saved provider\/model routes/,
+  );
+
+  const savedRoute = preflightPreset(config, "low", {
+    presetWorker: { agent: "deepseek", provider: "lab", model: "m", profile: "headless", effort: "high" },
+  }, { isAvailable: () => true });
+  assert.equal(savedRoute.ok, true, savedRoute.blockers.join("; "));
+  assert.ok(savedRoute.warnings.some((warning) => /Saved DSH route lab\/m/.test(warning)));
+
+  const small = { ...preflightConfig(), maxInFlight: 2 };
+  const capacity = preflightPreset(small, "high", {}, { isAvailable: () => true });
+  assert.equal(capacity.ok, true, capacity.blockers.join("; "));
+  assert.ok(capacity.warnings.some((warning) => /Worker capacity is 6, but hub maxInFlight is 2/.test(warning)));
+
+  // Fixed-model billboard shortcuts (GLM/Qwen) are not passed a model flag by askBlindBillboard.
+  const shipped = preflightPreset(loadConfig(), "high", {}, { isAvailable: () => true });
+  assert.equal(shipped.ok, true, shipped.blockers.join("; "));
+  assert.equal(shipped.roles.find((role) => role.role === "billboardGlm").available, true);
+  assert.equal(shipped.roles.find((role) => role.role === "billboardQwen").available, true);
+
+  const contradictory = preflightPreset(config, "low", {
+    presetWorker: { agent: "deepseek", alibaba: false, provider: "lab", model: "m" },
+  }, { isAvailable: () => true });
+  assert.ok(contradictory.warnings.some((warning) => /Ignored invalid override presetWorker/.test(warning)));
+});
+
+test("preflightPreset handles invalid presets and overrides, object form, and never mutates config", () => {
+  const config = preflightConfig();
+  const none = preflightPreset(config, "none", {}, { isAvailable: () => true });
+  assert.deepEqual(none, {
+    ok: false,
+    preset: null,
+    workerLimit: 0,
+    roles: [],
+    warnings: [],
+    blockers: ["No preset selected; choose low, medium, or high."],
+  });
+  const invalid = preflightPreset(config, "ultra", {}, { isAvailable: () => true });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.preset, null);
+  assert.equal(invalid.workerLimit, 0);
+  assert.deepEqual(invalid.roles, []);
+  assert.match(invalid.blockers[0], /Unknown preset "ultra"\. Choose low, medium, or high\./);
+
+  const invalidOverride = preflightPreset(config, "low", {
+    presetTestWriter: { agent: "BAD" },
+  }, { isAvailable: () => true });
+  assert.equal(invalidOverride.ok, true, invalidOverride.blockers.join("; "));
+  assert.ok(invalidOverride.warnings.some((warning) => /Ignored invalid override presetTestWriter for role testWriter/.test(warning)));
+  assert.equal(invalidOverride.roles.find((role) => role.role === "test-writer").agent, "deepseek");
+
+  const snapshot = structuredClone(config);
+  const objectForm = preflightPreset({
+    config,
+    preset: "low",
+    overrides: { presetWorker: { agent: "codex", model: "m", effort: "high" } },
+    caller: "claude",
+    isAvailable: () => true,
+  });
+  assert.equal(objectForm.ok, true, objectForm.blockers.join("; "));
+  assert.equal(objectForm.preset, "low");
+  assert.equal(objectForm.workerLimit, 2);
+  assert.equal(objectForm.roles.find((role) => role.role === "worker").agent, "codex");
+  assert.equal(objectForm.roles.find((role) => role.role === "test-writer").agent, "codex");
+  assert.deepEqual(config, snapshot);
+  assert.equal(preflightPreset(null, "low", {}, { isAvailable: () => true }).ok, false);
 });

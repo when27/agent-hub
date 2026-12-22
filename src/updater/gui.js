@@ -8,7 +8,11 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { read, atomic } from "./transaction.js";
 import { listClients, validateClientIds } from "./clients.js";
-import { packageMarker } from "./source.js";
+import { packageMarker, installedVersion } from "./source.js";
+import { isRuntimeMode } from "../runtime-mode.js";
+import { runtimeModeStatus } from "./runtime-status.js";
+import { startManagerPresence } from "./presence.js";
+import { appStatus, autoLaunchOn } from "./app.js";
 
 const GUI_RUN_TIMEOUT_MS = 40 * 60 * 1000;
 const STEP_NAMES = {
@@ -22,6 +26,10 @@ const STEP_NAMES = {
   uninstall: "Removing integrations",
   notifications: "Saving notification preference",
   clients: "Checking agent clients",
+  variant: "Saving runtime variant",
+  terminal: "Opening terminal",
+  autolaunch: "Saving automatic opening",
+  app: "Changing the Start menu entry",
 };
 
 function runFresh(options) {
@@ -72,30 +80,38 @@ function doctorHint(options = {}) {
     : "agent-hub doctor";
 }
 
+/** What runs now, for the progress line: its step and how long it has run. Null when nothing runs. */
+function currentProgress(progress) {
+  return progress ? { step: progress.step, elapsedMs: Math.max(0, Date.now() - progress.started) } : null;
+}
+
 async function buildStatus(options = {}, progress = null) {
   const baseRoot = options.root ?? root;
   const dir = managerHome(options.home);
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const stateBase = resolve(
+    options.stateBase ||
+      (typeof env.AGENT_HUB_STATE_DIR === "string" && env.AGENT_HUB_STATE_DIR.trim()
+        ? env.AGENT_HUB_STATE_DIR
+        : baseRoot),
+  );
   let firstRun = true;
+  let savedState = {};
   try {
     const text = read(join(dir, "state.json"));
     if (text !== null) {
-      const state = JSON.parse(text);
-      firstRun = Boolean(state?.uninstalled);
+      savedState = JSON.parse(text);
+      firstRun = Boolean(savedState?.uninstalled);
     }
   } catch {
     firstRun = true;
+    savedState = {};
   }
   const marker = packageMarker(baseRoot);
   const packaged = marker !== null;
-  let version = typeof marker?.version === "string" && marker.version ? marker.version : "";
-  if (!version) {
-    try {
-      const pkg = JSON.parse(readFileSync(join(baseRoot, "package.json"), "utf8"));
-      version = typeof pkg.version === "string" && pkg.version ? pkg.version : "unknown";
-    } catch {
-      version = "unknown";
-    }
-  }
+  const version = installedVersion(baseRoot);
   let notifications = false;
   try {
     notifications = read(join(dir, "notifications")) === "on";
@@ -108,16 +124,25 @@ async function buildStatus(options = {}, progress = null) {
     platform: options.platform,
     commandExists: options.commandExists,
   });
+  const runtimeMode = runtimeModeStatus({ baseRoot, stateBase, env, platform, arch });
+  const projectsDir =
+    typeof savedState?.projectsDir === "string" && savedState.projectsDir
+      ? savedState.projectsDir
+      : typeof env.AGENT_HUB_PROJECTS_DIR === "string" && env.AGENT_HUB_PROJECTS_DIR
+        ? env.AGENT_HUB_PROJECTS_DIR
+        : undefined;
   return {
     notifications,
     firstRun,
     packaged,
     version,
-    platform: options.platform ?? process.platform,
+    platform,
+    projectsDir,
+    autoLaunch: autoLaunchOn(dir),
+    app: appStatus({ home: options.home, root: baseRoot, platform }),
+    runtimeMode,
     clients,
-    progress: progress
-      ? { step: progress.step, elapsedMs: Math.max(0, Date.now() - progress.started) }
-      : null,
+    progress: currentProgress(progress),
   };
 }
 
@@ -146,6 +171,11 @@ export async function launch(open = true, run = runFresh, print = true, options 
       return reply(200, page);
     }
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/raise" && req.method === "POST" && options.raise &&
+        sameToken(req.headers.authorization, "Bearer " + options.raise.key)) {
+      options.raise.run();
+      return reply(200, '{"raised":true}');
+    }
     if (
       req.method !== "POST" ||
       req.url !== "/run" ||
@@ -175,7 +205,12 @@ export async function launch(open = true, run = runFresh, print = true, options 
     }
     if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400);
     const { action, setting, dryRun, local, embeddings, clients, projectsDir, confirmed } = body;
+    // "progress" is the cheap question asked every 1.5 s while an action runs; "status" reads everything.
+    if (action === "progress") return reply(200, JSON.stringify({ progress: currentProgress(progress) }));
     if (!actions.includes(action) && action !== "status" && action !== "setup") return reply(400);
+    if (action === "variant" && !isRuntimeMode(setting)) {
+      return reply(400, JSON.stringify({ error: "Choose Auto, JavaScript or Rust for the runtime variant." }));
+    }
     if (action === "status") {
       try {
         return reply(200, JSON.stringify(await buildStatus(options, progress)));
@@ -193,6 +228,8 @@ export async function launch(open = true, run = runFresh, print = true, options 
         projects = validateProjectsFolder(projectsDir);
       } else if (action === "clients" && clients !== undefined) {
         selectedIds = await validateClientIds(clients);
+      } else if (action === "terminal") {
+        projects = validateProjectsFolder(projectsDir);
       }
     } catch (error) {
       const message = typeof error?.message === "string" &&
@@ -204,7 +241,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
     if (busy) return reply(409);
     busy = true;
     try {
-      timer.refresh();
+      timer?.refresh();
       if (action === "setup") {
         const events = [];
         let failure = null;
@@ -256,6 +293,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
         embeddings: embeddings === true,
       };
       if (action === "clients" && selectedIds !== undefined) payload.clientIds = selectedIds;
+      if (action === "terminal" && projects !== undefined) payload.projectsDir = projects;
       if (action === "cleanup" && confirmed === true) {
         if (typeof body.planId !== "string" || !/^[a-f0-9]{64}$/.test(body.planId)) return reply(400);
         payload.confirmed = true;
@@ -277,8 +315,20 @@ export async function launch(open = true, run = runFresh, print = true, options 
   });
   await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
   origin = "http://127.0.0.1:" + server.address().port;
+  const explicitHome = options.home !== undefined && options.home !== null && options.home !== "";
+  // Tests without an explicit home must not touch a real manager state directory.
+  const presence =
+    explicitHome || !process.env.NODE_TEST_CONTEXT
+      ? startManagerPresence({
+          home: options.home,
+          version: installedVersion(options.root ?? root),
+          intervalMs: options.heartbeatIntervalMs,
+        })
+      : null;
+  if (presence) server.once("close", () => presence.close());
   const url = origin + "/#" + key;
-  timer = setTimeout(function idle() {
+  // A browser tab cannot tell when it closes; the app window can, and keeps its server until then.
+  if (!options.keepOpen) timer = setTimeout(function idle() {
     if (busy) timer.refresh();
     else server.close();
   }, 900000);

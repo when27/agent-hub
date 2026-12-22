@@ -1,7 +1,9 @@
-//! The 18 settings of `src/harness-hub/settings.js` and the checks of `normalizeRoleOverride`.
+//! The 21 settings of `src/harness-hub/settings.js` and the checks of `normalizeRoleOverride`.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
+
+use crate::messages::ProcessSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -32,6 +34,91 @@ pub enum ShowMode {
     Task,
     Active,
     All,
+}
+
+/// Which kinds of AI processes the canvas source tabs show. Always at least one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CanvasSources {
+    bits: u8,
+}
+
+/// Each choice with its setting id: `"all"` or the sources joined with `"+"` in mcp, foreign,
+/// unknown order.
+const CANVAS_SOURCE_IDS: [(u8, &str); 7] = [
+    (0b111, "all"),
+    (0b001, "mcp"),
+    (0b010, "foreign"),
+    (0b100, "unknown"),
+    (0b011, "mcp+foreign"),
+    (0b101, "mcp+unknown"),
+    (0b110, "foreign+unknown"),
+];
+
+impl CanvasSources {
+    pub const ALL: Self = Self { bits: 0b111 };
+
+    pub fn from_id(value: &str) -> Option<Self> {
+        CANVAS_SOURCE_IDS
+            .iter()
+            .find(|(_, id)| *id == value)
+            .map(|&(bits, _)| Self { bits })
+    }
+
+    pub fn id(self) -> &'static str {
+        CANVAS_SOURCE_IDS
+            .iter()
+            .find(|(bits, _)| *bits == self.bits)
+            .map_or("all", |&(_, id)| id)
+    }
+
+    pub fn contains(self, source: ProcessSource) -> bool {
+        self.bits & source_bit(source) != 0
+    }
+
+    pub fn is_all(self) -> bool {
+        self.bits == Self::ALL.bits
+    }
+
+    /// `nextCanvasSources`. `source` is `None` for the All tab.
+    pub fn next(self, source: Option<ProcessSource>, add: bool) -> Self {
+        let Some(source) = source else {
+            return Self::ALL;
+        };
+        let bit = source_bit(source);
+        let only_this = self.bits == bit;
+        let bits = match (add, only_this) {
+            // A plain click on the only chosen tab goes back to All.
+            (false, true) => Self::ALL.bits,
+            (false, false) => bit,
+            // The last chosen tab stays chosen.
+            (true, true) => bit,
+            (true, false) => self.bits ^ bit,
+        };
+        Self { bits }
+    }
+}
+
+impl Default for CanvasSources {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl Serialize for CanvasSources {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.id())
+    }
+}
+
+fn source_bit(source: ProcessSource) -> u8 {
+    match source {
+        ProcessSource::Mcp => 0b001,
+        ProcessSource::Foreign => 0b010,
+        ProcessSource::Unknown => 0b100,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -138,7 +225,8 @@ impl RoleOverride {
             Some(_) => return Err(InvalidOverride),
         };
 
-        if alibaba == Some(true) && (provider.is_some() || model.is_some() || profile.is_some()) {
+        // Any explicit alibaba flag (true or false) cannot be mixed with a saved/dynamic selector.
+        if alibaba.is_some() && (provider.is_some() || model.is_some() || profile.is_some()) {
             return Err(InvalidOverride);
         }
         if provider.is_some() && model.is_none() {
@@ -196,7 +284,7 @@ impl RoleOverride {
     }
 }
 
-/// The ten role override settings, in the order of `ROLE_OVERRIDE_SETTINGS`.
+/// The twelve role override settings, in the order of `ROLE_OVERRIDE_SETTINGS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RoleKey {
     Worker,
@@ -209,10 +297,12 @@ pub enum RoleKey {
     BillboardQwen,
     BillboardOpus,
     BillboardNeon,
+    TestWriter,
+    Debloater,
 }
 
 impl RoleKey {
-    pub const ALL: [RoleKey; 10] = [
+    pub const ALL: [RoleKey; 12] = [
         Self::Worker,
         Self::Reader,
         Self::Auditor,
@@ -223,6 +313,8 @@ impl RoleKey {
         Self::BillboardQwen,
         Self::BillboardOpus,
         Self::BillboardNeon,
+        Self::TestWriter,
+        Self::Debloater,
     ];
 
     /// The name in the settings JSON, e.g. "presetWorker".
@@ -238,6 +330,8 @@ impl RoleKey {
             Self::BillboardQwen => "presetBillboardQwen",
             Self::BillboardOpus => "presetBillboardOpus",
             Self::BillboardNeon => "presetBillboardNeon",
+            Self::TestWriter => "presetTestWriter",
+            Self::Debloater => "presetDebloater",
         }
     }
 }
@@ -249,6 +343,7 @@ pub struct HubSettings {
     pub reopen: ReopenMode,
     pub theme: Theme,
     pub show: ShowMode,
+    pub canvas_sources: CanvasSources,
     pub close_with_harnesses: bool,
     pub always_on_top: bool,
     pub minimap: bool,
@@ -263,6 +358,8 @@ pub struct HubSettings {
     pub preset_billboard_qwen: Option<RoleOverride>,
     pub preset_billboard_opus: Option<RoleOverride>,
     pub preset_billboard_neon: Option<RoleOverride>,
+    pub preset_test_writer: Option<RoleOverride>,
+    pub preset_debloater: Option<RoleOverride>,
 }
 
 impl Default for HubSettings {
@@ -272,6 +369,7 @@ impl Default for HubSettings {
             reopen: ReopenMode::NewChat,
             theme: Theme::System,
             show: ShowMode::Task,
+            canvas_sources: CanvasSources::ALL,
             close_with_harnesses: true,
             always_on_top: false,
             minimap: true,
@@ -286,6 +384,8 @@ impl Default for HubSettings {
             preset_billboard_qwen: None,
             preset_billboard_opus: None,
             preset_billboard_neon: None,
+            preset_test_writer: None,
+            preset_debloater: None,
         }
     }
 }
@@ -324,6 +424,13 @@ impl HubSettings {
             && self.show != next
         {
             self.show = next;
+            changed = true;
+        }
+        if let Some(value) = incoming.get("canvasSources")
+            && let Some(next) = value.as_str().and_then(CanvasSources::from_id)
+            && self.canvas_sources != next
+        {
+            self.canvas_sources = next;
             changed = true;
         }
         if let Some(value) = incoming.get("closeWithHarnesses")
@@ -396,6 +503,12 @@ impl HubSettings {
         if let Some(value) = incoming.get("presetBillboardNeon") {
             merge_role_override(&mut self.preset_billboard_neon, value, &mut changed);
         }
+        if let Some(value) = incoming.get("presetTestWriter") {
+            merge_role_override(&mut self.preset_test_writer, value, &mut changed);
+        }
+        if let Some(value) = incoming.get("presetDebloater") {
+            merge_role_override(&mut self.preset_debloater, value, &mut changed);
+        }
 
         changed
     }
@@ -412,6 +525,8 @@ impl HubSettings {
             RoleKey::BillboardQwen => self.preset_billboard_qwen.as_ref(),
             RoleKey::BillboardOpus => self.preset_billboard_opus.as_ref(),
             RoleKey::BillboardNeon => self.preset_billboard_neon.as_ref(),
+            RoleKey::TestWriter => self.preset_test_writer.as_ref(),
+            RoleKey::Debloater => self.preset_debloater.as_ref(),
         }
     }
 }
@@ -516,7 +631,7 @@ fn has_js_whitespace(text: &str) -> bool {
 }
 
 /// `ROLE_CONTROL_PATTERN`: C0 and C1 controls plus the two Unicode line separators.
-fn is_role_control(character: char) -> bool {
+pub(crate) fn is_role_control(character: char) -> bool {
     matches!(
         character,
         '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}' | '\u{2028}' | '\u{2029}'

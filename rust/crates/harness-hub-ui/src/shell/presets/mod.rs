@@ -1,4 +1,4 @@
-//! The Presets & Pipeline page: preset cards, the ten role model overrides, the selected preset
+//! The Presets & Pipeline page: preset cards, the twelve role model overrides, the selected preset
 //! roster, and the High pipeline run board, ported from `renderPresetsView` in `page/views.js`.
 
 use crate::theme::Palette;
@@ -8,8 +8,8 @@ use eframe::egui::{
 };
 use hub_protocol::{
     HubSettings, PresetId, Profile, RoleKey, RoleOverride, RosterRow, StageState, operation_preset,
-    pipeline_run_key, preset_default_role_label, resolve_billboard_slot_labels,
-    resolve_pipeline_stages, resolve_preset_roster,
+    pipeline_run_key, preset_role_label, resolve_billboard_slot_labels, resolve_pipeline_stages,
+    resolve_preset_roster,
 };
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,24 +25,29 @@ const TOP_CORNERS: CornerRadius = CornerRadius {
 const CORE_ROLE_KEYS: [RoleKey; 3] = [RoleKey::Worker, RoleKey::Reader, RoleKey::Auditor];
 const PIPELINE_ROLE_KEYS: [RoleKey; 3] =
     [RoleKey::Architect, RoleKey::Orchestrator, RoleKey::Compiler];
+const SPECIALIST_ROLE_KEYS: [RoleKey; 2] = [RoleKey::TestWriter, RoleKey::Debloater];
 const BILLBOARD_ROLE_KEYS: [RoleKey; 4] = [
     RoleKey::BillboardGlm,
     RoleKey::BillboardQwen,
     RoleKey::BillboardOpus,
     RoleKey::BillboardNeon,
 ];
-const EXTENDED_ROLE_KEYS: [RoleKey; 7] = [
+const EXTENDED_ROLE_KEYS: [RoleKey; 9] = [
     RoleKey::Architect,
     RoleKey::Orchestrator,
     RoleKey::Compiler,
+    RoleKey::TestWriter,
+    RoleKey::Debloater,
     RoleKey::BillboardGlm,
     RoleKey::BillboardQwen,
     RoleKey::BillboardOpus,
     RoleKey::BillboardNeon,
 ];
-const EXTRA_CARD_ROLE_KEYS: [RoleKey; 6] = [
+const EXTRA_CARD_ROLE_KEYS: [RoleKey; 8] = [
     RoleKey::Architect,
     RoleKey::Orchestrator,
+    RoleKey::TestWriter,
+    RoleKey::Debloater,
     RoleKey::BillboardGlm,
     RoleKey::BillboardQwen,
     RoleKey::BillboardOpus,
@@ -346,7 +351,7 @@ fn card_pills(
 ) {
     if def.workers > 0 {
         let worker_count = format!(
-            "{} worker{}",
+            "Up to {} worker{} as needed",
             def.workers,
             if def.workers == 1 { "" } else { "s" }
         );
@@ -486,12 +491,12 @@ struct RoleMeta {
     pool: RolePool,
 }
 
-const ROLE_META: [RoleMeta; 10] = [
+const ROLE_META: [RoleMeta; 12] = [
     RoleMeta {
         key: RoleKey::Worker,
         role: "worker",
         label: "Preferred Worker (Implementor)",
-        desc: "Model used for Implementor workers in the Low, Medium, and High presets.",
+        desc: "Model used for Implementor workers (up to 2 in Low, up to 6 in Medium and High) as needed.",
         pool: RolePool::Workers,
     },
     RoleMeta {
@@ -528,6 +533,20 @@ const ROLE_META: [RoleMeta; 10] = [
         label: "Compiler / Gate",
         desc: "Verifies worker reports against combined.diff in the High preset.",
         pool: RolePool::Auditors,
+    },
+    RoleMeta {
+        key: RoleKey::TestWriter,
+        role: "test-writer",
+        label: "Test Writer",
+        desc: "Writes focused regression tests and coverage for auditor findings or requested scope.",
+        pool: RolePool::Workers,
+    },
+    RoleMeta {
+        key: RoleKey::Debloater,
+        role: "debloater",
+        label: "Debloater",
+        desc: "Simplifies dead code, duplication, and redundant branches while preserving behavior. Runs read-only unless the caller grants edits.",
+        pool: RolePool::Workers,
     },
     RoleMeta {
         key: RoleKey::BillboardGlm,
@@ -757,16 +776,35 @@ fn show_extended_roles(
                         ui.add_space(4.0);
                         ui.separator();
                         ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("Blind Billboard Slots (High Preset)".to_uppercase())
-                                    .size(11.0)
-                                    .strong()
-                                    .color(palette.fg_faint),
-                            )
-                            .wrap()
-                            .selectable(false),
+                        model_pref_subhead(
+                            ui,
+                            palette,
+                            "Specialist Roles (Test Writer & Debloater)",
                         );
+
+                        let mut first_specialist = true;
+                        for key in SPECIALIST_ROLE_KEYS {
+                            if !first_specialist {
+                                model_pref_separator(ui);
+                            }
+                            first_specialist = false;
+                            role_model_row(
+                                ui,
+                                palette,
+                                role_meta(key),
+                                settings,
+                                active_preset,
+                                catalog,
+                                loading_models,
+                                models_has_error,
+                                action,
+                            );
+                        }
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        model_pref_subhead(ui, palette, "Blind Billboard Slots (High Preset)");
 
                         let mut first_billboard = true;
                         for key in BILLBOARD_ROLE_KEYS {
@@ -802,6 +840,19 @@ fn model_pref_separator(ui: &mut egui::Ui) {
     ui.add_space(8.0);
 }
 
+fn model_pref_subhead(ui: &mut egui::Ui, palette: &Palette, text: &str) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text.to_uppercase())
+                .size(11.0)
+                .strong()
+                .color(palette.fg_faint),
+        )
+        .wrap()
+        .selectable(false),
+    );
+}
+
 fn role_model_row(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -818,7 +869,7 @@ fn role_model_row(
         RolePool::Workers => (&catalog.workers, &catalog.worker_groups),
         RolePool::Auditors => (&catalog.auditors, &catalog.auditor_groups),
     };
-    let default_model_label = preset_default_role_label(active_preset, meta.key);
+    let default_model_label = preset_role_label(active_preset, meta.key, settings);
     let width = ui.available_width();
 
     if width >= 760.0 {
@@ -846,7 +897,7 @@ fn role_model_row(
                         saved.as_ref(),
                         options,
                         groups,
-                        default_model_label,
+                        &default_model_label,
                         loading_models,
                         models_has_error,
                         controls_width,
@@ -866,7 +917,7 @@ fn role_model_row(
             saved.as_ref(),
             options,
             groups,
-            default_model_label,
+            &default_model_label,
             loading_models,
             models_has_error,
             controls_width,
@@ -958,7 +1009,6 @@ fn role_controls(
     } else {
         available_width.clamp(120.0, 420.0)
     };
-
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
 
@@ -1604,7 +1654,7 @@ fn roster_table(
     let available = ui.available_width();
     let role_width = 150.0;
     let model_width = 270.0;
-    let count_width = 54.0;
+    let count_width = 64.0;
     let gap = 10.0;
     let notes_width = (available - role_width - model_width - count_width - gap * 4.0).max(240.0);
     let total_width = role_width + model_width + count_width + notes_width + gap * 4.0;
@@ -1621,7 +1671,7 @@ fn roster_table(
                 .show(ui, |ui| {
                     table_header(ui, palette, "Role", role_width);
                     table_header(ui, palette, "Model", model_width);
-                    table_header(ui, palette, "Count", count_width);
+                    table_header(ui, palette, "Capacity", count_width);
                     table_header(ui, palette, "Notes", notes_width);
                     ui.end_row();
 
@@ -1655,9 +1705,16 @@ fn roster_table(
                             ui.add(egui::Label::new(rich).wrap().selectable(true));
                         });
                         table_cell(ui, count_width, |ui| {
+                            let variable_capacity =
+                                matches!(row.role, "Implementor" | "Implementation");
+                            let count_text = if variable_capacity {
+                                format!("Up to {}", row.count)
+                            } else {
+                                row.count.to_string()
+                            };
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(row.count.to_string())
+                                    RichText::new(count_text)
                                         .monospace()
                                         .size(11.0)
                                         .color(palette.fg),
@@ -1690,7 +1747,7 @@ const WORKSPACE_TREE: &str = "temporary/
     ├── worker_01/
     │   ├── report.md
     │   └── scratch/
-    ├── worker_02/ ... worker_06/
+    ├── worker_02/ ... worker_06/  (up to 6 workers as needed)
     ├── compiled_brief.md
     ├── combined.diff
     └── billboard/
@@ -2210,7 +2267,7 @@ fn render_locks(ui: &mut egui::Ui, palette: &Palette, run_id: &str, locks: &[Fol
                             if strong {
                                 rich = rich.strong();
                             }
-                            badge_with_rich(ui, rich, fill, stroke);
+                            badge_with_rich(ui, rich, fill, stroke, TextWrapMode::Extend);
                         });
                         ui.end_row();
                     }
@@ -3043,7 +3100,7 @@ fn render_pipeline_explainer(ui: &mut egui::Ui, palette: &Palette) {
     note(
         ui,
         palette,
-        "No pipeline runs yet. High runs use one branch and a temporary workspace under temporary/run_01/ with a blind billboard and an Opus judge.",
+        "No pipeline runs yet. High runs use one branch and a temporary workspace under temporary/run_01/ with up to 6 workers as needed, a blind billboard and an Opus judge.",
     );
     ui.add_space(4.0);
     pipeline_subtitle(ui, palette, "temporary/run_01/ Workspace Layout");
@@ -3266,7 +3323,8 @@ fn pill(ui: &mut egui::Ui, palette: &Palette, text: &str, kind: PillKind) {
     if strong {
         rich = rich.strong();
     }
-    badge_with_rich(ui, rich, fill, stroke);
+    // Card pills may wrap inside narrow cards, as `.preset-pill` does in the page.
+    badge_with_rich(ui, rich, fill, stroke, TextWrapMode::Wrap);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3282,10 +3340,16 @@ fn badge(
     if strong {
         rich = rich.strong();
     }
-    badge_with_rich(ui, rich, fill, stroke);
+    badge_with_rich(ui, rich, fill, stroke, TextWrapMode::Extend);
 }
 
-fn badge_with_rich(ui: &mut egui::Ui, rich: RichText, fill: Color32, stroke: Color32) {
+fn badge_with_rich(
+    ui: &mut egui::Ui,
+    rich: RichText,
+    fill: Color32,
+    stroke: Color32,
+    wrap_mode: TextWrapMode,
+) {
     let frame = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
@@ -3293,7 +3357,7 @@ fn badge_with_rich(ui: &mut egui::Ui, rich: RichText, fill: Color32, stroke: Col
         .inner_margin(Margin::symmetric(6, 2));
     egui::WidgetAtom::new(rich)
         .frame(frame)
-        .wrap_mode(TextWrapMode::Extend)
+        .wrap_mode(wrap_mode)
         .selectable(false)
         .show(ui);
 }

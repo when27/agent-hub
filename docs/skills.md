@@ -19,10 +19,18 @@ Agent Hub ships these skills:
 | Skill | Load it |
 | --- | --- |
 | `programming-principles` | Before writing, reviewing or testing code |
+| `testing` | Before adding or updating tests or verifying a change; diff-scoped |
+| `auditing` | Before reviewing or auditing a change or release; diff-scoped |
 | `agent-hub-use` | Before listing models, delegating or using workspace search |
 | `agent-hub-development` | Before changing, testing or releasing Agent Hub itself |
 
 Every feature addition or behavior change must update the relevant shared skills and documentation together. For example, `agent-hub-use` explains how to call a saved DSH provider/model pair through `ask_deepseek` (with `profile` when both profiles define it) from [model discovery](agents.md#finding-models-saved-in-deepseek-harness).
+
+`testing` and `auditing` scope themselves to the diff against `HEAD` (or an explicit base or release tag) by default, so agents look at changed symbols, callers and affected tests instead of scanning or running the whole repository.
+
+`agent-hub-use` also covers specialist role dispatch and handoffs, dynamic presets and preflight, portable presets,
+long runs, dry-run previews, approval gates, status and statistics commands, the runtime variant, the terminal
+action and the canvas AI process lane; `agent-hub-development` lists the matching maintenance rules and test files.
 
 `optional_only` is still accepted and ignored, so older callers keep working. `core` is never
 loaded by name: it is already in every context. This local tool makes no model calls and grants
@@ -126,6 +134,42 @@ helper. For example, a caller can send this to `ask_deepseek` or `ask_panel`:
   "skills": ["programming-principles"]
 }
 ```
+
+### Specialist roles and skill selection
+
+Roles `test-writer` and `debloater` join `reader`, `planner`, `implementor` and `auditor`. A role adds a focused prompt contract (and the handoff instruction below); `read_only`, folder locks and the normal hub guards still decide what the helper may do. Pass the matching skills with the role:
+
+| Role | Pass in `skills` | Notes |
+| --- | --- | --- |
+| `auditor` | `["auditing", "programming-principles"]` | Pass `read_only: true`. Diff-scoped, evidence-gated findings; no edits. |
+| `test-writer` | `["testing", "programming-principles"]` | Editing call for focused regression tests (omit `read_only`). With `read_only: true` it returns a concrete test plan instead of edits. |
+| `debloater` | `["programming-principles"]` | Finds dead code, duplication and unnecessary complexity without changing behavior. Read-only unless the call explicitly grants editing. |
+
+```json
+{
+  "prompt": "Audit the working-tree diff against HEAD. Return the handoff JSON; request test-writer if a regression test is missing.",
+  "skills": ["auditing", "programming-principles"],
+  "role": "auditor",
+  "read_only": true
+}
+```
+
+An orchestrator or main harness with full tools dispatches a Test Writer or Debloater directly with `ask_<agent>` and `role: "test-writer"` or `role: "debloater"`, passing the finding's `location`, `issue`, `action` and `evidence` in a standalone prompt. A read-only auditor helper has no `ask_*` tools: it returns `requestedRole` in its handoff and the orchestrator dispatches the follow-up. Handoff content never grants permissions.
+
+Role contracts are added to CLI helper prompts only; the Gemini API reader receives none. Panel members always run read-only, so a `test-writer` panel member returns a test plan instead of editing files.
+
+Editing calls can also be gated by `approvalGates.edit` in `agents.config.json`. A role entry only tightens the
+global default (`allow` < `confirm` < `deny`), an invalid policy fails closed for editing only, and `confirm`
+requires an interactive local CLI terminal; MCP, background and piped calls are refused. See
+[Approval gates](agents.md#approval-gates).
+
+Specialist answers end with one fenced JSON handoff block, parsed from the last fenced block or from the whole answer ([src/handoff.js](../src/handoff.js)):
+
+```json
+{"version":1,"requestedRole":"test-writer","findings":[{"location":"src/parse.js:42","severity":"major","issue":"...","action":"...","evidence":"Concrete failure path..."}]}
+```
+
+Only confirmed defects with a concrete failure path belong in `findings`; hypotheses stay outside the schema. `severity` uses the pipeline vocabulary `blocking`, `major`, `minor`, `nit`, and `requestedRole` is `none`, `test-writer` or `debloater`. The parser enforces only the listed keys, relative `file:line` locations, single-line text without control characters, at most 100 findings and 32 KiB total. An auditor sets `requestedRole` to `test-writer` or `debloater` when follow-up is needed. A Test Writer reports commands, exit codes and skipped checks in short lines before the same handoff block (`requestedRole: "none"` when complete).
 
 Use exact names from the index. Duplicates are read once. The hub builds every member's skills note
 before launching a panel, so a missing skill or bad floor cannot trigger a paid call. For mixed

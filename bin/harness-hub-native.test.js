@@ -302,7 +302,7 @@ test("browser renderer, AGENT_HUB_NATIVE=0 and a missing override skip the nativ
     ["AGENT_HUB_NATIVE=0", "auto", () => ({ AGENT_HUB_NATIVE: "0" })],
     ["missing native override", "auto", (fx) => ({ AGENT_HUB_NATIVE_UI: join(fx.root, "missing-native") })],
   ]) {
-    const fx = setup(t, { renderer });
+    const fx = setup(t, { renderer, native: label !== "renderer browser" });
     const id = randomUUID();
     const bin = fx.spawnBin(id, extraEnv(fx));
     await waitFor(() => existsSync(fx.argsFile) && existsSync(fx.browserPidFile), 10000, `${label} browser`);

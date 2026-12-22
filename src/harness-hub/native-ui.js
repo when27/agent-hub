@@ -9,6 +9,7 @@ import {
   isInstalledNativeFile,
   nativeUiFilename,
 } from "../native-files.js";
+import { effectiveRuntimeMode } from "../runtime-mode.js";
 import { killTree } from "../workers.js";
 
 const SUPPORTED_PLATFORMS = new Set(NATIVE_TARGETS.map((target) => target.split("-")[0]));
@@ -16,6 +17,12 @@ const RENDERERS = new Set(["auto", "native", "browser"]);
 const VERSION_PATTERN = /^\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?$/;
 /** The window's exit code when it could not show anything, for example without a usable graphics device. */
 export const NATIVE_UI_CANNOT_START = 3;
+
+function uiOverride(env) {
+  return typeof env?.AGENT_HUB_NATIVE_UI === "string" && env.AGENT_HUB_NATIVE_UI.trim()
+    ? env.AGENT_HUB_NATIVE_UI.trim()
+    : "";
+}
 
 function isRunnable(path, platform = process.platform) {
   try {
@@ -49,9 +56,15 @@ export function findNativeUi({
   hubRoot = HUB_ROOT,
   version = hubVersion(hubRoot),
   exists,
+  mode,
+  stateDir,
 } = {}) {
   if (String(env?.AGENT_HUB_NATIVE ?? "") === "0") return undefined;
-  const override = typeof env?.AGENT_HUB_NATIVE_UI === "string" && env.AGENT_HUB_NATIVE_UI.trim();
+  const override = uiOverride(env);
+  const selectedMode = override ? "override" : effectiveRuntimeMode({ mode, env, hubRoot, stateDir });
+  // An explicit window path is a developer override and still wins for this component.
+  // Saved mode "js" otherwise forces the browser window.
+  if (selectedMode === "js" && !override) return undefined;
   exists ??= (path) =>
     isRunnable(path, platform) && (override || isInstalledNativeFile(hubRoot, version, nativeUiFilename(platform)));
   if (env?.NODE_TEST_CONTEXT && !override) return undefined;
@@ -72,10 +85,23 @@ export function chooseNativeUi({
   hubRoot = HUB_ROOT,
   version,
   exists,
+  mode,
+  stateDir,
 } = {}) {
+  if (String(env?.AGENT_HUB_NATIVE ?? "") === "0") return undefined;
+  const override = uiOverride(env);
+  const selectedMode = override ? "override" : effectiveRuntimeMode({ mode, env, hubRoot, stateDir });
+  if (selectedMode === "js") {
+    return override
+      ? findNativeUi({ platform, env, hubRoot, version, exists, mode: selectedMode, stateDir })
+      : undefined;
+  }
+  if (selectedMode === "rust" || override) {
+    return findNativeUi({ platform, env, hubRoot, version, exists, mode: selectedMode, stateDir });
+  }
   const choice = RENDERERS.has(renderer) ? renderer : "auto";
   if (choice === "browser") return undefined;
-  return findNativeUi({ platform, env, hubRoot, version, exists });
+  return findNativeUi({ platform, env, hubRoot, version, exists, mode: selectedMode, stateDir });
 }
 
 /**
@@ -91,6 +117,8 @@ export function launchNativeUi({
   platform = process.platform,
   env = process.env,
   hubRoot = HUB_ROOT,
+  mode,
+  stateDir,
   spawnImpl = spawn,
   testContext = Boolean(process.env.NODE_TEST_CONTEXT),
   allowInTest = false,
@@ -99,7 +127,7 @@ export function launchNativeUi({
   if (testContext && !allowInTest) {
     throw new Error("refusing to start a real native window during tests");
   }
-  const command = binary || findNativeUi({ platform, env, hubRoot });
+  const command = binary || findNativeUi({ platform, env, hubRoot, mode, stateDir });
   if (!command) return undefined;
   const startup = `${JSON.stringify({
     port,

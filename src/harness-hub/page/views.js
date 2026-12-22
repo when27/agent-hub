@@ -34,7 +34,7 @@ const PRESET_ROLE_META = Object.freeze([
     label: "Preferred Worker (Implementor)",
     shortLabel: "Preferred worker",
     pool: "workers",
-    desc: "Model used for Implementor workers in the Low, Medium, and High presets.",
+    desc: "Model used for Implementor workers (up to 2 in Low, up to 6 in Medium and High) as needed.",
   }),
   Object.freeze({
     key: "presetReader",
@@ -77,6 +77,22 @@ const PRESET_ROLE_META = Object.freeze([
     desc: "Verifies worker reports against combined.diff in the High preset.",
   }),
   Object.freeze({
+    key: "presetTestWriter",
+    role: "test-writer",
+    label: "Test Writer",
+    shortLabel: "Test Writer",
+    pool: "workers",
+    desc: "Writes focused regression tests and coverage for auditor findings or requested scope.",
+  }),
+  Object.freeze({
+    key: "presetDebloater",
+    role: "debloater",
+    label: "Debloater",
+    shortLabel: "Debloater",
+    pool: "workers",
+    desc: "Simplifies dead code, duplication, and redundant branches while preserving behavior. Runs read-only unless the caller grants edits.",
+  }),
+  Object.freeze({
     key: "presetBillboardGlm",
     role: "billboard-glm",
     label: "Billboard Slot 1 (GLM)",
@@ -113,13 +129,18 @@ const PRESET_ROLE_META = Object.freeze([
 const PRESET_ROLE_META_BY_KEY = new Map(PRESET_ROLE_META.map((entry) => [entry.key, entry]));
 const CORE_PRESET_ROLE_KEYS = Object.freeze(["presetWorker", "presetReader", "presetAuditor"]);
 const PIPELINE_PRESET_ROLE_KEYS = Object.freeze(["presetArchitect", "presetOrchestrator", "presetCompiler"]);
+const SPECIALIST_PRESET_ROLE_KEYS = Object.freeze(["presetTestWriter", "presetDebloater"]);
 const BILLBOARD_PRESET_ROLE_KEYS = Object.freeze([
   "presetBillboardGlm",
   "presetBillboardQwen",
   "presetBillboardOpus",
   "presetBillboardNeon",
 ]);
-const EXTENDED_PRESET_ROLE_KEYS = Object.freeze([...PIPELINE_PRESET_ROLE_KEYS, ...BILLBOARD_PRESET_ROLE_KEYS]);
+const EXTENDED_PRESET_ROLE_KEYS = Object.freeze([
+  ...PIPELINE_PRESET_ROLE_KEYS,
+  ...SPECIALIST_PRESET_ROLE_KEYS,
+  ...BILLBOARD_PRESET_ROLE_KEYS,
+]);
 const PRESET_CARD_ROLE_KEYS = Object.freeze(["presetWorker", "presetReader", "presetAuditor", "presetCompiler"]);
 const EXTRA_PRESET_CARD_ROLE_KEYS = Object.freeze(
   ROLE_OVERRIDE_SETTINGS.filter((key) => !PRESET_CARD_ROLE_KEYS.includes(key))
@@ -151,12 +172,12 @@ const SETTING_GROUPS = [
       {
         key: "preset",
         label: "Operation preset",
-        desc: "Orchestration scale (subagents, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
+        desc: "Orchestration scale (up to 6 workers as needed, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
         type: "select",
         options: [
           { value: "", label: "None (unset)" },
-          { value: "low", label: "Low — 2 workers" },
-          { value: "medium", label: "Medium — 6 workers" },
+          { value: "low", label: "Low — up to 2 workers as needed" },
+          { value: "medium", label: "Medium — up to 6 workers as needed" },
           { value: "high", label: "High — Blind Billboard pipeline" },
         ],
       },
@@ -1352,7 +1373,7 @@ function buildModelPrefsCard({
       role: meta.role,
       label: meta.label,
       description: meta.desc,
-      defaultModelLabel: presetDefaultRoleLabel(activePresetId, meta.key),
+      defaultModelLabel: presetDefaultRoleLabel(activePresetId, meta.key, settings),
       settingKey: meta.key,
       current: settings?.[meta.key] ?? null,
       options: pools[meta.pool] ?? [],
@@ -1393,6 +1414,11 @@ function buildModelPrefsCard({
     const row = buildRoleRow(key);
     if (row) groupBody.appendChild(row);
   }
+  groupBody.appendChild(el("div", "model-prefs-subhead", "Specialist Roles (Test Writer & Debloater)"));
+  for (const key of SPECIALIST_PRESET_ROLE_KEYS) {
+    const row = buildRoleRow(key);
+    if (row) groupBody.appendChild(row);
+  }
   groupBody.appendChild(el("div", "model-prefs-subhead", "Blind Billboard Slots (High Preset)"));
   for (const key of BILLBOARD_PRESET_ROLE_KEYS) {
     const row = buildRoleRow(key);
@@ -1425,9 +1451,10 @@ function buildPresetCard(def, active, onSelect, overrides = {}) {
   const extraCount = Number.isFinite(overrides.extraCount) ? Math.max(0, Math.floor(overrides.extraCount)) : 0;
   const meta = el("div", "preset-card-meta");
   if (def.workers > 0) {
+    const workerCount = `Up to ${def.workers} ${def.workers === 1 ? "worker" : "workers"} as needed`;
     const workerText = workerOverride
-      ? `${def.workers} worker${def.workers === 1 ? "" : "s"} · ${workerOverride}`
-      : `${def.workers} worker${def.workers === 1 ? "" : "s"}`;
+      ? `${workerCount} · ${workerOverride}`
+      : workerCount;
     meta.appendChild(el("span", `preset-pill is-workers${workerOverride ? " is-override" : ""}`, workerText));
     if (def.billboard) {
       meta.appendChild(el(
@@ -1469,7 +1496,7 @@ function buildRosterTable(rows, defaultRows = []) {
   table.className = "roster-table";
   const thead = table.appendChild(document.createElement("thead"));
   const headRow = thead.appendChild(document.createElement("tr"));
-  for (const label of ["Role", "Model", "Count", "Notes"]) {
+  for (const label of ["Role", "Model", "Capacity", "Notes"]) {
     const th = document.createElement("th");
     th.scope = "col";
     th.textContent = label;
@@ -1489,7 +1516,8 @@ function buildRosterTable(rows, defaultRows = []) {
     modelTd.textContent = row.model;
     const countTd = tr.appendChild(document.createElement("td"));
     countTd.className = "roster-count";
-    countTd.textContent = String(row.count);
+    const variableCapacity = row.role === "Implementor" || row.role === "Implementation";
+    countTd.textContent = variableCapacity ? `Up to ${row.count}` : String(row.count);
     const notesTd = tr.appendChild(document.createElement("td"));
     notesTd.className = "roster-notes";
     notesTd.textContent = row.notes;
@@ -1759,7 +1787,7 @@ export function renderPresetsView(root, { settings, pipeline, models, onSaveSett
       explainer.appendChild(el(
         "p",
         "presets-note",
-        "No pipeline runs yet. High runs use one branch and a temporary workspace under temporary/run_01/ with a blind billboard and an Opus judge."
+        "No pipeline runs yet. High runs use one branch and a temporary workspace under temporary/run_01/ with up to 6 workers as needed, a blind billboard and an Opus judge."
       ));
       explainer.appendChild(el("h3", "pipeline-subtitle", "temporary/run_01/ Workspace Layout"));
       const tree = document.createElement("pre");
@@ -1772,7 +1800,7 @@ export function renderPresetsView(root, { settings, pipeline, models, onSaveSett
         "    ├── worker_01/",
         "    │   ├── report.md",
         "    │   └── scratch/",
-        "    ├── worker_02/ ... worker_06/",
+        "    ├── worker_02/ ... worker_06/  (up to 6 workers as needed)",
         "    ├── compiled_brief.md",
         "    ├── combined.diff",
         "    └── billboard/",

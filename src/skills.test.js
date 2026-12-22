@@ -88,7 +88,7 @@ test("an oversized description is ignored and a long one is cut to the index lim
 
 test("the installed core rules stay short and every shipped skill is indexed with a trigger", () => {
   assert.ok(Buffer.byteLength(coreRules()) <= CORE_LIMIT, "skills/core is over the inline limit");
-  for (const name of ["programming-principles", "agent-hub-use", "agent-hub-development"]) {
+  for (const name of ["programming-principles", "testing", "auditing", "agent-hub-use", "agent-hub-development"]) {
     assert.match(getSkills(), new RegExp("^- " + name + ": Use before \\S+", "m"));
     const { length } = rawDescription(join(HUB_ROOT, "skills"), name);
     assert.ok(length <= DESCRIPTION_LIMIT, name + " has a description the index would cut: " + length);
@@ -117,7 +117,8 @@ test("MCP forwards selected Markdown to individual and panel helpers without exp
   }));
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [join(root, "src/server.js")], cwd: root,
-    env: process.platform === "win32" ? { PATHEXT: process.env.PATHEXT } : {},
+    // A probe start leaves no server record of this copy in the real home folder.
+    env: { AGENT_HUB_MANAGER_PROBE: "1", ...process.platform === "win32" && { PATHEXT: process.env.PATHEXT } },
   }));
   const { tools } = await client.listTools();
   const inputs = name => tools.find(tool => tool.name === name).inputSchema.properties;

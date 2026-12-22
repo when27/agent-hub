@@ -74,11 +74,15 @@ test("release update stages packages, re-enters the new engine and recovers fail
     "platform",
     "components",
     "cleanup",
+    "terminal",
+    "app",
   ]) {
     const file = "src/updater/" + name + ".js";
     write(file, fs.readFileSync(join(root, file), "utf8"));
   }
   write("src/locks.js", fs.readFileSync(join(root, "src/locks.js"), "utf8"));
+  write("src/runtime-mode.js", fs.readFileSync(join(root, "src/runtime-mode.js"), "utf8"));
+  write("src/native-files.js", fs.readFileSync(join(root, "src/native-files.js"), "utf8"));
   // A test-only origin policy pins this disposable fixture to one local repository.
   write(
     "src/updater/origin.js",

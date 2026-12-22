@@ -1,26 +1,51 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CANVAS_SOURCE_CHOICES,
+  CANVAS_SOURCES,
   DEFAULT_SETTINGS,
   OPERATION_PRESETS,
   applyMessage,
+  buildProcessLane,
+  buildProcessNode,
+  canvasSourceSet,
   callStatus,
   collectCanvasStats,
+  countProcessSources,
   countRunningForSession,
   countRunningHelpers,
+  createSettingsSaveQueue,
   createState,
+  filterTreesBySource,
   filterTreesWithCollapse,
   folderShort,
   formatElapsed,
   formatRoleOverrideLabel,
+  getCanvasTrees,
   getSiblingCallIds,
   getVisibleTrees,
   listChats,
   matchesNodeFilter,
+  MAX_PROCESSES,
   mergeSettings,
+  nextCanvasSources,
   normalizeRoleOverride,
+  pipelineSettingsUpdates,
   pipelineRunKey,
   presetDefaultRoleLabel,
+  PROCESS_LANE,
+  PROCESS_LANE_KEY,
+  PROCESS_ROLE,
+  processDescription,
+  processDisplayName,
+  processNodeId,
+  processPidLabel,
+  processSourceLabel,
+  processStatusLabel,
+  processesStateMessage,
+  ROLE_LABELS,
+  roleLabel,
+  ROLES,
   resolveBillboardSlotLabels,
   resolvePresetRoster,
   resolvePipelineStages,
@@ -353,9 +378,10 @@ describe("model", () => {
       }),
       { agent: "deepseek", model: "deepseek-v3", effort: "high", provider: "llm-pi-ai", profile: "desktop" }
     );
-    assert.deepEqual(
+    assert.equal(
       normalizeRoleOverride({ agent: "deepseek", alibaba: false, model: "deepseek-v3" }),
-      { agent: "deepseek", model: "deepseek-v3", alibaba: false }
+      undefined,
+      "an explicit alibaba selector cannot be combined with a model selector"
     );
 
     // Invalid shapes and values are always rejected.
@@ -466,7 +492,7 @@ describe("model", () => {
     assert.deepEqual(resolvePresetRoster(null, { presetWorker: worker }), []);
   });
 
-  it("defaults all ten role override settings to null and merges each one", () => {
+  it("defaults all twelve role override settings to null and merges each one", () => {
     const expectedKeys = [
       "presetWorker",
       "presetReader",
@@ -478,6 +504,8 @@ describe("model", () => {
       "presetBillboardQwen",
       "presetBillboardOpus",
       "presetBillboardNeon",
+      "presetTestWriter",
+      "presetDebloater",
     ];
     assert.deepEqual([...ROLE_OVERRIDE_SETTINGS], expectedKeys);
     const state = createState();
@@ -604,7 +632,7 @@ describe("model", () => {
     assert.equal(OPERATION_PRESETS.high.stages.length, 6);
     assert.deepEqual(OPERATION_PRESETS.high.stages, [
       "Plan & Lock",
-      "6× Workers",
+      "Workers (up to 6)",
       "Compile & Diff",
       "Blind Billboard",
       "Opus Judge",
@@ -614,6 +642,27 @@ describe("model", () => {
     assert.ok(OPERATION_PRESETS.high.roster.some((row) => row.role === "Orchestrator" && /ultracode off/.test(row.model)));
     assert.ok(OPERATION_PRESETS.high.roster.some((row) => row.role === "Final Judge" && /xhigh/.test(row.model)));
     assert.ok(OPERATION_PRESETS.high.roster.some((row) => row.role === "Compiler / Gate" && /combined\.diff/.test(row.notes)));
+  });
+
+  it("presents worker counts as capacity (up to N) instead of mandatory slots", () => {
+    assert.match(OPERATION_PRESETS.low.summary, /up to 2 DeepSeek workers as needed/);
+    assert.match(OPERATION_PRESETS.medium.summary, /up to 6 DeepSeek workers as needed/);
+    assert.match(OPERATION_PRESETS.high.summary, /up to 6 DeepSeek workers as needed/);
+    assert.doesNotMatch(OPERATION_PRESETS.low.summary, /\btwo DeepSeek workers\b/i);
+    assert.doesNotMatch(OPERATION_PRESETS.medium.summary, /\bsix DeepSeek workers\b/i);
+    assert.ok(OPERATION_PRESETS.high.stages.every((stage) => !/6×|6x/i.test(stage)));
+    assert.ok(OPERATION_PRESETS.high.stages.includes("Workers (up to 6)"));
+
+    const lowWorkers = OPERATION_PRESETS.low.roster.find((row) => row.role === "Implementor");
+    const mediumWorkers = OPERATION_PRESETS.medium.roster.find((row) => row.role === "Implementor");
+    const highWorkers = OPERATION_PRESETS.high.roster.find((row) => row.role === "Implementation");
+    assert.match(lowWorkers.notes, /^Up to 2 workers as needed/);
+    assert.match(mediumWorkers.notes, /^Up to 6 workers as needed/);
+    assert.match(highWorkers.notes, /^Up to 6 workers as needed/);
+    // Numeric capacity fields stay intact for views and native fixtures.
+    assert.equal(lowWorkers.count, 2);
+    assert.equal(mediumWorkers.count, 6);
+    assert.equal(highWorkers.count, 6);
   });
 
   it("maps every backend pipeline stage id and status to the six display stages", () => {
@@ -735,6 +784,8 @@ describe("model", () => {
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardQwen"), "Qwen4-Max · high");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardOpus"), "Opus 5.5 · xhigh");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardNeon"), "Neon · high");
+      assert.equal(presetDefaultRoleLabel(id, "presetTestWriter"), "DeepSeek Alibaba · high");
+      assert.equal(presetDefaultRoleLabel(id, "presetDebloater"), "DeepSeek Alibaba · low (read-only)");
     }
 
     for (const id of ["high", null, undefined, "extreme"]) {
@@ -748,6 +799,8 @@ describe("model", () => {
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardQwen"), "Qwen4-Max · high");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardOpus"), "Opus 5.5 · xhigh");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardNeon"), "Neon · high");
+      assert.equal(presetDefaultRoleLabel(id, "presetTestWriter"), "DeepSeek Alibaba · high");
+      assert.equal(presetDefaultRoleLabel(id, "presetDebloater"), "DeepSeek Alibaba · low (read-only)");
     }
 
     assert.equal(presetDefaultRoleLabel("high", "unknownSetting"), "");
@@ -897,4 +950,963 @@ describe("model", () => {
     assert.deepEqual(getSiblingCallIds(state, "q2"), ["q1", "q2"]);
     assert.deepEqual(getSiblingCallIds(state, "missing"), []);
   });
+
+  it("supports test-writer and debloater roles in calls, labels, and canvas filters", () => {
+    assert.deepEqual([...ROLES], ["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]);
+    assert.equal(ROLE_LABELS["test-writer"], "Test Writer");
+    assert.equal(ROLE_LABELS.debloater, "Debloater");
+    assert.equal(roleLabel("test-writer"), "Test Writer");
+    assert.equal(roleLabel("debloater"), "Debloater");
+    assert.equal(roleLabel("reader"), "Reader");
+    assert.equal(roleLabel("planner"), "Planner");
+    assert.equal(roleLabel("implementor"), "Implementor");
+    assert.equal(roleLabel("auditor"), "Auditor");
+    assert.equal(roleLabel("architect"), "Architect");
+    assert.equal(roleLabel("custom-role"), "custom-role");
+
+    const state = createState();
+    applyMessage(state, {
+      type: "change",
+      change: {
+        id: "tests",
+        info: { session: "claude:s1", title: "Regression tests", role: "test-writer", readOnly: false, started: 1000 },
+      },
+    });
+    applyMessage(state, {
+      type: "change",
+      change: {
+        id: "cleanup",
+        info: { session: "claude:s1", title: "Dead code cleanup", role: "debloater", readOnly: true, started: 1100 },
+      },
+    });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "bad-role", info: { session: "claude:s1", title: "Fallback", role: "wizard", readOnly: true } },
+    });
+    assert.equal(state.calls.get("tests").info.role, "test-writer");
+    assert.equal(state.calls.get("cleanup").info.role, "debloater");
+    assert.equal(state.calls.get("bad-role").info.role, null);
+    assert.equal(roleForCall(state.calls.get("tests")), "test-writer");
+    assert.equal(roleForCall(state.calls.get("cleanup")), "debloater");
+    assert.equal(roleForCall(state.calls.get("bad-role")), "reader");
+
+    const trees = getVisibleTrees(state, "all");
+    const nodes = trees.find((tree) => tree.key === "claude:s1").nodes;
+    const writerNode = nodes.find((node) => node.callId === "tests");
+    const debloaterNode = nodes.find((node) => node.callId === "cleanup");
+    assert.equal(writerNode.role, "test-writer");
+    assert.equal(debloaterNode.role, "debloater");
+    assert.equal(matchesNodeFilter(writerNode, { roleFilter: "test-writer" }), true);
+    assert.equal(matchesNodeFilter(writerNode, { roleFilter: "debloater" }), false);
+    assert.equal(matchesNodeFilter(debloaterNode, { roleFilter: "debloater" }), true);
+    assert.equal(matchesNodeFilter(debloaterNode, { roleFilter: "test-writer" }), false);
+    assert.equal(matchesNodeFilter(writerNode, { roleFilter: "all", query: "test writer" }), true);
+    assert.equal(matchesNodeFilter(debloaterNode, { query: "debloater" }), true);
+    // Existing roles keep their behavior.
+    assert.equal(matchesNodeFilter({ ...writerNode, role: "auditor" }, { roleFilter: "auditor" }), true);
+  });
+
+  it("starts process state as loading and handles processes stream snapshots", () => {
+    const state = createState();
+    assert.deepEqual(state.processes, []);
+    assert.equal(state.processesState, "loading");
+    assert.equal(processesStateMessage(state.processesState, state.processes.length), "Looking for AI processes…");
+
+    // While discovery is still loading, the server may already send restored records.
+    const loadingResult = applyMessage(state, {
+      type: "processes",
+      state: "loading",
+      processes: [{
+        id: "session:claude:s1",
+        pid: null,
+        harness: "claude",
+        name: "Claude Code",
+        source: "mcp",
+        status: "idle",
+        description: "Idle · connected to Hub",
+        lastSeenAt: 1700000000000,
+      }],
+    });
+    assert.deepEqual(loadingResult, { changed: true, kind: "processes" });
+    assert.equal(state.processesState, "loading");
+    assert.equal(state.processes.length, 1);
+    assert.equal(state.processes[0].pid, null);
+    assert.equal(processesStateMessage(state.processesState, state.processes.length), "");
+
+    const result = applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [
+        {
+          id: "mcp:4200",
+          pid: 4200,
+          harness: "claude",
+          name: "Claude Code",
+          source: "mcp",
+          status: "working",
+          description: "Building the canvas UI",
+          lastSeenAt: 1700000000000,
+        },
+        {
+          id: "foreign:5100",
+          pid: 5100,
+          harness: "codex",
+          name: "codex",
+          source: "foreign",
+          status: "idle",
+          description: "Running externally · activity unavailable",
+        },
+        {
+          id: "foreign:5101",
+          pid: 5101,
+          harness: "codex",
+          name: "codex",
+          source: "foreign",
+          status: "unknown",
+          description: "  second   instance\nwith whitespace  ",
+        },
+      ],
+    });
+    assert.deepEqual(result, { changed: true, kind: "processes" });
+    assert.equal(state.processesState, "ready");
+    assert.equal(state.processes.length, 3, "two instances of the same harness stay separate");
+    assert.deepEqual(state.processes[0], {
+      id: "mcp:4200",
+      pid: 4200,
+      harness: "claude",
+      name: "Claude Code",
+      source: "mcp",
+      status: "working",
+      description: "Building the canvas UI",
+      lastSeenAt: 1700000000000,
+    });
+    assert.equal(state.processes[1].lastSeenAt, null);
+    assert.equal(state.processes[2].description, "second instance with whitespace");
+
+    // An identical repeated snapshot reports no change.
+    assert.deepEqual(applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [
+        state.processes[0],
+        state.processes[1],
+        state.processes[2],
+      ],
+    }), { changed: false, kind: "processes" });
+
+    // Invalid entries and malformed messages are dropped without disturbing the snapshot.
+    const before = JSON.stringify(state.processes);
+    for (const bad of [
+      { type: "processes" },
+      { type: "processes", state: "ready", processes: "nope" },
+      { type: "processes", state: "broken", processes: [] },
+      { type: "processes", state: 7, processes: [] },
+      { type: "processes", state: null, processes: [] },
+    ]) {
+      assert.deepEqual(applyMessage(state, bad), { changed: false, kind: "processes" });
+    }
+    assert.equal(state.processesState, "ready");
+    assert.equal(JSON.stringify(state.processes), before);
+
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [
+        null,
+        "claude",
+        [],
+        { pid: 1, harness: "claude", source: "mcp", status: "working", description: "missing id" },
+        { id: "", pid: 1, harness: "claude" },
+        { id: "bad-pid:0", pid: 0, harness: "claude" },
+        { id: "bad-pid:str", pid: "12", harness: "claude" },
+        { id: "bad-pid:nan", pid: NaN, harness: "claude" },
+        { id: "bad-pid:negative", pid: -3, harness: "claude" },
+        { id: "bad-pid:missing", harness: "claude" },
+        { id: "bad\nid", pid: 9, harness: "claude" },
+        { id: "x".repeat(201), pid: 9, harness: "claude" },
+        { id: "session-only", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle", description: "Idle · connected to Hub" },
+        { id: "odd-source", pid: 77, harness: "custom-app", source: "hacked", status: "sleeping", description: "" },
+      ],
+    });
+    assert.equal(state.processesState, "ready");
+    assert.deepEqual(state.processes.map((proc) => proc.id), ["session-only", "odd-source"]);
+    assert.equal(state.processes[0].pid, null, "session-only evidence without a PID is kept");
+    assert.equal(state.processes[1].source, "unknown");
+    assert.equal(state.processes[1].status, "unknown");
+    assert.equal(state.processes[1].description, "");
+    assert.equal(state.processes[1].harness, "custom-app");
+
+    // Duplicate ids keep the last entry for that id.
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [
+        { id: "dup", pid: 1, harness: "claude", source: "mcp", status: "working", description: "old" },
+        { id: "dup", pid: 1, harness: "claude", source: "mcp", status: "idle", description: "new" },
+      ],
+    });
+    assert.equal(state.processes.length, 1);
+    assert.equal(state.processes[0].description, "new");
+    assert.equal(state.processes[0].status, "idle");
+
+    // Explicit empty and unavailable snapshots clear the list.
+    assert.deepEqual(applyMessage(state, { type: "processes", state: "empty", processes: [] }), { changed: true, kind: "processes" });
+    assert.equal(state.processesState, "empty");
+    assert.deepEqual(state.processes, []);
+    assert.equal(processesStateMessage(state.processesState, 0), "No AI processes detected.");
+    assert.deepEqual(applyMessage(state, { type: "processes", state: "empty", processes: [] }), { changed: false, kind: "processes" });
+
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [{ id: "a", pid: 1, harness: "claude", source: "mcp", status: "working", description: "x" }],
+    });
+    assert.deepEqual(applyMessage(state, { type: "processes", state: "unavailable", processes: [] }), { changed: true, kind: "processes" });
+    assert.equal(state.processesState, "unavailable");
+    assert.deepEqual(state.processes, []);
+    assert.match(processesStateMessage(state.processesState, 0), /unavailable/i);
+
+    // A ready snapshot whose entries were all malformed becomes the empty state.
+    applyMessage(state, { type: "processes", state: "ready", processes: [{ id: "bad", pid: -1 }] });
+    assert.equal(state.processesState, "empty");
+    assert.deepEqual(state.processes, []);
+  });
+
+  it("caps the process list at MAX_PROCESSES while keeping instances distinct", () => {
+    const entries = Array.from({ length: MAX_PROCESSES + 25 }, (_, index) => ({
+      id: `claude:${index}`,
+      pid: 1000 + index,
+      harness: "claude",
+      name: "Claude Code",
+      source: "mcp",
+      status: "working",
+      description: `Task ${index}`,
+    }));
+    const state = createState();
+    applyMessage(state, { type: "processes", state: "ready", processes: entries });
+    assert.equal(state.processes.length, MAX_PROCESSES);
+    assert.equal(state.processes[0].id, "claude:0");
+    assert.equal(state.processes[MAX_PROCESSES - 1].id, `claude:${MAX_PROCESSES - 1}`);
+    assert.equal(new Set(state.processes.map((proc) => proc.id)).size, MAX_PROCESSES);
+  });
+
+  it("resets processes to loading on hello until the new snapshot arrives", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [{ id: "mcp:1", pid: 1, harness: "claude", name: "Claude Code", source: "mcp", status: "working", description: "Planning" }],
+    });
+    assert.equal(state.processes.length, 1);
+    const result = applyMessage(state, { type: "hello", v: 2, settings: {} });
+    assert.deepEqual(result, { changed: true, kind: "hello" });
+    assert.deepEqual(state.processes, []);
+    assert.equal(state.processesState, "loading");
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [{ id: "mcp:2", pid: 2, harness: "codex", name: "codex", source: "foreign", status: "idle", description: "External" }],
+    });
+    assert.equal(state.processesState, "ready");
+    assert.equal(state.processes[0].id, "mcp:2");
+  });
+
+  it("formats process names, provenance badges, statuses, and fallback descriptions", () => {
+    assert.equal(processDisplayName({ harness: "claude", name: "claude.exe" }), "Claude Code");
+    assert.equal(processDisplayName({ harness: "codex", name: "" }), "OpenAI Codex");
+    assert.equal(processDisplayName({ harness: "antigravity", name: "Antigravity" }), "Google Antigravity");
+    assert.equal(processDisplayName({ harness: "deepseek", name: "dsh" }), "DeepSeek Harness");
+    assert.equal(processDisplayName({ harness: "unknown", name: "node.exe" }), "node.exe");
+    assert.equal(processDisplayName({ harness: "my-tool", name: "" }), "my-tool");
+    assert.equal(processDisplayName({ harness: "unknown", name: "" }), "AI process");
+    assert.equal(processDisplayName(null), "AI process");
+
+    assert.equal(processSourceLabel("mcp"), "MCP native");
+    assert.equal(processSourceLabel("foreign"), "Foreign AI");
+    assert.equal(processSourceLabel("unknown"), "Unknown");
+    assert.equal(processSourceLabel("something-else"), "Unknown");
+    assert.equal(processStatusLabel("working"), "working");
+    assert.equal(processStatusLabel("idle"), "idle");
+    assert.equal(processStatusLabel("unknown"), "unknown");
+    assert.equal(processStatusLabel("nonsense"), "unknown");
+    assert.equal(processPidLabel(4242), "PID 4242");
+    assert.equal(processPidLabel(null), "Session · no PID");
+    assert.equal(processPidLabel(undefined), "Session · no PID");
+    assert.equal(processPidLabel(0), "Session · no PID");
+
+    assert.equal(
+      processDescription({ source: "mcp", status: "working", description: "Writing tests for the parser" }),
+      "Writing tests for the parser"
+    );
+    assert.equal(processDescription({ source: "foreign", status: "working", description: "" }), "Running externally · activity unavailable");
+    assert.equal(processDescription({ source: "unknown", status: "unknown", description: "" }), "Running externally · activity unavailable");
+    assert.equal(processDescription({ source: "mcp", status: "working", description: "" }), "Working through MCP");
+    assert.equal(processDescription({ source: "mcp", status: "idle", description: "" }), "Connected through MCP · activity unavailable");
+    assert.equal(processDescription({ source: "foreign", description: "A".repeat(500) }).length, 400);
+
+    assert.equal(processesStateMessage("loading", 0), "Looking for AI processes…");
+    assert.match(processesStateMessage("unavailable", 0), /unavailable/i);
+    assert.equal(processesStateMessage("empty", 0), "No AI processes detected.");
+    assert.equal(processesStateMessage("ready", 0), "No AI processes detected.");
+    assert.equal(processesStateMessage("ready", 2), "");
+  });
+
+  it("projects processes onto a dedicated canvas lane without changing session trees", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "session",
+      session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", turn: 2, turnAt: 5000, startedAt: 1000 },
+    });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "old", info: { session: "claude:s1", title: "Old helper", started: 2000 }, end: { status: "done", at: 3000 } },
+    });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "cur", info: { session: "claude:s1", title: "Current helper", started: 6000 } },
+    });
+    const records = [
+      {
+        id: "mcp:4200", pid: 4200, harness: "claude", name: "claude.exe", source: "mcp", status: "working",
+        description: "Building the canvas UI", lastSeenAt: 1700000000000,
+      },
+      {
+        id: "foreign:5100", pid: 5100, harness: "codex", name: "codex", source: "foreign", status: "idle",
+        description: "Running externally · activity unavailable",
+      },
+      {
+        id: "foreign:5101", pid: 5101, harness: "codex", name: "codex", source: "foreign", status: "unknown",
+        description: "Second instance",
+      },
+      {
+        id: "session:deepseek:s1", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle",
+        description: "Idle · connected to Hub", lastSeenAt: 1700000000100,
+      },
+      {
+        id: "odd:77", pid: 77, harness: "custom-app", source: "hacked", status: "sleeping",
+        description: "  spaced   description\nwith whitespace  ",
+      },
+    ];
+    const sessionOnly = getVisibleTrees(state, "all");
+    applyMessage(state, { type: "processes", state: "ready", processes: records });
+    assert.deepEqual(getVisibleTrees(state, "all"), sessionOnly, "getVisibleTrees stays session-only");
+
+    const trees = getCanvasTrees(state, "all");
+    assert.equal(trees.length, sessionOnly.length + 1);
+    assert.deepEqual(trees.slice(0, -1), sessionOnly);
+    const lane = trees.at(-1);
+    assert.equal(lane.key, PROCESS_LANE_KEY);
+    assert.equal(lane.lane, PROCESS_LANE);
+    assert.equal(lane.rootId, null);
+    assert.equal(lane.state, "ready");
+    assert.equal(lane.refreshing, false);
+    assert.equal(lane.message, "");
+    assert.deepEqual(lane.nodes.map((node) => node.id), [
+      "process:foreign:5100",
+      "process:foreign:5101",
+      "process:mcp:4200",
+      "process:odd:77",
+      "process:session:deepseek:s1",
+    ]);
+    const byId = new Map(lane.nodes.map((node) => [node.id, node]));
+    assert.equal(byId.get("process:mcp:4200").title, "Claude Code");
+    assert.equal(byId.get("process:mcp:4200").subtitle, "PID 4200");
+    assert.equal(byId.get("process:mcp:4200").provenance, "MCP native");
+    assert.equal(byId.get("process:mcp:4200").source, "mcp");
+    assert.equal(byId.get("process:mcp:4200").status, "working");
+    assert.equal(byId.get("process:mcp:4200").description, "Building the canvas UI");
+    assert.equal(byId.get("process:mcp:4200").lastSeenAt, 1700000000000);
+    assert.equal(byId.get("process:mcp:4200").pid, 4200);
+    assert.equal(byId.get("process:mcp:4200").harness, "claude");
+    assert.equal(byId.get("process:mcp:4200").kind, "process");
+    assert.equal(byId.get("process:mcp:4200").role, PROCESS_ROLE);
+    assert.equal(roleLabel(byId.get("process:mcp:4200").role), "AI Process");
+    assert.equal(byId.get("process:mcp:4200").parentId, null);
+    assert.equal(byId.get("process:mcp:4200").process.id, "mcp:4200");
+    for (const node of lane.nodes) {
+      assert.equal(node.parentId, null, "processes never become children of sessions");
+      assert.equal("prompt" in node, false);
+      assert.equal("steps" in node, false);
+      assert.equal("startedAt" in node, false);
+    }
+
+    // Two instances with the same friendly name keep distinct stable ids.
+    const codex = lane.nodes.filter((node) => node.title === "OpenAI Codex");
+    assert.deepEqual(codex.map((node) => node.id), ["process:foreign:5100", "process:foreign:5101"]);
+    assert.equal(byId.get("process:foreign:5100").statusText, "idle");
+    assert.equal(byId.get("process:foreign:5101").statusText, "unknown");
+    assert.equal(byId.get("process:foreign:5100").provenance, "Foreign AI");
+    assert.equal(byId.get("process:session:deepseek:s1").pid, null);
+    assert.equal(byId.get("process:session:deepseek:s1").subtitle, "Session · no PID");
+    assert.equal(byId.get("process:session:deepseek:s1").title, "DeepSeek Harness");
+    assert.equal(byId.get("process:odd:77").provenance, "Unknown");
+    assert.equal(byId.get("process:odd:77").source, "unknown");
+    assert.equal(byId.get("process:odd:77").status, "unknown");
+    assert.equal(byId.get("process:odd:77").title, "custom-app");
+    assert.equal(byId.get("process:odd:77").description, "spaced description with whitespace");
+
+    // An activity-only refresh (even reordered) must not reshuffle the lane.
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: records.slice().reverse().map((record) => (
+        record.id === "foreign:5101" ? { ...record, description: "Updated activity" } : record
+      )),
+    });
+    const refreshed = getCanvasTrees(state, "all").at(-1);
+    assert.deepEqual(refreshed.nodes.map((node) => node.id), lane.nodes.map((node) => node.id));
+    assert.equal(refreshed.nodes.find((node) => node.id === "process:foreign:5101").description, "Updated activity");
+    assert.deepEqual(getVisibleTrees(state, "all"), sessionOnly);
+
+    // History show modes only filter calls; the process lane does not depend on them.
+    for (const showMode of ["task", "active", "all"]) {
+      assert.equal(getCanvasTrees(state, showMode).at(-1).nodes.length, 5, showMode);
+    }
+    assert.ok(getVisibleTrees(state, "active")[0].nodes.length < getVisibleTrees(state, "all")[0].nodes.length);
+
+    // Collapsing a session hides only its descendants, never process cards.
+    const collapsed = filterTreesWithCollapse(getCanvasTrees(state, "all"), new Set(["session:claude:s1"]));
+    assert.equal(collapsed[0].nodes.length, 1);
+    assert.equal(collapsed.at(-1).nodes.length, 5);
+  });
+
+  it("handles process-only, restored-loading, unavailable, and empty lane projections", () => {
+    const state = createState();
+    let trees = getCanvasTrees(state, "all");
+    assert.equal(trees.length, 1);
+    assert.equal(trees[0].lane, PROCESS_LANE);
+    assert.equal(trees[0].state, "loading");
+    assert.equal(trees[0].refreshing, true);
+    assert.equal(trees[0].message, "Looking for AI processes…");
+    assert.deepEqual(trees[0].nodes, []);
+
+    // Loading can carry restored rows: cards stay visible with a refreshing flag.
+    applyMessage(state, {
+      type: "processes",
+      state: "loading",
+      processes: [{
+        id: "session:claude:s1", pid: null, harness: "claude", name: "Claude Code", source: "mcp", status: "idle",
+        description: "Idle · connected to Hub", lastSeenAt: 1700000000000,
+      }],
+    });
+    let lane = getCanvasTrees(state, "all")[0];
+    assert.equal(lane.state, "loading");
+    assert.equal(lane.refreshing, true);
+    assert.equal(lane.message, "");
+    assert.equal(lane.nodes.length, 1);
+    assert.equal(lane.nodes[0].refreshing, true);
+    assert.equal(lane.nodes[0].subtitle, "Session · no PID");
+
+    // Once a real session arrives it stays on the canvas in every lane state.
+    applyMessage(state, {
+      type: "session",
+      session: { key: "codex:s2", harness: "codex", title: "Codex chat", status: "idle", turn: 0, startedAt: 1000 },
+    });
+    applyMessage(state, { type: "processes", state: "unavailable", processes: [] });
+    trees = getCanvasTrees(state, "all");
+    assert.equal(trees.length, 2);
+    assert.equal(trees[0].key, "codex:s2");
+    lane = trees.at(-1);
+    assert.equal(lane.state, "unavailable");
+    assert.equal(lane.refreshing, false);
+    assert.equal(lane.nodes.length, 0);
+    assert.match(lane.message, /unavailable/i);
+
+    applyMessage(state, { type: "processes", state: "empty", processes: [] });
+    trees = getCanvasTrees(state, "all");
+    assert.equal(trees[0].key, "codex:s2");
+    lane = trees.at(-1);
+    assert.equal(lane.state, "empty");
+    assert.equal(lane.message, "No AI processes detected.");
+    assert.deepEqual(lane.nodes, []);
+
+    // Ready with zero rows normalizes to the confirmed-empty lane.
+    applyMessage(state, { type: "processes", state: "ready", processes: [] });
+    lane = getCanvasTrees(state, "all").at(-1);
+    assert.equal(lane.state, "empty");
+    assert.equal(lane.nodes.length, 0);
+
+    // Pure projection helpers reject malformed records and ignore stale rows in terminal states.
+    assert.equal(buildProcessNode(null), null);
+    assert.equal(buildProcessNode({ id: "", pid: 1 }), null);
+    assert.equal(processNodeId("mcp:4200"), "process:mcp:4200");
+    const good = { id: "mcp:1", pid: 1, harness: "claude", name: "Claude Code", source: "mcp", status: "working", description: "Planning" };
+    assert.equal(buildProcessLane([good], "unavailable").nodes.length, 0);
+    assert.equal(buildProcessLane([good], "empty").nodes.length, 0);
+    const ready = buildProcessLane([good], "ready");
+    assert.equal(ready.state, "ready");
+    assert.equal(ready.nodes[0].refreshing, false);
+    assert.equal(buildProcessLane([good]).state, "ready");
+    assert.equal(buildProcessLane([], "loading").message, "Looking for AI processes…");
+  });
+
+  it("searches and filters processes separately from helper HUD statistics", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "session",
+      session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", turn: 1, turnAt: 1000, startedAt: 500 },
+    });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "call:one", info: { session: "claude:s1", title: "Implement login", started: 6000, role: "implementor", readOnly: false } },
+    });
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [
+        {
+          id: "mcp:4200", pid: 4200, harness: "claude", name: "claude.exe", source: "mcp", status: "working",
+          description: "Building the canvas UI",
+        },
+        {
+          id: "foreign:5100", pid: 5100, harness: "codex", name: "codex", source: "foreign", status: "idle",
+          description: "Running externally · activity unavailable",
+        },
+        {
+          id: "session:deepseek:s1", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle",
+          description: "Idle · connected to Hub",
+        },
+      ],
+    });
+    const trees = getCanvasTrees(state, "all");
+    const lane = trees.at(-1);
+    const proc = lane.nodes.find((node) => node.id === "process:mcp:4200");
+    const foreign = lane.nodes.find((node) => node.id === "process:foreign:5100");
+    const noPid = lane.nodes.find((node) => node.id === "process:session:deepseek:s1");
+    const session = trees[0].nodes[0];
+
+    for (const query of [
+      "Claude Code", "claude", "4200", "PID 4200", "mcp", "MCP native", "working", "Building the canvas UI", "AI Process",
+    ]) {
+      assert.equal(matchesNodeFilter(proc, { query }), true, query);
+    }
+    assert.equal(matchesNodeFilter(proc, { query: "missing activity" }), false);
+    assert.equal(matchesNodeFilter(proc, { query: "codex" }), false);
+    assert.equal(matchesNodeFilter(foreign, { query: "OpenAI Codex" }), true);
+    assert.equal(matchesNodeFilter(foreign, { query: "Foreign AI" }), true);
+    assert.equal(matchesNodeFilter(foreign, { query: "foreign" }), true);
+    assert.equal(matchesNodeFilter(foreign, { query: "idle" }), true);
+    assert.equal(matchesNodeFilter(foreign, { query: "activity unavailable" }), true);
+    assert.equal(matchesNodeFilter(noPid, { query: "Session · no PID" }), true);
+    assert.equal(matchesNodeFilter(noPid, { query: "deepseek" }), true);
+
+    assert.equal(matchesNodeFilter(proc, { roleFilter: "all" }), true);
+    assert.equal(matchesNodeFilter(proc, { roleFilter: "processes" }), true);
+    assert.equal(matchesNodeFilter(proc, { roleFilter: "process" }), true);
+    assert.equal(matchesNodeFilter(proc, { roleFilter: "processes", query: "canvas" }), true);
+    assert.equal(matchesNodeFilter(proc, { roleFilter: "processes", query: "login" }), false);
+    assert.equal(matchesNodeFilter(session, { roleFilter: "processes" }), false);
+    assert.equal(session.kind, "session");
+    for (const roleFilter of ["reader", "planner", "implementor", "auditor", "test-writer", "debloater", "panel"]) {
+      assert.equal(matchesNodeFilter(proc, { roleFilter }), false, roleFilter);
+    }
+    assert.equal(matchesNodeFilter(proc, { statusFilter: "failed" }), false);
+    assert.equal(matchesNodeFilter(foreign, { statusFilter: "failed" }), false);
+    assert.equal(matchesNodeFilter(proc, { statusFilter: "done" }), false);
+
+    // HUD stats count chats/calls only, unchanged by the process lane.
+    assert.deepEqual(collectCanvasStats(trees), collectCanvasStats(trees.slice(0, -1)));
+    assert.deepEqual(collectCanvasStats(trees), { total: 2, running: 2, done: 0, failed: 0, panels: 0 });
+    assert.equal(listChats(state).length, 1);
+    assert.deepEqual(getSiblingCallIds(state, "process:mcp:4200"), []);
+
+    // Clearing finished calls never removes processes from the canvas projection.
+    state.calls.clear();
+    const afterClear = getCanvasTrees(state, "all").at(-1);
+    assert.deepEqual(afterClear.nodes.map((node) => node.id), lane.nodes.map((node) => node.id));
+  });
+
+  it("parses canvas source settings and computes the next tab selection", () => {
+    assert.deepEqual(CANVAS_SOURCES, ["mcp", "foreign", "unknown"]);
+    assert.deepEqual(CANVAS_SOURCE_CHOICES, [
+      "all", "mcp", "foreign", "unknown", "mcp+foreign", "mcp+unknown", "foreign+unknown",
+    ]);
+    assert.equal(DEFAULT_SETTINGS.canvasSources, "all");
+    const state = createState();
+    assert.equal(state.settings.canvasSources, "all");
+
+    assert.deepEqual([...canvasSourceSet("all")], ["mcp", "foreign", "unknown"]);
+    assert.deepEqual([...canvasSourceSet("mcp+foreign")], ["mcp", "foreign"]);
+    assert.deepEqual([...canvasSourceSet("foreign+unknown")], ["foreign", "unknown"]);
+    for (const invalid of ["", "mcp+foreign+unknown", "foreign+mcp", "MCP", 42, null, undefined]) {
+      assert.deepEqual([...canvasSourceSet(invalid)], ["mcp", "foreign", "unknown"], String(invalid));
+    }
+
+    assert.equal(nextCanvasSources("mcp", "all"), "all");
+    assert.equal(nextCanvasSources("foreign+unknown", "all", true), "all");
+    assert.equal(nextCanvasSources("all", "mcp"), "mcp");
+    assert.equal(nextCanvasSources("mcp+foreign", "unknown"), "unknown");
+    assert.equal(nextCanvasSources("mcp", "mcp"), "all");
+    assert.equal(nextCanvasSources("mcp+foreign", "foreign"), "foreign");
+    assert.equal(nextCanvasSources("all", "mcp", true), "foreign+unknown");
+    assert.equal(nextCanvasSources("all", "foreign", true), "mcp+unknown");
+    assert.equal(nextCanvasSources("all", "unknown", true), "mcp+foreign");
+    assert.equal(nextCanvasSources("mcp+foreign", "mcp", true), "foreign");
+    assert.equal(nextCanvasSources("mcp+foreign", "unknown", true), "all");
+    assert.equal(nextCanvasSources("foreign+unknown", "unknown", true), "foreign");
+    assert.equal(nextCanvasSources("mcp", "mcp", true), "mcp", "the last source cannot be switched off");
+    assert.equal(nextCanvasSources("unknown", "mcp", true), "mcp+unknown");
+    assert.equal(nextCanvasSources("unknown", "foreign", true), "foreign+unknown");
+    assert.equal(nextCanvasSources("bogus", "mcp"), "mcp");
+    assert.equal(nextCanvasSources("bogus", "mcp", true), "foreign+unknown");
+    assert.equal(nextCanvasSources("mcp", "bogus"), "mcp");
+    assert.equal(nextCanvasSources("bogus", "bogus", true), "all");
+
+    state.settings.canvasSources = "mcp";
+    for (const choice of CANVAS_SOURCE_CHOICES) {
+      const before = state.settings.canvasSources;
+      if (choice === before) continue;
+      assert.equal(mergeSettings(state.settings, { canvasSources: choice }), true, choice);
+      assert.equal(state.settings.canvasSources, choice);
+    }
+    const kept = state.settings.canvasSources;
+    for (const invalid of ["mcp+foreign+unknown", "foreign+mcp", "", null, 3, true]) {
+      assert.equal(mergeSettings(state.settings, { canvasSources: invalid }), false, String(invalid));
+      assert.equal(state.settings.canvasSources, kept);
+    }
+  });
+
+  it("counts process sources and filters session trees and the process lane", () => {
+    assert.deepEqual(countProcessSources(null), { mcp: 0, foreign: 0, unknown: 0 });
+    assert.deepEqual(countProcessSources([]), { mcp: 0, foreign: 0, unknown: 0 });
+    assert.deepEqual(countProcessSources([
+      { id: "1", source: "mcp" },
+      { id: "2", source: "mcp" },
+      { id: "3", source: "foreign" },
+      { id: "4", source: "unknown" },
+      null,
+    ]), { mcp: 2, foreign: 1, unknown: 1 });
+
+    const sessionTree = {
+      key: "claude:s1",
+      rootId: "session:claude:s1",
+      nodes: [{ id: "session:claude:s1", kind: "session" }],
+    };
+    const records = [
+      { id: "mcp:1", pid: 1, harness: "claude", source: "mcp", status: "working" },
+      { id: "foreign:2", pid: 2, harness: "codex", source: "foreign", status: "idle" },
+      { id: "odd:3", pid: 3, harness: "unknown-app", source: "hacked", status: "unknown" },
+    ];
+    const lane = buildProcessLane(records, "ready");
+    const trees = [sessionTree, lane];
+
+    assert.equal(filterTreesBySource(trees, "all"), trees);
+    assert.equal(filterTreesBySource(trees, "not-a-choice"), trees);
+    assert.deepEqual(filterTreesBySource(null, "mcp"), []);
+
+    const mcpOnly = filterTreesBySource(trees, "mcp");
+    assert.equal(mcpOnly.length, 2);
+    assert.equal(mcpOnly[0], sessionTree);
+    assert.equal(mcpOnly[1].filtered, true);
+    assert.deepEqual(mcpOnly[1].nodes.map((node) => node.source), ["mcp"]);
+    assert.equal(lane.filtered, undefined, "input lane is not mutated");
+    assert.equal(lane.nodes.length, 3);
+
+    const foreignOnly = filterTreesBySource(trees, "foreign");
+    assert.equal(foreignOnly.length, 1);
+    assert.equal(foreignOnly[0].lane, PROCESS_LANE);
+    assert.equal(foreignOnly[0].filtered, true);
+    assert.deepEqual(foreignOnly[0].nodes.map((node) => node.id), ["process:foreign:2"]);
+    assert.equal(foreignOnly[0].state, "ready");
+    assert.equal(foreignOnly[0].message, "");
+
+    const foreignUnknown = filterTreesBySource(trees, "foreign+unknown");
+    assert.deepEqual(foreignUnknown[0].nodes.map((node) => node.source), ["foreign", "unknown"]);
+
+    const mcpLane = buildProcessLane([records[0]], "ready");
+    const noForeign = filterTreesBySource([mcpLane], "foreign");
+    assert.deepEqual(noForeign[0].nodes, []);
+    assert.equal(noForeign[0].filtered, true);
+    assert.equal(noForeign[0].state, "empty");
+    assert.equal(noForeign[0].message, "No Foreign AI processes detected.");
+
+    const noForeignOrUnknown = filterTreesBySource([mcpLane], "foreign+unknown");
+    assert.equal(noForeignOrUnknown[0].state, "empty");
+    assert.equal(noForeignOrUnknown[0].message, "No Foreign AI or Unknown processes detected.");
+    const noUnknown = filterTreesBySource([mcpLane], "unknown");
+    assert.equal(noUnknown[0].message, "No Unknown processes detected.");
+
+    const loadingLane = buildProcessLane([], "loading");
+    const filteredLoading = filterTreesBySource([loadingLane], "mcp");
+    assert.equal(filteredLoading[0].filtered, true);
+    assert.equal(filteredLoading[0].state, "loading");
+    assert.equal(filteredLoading[0].message, "Looking for AI processes…");
+    const loadingWithRows = buildProcessLane([records[0]], "loading");
+    const hiddenLoading = filterTreesBySource([loadingWithRows], "foreign");
+    assert.equal(hiddenLoading[0].state, "empty");
+    assert.equal(hiddenLoading[0].message, "No Foreign AI processes detected.");
+    const unavailable = filterTreesBySource([buildProcessLane([], "unavailable")], "mcp");
+    assert.equal(unavailable[0].state, "unavailable");
+    assert.match(unavailable[0].message, /unavailable/i);
+    const empty = filterTreesBySource([buildProcessLane([], "empty")], "mcp");
+    assert.equal(empty[0].state, "empty");
+    assert.equal(empty[0].message, "No AI processes detected.");
+  });
+
+  it("applies the canvasSources setting only to the canvas projection", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "session",
+      session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", startedAt: 1000 },
+    });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "c1", info: { session: "claude:s1", title: "Helper", started: 2000 } },
+    });
+    applyMessage(state, {
+      type: "processes",
+      state: "ready",
+      processes: [
+        { id: "mcp:1", pid: 1, harness: "claude", source: "mcp", status: "working" },
+        { id: "foreign:2", pid: 2, harness: "codex", source: "foreign", status: "idle" },
+      ],
+    });
+    assert.equal(getCanvasTrees(state, "all").length, 2, "default all keeps sessions and the lane");
+
+    state.settings.canvasSources = "foreign";
+    const trees = getCanvasTrees(state, "all");
+    assert.equal(trees.length, 1);
+    assert.equal(trees[0].lane, PROCESS_LANE);
+    assert.equal(trees[0].filtered, true);
+    assert.deepEqual(trees[0].nodes.map((node) => node.id), ["process:foreign:2"]);
+    assert.equal(getVisibleTrees(state, "all").length, 1, "sidebar trees stay unfiltered");
+    assert.equal(listChats(state).length, 1, "sidebar chats stay unfiltered");
+
+    state.settings.canvasSources = "mcp";
+    const mcpTrees = getCanvasTrees(state, "all");
+    assert.equal(mcpTrees.length, 2);
+    assert.equal(mcpTrees[0].key, "claude:s1");
+    assert.equal(mcpTrees[1].filtered, true);
+    assert.deepEqual(mcpTrees[1].nodes.map((node) => node.id), ["process:mcp:1"]);
+
+    state.settings.canvasSources = "all";
+    const allTrees = getCanvasTrees(state, "all");
+    assert.equal(allTrees.length, 2);
+    assert.equal(allTrees[1].filtered, undefined);
+    assert.equal(allTrees[1].nodes.length, 2);
+  });
+
+  it("serializes settings saves and ignores stale responses from older local revisions", async () => {
+    const deferred = () => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const calls = [];
+    const sent = [];
+    const applied = [];
+    const rejected = [];
+    const state = { preset: "low", theme: "system" };
+    const queue = createSettingsSaveQueue({
+      send: (body, meta) => {
+        const pending = deferred();
+        calls.push({ body, meta, ...pending });
+        sent.push([body, meta.revision]);
+        return pending.promise;
+      },
+      onApply: (values, meta) => {
+        Object.assign(state, values);
+        if (meta.latest && meta.data && typeof meta.data.settings === "object" && meta.data.settings !== null) {
+          Object.assign(state, meta.data.settings);
+        }
+        applied.push({ values, latest: meta.latest, revision: meta.revision });
+      },
+      onReject: (message, meta) => rejected.push({ message, ...meta }),
+    });
+
+    const first = queue.save({ preset: "low" });
+    assert.equal(calls.length, 1, "only one POST is in flight");
+    assert.equal(sent[0][1], 1);
+    // The user picks another preset before the first response returns.
+    state.preset = "high"; // the page updates the selection optimistically
+    const second = queue.save({ preset: "high" });
+    assert.equal(calls.length, 1, "the second save waits for the first to finish");
+    assert.equal(sent.length, 1);
+    assert.equal(queue.isPending("preset"), true);
+    assert.equal(queue.pendingValue("preset"), "high");
+    assert.equal(queue.revisionFor("preset"), 2);
+    assert.equal(queue.pendingCount(), 2);
+
+    // The delayed first response arrives: its older "low" choice must not overwrite "high".
+    calls[0].resolve({ ok: true, status: 200, data: { settings: { preset: "low", theme: "system" } } });
+    const firstResult = await first;
+    assert.deepEqual(firstResult, {
+      ok: true,
+      error: null,
+      stale: true,
+      applied: [],
+      latest: false,
+      data: { settings: { preset: "low", theme: "system" } },
+    });
+    assert.equal(applied.length, 0, "stale response is not applied");
+    assert.equal(state.preset, "high", "newest local selection survives the delayed older response");
+    assert.equal(calls.length, 2, "the queued save is sent after the first settles");
+    assert.equal(sent[1][1], 2);
+
+    calls[1].resolve({ ok: true, status: 200, data: { settings: { preset: "high", theme: "system" } } });
+    const secondResult = await second;
+    assert.equal(secondResult.ok, true);
+    assert.equal(secondResult.error, null);
+    assert.deepEqual(secondResult.applied, ["preset"]);
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0].latest, true);
+    assert.equal(state.preset, "high", "the newest selection wins");
+    assert.equal(queue.isPending("preset"), false);
+    assert.equal(queue.pendingValue("preset"), undefined);
+    assert.equal(queue.pendingCount(), 0);
+  });
+
+  it("keeps saves of different keys in order and drains before restart-style actions", async () => {
+    const deferred = () => {
+      let resolve;
+      const promise = new Promise((res) => { resolve = res; });
+      return { promise, resolve };
+    };
+    const calls = [];
+    const state = { preset: "low", theme: "system", presetTestWriter: null };
+    const queue = createSettingsSaveQueue({
+      send: (body, meta) => {
+        const pending = deferred();
+        calls.push({ body, meta, ...pending });
+        return pending.promise;
+      },
+      onApply: (values, meta) => {
+        Object.assign(state, values);
+        if (meta.latest && meta.data?.settings) Object.assign(state, meta.data.settings);
+      },
+    });
+
+    const first = queue.save({ preset: "medium" });
+    const batch = queue.save({ presetTestWriter: { agent: "codex" }, presetDebloater: null });
+    assert.equal(calls.length, 1);
+    assert.equal(queue.isPending("presetTestWriter"), true);
+    assert.deepEqual(queue.pendingValue("presetTestWriter"), { agent: "codex" });
+    assert.equal(queue.pendingValue("presetDebloater"), null, "a pending null reset is still a pending value");
+
+    let drained = false;
+    const drainPromise = queue.drain().then(() => { drained = true; });
+    await Promise.resolve();
+    assert.equal(drained, false);
+
+    // First response is successful but stale for its own key only because a later batch exists globally:
+    // its fresh keys still apply, but the older server snapshot is not merged over the queue.
+    calls[0].resolve({ ok: true, status: 200, data: { settings: { preset: "medium", theme: "light" } } });
+    const firstResult = await first;
+    assert.equal(firstResult.latest, false);
+    assert.deepEqual(firstResult.applied, ["preset"]);
+    assert.equal(state.preset, "medium");
+    assert.equal(state.theme, "system", "stale server snapshot did not leak older unrelated settings");
+    assert.equal(calls.length, 2);
+
+    calls[1].resolve({ ok: true, status: 200, data: { settings: { preset: "medium", presetTestWriter: { agent: "codex" }, presetDebloater: null, theme: "system" } } });
+    const batchResult = await batch;
+    assert.equal(batchResult.latest, true);
+    assert.deepEqual(batchResult.applied, ["presetTestWriter", "presetDebloater"]);
+    assert.deepEqual(state.presetTestWriter, { agent: "codex" });
+    assert.equal(state.presetDebloater, null);
+    await drainPromise;
+    assert.equal(drained, true);
+    assert.equal(queue.isPending("preset"), false);
+  });
+
+  it("reports errors only for saves that are still the newest local choice and keeps the queue moving", async () => {
+    const calls = [];
+    const rejected = [];
+    const applied = [];
+    const queue = createSettingsSaveQueue({
+      send: (body) => new Promise((resolve, reject) => {
+        calls.push({ body, resolve, reject });
+      }),
+      onApply: (values) => applied.push(values),
+      onReject: (message, meta) => rejected.push({ message, ...meta }),
+    });
+
+    const first = queue.save({ preset: "low" });
+    const second = queue.save({ preset: "high" });
+    calls[0].resolve({ ok: false, status: 400, data: { error: "preset low failed" } });
+    const firstResult = await first;
+    assert.equal(firstResult.error, null, "a superseded save does not report its error");
+    assert.equal(firstResult.stale, true);
+    assert.equal(rejected.length, 0);
+
+    // A rejected fetch still settles and the next save proceeds.
+    calls[1].reject(new Error("offline"));
+    const secondResult = await second;
+    assert.equal(secondResult.error, "Could not reach Harness Hub to save setting.");
+    assert.equal(rejected.length, 1);
+    assert.equal(rejected[0].message, "Could not reach Harness Hub to save setting.");
+    assert.deepEqual(rejected[0].keys, ["preset"]);
+
+    // A failure of the newest choice is reported and can be rolled back by the caller.
+    const third = queue.save({ theme: "dark" });
+    calls[2].resolve({ ok: false, status: 500, data: { error: "disk full" } });
+    const thirdResult = await third;
+    assert.equal(thirdResult.error, "disk full");
+    assert.equal(rejected.length, 2);
+    assert.equal(rejected[1].message, "disk full");
+    assert.equal(applied.length, 0);
+
+    // HTTP failures without a server message use the caller's prefix and status.
+    const fourth = queue.save({ theme: "light" }, { errorPrefix: "Could not save settings" });
+    calls[3].resolve({ ok: false, status: 503, data: {} });
+    const fourthResult = await fourth;
+    assert.equal(fourthResult.error, "Could not save settings (HTTP 503).");
+    assert.equal(queue.pendingCount(), 0);
+    assert.equal(queue.isPending("theme"), false);
+  });
+});
+
+it("a delayed pipeline refresh cannot overwrite a save that was pending when it started", () => {
+  const keys = ["preset", "presetWorker"];
+  const startRevisions = new Map([["preset", 4], ["presetWorker", 0]]);
+  const record = { preset: "low", presetWorker: null };
+  const queue = {
+    revisionFor: (key) => (key === "preset" ? 4 : 0),
+    isPending: () => false,
+  };
+  assert.deepEqual(
+    pipelineSettingsUpdates(record, keys, startRevisions, { ...queue, pendingAtStart: new Set(["preset"]) }),
+    { presetWorker: null },
+    "the pending preset save is excluded even after its POST has completed",
+  );
+  assert.deepEqual(
+    pipelineSettingsUpdates(record, keys, startRevisions, { ...queue, pendingAtStart: new Set(), isPending: () => true }),
+    {},
+    "a save still pending at response time is excluded",
+  );
+  assert.deepEqual(
+    pipelineSettingsUpdates(record, keys, startRevisions, {
+      ...queue,
+      pendingAtStart: new Set(),
+      revisionFor: () => 5,
+    }),
+    {},
+    "a newer local revision invalidates an older refresh",
+  );
+  assert.deepEqual(
+    pipelineSettingsUpdates(record, keys, startRevisions, { ...queue, pendingAtStart: new Set() }),
+    record,
+    "an idle, unchanged refresh still merges server values",
+  );
+});
+
+it("the Test Writer default label reflects an inherited worker override", () => {
+  assert.equal(presetDefaultRoleLabel("medium", "presetTestWriter"), "DeepSeek Alibaba · high");
+  assert.equal(
+    presetDefaultRoleLabel("medium", "presetTestWriter", {
+      presetWorker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+    }),
+    "gpt-6.3-astra (high) · inherits worker",
+  );
+  assert.equal(
+    presetDefaultRoleLabel("medium", "presetTestWriter", {
+      presetWorker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
+      presetTestWriter: { agent: "claude", model: "opus", effort: "medium" },
+    }),
+    "gpt-6.3-astra (high) · inherits worker",
+    "the label names what a reset leads to, not the current choice",
+  );
+  assert.equal(presetDefaultRoleLabel("medium", "presetDebloater", { presetWorker: { agent: "codex" } }),
+    "DeepSeek Alibaba · low (read-only)");
 });

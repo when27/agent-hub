@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSessions, sessionSnapshot } from "./sessions.js";
+import { createSessions, sanitizeRestoredSession, sessionSnapshot, snapshotSessionRecord } from "./sessions.js";
 
 function harness(options = {}) {
   let clock = options.start ?? 1_000_000;
@@ -49,6 +49,54 @@ const call = (overrides = {}) => ({
 const sessionEvents = (result) => result.events.filter((event) => event.type === "session");
 const sessionGone = (result) => result.events.filter((event) => event.type === "session-gone");
 const moveEvents = (result) => result.events.filter((event) => event.type === "change" && event.change.info?.session);
+
+test("restored helper-only sessions do not invent an active turn and go idle after their last helper ends", () => {
+  const alive = new Set([100]);
+  const original = createSessions({ now: () => 10_000, isAlive: (pid) => alive.has(pid) });
+  const rawCall = {
+    id: "c1", hubId: "hub-1", hubPid: 100,
+    info: { origin: { harness: "codex", id: "s1", pid: 100 }, caller: "codex", started: 10_000 },
+  };
+  original.addCall(rawCall);
+  const snapshots = original.snapshotSessions();
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].status, "working");
+  assert.equal(snapshots[0].activeTurn, false, "the session is working only because a helper call runs");
+  const restored = createSessions({ now: () => 10_100, isAlive: (pid) => alive.has(pid) });
+  restored.restoreSessions(snapshots, { at: 10_100 });
+  assert.equal(restored.sessions()[0].status, "idle", "without replayed calls or an active turn it is idle");
+  restored.addCall(rawCall);
+  assert.equal(restored.sessions()[0].status, "working");
+  restored.endCall("c1", { status: "done", at: 10_200 });
+  assert.equal(restored.sessions()[0].status, "idle", "ending the last helper leaves no stuck working status");
+});
+
+test("a generated implicit session key stays recoverable after the session learns its origin id", () => {
+  const alive = new Set([100]);
+  const original = createSessions({ now: () => 20_000, isAlive: (pid) => alive.has(pid) });
+  original.addCall({
+    id: "c1", hubId: "hub-2", hubPid: 100,
+    info: { origin: { harness: "codex", pid: 100 }, caller: "codex", started: 20_000 },
+  });
+  original.addCall({
+    id: "c2", hubId: "hub-2", hubPid: 100,
+    info: { origin: { harness: "codex", id: "sess", pid: 100 }, caller: "codex", started: 20_001 },
+  });
+  const snapshots = original.snapshotSessions();
+  assert.equal(snapshots.length, 1, "delayed origin metadata still describes one session");
+  assert.equal(snapshots[0].key, "codex:~1");
+  assert.equal(snapshots[0].id, "sess");
+  const restored = createSessions({ now: () => 20_100, isAlive: (pid) => alive.has(pid) });
+  restored.restoreSessions(snapshots, { at: 20_100 });
+  assert.equal(restored.sessions().length, 1);
+  assert.equal(restored.sessions()[0].key, "codex:~1");
+  assert.equal(restored.snapshotSessions()[0].id, "sess");
+  restored.addCall({
+    id: "c3", hubId: "hub-2", hubPid: 100,
+    info: { origin: { harness: "codex", id: "sess", pid: 100 }, caller: "codex", started: 20_200 },
+  });
+  assert.equal(restored.sessions().length, 1, "the recovered session is matched by its id, not duplicated");
+});
 
 test("reports create and update a chat with turns and snapshot fields", () => {
   const h = harness({ alive: [100] });
@@ -579,4 +627,100 @@ test("a chat without a process id closes when its harness is no longer open", ()
   assert.equal(status(), "closed");
   h.store.report(report({ harness: "codex", id: "x1", pid: undefined }));
   assert.equal(status(), "working", "the next prompt opens it again");
+});
+
+test("snapshotSessions exports only active/idle public metadata, and restore reconciles with reports without duplicates", () => {
+  const h = harness({ start: 1_000_000, alive: [100, 200] });
+  h.store.report(report({
+    id: "s1", pid: 100, prompt: "SECRET PROMPT", transcript: "C:\\private\\transcript.jsonl", at: 990_000,
+  }));
+  h.store.report(report({
+    harness: "codex", id: "s2", pid: 200, event: "prompt", prompt: "SECRET STOP", at: 980_000,
+  }));
+  h.store.report(report({
+    harness: "codex", id: "s2", pid: 200, event: "stop", at: 985_000,
+  }));
+  h.store.report(report({ harness: "codex", id: "dead", pid: 999, at: 970_000 }));
+  h.store.sweep(null);
+  const exported = h.store.snapshotSessions();
+  assert.deepEqual(exported.map((entry) => entry.key), ["claude:s1", "codex:s2"]);
+  assert.equal(exported.find((entry) => entry.key === "claude:s1").status, "working");
+  assert.equal(exported.find((entry) => entry.key === "codex:s2").status, "idle");
+  assert.equal(exported.some((entry) => entry.key === "codex:dead"), false, "closed sessions are not snapshotted");
+  const text = JSON.stringify(exported);
+  for (const secret of ["SECRET", "private", "transcript", "prompt"]) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+
+  const alive = new Set([100, 200]);
+  const restored = createSessions({ now: () => 1_000_000, isAlive: (pid) => alive.has(pid) });
+  const result = restored.restoreSessions(exported, { at: 1_000_000, maxAgeMs: 60_000 });
+  assert.equal(sessionEvents(result).length, 2);
+  assert.equal(restored.sessions().length, 2);
+  const s1 = restored.sessions().find((entry) => entry.key === "claude:s1");
+  assert.equal(s1.prompt, null);
+  assert.equal(s1.status, "working");
+  assert.equal(restored.sessions().find((entry) => entry.key === "codex:s2").status, "idle");
+
+  const again = restored.restoreSessions(exported, { at: 1_000_000, maxAgeMs: 60_000 });
+  assert.deepEqual(again.events, []);
+  assert.equal(restored.sessions().length, 2, "restoring twice never duplicates a session");
+
+  restored.report(report({ id: "s1", pid: 100, event: "active", model: "claude-opus", at: 1_000_100 }));
+  restored.report(report({
+    harness: "codex", id: "s2", pid: 200, event: "prompt", prompt: "again", at: 1_000_200,
+  }));
+  assert.equal(restored.sessions().length, 2, "incoming reports update restored sessions in place");
+  const after = restored.sessions().find((entry) => entry.key === "claude:s1");
+  assert.equal(after.turn, 1);
+  assert.equal(after.model, "claude-opus");
+  assert.equal(restored.sessions().find((entry) => entry.key === "codex:s2").turn, 2);
+});
+
+test("restoreSessions skips stale, dead and malformed records and strips sensitive extra fields", () => {
+  const record = (overrides = {}) => snapshotSessionRecord({
+    key: "claude:s1", harness: "claude", id: "s1", pid: 100, hubId: null, title: "Claude Code",
+    model: null, effort: null, folder: "work/alpha", status: "working", turn: 1,
+    turnAt: 1_990_000, startedAt: 1_990_000, updatedAt: 1_990_000, lastReportAt: 1_990_000, implicit: false,
+    ...overrides,
+  });
+  const base = record();
+  const stale = { ...base, key: "claude:stale", id: "stale", updatedAt: 1_900_000 };
+  const dead = { ...base, key: "claude:dead", id: "dead", pid: 999 };
+  const mismatch = { ...base, key: "claude:other", id: "different" };
+  const sensitive = {
+    ...base, key: "claude:s2", id: "s2", pid: null, prompt: "SECRET PROMPT",
+    transcript: "C:\\private\\s2.jsonl", commandLine: "SECRET",
+  };
+  const clean = sanitizeRestoredSession(sensitive, { at: 2_000_000, maxAgeMs: 60_000 });
+  assert.equal(clean.key, "claude:s2");
+  assert.equal(JSON.stringify(clean).includes("SECRET"), false);
+  assert.equal(Object.hasOwn(clean, "prompt"), false);
+  assert.equal(Object.hasOwn(clean, "transcript"), false);
+
+  const alive = new Set([100]);
+  const store = createSessions({ now: () => 2_000_000, isAlive: (pid) => alive.has(pid) });
+  const result = store.restoreSessions([stale, dead, mismatch, null, 5, { ...base, status: "closed" }, base, base, sensitive], {
+    at: 2_000_000, maxAgeMs: 60_000,
+  });
+  assert.deepEqual(store.sessions().map((entry) => entry.key).sort(), ["claude:s1", "claude:s2"]);
+  assert.equal(sessionEvents(result).length, 2);
+  assert.equal(JSON.stringify(store.sessions()).includes("SECRET"), false);
+  assert.deepEqual(store.inventorySessions().map((entry) => Object.keys(entry).sort()), [
+    ["harness", "id", "key", "pid", "status", "updatedAt"],
+    ["harness", "id", "key", "pid", "status", "updatedAt"],
+  ]);
+});
+
+test("snapshotSessions is bounded by the chat limit and inventorySessions excludes closed chats", () => {
+  const h = harness({ alive: [100, 101], limits: { chats: 2 } });
+  h.store.report(report({ id: "s1", pid: 100, at: 1_000_000 }));
+  h.store.report(report({ id: "s2", pid: 100, at: 1_001_000 }));
+  h.store.report(report({ id: "s3", pid: 100, at: 1_002_000 }));
+  assert.equal(h.store.snapshotSessions().length, 2);
+  assert.equal(h.store.inventorySessions().length, 2);
+  h.alive.delete(100);
+  h.store.sweep(null);
+  assert.equal(h.store.inventorySessions().length, 0);
+  assert.equal(h.store.snapshotSessions().length, 0);
 });

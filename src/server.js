@@ -20,6 +20,7 @@ const { server, mode } = await createHubServer({ watch: true });
 await server.connect(new StdioServerTransport());
 if (mode === "full" && process.env.AGENT_HUB_MANAGER_PROBE !== "1") {
   heartbeat(mode);
+  import("./updater/autolaunch.js").then((m) => m.openManagerForHarness()).catch(() => {});
   try {
     const preferences = readFileSync(join(managerHome(), "notifications"), "utf8");
     if (preferences === "on") {

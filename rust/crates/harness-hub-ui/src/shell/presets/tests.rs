@@ -944,8 +944,10 @@ fn headless_default_page_shows_cards_roles_roster_and_pipeline_explainer() {
     );
     assert_has(
         &texts,
-        "Single-branch multi-model DevOps pipeline with a blind billboard and an Opus judge.",
+        "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, and an Opus judge.",
     );
+    assert_has(&texts, "Up to 2 workers as needed");
+    assert_has(&texts, "Up to 6 workers as needed");
     assert_has(&texts, "Orchestrator");
     assert_has(&texts, "Blind Billboard");
 
@@ -953,7 +955,7 @@ fn headless_default_page_shows_cards_roles_roster_and_pipeline_explainer() {
     assert_has(&texts, "Refresh");
     assert_has(
         &texts,
-        "No pipeline runs yet. High runs use one branch and a temporary workspace under temporary/run_01/ with a blind billboard and an Opus judge.",
+        "No pipeline runs yet. High runs use one branch and a temporary workspace under temporary/run_01/ with up to 6 workers as needed, a blind billboard and an Opus judge.",
     );
     assert_has(&texts, "temporary/run_01/ Workspace Layout");
     assert_has(&texts, "final_verdict.md");
@@ -965,7 +967,7 @@ fn headless_default_page_shows_cards_roles_roster_and_pipeline_explainer() {
 }
 
 #[test]
-fn headless_high_preset_opens_extended_roles_and_shows_all_ten() {
+fn headless_high_preset_opens_extended_roles_and_shows_all_twelve() {
     let settings = settings_with(json!({
         "preset": "high",
         "presetWorker": {
@@ -992,6 +994,8 @@ fn headless_high_preset_opens_extended_roles_and_shows_all_ten() {
         "Architect (Planner)",
         "Orchestrator",
         "Compiler / Gate",
+        "Test Writer",
+        "Debloater",
         "Billboard Slot 1 (GLM)",
         "Billboard Slot 2 (Qwen)",
         "Billboard Slot 3 (Opus)",
@@ -999,6 +1003,23 @@ fn headless_high_preset_opens_extended_roles_and_shows_all_ten() {
     ] {
         assert_has(&texts, label);
     }
+    assert_has(&texts, "SPECIALIST ROLES (TEST WRITER & DEBLOATER)");
+    assert_has(
+        &texts,
+        "Writes focused regression tests and coverage for auditor findings or requested scope.",
+    );
+    assert_has(
+        &texts,
+        "Simplifies dead code, duplication, and redundant branches while preserving behavior. Runs read-only unless the caller grants edits.",
+    );
+    assert_has(
+        &texts,
+        "Preset default (alibaba/deepseek-v4 (high) · inherits worker)",
+    );
+    assert_has(
+        &texts,
+        "Preset default (DeepSeek Alibaba · low (read-only))",
+    );
     assert_has(&texts, "BLIND BILLBOARD SLOTS (HIGH PRESET)");
     assert_has(&texts, "Default: GLM-5.4");
     assert_has(&texts, "Default: Qwen4-Max");
@@ -1029,6 +1050,9 @@ fn collapsible_extended_roles_toggle_persists() {
 
     let _ = fixture.click_text("Preset & High Pipeline Roles");
     let (_, texts) = fixture.render();
+    assert_has(&texts, "Test Writer");
+    assert_has(&texts, "Debloater");
+    assert_has(&texts, "SPECIALIST ROLES (TEST WRITER & DEBLOATER)");
     assert_has(&texts, "Billboard Slot 1 (GLM)");
     assert_has(&texts, "Default: GLM-5.4");
     assert_has(&texts, "BLIND BILLBOARD SLOTS (HIGH PRESET)");
@@ -1077,7 +1101,7 @@ fn reset_all_and_per_role_reset_emit_null_patches() {
     let action = fixture.click_exact("Reset all");
     let patch = action.patch.expect("reset all patch");
     let object = patch.as_object().expect("object patch");
-    assert_eq!(object.len(), 10);
+    assert_eq!(object.len(), 12);
     for key in RoleKey::ALL {
         assert_eq!(object.get(key.setting_name()), Some(&Value::Null));
     }
@@ -1213,7 +1237,7 @@ fn headless_pipeline_shows_unlocked_board_and_switches_runs() {
     assert_has(&texts, "Cycle 1 / 2");
     for stage in [
         "Plan & Lock",
-        "6× Workers",
+        "Workers (up to 6)",
         "Compile & Diff",
         "Blind Billboard",
         "Opus Judge",
@@ -1358,6 +1382,20 @@ fn populated_models_fixture() -> Value {
                 "efforts": ["low", "high"],
                 "effortDefault": "high",
                 "label": "Qwen4 Max"
+            },
+            {
+                "agent": "deepseek",
+                "model": "deepseek-lite",
+                "efforts": ["lite", "high"],
+                "effortDefault": "high",
+                "label": "DeepSeek Lite"
+            },
+            {
+                "agent": "qwen",
+                "model": "qwen4-turbo",
+                "efforts": ["rapid", "low"],
+                "effortDefault": "low",
+                "label": "Qwen4 Turbo"
             }
         ],
         "auditors": [
@@ -1430,7 +1468,7 @@ fn populated_models_fixture() -> Value {
 
 #[test]
 fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
-    let cases: [(RoleKey, &str, &str, &str, &str, &str); 10] = [
+    let cases: [(RoleKey, &str, &str, &str, &str, &str); 12] = [
         (
             RoleKey::Worker,
             "DeepSeek V4",
@@ -1480,6 +1518,22 @@ fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
             "fast",
         ),
         (
+            RoleKey::TestWriter,
+            "DeepSeek Lite",
+            "deepseek",
+            "deepseek-lite",
+            "high",
+            "lite",
+        ),
+        (
+            RoleKey::Debloater,
+            "Qwen4 Turbo",
+            "qwen",
+            "qwen4-turbo",
+            "low",
+            "rapid",
+        ),
+        (
             RoleKey::BillboardGlm,
             "Qwen4 Audit",
             "qwen",
@@ -1518,7 +1572,7 @@ fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
     let (_, texts) = fixture.render();
     assert_has(
         &texts,
-        "Discovered 2 worker models, 8 auditor models via list_models",
+        "Discovered 4 worker models, 8 auditor models via list_models",
     );
     for label in [
         "Preferred Worker (Implementor)",
@@ -1534,6 +1588,8 @@ fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
         "Architect (Planner)",
         "Orchestrator",
         "Compiler / Gate",
+        "Test Writer",
+        "Debloater",
         "Billboard Slot 1 (GLM)",
         "Billboard Slot 2 (Qwen)",
         "Billboard Slot 3 (Opus)",
@@ -1545,7 +1601,7 @@ fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
     for (key, model_label, agent, model, default_effort, effort) in cases {
         let default_model_text = format!(
             "Preset default ({})",
-            preset_default_role_label(Some(PresetId::Low), key)
+            preset_role_label(Some(PresetId::Low), key, &fixture.settings)
         );
         let opening = fixture.click_exact(&default_model_text);
         assert_eq!(
@@ -1594,7 +1650,7 @@ fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
     }
 
     let (_, texts) = fixture.render();
-    assert_has(&texts, "7 customized");
+    assert_has(&texts, "9 customized");
     assert_has(&texts, "Reset all");
     for (_, model_label, _, _, _, _) in cases {
         assert_has(&texts, model_label);
@@ -1613,13 +1669,13 @@ fn acceptance_populated_models_override_all_roles_change_efforts_and_reset() {
         }
     }
     let (_, texts) = fixture.render();
-    assert_has(&texts, "7 customized");
+    assert_has(&texts, "9 customized");
     assert_has(&texts, "Preset default (DeepSeek Alibaba · high)");
 
     let action = fixture.click_exact("Reset all");
     let patch = action.patch.expect("reset all patch");
     let object = patch.as_object().expect("object patch");
-    assert_eq!(object.len(), 10);
+    assert_eq!(object.len(), 12);
     for key in RoleKey::ALL {
         assert_eq!(object.get(key.setting_name()), Some(&Value::Null));
     }

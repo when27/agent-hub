@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { spawnSync, spawn } from "node:child_process";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep, win32 } from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -70,7 +70,8 @@ export function selectNodeCommand({
 export function system(platform = process.platform) {
   const platforms = {
     win32: {
-      open: ["rundll32.exe", "url.dll,FileProtocolHandler"],
+      // By its full path: a bare name is first looked for in the current folder.
+      open: [win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler"],
       node: "node",
       npm: "node_modules/npm/bin/npm-cli.js",
     },

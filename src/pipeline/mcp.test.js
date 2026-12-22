@@ -66,6 +66,16 @@ test("pipeline tool is registered in full mode depth 0 only (skills-only and dep
   assert.ok(names.includes("pipeline"), "full mode exposes pipeline");
   const pipelineTool = tools.find((tool) => tool.name === "pipeline");
   assert.equal(pipelineTool?.inputSchema?.properties?.diff_text, undefined, "production compile must not expose diff_text bypass");
+  const actions = pipelineTool?.inputSchema?.properties?.action?.enum ?? [];
+  assert.ok(actions.includes("preflight"), "preflight action is exposed");
+  for (const field of ["test_writer", "debloater"]) {
+    assert.ok(pipelineTool?.inputSchema?.properties?.[field], `pipeline exposes ${field} override`);
+  }
+  for (const role of ["test-writer", "debloater"]) {
+    const askTool = tools.find((tool) => tool.name === "ask_codex");
+    assert.ok(askTool?.inputSchema?.properties?.role?.enum?.includes(role), `ask_* accepts role ${role}`);
+    assert.ok(askTool?.inputSchema?.properties?.timeout_sec, "ask_* timeout schema is present");
+  }
   const panelTool = tools.find((tool) => tool.name === "ask_panel");
   assert.ok(panelTool?.inputSchema?.properties?.blind_billboard);
   assert.ok(panelTool?.inputSchema?.properties?.run_id);
@@ -132,6 +142,10 @@ test("pipeline MCP tool enforces presets, real safe-git diff, vault blindness, d
   const initPayload = JSON.parse(initRes.text);
   assert.equal(initPayload.runId, "run_01");
   assert.equal(initPayload.workers.worker_01.task, "Build A");
+  assert.equal(initPayload.workerLimit, 6);
+  assert.equal(initPayload.activeWorkerCount, 2);
+  assert.deepEqual(initPayload.activeWorkerIds, ["worker_01", "worker_02"]);
+  assert.deepEqual(initPayload.unassignedWorkerIds, ["worker_03", "worker_04", "worker_05", "worker_06"]);
 
   // Overlapping lock acquisition is refused
   const conflict = await callPipe({
@@ -141,6 +155,10 @@ test("pipeline MCP tool enforces presets, real safe-git diff, vault blindness, d
     paths: ["src/a/sub"],
   });
   assert.equal(conflict.isError, true);
+  const afterConflict = JSON.parse((await callPipe({ action: "status", run_id: "run_01" })).text);
+  assert.equal(afterConflict.activeWorkerCount, 2);
+  assert.equal(afterConflict.workers.worker_03.status, "unassigned");
+  assert.ok(afterConflict.unassignedWorkerIds.includes("worker_03"));
 
   // Worker 1 edits real file in git repo and submits report
   writeFileSync(join(projectDir, "src", "a", "index.js"), "export const a = 1;\n");
@@ -273,4 +291,61 @@ test("bin/hub.js presets command lists presets and prints a preset guide", () =>
   assert.equal(high.status, 0);
   assert.match(high.stdout, /High preset/i);
   assert.match(high.stdout, /blind billboard/i);
+});
+
+test("pipeline MCP preflight uses saved dynamic presets and specialist overrides", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "hub-pipe-preflight-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const client = await connectHub(t, { mode: "full", depth: 0, stateDir });
+  const callPipe = async (args) => {
+    const res = await client.callTool({ name: "pipeline", arguments: args });
+    return { isError: Boolean(res.isError), text: res.content[0].text };
+  };
+
+  const unset = await callPipe({ action: "preflight" });
+  assert.equal(unset.isError, false);
+  const unsetData = JSON.parse(unset.text);
+  assert.equal(unsetData.ok, false);
+  assert.equal(unsetData.preset, null);
+  assert.match(unsetData.blockers.join(" "), /No preset selected/i);
+
+  const saved = await callPipe({
+    action: "set_preset",
+    preset: "medium",
+    test_writer: { agent: "deepseek", alibaba: true, effort: "high", label: "Focused Writer" },
+    debloater: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Astra Swole Hunter" },
+  });
+  assert.equal(saved.isError, false, saved.text);
+  const savedData = JSON.parse(saved.text);
+  assert.deepEqual(savedData.presetTestWriter, {
+    agent: "deepseek", alibaba: true, effort: "high", label: "Focused Writer",
+  });
+  assert.deepEqual(savedData.presetDebloater, {
+    agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Astra Swole Hunter",
+  });
+  assert.match(savedData.guide, /up to 6 workers as needed/i);
+  assert.match(savedData.guide, /test-writer.*debloater/i);
+
+  const preflight = await callPipe({ action: "preflight" });
+  assert.equal(preflight.isError, false, preflight.text);
+  const data = JSON.parse(preflight.text);
+  assert.equal(data.preset, "medium");
+  assert.equal(data.workerLimit, 6);
+  assert.equal(typeof data.ok, "boolean");
+  assert.ok(Array.isArray(data.blockers));
+  assert.ok(Array.isArray(data.warnings));
+  const byRole = new Map(data.roles.map((entry) => [entry.role, entry]));
+  assert.equal(byRole.get("worker").agent, "deepseek");
+  assert.equal(byRole.get("worker").alibaba, true);
+  assert.equal(byRole.get("test-writer").agent, "deepseek");
+  assert.equal(byRole.get("test-writer").settingKey, "presetTestWriter");
+  assert.equal(byRole.get("debloater").agent, "codex");
+  assert.equal(byRole.get("debloater").model, "gpt-6.3-astra");
+  assert.equal(byRole.get("debloater").settingKey, "presetDebloater");
+
+  // Preflight is read-only: it may be called from a read-only full connection.
+  const readOnlyClient = await connectHub(t, { mode: "full", depth: 0, readOnly: true, stateDir });
+  const ro = await readOnlyClient.callTool({ name: "pipeline", arguments: { action: "preflight" } });
+  assert.equal(Boolean(ro.isError), false, ro.content[0].text);
+  assert.equal(JSON.parse(ro.content[0].text).preset, "medium");
 });

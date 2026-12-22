@@ -26,6 +26,21 @@ export function packageMarker(base = root) {
   }
 }
 
+/** Installed Agent Hub version from the update marker, else package.json, else "unknown". */
+export function installedVersion(base = root) {
+  const marker = packageMarker(base);
+  let version = typeof marker?.version === "string" ? marker.version.trim() : "";
+  if (!version) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(join(base, "package.json"), "utf8"));
+      version = typeof pkg?.version === "string" ? pkg.version.trim() : "";
+    } catch {
+      version = "";
+    }
+  }
+  return /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(version) ? version : "unknown";
+}
+
 export function isPackaged(base = root) {
   return packageMarker(base) !== null;
 }

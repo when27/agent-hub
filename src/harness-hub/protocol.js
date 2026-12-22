@@ -16,7 +16,7 @@ export const HARNESSES = Object.freeze({
 });
 
 /** What a helper does for the main agent. The main agent itself is always the architect. */
-export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor"]);
+export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]);
 
 export const SESSION_EVENTS = Object.freeze(["prompt", "active", "stop"]);
 
@@ -158,12 +158,12 @@ function replacementInProgress(file) {
 
 // A reader sees the old or the new file, never half of one. replaceOpen leaves a moment without the file:
 // only for files whose readers wait for that, as readAnyRecord does.
-export function writeJsonFile(file, value, { replaceOpen = false } = {}) {
+export function writeTextFile(file, text, { replaceOpen = false } = {}) {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const temp = join(dir, `.${basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
-    writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+    writeFileSync(temp, text, { mode: 0o600 });
     try { chmodSync(temp, 0o600); } catch { /* Windows ignores file modes */ }
     if (replaceOpen) replaceFile(file, temp);
     else retryWhileBusy(() => renameSync(temp, file));
@@ -171,6 +171,10 @@ export function writeJsonFile(file, value, { replaceOpen = false } = {}) {
     try { rmSync(temp, { force: true }); } catch { /* keep the original error */ }
     throw err;
   }
+}
+
+export function writeJsonFile(file, value, options = {}) {
+  writeTextFile(file, JSON.stringify(value, null, 2) + "\n", options);
 }
 
 /**

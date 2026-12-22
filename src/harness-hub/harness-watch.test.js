@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { classifyProcesses, openHarnesses, parsePsOutput, startHarnessWatcher } from "./harness-watch.js";
+import { AI_NAME_PATTERN, classifyProcesses, hasAiName, openHarnesses, parsePsOutput, startHarnessWatcher } from "./harness-watch.js";
 
 const win = (overrides) => ({ pid: 100, name: "", path: "", window: false, ...overrides });
 
@@ -143,6 +144,61 @@ test("several harnesses come back in the fixed harness order", () => {
   ];
   assert.deepEqual(classifyProcesses(processes), ["claude", "codex", "antigravity", "deepseek"]);
 });
+test("the Codex desktop app is Codex, although its program is called ChatGPT.exe", () => {
+  const app = { pid: 1, name: "ChatGPT", path: "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1_x64__2p2\\app\\ChatGPT.exe", window: true };
+  assert.deepEqual(classifyProcesses([app]), ["codex"]);
+  assert.deepEqual(classifyProcesses([{ ...app, window: false }]), [], "its background processes do not count as open");
+  const chatgpt = { ...app, path: "C:\\Program Files\\WindowsApps\\OpenAI.ChatGPT-Desktop_1.0_x64__2p2\\app\\ChatGPT.exe" };
+  assert.deepEqual(classifyProcesses([chatgpt]), [], "the ChatGPT app is not Codex");
+});
+
+test("ps output with parent ids gives AI processes their parents, nearest first", () => {
+  const parsed = parsePsOutput([
+    "    1     0 /sbin/init",
+    "   20     1 /usr/bin/claude",
+    "   30    20 /usr/bin/node",
+    "   40    30 /usr/local/bin/agy",
+    "   50    51 /usr/bin/codex",
+    "   51    50 /usr/bin/zsh",
+  ].join("\n"));
+  const parentsOf = (pid) => parsed.find((entry) => entry.pid === pid).parents;
+  assert.deepEqual(parentsOf(40), [30, 20, 1]);
+  assert.deepEqual(parentsOf(20), [1]);
+  assert.deepEqual(parentsOf(50), [51, 50], "a loop ends");
+  assert.equal(parentsOf(30), undefined, "other programs need no parents");
+  assert.equal(parsePsOutput("  12 /usr/bin/claude").at(0).pid, 12, "output without parents still works");
+});
+
+test("watch.ps1 gets the shared AI name pattern and has no list of its own", () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new PassThrough();
+  child.kill = () => {};
+  let args;
+  const watcher = startHarnessWatcher({
+    platform: "win32", spawnImpl: (command, list) => { args = list; return child; }, scriptPath: "/fake/watch.ps1",
+    powershell: "/fake/powershell.exe", exists: () => true, pollMs: 60000, retryMs: 60000, getChats: () => [], onOpen: () => {},
+  });
+  watcher.stop();
+  assert.equal(args[args.indexOf("-Match") + 1], AI_NAME_PATTERN);
+  for (const name of ["llama-server", "mistral-chat", "LM Studio", "my-ai-tool", "agy", "dsh"]) assert.equal(hasAiName({ name }), true, name);
+  for (const name of ["explorer", "maildesk", "dshow", "agyle", "chrome"]) assert.equal(hasAiName({ name }), false, name);
+});
+
+test("the watcher finds its script without being told where it is", () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new PassThrough();
+  child.kill = () => {};
+  let args = [];
+  const watcher = startHarnessWatcher({
+    platform: "win32", spawnImpl: (command, list) => { args = list; return child; },
+    powershell: "/fake/powershell.exe", exists: (path) => path === "/fake/powershell.exe" || existsSync(path),
+  });
+  watcher.stop();
+  assert.match(args[args.indexOf("-File") + 1], /harness-hub[\\/]watch\.ps1$/);
+});
+
 test("on macOS and Linux the list is only read once ps has sent all of it", async (t) => {
   const seen = [];
   const ps = new EventEmitter();
@@ -159,4 +215,121 @@ test("on macOS and Linux the list is only read once ps has sent all of it", asyn
   await new Promise((done) => ps.stdout.once("end", done));
   ps.emit("close", 0);
   assert.deepEqual(seen, [["claude"]]);
+});
+
+test("Unix ps is asked for pids and per-instance processes are emitted immediately", async (t) => {
+  const ps = new EventEmitter();
+  ps.stdout = new PassThrough();
+  ps.kill = () => {};
+  let spawned;
+  const seenOpen = [];
+  const seenProcesses = [];
+  const watcher = startHarnessWatcher({
+    platform: "linux",
+    spawnImpl: (command, args) => {
+      spawned = { command, args };
+      return ps;
+    },
+    pollMs: 60000,
+    getChats: () => [],
+    onOpen: (open) => seenOpen.push(open),
+    onProcesses: (list) => seenProcesses.push(list),
+  });
+  t.after(() => watcher.stop());
+  assert.equal(spawned.command, "ps");
+  assert.ok(spawned.args.includes("pid=,ppid=,comm="), JSON.stringify(spawned.args));
+  const ended = new Promise((resolve) => ps.stdout.once("end", resolve));
+  ps.stdout.write("  12 /usr/bin/claude\n  13 /usr/bin/claude\n  44 /usr/bin/ollama\n");
+  ps.stdout.end();
+  await ended;
+  ps.emit("close", 0);
+  assert.deepEqual(seenOpen, [["claude"]], "two claude instances still yield one open harness name");
+  assert.equal(seenProcesses.length, 1);
+  assert.deepEqual(seenProcesses[0].map((entry) => [entry.pid, entry.name]), [
+    [12, "/usr/bin/claude"],
+    [13, "/usr/bin/claude"],
+    [44, "/usr/bin/ollama"],
+  ]);
+  assert.deepEqual(watcher.currentProcesses(), seenProcesses[0]);
+});
+
+test("Windows watcher emits processes on the first line and null when discovery fails", () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new PassThrough();
+  child.kill = () => {};
+  const seenOpen = [];
+  const seenProcesses = [];
+  const watcher = startHarnessWatcher({
+    platform: "win32",
+    spawnImpl: () => child,
+    scriptPath: "/fake/watch.ps1",
+    powershell: "/fake/powershell.exe",
+    exists: () => true,
+    pollMs: 60000,
+    retryMs: 60000,
+    getChats: () => [],
+    onOpen: (open) => seenOpen.push(open),
+    onProcesses: (list) => seenProcesses.push(list),
+  });
+  try {
+    const line = JSON.stringify([
+      { pid: 100, name: "claude", path: "C:\\tools\\claude.exe", window: false },
+      { pid: 101, name: "claude", path: "C:\\tools\\claude.exe", window: true },
+      { pid: 200, name: "ollama", path: "C:\\ollama\\ollama.exe", window: false },
+    ]);
+    child.stdout.write(line + "\n");
+    assert.deepEqual(seenOpen, [["claude"]], "claude is open without waiting for timers");
+    assert.equal(seenProcesses.length, 1);
+    assert.deepEqual(seenProcesses[0].map((entry) => entry.pid), [100, 101, 200]);
+    assert.equal(JSON.stringify(seenProcesses[0]).includes("CommandLine"), false);
+    child.stdout.write("null\n");
+    assert.deepEqual(seenOpen, [["claude"], null]);
+    assert.deepEqual(seenProcesses, [seenProcesses[0], null]);
+  } finally {
+    watcher.stop();
+  }
+
+  const failingOpen = [];
+  const failingProcesses = [];
+  const failing = startHarnessWatcher({
+    platform: "win32",
+    spawnImpl: () => { throw new Error("cannot spawn"); },
+    scriptPath: "/fake/watch.ps1",
+    powershell: "/fake/powershell.exe",
+    exists: () => true,
+    retryMs: 60000,
+    onOpen: (open) => failingOpen.push(open),
+    onProcesses: (list) => failingProcesses.push(list),
+  });
+  try {
+    assert.deepEqual(failingOpen, [null]);
+    assert.deepEqual(failingProcesses, [null]);
+  } finally {
+    failing.stop();
+  }
+});
+
+test("Unix discovery failure reports null instead of an empty harness list", async (t) => {
+  const seenOpen = [];
+  const seenProcesses = [];
+  let child;
+  const watcher = startHarnessWatcher({
+    platform: "darwin",
+    spawnImpl: () => {
+      child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.kill = () => {};
+      return child;
+    },
+    pollMs: 60000,
+    onOpen: (open) => seenOpen.push(open),
+    onProcesses: (list) => seenProcesses.push(list),
+  });
+  t.after(() => watcher.stop());
+  child.stdout.end();
+  child.emit("close", 1);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(seenOpen, [null]);
+  assert.deepEqual(seenProcesses, [null]);
 });

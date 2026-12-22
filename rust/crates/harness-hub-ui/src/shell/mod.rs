@@ -8,7 +8,7 @@ mod presets;
 mod settings;
 mod shortcuts;
 mod sidebar;
-mod style;
+pub(crate) mod style;
 mod toolbar;
 
 #[cfg(test)]
@@ -90,7 +90,7 @@ pub fn run() -> Result<(), String> {
 }
 
 /// Loading one Windows driver at a time saves memory. Respect WGPU_BACKEND when set.
-fn backend_attempts(chosen_by_env: bool) -> &'static [Option<wgpu::Backends>] {
+pub(crate) fn backend_attempts(chosen_by_env: bool) -> &'static [Option<wgpu::Backends>] {
     use wgpu::Backends;
     if cfg!(windows) && !chosen_by_env {
         &[
@@ -197,7 +197,7 @@ fn create_app(
     Box::new(app)
 }
 
-fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sync> {
+pub(crate) fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sync> {
     let ctx = Arc::clone(ctx);
     Arc::new(move || {
         if let Some(ctx) = ctx.get() {
@@ -206,7 +206,7 @@ fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sy
     })
 }
 
-fn graphics_options(backends: Option<wgpu::Backends>) -> WgpuConfiguration {
+pub(crate) fn graphics_options(backends: Option<wgpu::Backends>) -> WgpuConfiguration {
     let mut options = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
         if let Some(backends) = backends {
@@ -237,23 +237,17 @@ fn window_options(
     bounds: Option<client::WindowBounds>,
     always_on_top: bool,
 ) -> egui::ViewportBuilder {
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(WINDOW_TITLE)
-        .with_icon(window_icon())
-        .with_app_id(APP_ID)
-        .with_min_inner_size(egui::vec2(
-            logic::MIN_WIDTH as f32,
-            logic::MIN_HEIGHT as f32,
-        ))
-        .with_inner_size(egui::vec2(
-            logic::DEFAULT_WIDTH as f32,
-            logic::DEFAULT_HEIGHT as f32,
-        ))
-        .with_window_level(if always_on_top {
-            egui::WindowLevel::AlwaysOnTop
-        } else {
-            egui::WindowLevel::Normal
-        });
+    let mut builder = window_builder(
+        WINDOW_TITLE,
+        APP_ID,
+        (logic::DEFAULT_WIDTH as f32, logic::DEFAULT_HEIGHT as f32),
+        (logic::MIN_WIDTH as f32, logic::MIN_HEIGHT as f32),
+    )
+    .with_window_level(if always_on_top {
+        egui::WindowLevel::AlwaysOnTop
+    } else {
+        egui::WindowLevel::Normal
+    });
     if let Some(bounds) = bounds {
         let (width, height) = logic::limit_inner_size(bounds.w, bounds.h, 1.0, MAX_FIRST_SIZE);
         builder = builder
@@ -263,8 +257,22 @@ fn window_options(
     builder
 }
 
+pub(crate) fn window_builder(
+    title: &str,
+    app_id: &str,
+    inner: (f32, f32),
+    min: (f32, f32),
+) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_icon(window_icon())
+        .with_app_id(app_id)
+        .with_min_inner_size(egui::vec2(min.0, min.1))
+        .with_inner_size(egui::vec2(inner.0, inner.1))
+}
+
 /// The three connected cards of the browser's logo.
-fn window_icon() -> egui::IconData {
+pub(crate) fn window_icon() -> egui::IconData {
     egui::IconData {
         rgba: crate::icon::rgba(64),
         width: 64,

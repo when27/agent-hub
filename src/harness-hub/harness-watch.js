@@ -2,6 +2,7 @@
 // (macOS, Linux) reports. The classification itself is pure and testable on every system.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { isAlive as defaultIsAlive } from "../locks.js";
 import { HARNESSES } from "./protocol.js";
@@ -16,22 +17,42 @@ const NAMES = new Map([
   ["deepseek harness", "deepseek"],
   ["deepseek harnes", "deepseek"], // Linux cuts process names after 15 characters
 ]);
+// The Codex desktop app runs as ChatGPT.exe inside its own Store package.
+const CODEX_APP = /\/openai\.codex_[^/]*\/(?:.*\/)?chatgpt\.exe$/;
+
+/**
+ * Lowercase names that may belong to an AI program. watch.ps1 gets the same pattern, so both sides
+ * agree; keep it to syntax that JavaScript and .NET read alike.
+ */
+export const AI_NAME_PATTERN = "claude|codex|antigravity|(?:^|[^a-z])agy(?:[^a-z]|$)|deepseek|(?:^|[^a-z])dsh(?:[^a-z]|$)"
+  + "|ollama|lm[ -]?studio|cursor|windsurf|copilot|chatgpt|openai|opencode|aider|gemini|qwen|grok|perplexity|mistral"
+  + "|llama|anthropic|cline|cody|(?:^|[^a-z])(?:ai|llm)(?:[^a-z]|$)|ai[-_ ]?(?:app|assistant|tool|agent)";
+const AI_NAME = new RegExp(AI_NAME_PATTERN);
+const MAX_PARENTS = 8;
+const WATCH_SCRIPT = fileURLToPath(new URL("./watch.ps1", import.meta.url));
 
 function normalized(value) {
   return typeof value === "string" ? value.replace(/\\/g, "/").toLowerCase() : "";
 }
 
-function baseName(value) {
+/** The lowercase file name at the end of a path. */
+export function baseName(value) {
   const clean = normalized(value).replace(/\/+$/, "");
   const at = clean.lastIndexOf("/");
   return at >= 0 ? clean.slice(at + 1) : clean;
 }
 
-function withoutExe(name) {
+export function withoutExe(name) {
   return name.endsWith(".exe") ? name.slice(0, -4) : name;
 }
 
-function harnessOf(entry) {
+/** Whether a process name or executable name looks like an AI program at all. */
+export function hasAiName(entry) {
+  return AI_NAME.test(baseName(entry?.name)) || AI_NAME.test(baseName(entry?.path));
+}
+
+export function harnessOf(entry) {
+  if (CODEX_APP.test(normalized(entry?.path))) return "codex";
   for (const value of [entry?.path, entry?.name]) {
     const base = withoutExe(baseName(value));
     const harness = NAMES.get(base);
@@ -45,7 +66,7 @@ function windowsPath(value) {
   return /^[a-z]:[\\/]/i.test(raw) || raw.includes("\\") || /\.exe$/i.test(baseName(raw));
 }
 
-function isDesktopApp(entry) {
+export function isDesktopApp(entry) {
   const path = normalized(entry?.path);
   const name = normalized(entry?.name);
   const base = withoutExe(baseName(entry?.path || entry?.name));
@@ -66,6 +87,11 @@ function counts(entry) {
   return !windowsPath(entry?.path) && !windowsPath(entry?.name);
 }
 
+/** The same open-counting rule as the lifecycle harness list, exported for inventory filtering. */
+export function countsAsOpen(entry) {
+  return counts(entry);
+}
+
 /** Canonical harness names that the process list shows as open. */
 export function classifyProcesses(processes) {
   const open = new Set();
@@ -79,19 +105,27 @@ export function classifyProcesses(processes) {
   return HARNESS_ORDER.filter((harness) => open.has(harness));
 }
 
-/** Turn the lines of `ps -axo comm=` (or a pid comma format) into process entries. */
+/** Turn the lines of `ps -axo pid=,ppid=,comm=` (or without the ids) into process entries. */
 export function parsePsOutput(output) {
   if (typeof output !== "string") return [];
   const out = [];
+  const parentOf = new Map();
   for (const raw of output.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
-    const withPid = /^(\d+)\s+(.+)$/.exec(line);
-    if (withPid) {
-      out.push({ pid: Number(withPid[1]), name: withPid[2], path: withPid[2], window: undefined });
-    } else {
-      out.push({ pid: undefined, name: line, path: line, window: undefined });
+    const [, pid, ppid, name] = /^(?:(\d+)\s+(?:(\d+)\s+)?)?(.+)$/.exec(line);
+    if (ppid) parentOf.set(Number(pid), Number(ppid));
+    out.push({ pid: pid ? Number(pid) : undefined, name, path: name, window: undefined });
+  }
+  for (const entry of out) {
+    if (!parentOf.has(entry.pid) || !hasAiName(entry)) continue;
+    const parents = [];
+    let parent = parentOf.get(entry.pid);
+    while (parent > 0 && parents.length < MAX_PARENTS && !parents.includes(parent)) {
+      parents.push(parent);
+      parent = parentOf.get(parent);
     }
+    entry.parents = parents;
   }
   return out;
 }
@@ -135,17 +169,23 @@ function sameOpen(a, b) {
 export function startHarnessWatcher({
   platform = process.platform,
   spawnImpl = spawn,
-  scriptPath,
+  scriptPath = WATCH_SCRIPT,
   env = process.env,
   isAlive = defaultIsAlive,
   getChats = () => [],
   onOpen = () => {},
+  onProcesses = () => {},
+  powershell = powershellPath(env),
+  exists = existsSync,
   pollMs = 5000,
   retryMs = 5000,
 } = {}) {
   let stopped = false;
   let lastOpen;
   let notified = false;
+  let lastProcesses;
+  let lastProcessesJson;
+  let notifiedProcesses = false;
   let child;
   let unixChild;
   let timer;
@@ -163,6 +203,16 @@ export function startHarnessWatcher({
     notified = true;
     lastOpen = open;
     try { onOpen(open); } catch { /* the window process still serves */ }
+  }
+
+  function notifyProcesses(value) {
+    if (stopped) return;
+    const json = value === null ? "null" : JSON.stringify(value);
+    if (notifiedProcesses && json === lastProcessesJson) return;
+    notifiedProcesses = true;
+    lastProcesses = value;
+    lastProcessesJson = json;
+    try { onProcesses(value === null ? null : value); } catch { /* the window process still serves */ }
   }
 
   function look() {
@@ -194,14 +244,14 @@ export function startHarnessWatcher({
 
   function startWindows() {
     if (stopped) return;
-    const powershell = powershellPath(env);
-    if (!scriptPath || !existsSync(powershell) || !existsSync(scriptPath)) {
+    if (!scriptPath || !exists(powershell) || !exists(scriptPath)) {
       processes = undefined;
       notify(null);
+      notifyProcesses(null);
       return;
     }
     try {
-      child = spawnImpl(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
+      child = spawnImpl(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Match", AI_NAME_PATTERN], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
         env,
@@ -210,12 +260,14 @@ export function startHarnessWatcher({
       child = undefined;
       processes = undefined;
       notify(null);
+      notifyProcesses(null);
       scheduleRetry();
       return;
     }
     if (!child) {
       processes = undefined;
       notify(null);
+      notifyProcesses(null);
       scheduleRetry();
       return;
     }
@@ -235,10 +287,12 @@ export function startHarnessWatcher({
         if (!Array.isArray(parsed)) {
           processes = undefined;
           notify(null);
+          notifyProcesses(null);
           continue;
         }
         processes = parsed;
         notify(look());
+        notifyProcesses(parsed);
       }
     });
     child.stdin?.on("error", () => { /* the script stopped early */ });
@@ -247,6 +301,7 @@ export function startHarnessWatcher({
       child = undefined;
       processes = undefined;
       notify(null);
+      notifyProcesses(null);
       scheduleRetry();
     };
     let currentChild = child;
@@ -259,15 +314,17 @@ export function startHarnessWatcher({
     let done = false;
     let proc;
     try {
-      proc = spawnImpl("ps", ["-axo", "comm="], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env });
+      proc = spawnImpl("ps", ["-axo", "pid=,ppid=,comm="], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env });
     } catch {
       processes = undefined;
       notify(null);
+      notifyProcesses(null);
       return;
     }
     if (!proc) {
       processes = undefined;
       notify(null);
+      notifyProcesses(null);
       return;
     }
     unixChild = proc;
@@ -283,14 +340,17 @@ export function startHarnessWatcher({
       if (failed) {
         processes = undefined;
         notify(null);
+        notifyProcesses(null);
         return;
       }
       try {
-        processes = parsePsOutput(text);
+        processes = parsePsOutput(text).filter(hasAiName); // the other processes change all the time
         notify(look());
+        notifyProcesses(processes);
       } catch {
         processes = undefined;
         notify(null);
+        notifyProcesses(null);
       }
     };
     proc.once?.("error", () => finish(true));
@@ -334,5 +394,5 @@ export function startHarnessWatcher({
   }
 
   start();
-  return { stop, refresh, current };
+  return { stop, refresh, current, currentProcesses: () => (notifiedProcesses ? lastProcesses : null) };
 }

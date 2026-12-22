@@ -8,8 +8,9 @@ use crate::client::{ClientCommand, ClientEvent, Request, WindowBounds};
 use crate::state::{Call, Item, SyncedState};
 use eframe::egui;
 use hub_protocol::{
-    CallChange, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState, Role,
-    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus,
+    CallChange, CanvasSources, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState,
+    ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord, SessionStatus,
+    ShowMode, StreamMessage, UpdateStatus,
 };
 use std::io::Cursor;
 use std::time::Duration;
@@ -202,11 +203,11 @@ fn a_fresh_picture_drops_answered_choices_but_keeps_pending_ones() {
     let mut tracker = SettingsTracker::default();
     let (confirmed, _) = tracker.choose("show", serde_json::json!("all"));
     assert_eq!(tracker.on_saved(confirmed, None), Some("show"));
-    tracker.on_synced(ShowMode::Task, None);
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 
     let (pending, _) = tracker.choose("show", serde_json::json!("active"));
-    tracker.on_synced(ShowMode::Task, None);
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // The report of this choice was lost with the connection and another window chose something
@@ -221,7 +222,7 @@ fn a_fresh_picture_drops_answered_choices_but_keeps_pending_ones() {
 fn a_choice_made_after_a_reconnect_waits_for_its_own_report() {
     let mut tracker = SettingsTracker::default();
     let (first, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, None);
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
     let (second, _) = tracker.choose("show", serde_json::json!("active"));
     assert_eq!(tracker.on_saved(first, None), None);
     assert_eq!(tracker.on_saved(second, None), Some("show"));
@@ -324,7 +325,7 @@ fn delayed_settings_broadcast_after_reconnect_does_not_flash_the_show() {
 fn failed_save_reverts_show_immediately_after_a_reconnect() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, None);
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
     assert_eq!(
         tracker
@@ -341,13 +342,13 @@ fn synced_without_a_pending_save_clears_stale_unconfirmed_overlays() {
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
     assert_eq!(tracker.on_saved(id, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
-    tracker.on_synced(ShowMode::Task, None);
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 
     // A save answered right after a reconnect without a matching snapshot stays optimistic until
     // the next idle settings report settles it, then yields so it cannot stick forever.
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, None);
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
     assert_eq!(tracker.on_saved(id, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
     tracker.reconcile("show", serde_json::json!("active"), None);
@@ -358,7 +359,7 @@ fn synced_without_a_pending_save_clears_stale_unconfirmed_overlays() {
 fn delayed_older_broadcast_does_not_flash_the_optimistic_show_after_reconnect() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, Some(3));
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, Some(3));
     assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
 
@@ -374,7 +375,7 @@ fn delayed_older_broadcast_does_not_flash_the_optimistic_show_after_reconnect() 
 fn newer_broadcast_after_acknowledged_save_yields_to_an_external_edit() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, Some(3));
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, Some(3));
     assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::All);
 
@@ -387,7 +388,7 @@ fn newer_broadcast_after_acknowledged_save_yields_to_an_external_edit() {
 fn matching_broadcast_at_the_acknowledged_revision_confirms_and_yields() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, Some(3));
+    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, Some(3));
     assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
 
@@ -403,7 +404,7 @@ fn ack_arriving_after_newer_synced_snapshot_yields_to_newer_revision() {
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
     // Another client saved "active" at revision 6 and the reconnect snapshot reports it before
     // our HTTP acknowledgement for revision 5 arrives.
-    tracker.on_synced(ShowMode::Active, Some(6));
+    tracker.on_synced(ShowMode::Active, CanvasSources::ALL, Some(6));
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::All);
 
     // Once our ack for revision 5 arrives, the tracker already holds authoritative revision 6,
@@ -1521,6 +1522,382 @@ fn headless_sidebar_lists_chats_and_footer() {
     assert_has(&texts, "1 helpers running");
 }
 
+fn sidebar_process_texts(processes: &[ProcessRecord], state: ProcessState) -> Vec<String> {
+    let palette = light_palette();
+    render(900.0, 1600.0, |ui| {
+        egui::Panel::left("sidebar")
+            .exact_size(sidebar::SIDEBAR_WIDTH)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface_subtle)
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
+            .show(ui, |ui| {
+                let _ = sidebar::show(
+                    ui,
+                    palette,
+                    &[],
+                    "0.6.0",
+                    0,
+                    sidebar::Navigation {
+                        processes,
+                        processes_state: state,
+                        ..Default::default()
+                    },
+                );
+            });
+    })
+}
+
+fn sidebar_process(
+    id: &str,
+    pid: Option<u64>,
+    harness: &str,
+    name: &str,
+    source: ProcessSource,
+    status: ProcessStatus,
+    description: &str,
+) -> ProcessRecord {
+    ProcessRecord {
+        id: id.to_owned(),
+        pid,
+        harness: harness.to_owned(),
+        name: name.to_owned(),
+        source,
+        status,
+        description: description.to_owned(),
+        last_seen_at: Some(1_700_000_000_000.0),
+    }
+}
+
+#[test]
+fn sidebar_footer_sits_below_the_ai_processes_block_on_the_first_frame() {
+    let processes = [
+        sidebar_process(
+            "mcp:1",
+            Some(1),
+            "claude",
+            "Claude Code",
+            ProcessSource::Mcp,
+            ProcessStatus::Working,
+            "x",
+        ),
+        sidebar_process(
+            "foreign:2",
+            Some(2),
+            "codex",
+            "Codex",
+            ProcessSource::Foreign,
+            ProcessStatus::Idle,
+            "x",
+        ),
+    ];
+    let palette = light_palette();
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 600.0),
+        )),
+        time: Some(0.0),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        egui::Panel::left("sidebar")
+            .exact_size(sidebar::SIDEBAR_WIDTH)
+            .resizable(false)
+            .show(ui, |ui| {
+                let _ = sidebar::show(
+                    ui,
+                    palette,
+                    &[],
+                    "0.7.1",
+                    0,
+                    sidebar::Navigation {
+                        processes: &processes,
+                        processes_state: ProcessState::Ready,
+                        ..Default::default()
+                    },
+                );
+            });
+    });
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_text_positions(&clipped.shape, &mut positions);
+    }
+    output.drop_without_applying_deltas();
+    let rect_of = |needle: &str| {
+        positions
+            .iter()
+            .find(|(text, _)| text.contains(needle))
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{needle:?} drawn: {positions:?}"))
+    };
+    let unknown = rect_of("Unknown");
+    let button = rect_of("Show on canvas");
+    let helpers = rect_of("helpers running");
+    let version = rect_of("v0.7.1");
+    assert!(unknown.bottom() <= button.top(), "{unknown:?} {button:?}");
+    assert!(button.bottom() <= helpers.top(), "{button:?} {helpers:?}");
+    assert!(helpers.bottom() <= version.top(), "{helpers:?} {version:?}");
+    assert!(
+        version.bottom() <= 600.0,
+        "the footer stays inside the window: {version:?}"
+    );
+}
+
+#[test]
+fn headless_sidebar_shows_compact_ai_process_summary_instead_of_rows() {
+    let processes = vec![
+        sidebar_process(
+            "mcp:4200",
+            Some(4200),
+            "claude",
+            "Claude Code",
+            ProcessSource::Mcp,
+            ProcessStatus::Working,
+            "Building the canvas UI",
+        ),
+        sidebar_process(
+            "foreign:5100",
+            Some(5100),
+            "codex",
+            "codex",
+            ProcessSource::Foreign,
+            ProcessStatus::Idle,
+            "Running externally · activity unavailable",
+        ),
+        sidebar_process(
+            "foreign:5101",
+            Some(5101),
+            "codex",
+            "codex",
+            ProcessSource::Foreign,
+            ProcessStatus::Unknown,
+            "second instance with whitespace",
+        ),
+        sidebar_process(
+            "session:other",
+            None,
+            "other",
+            "mystery-ai",
+            ProcessSource::Unknown,
+            ProcessStatus::Unknown,
+            "",
+        ),
+    ];
+    let texts = sidebar_process_texts(&processes, ProcessState::Ready);
+    assert_has(&texts, "AI PROCESSES");
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == "4").count(),
+        1,
+        "process count badge: {texts:?}"
+    );
+    assert_has(&texts, "MCP native");
+    assert_has(&texts, "Foreign AI");
+    assert_has(&texts, "Unknown");
+    assert_has(&texts, "Show on canvas");
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == "1").count(),
+        2,
+        "mcp and unknown legend counts: {texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == "2").count(),
+        1,
+        "foreign legend count: {texts:?}"
+    );
+    // The per-instance inventory moved to the canvas process lane.
+    for needle in [
+        "Claude Code",
+        "OpenAI Codex",
+        "PID 4200",
+        "PID 5100",
+        "Session · no PID",
+        "Building the canvas UI",
+        "second instance with whitespace",
+        "Running externally · activity unavailable",
+        "mystery-ai",
+    ] {
+        assert_lacks(&texts, needle);
+    }
+}
+
+#[test]
+fn headless_sidebar_shows_ai_process_states_and_restored_loading_rows() {
+    let restored = vec![sidebar_process(
+        "session:claude:s1",
+        None,
+        "claude",
+        "Claude Code",
+        ProcessSource::Mcp,
+        ProcessStatus::Idle,
+        "Idle · connected to Hub",
+    )];
+    let loading = sidebar_process_texts(&restored, ProcessState::Loading);
+    assert_has(&loading, "AI PROCESSES");
+    assert_has(&loading, "1");
+    assert_has(&loading, "MCP native");
+    assert_has(&loading, "Show on canvas");
+    assert_has(&loading, "Refreshing process list…");
+    assert_lacks(&loading, "Looking for AI processes…");
+    assert_lacks(&loading, "Claude Code");
+    assert_lacks(&loading, "Idle · connected to Hub");
+
+    let initial = sidebar_process_texts(&[], ProcessState::Loading);
+    assert_has(&initial, "AI PROCESSES");
+    assert_has(&initial, "Looking for AI processes…");
+    assert_has(&initial, "Show on canvas");
+    assert_lacks(&initial, "Refreshing process list…");
+    assert_lacks(&initial, "MCP native");
+
+    let unavailable = sidebar_process_texts(&restored, ProcessState::Unavailable);
+    assert_has(
+        &unavailable,
+        "AI process detection is unavailable right now.",
+    );
+    assert_has(&unavailable, "Show on canvas");
+    assert_lacks(&unavailable, "MCP native");
+    assert_lacks(&unavailable, "Claude Code");
+
+    let empty = sidebar_process_texts(&[], ProcessState::Empty);
+    assert_has(&empty, "No AI processes detected.");
+    assert_has(&empty, "Show on canvas");
+
+    let ready_empty = sidebar_process_texts(&[], ProcessState::Ready);
+    assert_has(&ready_empty, "No AI processes detected.");
+}
+
+#[test]
+fn icons_sidebar_keeps_only_the_compact_process_count() {
+    let processes = vec![
+        sidebar_process(
+            "mcp:4200",
+            Some(4200),
+            "claude",
+            "Claude Code",
+            ProcessSource::Mcp,
+            ProcessStatus::Working,
+            "Building the canvas UI",
+        ),
+        sidebar_process(
+            "foreign:5100",
+            Some(5100),
+            "codex",
+            "codex",
+            ProcessSource::Foreign,
+            ProcessStatus::Idle,
+            "Running externally · activity unavailable",
+        ),
+    ];
+    let palette = light_palette();
+    let texts = render(900.0, 600.0, |ui| {
+        egui::Panel::left("sidebar")
+            .exact_size(54.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface_subtle)
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
+            .show(ui, |ui| {
+                let _ = sidebar::show(
+                    ui,
+                    palette,
+                    &[],
+                    "0.6.0",
+                    0,
+                    sidebar::Navigation {
+                        mode: sidebar::Mode::Icons,
+                        processes: &processes,
+                        processes_state: ProcessState::Ready,
+                        ..Default::default()
+                    },
+                );
+            });
+    });
+    assert_has(&texts, "2");
+    assert_lacks(&texts, "Show on canvas");
+    assert_lacks(&texts, "MCP native");
+    assert_lacks(&texts, "Claude Code");
+    assert_lacks(&texts, "AI PROCESSES");
+}
+
+#[test]
+fn show_on_canvas_button_reports_focus_action() {
+    let processes = vec![sidebar_process(
+        "mcp:4200",
+        Some(4200),
+        "claude",
+        "Claude Code",
+        ProcessSource::Mcp,
+        ProcessStatus::Working,
+        "Building the canvas UI",
+    )];
+    let palette = light_palette();
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    ctx.set_theme(egui::ThemePreference::Light);
+    style::apply_visuals(&ctx, palette, egui::Theme::Light);
+    let mut frame = 0u32;
+    let mut run = |events: Vec<egui::Event>| -> (bool, Vec<(String, egui::Rect)>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            time: Some(f64::from(frame) * 0.1),
+            events,
+            ..Default::default()
+        };
+        frame += 1;
+        let mut focus = false;
+        let output = ctx.run_ui(input, |ui| {
+            egui::Panel::left("sidebar")
+                .exact_size(sidebar::SIDEBAR_WIDTH)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.surface_subtle)
+                        .inner_margin(egui::Margin::symmetric(8, 8)),
+                )
+                .show(ui, |ui| {
+                    let action = sidebar::show(
+                        ui,
+                        palette,
+                        &[],
+                        "0.6.0",
+                        0,
+                        sidebar::Navigation {
+                            processes: &processes,
+                            processes_state: ProcessState::Ready,
+                            ..Default::default()
+                        },
+                    );
+                    focus = action.focus_processes;
+                });
+        });
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        (focus, positions)
+    };
+    let (_, positions) = run(Vec::new());
+    let center = positions
+        .iter()
+        .find(|entry| entry.0 == "Show on canvas")
+        .map(|entry| entry.1.center())
+        .expect("Show on canvas button text");
+    let _ = run(vec![egui::Event::PointerMoved(center)]);
+    let _ = run(vec![pointer_button(center, true)]);
+    let (focus, _) = run(vec![pointer_button(center, false)]);
+    assert!(focus, "clicking Show on canvas must focus the process lane");
+}
+
 #[test]
 fn clicking_a_chat_name_folder_or_status_centers_on_the_chat() {
     let state = view_model_state();
@@ -1919,7 +2296,7 @@ fn headless_inspector_for_a_running_helper() {
             &mut ui_state,
         );
     });
-    assert_has(&texts, "«implementor»");
+    assert_has(&texts, "«Implementor»");
     assert_has(&texts, "Fix bug");
     assert_has(&texts, "Status");
     assert_has(&texts, "working");
@@ -1964,7 +2341,7 @@ fn headless_inspector_for_a_failed_helper_with_a_very_long_answer() {
             &mut ui_state,
         );
     });
-    assert_has(&texts, "«implementor»");
+    assert_has(&texts, "«Implementor»");
     assert_has(&texts, "Long answer");
     assert_has(&texts, "failed");
     assert_has(&texts, "7s");
@@ -2833,4 +3210,606 @@ fn close_request_hides_the_window_and_queues_bounds() {
         }
     }
     assert_eq!(reported, Some(bounds(10.0, 20.0, 900.0, 700.0)));
+}
+
+fn process_message(state: ProcessState, processes: Vec<ProcessRecord>) -> StreamMessage {
+    StreamMessage::Processes { state, processes }
+}
+
+#[test]
+fn view_model_carries_process_lane_and_keeps_selection_across_activity_refresh() {
+    let mut state = base_state(vec![
+        session_message(
+            "s1",
+            "claude",
+            "Claude Code",
+            Some("Please fix the bug"),
+            2.0,
+        ),
+        change_with_items(
+            "c1",
+            "Running helper",
+            1000.0,
+            vec![item_op("i1", ItemKind::Text, "Working.", None, "")],
+            None,
+        ),
+        process_message(
+            ProcessState::Ready,
+            vec![sidebar_process(
+                "mcp:4200",
+                Some(4200),
+                "claude",
+                "claude.exe",
+                ProcessSource::Mcp,
+                ProcessStatus::Working,
+                "Planning",
+            )],
+        ),
+    ]);
+    let mut view = ViewModel::default();
+    view.on_state_changed();
+    view.start_frame(state.visible(), ShowMode::All, 10_000.0);
+    let trees = view.trees();
+    let lane = trees.last().expect("process lane");
+    assert_eq!(lane.lane.as_deref(), Some(crate::state::PROCESS_LANE));
+    assert_eq!(lane.key, crate::state::PROCESS_LANE_KEY);
+    assert_eq!(lane.nodes.len(), 1);
+    assert_eq!(lane.nodes[0].id, "process:mcp:4200");
+    assert_eq!(lane.nodes[0].description, "Planning");
+    // The session trees are carried unchanged beside the lane.
+    assert_eq!(
+        &trees[..trees.len() - 1],
+        state
+            .visible()
+            .visible_trees(ShowMode::All, 10_000.0)
+            .as_slice()
+    );
+    assert_eq!(view.stats.total, 2, "HUD stats exclude process nodes");
+
+    view.select("process:mcp:4200");
+    view.start_frame(state.visible(), ShowMode::Task, 10_100.0);
+    assert_eq!(view.selected(), Some("process:mcp:4200"));
+    assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(1));
+
+    // Activity-only refresh keeps the selection and updates the pinned nodes by id.
+    let applied = state.apply(
+        process_message(
+            ProcessState::Ready,
+            vec![sidebar_process(
+                "mcp:4200",
+                Some(4200),
+                "claude",
+                "claude.exe",
+                ProcessSource::Mcp,
+                ProcessStatus::Working,
+                "Building the canvas UI",
+            )],
+        ),
+        10_200.0,
+    );
+    assert!(applied.changed);
+    view.on_state_changed();
+    view.start_frame(state.visible(), ShowMode::Task, 10_300.0);
+    assert_eq!(view.selected(), Some("process:mcp:4200"));
+    let lane = view.trees().last().expect("lane");
+    assert_eq!(lane.nodes[0].description, "Building the canvas UI");
+
+    // A collapsed session never hides process cards.
+    view.toggle_collapse("session:s1");
+    view.start_frame(state.visible(), ShowMode::Task, 10_400.0);
+    assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(1));
+    assert_eq!(view.selected(), Some("process:mcp:4200"));
+
+    // Processes disappearing (empty/unavailable snapshots or clear) drops the selection.
+    state.apply(process_message(ProcessState::Ready, vec![]), 10_500.0);
+    view.on_state_changed();
+    view.start_frame(state.visible(), ShowMode::Task, 10_600.0);
+    assert_eq!(view.selected(), None);
+    assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(0));
+}
+
+#[test]
+fn headless_inspector_for_an_ai_process_is_read_only() {
+    let process = sidebar_process(
+        "mcp:4200",
+        Some(4200),
+        "claude",
+        "claude.exe",
+        ProcessSource::Mcp,
+        ProcessStatus::Working,
+        "Building the canvas UI",
+    );
+    let palette = light_palette();
+    let mut ui_state = InspectorState::default();
+    let texts = render(1000.0, 1400.0, |ui| {
+        let _ = inspector::panel(
+            ui,
+            palette,
+            InspectorTarget::Process {
+                id: "process:mcp:4200",
+                process: &process,
+            },
+            10_000.0,
+            &mut ui_state,
+        );
+    });
+    assert_has(&texts, "«AI Process»");
+    assert_has(&texts, "Claude Code");
+    assert_has(&texts, "Provenance");
+    assert_has(&texts, "MCP native");
+    assert_has(&texts, "PID");
+    assert_has(&texts, "PID 4200");
+    assert_has(&texts, "Status");
+    assert_has(&texts, "working");
+    assert_has(&texts, "Last seen");
+    assert_has(&texts, "2023-11-14 22:13:20 UTC");
+    assert_has(&texts, "DESCRIPTION");
+    assert_has(&texts, "Building the canvas UI");
+    assert_has(&texts, "Copy MD");
+    for call_control in ["PROMPT", "STEPS", "ANSWER", "Role", "Elapsed", "Asked by"] {
+        assert_lacks(&texts, call_control);
+    }
+    // Sibling stepping is disabled for a process selection.
+    assert_eq!(ui_state.sibling(true), None);
+    assert_eq!(ui_state.sibling(false), None);
+}
+
+#[test]
+fn app_selects_process_card_opens_inspector_and_clears_when_it_disappears() {
+    let mut app = ui_test_app();
+    send_message(
+        &mut app,
+        process_message(
+            ProcessState::Ready,
+            vec![sidebar_process(
+                "mcp:4200",
+                Some(4200),
+                "claude",
+                "claude.exe",
+                ProcessSource::Mcp,
+                ProcessStatus::Working,
+                "Building the canvas UI",
+            )],
+        ),
+    );
+    let ctx = app_context();
+    let mut time = 0.0;
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert_has(&texts, "Claude Code");
+    assert_has(&texts, "Building the canvas UI");
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    time += 0.1;
+
+    app.test_select("process:mcp:4200");
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_has(&texts, "«AI Process»");
+    assert_has(&texts, "Building the canvas UI");
+    assert_has(&texts, "Last seen");
+    assert_has(&texts, "2023-11-14 22:13:20 UTC");
+    assert_lacks(&texts, "STEPS");
+    assert_eq!(app.test_selected(), Some("process:mcp:4200"));
+
+    // Activity refresh keeps the inspector and selection.
+    send_message(
+        &mut app,
+        process_message(
+            ProcessState::Ready,
+            vec![sidebar_process(
+                "mcp:4200",
+                Some(4200),
+                "claude",
+                "claude.exe",
+                ProcessSource::Mcp,
+                ProcessStatus::Working,
+                "Refining the inspector",
+            )],
+        ),
+    );
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.test_selected(), Some("process:mcp:4200"));
+    assert_has(&texts, "Refining the inspector");
+
+    // The process disappearing closes the inspector and drops the selection.
+    send_message(&mut app, process_message(ProcessState::Ready, vec![]));
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert_eq!(app.test_selected(), None);
+    assert_lacks(&texts, "«AI Process»");
+}
+
+#[test]
+fn show_on_canvas_in_the_app_focuses_the_process_lane() {
+    let mut app = ui_test_app();
+    send_message(
+        &mut app,
+        process_message(
+            ProcessState::Ready,
+            vec![sidebar_process(
+                "mcp:4200",
+                Some(4200),
+                "claude",
+                "claude.exe",
+                ProcessSource::Mcp,
+                ProcessStatus::Working,
+                "Building the canvas UI",
+            )],
+        ),
+    );
+    let ctx = app_context();
+    let mut time = 0.0;
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_text_positions(&clipped.shape, &mut positions);
+    }
+    output.drop_without_applying_deltas();
+    time += 0.1;
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_text_positions(&clipped.shape, &mut positions);
+    }
+    output.drop_without_applying_deltas();
+    let center = positions
+        .iter()
+        .find(|entry| entry.0 == "Show on canvas")
+        .map(|entry| entry.1.center())
+        .expect("Show on canvas button in the sidebar");
+    assert!(app.test_canvas_following());
+    time += 0.1;
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![egui::Event::PointerMoved(center)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, true)])
+        .drop_without_applying_deltas();
+    time += 0.1;
+    let output = run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, false)]);
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert!(
+        !app.test_canvas_following(),
+        "Show on canvas must fit the process lane and stop auto-follow"
+    );
+    assert_has(&texts, "«AI Process»");
+}
+
+#[test]
+fn canvas_sources_choice_is_optimistic_confirmed_and_reverted() {
+    let mut tracker = SettingsTracker::default();
+    let foreign = CanvasSources::from_id("foreign").unwrap();
+    let mcp_foreign = CanvasSources::from_id("mcp+foreign").unwrap();
+    let (first, _) = tracker.choose("canvasSources", serde_json::json!("foreign"));
+    assert_eq!(tracker.canvas_sources(CanvasSources::ALL), foreign);
+    let (second, _) = tracker.choose("canvasSources", serde_json::json!("mcp+foreign"));
+    assert_eq!(tracker.canvas_sources(CanvasSources::ALL), mcp_foreign);
+    tracker.reconcile("canvasSources", serde_json::json!("foreign"), None);
+    assert_eq!(
+        tracker.canvas_sources(CanvasSources::ALL),
+        mcp_foreign,
+        "a stale broadcast must not undo the newer sources choice"
+    );
+    assert_eq!(tracker.on_saved(first, None), None);
+    assert_eq!(tracker.on_saved(second, None), Some("canvasSources"));
+    tracker.reconcile("canvasSources", serde_json::json!("mcp+foreign"), None);
+    assert_eq!(tracker.canvas_sources(mcp_foreign), mcp_foreign);
+    tracker.reconcile("canvasSources", serde_json::json!("unknown"), None);
+    let unknown = CanvasSources::from_id("unknown").unwrap();
+    assert_eq!(tracker.canvas_sources(unknown), unknown);
+
+    let (failed, _) = tracker.choose("canvasSources", serde_json::json!("mcp"));
+    assert_eq!(
+        tracker.canvas_sources(unknown),
+        CanvasSources::from_id("mcp").unwrap()
+    );
+    assert!(
+        tracker
+            .on_failed(failed, "Could not save setting.".to_owned())
+            .is_some()
+    );
+    assert_eq!(tracker.canvas_sources(unknown), unknown);
+}
+
+#[test]
+fn choosing_canvas_sources_saves_through_the_show_setting_path() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    assert_eq!(app.shown_canvas_sources(), CanvasSources::ALL);
+
+    let foreign = CanvasSources::from_id("foreign").unwrap();
+    app.choose_canvas_sources(foreign);
+    assert_eq!(app.shown_canvas_sources(), foreign);
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    assert_eq!(
+        patches,
+        vec![serde_json::json!({"canvasSources": "foreign"})]
+    );
+    app.handle_event(
+        ClientEvent::SettingFailed {
+            id: 1,
+            message: "Could not save setting.".to_owned(),
+        },
+        0.0,
+    );
+    assert_eq!(app.shown_canvas_sources(), CanvasSources::ALL);
+}
+
+#[test]
+fn view_model_filters_by_sources_and_drops_selection_hidden_by_tabs() {
+    let mut state = view_model_state();
+    state.apply(
+        process_message(
+            ProcessState::Ready,
+            vec![
+                sidebar_process(
+                    "mcp:4200",
+                    Some(4200),
+                    "claude",
+                    "claude.exe",
+                    ProcessSource::Mcp,
+                    ProcessStatus::Working,
+                    "Planning",
+                ),
+                sidebar_process(
+                    "foreign:5100",
+                    Some(5100),
+                    "codex",
+                    "codex",
+                    ProcessSource::Foreign,
+                    ProcessStatus::Idle,
+                    "External",
+                ),
+            ],
+        ),
+        1000.0,
+    );
+    let foreign = CanvasSources::from_id("foreign").unwrap();
+    let mut view = ViewModel::default();
+    view.on_state_changed();
+    view.start_frame_with_sources(state.visible(), ShowMode::All, CanvasSources::ALL, 10_000.0);
+    assert!(view.trees().iter().any(|tree| tree.lane.is_none()));
+    let lane = view.trees().last().expect("lane");
+    assert_eq!(lane.nodes.len(), 2);
+    assert!(!lane.filtered);
+
+    view.select("call:c1");
+    view.start_frame_with_sources(state.visible(), ShowMode::All, foreign, 10_100.0);
+    assert_eq!(
+        view.selected(),
+        None,
+        "a call hidden with its session tree behaves like a vanished node"
+    );
+    assert!(
+        view.trees()
+            .iter()
+            .all(|tree| tree.lane.as_deref() == Some(crate::state::PROCESS_LANE)),
+        "mcp off hides every session tree"
+    );
+    let lane = view.trees().last().expect("lane");
+    assert!(lane.filtered);
+    assert_eq!(
+        lane.nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["process:foreign:5100"]
+    );
+
+    view.start_frame_with_sources(state.visible(), ShowMode::All, CanvasSources::ALL, 10_200.0);
+    view.select("process:mcp:4200");
+    view.start_frame_with_sources(state.visible(), ShowMode::All, foreign, 10_210.0);
+    assert_eq!(view.selected(), None);
+    view.select("process:foreign:5100");
+    view.on_state_changed();
+    view.start_frame_with_sources(state.visible(), ShowMode::All, foreign, 10_300.0);
+    assert_eq!(view.selected(), Some("process:foreign:5100"));
+    assert_eq!(
+        view.stats.total, 0,
+        "hidden session helpers leave the HUD stats"
+    );
+}
+
+fn settings_message_with_canvas_sources(value: &str) -> StreamMessage {
+    StreamMessage::parse_line(
+        &format!(r#"{{"type":"settings","settings":{{"canvasSources":"{value}"}}}}"#),
+        0.0,
+    )
+    .expect("settings message")
+}
+
+#[test]
+fn show_on_canvas_switches_hidden_tabs_to_all_and_fits_the_lane() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, settings_message_with_canvas_sources("foreign"));
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Fix"), 2.0),
+    );
+    send_message(
+        &mut app,
+        process_message(
+            ProcessState::Ready,
+            vec![sidebar_process(
+                "mcp:4200",
+                Some(4200),
+                "claude",
+                "claude.exe",
+                ProcessSource::Mcp,
+                ProcessStatus::Working,
+                "Planning",
+            )],
+        ),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    assert_eq!(
+        app.shown_canvas_sources(),
+        CanvasSources::from_id("foreign").unwrap()
+    );
+    let ctx = app_context();
+    let mut time = 0.0;
+    let mut positions = Vec::new();
+    for _ in 0..2 {
+        let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+        positions.clear();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        time += 0.1;
+    }
+    let center = positions
+        .iter()
+        .find(|entry| entry.0 == "Show on canvas")
+        .map(|entry| entry.1.center())
+        .expect("Show on canvas button");
+
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![egui::Event::PointerMoved(center)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, true)])
+        .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, false)])
+        .drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(app.shown_canvas_sources(), CanvasSources::ALL);
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    assert_eq!(patches, vec![serde_json::json!({"canvasSources": "all"})]);
+    // The focus applies once the rebuilt canvas trees are laid out on the next frame.
+    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape(&clipped.shape, &mut texts);
+    }
+    output.drop_without_applying_deltas();
+    assert!(!app.test_canvas_following());
+    assert_has(&texts, "«AI Process»");
+}
+
+#[test]
+fn choosing_a_chat_in_the_sidebar_adds_mcp_only_when_it_is_off() {
+    for (before, after) in [
+        ("foreign", "mcp+foreign"),
+        ("foreign+unknown", "all"),
+        ("all", "all"),
+        ("mcp", "mcp"),
+        ("mcp+foreign", "mcp+foreign"),
+        ("mcp+unknown", "mcp+unknown"),
+    ] {
+        choose_sidebar_chat_with_sources(before, after);
+    }
+}
+
+fn choose_sidebar_chat_with_sources(before: &str, after: &str) {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, settings_message_with_canvas_sources(before));
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Fix"), 2.0),
+    );
+    send_message(
+        &mut app,
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    let ctx = app_context();
+    let mut time = 0.0;
+    let mut positions = Vec::new();
+    for _ in 0..2 {
+        let output = run_app_frame(&mut app, &ctx, time, Vec::new());
+        positions.clear();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        time += 0.1;
+    }
+    let center = positions
+        .iter()
+        .find(|entry| entry.0 == "Claude Code")
+        .map(|entry| entry.1.center())
+        .expect("sidebar chat");
+    run_app_frame(
+        &mut app,
+        &ctx,
+        time,
+        vec![egui::Event::PointerMoved(center)],
+    )
+    .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, true)])
+        .drop_without_applying_deltas();
+    time += 0.1;
+    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, false)])
+        .drop_without_applying_deltas();
+    time += 0.1;
+    assert_eq!(
+        app.shown_canvas_sources().id(),
+        after,
+        "selecting a chat adds MCP native to {before} only when it is off"
+    );
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    let expected = if before == after {
+        Vec::new()
+    } else {
+        vec![serde_json::json!({ "canvasSources": after })]
+    };
+    assert_eq!(patches, expected);
+    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
+    assert!(!app.test_canvas_following());
 }

@@ -14,6 +14,8 @@ import { PRESETS, PRESET_OVERRIDE_SETTING_KEYS, presetOverridesFromSettings, res
 import { discoverSelectableModels } from "../pipeline/models-catalog.js";
 import { readModel as probeModel } from "./model-probe.js";
 import { createSessions, rememberRecent } from "./sessions.js";
+import { INVENTORY_LIMIT, buildProcessInventory, mergeProcessInventory } from "./process-inventory.js";
+import { SNAPSHOT_TTL_MS, buildSnapshot, readSnapshot, removeSnapshot, writeSnapshot } from "./snapshot.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -154,6 +156,7 @@ export function createWindowServer({
   checkMs = 1000,
   pingMs = 10000,
   probeMs = 5000,
+  serversMs = 5000,
   feedStaleMs = 45000,
   windowCloseMs = 3000,
   harnessQuietMs = 10000,
@@ -170,6 +173,7 @@ export function createWindowServer({
   onExit,
   onPageConnected,
   onCheck,
+  readServers = () => [],
   projectRoots,
   discoverModels,
   modelsCacheTtlMs = 5 * 60 * 1000,
@@ -177,6 +181,9 @@ export function createWindowServer({
   checkUpdateOnLaunch = false,
   onRestart,
   onUpdate,
+  snapshotDebounceMs = 750,
+  snapshotTtlMs = SNAPSHOT_TTL_MS,
+  processLimit = INVENTORY_LIMIT,
 } = {}) {
   const loadedPages = pages ?? loadPageFiles(pageDir);
   let settings = stateDir ? readSettings(stateDir) : { ...DEFAULT_SETTINGS };
@@ -186,6 +193,24 @@ export function createWindowServer({
   const store = createSessions({ now, isAlive: alive });
   const calls = [];
   const callMap = new Map();
+  // Restart recovery: restore fresh sanitized session metadata and process inventory.
+  let restoredSnapshot;
+  if (stateDir) {
+    try { restoredSnapshot = readSnapshot(stateDir, { now: now(), maxAgeMs: snapshotTtlMs }); } catch { restoredSnapshot = undefined; }
+  }
+  if (restoredSnapshot?.sessions?.length) {
+    try { store.restoreSessions(restoredSnapshot.sessions, { at: now(), maxAgeMs: snapshotTtlMs }); } catch { /* snapshot never breaks the window */ }
+  }
+  let mcpServers = []; // running hub MCP servers: { pid, ppid, harness }
+  let mcpServersAt = -Infinity;
+  let restoredProcesses = Array.isArray(restoredSnapshot?.processes) ? restoredSnapshot.processes : [];
+  let rawProcesses; // undefined: loading, null: unavailable, array: ready raw process list
+  let lastRawProcessesJson;
+  let processesObservedAt = now();
+  let evidenceStamp = now();
+  let processesPayload = { state: "loading", processes: [] };
+  let processesJson = "";
+  let snapshotTimer = null;
   const hubs = new Map();
   const knownHubs = new Set();
   const streams = new Set();
@@ -403,6 +428,9 @@ export function createWindowServer({
       lastProbeByKey.delete(key);
       lastMtimeByKey.delete(key);
     }
+    evidenceStamp = now();
+    publishProcesses(outbox);
+    scheduleSnapshot();
     return true;
   }
 
@@ -476,11 +504,19 @@ export function createWindowServer({
     }
     if (revived) appendResult(store.reviveCall(id), outbox);
     if (end) appendResult(store.endCall(id, end), outbox);
-    if (!callMap.has(id)) return undefined;
+    if (!callMap.has(id)) {
+      evidenceStamp = now();
+      publishProcesses(outbox);
+      scheduleSnapshot();
+      return undefined;
+    }
     if (infoDelta) change.info = publicInfo(infoDelta, store.sessionOfCall(id));
     outbox.push({ type: "change", change });
     const charsResult = store.setCallChars(id, callChars(call));
     appendResult(charsResult, outbox);
+    evidenceStamp = now();
+    publishProcesses(outbox);
+    scheduleSnapshot();
     return change;
   }
 
@@ -505,7 +541,8 @@ export function createWindowServer({
   }
 
   function canEnd(reason) {
-    if (updateInFlight) return false;
+    // A restart ends this window itself, after its replacement has started.
+    if (updateInFlight || restarting) return false;
     if (reason === "window-closed") {
       if (windowClosed) return true;
       return pageConnected && streams.size === 0 && streamEmptySince !== null && now() - streamEmptySince >= windowCloseMs;
@@ -520,6 +557,7 @@ export function createWindowServer({
       exiting = true;
       if (checkTimer) clearInterval(checkTimer);
       checkTimer = null;
+      cancelSnapshotTimer();
     }
     if (sendClose && !closeSent) {
       closeSent = true;
@@ -570,6 +608,136 @@ export function createWindowServer({
     harnessesOpen = next;
     broadcast({ type: "harnesses", open: harnessesOpen });
   }
+
+  function inventoryCalls() {
+    const out = [];
+    for (const call of calls) {
+      const origin = call.info && typeof call.info === "object" ? call.info.origin : undefined;
+      out.push({
+        id: call.id,
+        doing: call.doing,
+        running: !call.end,
+        hubPid: call.hubPid,
+        origin,
+        sessionKey: store.sessionOfCall(call.id),
+      });
+    }
+    return out;
+  }
+
+  function refreshServers() {
+    if (now() - mcpServersAt < serversMs) return;
+    mcpServersAt = now();
+    try { mcpServers = readServers(); } catch { mcpServers = []; }
+  }
+
+  function computeProcesses() {
+    if (rawProcesses === null) return { state: "unavailable", processes: [] };
+    refreshServers();
+    const live = buildProcessInventory({
+      processes: Array.isArray(rawProcesses) ? rawProcesses : [],
+      sessions: store.inventorySessions(),
+      calls: inventoryCalls(),
+      servers: mcpServers,
+      isAlive: alive,
+      now: evidenceStamp,
+      processSeenAt: processesObservedAt,
+      limit: processLimit,
+    });
+    if (Array.isArray(rawProcesses)) {
+      return { state: live.length ? "ready" : "empty", processes: live };
+    }
+    let merged = live;
+    try {
+      merged = mergeProcessInventory(live, restoredProcesses, {
+        isAlive: alive,
+        now: now(),
+        maxAgeMs: snapshotTtlMs,
+        limit: processLimit,
+      });
+    } catch { merged = live; }
+    return { state: "loading", processes: merged };
+  }
+
+  function publishProcesses(outbox) {
+    let next;
+    try { next = computeProcesses(); } catch { next = { state: "unavailable", processes: [] }; }
+    const json = JSON.stringify(next);
+    if (json === processesJson) return false;
+    processesJson = json;
+    processesPayload = next;
+    const event = { type: "processes", state: next.state, processes: next.processes };
+    if (outbox) outbox.push(event);
+    else broadcast(event);
+    return true;
+  }
+
+  function setProcesses(value) {
+    if (Array.isArray(value)) {
+      let json;
+      try { json = JSON.stringify(value); } catch { json = undefined; }
+      if (rawProcesses !== null && Array.isArray(rawProcesses) && json !== undefined && json === lastRawProcessesJson) return;
+      lastRawProcessesJson = json;
+      rawProcesses = value;
+      restoredProcesses = [];
+      processesObservedAt = now();
+    } else {
+      lastRawProcessesJson = undefined;
+      rawProcesses = null;
+    }
+    const changed = publishProcesses();
+    if (changed) scheduleSnapshot();
+  }
+
+  function cancelSnapshotTimer() {
+    if (snapshotTimer) clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+
+  function writeSnapshotNow() {
+    if (!stateDir) return false;
+    try {
+      const savedAt = now();
+      // The watcher reports only changes, so its current list is still true now, however old it is.
+      const processes = Array.isArray(rawProcesses)
+        ? processesPayload.processes.map((process) => ({ ...process, lastSeenAt: savedAt }))
+        : processesPayload.processes;
+      const snapshot = buildSnapshot({ sessions: store.snapshotSessions(), processes, now: savedAt });
+      if (!snapshot.sessions.length && !snapshot.processes.length) {
+        removeSnapshot(stateDir);
+        return true;
+      }
+      writeSnapshot(stateDir, snapshot);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function flushSnapshot() {
+    cancelSnapshotTimer();
+    return writeSnapshotNow();
+  }
+
+  function clearSnapshot() {
+    cancelSnapshotTimer();
+    removeSnapshot(stateDir);
+  }
+
+  function scheduleSnapshot() {
+    if (!stateDir || snapshotTimer || exiting || serverClosing) return;
+    const wait = Number.isFinite(snapshotDebounceMs) && snapshotDebounceMs >= 0 ? snapshotDebounceMs : 750;
+    try {
+      snapshotTimer = setTimeout(() => {
+        snapshotTimer = null;
+        if (!exiting && !serverClosing) writeSnapshotNow();
+      }, wait);
+      snapshotTimer.unref?.();
+    } catch { snapshotTimer = null; }
+  }
+
+  processesPayload = computeProcesses();
+  processesJson = JSON.stringify(processesPayload);
 
   function noteBrowserExited() {
     if (exiting) return;
@@ -666,6 +834,11 @@ export function createWindowServer({
     }
     syncSettingsFromDisk(outbox);
     try { onCheck?.(); } catch { /* an extra look never breaks the window */ }
+    const processesChanged = publishProcesses(outbox);
+    if (processesChanged || outbox.some((event) =>
+      event.type === "session" || event.type === "session-gone" || event.type === "change" || event.type === "drop")) {
+      scheduleSnapshot();
+    }
     broadcastAll(outbox);
     evaluateExits();
   }
@@ -1025,6 +1198,7 @@ export function createWindowServer({
       ...(updateStatus ? { update: updateStatus } : {}),
     });
     writeLine(res, { type: "harnesses", open: harnessesOpen });
+    writeLine(res, { type: "processes", ...processesPayload });
     for (const session of store.sessions()) writeLine(res, { type: "session", session });
     for (const call of calls) writeLine(res, { type: "change", change: snapshot(call) });
     writeLine(res, { type: "synced" });
@@ -1112,6 +1286,8 @@ export function createWindowServer({
       }
       const outbox = [];
       appendResult(store.clearFinished(), outbox);
+      publishProcesses(outbox);
+      if (outbox.length) scheduleSnapshot();
       broadcastAll(outbox);
       return json(res, 200, { ok: true });
     });
@@ -1272,6 +1448,7 @@ export function createWindowServer({
     serverClosing = true;
     if (checkTimer) clearInterval(checkTimer);
     checkTimer = null;
+    cancelSnapshotTimer();
     for (const res of [...streams]) {
       try { res.end(); } catch { /* already gone */ }
     }
@@ -1293,6 +1470,10 @@ export function createWindowServer({
     noteBrowserExited,
     forgetPage,
     setHarnesses,
+    setProcesses,
+    flushSnapshot,
+    clearSnapshot,
+    processes: () => processesPayload,
     check,
     canEnd,
     canCloseHarnesses,

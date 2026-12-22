@@ -8,9 +8,10 @@ import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./wor
 import { workerSupportsReadOnly } from "./protocols.js";
 import { noteEvent, toolPhrase } from "./progress.js";
 import { openLiveCall } from "./live-feed.js";
-import { helperRole } from "./helper-role.js";
+import { helperRole, roleContract } from "./helper-role.js";
+import { evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
 import { spawn } from "cross-spawn";
-import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -171,7 +172,7 @@ export function resolveModel(agent, model) {
  */
 export async function askAgent(config, agentName, {
   prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly,
-  activity = {}, signal, allowSelfCall, panel, role, origin, blind = false,
+  activity = {}, signal, allowSelfCall, panel, role, origin, blind = false, approval,
 } = {}) {
   const baseAgent = config.agents[agentName];
   const caller = currentCaller();
@@ -208,6 +209,13 @@ export async function askAgent(config, agentName, {
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
   const callRole = helperRole({ role, prompt, readOnly: readOnlyCall });
+  const policy = evaluateDelegationPolicy(config, { role: callRole, readOnly: readOnlyCall, caller, agent: agentName });
+  const gate = resolveApproval({
+    policy,
+    interactive: approval?.interactive === true,
+    approved: approval?.approved === true,
+  });
+  if (!gate.allowed) throw new HubRefusal(gate.message, gate.reasonCode);
 
   let dynamicRoute, dynamicEffort;
   if (dynamicRequested) {
@@ -264,6 +272,7 @@ export async function askAgent(config, agentName, {
     config.preamble?.replaceAll("{caller}", caller),
     promptNoteFor(agent, readOnlyCall),
     helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles }),
+    api || blind ? undefined : roleContract(callRole),
     findFiles ? workspaceLookupGuide({ management: false, tools: helperTools }) : undefined,
     subHelper ? SUB_HELPER_PROMPT_NOTE : undefined,
     readOnlyCall && !api ? config.readOnlyNote : undefined,
@@ -275,6 +284,9 @@ export async function askAgent(config, agentName, {
     folder = realpathSync.native(cwd || process.cwd());
   } catch {
     throw new HubRefusal(`The folder ${cwd || process.cwd()} does not exist. Pass an existing cwd.`);
+  }
+  if (!statSync(folder).isDirectory()) {
+    throw new HubRefusal(`The folder ${cwd || process.cwd()} is not a directory. Pass an existing folder as cwd.`);
   }
   let chosenModel, chosenEffort, routeEndpoint;
   if (dynamicRoute) {
@@ -312,6 +324,7 @@ export async function askAgent(config, agentName, {
   const timeoutMs = (timeoutSec ?? config.defaultTimeoutSec) * 1000;
   const callId = randomUUID();
   const started = Date.now();
+  activity.deadline = started + timeoutMs;
 
   // Guard 2: in-flight cap across every hub process on this machine. A call loop is a chain of
   // calls that are all running at once, so this bounds it even when the env depth gets lost.
@@ -517,6 +530,8 @@ export async function askAgent(config, agentName, {
     session?.abandon();
     editLock?.release?.();
     slot.release();
+    const observedToolCounts = activity?.toolCounter?.snapshot?.();
+    const abnormalExit = Boolean(result && (result.signal || (typeof result.exitCode === "number" && result.exitCode !== 0)));
     logCall({
       id: callId,
       at: new Date(started).toISOString(),
@@ -537,6 +552,8 @@ export async function askAgent(config, agentName, {
       ...(pooled ? { worker: worker?.pid ?? null, reused: worker?.reused ?? false } : {}),
       ...(refusal ? { refused: refusal.message.slice(0, 300) } : {}),
       ...(failure ? { failed: true, error: String(failure?.message ?? failure).slice(0, 300) } : {}),
+      ...(abnormalExit ? { failed: true, ...(result.signal ? { signal: String(result.signal).slice(0, 32) } : {}) } : {}),
+      ...(observedToolCounts ? { toolCounts: { v: 1, ...observedToolCounts } } : {}),
     });
   }
 
@@ -647,7 +664,9 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
     child.stderr.setEncoding("utf8").on("data", (d) => { stderr += d; seen(); });
     child.stdin.on("error", () => { /* EPIPE when the helper exits early; reported through close */ });
     child.on("error", (err) => finish(undefined, err));
-    child.on("close", (exitCode) => finish({ stdout, stderr, exitCode, timedOut }));
+    child.on("close", (exitCode, signal) => finish({
+      stdout, stderr, exitCode, ...(signal ? { signal } : {}), timedOut,
+    }));
 
     if (stdin != null) child.stdin.write(stdin);
     child.stdin.end();

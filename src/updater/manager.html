@@ -153,6 +153,33 @@
       font-size: 13px;
       margin: 8px 0 16px;
     }
+    .variant-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 10px 0 4px;
+    }
+    .variant-options label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      padding: 8px 12px;
+      border: 1px solid #baccc5;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .variant-options input {
+      margin: 0;
+    }
+    #runtime-current,
+    #runtime-effective {
+      margin: 6px 0;
+    }
+    #runtime-unavailable,
+    #terminal-note {
+      color: #97531c;
+    }
     h2 {
       font-size: 17px;
       margin: 0 0 12px;
@@ -314,6 +341,58 @@
     </section>
 
     <div id="normal" hidden>
+      <section id="runtime-section" aria-labelledby="runtime-heading">
+        <h2 id="runtime-heading">Runtime variant</h2>
+        <p class="note" id="runtime-help">
+          Choose how Agent Hub opens its window and searches project files. Auto uses the native Rust
+          components when they are available and falls back to JavaScript and the browser otherwise.
+        </p>
+        <fieldset>
+          <legend>Requested variant</legend>
+          <div class="variant-options">
+            <label for="runtime-auto"
+              ><input id="runtime-auto" type="radio" name="runtime-mode" value="auto" /> Auto</label
+            >
+            <label for="runtime-js"
+              ><input id="runtime-js" type="radio" name="runtime-mode" value="js" /> JavaScript (browser
+              window, JavaScript search)</label
+            >
+            <label for="runtime-rust"
+              ><input id="runtime-rust" type="radio" name="runtime-mode" value="rust" /> Rust (native
+              window, native search)</label
+            >
+          </div>
+        </fieldset>
+        <p class="note" id="runtime-current"></p>
+        <p class="note" id="runtime-effective" role="status" aria-live="polite"></p>
+        <p class="note" id="runtime-unavailable" hidden></p>
+        <p class="note" id="runtime-restart">
+          Restart open agent apps and the Harness Hub window after changing the variant so they load
+          the other window and search components.
+        </p>
+        <nav><button id="runtime-save" class="primary" type="button">Save runtime variant</button></nav>
+      </section>
+      <section id="terminal-section" aria-labelledby="terminal-heading">
+        <h2 id="terminal-heading">Open terminal</h2>
+        <p class="note">
+          Open a terminal window in a project folder or in the Agent Hub app folder. Agent Hub only
+          opens the terminal; it does not run commands for you.
+        </p>
+        <label class="block" for="terminal-dir">Terminal folder (optional)</label>
+        <input
+          id="terminal-dir"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="terminal-help"
+          placeholder="Leave empty for the Agent Hub app folder"
+        />
+        <p class="note" id="terminal-help">
+          Enter an existing folder, or leave empty to open the folder where Agent Hub is installed.
+        </p>
+        <p class="note" id="terminal-note" role="status" aria-live="polite" hidden></p>
+        <nav><button id="terminal-open" type="button">Open terminal</button></nav>
+      </section>
       <nav>
         <button data-a="doctor">Run diagnostics</button><button data-a="check">Check for updates</button
         ><button data-a="update" data-preview="yes">Preview update</button
@@ -329,6 +408,11 @@
         ><button data-a="rollback">Roll back last change</button>
       </nav>
       <label for="notify"><input id="notify" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
+      <label for="autolaunch"><input id="autolaunch" type="checkbox" /> Open this manager when an agent app starts</label>
+      <p id="app-row" hidden>
+        <button id="app-toggle" type="button">Add to Start menu</button>
+        <span class="note">Agent Hub Manager as its own app. Pin it from its taskbar icon.</span>
+      </p>
       <div id="notice">
         Updates preserve local changes. Restart clients listed in the results. This private session expires
         after 15 minutes of inactivity.
@@ -380,7 +464,7 @@
       progressTimer = setInterval(updateProgressText, 500);
       progressPoll = setInterval(async () => {
         try {
-          const current = await request({ action: "status" });
+          const current = await request({ action: "progress" });
           if (current && current.progress && current.progress.step) {
             progressStep = current.progress.step;
             if (typeof current.progress.elapsedMs === "number") {
@@ -537,8 +621,62 @@
         link.target = "_blank";
         link.rel = "noreferrer noopener";
         link.textContent = client.title;
-        links.append(link);
+      links.append(link);
       });
+    }
+    function modeName(mode) {
+      return { auto: "Auto", js: "JavaScript", rust: "Rust" }[mode] || "Auto";
+    }
+    function renderRuntimeMode() {
+      const info = status && status.runtimeMode;
+      if (!info) return;
+      for (const radio of document.querySelectorAll('input[name="runtime-mode"]')) {
+        radio.checked = radio.value === info.requested;
+      }
+      $("#runtime-current").textContent =
+        "Current requested variant: " + modeName(info.requested) + ".";
+      const windowText =
+        info.window.effective === "native" ? "Rust native window" : "browser window";
+      const searchText =
+        info.search.effective === "native" ? "Rust native search" : "JavaScript search";
+      let effective = "Effective state: " + windowText + " + " + searchText + ".";
+      if (info.env.nativeDisabled) {
+        effective += " AGENT_HUB_NATIVE=0 forces the JavaScript variant.";
+      } else if (info.env.uiOverride || info.env.searchOverride) {
+        effective +=
+          " An explicit AGENT_HUB_NATIVE_SEARCH or AGENT_HUB_NATIVE_UI override wins for that component.";
+      } else if (info.window.fallback || info.search.fallback) {
+        effective += " Missing Rust components fall back to JavaScript and the browser.";
+      }
+      $("#runtime-effective").textContent = effective;
+      const missing = [];
+      if (!info.rust.window.available) {
+        const reason = info.rust.window.override
+          ? "AGENT_HUB_NATIVE_UI path is not usable"
+          : info.rust.window.platformSupported
+            ? "native window file not installed"
+            : "platform not supported";
+        missing.push("native window: " + reason);
+      }
+      if (!info.rust.search.available) {
+        const reason = info.rust.search.override
+          ? "AGENT_HUB_NATIVE_SEARCH path is not usable"
+          : info.rust.search.platformSupported
+            ? "native search addon not installed"
+            : "platform not supported";
+        missing.push("native search: " + reason);
+      }
+      const unavailable = $("#runtime-unavailable");
+      if (missing.length) {
+        unavailable.hidden = false;
+        unavailable.textContent =
+          "Rust components unavailable (" +
+          missing.join("; ") +
+          "). Rust requests fall back to the browser or JavaScript until the native files are installed.";
+      } else {
+        unavailable.hidden = true;
+        unavailable.textContent = "";
+      }
     }
     function applyStatus(fresh) {
       status = fresh;
@@ -546,7 +684,15 @@
         ? "~/.agent-hub/bin/agent-hub doctor"
         : "agent-hub doctor";
       $("#notify").checked = fresh.notifications;
+      $("#autolaunch").checked = fresh.autoLaunch;
+      $("#app-row").hidden = !fresh.app.supported;
+      $("#app-toggle").textContent = fresh.app.installed ? "Remove from Start menu" : "Add to Start menu";
       if (fresh.clients) buildClientList();
+      renderRuntimeMode();
+      const terminalDir = $("#terminal-dir");
+      if (terminalDir && !terminalDir.dataset.touched) {
+        terminalDir.value = fresh.projectsDir || "";
+      }
     }
     function showNormal() {
       $("#setup").hidden = true;
@@ -611,7 +757,7 @@
       hooks.textContent = "Approve the hook prompts in each agent (Codex: /hooks).";
       list.append(hooks);
     }
-    async function run(action, dryRun = false, confirmed = false, planId) {
+    async function run(action, dryRun = false, confirmed = false, planId, setting) {
       clearError();
       hideCleanup();
       setBusy(true);
@@ -627,6 +773,8 @@
         rollback: "Rolling back the last change",
         uninstall: "Removing integrations",
         notifications: "Saving notification preference",
+        autolaunch: "Saving automatic opening",
+        app: "Changing the Start menu entry",
       };
       startProgress(labels[action] || "Working");
       let completed = null;
@@ -635,7 +783,7 @@
         const payload = {
           action,
           dryRun,
-          setting: $("#notify").checked ? "on" : "off",
+          setting: setting ?? ($("#notify").checked ? "on" : "off"),
           local: $("#local").checked,
           embeddings: $("#model").checked,
         };
@@ -672,6 +820,53 @@
         stopProgress();
         setBusy(false);
         if (offerCleanup) showCleanup(completed);
+      }
+    }
+    async function runVariant() {
+      clearError();
+      hideCleanup();
+      const selected = document.querySelector('input[name="runtime-mode"]:checked');
+      const mode = selected ? selected.value : "auto";
+      setBusy(true);
+      renderEvents([]);
+      $("#title").textContent = "Working…";
+      startProgress("Saving runtime variant");
+      try {
+        const events = await request({ action: "variant", setting: mode });
+        renderEvents(events);
+        $("#title").textContent = "Runtime variant saved";
+        applyStatus(await request({ action: "status" }));
+      } catch (error) {
+        showError(error.message);
+        $("#title").textContent = "Action stopped";
+      } finally {
+        stopProgress();
+        setBusy(false);
+      }
+    }
+    async function runTerminal() {
+      clearError();
+      hideCleanup();
+      const folder = $("#terminal-dir").value.trim();
+      setBusy(true);
+      startProgress("Opening terminal");
+      try {
+        const payload = { action: "terminal" };
+        if (folder) payload.projectsDir = folder;
+        const events = await request(payload);
+        renderEvents(events);
+        const opened = (events || []).find((event) => event.id === "terminal");
+        const note = $("#terminal-note");
+        note.textContent = opened && opened.message ? opened.message : "Opened a terminal window.";
+        note.hidden = false;
+        $("#title").textContent = "Terminal opened";
+        applyStatus(await request({ action: "status" }));
+      } catch (error) {
+        showError(error.message);
+        $("#title").textContent = "Action stopped";
+      } finally {
+        stopProgress();
+        setBusy(false);
       }
     }
     async function submitSetup() {
@@ -745,6 +940,15 @@
       };
     }
     $("#notify").onchange = () => run("notifications");
+    $("#autolaunch").onchange = () =>
+      run("autolaunch", false, false, undefined, $("#autolaunch").checked ? "on" : "off");
+    $("#app-toggle").onclick = () =>
+      run("app", false, false, undefined, status.app.installed ? "remove" : "install");
+    $("#runtime-save").onclick = runVariant;
+    $("#terminal-open").onclick = runTerminal;
+    $("#terminal-dir").oninput = () => {
+      $("#terminal-dir").dataset.touched = "true";
+    };
     $("#cleanup-keep").onclick = () => hideCleanup();
     $("#cleanup-remove").onclick = () => run("cleanup", false, true, cleanupPlanId);
     $("#setup-submit").onclick = submitSetup;

@@ -190,7 +190,7 @@ function buildBlindBillboardPrompt({ taskSpec, compiledBrief, combinedDiff, extr
 function billboardMemberOptions(config, slot) {
   const agentCfg = config.agents?.[slot.agent];
   const opts = {};
-  if (slot.model && (agentCfg?.modelArgs?.length || slot.provider)) opts.model = slot.model;
+  if (slot.model && (agentCfg?.modelArgs?.length || agentCfg?.provider === "gemini" || slot.provider)) opts.model = slot.model;
   if (slot.alibaba === true) opts.alibaba = true;
   if (slot.provider) opts.provider = slot.provider;
   if (slot.profile) opts.profile = slot.profile;

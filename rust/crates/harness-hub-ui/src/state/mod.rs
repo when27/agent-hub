@@ -1,8 +1,9 @@
 //! Everything the window knows: a port of the state half of `page/model.js`, without any egui type.
 
 use hub_protocol::{
-    CallChange, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp, ItemState, Role,
-    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
+    CallChange, CanvasSources, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp,
+    ItemState, ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord,
+    SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
 };
 use serde::Serialize;
 use std::cmp::Ordering;
@@ -12,6 +13,9 @@ const MAX_ITEMS: usize = 400;
 /// Same text cap as `LIMITS.text` in `src/live-transcript.js`, in UTF-16 code units.
 const MAX_TEXT_UNITS: usize = 16_000;
 const ORPHAN_SESSION_PREFIX: &str = "orphan:";
+pub const PROCESS_ROLE: &str = "process";
+pub const PROCESS_LANE: &str = "processes";
+pub const PROCESS_LANE_KEY: &str = "lane:processes";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
@@ -57,6 +61,7 @@ pub struct Call {
 pub enum NodeKind {
     Session,
     Call,
+    Process,
 }
 
 /// What the main agent or a helper does. Only a chat's own node is the architect.
@@ -68,6 +73,31 @@ pub enum NodeRole {
     Planner,
     Implementor,
     Auditor,
+    #[serde(rename = "test-writer")]
+    TestWriter,
+    Debloater,
+    Process,
+}
+
+impl NodeRole {
+    /// The lowercase role id used by filters, data attributes and role colours.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Architect => "architect",
+            Self::Reader => "reader",
+            Self::Planner => "planner",
+            Self::Implementor => "implementor",
+            Self::Auditor => "auditor",
+            Self::TestWriter => "test-writer",
+            Self::Debloater => "debloater",
+            Self::Process => PROCESS_ROLE,
+        }
+    }
+
+    /// The friendly display label from `ROLE_LABELS`.
+    pub fn label(self) -> &'static str {
+        role_label(self.id())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -81,6 +111,7 @@ pub enum NodeStatus {
     Stopped,
     Idle,
     Closed,
+    Unknown,
 }
 
 /// One box on the canvas. Serializes to the JavaScript node without its `session` and `call` references;
@@ -113,6 +144,28 @@ pub struct Node {
     pub status_text: String,
     pub running: bool,
     pub order: f64,
+    /// Process-only fields. They are skipped for session and call nodes so the serialized
+    /// session trees keep the exact JavaScript shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provenance: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ProcessSource>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub harness: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub process_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refreshing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -120,8 +173,42 @@ pub struct Node {
 pub struct Tree {
     /// The session key.
     pub key: String,
-    pub root_id: String,
+    pub root_id: Option<String>,
     pub nodes: Vec<Node>,
+    /// Set on the synthetic AI process lane tree (`lane: "processes"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<ProcessState>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refreshing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub filtered: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+/// Counts and copy for the compact AI Processes sidebar summary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSummary {
+    pub total: usize,
+    pub mcp: usize,
+    pub foreign: usize,
+    pub unknown: usize,
+    pub show_count: bool,
+    pub show_legend: bool,
+    pub note: &'static str,
+}
+
+impl ProcessSummary {
+    pub fn count(&self, source: ProcessSource) -> usize {
+        match source {
+            ProcessSource::Mcp => self.mcp,
+            ProcessSource::Foreign => self.foreign,
+            ProcessSource::Unknown => self.unknown,
+        }
+    }
 }
 
 /// One line of the chat list (`listChats`).
@@ -161,6 +248,7 @@ pub struct Applied {
 pub enum AppliedKind {
     Hello,
     Harnesses,
+    Processes,
     Session,
     SessionGone,
     Change,
@@ -183,6 +271,9 @@ pub struct HubState {
     pub settings_rev: Option<u64>,
     /// `None` means the server does not know.
     pub open_harnesses: Option<Vec<String>>,
+    /// Active AI process instances in the order the server reported them.
+    pub processes: Vec<ProcessRecord>,
+    pub processes_state: ProcessState,
     /// In the order they arrived, like a JavaScript `Map`: replacing keeps the place.
     sessions: Vec<SessionRecord>,
     session_index: HashMap<String, usize>,
@@ -211,6 +302,8 @@ impl HubState {
                 self.session_index.clear();
                 self.calls.clear();
                 self.call_index.clear();
+                self.processes.clear();
+                self.processes_state = ProcessState::Loading;
                 Applied {
                     changed: true,
                     kind: AppliedKind::Hello,
@@ -225,6 +318,25 @@ impl HubState {
                 Applied {
                     changed: true,
                     kind: AppliedKind::Harnesses,
+                }
+            }
+            StreamMessage::Processes { state, processes } => {
+                let processes = if matches!(state, ProcessState::Ready | ProcessState::Loading) {
+                    processes
+                } else {
+                    Vec::new()
+                };
+                let next_state = if state == ProcessState::Ready && processes.is_empty() {
+                    ProcessState::Empty
+                } else {
+                    state
+                };
+                let changed = next_state != self.processes_state || processes != self.processes;
+                self.processes_state = next_state;
+                self.processes = processes;
+                Applied {
+                    changed,
+                    kind: AppliedKind::Processes,
                 }
             }
             StreamMessage::Session(session) => {
@@ -318,10 +430,37 @@ impl HubState {
         &self.calls
     }
 
+    /// One normalized process instance by its record id (not its `process:` canvas node id).
+    pub fn process(&self, id: &str) -> Option<&ProcessRecord> {
+        self.processes.iter().find(|process| process.id == id)
+    }
+
     /// `getVisibleTrees`. `now_ms` is the start time of a chat known only from a helper without one.
     pub fn visible_trees(&self, show: ShowMode, now_ms: f64) -> Vec<Tree> {
         let (_, trees, _) = self.build_trees(show, now_ms);
         trees
+    }
+
+    /// The synthetic AI process lane tree, including loading/unavailable/empty state.
+    pub fn process_lane(&self) -> Tree {
+        build_process_lane(&self.processes, self.processes_state)
+    }
+
+    /// `getCanvasTrees`: session trees plus the dedicated process lane.
+    pub fn canvas_trees(&self, show: ShowMode, now_ms: f64) -> Vec<Tree> {
+        self.canvas_trees_for(show, now_ms, self.settings.canvas_sources)
+    }
+
+    /// `getCanvasTrees` for the optimistic source tabs choice the window is showing.
+    pub fn canvas_trees_for(
+        &self,
+        show: ShowMode,
+        now_ms: f64,
+        sources: CanvasSources,
+    ) -> Vec<Tree> {
+        let mut trees = self.visible_trees(show, now_ms);
+        trees.push(self.process_lane());
+        filter_trees_by_source(trees, sources)
     }
 
     pub fn chats(&self, now_ms: f64) -> Vec<Chat> {
@@ -377,7 +516,13 @@ impl HubState {
         let mut stats = CanvasStats::default();
         let mut panel_groups: HashSet<String> = HashSet::new();
         for tree in trees {
+            if tree.lane.as_deref() == Some(PROCESS_LANE) {
+                continue;
+            }
             for node in &tree.nodes {
+                if node.kind == NodeKind::Process {
+                    continue;
+                }
                 stats.total += 1;
                 if node.running || node.status == NodeStatus::Working {
                     stats.running += 1;
@@ -731,8 +876,13 @@ impl HubState {
 
             trees.push(Tree {
                 key: session.key.clone(),
-                root_id,
+                root_id: Some(root_id),
                 nodes,
+                lane: None,
+                state: None,
+                refreshing: false,
+                filtered: false,
+                message: String::new(),
             });
         }
         (session_list, trees, calls_by_session)
@@ -970,7 +1120,10 @@ pub fn filter_collapsed(
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Tree> = Vec::with_capacity(trees.len());
     for tree in trees {
-        if collapsed.is_empty() || tree.nodes.is_empty() {
+        if tree.lane.as_deref() == Some(PROCESS_LANE)
+            || collapsed.is_empty()
+            || tree.nodes.is_empty()
+        {
             out.push(tree.clone());
             continue;
         }
@@ -1025,6 +1178,11 @@ pub fn filter_collapsed(
             key: tree.key.clone(),
             root_id: tree.root_id.clone(),
             nodes: next_nodes,
+            lane: tree.lane.clone(),
+            state: tree.state,
+            refreshing: tree.refreshing,
+            filtered: tree.filtered,
+            message: tree.message.clone(),
         });
     }
     (out, counts)
@@ -1072,6 +1230,290 @@ pub fn format_elapsed(started_at: f64, ended_at: Option<f64>, now_ms: f64) -> St
     } else {
         format!("{mins}m {secs:02}s")
     }
+}
+
+/// Friendly harness or application name for one AI process instance (`processDisplayName`).
+pub fn process_display_name(process: &ProcessRecord) -> String {
+    let harness = process.harness.trim();
+    let name = process.name.trim();
+    match harness {
+        "claude" => return "Claude Code".to_owned(),
+        "codex" => return "OpenAI Codex".to_owned(),
+        "antigravity" => return "Google Antigravity".to_owned(),
+        "deepseek" => return "DeepSeek Harness".to_owned(),
+        _ => {}
+    }
+    if !name.is_empty() {
+        name.to_owned()
+    } else if !harness.is_empty() && harness != "unknown" {
+        harness.to_owned()
+    } else {
+        "AI process".to_owned()
+    }
+}
+
+/// `processSourceLabel`: "MCP native" only for MCP-backed instances.
+pub fn process_source_label(source: ProcessSource) -> &'static str {
+    match source {
+        ProcessSource::Mcp => "MCP native",
+        ProcessSource::Foreign => "Foreign AI",
+        ProcessSource::Unknown => "Unknown",
+    }
+}
+
+pub fn process_status_label(status: ProcessStatus) -> &'static str {
+    match status {
+        ProcessStatus::Working => "working",
+        ProcessStatus::Idle => "idle",
+        ProcessStatus::Unknown => "unknown",
+    }
+}
+
+/// PID line for an instance; hub sessions without an OS process keep their own wording.
+pub fn process_pid_label(pid: Option<u64>) -> String {
+    match pid {
+        Some(pid) if pid > 0 => format!("PID {pid}"),
+        _ => "Session · no PID".to_owned(),
+    }
+}
+
+/// What an instance is doing, with a truthful fallback when no activity was reported.
+pub fn process_description(process: &ProcessRecord) -> String {
+    if !process.description.is_empty() {
+        return process.description.clone();
+    }
+    match process.source {
+        ProcessSource::Mcp => {
+            if process.status == ProcessStatus::Working {
+                "Working through MCP".to_owned()
+            } else {
+                "Connected through MCP · activity unavailable".to_owned()
+            }
+        }
+        ProcessSource::Foreign | ProcessSource::Unknown => {
+            "Running externally · activity unavailable".to_owned()
+        }
+    }
+}
+
+/// Empty-state copy for the AI Processes list. Empty string means the list has rows to show.
+pub fn processes_state_message(state: ProcessState, count: usize) -> &'static str {
+    match state {
+        ProcessState::Loading => {
+            if count > 0 {
+                ""
+            } else {
+                "Looking for AI processes…"
+            }
+        }
+        ProcessState::Unavailable => "AI process detection is unavailable right now.",
+        ProcessState::Empty => "No AI processes detected.",
+        ProcessState::Ready => {
+            if count == 0 {
+                "No AI processes detected."
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+/// Counts and note for the compact sidebar summary (`renderAiProcesses` in `page/app.js`).
+pub fn summarize_processes(processes: &[ProcessRecord], state: ProcessState) -> ProcessSummary {
+    let mut mcp = 0usize;
+    let mut foreign = 0usize;
+    let mut unknown = 0usize;
+    for process in processes {
+        match process.source {
+            ProcessSource::Mcp => mcp += 1,
+            ProcessSource::Foreign => foreign += 1,
+            ProcessSource::Unknown => unknown += 1,
+        }
+    }
+    let total = processes.len();
+    let rows_expected = matches!(state, ProcessState::Loading | ProcessState::Ready);
+    let show_count = rows_expected && total > 0;
+    let message = processes_state_message(state, total);
+    let note = if !message.is_empty() {
+        message
+    } else if state == ProcessState::Loading {
+        "Refreshing process list…"
+    } else {
+        ""
+    };
+    ProcessSummary {
+        total,
+        mcp,
+        foreign,
+        unknown,
+        show_count,
+        show_legend: show_count,
+        note,
+    }
+}
+
+/// Stable canvas node id for one normalized AI process record (`processNodeId`).
+pub fn process_node_id(process_id: &str) -> String {
+    format!("process:{process_id}")
+}
+
+/// One flat, read-only canvas node for an AI process record (`buildProcessNode`).
+pub fn build_process_node(process: &ProcessRecord, refreshing: bool) -> Node {
+    let description = process_description(process);
+    let status = match process.status {
+        ProcessStatus::Working => NodeStatus::Working,
+        ProcessStatus::Idle => NodeStatus::Idle,
+        ProcessStatus::Unknown => NodeStatus::Unknown,
+    };
+    Node {
+        id: process_node_id(&process.id),
+        kind: NodeKind::Process,
+        call_id: None,
+        session_key: String::new(),
+        parent_id: None,
+        role: NodeRole::Process,
+        title: process_display_name(process),
+        subtitle: process_pid_label(process.pid),
+        model: String::new(),
+        effort: String::new(),
+        access: String::new(),
+        folder: String::new(),
+        folder_full: String::new(),
+        doing: description.clone(),
+        prompt: String::new(),
+        steps: 0.0,
+        steps_label: String::new(),
+        started_at: 0.0,
+        ended_at: None,
+        status,
+        status_text: process_status_label(process.status).to_owned(),
+        running: process.status == ProcessStatus::Working,
+        order: 0.0,
+        process_id: Some(process.id.clone()),
+        provenance: process_source_label(process.source).to_owned(),
+        source: Some(process.source),
+        harness: process.harness.clone(),
+        process_name: process.name.clone(),
+        description,
+        pid: process.pid,
+        last_seen_at: process.last_seen_at,
+        refreshing,
+        process: Some(process.clone()),
+    }
+}
+
+/// Synthetic process lane tree (`buildProcessLane`), ordered by stable record id.
+pub fn build_process_lane(processes: &[ProcessRecord], state: ProcessState) -> Tree {
+    let mut lane_state = match state {
+        ProcessState::Loading => ProcessState::Loading,
+        ProcessState::Unavailable => ProcessState::Unavailable,
+        ProcessState::Empty => ProcessState::Empty,
+        ProcessState::Ready => {
+            if processes.is_empty() {
+                ProcessState::Empty
+            } else {
+                ProcessState::Ready
+            }
+        }
+    };
+    let mut list: Vec<ProcessRecord> =
+        if matches!(lane_state, ProcessState::Loading | ProcessState::Ready) {
+            processes.to_vec()
+        } else {
+            Vec::new()
+        };
+    if lane_state == ProcessState::Ready && list.is_empty() {
+        lane_state = ProcessState::Empty;
+    }
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    let refreshing = lane_state == ProcessState::Loading;
+    let nodes: Vec<Node> = list
+        .iter()
+        .map(|process| build_process_node(process, refreshing))
+        .collect();
+    Tree {
+        key: PROCESS_LANE_KEY.to_owned(),
+        root_id: None,
+        nodes,
+        lane: Some(PROCESS_LANE.to_owned()),
+        state: Some(lane_state),
+        refreshing,
+        filtered: false,
+        message: processes_state_message(lane_state, list.len()).to_owned(),
+    }
+}
+
+/// `filterTreesBySource`: hide session trees when mcp is off and filter the process lane by
+/// the selected sources, marking it `filtered`.
+pub fn filter_trees_by_source(mut trees: Vec<Tree>, sources: CanvasSources) -> Vec<Tree> {
+    if sources.is_all() {
+        return trees;
+    }
+    let is_lane = |tree: &Tree| tree.lane.as_deref() == Some(PROCESS_LANE);
+    let keep_sessions = sources.contains(ProcessSource::Mcp);
+    trees.retain(|tree| keep_sessions || is_lane(tree));
+    for lane in trees.iter_mut().filter(|tree| is_lane(tree)) {
+        let had_nodes = !lane.nodes.is_empty();
+        lane.nodes
+            .retain(|node| node.source.is_some_and(|source| sources.contains(source)));
+        lane.filtered = true;
+        if had_nodes
+            && lane.nodes.is_empty()
+            && matches!(
+                lane.state,
+                Some(ProcessState::Ready | ProcessState::Loading)
+            )
+        {
+            lane.state = Some(ProcessState::Empty);
+            lane.message = format!("No {} processes detected.", source_labels(sources));
+        }
+    }
+    trees
+}
+
+fn source_labels(sources: CanvasSources) -> String {
+    let labels: Vec<&str> = [
+        ProcessSource::Mcp,
+        ProcessSource::Foreign,
+        ProcessSource::Unknown,
+    ]
+    .into_iter()
+    .filter(|source| sources.contains(*source))
+    .map(process_source_label)
+    .collect();
+    labels.join(" or ")
+}
+
+/// Deterministic UTC rendering of `lastSeenAt` for the read-only process inspector.
+/// The browser uses `Date.toLocaleString()`; the native window avoids locale-dependent tests.
+pub fn format_last_seen(ms: f64) -> Option<String> {
+    if !ms.is_finite() || ms <= 0.0 {
+        return None;
+    }
+    let total_sec = (ms / 1000.0).floor() as i64;
+    let days = total_sec.div_euclid(86_400);
+    let rem = total_sec.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    ))
+}
+
+/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a proleptic Gregorian date.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn truthy_number(value: f64) -> f64 {
@@ -1140,6 +1582,7 @@ fn status_label(status: NodeStatus) -> &'static str {
         NodeStatus::Stopped => "stopped",
         NodeStatus::Idle => "idle",
         NodeStatus::Closed => "closed",
+        NodeStatus::Unknown => "unknown",
     }
 }
 
@@ -1163,6 +1606,8 @@ fn role_for_call(call: &Call) -> NodeRole {
             Role::Planner => NodeRole::Planner,
             Role::Implementor => NodeRole::Implementor,
             Role::Auditor => NodeRole::Auditor,
+            Role::TestWriter => NodeRole::TestWriter,
+            Role::Debloater => NodeRole::Debloater,
         };
     }
     if call.info.read_only == Some(false) {
@@ -1172,13 +1617,18 @@ fn role_for_call(call: &Call) -> NodeRole {
     }
 }
 
-fn node_role_label(role: NodeRole) -> &'static str {
+/// `roleLabel`: friendly role names for display, with unknown ids unchanged.
+pub fn role_label(role: &str) -> &str {
     match role {
-        NodeRole::Architect => "architect",
-        NodeRole::Reader => "reader",
-        NodeRole::Planner => "planner",
-        NodeRole::Implementor => "implementor",
-        NodeRole::Auditor => "auditor",
+        "architect" => "Architect",
+        "reader" => "Reader",
+        "planner" => "Planner",
+        "implementor" => "Implementor",
+        "auditor" => "Auditor",
+        "test-writer" => "Test Writer",
+        "debloater" => "Debloater",
+        "process" => "AI Process",
+        other => other,
     }
 }
 
@@ -1196,7 +1646,7 @@ fn format_call_title(call: &Call) -> String {
     } else if !call.info.agent.is_empty() {
         call.info.agent.clone()
     } else {
-        node_role_label(role_for_call(call)).to_string()
+        role_for_call(call).label().to_string()
     }
 }
 
@@ -1328,6 +1778,16 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
         status_text: status_label(status).to_string(),
         running: status == NodeStatus::Working,
         order: truthy_number(session.started_at),
+        process_id: None,
+        provenance: String::new(),
+        source: None,
+        harness: String::new(),
+        process_name: String::new(),
+        description: String::new(),
+        pid: None,
+        last_seen_at: None,
+        refreshing: false,
+        process: None,
     }
 }
 
@@ -1383,6 +1843,16 @@ fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> No
         status_text: status_label(status).to_string(),
         running,
         order: call.order as f64,
+        process_id: None,
+        provenance: String::new(),
+        source: None,
+        harness: String::new(),
+        process_name: String::new(),
+        description: String::new(),
+        pid: None,
+        last_seen_at: None,
+        refreshing: false,
+        process: None,
     }
 }
 

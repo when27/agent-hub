@@ -2,6 +2,7 @@
 
 use crate::{HubSettings, PresetId, RoleKey};
 use serde::Serialize;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RosterRow {
@@ -36,7 +37,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
         PresetId::Low => OperationPreset {
             id: PresetId::Low,
             label: "Low",
-            summary: "Small, focused task with two DeepSeek workers and one auditor.",
+            summary: "Small, focused task with up to 2 DeepSeek workers as needed and one auditor.",
             workers: 2,
             reader: "Gemini / Helium",
             auditor: "GPT-6.3 Astra",
@@ -55,7 +56,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                     role: "Implementor",
                     model: "DeepSeek".to_owned(),
                     count: 2,
-                    notes: "Focused workers on scoped files.",
+                    notes: "Up to 2 workers as needed on scoped files.",
                 },
                 RosterRow {
                     role: "Reader",
@@ -74,7 +75,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
         PresetId::Medium => OperationPreset {
             id: PresetId::Medium,
             label: "Medium",
-            summary: "Standard feature work with six DeepSeek workers and an independent audit.",
+            summary: "Standard feature work with up to 6 DeepSeek workers as needed and an independent audit.",
             workers: 6,
             reader: "Gemini / Helium",
             auditor: "GPT-6.3 Astra",
@@ -93,7 +94,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                     role: "Implementor",
                     model: "DeepSeek".to_owned(),
                     count: 6,
-                    notes: "Parallel workers divided by area.",
+                    notes: "Up to 6 workers as needed, working in parallel by area.",
                 },
                 RosterRow {
                     role: "Reader",
@@ -112,7 +113,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
         PresetId::High => OperationPreset {
             id: PresetId::High,
             label: "High",
-            summary: "Single-branch multi-model DevOps pipeline with a blind billboard and an Opus judge.",
+            summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, and an Opus judge.",
             workers: 6,
             reader: "Gemini Helium (high)",
             auditor: "Opus 5.5 (xhigh)",
@@ -120,7 +121,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
             max_patch_cycles: 2,
             stages: vec![
                 "Plan & Lock",
-                "6× Workers",
+                "Workers (up to 6)",
                 "Compile & Diff",
                 "Blind Billboard",
                 "Opus Judge",
@@ -144,7 +145,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                     role: "Implementation",
                     model: "DeepSeek workers (Alibaba, locked directories)".to_owned(),
                     count: 6,
-                    notes: "Each writes report.md and scratch/ in its locked directory.",
+                    notes: "Up to 6 workers as needed; each writes report.md and scratch/ in its locked directory.",
                 },
                 RosterRow {
                     role: "Compiler / Gate",
@@ -167,6 +168,20 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
             ],
         },
     }
+}
+
+/// `presetDefaultRoleLabel` with the saved settings: the test writer follows a changed worker.
+pub fn preset_role_label(
+    preset: Option<PresetId>,
+    key: RoleKey,
+    settings: &HubSettings,
+) -> Cow<'static, str> {
+    if key == RoleKey::TestWriter
+        && let Some(worker) = settings.role(RoleKey::Worker)
+    {
+        return format!("{} · inherits worker", worker.display_label()).into();
+    }
+    preset_default_role_label(preset, key).into()
 }
 
 /// `presetDefaultRoleLabel`. `None` is an unknown or unset preset and uses the High defaults.
@@ -195,6 +210,8 @@ pub fn preset_default_role_label(preset: Option<PresetId>, key: RoleKey) -> &'st
         RoleKey::BillboardQwen => "Qwen4-Max · high",
         RoleKey::BillboardOpus => "Opus 5.5 · xhigh",
         RoleKey::BillboardNeon => "Neon · high",
+        RoleKey::TestWriter => "DeepSeek Alibaba · high",
+        RoleKey::Debloater => "DeepSeek Alibaba · low (read-only)",
     }
 }
 
@@ -231,6 +248,8 @@ pub fn resolve_preset_roster(preset: Option<PresetId>, settings: &HubSettings) -
     let architect_label = role_label(RoleKey::Architect);
     let orchestrator_label = role_label(RoleKey::Orchestrator);
     let compiler_label = role_label(RoleKey::Compiler);
+    let test_writer_label = role_label(RoleKey::TestWriter);
+    let debloater_label = role_label(RoleKey::Debloater);
     let billboard_active = [
         RoleKey::BillboardGlm,
         RoleKey::BillboardQwen,
@@ -262,6 +281,10 @@ pub fn resolve_preset_roster(preset: Option<PresetId>, settings: &HubSettings) -
                 Some(&orchestrator_label)
             } else if !compiler_label.is_empty() && row.role == "Compiler / Gate" {
                 Some(&compiler_label)
+            } else if !test_writer_label.is_empty() && row.role == "Test Writer" {
+                Some(&test_writer_label)
+            } else if !debloater_label.is_empty() && row.role == "Debloater" {
+                Some(&debloater_label)
             } else if !billboard_label.is_empty() && row.role == "Blind Billboard" {
                 Some(&billboard_label)
             } else {

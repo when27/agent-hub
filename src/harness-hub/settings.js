@@ -10,6 +10,7 @@ const CHOICES = Object.freeze({
   reopen: ["new-chat", "prompt"], // after the user closed it
   theme: ["system", "light", "dark"],
   show: ["task", "active", "all"], // which helpers the canvas shows
+  canvasSources: ["all", "mcp", "foreign", "unknown", "mcp+foreign", "mcp+unknown", "foreign+unknown"], // the canvas tabs
   closeWithHarnesses: [true, false],
   alwaysOnTop: [true, false],
   minimap: [true, false],
@@ -22,7 +23,7 @@ const DEFAULT_OVERRIDES = Object.freeze(
 );
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  open: "prompt", reopen: "new-chat", theme: "system", show: "task",
+  open: "prompt", reopen: "new-chat", theme: "system", show: "task", canvasSources: "all",
   closeWithHarnesses: true, alwaysOnTop: false, minimap: true,
   preset: null, ...DEFAULT_OVERRIDES,
 });

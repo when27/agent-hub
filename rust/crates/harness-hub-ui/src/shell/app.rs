@@ -9,10 +9,10 @@ use super::toolbar::{self, ToolbarView};
 use crate::canvas::{Canvas, CanvasAction, CanvasInput};
 use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
-use crate::state::{AppliedKind, SyncedState};
+use crate::state::{AppliedKind, SyncedState, summarize_processes};
 use crate::theme::Palette;
 use eframe::egui;
-use hub_protocol::{ShowMode, StreamMessage, Theme as HubTheme};
+use hub_protocol::{CanvasSources, ProcessSource, ShowMode, StreamMessage, Theme as HubTheme};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -97,6 +97,8 @@ pub struct ShellApp {
     page: View,
     data: PageData,
     sidebar_folding: logic::SidebarFolding,
+    pending_center_on: Option<String>,
+    pending_focus_processes: bool,
     status_message: Option<String>,
     active_chat: Option<String>,
     title_running: usize,
@@ -140,6 +142,8 @@ impl ShellApp {
             page: View::Canvas,
             data: PageData::default(),
             sidebar_folding: logic::SidebarFolding::default(),
+            pending_center_on: None,
+            pending_focus_processes: false,
             status_message: None,
             active_chat: None,
             title_running: 0,
@@ -197,8 +201,10 @@ impl ShellApp {
                     AppliedKind::Synced => {
                         let visible = self.state.visible();
                         let server_show = visible.settings.show;
+                        let server_sources = visible.settings.canvas_sources;
                         let server_rev = visible.settings_rev;
-                        self.settings.on_synced(server_show, server_rev);
+                        self.settings
+                            .on_synced(server_show, server_sources, server_rev);
                         if self.data.models.is_none() {
                             self.request(Request::Models(false));
                         }
@@ -207,7 +213,7 @@ impl ShellApp {
                         }
                     }
                     AppliedKind::Settings if !self.state.is_syncing() => {
-                        self.reconcile_show(broadcast_rev)
+                        self.reconcile_settings(broadcast_rev)
                     }
                     _ => {}
                 }
@@ -226,11 +232,11 @@ impl ShellApp {
             }
             ClientEvent::SettingSaved { id, rev, settings } => {
                 let page_saved = self.page_saves.remove(&id);
-                let show_saved = self.settings.on_saved(id, rev).is_some();
+                let setting_saved = self.settings.on_saved(id, rev).is_some();
                 if let Some(settings) = settings {
                     self.apply_settings_answer(settings, rev, now_ms);
                 }
-                if page_saved || show_saved {
+                if page_saved || setting_saved {
                     self.status_message = None;
                     self.data.error = None;
                     self.data.presets_error = None;
@@ -270,16 +276,20 @@ impl ShellApp {
         if applied.kind == AppliedKind::Settings && !self.state.is_syncing() {
             self.settings_ready = true;
             self.data.settings_revision += 1;
-            self.reconcile_show(rev);
+            self.reconcile_settings(rev);
         }
         if applied.changed {
             self.view.on_state_changed();
         }
     }
 
-    fn reconcile_show(&mut self, rev: Option<u64>) {
-        if let Ok(value) = serde_json::to_value(self.state.visible().settings.show) {
+    fn reconcile_settings(&mut self, rev: Option<u64>) {
+        let settings = &self.state.visible().settings;
+        if let Ok(value) = serde_json::to_value(settings.show) {
             self.settings.reconcile("show", value, rev);
+        }
+        if let Ok(value) = serde_json::to_value(settings.canvas_sources) {
+            self.settings.reconcile("canvasSources", value, rev);
         }
     }
 
@@ -289,19 +299,36 @@ impl ShellApp {
     }
 
     pub(super) fn choose_show(&mut self, mode: ShowMode) {
-        if mode == self.shown_mode() {
-            return;
+        if mode != self.shown_mode() {
+            self.choose_setting("show", serde_json::to_value(mode));
         }
-        let Ok(value) = serde_json::to_value(mode) else {
+    }
+
+    /// Show the new value at once and save it; a failed save returns to the server's value.
+    fn choose_setting(&mut self, key: &'static str, value: serde_json::Result<Value>) {
+        let Ok(value) = value else {
             return;
         };
-        let (id, value) = self.settings.choose("show", value);
+        let (id, value) = self.settings.choose(key, value);
         self.status_message = None;
         self.clear_page_save_error();
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.to_owned(), value);
         self.client.send(ClientCommand::SaveSettings {
             id,
-            patch: serde_json::json!({ "show": value }),
+            patch: Value::Object(patch),
         });
+    }
+
+    pub(super) fn shown_canvas_sources(&self) -> CanvasSources {
+        self.settings
+            .canvas_sources(self.state.visible().settings.canvas_sources)
+    }
+
+    pub(super) fn choose_canvas_sources(&mut self, sources: CanvasSources) {
+        if sources != self.shown_canvas_sources() {
+            self.choose_setting("canvasSources", serde_json::to_value(sources));
+        }
     }
 
     fn save_patch(&mut self, patch: Value) {
@@ -721,12 +748,17 @@ impl ShellApp {
 
         let now_ms = logic::now_unix_ms();
         let show = self.shown_mode();
-        self.view.start_frame(self.state.visible(), show, now_ms);
+        let sources = self.shown_canvas_sources();
+        self.view
+            .start_frame_with_sources(self.state.visible(), show, sources, now_ms);
+        let pending_center_on = self.pending_center_on.take();
+        let pending_focus_processes = std::mem::take(&mut self.pending_focus_processes);
 
         let mut sidebar_action = SidebarAction::default();
         if self.sidebar != Mode::Hidden {
-            let version = self.state.visible().version.clone();
-            let running = self.state.visible().running_helpers();
+            let visible = self.state.visible();
+            let version = visible.version.clone();
+            let running = visible.running_helpers();
             let chats = self.view.chats();
             egui::Panel::left("sidebar")
                 .exact_size(if self.sidebar == Mode::Icons {
@@ -750,8 +782,10 @@ impl ShellApp {
                         sidebar::Navigation {
                             mode: self.sidebar,
                             view: self.page,
-                            open: self.state.visible().open_harnesses.as_deref(),
-                            update: self.state.visible().update.as_ref(),
+                            open: visible.open_harnesses.as_deref(),
+                            processes: &visible.processes,
+                            processes_state: visible.processes_state,
+                            update: visible.update.as_ref(),
                             busy: self.data.busy,
                             active_chat: self.active_chat.as_deref(),
                         },
@@ -791,7 +825,31 @@ impl ShellApp {
         if let Some(key) = sidebar_action.center_on {
             self.navigate(View::Canvas);
             self.active_chat = Some(key.clone());
-            self.canvas.center_on_tree(&key);
+            let current = self.shown_canvas_sources();
+            if current.contains(ProcessSource::Mcp) {
+                self.canvas.center_on_tree(&key);
+            } else {
+                self.choose_canvas_sources(current.next(Some(ProcessSource::Mcp), true));
+                self.pending_center_on = Some(key);
+            }
+        }
+        if sidebar_action.focus_processes {
+            self.navigate(View::Canvas);
+            let current = self.shown_canvas_sources();
+            let hides_all_processes = {
+                let processes = &self.state.visible().processes;
+                !processes.is_empty()
+                    && !processes
+                        .iter()
+                        .any(|process| current.contains(process.source))
+            };
+            if hides_all_processes {
+                self.choose_canvas_sources(CanvasSources::ALL);
+                self.pending_focus_processes = true;
+            } else if !self.canvas.focus_process_lane() {
+                self.canvas.fit();
+            }
+            ui.ctx().request_repaint();
         }
         if let Some(preset) = toolbar_action.preset {
             self.save_patch(json!({"preset":preset}));
@@ -829,10 +887,21 @@ impl ShellApp {
                     .view
                     .trees()
                     .iter()
-                    .find(|tree| tree.root_id == id)
+                    .find(|tree| tree.root_id.as_deref() == Some(id))
                     .and_then(|tree| tree.nodes.iter().find(|node| node.id == id))
             {
                 let target = InspectorTarget::Chat { id, node };
+                inspector_action =
+                    inspector::panel(ui, palette, target, now_ms, &mut self.inspector);
+            } else if let Some(process_id) = id.strip_prefix("process:")
+                && let Some(process) = self
+                    .state
+                    .visible()
+                    .processes
+                    .iter()
+                    .find(|process| process.id == process_id)
+            {
+                let target = InspectorTarget::Process { id, process };
                 inspector_action =
                     inspector::panel(ui, palette, target, now_ms, &mut self.inspector);
             }
@@ -849,6 +918,10 @@ impl ShellApp {
             None => "",
         };
         self.canvas.set_status(self.view.stats, preset);
+        let process_summary = summarize_processes(
+            &self.state.visible().processes,
+            self.state.visible().processes_state,
+        );
         let canvas_actions = {
             let canvas_input = CanvasInput {
                 trees: self.view.trees(),
@@ -857,6 +930,8 @@ impl ShellApp {
                 palette,
                 show_minimap: self.state.visible().settings.minimap,
                 now_ms,
+                canvas_sources: sources,
+                process_summary,
             };
             let canvas = &mut self.canvas;
             egui::CentralPanel::default()
@@ -894,6 +969,12 @@ impl ShellApp {
                 CanvasAction::Select(id) => self.view.select(id),
                 CanvasAction::ToggleCollapse(id) => self.view.toggle_collapse(&id),
                 CanvasAction::ClearSelection => self.view.clear_selection(),
+                CanvasAction::SetCanvasSources(next) => {
+                    if next != self.shown_canvas_sources() {
+                        self.choose_canvas_sources(next);
+                        self.canvas.fit_after_change();
+                    }
+                }
             }
             needs_repaint = true;
         }
@@ -932,6 +1013,16 @@ impl ShellApp {
         }
         if inspector_action.close {
             self.view.clear_selection();
+            needs_repaint = true;
+        }
+        if let Some(key) = pending_center_on {
+            self.canvas.center_on_tree(&key);
+            needs_repaint = true;
+        }
+        if pending_focus_processes {
+            if !self.canvas.focus_process_lane() {
+                self.canvas.fit();
+            }
             needs_repaint = true;
         }
         if needs_repaint {
@@ -1140,6 +1231,10 @@ impl ShellApp {
 
     pub(super) fn test_navigate(&mut self, page: View) {
         self.navigate(page);
+    }
+
+    pub(super) fn test_canvas_following(&self) -> bool {
+        self.canvas.is_following()
     }
 
     pub(super) fn test_settings(&self) -> &hub_protocol::HubSettings {

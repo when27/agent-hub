@@ -1,8 +1,11 @@
 // Interactive SVG/HTML canvas for the Harness Hub UML node trees.
 // Uses incremental DOM updates, transform positioning, pointer capture, and requestAnimationFrame.
 import {
+  FIT_MIN_SCALE,
   NODE_H,
   NODE_W,
+  PADDING,
+  PROCESS_LANE,
   clampScale,
   computeAlignmentGuides,
   computeBounds,
@@ -12,7 +15,7 @@ import {
   revealTransform,
   zoomAtPoint,
 } from "./layout.js";
-import { formatElapsed } from "./model.js";
+import { formatElapsed, roleLabel } from "./model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DRAG_THRESHOLD_PX = 5;
@@ -98,6 +101,9 @@ export function createIcon(name) {
     case "status-idle":
       add("circle", { cx: 8, cy: 8, r: 3.5 });
       break;
+    case "status-unknown":
+      add("circle", { cx: 8, cy: 8, r: 3.5, "stroke-dasharray": "1.8 1.8" });
+      break;
     case "status-stopped":
     case "status-cancelled":
     case "status-closed":
@@ -132,6 +138,7 @@ export class CanvasController {
     nodesEl,
     guidesSvg,
     emptyEl,
+    filterBar,
     minimapEl,
     minimapSvg,
     zoomLabel,
@@ -148,6 +155,7 @@ export class CanvasController {
     this.edgesSvg = edgesSvg;
     this.nodesEl = nodesEl;
     this.emptyEl = emptyEl;
+    this.filterBar = filterBar;
     this.minimapEl = minimapEl;
     this.minimapSvg = minimapSvg;
     this.zoomLabel = zoomLabel;
@@ -171,6 +179,12 @@ export class CanvasController {
     this.anchors = new Map();
     this.edges = [];
     this.bounds = { x: 0, y: 0, w: 0, h: 0, minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    this.lanes = {};
+    this.laneStateEl = null;
+    this.laneStateTitle = null;
+    this.laneStateMessage = null;
+    this.laneStateVisible = false;
+    this.lastLaneWidth = null;
 
     this.selectedId = null;
     this.following = true; // keep the whole tree in view until the user moves the view
@@ -187,28 +201,50 @@ export class CanvasController {
     this.dragState = null;
     this.panState = null;
 
+    this.createProcessLaneState();
     this.initGrid();
     this.bindEvents();
     this.applyTransform();
     new ResizeObserver(() => {
       if (!this.isViewportVisible()) return;
-      if (this.needsRemeasure && this.positions.size > 0) {
+      const laneWidth = this.currentLaneWidth();
+      const hasLayout = this.positions.size > 0 || Boolean(this.lanes?.[PROCESS_LANE]);
+      if (this.needsRemeasure && hasLayout) {
         this.needsRemeasure = false;
         this.layOut();
+      } else if (!this.dragState && hasLayout && laneWidth !== this.lastLaneWidth) {
+        this.layOut();
       }
+      const hasContent = this.nodeMap.size > 0 || Boolean(this.lanes?.[PROCESS_LANE]?.empty);
       if (this.dragState) {
         this.scheduleMinimap();
-      } else if (this.pendingFit && this.following && !this.selectedId && this.nodeMap.size > 0) {
+      } else if (this.pendingFit && this.following && !this.selectedId && hasContent) {
         this.pendingFit = false;
         this.fit();
       } else if (this.selectedId) {
         this.reveal(this.selectedId); // the inspector opened next to it
-      } else if (this.following && this.nodeMap.size > 0) {
+      } else if (this.following && hasContent) {
         this.fit();
       } else {
         this.scheduleMinimap();
       }
     }).observe(this.viewport);
+  }
+
+  createProcessLaneState() {
+    const el = document.createElement("div");
+    el.className = "process-lane-state hidden";
+    el.dataset.state = "empty";
+    const title = document.createElement("div");
+    title.className = "process-lane-state-title";
+    title.textContent = "AI Processes";
+    const message = document.createElement("div");
+    message.className = "process-lane-state-message";
+    el.append(title, message);
+    this.nodesEl.appendChild(el);
+    this.laneStateEl = el;
+    this.laneStateTitle = title;
+    this.laneStateMessage = message;
   }
 
   initGrid() {
@@ -478,12 +514,15 @@ export class CanvasController {
         this.sizes.delete(id);
       }
     }
+    // A vanished process must not leave a stale manual placement behind, unless the lane is
+    // temporarily filtered by source tabs and the card may come back with the same id.
+    const laneFiltered = Boolean(this.trees.find((tree) => tree?.lane === PROCESS_LANE)?.filtered);
+    for (const id of [...this.placed.keys()]) {
+      if (id.startsWith("process:") && !nextNodes.has(id) && !laneFiltered) this.placed.delete(id);
+    }
 
     this.nodeMap = nextNodes;
     if (this.selectedId && !this.nodeMap.has(this.selectedId)) this.selectedId = null;
-    const hasNodes = nextNodes.size > 0;
-    this.emptyEl.classList.toggle("hidden", hasNodes);
-    this.minimapEl.classList.toggle("hidden", !this.showMinimap || !hasNodes);
 
     // Keep anchors only for current nodes so a removed tree leaves no permanent gap.
     for (const key of [...this.anchors.keys()]) {
@@ -505,7 +544,7 @@ export class CanvasController {
     for (const node of nextNodes.values()) {
       let entry = this.nodeEls.get(node.id);
       if (!entry) {
-        entry = this.createNodeEntry(node.id);
+        entry = this.createNodeEntry(node.id, node);
         this.nodeEls.set(node.id, entry);
         this.nodesEl.appendChild(entry.el);
       }
@@ -524,30 +563,87 @@ export class CanvasController {
     this.applyFilterMatch();
 
     // Not while the user reads a node in the inspector: closing it catches up.
-    const nodeKeySig = [...nextNodes.keys()].sort().join(",");
+    const hasNodes = nextNodes.size > 0;
+    const lane = this.lanes?.[PROCESS_LANE];
+    const hasContent = hasNodes || Boolean(lane);
+    const nodeKeySig = [...nextNodes.keys()].sort().join(",")
+      + (!hasNodes && lane ? `|lane:${lane.state}` : "");
     const visibleNodesChanged = nodeKeySig !== this.lastNodeKeySig;
-    const shouldFit = hasNodes && this.following && !this.selectedId && !this.dragState
+    const shouldFit = hasContent && this.following && !this.selectedId && !this.dragState
       && (visibleNodesChanged || this.pendingFit || this.isBoundsOutsideViewport());
     this.lastNodeKeySig = nodeKeySig;
     if (shouldFit) this.fit();
   }
 
+  currentLaneWidth() {
+    if (!this.isViewportVisible()) return null;
+    return Math.max(NODE_W, this.viewport.clientWidth - PADDING * 2);
+  }
+
   layOut() {
     if (!this.isViewportVisible()) this.needsRemeasure = true;
-    const laid = computeLayout(this.trees, this.placed, this.sizes, this.anchors);
+    const laneWidth = this.currentLaneWidth();
+    this.lastLaneWidth = laneWidth;
+    const laid = computeLayout(
+      this.trees,
+      this.placed,
+      this.sizes,
+      this.anchors,
+      laneWidth === null ? undefined : { laneWidth }
+    );
     this.positions = laid.positions;
     this.edges = laid.edges;
     this.bounds = laid.bounds;
     this.anchors = laid.anchors;
+    this.lanes = laid.lanes ?? {};
     for (const [id, rect] of this.positions.entries()) {
       const entry = this.nodeEls.get(id);
       if (entry) entry.el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
     }
     this.renderEdges();
+    this.renderProcessLaneState();
+    this.updateEmptyVisibility();
     this.scheduleMinimap();
   }
 
-  createNodeEntry(nodeId) {
+  renderProcessLaneState() {
+    if (!this.laneStateEl) return;
+    const laneTree = this.trees.find((tree) => tree?.lane === PROCESS_LANE);
+    const lane = this.lanes?.[PROCESS_LANE];
+    const hasSessions = this.trees.some((tree) => (
+      tree?.lane !== PROCESS_LANE && Array.isArray(tree?.nodes) && tree.nodes.length > 0
+    ));
+    // With no sessions and no processes, keep the original empty-canvas panel and its quick presets.
+    // A source-filtered lane always shows its own state card instead.
+    const show = Boolean(laneTree && lane && lane.empty && (hasSessions || laneTree.filtered));
+    this.laneStateVisible = show;
+    if (!show) {
+      this.laneStateEl.classList.add("hidden");
+      return;
+    }
+    const state = lane.state || laneTree.state || "empty";
+    const fallbackMessage = state === "loading"
+      ? "Looking for AI processes…"
+      : state === "unavailable"
+        ? "AI process detection is unavailable right now."
+        : "No AI processes detected.";
+    this.laneStateEl.dataset.state = state;
+    this.laneStateTitle.textContent = state === "loading" ? "AI Processes · refreshing…" : "AI Processes";
+    this.laneStateMessage.textContent = laneTree.message || fallbackMessage;
+    this.laneStateEl.style.transform = `translate3d(${lane.x}px, ${lane.y}px, 0)`;
+    this.laneStateEl.style.width = `${lane.w}px`;
+    this.laneStateEl.style.height = `${lane.h}px`;
+    this.laneStateEl.classList.remove("hidden");
+  }
+
+  updateEmptyVisibility() {
+    const hasNodes = this.nodeMap.size > 0;
+    this.emptyEl.classList.toggle("hidden", hasNodes || this.laneStateVisible);
+    this.minimapEl.classList.toggle("hidden", !this.showMinimap || !hasNodes);
+  }
+
+  createNodeEntry(nodeId, node = null) {
+    if (node?.kind === "process") return this.createProcessNodeEntry(nodeId);
     const el = document.createElement("div");
     el.setAttribute("role", "button");
     el.tabIndex = 0;
@@ -615,7 +711,30 @@ export class CanvasController {
     el.appendChild(attrsSec);
     el.appendChild(actSec);
 
-    // Dragging & click selection
+    this.bindNodeElement(el, nodeId, collapseBtn);
+
+    return {
+      el,
+      stereotype,
+      title,
+      subtitle,
+      modelRow,
+      effortRow,
+      accessRow,
+      folderRow,
+      stepLine,
+      metrics,
+      status,
+      statusIconSlot,
+      statusText,
+      panelBadge,
+      collapseBtn,
+      lastStatusKey: "",
+    };
+  }
+
+  /** Pointer, drag, selection, and keyboard behavior shared by session/helper and process cards. */
+  bindNodeElement(el, nodeId, collapseBtn = null) {
     el.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       if (this.dragState || this.panState) return;
@@ -708,22 +827,24 @@ export class CanvasController {
       if (this.onDoubleClickNode) this.onDoubleClickNode(nodeId);
     });
 
-    collapseBtn.addEventListener("pointerdown", (e) => {
-      e.stopPropagation();
-    });
-    collapseBtn.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-    });
-    collapseBtn.addEventListener("keydown", (e) => {
-      // Keep Enter/Space from bubbling to the node selection handler; the button's
-      // native activation still fires its click handler and toggles collapse.
-      if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-    });
-    collapseBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (this.onToggleCollapse) this.onToggleCollapse(nodeId);
-    });
+    if (collapseBtn) {
+      collapseBtn.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+      });
+      collapseBtn.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+      });
+      collapseBtn.addEventListener("keydown", (e) => {
+        // Keep Enter/Space from bubbling to the node selection handler; the button's
+        // native activation still fires its click handler and toggles collapse.
+        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+      });
+      collapseBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.onToggleCollapse) this.onToggleCollapse(nodeId);
+      });
+    }
 
     // Keyboard: arrows move focused node, Enter opens inspector
     el.addEventListener("keydown", (e) => {
@@ -752,36 +873,85 @@ export class CanvasController {
         if (this.onSelectNode) this.onSelectNode(nodeId);
       }
     });
+  }
 
+  createProcessNodeEntry(nodeId) {
+    const el = document.createElement("div");
+    el.setAttribute("role", "button");
+    el.tabIndex = 0;
+    el.className = "uml-node uml-process-node";
+    el.dataset.nodeId = nodeId;
+    el.dataset.kind = "process";
+
+    const nameSec = document.createElement("div");
+    nameSec.className = "uml-section uml-name";
+    const nameTop = document.createElement("div");
+    nameTop.className = "uml-name-top";
+    const stereotype = document.createElement("div");
+    stereotype.className = "uml-stereotype";
+    const provenance = document.createElement("span");
+    provenance.className = "uml-provenance";
+    nameTop.appendChild(stereotype);
+    nameTop.appendChild(provenance);
+    const title = document.createElement("div");
+    title.className = "uml-title";
+    const subtitle = document.createElement("div");
+    subtitle.className = "uml-subtitle";
+    nameSec.appendChild(nameTop);
+    nameSec.appendChild(title);
+    nameSec.appendChild(subtitle);
+
+    const actSec = document.createElement("div");
+    actSec.className = "uml-section uml-activity";
+    const stepLine = document.createElement("div");
+    stepLine.className = "uml-step-line uml-process-desc";
+    const foot = document.createElement("div");
+    foot.className = "uml-activity-foot";
+    const metrics = document.createElement("span");
+    metrics.className = "uml-metrics";
+    const status = document.createElement("span");
+    status.className = "uml-status";
+    const statusIconSlot = document.createElement("span");
+    statusIconSlot.className = "icon-slot";
+    const statusText = document.createElement("span");
+    status.appendChild(statusIconSlot);
+    status.appendChild(statusText);
+    foot.appendChild(metrics);
+    foot.appendChild(status);
+    actSec.appendChild(stepLine);
+    actSec.appendChild(foot);
+
+    el.appendChild(nameSec);
+    el.appendChild(actSec);
+    this.bindNodeElement(el, nodeId);
     return {
       el,
       stereotype,
+      provenance,
       title,
       subtitle,
-      modelRow,
-      effortRow,
-      accessRow,
-      folderRow,
       stepLine,
       metrics,
       status,
       statusIconSlot,
       statusText,
-      panelBadge,
-      collapseBtn,
       lastStatusKey: "",
     };
   }
 
   updateNodeEntry(entry, node) {
+    if (node.kind === "process") {
+      this.updateProcessNodeEntry(entry, node);
+      return;
+    }
     entry.el.dataset.role = node.role;
     entry.el.classList.toggle("is-selected", node.id === this.selectedId);
     entry.el.classList.toggle("is-finished", !node.running && node.kind === "call");
     entry.el.classList.toggle("is-failed", node.status === "failed");
     entry.el.classList.toggle("is-timeout", node.status === "timeout");
-    entry.el.setAttribute("aria-label", `${node.role} ${node.title}, ${node.statusText}`);
+    entry.el.setAttribute("aria-label", `${roleLabel(node.role)} ${node.title}, ${node.statusText}`);
 
-    const stereo = `«${node.role}»`;
+    const stereo = `«${roleLabel(node.role)}»`;
     if (entry.stereotype.textContent !== stereo) entry.stereotype.textContent = stereo;
     if (entry.title.textContent !== node.title) {
       entry.title.textContent = node.title;
@@ -837,6 +1007,54 @@ export class CanvasController {
     const elapsed = node.startedAt ? formatElapsed(node.startedAt, node.endedAt) : "";
     const metricText = elapsed ? `${node.stepsLabel} · ${elapsed}` : node.stepsLabel;
     if (entry.metrics.textContent !== metricText) entry.metrics.textContent = metricText;
+
+    const statusCls = `uml-status is-${node.status}`;
+    if (entry.status.className !== statusCls) entry.status.className = statusCls;
+    if (entry.statusText.textContent !== node.statusText) entry.statusText.textContent = node.statusText;
+    if (entry.lastStatusKey !== node.status) {
+      entry.lastStatusKey = node.status;
+      entry.statusIconSlot.textContent = "";
+      entry.statusIconSlot.appendChild(createIcon(`status-${node.status}`));
+    }
+  }
+
+  updateProcessNodeEntry(entry, node) {
+    entry.el.dataset.role = node.role;
+    entry.el.dataset.kind = "process";
+    entry.el.dataset.source = node.source || "unknown";
+    entry.el.classList.toggle("is-selected", node.id === this.selectedId);
+    entry.el.classList.toggle("is-finished", false);
+    entry.el.classList.toggle("is-failed", false);
+    entry.el.classList.toggle("is-timeout", false);
+    entry.el.classList.toggle("is-refreshing", Boolean(node.refreshing));
+    const provenance = node.provenance || "";
+    const subtitle = node.subtitle || "";
+    entry.el.setAttribute(
+      "aria-label",
+      `${roleLabel(node.role)} ${node.title}, ${provenance}, ${subtitle}, ${node.statusText}`
+    );
+
+    const stereo = `«${roleLabel(node.role)}»`;
+    if (entry.stereotype.textContent !== stereo) entry.stereotype.textContent = stereo;
+    const provenanceClass = `uml-provenance is-${node.source || "unknown"}`;
+    if (entry.provenance.className !== provenanceClass) entry.provenance.className = provenanceClass;
+    if (entry.provenance.textContent !== provenance) entry.provenance.textContent = provenance;
+    if (entry.title.textContent !== node.title) {
+      entry.title.textContent = node.title;
+      entry.title.title = node.title;
+    }
+    if (entry.subtitle.textContent !== subtitle) {
+      entry.subtitle.textContent = subtitle;
+      entry.subtitle.title = subtitle;
+    }
+    const description = node.description || "";
+    if (entry.stepLine.textContent !== description) {
+      entry.stepLine.textContent = description;
+      entry.stepLine.title = description;
+    }
+    const metricText = node.refreshing ? "Refreshing…" : "";
+    if (entry.metrics.textContent !== metricText) entry.metrics.textContent = metricText;
+    entry.metrics.classList.toggle("is-refreshing", Boolean(node.refreshing));
 
     const statusCls = `uml-status is-${node.status}`;
     if (entry.status.className !== statusCls) entry.status.className = statusCls;
@@ -918,7 +1136,7 @@ export class CanvasController {
     const mapW = 168;
     const mapH = 112;
     const pad = 10;
-    const b = this.bounds;
+    const b = this.getFitBounds();
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
     const vLeft = -this.transform.x / this.transform.scale;
@@ -942,13 +1160,19 @@ export class CanvasController {
 
     for (const [id, rect] of this.positions.entries()) {
       const node = this.nodeMap.get(id);
+      const minimapClass = [
+        "minimap-node",
+        node?.running ? "is-running" : "",
+        node?.kind === "process" ? "is-process" : "",
+        node?.kind === "process" && node?.source ? `is-${node.source}` : "",
+      ].filter(Boolean).join(" ");
       const rEl = createSvgEl("rect", {
         x: offsetX + (rect.x - minX) * mapScale,
         y: offsetY + (rect.y - minY) * mapScale,
         width: Math.max(3, rect.w * mapScale),
         height: Math.max(2, rect.h * mapScale),
         rx: 1.5,
-        class: node?.running ? "minimap-node is-running" : "minimap-node",
+        class: minimapClass,
       });
       this.minimapSvg.appendChild(rEl);
     }
@@ -971,12 +1195,44 @@ export class CanvasController {
       return;
     }
     this.pendingFit = false;
-    this.fittedBounds = JSON.stringify(this.bounds);
+    const fitBounds = this.getFitBounds();
+    this.fittedBounds = JSON.stringify(fitBounds);
+    this.fitTo(fitBounds);
+  }
+
+  /** Show these bounds in the part of the view that the filter bar leaves free. */
+  fitTo(bounds) {
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
-    this.transform = computeFitTransform(this.bounds, viewW, viewH, { padding: 48, maxScale: 1.0 });
+    const top = this.filterBar ? Math.min(this.filterBar.offsetTop + this.filterBar.offsetHeight, viewH / 2) : 0;
+    const fitted = computeFitTransform(bounds, viewW, viewH - top, { padding: 48, maxScale: 1.0, minScale: FIT_MIN_SCALE });
+    this.transform = { ...fitted, y: fitted.y + top };
     this.applyTransform();
     this.scheduleMinimap();
+  }
+
+  /** Node bounds plus the empty lane state card, so fit and the minimap show loading/empty lanes. */
+  getFitBounds() {
+    const nodeBounds = this.bounds;
+    const lane = this.lanes?.[PROCESS_LANE];
+    if (!lane || !lane.empty || !(lane.w > 0) || !(lane.h > 0)) return nodeBounds;
+    if (!(nodeBounds.w > 0) || !(nodeBounds.h > 0)) {
+      return {
+        x: lane.x,
+        y: lane.y,
+        w: lane.w,
+        h: lane.h,
+        minX: lane.x,
+        minY: lane.y,
+        maxX: lane.x + lane.w,
+        maxY: lane.y + lane.h,
+      };
+    }
+    const minX = Math.min(nodeBounds.minX, lane.x);
+    const minY = Math.min(nodeBounds.minY, lane.y);
+    const maxX = Math.max(nodeBounds.maxX, lane.x + lane.w);
+    const maxY = Math.max(nodeBounds.maxY, lane.y + lane.h);
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY, minX, minY, maxX, maxY };
   }
 
   centerOnTree(sessionKey) {
@@ -991,11 +1247,39 @@ export class CanvasController {
     if (subset.size === 0) return;
     this.setFollowing(false);
     const b = computeBounds(subset);
-    const viewW = this.viewport.clientWidth || 800;
-    const viewH = this.viewport.clientHeight || 600;
-    this.transform = computeFitTransform(b, viewW, viewH, { padding: 48, maxScale: 1.0 });
-    this.applyTransform();
-    this.scheduleMinimap();
+    this.fitTo(b);
+  }
+
+  /** Fit the whole process lane, including its empty-state card when no processes exist. */
+  focusProcessLane() {
+    if (!this.isViewportVisible()) return false;
+    const laneTree = this.trees.find((tree) => tree?.lane === PROCESS_LANE);
+    if (!laneTree) return false;
+    const subset = new Map();
+    for (const node of laneTree.nodes ?? []) {
+      const rect = this.positions.get(node.id);
+      if (rect) subset.set(node.id, rect);
+    }
+    let laneBounds;
+    if (subset.size > 0) {
+      laneBounds = computeBounds(subset);
+    } else {
+      const lane = this.lanes?.[PROCESS_LANE];
+      if (!lane || !(lane.w > 0) || !(lane.h > 0)) return false;
+      laneBounds = {
+        x: lane.x,
+        y: lane.y,
+        w: lane.w,
+        h: lane.h,
+        minX: lane.x,
+        minY: lane.y,
+        maxX: lane.x + lane.w,
+        maxY: lane.y + lane.h,
+      };
+    }
+    this.setFollowing(false);
+    this.fitTo(laneBounds);
+    return true;
   }
 
   autoArrange() {
@@ -1063,7 +1347,7 @@ export class CanvasController {
   }
 
   isBoundsOutsideViewport() {
-    if (this.positions.size === 0 || !this.isViewportVisible()) return false;
+    if (!this.isViewportVisible()) return false;
     const viewW = this.viewport.clientWidth;
     const viewH = this.viewport.clientHeight;
     const { x, y, scale } = this.transform;
@@ -1073,7 +1357,8 @@ export class CanvasController {
     const top = -y / safeScale;
     const right = left + viewW / safeScale;
     const bottom = top + viewH / safeScale;
-    const b = this.bounds;
+    const b = this.getFitBounds();
+    if (!(b.w > 0) || !(b.h > 0)) return false;
     return b.minX < left + margin
       || b.minY < top + margin
       || b.maxX > right - margin

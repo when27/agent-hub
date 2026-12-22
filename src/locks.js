@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 // that stalled or died. Waiters wait longer than that, so a dead holder can always be outwaited.
 const MUTEX_STALE_MS = 3000;
 const MUTEX_WAIT_MS = 10000;
-// No call outlives the 3600-second timeout cap, so a slot or edit lock older than this is stale even
+// No call outlives the 5400-second timeout cap, so a slot or edit lock older than this is stale even
 // if Windows has handed its hub's pid to an unrelated process.
 export const LOCK_MAX_AGE_MS = 2 * 3600 * 1000;
 // Windows reports a file that is being deleted (or scanned) as EPERM/EACCES/EBUSY: wait, don't fail.

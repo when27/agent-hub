@@ -547,6 +547,8 @@ function packagedAppFixture(t) {
     "skills/core.md": "v1\n",
     "local/.env.example": "GEMINI_API_KEY=\n",
     "src/locks.js": fs.readFileSync(join(root, "src", "locks.js"), "utf8"),
+    "src/runtime-mode.js": fs.readFileSync(join(root, "src", "runtime-mode.js"), "utf8"),
+    "src/native-files.js": fs.readFileSync(join(root, "src", "native-files.js"), "utf8"),
     "src/updater/probe.js": "export async function probe(){}\n",
     "src/updater/components/sample/manifest.json": '{"id":"sample","order":1,"version":1}\n',
     "src/updater/components/sample/index.js":
@@ -564,6 +566,8 @@ function packagedAppFixture(t) {
     "origin.js",
     "components.js",
     "cleanup.js",
+    "terminal.js",
+    "app.js",
   ]) {
     files["src/updater/" + name] = fs.readFileSync(join(root, "src", "updater", name), "utf8");
   }
@@ -632,8 +636,16 @@ test("packaged manager update re-enters the NEW manager and reports restart guid
   );
   assert.equal(calls.length, 1);
 
+  // The manager app of this hub, added while version 1.0.0 was installed.
+  const bin = join(home, ".agent-hub", "bin");
+  fs.writeFileSync(join(bin, "Agent Hub Manager.exe"), "program 1");
+  fs.writeFileSync(join(bin, "Agent Hub Manager.json"), JSON.stringify({ v: 1, node: process.execPath, root: appRoot }));
+  fs.mkdirSync(join(appRoot, "native", "2.0.0"), { recursive: true });
+  fs.writeFileSync(join(appRoot, "native", "2.0.0", "harness-hub-ui.exe"), "program 2");
+
   calls.length = 0;
-  const events = await manage(options);
+  const events = await manage({ ...options, platform: "win32" });
+  assert.equal(fs.readFileSync(join(bin, "Agent Hub Manager.exe"), "utf8"), "program 2", "an update renews the manager app");
   assert.deepEqual(calls.map((call) => call.url), [
     RELEASE_API,
     "https://github.com/when27/agent-hub/releases/download/v2.0.0/agent-hub.json.gz",

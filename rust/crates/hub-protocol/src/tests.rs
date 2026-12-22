@@ -85,10 +85,42 @@ fn fixture_presets_match_javascript() {
 }
 
 #[test]
+fn test_writer_label_follows_a_changed_worker() {
+    let role = |label: &str| {
+        RoleOverride::from_value(&serde_json::json!({ "agent": "codex", "label": label }))
+            .expect("a valid override")
+            .expect("an override")
+    };
+    let label = |settings: &HubSettings, key| {
+        preset_role_label(Some(PresetId::Medium), key, settings).into_owned()
+    };
+    let mut settings = HubSettings::default();
+    assert_eq!(
+        label(&settings, RoleKey::TestWriter),
+        "DeepSeek Alibaba · high"
+    );
+    settings.preset_worker = Some(role("Codex"));
+    assert_eq!(
+        label(&settings, RoleKey::TestWriter),
+        "Codex · inherits worker"
+    );
+    assert_eq!(
+        label(&settings, RoleKey::Debloater),
+        "DeepSeek Alibaba · low (read-only)"
+    );
+    // The label names what a reset leads to, so the override itself does not change it.
+    settings.preset_test_writer = Some(role("Neon"));
+    assert_eq!(
+        label(&settings, RoleKey::TestWriter),
+        "Codex · inherits worker"
+    );
+}
+
+#[test]
 fn fixture_role_labels_match_javascript() {
     let fixture = fixture();
     let entries = fixture["labels"].as_array().expect("labels array");
-    assert_eq!(entries.len(), 40);
+    assert_eq!(entries.len(), 48);
     for entry in entries {
         let preset_name = entry["preset"].as_str().expect("preset name");
         let key_name = entry["key"].as_str().expect("key name");
@@ -633,12 +665,19 @@ fn info_patch_skips_invalid_fields() {
         ("planner", Role::Planner),
         ("implementor", Role::Implementor),
         ("auditor", Role::Auditor),
+        ("test-writer", Role::TestWriter),
+        ("debloater", Role::Debloater),
     ] {
         let change = change_from(
             json!({"type": "change", "change": {"id": "c", "info": {"role": role_text}}}),
             now,
         );
         assert_eq!(change.info.expect("info patch").role, Some(Some(expected)));
+        assert_eq!(
+            serde_json::to_value(expected).expect("serialize role"),
+            json!(role_text),
+            "serialized role {role_text}"
+        );
     }
     let change = change_from(
         json!({"type": "change", "change": {"id": "c", "info": {"role": null}}}),
@@ -1303,8 +1342,12 @@ fn role_overrides_validate_shapes_and_fields() {
 fn role_overrides_enforce_combinations_and_label_rules() {
     for invalid in [
         json!({"agent": "deepseek", "alibaba": true, "model": "m"}),
+        json!({"agent": "deepseek", "alibaba": false, "model": "m"}),
         json!({"agent": "deepseek", "alibaba": true, "provider": "p", "model": "m"}),
+        json!({"agent": "deepseek", "alibaba": false, "provider": "p", "model": "m"}),
         json!({"agent": "deepseek", "alibaba": true, "model": "m", "profile": "desktop"}),
+        json!({"agent": "deepseek", "alibaba": false, "model": "m", "profile": "desktop"}),
+        json!({"agent": "deepseek", "alibaba": false, "provider": "p", "model": "m", "profile": "desktop"}),
         json!({"agent": "deepseek", "provider": "p"}),
         json!({"agent": "deepseek", "profile": "desktop"}),
         json!({"agent": "deepseek", "model": "m", "profile": "desktop"}),
@@ -1319,7 +1362,8 @@ fn role_overrides_enforce_combinations_and_label_rules() {
     for valid in [
         json!({"agent": "deepseek", "alibaba": true}),
         json!({"agent": "deepseek", "alibaba": true, "effort": "max", "label": "Alibaba"}),
-        json!({"agent": "deepseek", "alibaba": false, "model": "deepseek-v3"}),
+        json!({"agent": "deepseek", "alibaba": false}),
+        json!({"agent": "deepseek", "model": "deepseek-v3"}),
         json!({"agent": "deepseek", "provider": "ali", "model": "qwen"}),
         json!({"agent": "deepseek", "provider": "ali", "model": "qwen", "profile": "desktop"}),
         json!({"agent": "deepseek", "provider": "ali", "model": "qwen", "profile": "headless"}),
@@ -1371,15 +1415,13 @@ fn role_overrides_enforce_combinations_and_label_rules() {
         );
     }
 
-    let value = RoleOverride::from_value(
-        &json!({"agent": "deepseek", "alibaba": false, "model": "deepseek-v3"}),
-    )
-    .expect("valid result")
-    .expect("override");
+    let value = RoleOverride::from_value(&json!({"agent": "deepseek", "alibaba": false}))
+        .expect("valid result")
+        .expect("override");
     assert_eq!(value.alibaba, Some(false));
     assert_eq!(
         serde_json::to_value(&value).expect("serialize"),
-        json!({"agent": "deepseek", "model": "deepseek-v3", "alibaba": false})
+        json!({"agent": "deepseek", "alibaba": false})
     );
 }
 
@@ -1539,20 +1581,23 @@ fn settings_merge_role_overrides_per_java_script_rules() {
 
     let mut settings = HubSettings::default();
     assert!(settings.merge(&json!({
-        "presetWorker": {"agent": "deepseek", "alibaba": false, "model": "deepseek-v3"}
+        "presetWorker": {"agent": "deepseek", "alibaba": false}
     })));
     let worker = settings.role(RoleKey::Worker).expect("worker override");
     assert_eq!(worker.alibaba, Some(false));
-    assert_eq!(worker.model.as_deref(), Some("deepseek-v3"));
+    assert_eq!(worker.model, None);
     assert_eq!(
         serde_json::to_value(worker).expect("serialize"),
-        json!({"agent": "deepseek", "model": "deepseek-v3", "alibaba": false})
+        json!({"agent": "deepseek", "alibaba": false})
     );
     assert!(!settings.merge(&json!({
-        "presetWorker": {"agent": "deepseek", "model": "deepseek-v3", "alibaba": false}
+        "presetWorker": {"agent": "deepseek", "alibaba": false}
     })));
     assert!(!settings.merge(&json!({
         "presetWorker": {"agent": "deepseek", "alibaba": true, "model": "deepseek-v3"}
+    })));
+    assert!(!settings.merge(&json!({
+        "presetWorker": {"agent": "deepseek", "alibaba": false, "model": "deepseek-v3"}
     })));
     assert_eq!(
         settings
@@ -1669,4 +1714,376 @@ fn pipeline_run_key_prefers_key_then_folder_and_id() {
     assert_eq!(pipeline_run_key(&json!({"id": 7, "key": "k"})), "k");
     assert_eq!(pipeline_run_key(&json!({"id": 7})), "");
     assert_eq!(pipeline_run_key(&json!(["id"])), "");
+}
+
+#[test]
+fn role_override_settings_cover_twelve_keys_in_page_order() {
+    let names: Vec<&str> = RoleKey::ALL.iter().map(|key| key.setting_name()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "presetWorker",
+            "presetReader",
+            "presetAuditor",
+            "presetArchitect",
+            "presetOrchestrator",
+            "presetCompiler",
+            "presetBillboardGlm",
+            "presetBillboardQwen",
+            "presetBillboardOpus",
+            "presetBillboardNeon",
+            "presetTestWriter",
+            "presetDebloater",
+        ]
+    );
+    let defaults = serde_json::to_value(HubSettings::default()).expect("serialize defaults");
+    let object = defaults.as_object().expect("settings object");
+    assert_eq!(object.len(), 21);
+    assert_eq!(object.get("canvasSources"), Some(&json!("all")));
+    for name in &names {
+        assert_eq!(object.get(*name), Some(&Value::Null), "default for {name}");
+    }
+
+    let mut settings = HubSettings::default();
+    assert!(settings.merge(&json!({
+        "presetTestWriter": {"agent": "deepseek", "alibaba": true, "effort": "high"},
+        "presetDebloater": {"agent": "deepseek", "alibaba": true, "effort": "low", "label": "Debloater"}
+    })));
+    let test_writer = settings
+        .role(RoleKey::TestWriter)
+        .expect("test writer override");
+    assert_eq!(test_writer.agent, "deepseek");
+    assert_eq!(test_writer.alibaba, Some(true));
+    assert_eq!(test_writer.effort.as_deref(), Some("high"));
+    let debloater = settings
+        .role(RoleKey::Debloater)
+        .expect("debloater override");
+    assert_eq!(debloater.effort.as_deref(), Some("low"));
+    assert_eq!(debloater.label.as_deref(), Some("Debloater"));
+    let serialized = serde_json::to_value(&settings).expect("serialize settings");
+    assert!(serialized["presetTestWriter"].is_object());
+    assert!(serialized["presetDebloater"].is_object());
+}
+
+#[test]
+fn canvas_sources_ids_parse_serialize_and_default_to_all() {
+    assert_eq!(CanvasSources::default(), CanvasSources::ALL);
+    assert!(CanvasSources::ALL.is_all());
+    for value in [
+        "all",
+        "mcp",
+        "foreign",
+        "unknown",
+        "mcp+foreign",
+        "mcp+unknown",
+        "foreign+unknown",
+    ] {
+        let parsed = CanvasSources::from_id(value).expect("valid canvas sources id");
+        assert_eq!(parsed.id(), value);
+        assert_eq!(
+            serde_json::to_value(parsed).expect("serialize canvas sources"),
+            json!(value)
+        );
+        assert_eq!(parsed.is_all(), value == "all");
+        assert!(
+            [
+                ProcessSource::Mcp,
+                ProcessSource::Foreign,
+                ProcessSource::Unknown,
+            ]
+            .into_iter()
+            .any(|source| parsed.contains(source)),
+            "{value} must not be empty"
+        );
+    }
+    for invalid in [
+        "",
+        "ALL",
+        "mcp+foreign+unknown",
+        "foreign+mcp",
+        "mcp+mcp",
+        "other",
+    ] {
+        assert_eq!(CanvasSources::from_id(invalid), None, "{invalid}");
+    }
+    let mcp_foreign = CanvasSources::from_id("mcp+foreign").unwrap();
+    assert!(mcp_foreign.contains(ProcessSource::Mcp));
+    assert!(mcp_foreign.contains(ProcessSource::Foreign));
+    assert!(!mcp_foreign.contains(ProcessSource::Unknown));
+}
+
+#[test]
+fn canvas_sources_next_keeps_at_least_one_kind() {
+    use ProcessSource::{Foreign, Mcp, Unknown};
+    let all = CanvasSources::ALL;
+    for add in [false, true] {
+        assert_eq!(all.next(None, add), all);
+    }
+    for source in [Mcp, Foreign, Unknown] {
+        assert_eq!(all.next(Some(source), false).id(), source.id());
+        let only = CanvasSources::from_id(source.id()).unwrap();
+        assert_eq!(only.next(Some(source), false), all);
+        assert_eq!(
+            only.next(Some(source), true),
+            only,
+            "the last source cannot be switched off"
+        );
+    }
+    assert_eq!(all.next(Some(Mcp), true).id(), "foreign+unknown");
+    assert_eq!(all.next(Some(Foreign), true).id(), "mcp+unknown");
+    assert_eq!(all.next(Some(Unknown), true).id(), "mcp+foreign");
+    let mcp = CanvasSources::from_id("mcp").unwrap();
+    assert_eq!(mcp.next(Some(Foreign), true).id(), "mcp+foreign");
+    let mcp_foreign = CanvasSources::from_id("mcp+foreign").unwrap();
+    assert_eq!(mcp_foreign.next(Some(Mcp), true).id(), "foreign");
+    assert_eq!(mcp_foreign.next(Some(Unknown), true), all);
+    assert_eq!(mcp_foreign.next(Some(Mcp), false).id(), "mcp");
+    let mcp_unknown = CanvasSources::from_id("mcp+unknown").unwrap();
+    assert_eq!(mcp_unknown.next(Some(Unknown), true).id(), "mcp");
+    let foreign_unknown = CanvasSources::from_id("foreign+unknown").unwrap();
+    assert_eq!(foreign_unknown.next(Some(Foreign), true).id(), "unknown");
+    assert_eq!(foreign_unknown.next(Some(Mcp), true), all);
+}
+
+#[test]
+fn settings_merge_validates_canvas_sources_like_show() {
+    let mut settings = HubSettings::default();
+    assert_eq!(settings.canvas_sources, CanvasSources::ALL);
+    assert!(!settings.merge(&json!({"canvasSources": "everything"})));
+    assert!(!settings.merge(&json!({"canvasSources": 7})));
+    assert!(!settings.merge(&json!({"canvasSources": "ALL"})));
+    assert_eq!(settings.canvas_sources, CanvasSources::ALL);
+
+    assert!(settings.merge(&json!({"canvasSources": "foreign+unknown"})));
+    assert_eq!(settings.canvas_sources.id(), "foreign+unknown");
+    assert!(!settings.merge(&json!({"canvasSources": "foreign+unknown"})));
+    assert!(!settings.merge(&json!({"canvasSources": "bogus"})));
+    assert_eq!(settings.canvas_sources.id(), "foreign+unknown");
+    assert!(settings.merge(&json!({"canvasSources": "mcp"})));
+    assert_eq!(settings.canvas_sources.id(), "mcp");
+    assert!(settings.merge(&json!({"canvasSources": "all"})));
+    assert_eq!(settings.canvas_sources, CanvasSources::ALL);
+    let serialized = serde_json::to_value(&settings).expect("serialize settings");
+    assert_eq!(serialized["canvasSources"], json!("all"));
+}
+
+#[test]
+fn fixture_next_canvas_sources_matches_javascript() {
+    let fixture = fixture();
+    let entries = fixture["nextCanvasSources"]
+        .as_array()
+        .expect("nextCanvasSources array");
+    assert_eq!(entries.len(), 56);
+    for entry in entries {
+        let current = CanvasSources::from_id(entry["current"].as_str().expect("current"))
+            .expect("valid current");
+        let source_name = entry["source"].as_str().expect("source");
+        let source = match source_name {
+            "all" => None,
+            "mcp" => Some(ProcessSource::Mcp),
+            "foreign" => Some(ProcessSource::Foreign),
+            "unknown" => Some(ProcessSource::Unknown),
+            other => panic!("unknown source in fixture: {other}"),
+        };
+        let add = entry["add"].as_bool().expect("add");
+        let expected = entry["expected"].as_str().expect("expected");
+        assert_eq!(
+            current.next(source, add).id(),
+            expected,
+            "next({}, {source_name}, {add})",
+            entry["current"]
+        );
+    }
+}
+
+#[test]
+fn processes_messages_normalize_entries_like_javascript() {
+    let now = 100.0;
+    let message = json!({
+        "type": "processes",
+        "state": "loading",
+        "processes": [
+            {
+                "id": "  session:claude:s1  ",
+                "pid": null,
+                "harness": "claude",
+                "name": "Claude Code",
+                "source": "mcp",
+                "status": "idle",
+                "description": "  Idle \t ·  connected\n to Hub  ",
+                "lastSeenAt": 1700000000000_i64
+            },
+            {
+                "id": "mcp:4200",
+                "pid": 4200,
+                "harness": "claude",
+                "name": "Claude Code",
+                "source": "mcp",
+                "status": "working",
+                "description": "Building the canvas UI"
+            },
+            {"id": "bad-pid:0", "pid": 0, "harness": "claude"},
+            {"id": "bad-pid:negative", "pid": -3, "harness": "claude"},
+            {"id": "bad-pid:float", "pid": 1.5, "harness": "claude"},
+            {"id": "bad-pid:str", "pid": "12", "harness": "claude"},
+            {"id": "bad-pid:missing", "harness": "claude"},
+            {"id": "", "pid": 1, "harness": "claude"},
+            {"id": "bad\nid", "pid": 9, "harness": "claude"},
+            {"id": "x".repeat(201), "pid": 9, "harness": "claude"},
+            null,
+            "claude",
+            [],
+            {
+                "id": "odd",
+                "pid": 77,
+                "harness": "  custom\tapp ",
+                "name": "   ",
+                "source": "hacked",
+                "status": "sleeping",
+                "description": ""
+            }
+        ]
+    });
+    match StreamMessage::from_value(&message, now).expect("processes message") {
+        StreamMessage::Processes { state, processes } => {
+            assert_eq!(state, ProcessState::Loading);
+            assert_eq!(processes.len(), 3, "malformed entries are dropped");
+            assert_eq!(
+                processes[0],
+                ProcessRecord {
+                    id: "session:claude:s1".to_owned(),
+                    pid: None,
+                    harness: "claude".to_owned(),
+                    name: "Claude Code".to_owned(),
+                    source: ProcessSource::Mcp,
+                    status: ProcessStatus::Idle,
+                    description: "Idle · connected to Hub".to_owned(),
+                    last_seen_at: Some(1_700_000_000_000.0),
+                }
+            );
+            assert_eq!(processes[1].pid, Some(4200));
+            assert_eq!(processes[1].status, ProcessStatus::Working);
+            assert_eq!(processes[1].last_seen_at, None);
+            assert_eq!(processes[2].harness, "custom app");
+            assert_eq!(processes[2].name, "");
+            assert_eq!(processes[2].source, ProcessSource::Unknown);
+            assert_eq!(processes[2].status, ProcessStatus::Unknown);
+            assert_eq!(processes[2].description, "");
+        }
+        other => panic!("expected processes, got {other:?}"),
+    }
+
+    // Duplicate ids keep their first position and the last entry's values, like a JS Map.
+    let duplicates = json!({
+        "type": "processes",
+        "state": "ready",
+        "processes": [
+            {"id": "dup", "pid": 1, "harness": "claude", "source": "mcp", "status": "working", "description": "old"},
+            {"id": "other", "pid": 2, "harness": "codex", "source": "foreign", "status": "idle"},
+            {"id": "dup", "pid": 1, "harness": "claude", "source": "mcp", "status": "idle", "description": "new"}
+        ]
+    });
+    match StreamMessage::from_value(&duplicates, now).expect("duplicate processes") {
+        StreamMessage::Processes { state, processes } => {
+            assert_eq!(state, ProcessState::Ready);
+            let ids: Vec<&str> = processes.iter().map(|entry| entry.id.as_str()).collect();
+            assert_eq!(ids, vec!["dup", "other"]);
+            assert_eq!(processes[0].description, "new");
+            assert_eq!(processes[0].status, ProcessStatus::Idle);
+        }
+        other => panic!("expected processes, got {other:?}"),
+    }
+
+    for state_text in ["empty", "unavailable"] {
+        let message = json!({
+            "type": "processes",
+            "state": state_text,
+            "processes": [{"id": "ignored", "pid": 1, "harness": "claude"}]
+        });
+        match StreamMessage::from_value(&message, now).expect("terminal processes state") {
+            StreamMessage::Processes { state, processes } => {
+                assert_eq!(state, ProcessState::parse(state_text).expect("known state"));
+                assert!(processes.is_empty(), "{state_text} clears processes");
+            }
+            other => panic!("expected processes, got {other:?}"),
+        }
+    }
+
+    for bad in [
+        json!({"type": "processes"}),
+        json!({"type": "processes", "state": "ready", "processes": "nope"}),
+        json!({"type": "processes", "state": "ready"}),
+        json!({"type": "processes", "state": "broken", "processes": []}),
+        json!({"type": "processes", "state": 7, "processes": []}),
+        json!({"type": "processes", "state": null, "processes": []}),
+    ] {
+        assert_eq!(
+            StreamMessage::from_value(&bad, now),
+            None,
+            "malformed processes message: {bad}"
+        );
+    }
+
+    // The list is capped at 100 unique instances; later new ids are ignored.
+    let entries: Vec<Value> = (0..125)
+        .map(|index| {
+            json!({
+                "id": format!("claude:{index}"),
+                "pid": 1000 + index,
+                "harness": "claude",
+                "name": "Claude Code",
+                "source": "mcp",
+                "status": "working",
+                "description": format!("Task {index}")
+            })
+        })
+        .collect();
+    let line = json!({"type": "processes", "state": "ready", "processes": entries});
+    match StreamMessage::from_value(&line, now).expect("capped processes") {
+        StreamMessage::Processes { processes, .. } => {
+            assert_eq!(processes.len(), MAX_PROCESSES);
+            assert_eq!(processes[0].id, "claude:0");
+            assert_eq!(processes[MAX_PROCESSES - 1].id, "claude:99");
+        }
+        other => panic!("expected processes, got {other:?}"),
+    }
+
+    // Long text is collapsed and capped in UTF-16 units with an ellipsis.
+    let long = "a".repeat(500);
+    let message = json!({
+        "type": "processes",
+        "state": "ready",
+        "processes": [{
+            "id": "long",
+            "pid": 1,
+            "harness": "claude",
+            "name": long,
+            "source": "mcp",
+            "status": "working",
+            "description": long
+        }]
+    });
+    match StreamMessage::from_value(&message, now).expect("long processes") {
+        StreamMessage::Processes { processes, .. } => {
+            assert_eq!(processes[0].name.chars().count(), 120);
+            assert_eq!(processes[0].description.chars().count(), 400);
+            assert!(processes[0].name.ends_with('…'));
+            assert!(processes[0].description.ends_with('…'));
+        }
+        other => panic!("expected processes, got {other:?}"),
+    }
+
+    // parse_line follows the same path.
+    match StreamMessage::parse_line(
+        r#"{"type":"processes","state":"empty","processes":[]}"#,
+        now,
+    )
+    .expect("parse processes line")
+    {
+        StreamMessage::Processes { state, processes } => {
+            assert_eq!(state, ProcessState::Empty);
+            assert!(processes.is_empty());
+        }
+        other => panic!("expected processes, got {other:?}"),
+    }
 }

@@ -25,6 +25,7 @@ export function heartbeat(mode) {
     const caller = process.env.AGENT_HUB_CALLER || "unknown";
     const info = {
       pid: process.pid,
+      ppid: process.ppid,
       mode,
       caller: /^[a-z-]{1,32}$/.test(caller) ? caller : "unknown",
       started: Date.now(),
@@ -45,7 +46,7 @@ export function heartbeat(mode) {
     });
   } catch {} // Diagnostics must never prevent the MCP server from starting.
 }
-export function activeServers(dir) {
+export function activeServers(dir, { now = Date.now(), isAlive: alive = isAlive, maxAgeMs = 120000 } = {}) {
   const folder = join(dir, "servers");
   const live = [];
   if (fs.existsSync(folder))
@@ -53,9 +54,9 @@ export function activeServers(dir) {
       try {
         const file = join(folder, f),
           st = fs.lstatSync(file);
-        if (!st.isFile() || Date.now() - st.mtimeMs > 120000) continue;
+        if (!st.isFile() || now - st.mtimeMs > maxAgeMs) continue;
         const data = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (isAlive(data.pid) && /^[a-z-]{1,32}$/.test(data.caller)) live.push(data);
+        if (alive(data.pid) && /^[a-z-]{1,32}$/.test(data.caller)) live.push(data);
       } catch {}
     }
   return live;

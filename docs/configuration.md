@@ -41,15 +41,16 @@ Top level:
 | `jobs` | `find`, `implement`, `small-edit`, `second-opinion` in this checkout | Helper choices by job when the user names no helper, shown in main-agent instructions, hooks and `list_agents`. Without the setting no table is shown. A named helper wins and the table is advice only. See [Helper jobs](#helper-jobs). |
 | `maxDepth` | 2 | Hops before calls are refused (nested MCP connections are skills-only; this limits CLI chains) |
 | `maxInFlight` | 3 | Calls running at once on the machine. The shipped `agents.config.json` sets `6` to accommodate 6 parallel workers; `3` is the fallback when the setting is omitted |
-| `defaultTimeoutSec` | 600 | Per-call timeout |
+| `defaultTimeoutSec` | 600 | Per-call timeout when a call omits `timeout_sec`. MCP `ask_*` and `ask_panel` accept `timeout_sec` up to 5400 seconds |
 | `maxOutputChars` | 60000 | Longer answers are cut |
 | `editLocks` | true | One editor per folder |
+| `approvalGates` | absent (editing calls allowed as before) | Optional editing-call policy with `edit.default` and `edit.roles` decisions `allow`, `confirm` or `deny`. See [Approval gates](#approval-gates) |
 | `preamble` | | Put before every prompt: who is asking, and that nobody can answer follow-ups |
 | `readOnlyNote` | | Added to read-only prompts |
 | `sessions` | 20 idle min, 90 min, 12 calls | When conversations rotate (`maxCalls` 0 turns reuse off) |
 | `workers` | on, 10 idle min, 4 workers | Persistent workers per MCP server |
 | `panel.concurrency` | `maxInFlight` | Panel members running at once |
-| `harnessHub` | `{"enabled":true,"renderer":"auto"}` in this checkout | The [Harness Hub window](agents.md#harness-hub). Without the setting it is off. A mistake only turns the window off, and `list_agents` says what is wrong. `renderer` defaults to `auto`. Both `auto` and `native` start the [native window](development.md#native-window) and use the browser when it is missing or cannot start. `browser` always uses the browser. Everything else about the window is chosen in its own settings and kept in `local/harness-hub.json`. |
+| `harnessHub` | `{"enabled":true,"renderer":"auto"}` in this checkout | The [Harness Hub window](agents.md#harness-hub). Without the setting it is off. A mistake only turns the window off, and `list_agents` says what is wrong. `renderer` defaults to `auto` and affects the window only when the [runtime variant](#runtime-variant) is `auto`: `auto` and `native` prefer the [native window](development.md#native-window) and fall back to the browser when it is missing or cannot start; `browser` uses the browser. Everything else about the window is chosen in its own settings and kept in `local/harness-hub.json`; `preset` and the role overrides below live there. |
 
 Environment variables:
 
@@ -64,13 +65,13 @@ Environment variables:
 | `AGENT_HUB_SUB_HELPER` | the hub, for helpers | Internal signal for [sub-helper searches](#sub-helper-searches): the agent's name when the feature is on for this call, otherwise empty. Not a tool input |
 | `AGENT_HUB_PROJECTS_DIR` | Antigravity and DeepSeek registrations, optional for Codex | Absolute path to use as the startup folder when the app starts the hub outside it. Also the default folder for helpers. Ignored at depth above zero |
 | `AGENT_HUB_CONFIG` | you; forwarded to helpers | Use another config file |
-| `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/`, `locks/`, `local/indexes/` and generated `local/dsh/` route patches somewhere else |
+| `AGENT_HUB_STATE_DIR` | you, tests | Keep `logs/`, `run/` (including the Harness Hub restart snapshot), `locks/`, `local/indexes/`, `local/runtime-mode.json` and generated `local/dsh/` route patches somewhere else |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set to `1` to opt into local neural embeddings on project index activate/refresh |
 | `AGENT_HUB_PROGRESS_MS` | you, smoke test | Progress interval (at least 250) |
 | `AGENT_HUB_WINDOW` | you, tests | `0` turns the [Harness Hub window](agents.md#harness-hub) off for the apps and commands started with it, whatever the setting says |
 | `AGENT_HUB_WINDOW_BROWSER` | you, tests | Full path of the browser to use for the Harness Hub window instead of the one the hub finds. It must accept Chromium's options |
-| `AGENT_HUB_NATIVE` | you, tests | `0` turns the [native files](development.md#native-files) off: the hub searches with JavaScript, opens the Harness Hub window in a browser, and the installer does not download them. In tests, `1` makes the tests of the search addon fail instead of skip when it is missing |
-| `AGENT_HUB_NATIVE_SEARCH`, `AGENT_HUB_NATIVE_UI` | you, tests | Full path of the search addon or window program to use instead of the installed one |
+| `AGENT_HUB_NATIVE` | you, tests | `0` always turns the [native files](development.md#native-files) off, whatever the saved variant says: the hub searches with JavaScript, opens the Harness Hub window in a browser, and the installer does not download them. In tests, `1` makes the tests of the search addon fail instead of skip when it is missing |
+| `AGENT_HUB_NATIVE_SEARCH`, `AGENT_HUB_NATIVE_UI` | you, tests | Full path of the search addon or window program to use instead of the installed one. An explicit path wins for that component over the saved runtime variant; an unusable path falls back to JavaScript or the browser |
 | `WGPU_BACKEND` | you | Graphics interface of the native window, for example `vulkan`, `dx12`, `metal` or `gl`. Without it the window on Windows tries Vulkan, then Direct3D 12, then OpenGL |
 | `AGENT_HUB_TRACE` | you, debugging | Append every line helpers print to this file. It holds raw output, file contents included; keep it private. Not passed to helpers |
 | `AGENT_HUB_NODE_ARCHIVE` | you, launchers | Path to a local copy of the official Node.js archive for offline installation. The same SHA-256 check applies |
@@ -79,6 +80,45 @@ Environment variables:
 | `AGENT_HUB_NODE` | you, launchers, tests | Path or command for a Node.js 24+ executable to use instead of the private runtime. `install.ps1` itself always runs the private runtime. If it points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
 | `AGENT_HUB_ROOT` | you, launchers, tests | Path to a developer checkout. The launcher runs that checkout in checkout mode instead of installing the app |
 | `DSH_HOME` | you, tests | DeepSeek Harness home folder; defaults to `~/.dsh`. The hub reads `profiles/desktop/cordis.patch.yml` and `profiles/headless/cordis.patch.yml` there |
+
+## Approval gates
+
+The optional top-level `approvalGates` setting adds allow / confirm / deny gates to editing calls. It lives in
+`agents.config.json` and is trusted local configuration; restart apps after changing it.
+
+```json
+"approvalGates": {
+  "edit": {
+    "default": "confirm",
+    "roles": { "implementor": "allow", "test-writer": "confirm", "debloater": "deny" }
+  }
+}
+```
+
+- **Gated calls.** Only editing calls are gated: a call counts as editing whenever it is not read-only (`read_only`
+  not `true`, including an omitted flag, and not inherited read-only). Read-only calls, panel members and Gemini API
+  calls are never gated, even when the policy is invalid. When `approvalGates` is absent, editing calls run as
+  before.
+- **Values and roles.** `default` and each `roles` entry accept only `allow`, `confirm` or `deny`. A missing
+  `default` means `allow`. A missing `roles` means no role-specific entries. Role keys must be canonical roles:
+  `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`.
+- **Tighten-only.** The effective decision is the stricter of the default and the matching role entry
+  (`allow` < `confirm` < `deny`). A role entry can tighten the default but never loosen it. A role value the caller
+  supplies that is not a canonical role is ignored and the hub infers the role as usual.
+- **Invalid policy fails closed.** Any unknown key anywhere in `approvalGates`, an unknown role, a wrong shape or a
+  value outside the three decisions invalidates the whole setting. Editing calls are then denied with
+  `invalid_policy` until it is fixed; read-only and API calls are unaffected.
+- **Confirm.** `confirm` needs approval from the trusted local CLI host: run `agent-hub ask` (or
+  `node bin/hub.js ask`) and answer `y` or `yes` at the interactive terminal prompt. MCP calls, background jobs,
+  helpers and non-interactive CLI sessions (pipes or redirected stdin/stdout/stderr) cannot approve; they are refused
+  immediately with `approval_required` and nothing waits. Approval can never come from MCP arguments, prompts,
+  imported presets or handoffs.
+- **What is not covered.** Only the hub's editing delegation boundary is gated. Separate gates for file deletion,
+  network access or git pushes inside external agents are not implemented and remain deferred.
+
+Preview the decision with `agent-hub ask <agent> "<task>" --dry-run --json`; it reports `policy.decision`,
+`requiresApproval` and `ready`, and exits 1 when the call is not ready. See [Approval gates](agents.md#approval-gates)
+for the runtime behavior.
 
 ## Sub-helper searches
 
@@ -140,15 +180,49 @@ The [Harness Hub window](agents.md#harness-hub) keeps its page settings in `loca
 user picks one in the window or with `pipeline {"action":"set_preset"}`. This is not thinking effort; each model's
 `effort` setting stays separate. See [Pipeline and operation presets](pipeline.md).
 
-The same file holds the Preset Role Models: `presetWorker`, `presetReader`, `presetAuditor`, `presetArchitect`,
-`presetOrchestrator`, `presetCompiler`, `presetBillboardGlm`, `presetBillboardQwen`, `presetBillboardOpus` and
-`presetBillboardNeon`. Each is `null` (use the preset default) or an object with `agent` plus optional `model`,
+`canvasSources` holds the [canvas tabs](agents.md#harness-hub) that are on: `"all"` (default), `"mcp"`, `"foreign"`,
+`"unknown"`, or two of them joined in that order, such as `"mcp+unknown"`.
+
+The same file holds the Preset Role Models: `presetWorker`, `presetReader`, `presetAuditor`, `presetTestWriter`,
+`presetDebloater`, `presetArchitect`, `presetOrchestrator`, `presetCompiler`, `presetBillboardGlm`,
+`presetBillboardQwen`, `presetBillboardOpus` and `presetBillboardNeon`. Each is `null` (use the preset default) or an object with `agent` plus optional `model`,
 `effort`, `alibaba`, `provider`, `profile` (`desktop` or `headless`) and `label`. `alibaba: true` cannot be combined
 with `provider`, `model` or `profile`; `profile` requires `provider` and `model`. `presetReader` is the dedicated
 read-only Reader selection, and the four `presetBillboard*` keys override the corresponding High Blind Billboard slots,
 including for `ask_panel` with `blind_billboard: true`. An invalid saved value is ignored and treated as unset. The
 window's per-role **Reset** and **Reset all** actions clear them to `null`, and `pipeline {"action":"set_preset"}` can
 set or reset them too.
+
+`presetTestWriter` and `presetDebloater` configure the optional specialist routes for every preset. Their defaults
+are DeepSeek Alibaba (`alibaba: true`), effort `high` for Test Writer and effort `low` for Debloater; Debloater is
+marked read-only. `test-writer` follows a `presetWorker` override unless `presetTestWriter` is set separately. These
+routes are advisory: an `ask_<agent>` call still uses its explicit `model`, `alibaba` and `effort` arguments, and its
+`read_only` argument still decides whether it may edit.
+
+## Runtime variant
+
+The manager's **Runtime variant** selector and `agent-hub variant auto|js|rust` choose how new hub processes open
+the Harness Hub window and search project files. The choice is saved in `local/runtime-mode.json` under the hub
+state directory (or `AGENT_HUB_STATE_DIR`), with mode `auto` by default; a missing, unreadable or invalid file means
+`auto`. Save a new value, then restart open agent apps and the Harness Hub window so they load it.
+
+- `auto` uses the native components when they are installed and usable, otherwise the browser window and JavaScript
+  search. `harnessHub.renderer` (`auto`, `native` or `browser`) can still force the browser window in this mode.
+- `js` uses the browser window and JavaScript search.
+- `rust` requests the native window and native search. A component that is missing, unusable or unsupported falls back
+  to the browser or JavaScript independently.
+
+Precedence for each component, highest first:
+
+1. `AGENT_HUB_NATIVE=0` always forces JavaScript search and the browser window.
+2. An explicit `AGENT_HUB_NATIVE_SEARCH` or `AGENT_HUB_NATIVE_UI` path wins for that component (a developer/test
+   override); if it is unusable, that component falls back to JavaScript or the browser.
+3. The saved `js` or `rust` variant.
+4. For the window only, `harnessHub.renderer` in `agents.config.json`.
+5. `auto` fallback when the native files are unavailable.
+
+The manager shows the requested variant, the effective window and search components, and why a fallback or
+environment override applied. The same information is in the manager's `status` answer under `runtimeMode`.
 
 ## DeepSeek Harness model discovery
 

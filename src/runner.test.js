@@ -1148,3 +1148,64 @@ test("call origin uses the caller, Codex turn metadata, Claude session id and th
   assert.deepEqual(callOrigin("deepseek", {}, {}, 77), { harness: "deepseek", pid: 77 });
   assert.equal(callOrigin("not a harness", {}, {}, 77), undefined);
 });
+
+test("specialist roles receive their contracts and long-run deadline", async () => {
+  const writerActivity = { started: Date.now() };
+  const writer = JSON.parse(await ask("Add a regression test for the failing branch.", {
+    role: "test-writer", activity: writerActivity,
+  }));
+  assert.match(writer.stdin, /Role contract — Test Writer/);
+  assert.match(writer.stdin, /never weaken or delete checks/);
+  assert.match(writer.stdin, /"requestedRole":"none"\|"test-writer"\|"debloater"/);
+  assert.ok(Number.isFinite(writerActivity.deadline));
+  assert.ok(writerActivity.deadline > Date.now() + 20 * 1000, "the default timeout is visible to progress");
+
+  const auditor = JSON.parse(await ask("Find behavior regressions in this change.", {
+    role: "auditor", readOnly: true,
+  }));
+  assert.match(auditor.stdin, /Role contract — Auditor/);
+  assert.match(auditor.stdin, /Do not edit files/);
+
+  const debloater = JSON.parse(await ask("Simplify dead branches without changing behavior.", {
+    role: "debloater", readOnly: true,
+  }));
+  assert.match(debloater.stdin, /Role contract — Debloater/);
+  assert.match(debloater.stdin, /Work read-only unless the caller explicitly grants editing/);
+
+  const ordinary = JSON.parse(await ask("Just apply the requested change."));
+  assert.doesNotMatch(ordinary.stdin, /Role contract/);
+
+  const blind = JSON.parse(await ask("Review this compiled brief and diff.", {
+    role: "auditor", readOnly: true, blind: true,
+  }));
+  assert.doesNotMatch(blind.stdin, /Role contract|requestedRole|version":1/, "blind reviews keep only their own JSON contract");
+});
+
+test("delegation approval gates refuse non-interactive edits, allow confirmed edits and leave read-only calls alone", async () => {
+  const gated = { ...config(), approvalGates: { edit: { default: "confirm", roles: { debloater: "deny" } } } };
+  await assert.rejects(
+    () => askAgent(gated, "fake", { prompt: "make a change", cwd: work }),
+    (err) => err instanceof HubRefusal && err.message.includes("interactive approval"),
+  );
+  await assert.rejects(
+    () => askAgent(gated, "fake", { prompt: "simplify", cwd: work, role: "debloater" }),
+    (err) => err instanceof HubRefusal && err.message.includes("denied by the delegation policy"),
+  );
+  const confirmed = JSON.parse(await askAgent(gated, "fake", {
+    prompt: "make a confirmed change", cwd: work, approval: { interactive: true, approved: true },
+  }));
+  assert.match(confirmed.stdin, /make a confirmed change/);
+  const readOnly = JSON.parse(await askAgent(gated, "fake", { prompt: "review only", cwd: work, readOnly: true }));
+  assert.equal(readOnly.readOnly, "1");
+  const invalid = { ...config(), approvalGates: { edit: { default: "sometimes" } } };
+  await assert.rejects(
+    () => askAgent(invalid, "fake", { prompt: "edit", cwd: work }),
+    (err) => err instanceof HubRefusal && err.message.includes("denied until this is fixed"),
+  );
+});
+
+test("observed helper tool calls are recorded as versioned counts on the call log", async () => {
+  await askAgent(config(fake({ responseFormat: "claude" })), "fake", { prompt: "EVENTS", cwd: work });
+  const entry = lastLog();
+  assert.deepEqual(entry.toolCounts, { v: 1, hub: 0, other: 1, unknown: 0 });
+});

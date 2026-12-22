@@ -4,6 +4,13 @@ import fs from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { manage, actions } from "../src/updater/manager.js";
+import {
+  collectGuiStatus,
+  collectHubStatus,
+  formatGuiStatus,
+  formatHubStatus,
+} from "../src/updater/status.js";
+import { isRuntimeMode } from "../src/runtime-mode.js";
 
 function isCleanupItem(event) {
   return event?.id === "cleanup" && event?.status === "planned";
@@ -44,6 +51,8 @@ export async function cli(args) {
       component: { type: "string" },
       projects: { type: "string" },
       "no-open": { type: "boolean" },
+      browser: { type: "boolean" },
+      app: { type: "boolean" },
       help: { type: "boolean" },
       node: { type: "string" },
     },
@@ -52,8 +61,8 @@ export async function cli(args) {
   if (values.help || !action) {
     console.log(
       "agent-hub <" +
-        [...actions, "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...]  •  cleanup [--dry-run]  •  gui [--no-open]",
+        [...actions, "status", "gui"].join("|") +
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  app install|remove",
     );
     return;
   }
@@ -64,12 +73,39 @@ export async function cli(args) {
     if (positionals[1] === "install" && positionals.length < 3) {
       throw new Error("Specify one or more client ids.");
     }
-  } else if (positionals.length > (action === "notifications" ? 2 : 1)) {
+  } else if (positionals.length > (["notifications", "variant", "gui", "autolaunch", "app"].includes(action) ? 2 : 1)) {
     throw new Error("Unexpected argument.");
   }
+  if (action === "variant" && !isRuntimeMode(setting)) {
+    throw new Error("Use variant auto, js or rust.");
+  }
   if (action === "gui") {
+    if (setting !== undefined && setting !== "status") {
+      throw new Error("Use agent-hub gui or agent-hub gui status.");
+    }
+    if (setting === "status") {
+      const report = collectGuiStatus();
+      if (values.json) console.log(JSON.stringify(report, null, 2));
+      else console.log(formatGuiStatus(report));
+      return;
+    }
+    if (values.app) {
+      // Started by the Agent Hub Manager window, which reads this process's stdout.
+      const { serveApp } = await import("../src/updater/app-server.js");
+      return serveApp();
+    }
+    if (!values["no-open"] && !values.browser) {
+      const { openApp } = await import("../src/updater/app.js");
+      if (await openApp()) return console.log("Opened Agent Hub Manager.");
+    }
     const { launch } = await import("../src/updater/gui.js");
     return launch(!values["no-open"]);
+  }
+  if (action === "status") {
+    const report = collectHubStatus();
+    if (values.json) console.log(JSON.stringify(report, null, 2));
+    else console.log(formatHubStatus(report));
+    return;
   }
   const projectsDir = values.projects && resolve(values.projects);
   if (projectsDir && !fs.statSync(projectsDir).isDirectory()) throw new Error("Expected a projects folder.");

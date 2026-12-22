@@ -23,16 +23,29 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
   questions continue the same conversation.
 - **Ask several at once.** "Get a panel's opinion on this design" sends one question to several agents and puts their
   answers side by side.
-- **Keep edits safe.** Reviews and questions can run read-only, and only one helper can edit a folder at a time.
+- **Hand off focused follow-up.** Give a helper a role such as `auditor`, `test-writer` or `debloater`; specialists
+  return a compact JSON handoff with evidence, so an orchestrator can dispatch the next step without prose walls.
+- **Keep edits safe.** Reviews and questions can run read-only, and only one helper can edit a folder at a time. An
+  optional `approvalGates` policy in `agents.config.json` can `allow`, `confirm` (interactive local terminal only) or
+  `deny` editing calls by role; read-only calls are unaffected.
 - **Stop runaway calls.** Helpers can't call other agents through the hub, and a timeout or cancel stops everything a
   helper started.
 - **Share skills.** Put your instructions in [one folder](skills/) and every agent can load them when a task needs them.
 - **Search your code.** Agents look up files, symbols, callers and meanings in a local index instead of reading whole
   files. One call shows a function with everything that calls it, or what your last edit changed and who still uses it.
 - **Watch your agents work.** The Harness Hub window opens when you prompt an agent and draws your chats and their
-  helpers as a tree you can move around, with each helper's role, steps and answer. See
-  [Harness Hub](docs/agents.md#harness-hub).
-- **See what happened.** Every call is logged, and a dashboard shows who asked whom and how long it took.
+  helpers as a tree you can move around, with each helper's role, steps and answer. Every detected AI process on
+  your computer is its own read-only card in a wrapping **AI Processes** lane below the session trees (marked `MCP
+  native`, `Foreign AI` or `Unknown`, with PID or session and a truthful description); the sidebar keeps a compact
+  count, a provenance legend and **Show on canvas**. See [Harness Hub](docs/agents.md#harness-hub).
+- **Preview a call first.** `agent-hub ask codex "Fix the failing test" --dry-run` shows the resolved route, model,
+  effort, role, access, skills, folder, timeout and approval decision without running anything or using quota.
+- **Move presets between machines.** `agent-hub presets export`, `validate` and `import --dry-run|--apply` carry
+  the selected preset and all 12 role routes as versioned JSON without labels, scripts or local paths.
+- **Check what is running and what happened.** `agent-hub status` and `agent-hub gui status` report runtime, MCP
+  servers, window, manager and in-flight state without changing anything. `agent-hub stats` summarizes observed
+  helper tool calls and call outcomes from this hub's log; it is not machine-wide tool usage. A dashboard still
+  shows who asked whom and how long it took.
 
 ## Install
 
@@ -97,11 +110,19 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | Command | What it does |
 | --- | --- |
 | `agent-hub gui` | Open the setup page again |
+| `agent-hub app install` | Add **Agent Hub Manager** to the Windows Start menu, ready to pin to the taskbar |
+| `agent-hub autolaunch on\|off` | Open the manager when an agent app starts (off by default) |
 | `agent-hub doctor` | Check that everything is set up correctly |
 | `agent-hub list` | Show which agents can be called |
-| `agent-hub ask codex "Review src/locks.js" --read-only` | Ask one agent; uses your quota |
+| `agent-hub ask codex "Review src/locks.js" --read-only` | Ask one agent; uses your quota (`--dry-run [--json]` previews without running) |
 | `agent-hub panel "Is this retry logic safe?"` | Ask several agents; uses quota for each one |
+| `agent-hub presets export\|validate FILE\|import FILE --dry-run\|--apply` | Export, check, preview or explicitly apply the selected preset and 12 role overrides |
+| `agent-hub stats [--since 7d] [--json]` | Observed helper tool-call and execution statistics from this hub's call log |
+| `agent-hub status [--json]` | Show hub runtime, agents, active MCP servers, Harness Hub window, Manager GUI presence and in-flight slots |
+| `agent-hub gui status [--json]` | Show whether the Manager GUI is running, from its heartbeat |
 | `agent-hub check` | See whether a newer release is out |
+| `agent-hub variant auto\|js\|rust` | Choose the Harness Hub window and search runtime variant |
+| `agent-hub terminal [--projects DIR]` | Open an external terminal in a project folder or the app folder |
 
 ## Upgrading
 

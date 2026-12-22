@@ -2,8 +2,8 @@
 //! selection and cached trees. No egui type lives here so the rules can be tested directly.
 
 use crate::client::{Startup, WindowBounds};
-use crate::state::{Chat, HubState, Tree, filter_collapsed};
-use hub_protocol::{EndStatus, ItemState, Role, ShowMode};
+use crate::state::{Chat, HubState, Tree, filter_collapsed, filter_trees_by_source};
+use hub_protocol::{CanvasSources, EndStatus, ItemState, ProcessSource, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read};
@@ -290,7 +290,12 @@ impl SettingsTracker {
     /// The server sent everything again after a lost connection, in which the report of a choice may
     /// have been lost too. Choices with no running save are dropped; a still running save keeps its
     /// choice until the stream reports the matching value, so a late answer cannot flash the old one.
-    pub fn on_synced(&mut self, server_show: ShowMode, server_rev: Option<u64>) {
+    pub fn on_synced(
+        &mut self,
+        server_show: ShowMode,
+        server_sources: CanvasSources,
+        server_rev: Option<u64>,
+    ) {
         self.last_server_rev = server_rev;
         let pending = &self.pending;
         self.overlay.retain(|key, overlay| {
@@ -299,7 +304,13 @@ impl SettingsTracker {
                 // reset its revision counter, so idle choices always go.
                 return false;
             }
-            let matched = *key == "show" && parse_show(&overlay.value) == Some(server_show);
+            let matched = match *key {
+                "show" => parse_show(&overlay.value) == Some(server_show),
+                "canvasSources" => {
+                    overlay.value.as_str().and_then(CanvasSources::from_id) == Some(server_sources)
+                }
+                _ => false,
+            };
             overlay.confirmed = matched;
             overlay.synced_while_pending = !matched;
             true
@@ -340,6 +351,14 @@ impl SettingsTracker {
         self.overlay
             .get("show")
             .and_then(|overlay| parse_show(&overlay.value))
+            .unwrap_or(server)
+    }
+
+    pub fn canvas_sources(&self, server: CanvasSources) -> CanvasSources {
+        self.overlay
+            .get("canvasSources")
+            .and_then(|overlay| overlay.value.as_str())
+            .and_then(CanvasSources::from_id)
             .unwrap_or(server)
     }
 }
@@ -429,7 +448,7 @@ pub struct ViewModel {
     collapsed: HashSet<String>,
     state_revision: u64,
     collapsed_revision: u64,
-    cache_key: Option<(u64, ShowMode, u64)>,
+    cache_key: Option<(u64, ShowMode, CanvasSources, u64)>,
     trees: Vec<Tree>,
     hidden_counts: HashMap<String, usize>,
     chats: Vec<Chat>,
@@ -468,26 +487,48 @@ impl ViewModel {
 
     /// Rebuild the chat list and the trees only when the state, the show choice or the collapsed
     /// set changed. Also drops a selection whose node no longer exists.
+    #[cfg(test)]
     pub fn start_frame(&mut self, state: &HubState, show: ShowMode, now_ms: f64) {
-        let key = (self.state_revision, show, self.collapsed_revision);
+        self.start_frame_with_sources(state, show, state.settings.canvas_sources, now_ms);
+    }
+
+    /// Like `start_frame`, using the optimistic source tabs choice the window is showing.
+    pub fn start_frame_with_sources(
+        &mut self,
+        state: &HubState,
+        show: ShowMode,
+        sources: CanvasSources,
+        now_ms: f64,
+    ) {
+        let key = (self.state_revision, show, sources, self.collapsed_revision);
         if self.cache_key != Some(key) {
-            let (chats, trees) = state.snapshot(show, now_ms);
+            let (chats, mut trees) = state.snapshot(show, now_ms);
+            trees.push(state.process_lane());
             self.chats = chats;
+            let (collapsed, hidden_counts) = if self.collapsed.is_empty() {
+                (trees, HashMap::new())
+            } else {
+                filter_collapsed(&trees, &self.collapsed)
+            };
+            let filtered = filter_trees_by_source(collapsed, sources);
             if let Some(id) = &self.selected {
-                let exists = id
-                    .strip_prefix("call:")
-                    .is_some_and(|key| state.call(key).is_some())
-                    || trees.iter().any(|tree| tree.root_id == *id);
+                let exists = if let Some(key) = id.strip_prefix("call:") {
+                    sources.contains(ProcessSource::Mcp) && state.call(key).is_some()
+                } else if let Some(process_id) = id.strip_prefix("process:") {
+                    state
+                        .process(process_id)
+                        .is_some_and(|process| sources.contains(process.source))
+                } else {
+                    filtered
+                        .iter()
+                        .any(|tree| tree.root_id.as_deref() == Some(id.as_str()))
+                };
                 if !exists {
                     self.selected = None;
                 }
             }
-            if self.collapsed.is_empty() {
-                self.trees = trees;
-                self.hidden_counts.clear();
-            } else {
-                (self.trees, self.hidden_counts) = filter_collapsed(&trees, &self.collapsed);
-            }
+            self.trees = filtered;
+            self.hidden_counts = hidden_counts;
             self.stats = state.stats(&self.trees);
             self.cache_key = Some(key);
             #[cfg(test)]
@@ -543,6 +584,8 @@ pub fn call_role(call: &crate::state::Call) -> &'static str {
         Some(Role::Planner) => "planner",
         Some(Role::Implementor) => "implementor",
         Some(Role::Auditor) => "auditor",
+        Some(Role::TestWriter) => "test-writer",
+        Some(Role::Debloater) => "debloater",
         None if call.info.read_only == Some(false) => "implementor",
         None => "reader",
     }
@@ -562,7 +605,7 @@ pub fn format_call_title(call: &crate::state::Call) -> String {
     } else if !call.info.agent.is_empty() {
         call.info.agent.clone()
     } else {
-        call_role(call).to_owned()
+        crate::state::role_label(call_role(call)).to_owned()
     }
 }
 

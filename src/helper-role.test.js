@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { helperRole } from "./helper-role.js";
+import { helperRole, roleContract } from "./helper-role.js";
 
 test("a valid role wins and edit calls are implementors", () => {
   for (const role of ["reader", "planner", "implementor", "auditor"]) {
@@ -10,6 +10,10 @@ test("a valid role wins and edit calls are implementors", () => {
   assert.equal(helperRole({ prompt: "Review this plan" }), "implementor");
   assert.equal(helperRole({ prompt: "fix the lock", readOnly: false }), "implementor");
   assert.equal(helperRole({ role: "unknown", prompt: "audit this", readOnly: true }), "auditor");
+  for (const role of ["test-writer", "debloater"]) {
+    assert.equal(helperRole({ role, prompt: "do the task", readOnly: false }), role);
+    assert.equal(helperRole({ role, prompt: "do the task", readOnly: true }), role);
+  }
 });
 
 test("read-only prompts pick an auditor before a planner, with word boundaries", () => {
@@ -31,4 +35,23 @@ test("only the first 2000 characters of the prompt are read", () => {
   assert.equal(helperRole({ prompt: filler + "audit this", readOnly: true }), "reader");
   assert.equal(helperRole({ prompt: 42, readOnly: true }), "reader");
   assert.equal(helperRole({ readOnly: true }), "reader");
+});
+
+test("specialist role contracts require evidence and a structured handoff", () => {
+  for (const role of ["auditor", "test-writer", "debloater"]) {
+    const text = roleContract(role);
+    assert.ok(text, role);
+    assert.match(text, new RegExp(`Role contract — ${role === "auditor" ? "Auditor" : role === "test-writer" ? "Test Writer" : "Debloater"}`));
+    assert.match(text, /```json/);
+    assert.match(text, /"version":1/);
+    assert.match(text, /"location":"relative\/path:line"/);
+    assert.match(text, /"severity":"blocking"\|"major"\|"minor"\|"nit"/);
+    assert.ok(text.includes('"requestedRole"'), role);
+  }
+  assert.match(roleContract("auditor"), /read-only/i);
+  assert.match(roleContract("auditor"), /test-writer or\s+debloater/);
+  assert.match(roleContract("test-writer"), /never weaken or delete checks/i);
+  assert.match(roleContract("debloater"), /preserving behavior/i);
+  assert.equal(roleContract("reader"), undefined);
+  assert.equal(roleContract("constructor"), undefined);
 });

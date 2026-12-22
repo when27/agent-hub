@@ -89,14 +89,16 @@ test("status lines for one agent and for a panel", () => {
     "codex is working: 45s so far, running: npm test, last output 3s ago.");
   assert.equal(agentStatus("codex", { started: now - 5000 }, { now }), "codex is working: 5s so far, no output yet.");
   assert.equal(agentStatus("gemini", { started: now - 30000 }, { now, cli: false }), "gemini is working: 30s so far.");
+  assert.equal(agentStatus("deepseek", { started: now - 7200000, doing: "running: node --test", deadline: now + 1800000, last: now - 3000 }, { now }),
+    "deepseek is working: 7200s so far, running: node --test, 1800s remaining, last output 3s ago.");
   const members = {
     claude: { started: 1, finished: true },
     codex: { started: 1, finished: true, failed: true },
-    deepseek: { started: now - 9000, doing: "reading src/x.js", last: now - 2000 },
+    deepseek: { started: now - 9000, doing: "reading src/x.js", deadline: now + 1710000, last: now - 2000 },
     antigravity: {},
   };
   assert.equal(panelStatus({ members }, now),
-    "Panel: 2 of 4 done (1 failed). Waiting on deepseek (reading src/x.js, last output 2s ago), antigravity (queued).");
+    "Panel: 2 of 4 done (1 failed). Waiting on deepseek (reading src/x.js, 1710s remaining, last output 2s ago), antigravity (queued).");
 });
 
 test("progress notifications go out only when the client asked for them", async () => {

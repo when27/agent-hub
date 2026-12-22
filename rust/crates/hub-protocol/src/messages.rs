@@ -1,8 +1,16 @@
 //! One line of `GET /stream`, checked field by field like `applyMessage` in `page/model.js`.
 
-use crate::settings::trim_js;
+use crate::settings::{is_role_control, trim_js};
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+pub const MAX_PROCESSES: usize = 100;
+const PROCESS_ID_MAX: usize = 200;
+const PROCESS_HARNESS_MAX: usize = 64;
+const PROCESS_NAME_MAX: usize = 120;
+const PROCESS_DESCRIPTION_MAX: usize = 400;
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -11,6 +19,108 @@ pub enum Role {
     Planner,
     Implementor,
     Auditor,
+    #[serde(rename = "test-writer")]
+    TestWriter,
+    Debloater,
+}
+
+impl Role {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "reader" => Some(Self::Reader),
+            "planner" => Some(Self::Planner),
+            "implementor" => Some(Self::Implementor),
+            "auditor" => Some(Self::Auditor),
+            "test-writer" => Some(Self::TestWriter),
+            "debloater" => Some(Self::Debloater),
+            _ => None,
+        }
+    }
+}
+
+/// The state of one `processes` snapshot from the backend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcessState {
+    #[default]
+    Loading,
+    Ready,
+    Unavailable,
+    Empty,
+}
+
+impl ProcessState {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "loading" => Some(Self::Loading),
+            "ready" => Some(Self::Ready),
+            "unavailable" => Some(Self::Unavailable),
+            "empty" => Some(Self::Empty),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready => "ready",
+            Self::Unavailable => "unavailable",
+            Self::Empty => "empty",
+        }
+    }
+}
+
+/// Where a process was discovered. Only live hub evidence makes it MCP-native.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcessSource {
+    Mcp,
+    Foreign,
+    Unknown,
+}
+
+impl ProcessSource {
+    /// The lowercase identifier used by filters and serialized canvas nodes.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Foreign => "foreign",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Reported activity of one process instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcessStatus {
+    Working,
+    Idle,
+    Unknown,
+}
+
+impl ProcessStatus {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// One AI process instance, normalized like `normalizeProcessEntry` in `page/model.js`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessRecord {
+    pub id: String,
+    pub pid: Option<u64>,
+    pub harness: String,
+    pub name: String,
+    pub source: ProcessSource,
+    pub status: ProcessStatus,
+    pub description: String,
+    pub last_seen_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,6 +259,10 @@ pub enum StreamMessage {
     Hello(Box<Hello>),
     /// `None` means the server does not know which harnesses are open.
     Harnesses(Option<Vec<String>>),
+    Processes {
+        state: ProcessState,
+        processes: Vec<ProcessRecord>,
+    },
     Session(Box<SessionRecord>),
     SessionGone(String),
     Change(Box<CallChange>),
@@ -204,6 +318,21 @@ impl StreamMessage {
                 }
                 _ => None,
             },
+            "processes" => {
+                let state = message
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .and_then(ProcessState::parse)?;
+                let Some(Value::Array(items)) = message.get("processes") else {
+                    return None;
+                };
+                let processes = if matches!(state, ProcessState::Ready | ProcessState::Loading) {
+                    normalize_process_list(items)
+                } else {
+                    Vec::new()
+                };
+                Some(Self::Processes { state, processes })
+            }
             "session" => normalize_session_payload(message.get("session"), now_ms)
                 .map(|session| Self::Session(Box::new(session))),
             "session-gone" => message
@@ -524,13 +653,7 @@ fn js_truthy(value: &Value) -> bool {
 }
 
 fn parse_role(value: &str) -> Option<Role> {
-    match value {
-        "reader" => Some(Role::Reader),
-        "planner" => Some(Role::Planner),
-        "implementor" => Some(Role::Implementor),
-        "auditor" => Some(Role::Auditor),
-        _ => None,
-    }
+    Role::parse(value)
 }
 
 fn parse_session_status(value: &str) -> Option<SessionStatus> {
@@ -570,4 +693,115 @@ fn parse_item_state(value: &str) -> Option<ItemState> {
         "failed" => Some(ItemState::Failed),
         _ => None,
     }
+}
+
+fn normalize_process_list(items: &[Value]) -> Vec<ProcessRecord> {
+    let mut processes: Vec<ProcessRecord> = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    for item in items {
+        let Some(process) = normalize_process_entry(item) else {
+            continue;
+        };
+        if let Some(&index) = index_by_id.get(&process.id) {
+            // Duplicate ids keep their first position and the last entry's values, like a JS Map.
+            processes[index] = process;
+        } else if processes.len() < MAX_PROCESSES {
+            index_by_id.insert(process.id.clone(), processes.len());
+            processes.push(process);
+        }
+    }
+    processes
+}
+
+fn normalize_process_entry(value: &Value) -> Option<ProcessRecord> {
+    let Value::Object(raw) = value else {
+        return None;
+    };
+    let raw_id = raw.get("id").and_then(Value::as_str)?;
+    let id = trim_js(raw_id);
+    if id.is_empty()
+        || id.encode_utf16().count() > PROCESS_ID_MAX
+        || id.chars().any(is_role_control)
+    {
+        return None;
+    }
+    // The page checks `raw.pid !== null`, so a missing pid is invalid while an explicit null is
+    // the "session without an OS process" case.
+    let pid = match raw.get("pid") {
+        Some(Value::Null) => None,
+        Some(value) => Some(positive_process_id(value)?),
+        None => return None,
+    };
+    let harness = {
+        let clean = clean_process_text(raw.get("harness"), PROCESS_HARNESS_MAX);
+        if clean.is_empty() {
+            "unknown".to_owned()
+        } else {
+            clean
+        }
+    };
+    let source = match raw.get("source").and_then(Value::as_str) {
+        Some("mcp") => ProcessSource::Mcp,
+        Some("foreign") => ProcessSource::Foreign,
+        _ => ProcessSource::Unknown,
+    };
+    let status = match raw.get("status").and_then(Value::as_str) {
+        Some("working") => ProcessStatus::Working,
+        Some("idle") => ProcessStatus::Idle,
+        _ => ProcessStatus::Unknown,
+    };
+    Some(ProcessRecord {
+        id: id.to_owned(),
+        pid,
+        harness,
+        name: clean_process_text(raw.get("name"), PROCESS_NAME_MAX),
+        source,
+        status,
+        description: clean_process_text(raw.get("description"), PROCESS_DESCRIPTION_MAX),
+        last_seen_at: finite_number(raw.get("lastSeenAt")),
+    })
+}
+
+fn positive_process_id(value: &Value) -> Option<u64> {
+    let number = value.as_f64()?;
+    if !number.is_finite() || number < 1.0 || number > MAX_SAFE_INTEGER || number.fract() != 0.0 {
+        return None;
+    }
+    Some(number as u64)
+}
+
+/// `cleanProcessText`: controls and whitespace runs become one space, trim, then cap in UTF-16 units.
+fn clean_process_text(value: Option<&Value>, max: usize) -> String {
+    let Some(Value::String(raw)) = value else {
+        return String::new();
+    };
+    let mut clean = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if is_role_control(ch) || crate::settings::is_js_whitespace(ch) {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && !clean.is_empty() {
+            clean.push(' ');
+        }
+        pending_space = false;
+        clean.push(ch);
+    }
+    if clean.encode_utf16().count() <= max {
+        return clean;
+    }
+    let limit = max.saturating_sub(1);
+    let mut units = 0usize;
+    let mut truncated = String::new();
+    for ch in clean.chars() {
+        let width = ch.len_utf16();
+        if units + width > limit {
+            break;
+        }
+        units += width;
+        truncated.push(ch);
+    }
+    truncated.push('…');
+    truncated
 }

@@ -28,7 +28,16 @@ test("installed CLI upgrades in place and runs the new component without repeati
         write(dir + "/" + file, fs.readFileSync(join(root, dir, file)));
     }
   }
-  for (const file of ["bin/agent-hub.js", "bin/updater.js", "src/locks.js"])
+  for (const file of [
+    "bin/agent-hub.js",
+    "bin/updater.js",
+    "src/locks.js",
+    "src/runtime-mode.js",
+    "src/native-files.js",
+    "src/hub-path.js",
+    "src/executable-lookup.js",
+    "src/harness-hub/protocol.js",
+  ])
     write(file, fs.readFileSync(join(root, file)));
   write("src/updater/probe.js", "export async function probe() {}");
   write("src/updater/components/sample/manifest.json", '{"id":"sample","order":1,"version":1}');

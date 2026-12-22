@@ -419,8 +419,28 @@ test("first run status, packaged doctor hints and setup validation stay safe", a
     body: JSON.stringify({ action: "status" }),
   })).json();
   assert.equal(during.progress.step, "Checking installation");
+  const askProgress = async () => {
+    const answer = await fetch(gatedUrl.origin + "/run", {
+      method: "POST",
+      headers: gatedHeaders,
+      body: JSON.stringify({ action: "progress" }),
+    });
+    assert.equal(answer.status, 200, "progress does not wait for the running action");
+    return answer.json();
+  };
+  const light = await askProgress();
+  assert.deepEqual(Object.keys(light), ["progress"], "progress answers without the full status");
+  assert.equal(light.progress.step, "Checking installation");
+  assert.ok(Number.isFinite(light.progress.elapsedMs) && light.progress.elapsedMs >= 0);
   release();
   assert.equal((await pending).status, 200);
+  assert.deepEqual(await askProgress(), { progress: null }, "nothing runs after the action");
+  const noKey = await fetch(gatedUrl.origin + "/run", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: gatedUrl.origin },
+    body: JSON.stringify({ action: "progress" }),
+  });
+  assert.notEqual(noKey.status, 200, "progress still needs the key");
 
   const failing = await launch(false, async () => {
     throw new Error("secret-token-xyz");

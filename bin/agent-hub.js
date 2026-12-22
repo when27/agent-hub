@@ -12,6 +12,11 @@ if (
     "check",
     "notifications",
     "clients",
+    "variant",
+    "terminal",
+    "autolaunch",
+    "app",
+    "status",
     "gui",
     "--help",
   ].includes(args[0])

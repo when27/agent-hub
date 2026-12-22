@@ -14,7 +14,14 @@ pub const ROW_GAP: f64 = 64.0;
 pub const TREE_GAP: f64 = 84.0;
 pub const PADDING: f64 = 48.0;
 pub const MIN_SCALE: f64 = 0.25;
+/// Lower bound used by automatic fit/focus so a large wrapped process lane can be shown whole.
+pub const FIT_MIN_SCALE: f64 = 0.04;
 pub const MAX_SCALE: f64 = 2.0;
+pub const PROCESS_LANE: &str = "processes";
+pub const PROCESS_LANE_DEFAULT_WIDTH: f64 = NODE_W * 4.0 + COL_GAP * 3.0;
+pub const PROCESS_LANE_MAX_WIDTH: f64 = NODE_W * 6.0 + COL_GAP * 5.0;
+pub const PROCESS_LANE_STATE_W: f64 = NODE_W * 2.0 + COL_GAP;
+pub const PROCESS_LANE_STATE_H: f64 = 96.0;
 
 const CORNER_R: f64 = 8.0;
 const BAR_OFFSET: f64 = 28.0;
@@ -49,7 +56,9 @@ pub struct Rect {
 #[serde(rename_all = "camelCase")]
 pub struct LayoutNode {
     pub id: String,
+    #[serde(default)]
     pub parent_id: Option<String>,
+    #[serde(default)]
     pub running: bool,
 }
 
@@ -58,6 +67,46 @@ pub struct LayoutNode {
 pub struct LayoutTree {
     pub root_id: String,
     pub nodes: Vec<LayoutNode>,
+}
+
+/// Layout input for the flat AI process lane (`lane: "processes"`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutLane {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub refreshing: bool,
+    #[serde(default)]
+    pub nodes: Vec<LayoutNode>,
+}
+
+/// Metadata of the laid-out process lane (`lanes.processes` in `page/layout.js`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaneLayout {
+    pub key: String,
+    pub lane: String,
+    pub state: String,
+    pub refreshing: bool,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub rows: usize,
+    pub count: usize,
+    pub empty: bool,
+}
+
+/// Result of `layoutProcessLane`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcessLaneLayout {
+    pub positions: Positions,
+    pub rows: Vec<Vec<String>>,
+    pub row_count: usize,
+    pub bounds: Bounds,
 }
 
 /// Node boxes by id. `order` is the order the JavaScript `Map` has: obstacles are tried in that order.
@@ -258,6 +307,10 @@ pub struct Layout {
     pub bounds: Bounds,
     /// Root id to the x of its centre; pass it to the next call.
     pub anchors: HashMap<String, f64>,
+    /// Laid-out synthetic lanes keyed by lane id (`processes`).
+    pub lanes: HashMap<String, LaneLayout>,
+    /// Bounds of the session nodes only, before the process lane is placed.
+    pub session_bounds: Bounds,
 }
 
 pub fn segment_intersects_rect(p1: Point, p2: Point, rect: Rect, margin: f64) -> bool {
@@ -382,11 +435,156 @@ pub fn split_rows(count: usize) -> Vec<usize> {
     rows
 }
 
+fn layout_size(sizes: Option<&HashMap<String, Size>>, id: &str) -> Size {
+    let size = sizes.and_then(|map| map.get(id)).copied();
+    let w = match size {
+        Some(size) if size.w.is_finite() && size.w > 0.0 => size.w,
+        _ => NODE_W,
+    };
+    let h = match size {
+        Some(size) if size.h.is_finite() && size.h > 0.0 => size.h,
+        _ => NODE_H,
+    };
+    Size { w, h }
+}
+
+/// `layoutProcessLane`: wrap flat process cards into rows under the session trees.
+/// Manually placed cards stay pinned at their position; an empty lane returns the state-card rect.
+pub fn layout_process_lane(
+    nodes: &[LayoutNode],
+    x: f64,
+    y: f64,
+    max_width: f64,
+    placed: Option<&HashMap<String, Point>>,
+    sizes: Option<&HashMap<String, Size>>,
+) -> ProcessLaneLayout {
+    let base_x = if x.is_finite() { x } else { PADDING };
+    let base_y = if y.is_finite() { y } else { PADDING };
+    let limit = if max_width.is_finite() && max_width > 0.0 {
+        max_width
+    } else {
+        PROCESS_LANE_DEFAULT_WIDTH
+    };
+    let mut positions = Positions::default();
+    let mut valid: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for node in nodes {
+        let id = node.id.as_str();
+        if id.is_empty() || !seen.insert(id) {
+            continue;
+        }
+        valid.push(id);
+    }
+    if valid.is_empty() {
+        let w = js_min(limit, PROCESS_LANE_STATE_W);
+        let h = PROCESS_LANE_STATE_H;
+        return ProcessLaneLayout {
+            positions,
+            rows: Vec::new(),
+            row_count: 0,
+            bounds: Bounds {
+                x: base_x,
+                y: base_y,
+                w,
+                h,
+                min_x: base_x,
+                min_y: base_y,
+                max_x: base_x + w,
+                max_y: base_y + h,
+            },
+        };
+    }
+
+    let mut wrapped: Vec<Vec<(String, Size)>> = Vec::new();
+    let mut current: Vec<(String, Size)> = Vec::new();
+    let mut current_width = 0.0f64;
+    for id in valid {
+        let own = layout_size(sizes, id);
+        if !current.is_empty() && current_width + COL_GAP + own.w > limit {
+            wrapped.push(std::mem::take(&mut current));
+            current_width = 0.0;
+        }
+        current.push((id.to_owned(), own));
+        current_width += if current.len() > 1 { COL_GAP } else { 0.0 } + own.w;
+    }
+    if !current.is_empty() {
+        wrapped.push(current);
+    }
+
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(wrapped.len());
+    let mut row_top = base_y;
+    let mut max_right = base_x;
+    for items in &wrapped {
+        let mut col_x = base_x;
+        let mut row_height = 0.0f64;
+        let mut row_ids: Vec<String> = Vec::with_capacity(items.len());
+        for (id, own) in items {
+            let user_pos = placed.and_then(|map| map.get(id)).copied();
+            let is_placed =
+                user_pos.is_some_and(|point| point.x.is_finite() && point.y.is_finite());
+            let (px, py) = match user_pos {
+                Some(point) if is_placed => (point.x, point.y),
+                _ => (js_round(col_x), js_round(row_top)),
+            };
+            positions.insert(
+                id.clone(),
+                Rect {
+                    x: px,
+                    y: py,
+                    w: own.w,
+                    h: own.h,
+                },
+            );
+            row_ids.push(id.clone());
+            col_x += own.w + COL_GAP;
+            if own.h > row_height {
+                row_height = own.h;
+            }
+        }
+        max_right = js_max(max_right, col_x - COL_GAP);
+        rows.push(row_ids);
+        row_top += row_height + ROW_GAP;
+    }
+    let w = js_max(0.0, max_right - base_x);
+    let h = js_max(0.0, row_top - ROW_GAP - base_y);
+    ProcessLaneLayout {
+        positions,
+        rows,
+        row_count: wrapped.len(),
+        bounds: Bounds {
+            x: base_x,
+            y: base_y,
+            w,
+            h,
+            min_x: base_x,
+            min_y: base_y,
+            max_x: base_x + w,
+            max_y: base_y + h,
+        },
+    }
+}
+
+/// Layout multiple trees side by side, keeping user-placed nodes where the user put them.
+/// `anchors` (root id to the x of its centre, from the last layout) keeps every architect in place
+/// while its tree grows; a tree only moves right when its neighbour needs the room.
 pub fn compute_layout(
     trees: &[LayoutTree],
     placed: &HashMap<String, Point>,
     sizes: &HashMap<String, Size>,
     anchors: &HashMap<String, f64>,
+) -> Layout {
+    compute_layout_with_lane(trees, None, placed, sizes, anchors, None)
+}
+
+/// `computeLayout` with the optional dedicated process lane. Session-tree geometry, edges and
+/// anchors are computed exactly as without a lane; the lane starts below the session bounds.
+pub fn compute_layout_with_lane(
+    trees: &[LayoutTree],
+    lane: Option<&LayoutLane>,
+    placed: &HashMap<String, Point>,
+    sizes: &HashMap<String, Size>,
+    anchors: &HashMap<String, f64>,
+    lane_width: Option<f64>,
 ) -> Layout {
     let mut positions = Positions::default();
     let mut next_anchors: HashMap<String, f64> = HashMap::new();
@@ -459,6 +657,67 @@ pub fn compute_layout(
         cursor_x = Some(cursor + (TREE_GAP - COL_GAP));
     }
 
+    let session_bounds = compute_bounds(&positions);
+    let has_session_nodes = !positions.is_empty();
+    let mut lanes: HashMap<String, LaneLayout> = HashMap::new();
+    if let Some(lane) = lane {
+        let lane_top = if has_session_nodes {
+            session_bounds.max_y + TREE_GAP
+        } else {
+            PADDING
+        };
+        let lane_left = if has_session_nodes {
+            session_bounds.min_x
+        } else {
+            PADDING
+        };
+        let requested_lane_width = match lane_width {
+            Some(width) if width.is_finite() && width > 0.0 => width,
+            _ => PROCESS_LANE_DEFAULT_WIDTH,
+        };
+        let lane_max_width = js_min(requested_lane_width, PROCESS_LANE_MAX_WIDTH);
+        let laid = layout_process_lane(
+            &lane.nodes,
+            lane_left,
+            lane_top,
+            lane_max_width,
+            Some(placed),
+            Some(sizes),
+        );
+        for (id, rect) in laid.positions.iter() {
+            positions.insert(id.to_owned(), rect);
+        }
+        let empty = laid.positions.is_empty();
+        let state = if !lane.state.is_empty() {
+            lane.state.clone()
+        } else if empty {
+            "empty".to_owned()
+        } else {
+            "ready".to_owned()
+        };
+        let key = if !lane.key.is_empty() {
+            lane.key.clone()
+        } else {
+            "lane:processes".to_owned()
+        };
+        lanes.insert(
+            PROCESS_LANE.to_owned(),
+            LaneLayout {
+                key,
+                lane: PROCESS_LANE.to_owned(),
+                state,
+                refreshing: lane.refreshing,
+                x: laid.bounds.x,
+                y: laid.bounds.y,
+                w: laid.bounds.w,
+                h: laid.bounds.h,
+                rows: laid.row_count,
+                count: laid.positions.len(),
+                empty,
+            },
+        );
+    }
+
     let edges = compute_edges(trees, &positions);
     let bounds = compute_bounds(&positions);
     Layout {
@@ -466,6 +725,8 @@ pub fn compute_layout(
         edges,
         bounds,
         anchors: next_anchors,
+        lanes,
+        session_bounds,
     }
 }
 
@@ -494,8 +755,14 @@ pub fn clamp_scale(scale: f64) -> f64 {
     js_min(MAX_SCALE, js_max(MIN_SCALE, scale))
 }
 
-/// `computeFitTransform` with its default padding of 48 and largest scale of 1.
-pub fn compute_fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Transform {
+/// `computeFitTransform` with its default padding of 48, largest scale of 1 and `minScale`
+/// option. Manual zoom keeps using `clamp_scale` (`MIN_SCALE`), not this lower bound.
+pub fn compute_fit_transform_with_min_scale(
+    bounds: &Bounds,
+    view_w: f64,
+    view_h: f64,
+    min_scale: f64,
+) -> Transform {
     let safe_w = js_max(1.0, if view_w.is_finite() { view_w } else { 800.0 });
     let safe_h = js_max(1.0, if view_h.is_finite() { view_h } else { 600.0 });
     if bounds.w <= 0.0 || bounds.h <= 0.0 {
@@ -510,10 +777,22 @@ pub fn compute_fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Trans
     let avail_w = js_max(1.0, safe_w - padding * 2.0);
     let avail_h = js_max(1.0, safe_h - padding * 2.0);
     let raw_scale = js_min(js_min(avail_w / bounds.w, avail_h / bounds.h), max_scale);
-    let scale = clamp_scale(raw_scale);
+    let lower = if min_scale.is_finite() {
+        js_min(MAX_SCALE, js_max(0.02, min_scale))
+    } else {
+        MIN_SCALE
+    };
+    let upper = js_min(MAX_SCALE, js_max(lower, max_scale));
+    let scale = js_min(upper, js_max(lower, raw_scale));
     let x = (safe_w - bounds.w * scale) / 2.0 - bounds.x * scale;
     let y = (safe_h - bounds.h * scale) / 2.0 - bounds.y * scale;
     Transform { x, y, scale }
+}
+
+/// `computeFitTransform` with its default padding of 48, largest scale of 1 and default
+/// `minScale = MIN_SCALE`.
+pub fn compute_fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Transform {
+    compute_fit_transform_with_min_scale(bounds, view_w, view_h, MIN_SCALE)
 }
 
 /// `revealTransform` with its default margin of 24.

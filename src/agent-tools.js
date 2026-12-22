@@ -42,6 +42,7 @@ import {
   listRuns,
   normalizePreset,
   normalizeRoleOverride,
+  preflightPreset,
   readBillboardContext,
   readBillboardNotes,
   readLocks,
@@ -103,7 +104,20 @@ export function callOrigin(caller, extra, env = process.env, parentPid = process
   });
 }
 
-const roleField = z.enum(ROLES).optional().describe("Label only.");
+const MAX_TIMEOUT_SEC = 5400;
+const POLICY_REFUSAL_CODES = new Set(["approval_required", "policy_denied", "invalid_policy"]);
+
+/** Preserve safe policy reason codes for MCP callers while keeping ordinary refusal text unchanged. */
+export function refusalText(err, prefix = "") {
+  const message = err?.message ?? String(err);
+  if (err instanceof HubRefusal && POLICY_REFUSAL_CODES.has(err.code)) return `${err.code}: ${message}`;
+  return prefix + message;
+}
+
+const roleField = z.enum(ROLES).optional().describe(
+  "Role contract for the helper: reader, planner, implementor, auditor, test-writer, or debloater. " +
+  "Auditor, test-writer, and debloater get focused instructions and a structured JSON handoff; read_only and the normal guards still control permissions.",
+);
 
 const PIPELINE_ROLE_PARAMS = [
   ["worker", "worker"],
@@ -116,6 +130,8 @@ const PIPELINE_ROLE_PARAMS = [
   ["billboard_qwen", "billboardQwen"],
   ["billboard_opus", "billboardOpus"],
   ["billboard_neon", "billboardNeon"],
+  ["test_writer", "testWriter"],
+  ["debloater", "debloater"],
 ];
 
 function presetRoleSettings(settings) {
@@ -285,7 +301,7 @@ export function registerAgentTools(server) {
             .string()
             .optional()
             .describe("Continue an earlier session with this agent, if it supports sessions.") }),
-          timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up after this many seconds."),
+          timeout_sec: z.number().int().positive().max(MAX_TIMEOUT_SEC).optional().describe(`Give up after this many seconds (up to ${MAX_TIMEOUT_SEC}; long DeepSeek runs may exceed one hour).`),
           background: backgroundField,
           yield_after_sec: yieldAfterField,
           ...(api ? { model: z.enum(ALLOWED_MODELS).optional().describe(`Default ${agent.model}`) } : dynamic
@@ -366,8 +382,10 @@ export function registerAgentTools(server) {
                 });
                 return { isError: false, text: answer || `(${name} returned no output)` };
               } catch (err) {
-                const prefix = err instanceof HubRefusal ? "" : `agent-hub could not get an answer from ${name}: `;
-                return { isError: true, text: prefix + err.message };
+                return {
+                  isError: true,
+                  text: refusalText(err, err instanceof HubRefusal ? "" : `agent-hub could not get an answer from ${name}: `),
+                };
               }
             },
           });
@@ -406,7 +424,7 @@ export function registerAgentTools(server) {
           agents: z.array(z.enum(panelNames)).min(1).optional().describe("Who to ask. Defaults to the default panel."),
           cwd: z.string().optional().describe("Absolute path of the folder the agents should look at. Defaults to the hub's working folder."),
           fresh: z.boolean().optional().describe("Start new conversations instead of resuming each member's recent read-only one."),
-          timeout_sec: z.number().int().positive().max(3600).optional().describe("Give up on a member after this many seconds."),
+          timeout_sec: z.number().int().positive().max(MAX_TIMEOUT_SEC).optional().describe(`Give up on a member after this many seconds (up to ${MAX_TIMEOUT_SEC}).`),
           background: backgroundField,
           yield_after_sec: yieldAfterField,
           role: roleField,
@@ -458,8 +476,10 @@ export function registerAgentTools(server) {
                 const text = formatPanel(results);
                 return { isError: results.every((r) => r.answer === undefined), text };
               } catch (err) {
-                const prefix = err instanceof HubRefusal ? "" : "agent-hub could not run the panel: ";
-                return { isError: true, text: prefix + err.message };
+                return {
+                  isError: true,
+                  text: refusalText(err, err instanceof HubRefusal ? "" : "agent-hub could not run the panel: "),
+                };
               }
             },
           });
@@ -488,7 +508,7 @@ export function registerAgentTools(server) {
         job_ids: z.array(z.string().min(1)).optional().describe("Specific job IDs to target. Omit to target all running or unretrieved jobs."),
         action: z.enum(["wait", "status", "cancel"]).optional().describe('What to do: "wait" (default, long-poll until done), "status" (non-blocking summary), or "cancel" (stop running jobs).'),
         mode: z.enum(["any", "all"]).optional().describe('For action "wait": return as soon as "any" target finishes (default) or wait until "all" finish.'),
-        wait_sec: z.number().int().positive().max(3600).optional().describe(`Maximum seconds to wait before returning running status again (default ${waitSecDefault}s).`),
+        wait_sec: z.number().int().positive().max(MAX_TIMEOUT_SEC).optional().describe(`Maximum seconds to wait before returning running status again (default ${waitSecDefault}s). Waiting never stops the underlying job; poll again as needed.`),
       },
       annotations: { readOnlyHint: false },
     },
@@ -553,7 +573,7 @@ export function registerAgentTools(server) {
         label: z.string().optional(),
       }).strict(),
     ]);
-    const READ_ONLY_PIPELINE_ACTIONS = new Set(["preset_info", "status", "list", "lock_list", "billboard_context", "read_billboard"]);
+    const READ_ONLY_PIPELINE_ACTIONS = new Set(["preset_info", "preflight", "status", "list", "lock_list", "billboard_context", "read_billboard"]);
     server.registerTool(
       "pipeline",
       {
@@ -561,16 +581,17 @@ export function registerAgentTools(server) {
         description:
           "Manage operation presets (low/medium/high, unset by default) and the High single-branch DevOps pipeline under temporary/: " +
           "non-overlapping folder locks with TTL/heartbeat, worker reports, safe-git combined.diff gate, 4-family blind billboard " +
-          "(blocked until all 4 lock), Opus verdict reconciliation, and hard 2-cycle patch cap.",
+          "(blocked until all 4 lock), Opus verdict reconciliation, and hard 2-cycle patch cap. Worker counts are capacity (up to N); " +
+          "preflight checks configured routes before starting agents.",
         inputSchema: {
           action: z.enum([
-            "preset_info", "set_preset", "init", "status", "list",
+            "preset_info", "set_preset", "preflight", "init", "status", "list",
             "lock_acquire", "lock_heartbeat", "lock_release", "lock_list",
             "submit_report", "compile", "billboard_context", "submit_note",
             "read_billboard", "submit_verdict", "start_patch_cycle",
           ]).describe("Pipeline or preset action to run."),
           cwd: z.string().optional().describe("Absolute project root folder. Defaults to the hub's working folder."),
-          preset: z.enum([...PRESET_IDS, "none"]).optional().describe("Preset name for preset_info, set_preset, or init."),
+          preset: z.enum([...PRESET_IDS, "none"]).optional().describe("Preset name for preset_info, set_preset, preflight, or init."),
           worker: roleOverrideSchema.optional().describe('Preferred worker model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'),
           reader: roleOverrideSchema.optional().describe('Preferred reader model override for set_preset, or "default" to reset.'),
           auditor: roleOverrideSchema.optional().describe('Preferred auditor model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'),
@@ -581,6 +602,8 @@ export function registerAgentTools(server) {
           billboard_qwen: roleOverrideSchema.optional().describe('High Blind Billboard Qwen slot model override for set_preset, or "default" to reset.'),
           billboard_opus: roleOverrideSchema.optional().describe('High Blind Billboard Opus slot model override for set_preset, or "default" to reset.'),
           billboard_neon: roleOverrideSchema.optional().describe('High Blind Billboard Neon slot model override for set_preset, or "default" to reset.'),
+          test_writer: roleOverrideSchema.optional().describe('Preferred Test Writer model override for set_preset, or "default" to reset.'),
+          debloater: roleOverrideSchema.optional().describe('Preferred Debloater model override for set_preset, or "default" to reset.'),
           run_id: z.string().optional().describe("Run ID under temporary/ (e.g. run_01). Auto-assigned by init if omitted."),
           task_spec: z.string().optional().describe("Master task spec Markdown for init."),
           assignments: z.array(pipelineAssignment).optional().describe("Worker folder ownership assignments for init."),
@@ -671,6 +694,15 @@ export function registerAgentTools(server) {
                 resolvedPreset: saved.preset ? resolvePreset(saved.preset, overrides) : null,
                 guide: saved.preset ? formatPresetGuide(saved.preset, overrides) : null,
               };
+              break;
+            }
+            case "preflight": {
+              const saved = readSettings(stateDir);
+              const chosen = args.preset === "none" ? null : (args.preset ?? saved.preset ?? null);
+              payload = preflightPreset(config, chosen, presetOverridesFromSettings(saved), {
+                caller,
+                readOnly: inheritedReadOnly(),
+              });
               break;
             }
             case "init": {

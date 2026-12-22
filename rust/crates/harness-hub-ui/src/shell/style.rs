@@ -147,6 +147,7 @@ pub fn status_color(palette: &Palette, status: NodeStatus) -> Color32 {
         NodeStatus::Cancelled | NodeStatus::Stopped => palette.status_warn,
         NodeStatus::Idle => palette.status_idle,
         NodeStatus::Closed => palette.status_closed,
+        NodeStatus::Unknown => palette.fg_muted,
     }
 }
 
@@ -157,6 +158,9 @@ pub fn role_color(palette: &Palette, role: &str) -> Color32 {
         "planner" => palette.role_planner,
         "implementor" => palette.role_implementor,
         "auditor" => palette.role_auditor,
+        "test-writer" => palette.role_test_writer,
+        "debloater" => palette.role_debloater,
+        "process" => palette.role_process,
         _ => palette.fg_muted,
     }
 }

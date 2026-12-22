@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   chooseNativeUi, closeNativeUi, findNativeUi, launchNativeUi, nativeUiCandidates,
 } from "./native-ui.js";
+import { writeRuntimeMode } from "../runtime-mode.js";
 
 test("native window lookup uses the packaged path or the explicit override", () => {
   assert.deepEqual(
@@ -119,6 +120,80 @@ test("renderer choice respects the setting, environment and test runner", () => 
     chooseNativeUi({ ...options, renderer: "another", exists: () => true, env: {} }),
     "/hub/native/1.2.3/harness-hub-ui",
     "an unknown renderer falls back to auto",
+  );
+});
+
+test("saved runtime mode chooses browser or native window with explicit env overrides winning", (t) => {
+  const state = fs.mkdtempSync(join(os.tmpdir(), "hub-native-ui-mode-"));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true, maxRetries: 5 }));
+  const candidate = "/hub/native/1.2.3/harness-hub-ui";
+  const options = {
+    platform: "linux",
+    hubRoot: "/hub",
+    version: "1.2.3",
+    env: {},
+    stateDir: state,
+    exists: (path) => path === candidate,
+  };
+  writeRuntimeMode(state, "auto");
+  assert.equal(chooseNativeUi(options), candidate);
+  assert.equal(chooseNativeUi({ ...options, env: { AGENT_HUB_NATIVE: "1" } }), candidate);
+  assert.equal(chooseNativeUi({ ...options, renderer: "browser" }), undefined);
+  assert.equal(
+    chooseNativeUi({
+      ...options,
+      renderer: "browser",
+      env: { AGENT_HUB_NATIVE_UI: "/dev/override" },
+      exists: (path) => path === "/dev/override",
+    }),
+    "/dev/override",
+    "a usable explicit window override wins over the browser renderer preference in auto mode",
+  );
+
+  writeRuntimeMode(state, "js");
+  assert.equal(chooseNativeUi(options), undefined, "js forces the browser window");
+  assert.equal(chooseNativeUi({ ...options, renderer: "native" }), undefined);
+  assert.equal(findNativeUi({ ...options, mode: "js" }), undefined);
+  assert.equal(
+    chooseNativeUi({ ...options, env: { AGENT_HUB_STATE_DIR: state } }),
+    undefined,
+    "AGENT_HUB_STATE_DIR is consulted when no explicit mode or stateDir is given",
+  );
+  assert.equal(
+    chooseNativeUi({
+      ...options,
+      env: { AGENT_HUB_NATIVE_UI: "/dev/override" },
+      exists: (path) => path === "/dev/override",
+    }),
+    "/dev/override",
+    "an explicit window override wins over saved js",
+  );
+  assert.equal(
+    chooseNativeUi({
+      ...options,
+      env: { AGENT_HUB_NATIVE: "0", AGENT_HUB_NATIVE_UI: "/dev/override" },
+      exists: (path) => path === "/dev/override",
+    }),
+    undefined,
+    "AGENT_HUB_NATIVE=0 still forces the browser",
+  );
+
+  writeRuntimeMode(state, "rust");
+  assert.equal(chooseNativeUi({ ...options, renderer: "browser" }), candidate, "rust overrides browser config");
+  assert.equal(chooseNativeUi({ ...options, renderer: "browser", exists: () => false }), undefined);
+  assert.equal(
+    chooseNativeUi({ ...options, renderer: "browser", env: { AGENT_HUB_NATIVE: "0" } }),
+    undefined,
+  );
+  assert.equal(chooseNativeUi({ ...options, mode: "js" }), undefined, "explicit mode option wins over saved mode");
+  assert.equal(
+    chooseNativeUi({
+      ...options,
+      renderer: "browser",
+      mode: "rust",
+      exists: (path) => path === candidate,
+    }),
+    candidate,
   );
 });
 

@@ -6,6 +6,7 @@
 //   started  when the call started; panels set it per member, with finished/failed when done
 //   pid      process id of the helper (its tree root), for tests and diagnostics
 // Runners fill it in by passing every parsed output event through noteEvent().
+import { createToolCounter } from "./metrics/tool-counter.js";
 
 // AGENT_HUB_PROGRESS_MS shortens the interval (the smoke test uses it); never below 250 ms.
 const wantedEvery = Number(process.env.AGENT_HUB_PROGRESS_MS);
@@ -67,6 +68,7 @@ export function agentStatus(name, activity, { cli = true, now = Date.now() } = {
   const parts = [];
   if (activity.started) parts.push(`${seconds(now - activity.started)}s so far`);
   if (activity.doing) parts.push(activity.doing);
+  if (Number.isFinite(activity.deadline)) parts.push(`${seconds(Math.max(0, activity.deadline - now))}s remaining`);
   if (cli) parts.push(outputAge(activity, now));
   return `${name} is working${parts.length ? ": " + parts.join(", ") : ""}.`;
 }
@@ -78,7 +80,8 @@ export function panelStatus(activity, now = Date.now()) {
   const failed = done.filter(([, a]) => a.failed).length;
   const waiting = members.filter(([, a]) => !a.finished).map(([name, a]) => {
     if (!a.started) return `${name} (queued)`;
-    return `${name} (${[a.doing, outputAge(a, now)].filter(Boolean).join(", ")})`;
+    const remaining = Number.isFinite(a.deadline) ? `${seconds(Math.max(0, a.deadline - now))}s remaining` : undefined;
+    return `${name} (${[a.doing, remaining, outputAge(a, now)].filter(Boolean).join(", ")})`;
   });
   return `Panel: ${done.length} of ${members.length} done${failed ? ` (${failed} failed)` : ""}.` +
     (waiting.length ? ` Waiting on ${waiting.join(", ")}.` : "");
@@ -88,6 +91,10 @@ export function panelStatus(activity, now = Date.now()) {
 export function noteEvent(activity, kind, event) {
   if (!activity) return;
   activity.last = Date.now();
+  try {
+    if (!activity.toolCounter) activity.toolCounter = createToolCounter();
+    activity.toolCounter.observe(kind, event);
+  } catch { /* statistics must never break a call */ }
   if (activity.live && typeof activity.live.event === "function") {
     try { activity.live.event(kind, event); } catch { /* the live view must never break a call */ }
   }

@@ -9,6 +9,13 @@ export const TREE_GAP = 84;
 export const PADDING = 48;
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 2.0;
+/** Automatic fit may zoom out further than manual zoom for large process lanes. */
+export const FIT_MIN_SCALE = 0.04;
+export const PROCESS_LANE = "processes";
+export const PROCESS_LANE_DEFAULT_WIDTH = NODE_W * 4 + COL_GAP * 3;
+export const PROCESS_LANE_MAX_WIDTH = NODE_W * 6 + COL_GAP * 5;
+export const PROCESS_LANE_STATE_W = NODE_W * 2 + COL_GAP;
+export const PROCESS_LANE_STATE_H = 96;
 
 const CORNER_R = 8;
 const BAR_OFFSET = 28;
@@ -273,6 +280,7 @@ function arrowFromPoints(points) {
 export function computeEdges(trees, positions) {
   const edges = [];
   for (const tree of trees) {
+    if (tree?.lane === PROCESS_LANE) continue;
     const { byId, children } = buildChildrenMap(tree.nodes);
     for (const [parentId, childIds] of children.entries()) {
       const parentRect = positions.get(parentId);
@@ -342,16 +350,106 @@ export function splitRows(ids) {
 }
 
 /**
+ * Lay out the flat AI process lane below the session trees. Cards wrap into rows using their
+ * measured sizes (defaulting to NODE_W/NODE_H in pure Node tests). Manually placed cards keep
+ * their pinned position. An empty lane returns the placeholder rectangle for its state card.
+ */
+export function layoutProcessLane(nodes, {
+  x = PADDING,
+  y = PADDING,
+  maxWidth = PROCESS_LANE_DEFAULT_WIDTH,
+  placed = null,
+  sizes = null,
+} = {}) {
+  const baseX = Number.isFinite(x) ? x : PADDING;
+  const baseY = Number.isFinite(y) ? y : PADDING;
+  const limit = Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : PROCESS_LANE_DEFAULT_WIDTH;
+  const positions = new Map();
+  const valid = [];
+  const seen = new Set();
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || typeof node.id !== "string" || !node.id || seen.has(node.id)) continue;
+    seen.add(node.id);
+    valid.push(node.id);
+  }
+  if (valid.length === 0) {
+    const w = Math.min(limit, PROCESS_LANE_STATE_W);
+    const h = PROCESS_LANE_STATE_H;
+    return {
+      positions,
+      rows: [],
+      rowCount: 0,
+      bounds: { x: baseX, y: baseY, w, h, minX: baseX, minY: baseY, maxX: baseX + w, maxY: baseY + h },
+    };
+  }
+
+  const wrapped = [];
+  let current = [];
+  let currentWidth = 0;
+  for (const id of valid) {
+    const own = getSize(sizes, id);
+    if (current.length > 0 && currentWidth + COL_GAP + own.w > limit) {
+      wrapped.push(current);
+      current = [];
+      currentWidth = 0;
+    }
+    current.push({ id, w: own.w, h: own.h });
+    currentWidth += (current.length > 1 ? COL_GAP : 0) + own.w;
+  }
+  if (current.length > 0) wrapped.push(current);
+
+  const rows = [];
+  let rowTop = baseY;
+  let maxRight = baseX;
+  for (const items of wrapped) {
+    let colX = baseX;
+    let rowHeight = 0;
+    const rowIds = [];
+    for (const item of items) {
+      const userPos = lookup(placed, item.id);
+      const isPlaced = Number.isFinite(userPos?.x) && Number.isFinite(userPos?.y);
+      positions.set(item.id, {
+        x: isPlaced ? userPos.x : Math.round(colX),
+        y: isPlaced ? userPos.y : Math.round(rowTop),
+        w: item.w,
+        h: item.h,
+      });
+      rowIds.push(item.id);
+      colX += item.w + COL_GAP;
+      if (item.h > rowHeight) rowHeight = item.h;
+    }
+    maxRight = Math.max(maxRight, colX - COL_GAP);
+    rows.push(rowIds);
+    rowTop += rowHeight + ROW_GAP;
+  }
+  const w = Math.max(0, maxRight - baseX);
+  const h = Math.max(0, rowTop - ROW_GAP - baseY);
+  return {
+    positions,
+    rows,
+    rowCount: rows.length,
+    bounds: { x: baseX, y: baseY, w, h, minX: baseX, minY: baseY, maxX: baseX + w, maxY: baseY + h },
+  };
+}
+
+/**
  * Layout multiple trees side by side, keeping user-placed nodes where the user put them.
  * `anchors` (root id to the x of its centre, from the last layout) keeps every architect in place
  * while its tree grows; a tree only moves right when its neighbour needs the room.
  */
-export function computeLayout(trees, placed = null, sizes = null, anchors = null) {
+export function computeLayout(trees, placed = null, sizes = null, anchors = null, options = {}) {
   const positions = new Map();
   const nextAnchors = new Map();
   let cursorX = null;
+  const sourceTrees = Array.isArray(trees) ? trees : [];
+  const sessionTrees = [];
+  const laneTrees = [];
+  for (const tree of sourceTrees) {
+    if (tree?.lane === PROCESS_LANE) laneTrees.push(tree);
+    else sessionTrees.push(tree);
+  }
 
-  for (const tree of trees) {
+  for (const tree of sessionTrees) {
     const nodes = Array.isArray(tree.nodes) ? tree.nodes : [];
     if (nodes.length === 0) continue;
     const { byId, children } = buildChildrenMap(nodes);
@@ -438,9 +536,47 @@ export function computeLayout(trees, placed = null, sizes = null, anchors = null
     cursorX += TREE_GAP - COL_GAP;
   }
 
-  const edges = computeEdges(trees, positions);
+  const sessionBounds = computeBounds(positions);
+  const hasSessionNodes = positions.size > 0;
+  const lanes = {};
+  let laneTop = hasSessionNodes ? sessionBounds.maxY + TREE_GAP : PADDING;
+  const laneLeft = hasSessionNodes ? sessionBounds.minX : PADDING;
+  const requestedLaneWidth = Number.isFinite(options?.laneWidth) && options.laneWidth > 0
+    ? options.laneWidth
+    : PROCESS_LANE_DEFAULT_WIDTH;
+  const laneMaxWidth = Math.min(requestedLaneWidth, PROCESS_LANE_MAX_WIDTH);
+  for (const tree of laneTrees) {
+    const laneNodes = Array.isArray(tree.nodes) ? tree.nodes : [];
+    const laidLane = layoutProcessLane(laneNodes, {
+      x: laneLeft,
+      y: laneTop,
+      maxWidth: laneMaxWidth,
+      placed,
+      sizes,
+    });
+    for (const [id, rect] of laidLane.positions) positions.set(id, rect);
+    const empty = laidLane.positions.size === 0;
+    lanes[PROCESS_LANE] = {
+      key: typeof tree.key === "string" ? tree.key : "lane:processes",
+      lane: PROCESS_LANE,
+      state: typeof tree.state === "string" && tree.state ? tree.state : (empty ? "empty" : "ready"),
+      refreshing: Boolean(tree.refreshing),
+      x: laidLane.bounds.x,
+      y: laidLane.bounds.y,
+      w: laidLane.bounds.w,
+      h: laidLane.bounds.h,
+      rows: laidLane.rowCount,
+      count: laidLane.positions.size,
+      empty,
+    };
+    laneTop = laidLane.bounds.maxY + TREE_GAP;
+  }
+
+  const edges = computeEdges(sourceTrees, positions);
+  // Bounds stay node-only so an empty lane state card never shifts session-tree geometry.
+  // The canvas unions the empty-lane state rect into its fit/minimap display bounds.
   const bounds = computeBounds(positions);
-  return { positions, edges, bounds, anchors: nextAnchors };
+  return { positions, edges, bounds, anchors: nextAnchors, lanes, sessionBounds };
 }
 
 export function clampScale(scale) {
@@ -448,7 +584,7 @@ export function clampScale(scale) {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 }
 
-export function computeFitTransform(bounds, viewW, viewH, { padding = 48, maxScale = 1.0 } = {}) {
+export function computeFitTransform(bounds, viewW, viewH, { padding = 48, maxScale = 1.0, minScale = MIN_SCALE } = {}) {
   const safeW = Math.max(1, Number.isFinite(viewW) ? viewW : 800);
   const safeH = Math.max(1, Number.isFinite(viewH) ? viewH : 600);
   if (!bounds || bounds.w <= 0 || bounds.h <= 0) {
@@ -457,7 +593,9 @@ export function computeFitTransform(bounds, viewW, viewH, { padding = 48, maxSca
   const availW = Math.max(1, safeW - padding * 2);
   const availH = Math.max(1, safeH - padding * 2);
   const rawScale = Math.min(availW / bounds.w, availH / bounds.h, maxScale);
-  const scale = clampScale(rawScale);
+  const lower = Number.isFinite(minScale) ? Math.min(MAX_SCALE, Math.max(0.02, minScale)) : MIN_SCALE;
+  const upper = Number.isFinite(maxScale) ? Math.min(MAX_SCALE, Math.max(lower, maxScale)) : 1.0;
+  const scale = Math.min(upper, Math.max(lower, rawScale));
   const x = (safeW - bounds.w * scale) / 2 - bounds.x * scale;
   const y = (safeH - bounds.h * scale) / 2 - bounds.y * scale;
   return { x, y, scale };

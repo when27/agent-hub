@@ -2,19 +2,26 @@
 import { CanvasController, createIcon } from "./canvas.js";
 import { InspectorController } from "./inspector.js";
 import {
+  CANVAS_SOURCES,
+  CANVAS_SOURCE_CHOICES,
   OPERATION_PRESETS,
   applyMessage,
+  canvasSourceSet,
   collectCanvasStats,
+  countProcessSources,
   countRunningHelpers,
+  createSettingsSaveQueue,
   createState,
-  filterTreesWithCollapse,
-  getVisibleTrees,
+  getCanvasTrees,
   harnessLabel,
   listChats,
   matchesNodeFilter,
   mergeSettings,
+  nextCanvasSources,
   normalizeRoleOverride,
+  pipelineSettingsUpdates,
   pipelineRunKey,
+  processesStateMessage,
   ROLE_OVERRIDE_SETTINGS,
 } from "./model.js";
 import { loadChangelogView, renderPresetsView, renderSettingsView, tickLockCountdowns } from "./views.js";
@@ -36,6 +43,8 @@ const ROLE_OVERRIDE_ERROR_LABELS = {
   presetArchitect: "architect",
   presetOrchestrator: "orchestrator",
   presetCompiler: "compiler / gate",
+  presetTestWriter: "test writer",
+  presetDebloater: "debloater",
   presetBillboardGlm: "billboard GLM slot",
   presetBillboardQwen: "billboard Qwen slot",
   presetBillboardOpus: "billboard Opus slot",
@@ -55,10 +64,13 @@ let lastBounds = null;
 let renderQueued = false;
 let syncing = false; // between "hello" and "synced" the page knows only part of the chats
 let drawnChats = "";
+let drawnProcesses = null;
+let drawnProcessesState = "";
 let drawnPresets = "";
 let canvasQuery = "";
 let canvasFilterPill = "all";
 let canvasMatches = [];
+let afterSourceChange = null; // runs once, when the canvas has drawn the newly chosen kinds
 let pipelineFetchInFlight = false;
 let modelsFetchInFlight = false;
 let modelsRefreshQueued = false;
@@ -70,8 +82,6 @@ let updateCheckInFlight = false;
 let updateBusy = false;
 let restartBusy = false;
 let updateActionError = "";
-const pendingSaves = new Map();
-const settingEpochs = new Map();
 const deferredBlurSelects = new WeakSet();
 
 const dom = {
@@ -85,6 +95,12 @@ const dom = {
   navSettings: document.getElementById("nav-settings"),
   sidebarChats: document.getElementById("sidebar-chats"),
   openHarnesses: document.getElementById("open-harnesses"),
+  aiProcesses: document.getElementById("ai-processes"),
+  aiProcessesCount: document.getElementById("ai-processes-count"),
+  aiProcessesNote: document.getElementById("ai-processes-note"),
+  aiProcessesLegend: document.getElementById("ai-processes-legend"),
+  aiProcessesCounts: Array.from(document.querySelectorAll(".ai-processes-legend-count")),
+  aiProcessesLocate: document.getElementById("ai-processes-locate"),
   sidebarVersion: document.getElementById("sidebar-version"),
   sidebarUpdateBtn: document.getElementById("sidebar-update-btn"),
   topbarTitle: document.getElementById("topbar-title"),
@@ -109,6 +125,9 @@ const dom = {
   canvasSearch: document.getElementById("canvas-search"),
   canvasSearchClear: document.getElementById("canvas-search-clear"),
   canvasRoleFilters: Array.from(document.querySelectorAll(".filter-pill[data-role-filter]")),
+  canvasSourceButtons: Array.from(document.querySelectorAll("#canvas-source-tabs [data-source-tab]")),
+  canvasSourceBoxes: Array.from(document.querySelectorAll("#canvas-source-tabs [data-source-box]")),
+  canvasSourceCounts: Array.from(document.querySelectorAll("#canvas-source-tabs [data-source-count]")),
   canvasMatchCount: document.getElementById("canvas-match-count"),
   hudStats: document.getElementById("hud-stats"),
   hudPreset: document.getElementById("hud-preset"),
@@ -137,6 +156,52 @@ dom.emptyIcon.appendChild(createIcon("empty"));
 dom.canvasSearchClear.appendChild(createIcon("close"));
 dom.inspectorCloseBtn.appendChild(createIcon("close"));
 dom.shortcutsCloseBtn.appendChild(createIcon("close"));
+
+/** Keep local values for keys with a pending save; an older server snapshot must not undo them. */
+function snapshotPendingSettings() {
+  const saved = new Map();
+  for (const key of Object.keys(state.settings)) {
+    if (saveQueue.isPending(key)) saved.set(key, state.settings[key]);
+  }
+  return saved;
+}
+
+function applySavedSettings(values, meta) {
+  Object.assign(state.settings, values);
+  if (
+    meta.latest
+    && meta.data
+    && typeof meta.data.settings === "object"
+    && meta.data.settings !== null
+    && !Array.isArray(meta.data.settings)
+  ) {
+    mergeSettings(state.settings, meta.data.settings);
+  }
+  scheduleRender();
+  if (activeView === "settings") renderSettingsIfActive(true);
+  if (activeView === "presets") renderPresetsIfNeeded(true);
+}
+
+/**
+ * Settings writes are serialized by one queue so the server receives them in the order the user
+ * made them. The page sends no X-Hub-Write number: the server reserves "<window>-<write>" for the
+ * native window and always applies unnumbered page writes.
+ */
+const saveQueue = createSettingsSaveQueue({
+  send: async (body) => {
+    const res = await fetch("/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  },
+  onApply: applySavedSettings,
+  onReject: (message) => {
+    dom.liveRegion.textContent = message;
+  },
+});
 
 const inspector = new InspectorController({
   panelEl: dom.inspectorEl,
@@ -170,6 +235,7 @@ const canvas = new CanvasController({
   edgesSvg: document.getElementById("canvas-edges"),
   nodesEl: document.getElementById("canvas-nodes"),
   emptyEl: document.getElementById("canvas-empty"),
+  filterBar: document.getElementById("canvas-filter-bar"),
   minimapEl: document.getElementById("minimap"),
   minimapSvg: document.getElementById("minimap-svg"),
   zoomLabel: dom.zoomLabel,
@@ -321,6 +387,7 @@ async function restartHarnessHub() {
     return message;
   };
   try {
+    await saveQueue.drain();
     const res = await fetch("/restart", { method: "POST" });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -360,6 +427,7 @@ async function runUpdateAndRestart() {
     return message;
   };
   try {
+    await saveQueue.drain();
     const res = await fetch("/update", { method: "POST" });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -430,20 +498,19 @@ async function refreshPipeline() {
   if (pipelineFetchInFlight) return;
   pipelineFetchInFlight = true;
   const presetKeys = ["preset", ...ROLE_OVERRIDE_SETTINGS];
-  const startEpochs = new Map(presetKeys.map((key) => [key, settingEpochs.get(key) ?? 0]));
+  const startRevisions = new Map(presetKeys.map((key) => [key, saveQueue.revisionFor(key)]));
+  const pendingAtStart = new Set(presetKeys.filter((key) => saveQueue.isPending(key)));
   try {
     const res = await fetch("/pipeline", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const record = data && typeof data === "object" && !Array.isArray(data) ? data : null;
     const runs = Array.isArray(data) ? data : (Array.isArray(record?.runs) ? record.runs : []);
-    const settingUpdates = {};
-    for (const key of presetKeys) {
-      const unchanged = (settingEpochs.get(key) ?? 0) === startEpochs.get(key);
-      if (record && Object.hasOwn(record, key) && unchanged && (pendingSaves.get(key) ?? 0) === 0) {
-        settingUpdates[key] = record[key];
-      }
-    }
+    const settingUpdates = pipelineSettingsUpdates(record, presetKeys, startRevisions, {
+      revisionFor: saveQueue.revisionFor,
+      isPending: saveQueue.isPending,
+      pendingAtStart,
+    });
     if (Object.keys(settingUpdates).length > 0) mergeSettings(state.settings, settingUpdates);
     applyMessage(state, { type: "pipeline", runs });
     // Only the initial selection follows the server; a run the user picked stays selected.
@@ -616,7 +683,11 @@ function renderSidebarChats() {
     btn.addEventListener("click", () => {
       activeChatKey = chat.key;
       setView("canvas");
-      canvas.centerOnTree(chat.key);
+      if (!canvasSourceSet(state.settings.canvasSources).has("mcp")) {
+        void changeCanvasSources(nextCanvasSources(state.settings.canvasSources, "mcp", true), () => canvas.centerOnTree(chat.key));
+      } else {
+        canvas.centerOnTree(chat.key);
+      }
       renderSidebarChats();
     });
     dom.sidebarChats.appendChild(btn);
@@ -647,6 +718,53 @@ function renderOpenHarnesses() {
     }
   }
   dom.openHarnesses.appendChild(list);
+}
+
+function renderAiProcesses(processCounts = countProcessSources(state.processes)) {
+  if (drawnProcessesState === state.processesState && drawnProcesses === state.processes) return;
+  drawnProcessesState = state.processesState;
+  drawnProcesses = state.processes;
+  dom.aiProcesses.dataset.state = state.processesState;
+  const processes = Array.isArray(state.processes) ? state.processes : [];
+  const counts = processCounts;
+  const total = processes.length;
+  const rowsExpected = state.processesState === "loading" || state.processesState === "ready";
+  const showCount = rowsExpected && total > 0;
+  dom.aiProcessesCount.textContent = showCount ? String(total) : "";
+  dom.aiProcessesCount.classList.toggle("hidden", !showCount);
+  dom.aiProcessesCount.title = showCount
+    ? `${total} AI ${total === 1 ? "process" : "processes"} detected`
+    : "";
+
+  const noteText = processesStateMessage(state.processesState, total)
+    || (state.processesState === "loading" ? "Refreshing process list…" : "");
+  dom.aiProcessesNote.textContent = noteText;
+  dom.aiProcessesNote.classList.toggle("hidden", !noteText);
+  dom.aiProcessesNote.classList.toggle("is-loading", state.processesState === "loading");
+  dom.aiProcessesLegend.classList.toggle("hidden", !showCount);
+  for (const el of dom.aiProcessesCounts) {
+    const value = counts[el.dataset.source] ?? 0;
+    el.textContent = String(value);
+    const item = el.closest(".ai-processes-legend-item");
+    if (item) item.classList.toggle("is-zero", value === 0);
+  }
+}
+
+function renderCanvasSourceTabs(counts) {
+  const active = canvasSourceSet(state.settings.canvasSources);
+  const allOn = active.size === CANVAS_SOURCES.length;
+  for (const btn of dom.canvasSourceButtons) {
+    const source = btn.dataset.sourceTab || "";
+    const on = source === "all" ? allOn : active.has(source);
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  for (const box of dom.canvasSourceBoxes) {
+    box.checked = active.has(box.dataset.sourceBox || "");
+  }
+  for (const el of dom.canvasSourceCounts) {
+    el.textContent = String(counts[el.dataset.sourceCount] ?? 0);
+  }
 }
 
 function currentFilterOptions() {
@@ -782,13 +900,19 @@ function flushRender() {
     dom.sidebarVersion.textContent = `v${state.hello.version}`;
   }
 
-  const trees = filterTreesWithCollapse(getVisibleTrees(state, state.settings.show), collapsedIds);
+  const trees = getCanvasTrees(state, state.settings.show, collapsedIds);
   const filtered = isCanvasFilterActive();
   let total = 0;
   for (const tree of trees) total += tree.nodes.length;
   canvasMatches = collectMatchingNodeIds(trees);
   canvas.update(trees);
   canvas.setFilterMatch(filtered ? new Set(canvasMatches) : null);
+  if (afterSourceChange) {
+    const run = afterSourceChange;
+    afterSourceChange = null;
+    if (inspector.nodeId && !trees.some((tree) => tree.nodes.some((node) => node.id === inspector.nodeId))) inspector.close();
+    run();
+  }
   updateCanvasFilterUi(total, canvasMatches.length);
   dom.hudStats.textContent = formatHudStats(collectCanvasStats(trees));
   updatePresetUi();
@@ -796,6 +920,9 @@ function flushRender() {
   updateFollowButton(canvas.isFollowing());
   renderSidebarChats();
   renderOpenHarnesses();
+  const processCounts = countProcessSources(state.processes);
+  renderCanvasSourceTabs(processCounts);
+  renderAiProcesses(processCounts);
   inspector.render(state);
   if (!inspector.nodeId) canvas.setSelected(null); // what it showed is gone
   if (activeView === "presets") renderPresetsIfNeeded();
@@ -816,39 +943,8 @@ async function saveSetting(key, value) {
     }
     nextValue = normalized;
   }
-  const saveEpoch = (settingEpochs.get(key) ?? 0) + 1;
-  settingEpochs.set(key, saveEpoch);
-  pendingSaves.set(key, (pendingSaves.get(key) ?? 0) + 1);
-  try {
-    const res = await fetch("/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [key]: nextValue }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = typeof data?.error === "string" ? data.error : `Could not save setting (HTTP ${res.status}).`;
-      dom.liveRegion.textContent = msg;
-      return msg;
-    }
-    if ((settingEpochs.get(key) ?? 0) !== saveEpoch) return null;
-    state.settings[key] = nextValue;
-    if (data && typeof data.settings === "object" && data.settings !== null && !Array.isArray(data.settings)) {
-      mergeSettings(state.settings, data.settings);
-    }
-    scheduleRender();
-    if (activeView === "settings") renderSettingsIfActive(true);
-    if (activeView === "presets") renderPresetsIfNeeded(true);
-    return null;
-  } catch {
-    const msg = "Could not reach Harness Hub to save setting.";
-    dom.liveRegion.textContent = msg;
-    return msg;
-  } finally {
-    const remaining = (pendingSaves.get(key) ?? 1) - 1;
-    if (remaining > 0) pendingSaves.set(key, remaining);
-    else pendingSaves.delete(key);
-  }
+  const result = await saveQueue.save({ [key]: nextValue });
+  return result.error;
 }
 
 async function saveSettingsBatch(patch) {
@@ -864,47 +960,8 @@ async function saveSettingsBatch(patch) {
   }
   const keys = Object.keys(body);
   if (keys.length === 0) return null;
-
-  const epochs = new Map();
-  for (const key of keys) {
-    const saveEpoch = (settingEpochs.get(key) ?? 0) + 1;
-    settingEpochs.set(key, saveEpoch);
-    epochs.set(key, saveEpoch);
-    pendingSaves.set(key, (pendingSaves.get(key) ?? 0) + 1);
-  }
-  try {
-    const res = await fetch("/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = typeof data?.error === "string" ? data.error : `Could not save settings (HTTP ${res.status}).`;
-      dom.liveRegion.textContent = msg;
-      return msg;
-    }
-    for (const key of keys) {
-      if ((settingEpochs.get(key) ?? 0) === epochs.get(key)) state.settings[key] = body[key];
-    }
-    if (data && typeof data.settings === "object" && data.settings !== null && !Array.isArray(data.settings)) {
-      mergeSettings(state.settings, data.settings);
-    }
-    scheduleRender();
-    if (activeView === "settings") renderSettingsIfActive(true);
-    if (activeView === "presets") renderPresetsIfNeeded(true);
-    return null;
-  } catch {
-    const msg = "Could not reach Harness Hub to save setting.";
-    dom.liveRegion.textContent = msg;
-    return msg;
-  } finally {
-    for (const key of keys) {
-      const remaining = (pendingSaves.get(key) ?? 1) - 1;
-      if (remaining > 0) pendingSaves.set(key, remaining);
-      else pendingSaves.delete(key);
-    }
-  }
+  const result = await saveQueue.save(body, { errorPrefix: "Could not save settings" });
+  return result.error;
 }
 
 async function setShowMode(mode) {
@@ -913,6 +970,16 @@ async function setShowMode(mode) {
   state.settings.show = mode;
   scheduleRender();
   const err = await saveSetting("show", mode);
+  if (err) dom.liveRegion.textContent = err;
+}
+
+async function changeCanvasSources(next, afterDraw = () => canvas.fit()) {
+  if (!CANVAS_SOURCE_CHOICES.includes(next)) return;
+  if (state.settings.canvasSources === next) return;
+  state.settings.canvasSources = next;
+  afterSourceChange = afterDraw;
+  scheduleRender();
+  const err = await saveSetting("canvasSources", next);
   if (err) dom.liveRegion.textContent = err;
 }
 
@@ -967,10 +1034,17 @@ function closeWindow() {
 }
 
 function handleMessage(msg) {
+  const pendingBefore = msg && (msg.type === "hello" || msg.type === "settings")
+    ? snapshotPendingSettings()
+    : null;
   const result = applyMessage(state, msg);
   if (result.kind === "close") {
     closeWindow();
     return;
+  }
+  // An older server snapshot must not undo a local choice that is still on its way to the server.
+  if (pendingBefore) {
+    for (const [key, value] of pendingBefore) state.settings[key] = value;
   }
   // Until everything has arrived again, the old picture stays: drawing half of it would close the
   // inspector and move the trees.
@@ -1064,6 +1138,16 @@ dom.sidebarUpdateBtn.addEventListener("click", () => {
   void runUpdateAndRestart();
 });
 dom.clearBtn.addEventListener("click", clearFinished);
+dom.aiProcessesLocate.addEventListener("click", () => {
+  if (activeView !== "canvas") setView("canvas");
+  const focusLane = () => { if (!canvas.focusProcessLane()) canvas.fit(); };
+  const shown = canvasSourceSet(state.settings.canvasSources);
+  if (state.processes.length > 0 && !state.processes.some((process) => shown.has(process.source))) {
+    void changeCanvasSources("all", focusLane);
+  } else {
+    focusLane();
+  }
+});
 dom.arrangeBtn.addEventListener("click", () => canvas.autoArrange());
 dom.fitBtn.addEventListener("click", () => canvas.fit());
 dom.zoomInBtn.addEventListener("click", () => canvas.zoomBy(1.15));
@@ -1089,7 +1173,7 @@ dom.canvasSearch.addEventListener("input", () => {
 dom.canvasSearch.addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
   e.preventDefault();
-  const trees = filterTreesWithCollapse(getVisibleTrees(state, state.settings.show), collapsedIds);
+  const trees = getCanvasTrees(state, state.settings.show, collapsedIds);
   const matches = collectMatchingNodeIds(trees);
   if (matches.length === 0) return;
   const firstId = matches[0];
@@ -1103,6 +1187,28 @@ for (const pill of dom.canvasRoleFilters) {
   pill.addEventListener("click", () => {
     canvasFilterPill = pill.dataset.roleFilter || "all";
     scheduleRender();
+  });
+}
+for (const btn of dom.canvasSourceButtons) {
+  btn.addEventListener("click", (e) => {
+    const source = btn.dataset.sourceTab || "";
+    if (source === "all") {
+      void changeCanvasSources("all");
+      return;
+    }
+    const add = e.ctrlKey || e.metaKey || e.shiftKey;
+    void changeCanvasSources(nextCanvasSources(state.settings.canvasSources, source, add));
+  });
+}
+for (const box of dom.canvasSourceBoxes) {
+  box.addEventListener("change", () => {
+    const source = box.dataset.sourceBox || "";
+    const next = nextCanvasSources(state.settings.canvasSources, source, true);
+    if (next === state.settings.canvasSources) {
+      box.checked = canvasSourceSet(state.settings.canvasSources).has(source);
+      return;
+    }
+    void changeCanvasSources(next);
   });
 }
 

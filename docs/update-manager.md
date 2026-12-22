@@ -31,13 +31,98 @@ Use `--projects "/absolute/path/to/projects"` to set the projects directory, esp
 | `uninstall` | Remove managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. Use `npm unlink -g agent-hub` separately if you linked the CLI. |
 | `clients` / `clients install <ids>` | List agent CLIs and whether their command was found. Install chosen clients with winget or the vendor script. Not recorded in the update journal. |
 | `notifications on` / `notifications off` | Opt in or out of daily checks at full MCP server startup. Notification delivery depends on the OS and desktop session. No automatic installation. |
-| `gui` | Open the local manager. |
+| `variant auto\|js\|rust` | Save the [runtime variant](#runtime-variant) for new hub processes. Use `--dry-run` to preview or `--json` for the event list. |
+| `terminal [--projects DIR]` | Open an external terminal window in an existing folder, or in the Agent Hub app folder when `--projects` is omitted. See [Open terminal](#open-terminal). |
+| `app install` / `app remove` | Add or remove the [manager app](#manager-app) for the Start menu and taskbar (Windows). |
+| `autolaunch on` / `autolaunch off` | [Open the manager when an agent app starts](#open-with-your-agent-apps). Off by default. |
+| `status [--json]` | Report hub runtime, agent availability, active MCP servers, Harness Hub window, Manager GUI presence and in-flight helper slots without changing anything. See [Status commands](#status-commands). |
+| `gui` | Open the local manager: the [manager app](#manager-app) when it is installed, otherwise a browser page. `gui --browser` always uses the browser. |
+| `gui status [--json]` | Report only Manager GUI presence, from its heartbeat records. See [Status commands](#status-commands). |
 
 Use `--dry-run` for a preview and `--json` for machine-readable reports. A source update preview reports the remote revision and plans against **currently installed** manifests. It does not execute remote code.
 
 Use `install --harness codex` for a first installation limited to Codex. Later updates remember that selection. An explicit `uninstall --harness codex` also keeps Codex out of future updates. Run `install` without a filter to return to all detected clients. Use `--component skills` for instructions and lifecycle hooks alone. The existing `npm run setup:skills`, `setup:gemini` and `setup:embeddings` scripts call the same components.
 
 The manager checks versions against the lockfile. `--force-deps` rebuilds packages in a staging directory with `npm ci --ignore-scripts`. Close clients that hold native libraries open before swapping packages on Windows. The optional `--embeddings` flag installs the pinned MiniLM files and verifies SHA-256 digests. Existing models are checked on subsequent runs. Gemini setup creates the local template only on explicit request. The manager never asks for an API key.
+
+## Runtime variant
+
+The manager's **Runtime variant** section chooses how new hub processes open the Harness Hub window and search project files:
+
+- **Auto** uses the native Rust components when they are available and falls back to JavaScript and the browser otherwise.
+- **JavaScript** uses the browser window and JavaScript search.
+- **Rust** requests the native window and native search; missing, unusable or unsupported components fall back to the browser or JavaScript independently.
+
+The section shows the current requested variant, the effective window and search state, and which native component is unavailable or why an environment override or fallback applied. Use **Save runtime variant** or run `agent-hub variant auto|js|rust` (also works with `--dry-run` and `--json`). Invalid values are refused before anything is written. The choice is saved in `local/runtime-mode.json` under the state directory (`AGENT_HUB_STATE_DIR` when set). Restart open agent apps and the Harness Hub window after changing it. `AGENT_HUB_NATIVE=0` always forces JavaScript and the browser; explicit `AGENT_HUB_NATIVE_SEARCH` or `AGENT_HUB_NATIVE_UI` paths override that component. See [Runtime variant](configuration.md#runtime-variant) for the full precedence.
+
+## Open terminal
+
+The manager's **Open terminal** section opens a separate terminal window in an existing folder. Leave the folder field empty to use the Agent Hub app folder, or enter another directory. The command-line form is `agent-hub terminal [--projects DIR]`; `--dry-run` validates and plans without starting a window, and `--json` returns the events.
+
+Agent Hub only starts an allowlisted terminal program, detached, with the validated folder as its working directory: the trusted system Windows PowerShell (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoExit`) on Windows, Terminal.app via `open -a Terminal` on macOS, and the first available of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xfce4-terminal` or `xterm` on Linux (looked up only on absolute `PATH` entries). The folder must exist and be a directory, with a path of at most 1000 characters. There is no command input, shell, PTY or history: Agent Hub opens the terminal and does not run commands in it. A missing folder or unsupported system gives a friendly error.
+
+## Manager app
+
+On Windows the manager can be an app of its own. Choose **Add to Start menu** in the manager, or run
+`agent-hub app install`. Then open **Agent Hub Manager** from the Start menu, right-click its taskbar button and
+choose **Pin to taskbar**. Starting it again brings the open window to the front.
+
+The app is a copy of the native window program at `~/.agent-hub/bin/Agent Hub Manager.exe`, with
+`Agent Hub Manager.json` beside it naming the Node.js and the Agent Hub folder it uses. The path never changes, so a
+pin keeps working; updates and repairs renew the copy. With several Agent Hub folders on one computer, the app belongs
+to the one that added it last, and the others open the browser page. It needs the installed [native bundle](#native-bundles). The
+window starts `updater.js gui --app` in the background and closes it again when you close the window; an action that is
+already running finishes first. A program started by hand from a pin has the same rights as you do and nothing more.
+
+`agent-hub app remove` and a full `uninstall` delete the program, its settings file and the Start menu entry. Unpin
+it from the taskbar yourself.
+
+## Open with your agent apps
+
+Turn on **Open this manager when an agent app starts** in the manager, or run `agent-hub autolaunch on`. Every
+registered agent app starts the hub's MCP server, and that server opens the manager. Nothing runs in the background to
+watch for apps.
+
+The manager opens once per start of Claude, Codex, DeepSeek or Antigravity: further chats of a running app do not open
+it again, even after you closed it. It stays closed when a manager is already open and for helpers the hub starts. An
+app that starts its MCP server only with the first chat opens the manager at that moment. Restart apps that were open
+when you installed this version.
+
+## Status commands
+
+`agent-hub status [--json]` collects a read-only snapshot of the hub on this machine. The JSON report has `schema`
+(`agent-hub.status`), `version` (1), `generatedAt` and these sections:
+
+- `runtime`: installed version, whether it is an installed package, the [runtime variant](#runtime-variant) status
+  (requested and effective window/search, native availability, environment overrides) and agent availability
+  (`configured`, `enabled`, `available`, `unavailable`, `api`, `disabled`).
+- `servers`: active full-mode MCP servers from live heartbeat records (`state`, `count`, `byCaller`, `instances`
+  with caller and optional pid and start time).
+- `window`: Harness Hub window state: `running`, `starting`, `stale`, `stopped` or `unavailable`, with a reason
+  and pid/start time/age when known. A `ready` record whose process is gone is `stale`, and a `starting` record
+  older than 20 seconds is `stale`.
+- `manager`: Manager GUI presence (`state`, `running`, `stale`, `invalid`, `instances`).
+- `inFlight`: helper slot use from `run/*.json` (`state`, `count`, `active`, `stale`, `max`, `remaining`).
+  Active means the recorded pid is alive and the file is within the two-hour stale-lock window. Reading it is
+  observational only and never creates or deletes slot files or directories.
+- `warnings`: human-readable problems found while reading the above.
+
+`agent-hub gui status [--json]` reports only the Manager GUI: `schema` (`agent-hub.gui-status`), `version` (1),
+`generatedAt`, `state`, `running`, `stale`, `invalid`, `instances` and `warnings`.
+
+**Manager GUI presence.** A running Manager GUI writes one sanitized heartbeat file per process at
+`gui/<pid>-<random>.json` under its manager state directory (for example
+`~/.agent-hub/manager/<id>/gui/<pid>-<random>.json`). The file holds only `schema` (1), `pid`, `startedAt`,
+`heartbeatAt` and `version`; it never holds the one-time auth key, page URL, token or port. It is rewritten every
+30 seconds and removed when the manager closes or its process exits, so a crash can leave a file behind. A record
+is `stale` when its pid is not running or its heartbeat is older than 90 seconds; an unreadable or malformed record
+counts as `invalid` (state `stale`) and adds a warning. `status` never prunes stale or invalid presence files.
+Because liveness is a pid-and-heartbeat heuristic, a reused pid or a delayed heartbeat can be misreported; `running`
+means a live-looking record with a recent heartbeat, not a verified process identity.
+
+**Read-only by design.** Both commands only read existing state and check processes. They never launch the GUI or
+a browser, acquire the manager lock, take call slots or edit locks, or create or delete directories or state
+files. In a checkout run them as `node bin/updater.js status [--json]` and `node bin/updater.js gui status [--json]`.
 
 ## What gets checked
 
@@ -123,7 +208,9 @@ Everything lives under the home folder, never AppData:
 | `~/.agent-hub/app/` | Agent Hub source, `node_modules`, `local/`, `logs/`, `locks/`, `run/` |
 | `~/.agent-hub/app/native/<version>/` | Native search addon and window program of that version |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command |
+| `~/.agent-hub/bin/Agent Hub Manager.exe` and `.json` | The [manager app](#manager-app) and its settings, when added (Windows) |
 | `~/.agent-hub/manager/<id>/` | Manager state and rollback snapshots |
+| `~/.agent-hub/manager/<id>/gui/<pid>-<random>.json` | Manager GUI presence heartbeat (sanitized; removed on clean exit) |
 
 Choose **Apply update** or run `agent-hub update`. Leave **Keep current source code** unchecked to receive a new release. The manager lists clients to restart after the upgrade. **Check for updates**, **Preview update** and daily notifications never install a release.
 

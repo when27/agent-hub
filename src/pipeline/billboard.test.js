@@ -655,6 +655,7 @@ test("startPatchCycle archives cycle artifacts, resets state, enforces high pres
     workers: {
       worker_01: { workerId: "worker_01", status: "reported", paths: ["src/a"] },
       worker_02: { workerId: "worker_02", status: "reported", paths: ["src/b"] },
+      worker_03: { workerId: "worker_03", status: "unassigned", paths: [] },
     },
   });
   submitAll(runDir, {
@@ -696,6 +697,7 @@ test("startPatchCycle archives cycle artifacts, resets state, enforces high pres
   assert.deepEqual(run.billboard.slots.glm, { status: "pending", model: "", submittedAt: null });
   assert.equal(run.workers.worker_01.status, "pending");
   assert.equal(run.workers.worker_02.status, "pending");
+  assert.equal(run.workers.worker_03.status, "unassigned", "a slot the plan never used stays unused");
   assert.throws(() => readBillboardContext(runDir), error => error.code === "STALE_COMPILE");
   assert.throws(
     () => submitBillboardNote(runDir, { slot: "glm", findings: [], vaultDir }),

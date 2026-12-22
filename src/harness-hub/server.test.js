@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWindowServer } from "./server.js";
 import { readSettings, saveSettings } from "./settings.js";
+import { snapshotPath } from "./snapshot.js";
 
 const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
 const APP_JS = "export const app = 1;\n";
@@ -353,12 +354,13 @@ test("stream hello and snapshots; feed v2 calls match chats; origin and transcri
     version: "9.9.9",
     platform: "win32",
     settings: {
-      open: "prompt", reopen: "new-chat", theme: "system", show: "task",
+      open: "prompt", reopen: "new-chat", theme: "system", show: "task", canvasSources: "all",
       closeWithHarnesses: true, alwaysOnTop: false, minimap: true,
       preset: null,
       presetWorker: null, presetReader: null, presetAuditor: null,
       presetOrchestrator: null, presetArchitect: null, presetCompiler: null,
       presetBillboardGlm: null, presetBillboardQwen: null, presetBillboardOpus: null, presetBillboardNeon: null,
+      presetTestWriter: null, presetDebloater: null,
     },
     settingsRev: 0,
     canPin: true,
@@ -1177,7 +1179,7 @@ test("all preset role override settings validate, persist, and update /pipeline 
   });
 
   const ctx = await withCookie(t, { projectRoots: [projectDir] });
-  assert.equal(PRESET_OVERRIDE_SETTING_KEYS.length, 10);
+  assert.equal(PRESET_OVERRIDE_SETTING_KEYS.length, 12);
   for (const key of PRESET_OVERRIDE_SETTING_KEYS) {
     assert.equal(ctx.hubWindow.settings()[key], null, `${key} defaults to null`);
     assert.equal(readSettings(ctx.stateDir)[key], null, `${key} stored default is null`);
@@ -1204,6 +1206,8 @@ test("all preset role override settings validate, persist, and update /pipeline 
     presetBillboardQwen: { agent: "qwen", model: "qwen5-max", effort: "high", label: "Qwen Custom" },
     presetBillboardOpus: { agent: "claude", model: "opus-5.6", effort: "xhigh" },
     presetBillboardNeon: { agent: "antigravity", model: "gemini-4-neon-max", effort: "high", label: "Neon Custom" },
+    presetTestWriter: { agent: "codex", model: "gpt-5", effort: "medium" },
+    presetDebloater: { agent: "claude", model: "haiku", effort: "low" },
   };
   const saved = await fetch(`${ctx.base}/settings`, {
     method: "POST", headers: pageHeaders(ctx), body: JSON.stringify(changes),
@@ -1408,6 +1412,9 @@ test("POST /restart needs cookie and origin, rejects concurrency, and reports 50
 
   const first = fetch(`${ctx.base}/restart`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
   await waitFor(() => restarts === 1, 2000, "the restart handler to start");
+  for (const reason of ["harnesses", "quiet", "window-closed"]) {
+    assert.equal(ctx.hubWindow.canEnd(reason), false, `${reason} never ends a window that is being replaced`);
+  }
   const second = await fetch(`${ctx.base}/restart`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
   assert.equal(second.status, 409);
   assert.deepEqual(await second.json(), { ok: false, error: "A restart or update is already in progress." });
@@ -1487,4 +1494,321 @@ test("POST /update needs cookie and origin, rejects concurrency, and reports 501
   assert.equal(okResponse.status, 200);
   assert.deepEqual(await okResponse.json(), { ok: true, restarting: true });
   assert.equal(updates, 3);
+});
+
+test("processes event follows harnesses in the initial stream, updates on live activity, and reports discovery failures", async (t) => {
+  const alive = new Set([100, 200, 300]);
+  const ctx = await withCookie(t, { isAlive: (pid) => alive.has(pid), snapshotDebounceMs: 60_000 });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  const initialHarnesses = await stream.waitFor((line) => line.type === "harnesses");
+  const initialProcesses = await stream.waitFor((line) => line.type === "processes");
+  assert.deepEqual(initialHarnesses, { type: "harnesses", open: null });
+  assert.deepEqual(initialProcesses, { type: "processes", state: "loading", processes: [] });
+  assert.ok(stream.lines.indexOf(initialHarnesses) < stream.lines.indexOf(initialProcesses),
+    "the initial processes event comes after harnesses");
+
+  assert.equal((await report(ctx, {
+    harness: "claude", id: "s1", event: "prompt", pid: 100, prompt: "SECRET PROMPT", at: 1_000_000,
+  })).status, 200);
+  ctx.hubWindow.setProcesses([
+    { pid: 100, name: "claude", path: "C:\\private\\claude.exe", window: false, commandLine: "claude --token SECRET" },
+    { pid: 200, name: "claude", path: "C:\\private\\claude.exe", window: false },
+    { pid: 300, name: "ollama", path: "C:\\ollama\\ollama.exe", window: false },
+  ]);
+  const ready = await stream.waitFor((line) => line.type === "processes" && line.state === "ready" && line.processes.length === 3);
+  const p100 = ready.processes.find((entry) => entry.pid === 100);
+  const p200 = ready.processes.find((entry) => entry.pid === 200);
+  const p300 = ready.processes.find((entry) => entry.pid === 300);
+  assert.deepEqual([p100.source, p100.status, p100.description], ["mcp", "working", "Working · connected to Hub"]);
+  assert.deepEqual([p200.source, p200.status, p200.description], ["foreign", "unknown", "Running externally · activity unavailable"]);
+  assert.deepEqual([p300.source, p300.harness, p300.name], ["foreign", "ollama", "Ollama"]);
+  const readyText = JSON.stringify(ready);
+  for (const secret of ["SECRET", "private", "commandLine", "claude.exe", "path"]) {
+    assert.equal(readyText.includes(secret), false, secret);
+  }
+
+  assert.equal((await feed(ctx, [{
+    id: "c1", reset: true, doing: "building the engine",
+    info: { origin: { harness: "claude", id: "s1", pid: 100 }, caller: "claude", prompt: "SECRET CALL", started: 1_000_000 },
+    items: [{ key: "k1", kind: "text", text: "SECRET TRANSCRIPT" }],
+  }])).status, 200);
+  const active = await stream.waitFor((line) =>
+    line.type === "processes" && line.processes?.some((entry) => entry.pid === 100 && entry.description.includes("building the engine")));
+  assert.equal(active.processes.find((entry) => entry.pid === 100).description, "Working · building the engine · 1 helper");
+  assert.equal(JSON.stringify(active).includes("SECRET"), false);
+
+  assert.equal((await feed(ctx, [{ id: "c1", end: { status: "done", at: 1_000_100 } }])).status, 200);
+  await stream.waitFor((line) =>
+    line.type === "processes" && line.processes?.some((entry) => entry.pid === 100 && entry.description === "Working · connected to Hub"));
+  assert.equal((await report(ctx, { harness: "claude", id: "s1", event: "stop", pid: 100, at: 1_000_200 })).status, 200);
+  await stream.waitFor((line) =>
+    line.type === "processes" && line.processes?.some((entry) => entry.pid === 100 && entry.status === "idle"));
+  assert.equal(ctx.hubWindow.processes().processes.find((entry) => entry.pid === 100).description, "Idle · connected to Hub");
+
+  ctx.hubWindow.setProcesses(null);
+  await stream.waitFor((line) => line.type === "processes" && line.state === "unavailable" && line.processes.length === 0);
+  assert.deepEqual(ctx.hubWindow.processes(), { state: "unavailable", processes: [] });
+
+  alive.clear();
+  ctx.hubWindow.check();
+  ctx.hubWindow.setProcesses([]);
+  await stream.waitFor((line) => line.type === "processes" && line.state === "empty" && line.processes.length === 0);
+  ctx.hubWindow.setProcesses([{ pid: 300, name: "ollama", path: "C:\\ollama\\ollama.exe", window: false }]);
+  const back = await stream.waitFor((line) => line.type === "processes" && line.state === "ready" && line.processes.length === 1);
+  assert.equal(back.processes[0].harness, "ollama");
+  assert.equal(back.processes[0].source, "foreign");
+});
+
+test("restart restores sanitized sessions and process inventory, reconciles live data, and expires stale snapshots", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "harness-restart-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir, { recursive: true });
+  const files = makeFiles(root);
+  const clock = { t: 1_000_000 };
+  const alive = new Set([100, 200, 300, process.pid]);
+  const booted = [];
+  const boot = async () => {
+    const hubWindow = createWindowServer({
+      pageDir: files.pageDir,
+      hubRoot: files.hubRoot,
+      stateDir,
+      platform: "win32",
+      now: () => clock.t,
+      checkMs: 0,
+      pingMs: 0,
+      probeMs: 0,
+      sleepJumpMs: 1_000_000_000,
+      isAlive: (pid) => alive.has(pid),
+      snapshotDebounceMs: 60_000,
+    });
+    const address = await hubWindow.listen();
+    const base = `http://127.0.0.1:${address.port}`;
+    const ctx = {
+      root, stateDir, pageDir: files.pageDir, hubRoot: files.hubRoot, hubWindow,
+      port: address.port, base, host: `127.0.0.1:${address.port}`,
+    };
+    const code = hubWindow.armOpen();
+    const response = await fetch(`${base}/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+      body: new URLSearchParams({ code }).toString(),
+    });
+    assert.equal(response.status, 200);
+    ctx.cookie = response.headers.get("set-cookie").split(";")[0];
+    ctx.viewToken = ctx.cookie.slice("ah_view=".length);
+    booted.push(hubWindow);
+    return ctx;
+  };
+  t.after(async () => {
+    for (const hubWindow of booted) {
+      try { await hubWindow.close(); } catch { /* already closed */ }
+    }
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch { /* handle closing */ }
+  });
+
+  const a = await boot();
+  await report(a, {
+    harness: "claude", id: "s1", event: "prompt", pid: 100, prompt: "SECRET PROMPT",
+    transcript: "C:\\private\\s1.jsonl", folder: "C:\\work\\alpha", at: 999_000,
+  });
+  await report(a, {
+    harness: "codex", id: "s2", event: "prompt", pid: 200, prompt: "SECRET CODEX",
+    folder: "C:\\work\\beta", at: 998_000,
+  });
+  await report(a, { harness: "codex", id: "s2", event: "stop", pid: 200, at: 999_500 });
+  await report(a, { harness: "claude", id: "dead", event: "prompt", pid: 999, at: 999_000 });
+  assert.equal((await feed(a, [
+    {
+      id: "c1", reset: true, doing: "building the engine",
+      info: { origin: { harness: "claude", id: "s1", pid: 100 }, caller: "claude", prompt: "SECRET CALL", started: 999_000 },
+      items: [{ key: "k1", kind: "text", text: "SECRET TRANSCRIPT" }],
+    },
+    {
+      id: "c2", reset: true, doing: "writing tests",
+      info: { origin: { harness: "codex", id: "s2", pid: 200 }, started: 999_000 },
+    },
+  ])).status, 200);
+  assert.equal((await feed(a, [{ id: "c2", end: { status: "done", at: 999_600 } }])).status, 200);
+  a.hubWindow.setProcesses([
+    { pid: 100, name: "claude", path: "C:\\secret\\claude.exe", window: false, commandLine: "claude --token SECRET" },
+    { pid: 200, name: "codex", path: "C:\\secret\\codex.exe", window: false },
+    { pid: 300, name: "ollama", path: "C:\\ollama\\ollama.exe", window: false },
+  ]);
+  a.hubWindow.check();
+  assert.equal(a.hubWindow.flushSnapshot(), true);
+  const file = snapshotPath(stateDir);
+  assert.equal(file, join(stateDir, "run", "harness-hub", "snapshot.json"));
+  assert.equal(existsSync(file), true);
+  const rawText = readFileSync(file, "utf8");
+  for (const secret of ["SECRET", "private", "transcript", "commandLine", "prompt", "claude.exe", "C:"]) {
+    assert.equal(rawText.includes(secret), false, secret);
+  }
+  const saved = JSON.parse(rawText);
+  assert.equal(saved.v, 1);
+  assert.equal(saved.savedAt, 1_000_000);
+  assert.deepEqual(saved.sessions.map((entry) => entry.key).sort(), ["claude:s1", "codex:s2"]);
+  assert.deepEqual(saved.processes.map((entry) => entry.pid).sort((x, y) => x - y), [100, 200, 300]);
+  const savedByPid = new Map(saved.processes.map((entry) => [entry.pid, entry]));
+  assert.equal(savedByPid.get(100).source, "mcp");
+  assert.equal(savedByPid.get(100).description, "Working · connected to Hub");
+  assert.equal(rawText.includes("building the engine"), false, "live activity text stays out of snapshots");
+  assert.equal(savedByPid.get(200).source, "mcp");
+  assert.equal(savedByPid.get(300).source, "foreign");
+
+  await a.hubWindow.close();
+  clock.t += 1000;
+  const b = await boot();
+  const streamB = openStream(t, b.port, b.viewToken);
+  await streamB.waitFor((line) => line.type === "synced");
+  const restoredProcesses = streamB.lines.find((line) => line.type === "processes");
+  assert.equal(restoredProcesses.state, "loading");
+  assert.deepEqual(restoredProcesses.processes.map((entry) => entry.pid).sort((x, y) => x - y), [100, 200, 300]);
+  assert.equal(restoredProcesses.processes.find((entry) => entry.pid === 100).source, "mcp");
+  assert.equal(restoredProcesses.processes.find((entry) => entry.pid === 300).source, "foreign");
+  const restoredSessions = streamB.lines.filter((line) => line.type === "session").map((line) => line.session);
+  assert.deepEqual(restoredSessions.map((entry) => entry.key).sort(), ["claude:s1", "codex:s2"]);
+  for (const entry of restoredSessions) {
+    assert.equal(entry.prompt, null);
+    assert.equal(Object.hasOwn(entry, "transcript"), false);
+  }
+
+  // The live OS list replaces stale cached process entries and never duplicates a connected pid.
+  alive.delete(200);
+  b.hubWindow.setProcesses([
+    { pid: 100, name: "claude", path: "C:\\x\\claude.exe", window: false },
+    { pid: 400, name: "claude", path: "C:\\x\\claude.exe", window: false },
+    { pid: 300, name: "ollama", path: "C:\\x\\ollama.exe", window: false },
+  ]);
+  const live = await streamB.waitFor((line) => line.type === "processes" && line.state === "ready" && line.processes.length === 3);
+  assert.deepEqual(live.processes.map((entry) => entry.pid), [100, 400, 300]);
+  assert.equal(live.processes.find((entry) => entry.pid === 100).source, "mcp");
+  assert.equal(live.processes.filter((entry) => entry.pid === 100).length, 1);
+  assert.equal(live.processes.find((entry) => entry.pid === 400).source, "foreign");
+  assert.equal(live.processes.find((entry) => entry.pid === 400).harness, "claude");
+
+  // Incoming hook reports update restored sessions in place instead of creating duplicates.
+  await report(b, { harness: "claude", id: "s1", event: "active", pid: 100, model: "claude-opus", at: clock.t });
+  await report(b, { harness: "codex", id: "s2", event: "prompt", pid: 200, prompt: "SECRET AGAIN", at: clock.t });
+  const afterReports = b.hubWindow.sessions();
+  assert.equal(afterReports.filter((entry) => entry.key === "claude:s1").length, 1);
+  assert.equal(afterReports.filter((entry) => entry.key === "codex:s2").length, 1);
+  assert.equal(afterReports.find((entry) => entry.key === "claude:s1").model, "claude-opus");
+  assert.equal(afterReports.find((entry) => entry.key === "codex:s2").turn, 2);
+  await feed(b, [{
+    id: "c9", reset: true, doing: "planning",
+    info: { origin: { harness: "claude", id: "s1", pid: 100 }, started: clock.t },
+  }]);
+  const planned = await streamB.waitFor((line) =>
+    line.type === "processes" && line.processes?.some((entry) => entry.pid === 100 && entry.description.includes("planning")));
+  assert.equal(planned.processes.find((entry) => entry.pid === 100).description, "Working · planning · 1 helper");
+  assert.equal(b.hubWindow.sessions().filter((entry) => entry.key === "claude:s1").length, 1);
+
+  // A quiet window saves what still runs, even when nothing changed for longer than the lifetime.
+  alive.add(400);
+  clock.t += 31 * 60 * 1000;
+  assert.equal(b.hubWindow.flushSnapshot(), true);
+  await b.hubWindow.close();
+  clock.t += 1000;
+  const quiet = await boot();
+  const streamQuiet = openStream(t, quiet.port, quiet.viewToken);
+  await streamQuiet.waitFor((line) => line.type === "synced");
+  const quietProcesses = streamQuiet.lines.find((line) => line.type === "processes").processes;
+  assert.deepEqual(quietProcesses.map((entry) => entry.pid).sort((x, y) => x - y), [100, 300, 400]);
+  assert.equal(quietProcesses.find((entry) => entry.pid === 100).source, "mcp");
+  assert.deepEqual(quiet.hubWindow.sessions().map((entry) => entry.key), ["claude:s1"], "the chat whose program ended is gone");
+  assert.equal(quiet.hubWindow.flushSnapshot(), true);
+  await quiet.hubWindow.close();
+
+  // A snapshot older than its short lifetime is ignored on the next start.
+  clock.t += 30 * 60 * 1000 + 1000;
+  const c = await boot();
+  const streamC = openStream(t, c.port, c.viewToken);
+  await streamC.waitFor((line) => line.type === "synced");
+  assert.deepEqual(streamC.lines.find((line) => line.type === "processes"), { type: "processes", state: "loading", processes: [] });
+  assert.equal(streamC.lines.some((line) => line.type === "session"), false);
+});
+
+test("snapshot write failures never break the window and clearSnapshot prevents stale restoration", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "harness-snapshot-fail-"));
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir, { recursive: true });
+  const files = makeFiles(root);
+  const clock = { t: 1_000_000 };
+  const alive = new Set([100]);
+  const booted = [];
+  const boot = async () => {
+    const hubWindow = createWindowServer({
+      pageDir: files.pageDir,
+      hubRoot: files.hubRoot,
+      stateDir,
+      platform: "win32",
+      now: () => clock.t,
+      checkMs: 0,
+      pingMs: 0,
+      probeMs: 0,
+      sleepJumpMs: 1_000_000_000,
+      isAlive: (pid) => alive.has(pid),
+      snapshotDebounceMs: 20,
+    });
+    const address = await hubWindow.listen();
+    const base = `http://127.0.0.1:${address.port}`;
+    const ctx = {
+      root, stateDir, pageDir: files.pageDir, hubRoot: files.hubRoot, hubWindow,
+      port: address.port, base, host: `127.0.0.1:${address.port}`,
+    };
+    const code = hubWindow.armOpen();
+    const response = await fetch(`${base}/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+      body: new URLSearchParams({ code }).toString(),
+    });
+    assert.equal(response.status, 200);
+    ctx.cookie = response.headers.get("set-cookie").split(";")[0];
+    ctx.viewToken = ctx.cookie.slice("ah_view=".length);
+    booted.push(hubWindow);
+    return ctx;
+  };
+  t.after(async () => {
+    for (const hubWindow of booted) {
+      try { await hubWindow.close(); } catch { /* already closed */ }
+    }
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch { /* handle closing */ }
+  });
+
+  // A directory where the snapshot file belongs makes both restore and writing fail harmlessly.
+  const file = snapshotPath(stateDir);
+  mkdirSync(file, { recursive: true });
+  const ctx = await boot();
+  assert.equal((await report(ctx, {
+    harness: "claude", id: "s1", event: "prompt", pid: 100, prompt: "SECRET PROMPT", at: 1_000_000,
+  })).status, 200);
+  ctx.hubWindow.setProcesses([{ pid: 100, name: "claude", path: "C:\\tools\\claude.exe", window: false }]);
+  assert.equal(ctx.hubWindow.flushSnapshot(), false);
+  assert.equal(ctx.hubWindow.processes().state, "ready");
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "processes" && line.state === "ready");
+  await stream.waitFor((line) => line.type === "session" && line.session.key === "claude:s1");
+
+  rmSync(file, { recursive: true, force: true });
+  assert.equal((await report(ctx, {
+    harness: "claude", id: "s1", event: "active", pid: 100, at: 1_000_000,
+  })).status, 200);
+  await waitFor(() => existsSync(file), 2000, "the debounced snapshot file");
+  const debounced = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(debounced.sessions[0].key, "claude:s1");
+  assert.equal(JSON.stringify(debounced).includes("SECRET"), false);
+
+  ctx.hubWindow.clearSnapshot();
+  assert.equal(existsSync(file), false);
+  await delay(80);
+  assert.equal(existsSync(file), false, "a cancelled debounce timer does not resurrect a cleared snapshot");
+  await ctx.hubWindow.close();
+  clock.t += 1000;
+  const second = await boot();
+  const secondStream = openStream(t, second.port, second.viewToken);
+  await secondStream.waitFor((line) => line.type === "synced");
+  assert.equal(secondStream.lines.some((line) => line.type === "session"), false);
+  assert.deepEqual(secondStream.lines.find((line) => line.type === "processes"),
+    { type: "processes", state: "loading", processes: [] });
 });

@@ -25,8 +25,8 @@ const VALUE_MAX_WIDTH: f32 = 260.0;
 
 const PRESET_OPTIONS: [(&str, &str); 4] = [
     ("", "None (unset)"),
-    ("low", "Low — 2 workers"),
-    ("medium", "Medium — 6 workers"),
+    ("low", "Low — up to 2 workers as needed"),
+    ("medium", "Medium — up to 6 workers as needed"),
     ("high", "High — Blind Billboard pipeline"),
 ];
 const OPEN_OPTIONS: [(&str, &str); 3] = [
@@ -51,7 +51,7 @@ struct RoleSummary {
     short_label: &'static str,
 }
 
-const ROLE_SUMMARIES: [RoleSummary; 10] = [
+const ROLE_SUMMARIES: [RoleSummary; 12] = [
     RoleSummary {
         key: RoleKey::Worker,
         short_label: "Preferred worker",
@@ -75,6 +75,14 @@ const ROLE_SUMMARIES: [RoleSummary; 10] = [
     RoleSummary {
         key: RoleKey::Compiler,
         short_label: "Compiler / Gate",
+    },
+    RoleSummary {
+        key: RoleKey::TestWriter,
+        short_label: "Test Writer",
+    },
+    RoleSummary {
+        key: RoleKey::Debloater,
+        short_label: "Debloater",
     },
     RoleSummary {
         key: RoleKey::BillboardGlm,
@@ -380,7 +388,7 @@ fn operation_card(
             &mut first,
             "preset",
             "Operation preset",
-            "Orchestration scale (subagents, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
+            "Orchestration scale (up to 6 workers as needed, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
             preset_value(settings.preset),
             &PRESET_OPTIONS,
         ) {

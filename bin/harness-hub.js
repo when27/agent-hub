@@ -19,7 +19,9 @@ import {
 import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
 import { harnessHubSettings, loadConfig } from "../src/config.js";
+import { managerHome } from "../src/updater/platform.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
+import { activeServers } from "../src/updater/runtime.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -27,7 +29,6 @@ const OPEN_PAGE_MS = 30000;
 const PAGE_CONNECT_MS = 30000;
 const WINDOW_SCRIPT_MS = 5000;
 const WINDOW_SCRIPT_MAX_MS = 15000;
-const WATCH_DELAY_MS = 5000;
 const REPORT_WAIT_MS = 2000;
 const REPORT_MAX_BYTES = 64 * 1024;
 const READY_REQUEST_MS = 2500;
@@ -306,7 +307,7 @@ const browserPath = browserOverride ?? (testContext ? undefined : findBrowser({ 
 let renderer = "auto";
 try { renderer = harnessHubSettings(loadConfig()).renderer; } catch { /* the default renderer still works */ }
 const nativeBinary = linuxDisplay
-  ? chooseNativeUi({ renderer, env: process.env, platform: process.platform })
+  ? chooseNativeUi({ renderer, env: process.env, platform: process.platform, stateDir })
   : undefined;
 
 let hubWindow;
@@ -318,9 +319,9 @@ let windowStarted = false;
 let shuttingDown = false;
 let finishing = false;
 let watcher = null;
-let watcherStartTimer = null;
 let openPageTimer = null;
 let pageConnectTimer = null;
+let preserveSnapshot = false;
 const scripts = new Set();
 
 function deleteOpenPage() {
@@ -406,29 +407,29 @@ function runWindowJob({ mode, topmost = false }) {
   });
 }
 
-function startWatcherLater() {
-  if (process.env.NODE_TEST_CONTEXT || watcher || watcherStartTimer) return;
-  watcherStartTimer = setTimeout(() => {
-    watcherStartTimer = null;
-    if (shuttingDown) return;
-    try {
-      watcher = startHarnessWatcher({
-        platform: process.platform,
-        scriptPath: join(HUB_ROOT, "src", "harness-hub", "watch.ps1"),
-        env: process.env,
-        isAlive,
-        getChats: () => {
-          try { return hubWindow ? hubWindow.openChats() : []; } catch { return []; }
-        },
-        onOpen: (open) => {
-          if (!shuttingDown) hubWindow.setHarnesses(open);
-        },
-      });
-    } catch {
-      try { hubWindow.setHarnesses(null); } catch { /* ignore */ }
-    }
-  }, WATCH_DELAY_MS);
-  watcherStartTimer.unref?.();
+function startWatcher() {
+  if (process.env.NODE_TEST_CONTEXT || watcher || shuttingDown) return;
+  try {
+    watcher = startHarnessWatcher({
+      platform: process.platform,
+      env: process.env,
+      isAlive,
+      getChats: () => {
+        try { return hubWindow ? hubWindow.openChats() : []; } catch { return []; }
+      },
+      onOpen: (open) => {
+        if (shuttingDown) return;
+        try { hubWindow.setHarnesses(open); } catch { /* ignore */ }
+      },
+      onProcesses: (processes) => {
+        if (shuttingDown) return;
+        try { hubWindow.setProcesses(processes); } catch { /* ignore */ }
+      },
+    });
+  } catch {
+    try { hubWindow.setHarnesses(null); } catch { /* ignore */ }
+    try { hubWindow.setProcesses(null); } catch { /* ignore */ }
+  }
 }
 
 function stopBrowser() {
@@ -451,13 +452,14 @@ async function finishExit(code = 0) {
   shuttingDown = true;
   if (openPageTimer) clearTimeout(openPageTimer);
   if (pageConnectTimer) clearTimeout(pageConnectTimer);
-  if (watcherStartTimer) clearTimeout(watcherStartTimer);
   openPageTimer = null;
   pageConnectTimer = null;
-  watcherStartTimer = null;
   deleteOpenPage();
   try { watcher?.stop(); } catch { /* already stopped */ }
   watcher = null;
+  if (!preserveSnapshot) {
+    try { hubWindow?.clearSnapshot(); } catch { /* snapshot failure never blocks exit */ }
+  }
   killWindowScripts();
   stopBrowser();
   stopNative();
@@ -545,7 +547,6 @@ async function startBrowser() {
     browserState = launched;
     browserPid = launched.pid;
     placementJob?.sendPid(launched.pid ?? 0);
-    startWatcherLater();
     pageConnectTimer = setTimeout(() => {
       if (browserState && !hubWindow.isPageConnected()) void shutdownWindowFailed();
     }, PAGE_CONNECT_MS);
@@ -597,7 +598,6 @@ function startNative() {
   }
   if (!launched?.child) return false;
   nativeState = launched;
-  startWatcherLater();
   pageConnectTimer = setTimeout(() => {
     if (nativeState === launched && !hubWindow.isPageConnected()) void nativeStartupFailed(launched);
   }, PAGE_CONNECT_MS);
@@ -645,6 +645,7 @@ function leaveWhenReplaced() {
   ownRecordCheckedAt = Date.now();
   const record = readAnyRecord(stateDir); // also a window of another version
   if (record?.state !== "ready" || record.id === id || !isAlive(record.pid)) return;
+  preserveSnapshot = true;
   hubWindow.markExiting();
   void finishExit(0);
 }
@@ -658,6 +659,9 @@ async function spawnReplacementWindow() {
       const current = readWindowRecord(stateDir);
       if (current && current.id === id) previousRecord = current;
       shuttingDown = true;
+      // The replacement reads the snapshot, so write it before the record is free and never delete it here.
+      preserveSnapshot = true;
+      try { hubWindow?.flushSnapshot(); } catch { /* snapshot failure never blocks a restart */ }
       removeRecordIfOurs();
       started = true;
     });
@@ -667,6 +671,7 @@ async function spawnReplacementWindow() {
   if (!started) return false;
 
   const restoreOnFailure = async () => {
+    preserveSnapshot = false;
     try {
       await withMutex(lockDir, () => {
         if (finishing) return;
@@ -768,7 +773,7 @@ try {
       let allow = false;
       try {
         await withMutex(lockDir, () => {
-          if (hubWindow.exiting() || !hubWindow.canEnd(reason)) return;
+          if (shuttingDown || hubWindow.exiting() || !hubWindow.canEnd(reason)) return;
           shuttingDown = true;
           if (reason === "window-closed") {
             const known = hubWindow.knownInfo();
@@ -795,6 +800,8 @@ try {
       return allow;
     },
     onExit: () => { void finishExit(0); },
+    readServers: () => activeServers(managerHome())
+      .map(({ pid, ppid, caller }) => ({ pid, ppid, harness: caller })),
     checkUpdate: testContext ? undefined : () => checkGitHubRelease({ hubRoot: HUB_ROOT }),
     checkUpdateOnLaunch: !testContext,
     onRestart: () => spawnReplacementWindow(),
@@ -842,4 +849,5 @@ if (normalizedReport) {
   hubWindow.applySessionReport(normalizedReport, outbox);
 }
 
+startWatcher();
 void startWindow();

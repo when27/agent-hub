@@ -41,13 +41,7 @@ pub struct CollapseButton {
 }
 
 pub fn role_name(role: NodeRole) -> &'static str {
-    match role {
-        NodeRole::Architect => "architect",
-        NodeRole::Reader => "reader",
-        NodeRole::Planner => "planner",
-        NodeRole::Implementor => "implementor",
-        NodeRole::Auditor => "auditor",
-    }
+    role.label()
 }
 
 pub fn role_color(role: NodeRole, palette: &Palette) -> Color32 {
@@ -57,6 +51,9 @@ pub fn role_color(role: NodeRole, palette: &Palette) -> Color32 {
         NodeRole::Planner => palette.role_planner,
         NodeRole::Implementor => palette.role_implementor,
         NodeRole::Auditor => palette.role_auditor,
+        NodeRole::TestWriter => palette.role_test_writer,
+        NodeRole::Debloater => palette.role_debloater,
+        NodeRole::Process => palette.role_process,
     }
 }
 
@@ -68,6 +65,7 @@ fn status_color(status: NodeStatus, palette: &Palette) -> Color32 {
         NodeStatus::Idle | NodeStatus::Closed | NodeStatus::Cancelled | NodeStatus::Stopped => {
             palette.status_idle
         }
+        NodeStatus::Unknown => palette.fg_muted,
     }
 }
 
@@ -138,6 +136,12 @@ pub fn measure_height(node: &Node) -> f32 {
 
 /// The size the layout must reserve for one node, like `offsetWidth`/`offsetHeight` in the page.
 pub fn measure_size(node: &Node) -> Size {
+    if node.kind == NodeKind::Process {
+        return Size {
+            w: NODE_W,
+            h: f64::from(NODE_WORLD_H),
+        };
+    }
     Size {
         w: NODE_W,
         h: f64::from(measure_height(node)),
@@ -312,6 +316,371 @@ fn status_icon(
             let corner = (1.0 * unit).round().clamp(0.0, 255.0) as u8;
             painter.rect_stroke(rect, CornerRadius::same(corner), stroke, StrokeKind::Middle);
         }
+        NodeStatus::Unknown => {
+            // Dashed circle, like `stroke-dasharray: 1.8 1.8`.
+            let radius = 3.5 * unit;
+            let center = p(8.0, 8.0);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::TAU / 8.0;
+                let mid = angle + 0.16;
+                let a = pos2(center.x + radius * mid.cos(), center.y + radius * mid.sin());
+                let b = pos2(
+                    center.x + radius * (mid + 0.24).cos(),
+                    center.y + radius * (mid + 0.24).sin(),
+                );
+                painter.line_segment([a, b], stroke);
+            }
+        }
+    }
+}
+
+fn provenance_colors(
+    source: Option<hub_protocol::ProcessSource>,
+    palette: &Palette,
+) -> (Color32, Color32, Color32) {
+    match source {
+        Some(hub_protocol::ProcessSource::Mcp) => {
+            (palette.accent_soft, palette.accent, palette.accent)
+        }
+        Some(hub_protocol::ProcessSource::Foreign) => (
+            palette.status_warn_bg,
+            palette.status_warn_border,
+            palette.status_warn,
+        ),
+        _ => (
+            palette.surface_subtle,
+            palette.border_strong,
+            palette.fg_muted,
+        ),
+    }
+}
+
+/// Read-only AI process card: `«AI Process»` plus provenance badge, friendly name, PID/session
+/// subtitle, a two-line activity description, a Refreshing indicator while loading with rows, and
+/// the status footer. Matches `.uml-node.is-process` in `page/app.css`.
+#[allow(clippy::too_many_arguments)]
+fn draw_process_node(
+    painter: &Painter,
+    view_rect: Rect,
+    screen: Rect,
+    scale: f32,
+    node: &Node,
+    palette: &Palette,
+    flags: NodePaintFlags,
+) {
+    let base_painter = painter;
+    let opacity = node_opacity(flags);
+    let mut faded_painter = painter.clone();
+    if opacity < 1.0 {
+        faded_painter.multiply_opacity(opacity);
+    }
+    let painter = &faded_painter;
+    let compact = scale < MIN_TEXT_SCALE;
+    let role_color = role_color(node.role, palette);
+    let border_color = if flags.matched || flags.selected {
+        palette.accent
+    } else if flags.hovered {
+        palette.fg_faint
+    } else {
+        palette.border_strong
+    };
+    let top_color = if flags.matched {
+        palette.accent
+    } else {
+        role_color
+    };
+    let x0 = screen.left();
+    let y0 = screen.top();
+    let right = screen.right();
+    let bottom = screen.bottom();
+    let radius_f = 6.0 * scale;
+    let radius = radius_f.round().clamp(0.0, 255.0) as u8;
+
+    if flags.matched {
+        let ring_radius = ((6.0 + 2.0) * scale).round().clamp(0.0, 255.0) as u8;
+        if flags.selected {
+            painter.rect_filled(
+                screen.expand(2.0 * scale),
+                CornerRadius::same(ring_radius),
+                palette.accent,
+            );
+        } else {
+            painter.rect_filled(
+                screen.expand(2.0 * scale),
+                CornerRadius::same(ring_radius),
+                palette.accent_soft,
+            );
+            let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
+            painter.rect_filled(
+                screen.expand(1.0 * scale),
+                CornerRadius::same(ring_radius),
+                palette.accent,
+            );
+        }
+    } else if flags.selected {
+        let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
+        painter.rect_filled(
+            screen.expand(1.0 * scale),
+            CornerRadius::same(ring_radius),
+            palette.accent,
+        );
+    }
+    painter.rect_filled(screen, CornerRadius::same(radius), border_color);
+    let top_h = (TOP_BORDER * scale).min(screen.height());
+    painter.rect_filled(
+        Rect::from_min_max(pos2(x0, y0), pos2(right, y0 + top_h)),
+        CornerRadius {
+            nw: radius,
+            ne: radius,
+            sw: 0,
+            se: 0,
+        },
+        top_color,
+    );
+    let side_border = 1.0 * scale;
+    let inner = Rect::from_min_max(
+        pos2(x0 + side_border, y0 + top_h),
+        pos2(right - side_border, bottom - side_border),
+    );
+    if !inner.is_positive() {
+        return;
+    }
+    let r_top = (radius_f - 3.0 * scale).max(0.0).round().clamp(0.0, 255.0) as u8;
+    let r_bot = (radius_f - 1.0 * scale).max(0.0).round().clamp(0.0, 255.0) as u8;
+    painter.rect_filled(
+        inner,
+        CornerRadius {
+            nw: r_top,
+            ne: r_top,
+            sw: r_bot,
+            se: r_bot,
+        },
+        palette.surface,
+    );
+
+    let name_bottom =
+        TOP_BORDER + SECTION_PAD_Y * 2.0 + TOP_ROW_H + NAME_GAP + TITLE_H + NAME_GAP + SUBTITLE_H;
+    let name_bottom_y = (y0 + name_bottom * scale).min(inner.bottom());
+    if name_bottom_y > inner.top() {
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(inner.left(), inner.top()),
+                pos2(inner.right(), name_bottom_y),
+            ),
+            CornerRadius {
+                nw: r_top,
+                ne: r_top,
+                sw: 0,
+                se: 0,
+            },
+            palette.surface_subtle,
+        );
+    }
+    if name_bottom_y > inner.top() && name_bottom_y < inner.bottom() {
+        let dash = (4.0 * scale).max(1.0);
+        let gap = (3.0 * scale).max(1.0);
+        let stroke = Stroke::new((1.0 * scale).max(0.01), palette.border);
+        painter.extend(eframe::egui::Shape::dashed_line(
+            &[
+                pos2(inner.left(), name_bottom_y),
+                pos2(inner.right(), name_bottom_y),
+            ],
+            stroke,
+            dash,
+            gap,
+        ));
+    }
+
+    let content = painter.with_clip_rect(inner.intersect(view_rect));
+    let content_left = inner.left() + PAD_X * scale;
+    let content_right = inner.right() - PAD_X * scale;
+    let content_width = (content_right - content_left).max(0.0);
+    if content_width <= 1.0 {
+        return;
+    }
+    let top_row_top = y0 + (TOP_BORDER + SECTION_PAD_Y) * scale;
+    let top_row_center = top_row_top + (TOP_ROW_H * scale) / 2.0;
+    let title_top = y0 + (TOP_BORDER + SECTION_PAD_Y + TOP_ROW_H + NAME_GAP) * scale;
+    let subtitle_top = title_top + (TITLE_H + NAME_GAP) * scale;
+
+    if !compact {
+        let (fill, stroke_color, text_color) = provenance_colors(node.source, palette);
+        let prov_font = FontId::monospace(9.0 * scale);
+        let prov_galley = text_galley(
+            &content,
+            &node.provenance,
+            prov_font,
+            text_color,
+            (content_width * 0.6).max(0.0),
+        );
+        let badge_w = prov_galley
+            .as_ref()
+            .map_or(0.0, |galley| galley.size().x + 12.0 * scale);
+        let badge_h = (15.0 * scale).max(
+            prov_galley
+                .as_ref()
+                .map_or(0.0, |g| g.size().y + 4.0 * scale),
+        );
+        let badge_h = badge_h.min(TOP_ROW_H * scale + 4.0 * scale);
+        let badge_rect = Rect::from_min_max(
+            pos2(content_right - badge_w, top_row_center - badge_h / 2.0),
+            pos2(content_right, top_row_center + badge_h / 2.0),
+        );
+        let role_text = format!("«{}»", role_name(node.role));
+        let role_font = FontId::monospace(10.5 * scale);
+        let role_max = (content_width - badge_w - 6.0 * scale).max(0.0);
+        if let Some(galley) = text_galley(&content, &role_text, role_font, role_color, role_max) {
+            content.galley(
+                pos2(content_left, top_row_center - galley.size().y / 2.0),
+                galley,
+                role_color,
+            );
+        }
+        if badge_w > 0.0 && badge_rect.is_positive() && prov_galley.is_some() {
+            let badge_radius = (badge_h / 2.0).round().clamp(0.0, 255.0) as u8;
+            content.rect(
+                badge_rect,
+                CornerRadius::same(badge_radius),
+                fill,
+                Stroke::new((1.0 * scale).max(0.01), stroke_color),
+                StrokeKind::Inside,
+            );
+            if let Some(galley) = prov_galley {
+                content.galley(
+                    pos2(
+                        badge_rect.left() + 6.0 * scale,
+                        top_row_center - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    text_color,
+                );
+            }
+        }
+    }
+
+    if let Some(galley) = text_galley(
+        &content,
+        &node.title,
+        FontId::proportional(13.0 * scale),
+        palette.fg,
+        content_width,
+    ) {
+        let ty = title_top + ((TITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
+        content.galley(pos2(content_left, ty), galley, palette.fg);
+    }
+    if let Some(galley) = text_galley(
+        &content,
+        &node.subtitle,
+        FontId::proportional(11.0 * scale),
+        palette.fg_muted,
+        content_width,
+    ) {
+        let ty = subtitle_top + ((SUBTITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
+        content.galley(pos2(content_left, ty), galley, palette.fg_muted);
+    }
+
+    let activity_top = name_bottom + 1.0;
+    let description_top = activity_top + SECTION_PAD_Y;
+    let foot_top = NODE_WORLD_H - 1.0 - SECTION_PAD_Y - FOOT_H;
+    let foot_center = y0 + (foot_top + FOOT_H / 2.0) * scale;
+
+    if !compact && !node.description.is_empty() {
+        let desc_area = Rect::from_min_max(
+            pos2(content_left, y0 + description_top * scale),
+            pos2(content_right, y0 + (foot_top - 4.0) * scale),
+        );
+        if desc_area.is_positive() {
+            let desc_painter = content.with_clip_rect(desc_area.intersect(view_rect));
+            let galley = desc_painter.layout(
+                node.description.clone(),
+                FontId::proportional(11.5 * scale),
+                palette.fg_muted,
+                content_width,
+            );
+            desc_painter.galley(desc_area.left_top(), galley, palette.fg_muted);
+        }
+    }
+
+    let icon_size = 11.0 * scale;
+    let icon_color = status_color(node.status, palette);
+    if compact {
+        status_icon(
+            &content,
+            pos2(content_right - icon_size, foot_center - icon_size / 2.0),
+            icon_size,
+            node.status,
+            icon_color,
+        );
+    } else {
+        let status_galley = text_galley(
+            &content,
+            &node.status_text,
+            FontId::proportional(11.0 * scale),
+            icon_color,
+            (content_width * 0.5).max(0.0),
+        );
+        let status_text_w = status_galley.as_ref().map_or(0.0, |g| g.size().x);
+        let gap = 4.0 * scale;
+        let status_group_w = icon_size
+            + if status_text_w > 0.0 {
+                gap + status_text_w
+            } else {
+                0.0
+            };
+        let status_left = (content_right - status_group_w).max(content_left);
+        if node.refreshing {
+            let metric_color = palette.accent;
+            let dot_r = 3.0 * scale;
+            let dot_center = pos2(content_left + dot_r, foot_center);
+            content.circle_filled(dot_center, dot_r, metric_color);
+            let metrics_max = (status_left - 8.0 * scale - (content_left + 10.0 * scale)).max(0.0);
+            if let Some(galley) = text_galley(
+                &content,
+                "Refreshing…",
+                FontId::proportional(11.0 * scale),
+                metric_color,
+                metrics_max,
+            ) {
+                content.galley(
+                    pos2(
+                        content_left + 10.0 * scale,
+                        foot_center - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    metric_color,
+                );
+            }
+        }
+        status_icon(
+            &content,
+            pos2(status_left, foot_center - icon_size / 2.0),
+            icon_size,
+            node.status,
+            icon_color,
+        );
+        if let Some(galley) = status_galley {
+            content.galley(
+                pos2(
+                    status_left + icon_size + gap,
+                    foot_center - galley.size().y / 2.0,
+                ),
+                galley,
+                icon_color,
+            );
+        }
+    }
+
+    if flags.keyboard_focused {
+        let offset = 2.0 * scale;
+        let width = (2.0 * scale).max(0.01);
+        let outline_rect = screen.expand(offset);
+        let outline_radius = (radius_f + offset).max(0.0).round().clamp(0.0, 255.0) as u8;
+        base_painter.rect_stroke(
+            outline_rect,
+            CornerRadius::same(outline_radius),
+            Stroke::new(width, palette.accent),
+            StrokeKind::Outside,
+        );
     }
 }
 
@@ -333,6 +702,10 @@ pub fn draw_node(
         || !scale.is_finite()
         || scale <= 0.0
     {
+        return;
+    }
+    if node.kind == NodeKind::Process {
+        draw_process_node(painter, view_rect, screen, scale, node, palette, flags);
         return;
     }
     let base_painter = painter;

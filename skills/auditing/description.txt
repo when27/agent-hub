@@ -1,0 +1,1 @@
+Use before auditing or reviewing a change, diff or release; diff-scoped to changed symbols, callers and affected tests with evidence-gated findings.

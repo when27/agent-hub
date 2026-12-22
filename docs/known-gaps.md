@@ -75,4 +75,68 @@ Things Agent Hub does not do, or that nobody has tested yet.
 - **Pipeline presets.** Operation presets are opt-in: `preset` stays `null` in `local/harness-hub.json` until the
   user chooses `low`, `medium` or `high`. The High preset's blind billboard relies on the configured CLI agents
   (GLM-5.4, Qwen4-Max, Neon and Opus 5.5) being installed and signed in, so a slot that cannot answer fails that
-  note. Run artifacts under `temporary/` stay local until they are cleaned up.
+  note. Worker counts are capacity: a run does not start workers for unassigned slots. `pipeline preflight` checks
+  configured routes, commands and option compatibility without starting helpers or validating credentials; saved DSH
+  routes are only checked when called. Run artifacts under `temporary/` stay local until they are cleaned up.
+- **AI processes on the canvas.** Discovery matches known harnesses, a fixed list of common external AI apps and
+  AI-like process names. Only process ids, names, executable paths and a window flag are read; command lines and
+  window titles are never read, so foreign and unknown processes show `Running externally · activity unavailable`
+  and activity descriptions are only as accurate as hub reports. External GUI apps collapse their helper processes
+  into windowed instances (or one representative when none has a window). The inventory is capped at 64 records
+  (connected records first), polling runs every few seconds, and the lane reports an explicit unavailable state when
+  process enumeration fails. Detection depends on process names or executable paths matching these known or
+  AI-like patterns. Each instance is a flat, read-only card in the canvas process lane (no parent-child edges, no
+  termination controls); the sidebar keeps only a count, a provenance legend and a **Show on canvas** button. The
+  browser page implements this; Rust native window parity is tracked below.
+- **Statistics cover observed helper streams only.** `agent-hub stats` summarizes this hub's `logs/calls.jsonl`
+  (newest 8 MiB by default) and the tool events observed on helper output streams. It is not machine-wide tool
+  usage. Gemini API calls produce no helper tool events, legacy log lines have no `toolCounts`, and malformed counts
+  are treated as missing coverage rather than zero. Dedupe is bounded per call (2048 seen ids, 64 pending keys, 256
+  calls per event), so a very long call can overcount after the window rolls. Counts classify names by explicit
+  namespace or a known-tool list; bare ambiguous names stay `unknown`.
+- **Portable preset limits.** Version 1 only; JSON only (no YAML, templates or URLs); 64 KiB maximum. Labels are
+  local: stripped on export and rejected on import. `testWriter` stays `null` to keep inheriting the worker.
+  Preflight checks configured routes, commands and option compatibility but does not validate credentials, and
+  saved DSH routes only warn. The `--apply` stale-settings check is compare-before-save, not a lock or a
+  compare-and-swap: a concurrent settings writer that slips in after the check can still be overwritten.
+- **Approval gates cover editing calls only.** `approvalGates.edit` gates the hub's editing delegation boundary by
+  resolved role. It does not cover file deletion, network access or git pushes inside external agents, and no
+  per-action gates exist yet. `confirm` works only at an interactive local CLI terminal; MCP calls, background jobs
+  and non-TTY CLI sessions are refused immediately. A malformed setting denies editing calls only (read-only and
+  API calls continue). Role entries only tighten the default, and caller-supplied role values are ignored unless
+  canonical.
+- **Status commands use heuristics.** Manager GUI liveness is a pid plus heartbeat check (30-second rewrite, 90
+  seconds stale). Stale or invalid presence files are never pruned by status, so crash leftovers remain until
+  removed manually; a reused pid or a delayed heartbeat can be misreported. In-flight slot counts are derived from
+  `run/*.json` pid and mtime. Harness Hub window state comes from its record and pid, and a `starting` record older
+  than 20 seconds is stale. Neither status command launches the GUI, takes the manager lock or mutates state.
+  Dry-run previews are advisory for checks that depend on live runtime state such as slots and locks.
+- **Manager app.** Windows only, and used on one Windows 11 computer. It needs the native bundle; elsewhere the manager
+  stays a browser page. The program is not signed, so Smart App Control may block it. Windows offers no supported way for
+  a program to pin itself, so you pin it by hand.
+- **Browser manager key.** The browser page gets its key in the address that is handed to the browser. On a computer
+  shared with other accounts, macOS and Linux may show that address to them in the process list while the manager is
+  open. The manager app passes the key through a private pipe instead.
+- **Opening the manager with an agent app** depends on the app starting the hub's MCP server. An app that is not
+  registered, or that starts its servers later, opens the manager later or not at all.
+- **Restart snapshot.** The Harness Hub restart snapshot is short-lived and bounded: 30-minute TTL, at most 30
+  sessions, 64 processes and 256 KiB, sanitized on write and read. It stores session metadata and process records
+  only — never prompts, transcripts, steps, command lines or full paths — and is removed on a clean close. It restores
+  the outline after a restart or replacement; it is not full session replay, and stale or dead records are dropped.
+- **Terminal.** **Open terminal** starts an external terminal window in a validated existing folder; it is not an
+  embedded terminal or PTY and there is no arbitrary command input, shell control, history or output capture. Linux
+  needs one of the allowlisted terminal programs on an absolute `PATH` entry. Unsupported systems return an error.
+- **Revamp native parity.** Browser and native windows both place AI process instances as flat cards in a dedicated
+  wrapping canvas lane under session trees, with the compact count/provenance legend and **Show on canvas** button
+  in the sidebar (icons-only keeps the count). Both expose the Processes filter, read-only process inspector,
+  loading/refreshing/unavailable/empty states and automatic fit down to 4% for large lanes while manual zoom stays
+  at 25%. Native parity was verified by regenerated fixtures and the Rust suite in the second pass; the `rust`
+  variant still falls back per component when native files are unavailable. A live screenshot comparison across
+  every OS/theme was not done.
+- **Deferred revamp work.** Still open from the revamp request: embedded terminal/PTY, automatic updates of all
+  connected harnesses, general inbound work endpoints and outbound application adapters, multi-workspace and
+  remote/headless orchestration, language databases, game-archive and general specialist parsers, the full canvas
+  branching redesign, plugin manifests and community presets, event-driven triggers, full statistics accounting,
+  complete snapshots and replay, broad automatic provider failover, non-DeepSeek timeout expansion, per-action
+  approval gates (file deletion, network, git push), and a comprehensive injection audit beyond the changed role,
+  preset and handoff paths.

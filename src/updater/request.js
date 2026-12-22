@@ -27,6 +27,15 @@ try {
     "Invalid YAML",
     "Invalid TOML",
     "Invalid JSON",
+    "Use variant auto",
+    "Could not save the runtime variant",
+    "Expected a valid folder for the terminal",
+    "Terminal folder was not found",
+    "Terminal folder is not a directory",
+    "No supported terminal",
+    "Opening a terminal is not supported",
+    "Could not open a terminal window",
+    "The manager app",
   ];
   const rawMessage = typeof error?.message === "string" ? error.message : "";
   const message = known.find((prefix) => rawMessage.startsWith(prefix));

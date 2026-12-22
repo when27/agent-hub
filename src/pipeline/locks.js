@@ -317,7 +317,29 @@ function assertRunInitialized(runDir) {
   if (!stat.isFile()) throw createError("RUN_NOT_FOUND", `No run.json found in ${runDir}; initialize the run first.`);
 }
 
-function updateRunWorkerPaths(runDir, workerId, normalizedPaths, at) {
+function assertWorkerInRun(runDir, workerId) {
+  const file = runJsonFilePath(runDir);
+  assertContained(runDir, file);
+  let run;
+  try {
+    run = JSON.parse(readBoundedFile(file));
+  } catch (error) {
+    if (error.code === "RUN_NOT_FOUND" || error.code === "INVALID_RUN") throw error;
+    throw createError("INVALID_RUN", "run.json is not valid JSON.");
+  }
+  const workers = run && typeof run === "object" && !Array.isArray(run)
+    && run.workers && typeof run.workers === "object" && !Array.isArray(run.workers)
+    ? run.workers
+    : null;
+  if (!workers || !Object.hasOwn(workers, workerId)) {
+    const limit = Number.isInteger(run?.workerLimit) && run.workerLimit > 0
+      ? ` (capacity ${run.workerLimit})`
+      : "";
+    throw createError("UNKNOWN_WORKER", `Worker "${workerId}" is not part of this run${limit}.`);
+  }
+}
+
+function updateRunWorkerPaths(runDir, workerId, normalizedPaths, at, owner = "") {
   const file = runJsonFilePath(runDir);
   assertContained(runDir, file);
   let raw;
@@ -342,6 +364,10 @@ function updateRunWorkerPaths(runDir, workerId, normalizedPaths, at) {
   const worker = workers ? workers[workerId] : null;
   if (!worker || typeof worker !== "object" || Array.isArray(worker)) return;
   worker.paths = [...normalizedPaths];
+  if (typeof worker.status !== "string" || worker.status === "unassigned") worker.status = "pending";
+  if (typeof owner === "string" && owner.trim() && (typeof worker.owner !== "string" || !worker.owner.trim())) {
+    worker.owner = owner;
+  }
   run.updatedAt = at;
   atomicWriteJson(file, run);
 }
@@ -374,6 +400,7 @@ export function acquireFolderLock(
 
   return withRunLock(runDir, () => {
     if (!allowUninitialized) assertRunInitialized(runDir);
+    if (!allowUninitialized) assertWorkerInRun(runDir, workerId);
     const at = currentTime(now);
     const { active, expired } = pruneExpiredLocksUnsafe(runDir, { now: () => at });
 
@@ -411,7 +438,7 @@ export function acquireFolderLock(
     const nextLocks = active.filter(entry => entry.workerId !== workerId);
     nextLocks.push(lock);
     writeLocks(runDir, nextLocks);
-    if (!allowUninitialized) updateRunWorkerPaths(runDir, workerId, normalizedPaths, at);
+    if (!allowUninitialized) updateRunWorkerPaths(runDir, workerId, normalizedPaths, at, owner);
     return { lock, expired };
   });
 }

@@ -457,7 +457,7 @@ fn headless_settings_page_shows_all_groups_and_controls() {
     for needle in [
         "OPERATION",
         "Operation preset",
-        "Orchestration scale (subagents, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
+        "Orchestration scale (up to 6 workers as needed, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
         "None (unset)",
         "WINDOW",
         "Open the window",
@@ -526,7 +526,7 @@ fn headless_settings_page_shows_current_values_and_overrides() {
     };
     let texts = page_texts(1200.0, 1400.0, &settings, "0.6.0", None, None, None);
     for needle in [
-        "Medium — 6 workers",
+        "Medium — up to 6 workers as needed",
         "When helpers run",
         "Open again at my next prompt",
         "Dark",
@@ -786,7 +786,7 @@ fn headless_settings_page_stacks_rows_on_narrow_windows() {
     let wide_label = text_position(&wide, "Operation preset");
     let wide_desc = text_position(
         &wide,
-        "Orchestration scale (subagents, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
+        "Orchestration scale (up to 6 workers as needed, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
     );
     let wide_combo = text_position(&wide, "None (unset)");
     assert!(
@@ -797,7 +797,7 @@ fn headless_settings_page_stacks_rows_on_narrow_windows() {
 
     let narrow_desc = text_position(
         &narrow,
-        "Orchestration scale (subagents, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
+        "Orchestration scale (up to 6 workers as needed, reader, auditor, or High blind billboard pipeline). Leave unset for no default.",
     );
     let narrow_combo = text_position(&narrow, "None (unset)");
     assert!(
@@ -924,7 +924,41 @@ fn selecting_a_preset_option_returns_a_patch() {
     let (action, _) = harness.click_text(&data, "None (unset)");
     assert_eq!(action, Action::None);
     let (_, positions) = harness.frame(&data, Vec::new());
-    let option = text_position(&positions, "Low — 2 workers");
+    let option = text_position(&positions, "Low — up to 2 workers as needed");
     let (action, _) = harness.click_at(&data, option);
     assert_eq!(action, Action::Patch(json!({ "preset": "low" })));
+}
+
+#[test]
+fn headless_settings_page_shows_and_resets_specialist_overrides() {
+    let settings = HubSettings {
+        preset_test_writer: Some(role("deepseek", "deepseek-v4")),
+        preset_debloater: Some(RoleOverride {
+            agent: "deepseek".to_owned(),
+            model: None,
+            effort: Some("low".to_owned()),
+            alibaba: Some(true),
+            provider: None,
+            profile: None,
+            label: None,
+        }),
+        ..Default::default()
+    };
+    let texts = page_texts(1200.0, 1800.0, &settings, "0.6.0", None, None, None);
+    for needle in [
+        "Test Writer",
+        "Debloater",
+        "deepseek-v4 (high)",
+        "deepseek (alibaba, low)",
+        "Set in Presets & Pipeline for preset runs.",
+    ] {
+        assert_has(&texts, needle);
+    }
+    assert_eq!(texts.iter().filter(|text| *text == "Reset").count(), 2);
+    assert_lacks(&texts, "Preferred worker");
+
+    let data = page_input(&settings);
+    let mut harness = Harness::new(1200.0, 1800.0);
+    let (action, _) = harness.click_text(&data, "Reset");
+    assert_eq!(action, Action::Patch(json!({ "presetTestWriter": null })));
 }

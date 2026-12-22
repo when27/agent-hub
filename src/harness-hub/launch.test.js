@@ -203,6 +203,7 @@ test("a started window keeps home and config env vars but strips secrets", async
     CODEX_HOME: "C:\\codex-home",
     CLAUDE_CONFIG_DIR: "C:\\claude-config",
     AGENT_HUB_CONFIG: "C:\\hub\\agents.config.json",
+    AGENT_HUB_STATE_DIR: dir,
     AGENT_HUB_NATIVE: "0",
     AGENT_HUB_NATIVE_UI: "C:\\hub\\native\\harness-hub-ui.exe",
     GEMINI_API_KEY: "secret-gemini-key",
@@ -213,6 +214,7 @@ test("a started window keeps home and config env vars but strips secrets", async
   assert.equal(captured[0].CODEX_HOME, "C:\\codex-home");
   assert.equal(captured[0].CLAUDE_CONFIG_DIR, "C:\\claude-config");
   assert.equal(captured[0].AGENT_HUB_CONFIG, "C:\\hub\\agents.config.json");
+  assert.equal(captured[0].AGENT_HUB_STATE_DIR, dir);
   assert.equal(captured[0].AGENT_HUB_NATIVE, "0");
   assert.equal(captured[0].AGENT_HUB_NATIVE_UI, "C:\\hub\\native\\harness-hub-ui.exe");
   assert.equal(captured[0].GEMINI_API_KEY, undefined);

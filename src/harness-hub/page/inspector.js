@@ -12,7 +12,13 @@ import {
   getVisibleTrees,
   harnessLabel,
   hasHiddenLastText,
+  processDescription,
+  processDisplayName,
+  processPidLabel,
+  processSourceLabel,
+  processStatusLabel,
   resolveSessionKey,
+  roleLabel,
   roleForCall,
   safeParentId,
   sessionNodeId,
@@ -79,7 +85,7 @@ function stepMatchesFilter(item, toolState, filterText, kind) {
 function buildCallMarkdown(call) {
   const lines = [];
   lines.push(`# ${formatCallTitle(call)}`, "");
-  lines.push(`- Role: ${roleForCall(call)}`);
+  lines.push(`- Role: ${roleLabel(roleForCall(call))}`);
   lines.push(`- Status: ${statusLabel(callStatus(call))}`);
   if (call.info.model) lines.push(`- Model: ${call.info.model}`);
   if (call.info.effort) lines.push(`- Effort: ${call.info.effort}`);
@@ -111,7 +117,7 @@ function buildSessionMarkdown(state, session) {
   if (helpers.length > 0) {
     lines.push("", "## Helpers", "");
     for (const helper of helpers) {
-      lines.push(`- ${formatCallTitle(helper)} (${roleForCall(helper)}, ${statusLabel(callStatus(helper))})`);
+      lines.push(`- ${formatCallTitle(helper)} (${roleLabel(roleForCall(helper))}, ${statusLabel(callStatus(helper))})`);
     }
   }
   return lines.join("\n");
@@ -311,9 +317,10 @@ export class InspectorController {
     setButton("prev", Boolean(prevId), prevId ? "Previous sibling ([)" : "No previous sibling");
     setButton("next", Boolean(nextId), nextId ? "Next sibling (])" : "No next sibling");
     const hasNode = Boolean(nodeId);
+    const isProcess = Boolean(nodeId?.startsWith("process:"));
     setButton("locate", hasNode, "Center on node");
     setButton("reset-pos", hasNode, "Reset node position");
-    setButton("copy-md", hasNode, "Copy Markdown summary");
+    setButton("copy-md", hasNode && !isProcess, isProcess ? "Processes are read-only" : "Copy Markdown summary");
   }
 
   stepSibling(delta) {
@@ -377,6 +384,16 @@ export class InspectorController {
       }
       this.renderCall(call);
       this.updateToolbar();
+    } else if (this.nodeId.startsWith("process:")) {
+      const processId = this.nodeId.slice("process:".length);
+      const records = Array.isArray(state.processes) ? state.processes : [];
+      const proc = records.find((entry) => entry && entry.id === processId);
+      if (!proc) {
+        this.close();
+        return;
+      }
+      this.renderProcess(proc);
+      this.updateToolbar();
     } else {
       this.updateToolbar();
     }
@@ -403,7 +420,7 @@ export class InspectorController {
     this.call = null;
 
     this.roleEl.dataset.role = "architect";
-    this.roleEl.textContent = "«architect»";
+    this.roleEl.textContent = `«${roleLabel("architect")}»`;
     this.titleEl.textContent = "The Architect";
 
     this.scrollEl.textContent = "";
@@ -434,7 +451,7 @@ export class InspectorController {
         btn.type = "button";
         const main = el("div", "helper-link-main");
         main.appendChild(el("div", "helper-link-title", formatCallTitle(h)));
-        main.appendChild(el("div", "helper-link-role", `«${roleForCall(h)}»${h.info.model ? " · " + h.info.model : ""}`));
+        main.appendChild(el("div", "helper-link-role", `«${roleLabel(roleForCall(h))}»${h.info.model ? " · " + h.info.model : ""}`));
         const st = el("div", "helper-link-status", statusLabel(callStatus(h)));
         btn.appendChild(main);
         btn.appendChild(st);
@@ -446,6 +463,55 @@ export class InspectorController {
       listSec.appendChild(list);
     }
     this.scrollEl.appendChild(listSec);
+    this.updateJumpBtn();
+  }
+
+  /** Compact read-only inspector for an AI process card: no prompt, steps, or call controls. */
+  renderProcess(proc) {
+    const sig = [
+      "p",
+      proc.id,
+      proc.harness || "",
+      proc.name || "",
+      proc.pid ?? "",
+      proc.source || "",
+      proc.status || "",
+      proc.description || "",
+      proc.lastSeenAt ?? "",
+    ].join("|");
+    if (sig === this.lastSig) return;
+    this.lastSig = sig;
+    this.callView = null;
+    this.call = null;
+    this.stickToBottom = true;
+
+    this.roleEl.dataset.role = "process";
+    this.roleEl.textContent = `«${roleLabel("process")}»`;
+    this.titleEl.textContent = processDisplayName(proc);
+    this.scrollEl.textContent = "";
+
+    const grid = el("div", "insp-meta-grid");
+    addMetaRow(grid, "Provenance", processSourceLabel(proc.source));
+    addMetaRow(grid, "PID", processPidLabel(proc.pid));
+    addMetaRow(grid, "Status", processStatusLabel(proc.status));
+    if (Number.isFinite(proc.lastSeenAt) && proc.lastSeenAt > 0) {
+      let seen;
+      try {
+        seen = new Date(proc.lastSeenAt).toLocaleString();
+      } catch {
+        seen = String(proc.lastSeenAt);
+      }
+      addMetaRow(grid, "Last seen", seen);
+    }
+    this.scrollEl.appendChild(grid);
+
+    const descriptionSec = el("section", "insp-section");
+    descriptionSec.appendChild(el("div", "insp-section-label", "Description"));
+    const description = processDescription(proc);
+    const box = el("div", "insp-box", description);
+    box.title = description;
+    descriptionSec.appendChild(box);
+    this.scrollEl.appendChild(descriptionSec);
     this.updateJumpBtn();
   }
 
@@ -538,9 +604,9 @@ export class InspectorController {
     const role = roleForCall(call);
 
     this.roleEl.dataset.role = role;
-    setText(this.roleEl, `«${role}»`);
+    setText(this.roleEl, `«${roleLabel(role)}»`);
     setText(this.titleEl, formatCallTitle(call));
-    setText(view.meta.Role, role);
+    setText(view.meta.Role, roleLabel(role));
     setText(view.meta.Status, statusLabel(status));
     setText(view.meta.Model, call.info.model || "—");
     setText(view.meta.Effort, call.info.effort || "—");
