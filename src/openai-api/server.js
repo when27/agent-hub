@@ -6,11 +6,12 @@ import { resolve } from "node:path";
 import { callableAgents, commandExists, effortOptionsFor, supportsReadOnly } from "../config.js";
 import { HubRefusal } from "../runner.js";
 import { askWithFallback } from "../fallback.js";
-import { readRequestBody } from "../limited-body.js";
+import { readRequestBody, readRequestBytes } from "../limited-body.js";
 import { markedSections } from "../marked-sections.js";
 
 const MAX_ERROR_CHARS = 500;
 const MAX_MODEL_CHARS = 256;
+const WEBHOOK_BODY_BYTES = 256 * 1024;
 
 const DEFAULT_LIMITS = Object.freeze({
   bodyBytes: 1024 * 1024,
@@ -196,6 +197,8 @@ export function createOpenAiServer({
   ask = askWithFallback,
   now = Date.now,
   limits: limitOverrides,
+  workRoutes,
+  webhook,
 } = {}) {
   if (!isPlainObject(config) || !isPlainObject(config.agents)) {
     throw new TypeError("config with an agents object is required.");
@@ -555,6 +558,49 @@ export function createOpenAiServer({
     }
   }
 
+  /** The JSON body of a request, or a RequestError. */
+  async function readJson(req) {
+    const contentType = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") {
+      throw new RequestError(415, 'Content-Type must be "application/json".', { code: "unsupported_media_type" });
+    }
+    const bodyResult = await readRequestBody(req, limits.bodyBytes);
+    if (bodyResult.error) throw new RequestError(400, "Could not read the request body.");
+    if (bodyResult.tooLarge) {
+      throw new RequestError(413, `The request body is larger than ${limits.bodyBytes} bytes.`, { code: "request_too_large" });
+    }
+    try {
+      return JSON.parse(bodyResult.text);
+    } catch {
+      throw new RequestError(400, "The request body is not valid JSON.", { code: "invalid_json" });
+    }
+  }
+
+  /** Answers a request to the work queue. False when the path is not one of its own. */
+  async function handleWork(req, res, url) {
+    const controller = new AbortController();
+    controllers.add(controller);
+    // A caller that waits for a job and hangs up must not be waited for.
+    const onResClose = () => controller.abort();
+    res.on("close", onResClose);
+    try {
+      const answer = await workRoutes.handle({
+        method: req.method, pathname: url.pathname, searchParams: url.searchParams, readJson: () => readJson(req), signal: controller.signal,
+      });
+      if (!answer) return false;
+      if (answer.body === undefined) {
+        res.writeHead(answer.status, { "Cache-Control": "no-store" });
+        res.end();
+      } else {
+        sendJson(res, answer.status, answer.body);
+      }
+      return true;
+    } finally {
+      res.off("close", onResClose);
+      controllers.delete(controller);
+    }
+  }
+
   async function handle(req, res) {
     const port = server.address()?.port;
     const host = req.headers.host;
@@ -566,6 +612,30 @@ export function createOpenAiServer({
     if (req.headers.origin !== undefined) {
       throw new RequestError(403, "Requests with an Origin header are not allowed.", { code: "forbidden" });
     }
+    let url;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      throw new RequestError(400, "Invalid request URL.");
+    }
+    const pathname = url.pathname;
+
+    // Web hooks prove themselves with a signature over the body, because their senders cannot know the API key.
+    if (webhook && pathname.startsWith("/hooks/")) {
+      const readBody = async () => {
+        const body = await readRequestBytes(req, WEBHOOK_BODY_BYTES);
+        if (body.tooLarge) throw new RangeError("The request body is too large.");
+        if (body.error) throw new Error("Could not read the request body.");
+        return body.bytes;
+      };
+      const answer = await webhook({ method: req.method, pathname, headers: req.headers, readBody });
+      if (answer) {
+        // A refused request may still be sending its body.
+        sendJson(res, answer.status, answer.body, { close: answer.status >= 400 });
+        return;
+      }
+    }
+
     const authorization = req.headers.authorization;
     const token = typeof authorization === "string" && authorization.startsWith("Bearer ")
       ? authorization.slice(7)
@@ -575,13 +645,6 @@ export function createOpenAiServer({
         type: "authentication_error", code: "invalid_api_key",
       });
     }
-    let url;
-    try {
-      url = new URL(req.url ?? "/", "http://127.0.0.1");
-    } catch {
-      throw new RequestError(400, "Invalid request URL.");
-    }
-    const pathname = url.pathname;
 
     if (pathname === "/v1/models") {
       if (req.method !== "GET") {
@@ -596,22 +659,7 @@ export function createOpenAiServer({
       if (req.method !== "POST") {
         throw new RequestError(405, "Use POST /v1/chat/completions.", { code: "method_not_allowed" });
       }
-      const contentType = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
-      if (contentType !== "application/json") {
-        throw new RequestError(415, 'Content-Type must be "application/json".', { code: "unsupported_media_type" });
-      }
-      const bodyResult = await readRequestBody(req, limits.bodyBytes);
-      if (bodyResult.error) throw new RequestError(400, "Could not read the request body.");
-      if (bodyResult.tooLarge) {
-        throw new RequestError(413, `The request body is larger than ${limits.bodyBytes} bytes.`, { code: "request_too_large" });
-      }
-      let body;
-      try {
-        body = JSON.parse(bodyResult.text);
-      } catch {
-        throw new RequestError(400, "The request body is not valid JSON.", { code: "invalid_json" });
-      }
-      const parsed = parseChatBody(body);
+      const parsed = parseChatBody(await readJson(req));
       if (running >= limits.maxRunning) {
         throw new RequestError(
           429,
@@ -636,7 +684,8 @@ export function createOpenAiServer({
       return;
     }
 
-    throw new RequestError(404, "Unknown endpoint. Use GET /v1/models or POST /v1/chat/completions.", { code: "not_found" });
+    if (workRoutes && await handleWork(req, res, url)) return;
+    throw new RequestError(404, `Unknown endpoint. Use GET /v1/models${workRoutes ? ", /v1/work" : ""} or POST /v1/chat/completions.`, { code: "not_found" });
   }
 
   const server = http.createServer((req, res) => {

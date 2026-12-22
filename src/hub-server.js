@@ -1,10 +1,24 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings } from "./config.js";
+import { HUB_ROOT, SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { readHelperJobsGuide } from "./helper-jobs.js";
 import { delegationGuide, discoveryGuide, readOperationPresetGuide, workspaceBrief } from "./skill-context.js";
 import { registerSkills } from "./skill-server.js";
 import { closeWorkspace, createWorkspaceTools, registerWorkspaceTools } from "./workspace-tools.js";
+
+/** The settings for a folder: the hub's own ones with those of its workspace on top. */
+async function folderConfig(config, stateDir, folder) {
+  if (!existsSync(join(stateDir, "local", "workspaces.json"))) return config;
+  try {
+    // Loaded only when it is needed. A broken workspaces file is reported by the call itself.
+    const { resolveWorkspace } = await import("./workspaces/overlay.js");
+    return resolveWorkspace(stateDir, config ?? loadConfig(), folder).config;
+  } catch {
+    return config; // then the hub's own settings are shown or, for a broken config, nothing
+  }
+}
 
 /**
  * Build the hub MCP server for one connection context. Exported for in-process MCP tests;
@@ -31,7 +45,8 @@ export async function createHubServer({
   const restricted = requested === "skills-only" || depth > 0;
   const caller = String(env.AGENT_HUB_CALLER || "unknown").toLowerCase();
   const findRoot = findFilesRoot({ mode: requested, depth, cwd, env });
-  const helperTools = restricted && findRoot ? readHelperSettings(config) : null;
+  const stateDir = env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+  const helperTools = restricted && findRoot ? readHelperSettings(await folderConfig(config, stateDir, findRoot)) : null;
   const workspace = findRoot
     ? createWorkspaceTools({
         mode: restricted ? "helper" : "full",
@@ -51,7 +66,7 @@ export async function createHubServer({
     restricted
       ? (findRoot ? "This connection only serves skills and the read-only workspace tools." : "This connection only serves skills.")
       : delegationGuide,
-    restricted ? undefined : readHelperJobsGuide(config, { caller }),
+    restricted ? undefined : readHelperJobsGuide(await folderConfig(config, stateDir, cwd), { caller }),
     restricted ? undefined : readOperationPresetGuide(env.AGENT_HUB_STATE_DIR || undefined),
     findRoot
       ? workspaceBrief(helperTools

@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { HUB_ROOT } from "./config.js";
+import { pluginSkillFolders } from "./plugins/extensions.js";
 
 // skills/core is inlined everywhere, including paid Gemini turns, so it must stay short.
 // Every other folder is listed in the index by name and description, and its text is
@@ -8,6 +9,9 @@ import { HUB_ROOT } from "./config.js";
 export const CORE = "core";
 export const CORE_LIMIT = 2048;
 export const DESCRIPTION_LIMIT = 180;
+/** A skill, or one topic of a skill: "testing", "language-notes/rust". */
+export const SKILL_NAME = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?$/;
+const TOPICS = "topics";
 const defaultRoot = join(HUB_ROOT, "skills");
 
 function folders(root) {
@@ -17,14 +21,39 @@ function folders(root) {
     .map(entry => entry.name).sort();
 }
 
+/** Skills of enabled plugins, only beside the hub's own ones. A plugin cannot replace a skill of the hub. */
+function pluginSkills(root) {
+  return root === defaultRoot ? pluginSkillFolders(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, { reserved: folders(root) }) : [];
+}
+
+function skillFolder(root, name) {
+  const own = join(root, name);
+  if (lstatSync(own, { throwIfNoEntry: false })) return own;
+  return pluginSkills(root).find(skill => skill.name === name)?.folder ?? own;
+}
+
 /** Skills that appear in the index and can be loaded by name. Core is neither: it is always inlined. */
 export function indexedSkills(root = defaultRoot) {
-  return folders(root).filter(name => name !== CORE);
+  return [...folders(root).filter(name => name !== CORE), ...pluginSkills(root).map(skill => skill.name)].sort();
+}
+
+/** Topics of a skill: Markdown files in its topics folder, each loaded alone as "skill/topic". */
+export function skillTopics(name, root = defaultRoot) {
+  const dir = join(skillFolder(root, name), TOPICS);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
+  return readdirSync(dir).filter(file => /^[a-z0-9][a-z0-9-]*\.md$/.test(file)).map(file => file.slice(0, -3)).sort();
+}
+
+function readBody(path, file) {
+  if (!lstatSync(path).isFile()) throw new Error("Expected a regular file: " + file);
+  const body = readFileSync(path, "utf8").trim();
+  if (!body) throw new Error("Empty skill file: " + file);
+  return body;
 }
 
 /** The description.txt text, unshortened, or "" when it is missing, not a file or over 1 KiB. */
 export function rawDescription(root, name) {
-  const path = join(root, name, "description.txt");
+  const path = join(skillFolder(root, name), "description.txt");
   const stat = lstatSync(path, { throwIfNoEntry: false });
   return stat?.isFile() && stat.size <= 1024 ? readFileSync(path, "utf8").trim().replace(/\s+/g, " ") : "";
 }
@@ -37,18 +66,12 @@ function describe(root, name) {
 }
 
 function markdown(root, name) {
-  const dir = join(root, name);
+  const dir = skillFolder(root, name);
   const files = readdirSync(dir)
     .filter(file => /\.md$/i.test(file) && !file.toLowerCase().endsWith(".new"))
     .sort();
   if (!files.length) throw new Error("No Markdown files in " + name);
-  return files.map(file => {
-    const path = join(dir, file);
-    if (!lstatSync(path).isFile()) throw new Error("Expected a regular file: " + file);
-    const body = readFileSync(path, "utf8").trim();
-    if (!body) throw new Error("Empty skill file: " + file);
-    return { file, body };
-  });
+  return files.map(file => ({ file, body: readBody(join(dir, file), file) }));
 }
 
 /** The always-on rules from skills/core, or "" when the folder is absent. Fails when over CORE_LIMIT. */
@@ -72,15 +95,30 @@ export function skillIndex(root = defaultRoot) {
   ].filter(Boolean).join("\n\n");
 }
 
-/** Only indexed names discovered under the hub are selectable. Never resolve a caller's path. */
+/** Splits "skill" or "skill/topic" and checks both. Only names found under the hub pass, so a caller's path is never resolved. */
+export function checkSkillName(wanted, known = indexedSkills(), root = defaultRoot) {
+  const [name, topic] = SKILL_NAME.test(wanted) ? wanted.split("/") : [wanted];
+  if (!known.includes(name)) {
+    throw new Error(name === CORE ? "core is always included; it is not loaded by name." : "Missing or unknown skill: " + wanted);
+  }
+  const topics = skillTopics(name, root);
+  if (topic !== undefined && !topics.includes(topic)) {
+    throw new Error("Missing or unknown skill: " + wanted + (topics.length ? ". Topics of " + name + ": " + topics.join(", ") + "." : ""));
+  }
+  return { name, topic, topics };
+}
+
 export function readSkills(names, root = defaultRoot) {
   const known = indexedSkills(root);
   const parts = [];
-  for (const name of new Set(names)) {
-    if (!known.includes(name)) {
-      throw new Error(name === CORE ? "core is always included; it is not loaded by name." : "Missing or unknown skill: " + name);
+  for (const wanted of new Set(names)) {
+    const { name, topic, topics } = checkSkillName(wanted, known, root);
+    if (topic !== undefined) {
+      parts.push("## " + wanted + "\n" + readBody(join(skillFolder(root, name), TOPICS, topic + ".md"), topic + ".md"));
+      continue;
     }
     for (const { file, body } of markdown(root, name)) parts.push("## " + name + "/" + file + "\n" + body);
+    if (topics.length) parts.push("Topics, each loaded alone with get_skills: " + topics.map(item => name + "/" + item).join(", "));
   }
   return parts.join("\n\n");
 }

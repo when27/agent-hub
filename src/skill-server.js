@@ -1,7 +1,7 @@
-import { getSkills } from "./skills.js";
+import { SKILL_NAME, getSkills } from "./skills.js";
 import { z } from "zod";
 
-export const skillNames = z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/)).optional();
+export const skillNames = z.array(z.string().regex(SKILL_NAME)).optional();
 
 export function registerSkills(server) {
   server.registerTool(

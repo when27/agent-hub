@@ -2149,6 +2149,12 @@ class ProjectIndexManager extends IndexContextBase {
     return this.fallbackFileIndexInstance;
   }
 
+  /** Where a tool that needs no index finds files: relative to the active project, inside the startup folder. */
+  fileRoots() {
+    this.verifyTrustedRoot();
+    return { base: this.active?.rootReal ?? this.trustedRoot, limit: this.trustedRoot };
+  }
+
   verifyTrustedRoot() {
     const info = readRootInfo(this.trustedRoot);
     if (!sameIdentity(info, this.trustedIdentity)) {
@@ -3740,6 +3746,11 @@ class HelperIndex extends IndexContextBase {
       throw new Error("workspace folder changed identity; restart the hub connection.");
     }
     return info;
+  }
+
+  fileRoots() {
+    this.verifyRoot();
+    return { base: this.root, limit: this.root };
   }
 
   memorySymbolIndex() {

@@ -30,7 +30,7 @@ const MAX_FALLBACK_AGENTS = 3;
 export const LOOKUP_TOOL_NAMES = Object.freeze([
   "find_files", "find_symbol", "hybrid_search", "keyword_search", "semantic_search", "text_search",
   "file_outline", "symbol_context", "get_symbol_source", "find_references", "find_callers",
-  "find_dependencies", "impact_analysis", "lsp_lookup", "changed_symbols",
+  "find_dependencies", "impact_analysis", "lsp_lookup", "changed_symbols", "inspect_file",
 ]);
 
 export const DEFAULT_HELPER_TOOLS = Object.freeze([

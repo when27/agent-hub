@@ -28,6 +28,12 @@ text into these places.
 | OpenAI-compatible endpoint (`src/openai-api/`) | Messages of the calling program | That program | Needs the key; several messages become marked sections; always read-only |
 | Search tools | File names, code lines, comments | Whoever wrote the code | Names with control characters are left out or cleaned; length limits |
 | Handoffs (`src/handoff.js`) | Findings of a helper | That helper | Fixed fields, single-line text; a handoff never grants a permission |
+| Work queue (`src/work-queue/`) | Title, source and task of a job; its answer in a list | Any program with the key, a trigger, you | Marked sections after a note that they come from another program; jobs with an agent are always read-only; notifications never hold a task or answer |
+| Triggers (`src/triggers/`) | Your task, then file names, commit subjects or the content of a web hook | Whoever changes the files, commits or can sign the web hook | Your task comes first; the rest is a marked section, cut at 8,000 characters; a web hook needs a valid signature |
+| Answers of connected programs (`src/connections/`) | What the program sent back | That program | A marked section after a warning; size limit; secrets of the connection are masked |
+| Answers of other computers and projects (`src/remotes/`, `src/workspaces/run.js`) | One answer per call | The agent that answered | Marked sections |
+| Plugin skills and roles (`src/plugins/`) | Skill text, role instructions | The author of the plugin | Used only after you enable that exact content; a role names its plugin and follows the rules of a built-in role |
+| Looking inside files (`src/file-inspect/`) | Names, cells and text from archives, databases and other files | Whoever made the file | Control characters are cleaned; length limits; nothing is run or written |
 | Fallback answers (`src/fallback.js`) | A first line that names who answered | The hub | The rest is the answer as it came |
 
 Not part of any prompt: the Harness Hub window, statistics, status and the call log.
@@ -37,5 +43,6 @@ Not part of any prompt: the Harness Hub window, statistics, status and the call 
 - A model can still be talked into something by text it reads. The rules make that harder, not impossible. For code you
   do not trust, use `read_only: true`, and see [approval gates](configuration.md#approval-gates) for editing calls.
 - With `includeSharedSkills: false` helpers no longer get the core rules, so they also miss the first rule above.
+- A plugin that you enable speaks with your voice: read its skills and roles first.
 - An answer is passed on as the agent wrote it. It can claim anything, also that it comes from someone else.
 - MCP servers and instructions that you set up in an agent yourself are outside the hub's control.

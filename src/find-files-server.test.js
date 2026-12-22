@@ -201,13 +201,13 @@ test("helper tools follow the config list, and unregistered tools fail", async (
 
   const all = await connectHub(t, { ...options, config: { helperTools: "all" } });
   const allNames = (await all.client.listTools()).tools.map((tool) => tool.name).sort();
-  assert.equal(allNames.length, 16);
-  assert.ok(allNames.includes("get_skills") && allNames.includes("lsp_lookup") && allNames.includes("changed_symbols"));
+  assert.equal(allNames.length, 17);
+  assert.ok(allNames.includes("get_skills") && allNames.includes("lsp_lookup") && allNames.includes("inspect_file"));
   assert.ok(!allNames.includes("project_index"));
 
   const full = await connectHub(t, { requested: "full", depth: 0, cwd: assigned, env: {}, config: { helperTools: ["text_search"] } });
   const fullNames = (await full.client.listTools()).tools.map((tool) => tool.name).sort();
-  assert.equal(fullNames.length, 17);
+  assert.equal(fullNames.length, 18);
   assert.ok(fullNames.includes("project_index") && fullNames.includes("find_symbol") && fullNames.includes("get_skills"));
 });
 
@@ -336,4 +336,23 @@ test("createHubServer derives mode and depth from an explicit env option", async
   assert.equal(skillsOnlyHub.mode, "skills-only");
   assert.equal(skillsOnlyHub.findFiles, false);
   assert.deepEqual((await skillsOnlyHub.client.listTools()).tools.map((tool) => tool.name), ["get_skills"]);
+});
+
+test("a helper in a workspace gets the lookup tools of that workspace", async (t) => {
+  const state = tempDir(t, "hub-find-mcp-state-");
+  const assigned = tempDir(t, "hub-find-mcp-workspace-");
+  const elsewhere = tempDir(t, "hub-find-mcp-other-");
+  fs.mkdirSync(path.join(state, "local"));
+  fs.writeFileSync(path.join(state, "local", "workspaces.json"), JSON.stringify({
+    version: 1, workspaces: { game: { path: assigned, settings: { helperTools: ["find_files", "text_search"] } } },
+  }));
+  const toolsIn = async (root) => {
+    const hub = await connectHub(t, {
+      cwd: root, config: { agents: {}, helperTools: ["find_files", "find_symbol"] },
+      env: { AGENT_HUB_MODE: "full", AGENT_HUB_DEPTH: "1", AGENT_HUB_STATE_DIR: state, [WORKSPACE_ROOT_ENV]: root },
+    });
+    return (await hub.client.listTools()).tools.map((tool) => tool.name).filter((name) => name !== "get_skills").sort();
+  };
+  assert.deepEqual(await toolsIn(assigned), ["find_files", "text_search"]);
+  assert.deepEqual(await toolsIn(elsewhere), ["find_files", "find_symbol"]);
 });

@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { saveTrigger } from "../triggers/store.js";
+import { createWorkQueue } from "../work-queue/store.js";
 import { serveCommand } from "./cli.js";
 import { DEFAULT_API_PORT } from "./key.js";
 
@@ -48,15 +51,15 @@ async function waitFor(predicate, label, timeoutMs = 3000) {
   throw new Error(`Timed out waiting for ${label}.`);
 }
 
-function request(port, { path = "/v1/models", auth, timeoutMs = 3000 } = {}) {
+function request(port, { path = "/v1/models", auth, timeoutMs = 3000, method = "GET", headers = {}, body } = {}) {
   return new Promise((resolvePromise, reject) => {
     const req = http.request({
       host: "127.0.0.1",
       port,
-      method: "GET",
+      method,
       path,
       agent: false,
-      headers: auth ? { Authorization: auth } : {},
+      headers: { ...headers, ...(auth ? { Authorization: auth } : {}) },
     }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
@@ -67,7 +70,7 @@ function request(port, { path = "/v1/models", auth, timeoutMs = 3000 } = {}) {
     });
     req.setTimeout(timeoutMs, () => req.destroy(new Error("request timed out")));
     req.on("error", reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -185,4 +188,105 @@ test("a malformed key file stops the CLI with a clear message and no key text", 
   assert.equal(out.text, "");
   assert.ok(!out.text.includes("broken-key"));
   assert.ok(!err.text.includes("broken-key"));
+});
+
+/** A running `serve` whose agent is the given function. */
+async function startServe(t, { ask, stateDir = tempDir(t), stop = new AbortController(), pruneMs } = {}) {
+  const folder = tempDir(t);
+  const out = capture();
+  const err = capture();
+  const running = serveCommand(["--port", "0", "--cwd", folder], { config, stateDir, cwd: folder, stdout: out, stderr: err, signal: stop.signal, ask, pruneMs });
+  t.after(async () => {
+    stop.abort();
+    await running;
+  });
+  await waitFor(() => /Press Ctrl\+C/.test(out.text), "startup banner");
+  const port = Number(/127\.0\.0\.1:(\d+)/.exec(out.text)[1]);
+  const auth = `Bearer ${readFileSync(join(stateDir, "local", "openai-api.key"), "utf8").trim()}`;
+  const post = async (path, body, { headers = { "Content-Type": "application/json" }, ...options } = {}) => {
+    const answer = await request(port, { path, method: "POST", body, headers, ...options });
+    return { status: answer.status, body: JSON.parse(answer.text) };
+  };
+  return { folder, stateDir, out, err, port, auth, post, stop, running, queue: createWorkQueue({ stateDir }) };
+}
+
+const job = (extra = {}) => JSON.stringify({ title: "Look", source: "test", task: "Check the log.", ...extra });
+
+test("work sent to /v1/work is answered by the named agent, read-only and in the folder of serve", async (t) => {
+  const calls = [];
+  const { auth, post, folder, port } = await startServe(t, {
+    ask: async (_config, agent, options) => {
+      calls.push({ agent, ...options });
+      return "The log is fine.";
+    },
+  });
+  const sent = await post("/v1/work", job({ agent: "gemini" }), { auth });
+  assert.equal(sent.status, 201, JSON.stringify(sent.body));
+  const answer = await request(port, { path: `/v1/work/${sent.body.id}?wait=3`, auth, timeoutMs: 5000 });
+  assert.equal(JSON.parse(answer.text).state, "done");
+  assert.equal(JSON.parse(answer.text).answer, "The log is fine.");
+  assert.equal(calls.length, 1);
+  assert.deepEqual({ agent: calls[0].agent, readOnly: calls[0].readOnly, cwd: calls[0].cwd }, { agent: "gemini", readOnly: true, cwd: folder });
+  assert.match(calls[0].prompt, /Check the log\./);
+});
+
+test("/v1/work refuses a missing or wrong key, another content type, a page's request and too much text", async (t) => {
+  const { auth, post, queue } = await startServe(t);
+  assert.equal((await post("/v1/work", job())).status, 401);
+  assert.equal((await post("/v1/work", job(), { auth: "Bearer ahk_wrong" })).status, 401);
+  assert.equal((await post("/v1/work", job(), { auth, headers: { "Content-Type": "text/plain" } })).status, 415);
+  assert.equal((await post("/v1/work", job(), { auth, headers: { "Content-Type": "application/json", Origin: "https://example.com" } })).status, 403);
+  assert.equal((await post("/v1/work", job({ task: "x".repeat(5 * 1024 * 1024) }), { auth })).status, 413);
+  assert.equal((await post("/v1/work", job({ readOnly: false }), { auth })).status, 400, "a request cannot choose permissions");
+  assert.deepEqual(queue.list({}), [], "nothing was saved");
+});
+
+test("a signed web hook starts its trigger without the key; a wrong signature does not", async (t) => {
+  const stateDir = tempDir(t);
+  const secret = "test-secret-for-hooks";
+  process.env.AGENT_HUB_TEST_HOOK = secret;
+  t.after(() => delete process.env.AGENT_HUB_TEST_HOOK);
+  await saveTrigger(stateDir, "issue", { enabled: true, when: { webhook: { secretEnv: "AGENT_HUB_TEST_HOOK" } }, task: "Look at the issue." });
+  const { post, queue, out } = await startServe(t, { stateDir });
+  assert.match(out.text, /Triggers: issue\./);
+  const body = JSON.stringify({ action: "opened" });
+  const sign = (key) => ({ "Content-Type": "application/json", "X-GitHub-Event": "issues", "X-Hub-Signature-256": `sha256=${createHmac("sha256", key).update(body).digest("hex")}` });
+  assert.equal((await post("/hooks/issue", body, { headers: sign("another secret") })).status, 401);
+  assert.equal(queue.list({}).length, 0);
+  const accepted = await post("/hooks/issue", body, { headers: sign(secret) });
+  assert.equal(accepted.status, 202);
+  assert.equal(queue.get(accepted.body.job).state, "open", "without an agent it waits for a chat");
+  assert.equal((await post("/hooks/issue", "x".repeat(257 * 1024), { headers: sign(secret) })).status, 413);
+});
+
+test("stopping serve ends a running job and says so", async (t) => {
+  let started;
+  const isStarted = new Promise((resolvePromise) => (started = resolvePromise));
+  const { auth, post, queue, stop, running } = await startServe(t, {
+    ask: (_config, _agent, { signal }) => new Promise((_, reject) => {
+      started();
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }),
+  });
+  const { body } = await post("/v1/work", job({ agent: "gemini" }), { auth });
+  await withTimeout(isStarted, 3000, "the agent to start");
+  stop.abort();
+  assert.equal(await withTimeout(running, 5000, "serve to stop"), 0);
+  assert.equal(queue.get(body.id).state, "failed");
+  assert.equal(queue.get(body.id).error.code, "stopped");
+});
+
+test("finished jobs over the limits are also removed while serve stays open", async (t) => {
+  const stateDir = tempDir(t);
+  const { queue } = await startServe(t, { stateDir, pruneMs: 20 });
+  const add = async (task) => {
+    const { id } = await queue.submit({ task });
+    await queue.take({ id, by: "me" });
+    return queue.finish(id, { by: "me", answer: "ok" });
+  };
+  const recent = await add("recent");
+  const old = await add("old");
+  writeFileSync(join(stateDir, "local", "work", `${old.id}.json`), JSON.stringify({ ...old, finishedAt: 1 }));
+  await waitFor(() => queue.get(old.id) === undefined, "the old job to be removed");
+  assert.equal(queue.get(recent.id).state, "done");
 });

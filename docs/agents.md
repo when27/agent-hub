@@ -61,7 +61,8 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `semantic_search` | `{"query":"..."}`: ranked paths with line ranges and cosine scores from opt-in local embeddings. Optional `limit` (default 10, max 50) and `refresh`. No file contents. |
 | `keyword_search`, `hybrid_search` | BM25 keyword lookup and multi-method ranking by `query`. |
 | `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | Inspect references, imports (of the file at a path, symbol or printed location) and the possible effects of a change. |
-| `get_symbol_source`, `file_outline`, `symbol_context` | Read bounded live AST declarations (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source + callees + callers (all 15 lookup tools work in read-only mode and for workers; helpers get the `helperTools` subset). |
+| `get_symbol_source`, `file_outline`, `symbol_context` | Read bounded live AST declarations (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source + callees + callers (all 16 lookup tools work in read-only mode and for workers; helpers get the `helperTools` subset). |
+| `inspect_file` | `{"path":"..."}`: what is inside an archive, database, document, program, media or game file. Optional `entry`, `offset` and `limit`. Needs no index. See [Looking inside other files](file-parsers.md). |
 | `text_search`, `changed_symbols` | Live line-by-line exact/regex search and changed/removed declarations vs a git base. |
 | `lsp_lookup` | Find JS/TS definitions or references by file and position with `features.lsp` enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Use a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
@@ -71,6 +72,8 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `ask_<agent>` | Asks that agent and returns its final answer |
 | `ask_panel` | Asks several agents at once, read-only, answers side by side |
 | `wait_jobs` | Long-poll, inspect status, or cancel backgrounded or auto-yielded `ask_<agent>` and `ask_panel` jobs in this connection |
+| `work` | Only with `workQueue.enabled` and never for helpers: jobs that other programs, triggers or you handed in. See [Work queue](automation.md#work-queue) |
+| `app_request` | Only when you added a connection with an address, and never for helpers: asks a program of yours, within the paths you allowed. See [Connections](automation.md#connections) |
 | `delegate_search` | Helper connections only, when enabled: `{"question":"..."}` hands one broad search to a cheaper read-only helper of the same agent. It answers with `file:line` places in at most 300 words; one call at a time and at most five per helper connection |
 
 `ask_<agent>` options:
@@ -91,7 +94,7 @@ Each app gets these tools (DeepSeek shows them as `mcp__agent-hub__<name>`):
 | `timeout_sec` | Give up after this many seconds (default 600; at most 5400 on `ask_*` and `ask_panel`). Long DeepSeek runs may go past one hour. |
 | `background` | If `true`, start the helper in the background and return a `job_id` immediately for `wait_jobs`. |
 | `yield_after_sec` | Optional (at most 3600): if still running after this many seconds, return a background `job_id` instead of blocking so hosts with short MCP RPC timeouts (e.g. Antigravity's 3-minute cap, which defaults to 150 s via `AGENT_HUB_YIELD_AFTER_SEC`) do not cancel the job. Continue with `wait_jobs`. |
-| `role` | What the helper does: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`. See [Roles and handoffs](#roles-and-handoffs). CLI: `--role`. |
+| `role` | What the helper does: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`, or a role of an enabled [plugin](plugins.md) such as `my-game:map-reviewer`. See [Roles and handoffs](#roles-and-handoffs). CLI: `--role`. |
 
 `ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec` (up to 5400), `background`, `yield_after_sec` (up to 3600) and `role` (same values). Members always run read-only. For the High
 preset pipeline it also accepts optional `blind_billboard` and `run_id` parameters to run read-isolated billboard
@@ -179,7 +182,7 @@ names none; a named helper always wins, and the table is advice, not permission 
 ## From a terminal
 
 These commands are for a checkout. On an installed copy, use `~/.agent-hub/bin/agent-hub` (or `agent-hub`) with the
-same subcommands (`ask`, `panel`, `stats`, `presets`, `serve`) and options.
+same subcommands and options.
 
 ```powershell
 node bin/hub.js models codex
@@ -199,12 +202,18 @@ node bin/hub.js presets import my-presets.json --dry-run
 node bin/hub.js presets preview medium
 node bin/hub.js stats --computer --since 7d
 node bin/hub.js serve --cwd C:/path/to/project
+node bin/hub.js inspect notes.docx
 ```
+
+`work`, `connections` and `triggers` are described in [Work from other programs](automation.md), `workspaces` and `remotes`
+in [Several projects and other computers](projects-and-remotes.md), `history` in [History, replay and undo](history.md) and
+`plugins` in [Plugins](plugins.md). Each command prints its options when you call it without any. Apart
+from `inspect`, helpers cannot use them.
 
 For either command, add `--skills testing,code-review` if those folders exist.
 Direct Gemini calls and Gemini-only panels reject a nonempty skill selection.
 
-`ask` options: `--cwd <dir>`, `--skills a,b`, `--read-only`, `--fresh`, `--session <id>`, `--model <name>`, `--provider <id>`,
+`ask` options: `--cwd <dir>` or `--workspace <name>`, `--skills a,b`, `--read-only`, `--fresh`, `--session <id>`, `--model <name>`, `--provider <id>`,
 `--profile <desktop|headless>`, `--timeout <sec>`, `--effort <level>`, `--alibaba`, `--as <caller>`, `--role <role>`,
 `--dry-run`, `--json`. `--model` with `--provider`
 selects a saved DSH route on `deepseek`; `--profile` is optional when both profiles define the pair. `panel` options:
@@ -648,7 +657,7 @@ Notes from testing: `command(...)` allow rules match only the exact command line
 run with your full account permissions: they can *read* anything your account can and reach the network, so the
 credential denies cover agy's file tools, not its shell. Still prefer read-only calls for untrusted repositories.
 Other files under your home folder that hold secrets, such as a repository's `.env`, are readable unless you add a
-deny rule for them to the templates in [agy/](../agy/). All 15 read-only [workspace lookup tools](project-search.md)
+deny rule for them to the templates in [agy/](../agy/). All 16 read-only [workspace lookup tools](project-search.md)
 are allowed in read-only Antigravity without using a shell; a helper connection still registers only its `helperTools` list.
 Both templates also allow `delegate_search`, which is harmless when the tool is not registered.
 

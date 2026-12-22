@@ -28,8 +28,11 @@ const BUSY_LIMIT_MS = 250; // this blocks the thread, also in hooks and in the h
 const BUSY_BURST_MS = 5;
 const REPLACING_MAX_AGE_MS = 2000; // an older moved-aside record was left by a writer that was killed
 
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+/** An object as JSON or a literal gives it: no array and no class instance. */
+export function isPlainObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function text(value, max) {

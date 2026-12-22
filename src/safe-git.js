@@ -291,6 +291,25 @@ export async function openRepository(rootReal) {
       }
     },
 
+    /** The commit of a local branch, a remote-tracking branch or HEAD, or undefined. */
+    async branchCommit(branch) {
+      for (const ref of branch === "HEAD" ? ["HEAD"] : [`refs/heads/${branch}`, `refs/remotes/${branch}`]) {
+        try {
+          return await commitHash(ref);
+        } catch (error) {
+          if (!/^Unknown git base|has no commits yet/.test(error.message)) throw error;
+        }
+      }
+      return undefined;
+    },
+
+    /** First lines of the newest commits that `to` has and `from` has not. Both are full commit names. */
+    async commitSubjects(from, to, limit) {
+      for (const hash of [from, to]) if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error("Expected a full commit name.");
+      const text = await runGit(rootReal, ["log", "--format=%s", `--max-count=${limit}`, `${from}..${to}`, "--"], { env: privateEnv() });
+      return text.split("\n").filter(Boolean);
+    },
+
     /** Files under the project that differ between a commit and the working tree, untracked ones included. */
     async changedEntries(ref) {
       const env = privateEnv();

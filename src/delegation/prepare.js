@@ -17,7 +17,7 @@ import { resolveDshRoute as defaultResolveDshRoute } from "../dsh-route.js";
 import { helperNotes } from "../helper-prompt.js";
 import { helperRole, roleContract } from "../helper-role.js";
 import { helperSkillsNote } from "../skill-context.js";
-import { coreRules, indexedSkills } from "../skills.js";
+import { checkSkillName, coreRules, indexedSkills } from "../skills.js";
 import { subHelperSettings } from "../sub-helper.js";
 import { blockActions } from "./action-gates.js";
 import { namedFiles, textTokens } from "./estimate.js";
@@ -101,11 +101,7 @@ function validateSharedSkills(config, { api, readOnly, skills, environment }) {
     readCore();
     const known = (typeof environment.indexedSkills === "function" ? environment.indexedSkills : indexedSkills)();
     if (!Array.isArray(known)) throw new Error("could not read the skill index.");
-    for (const name of names) {
-      if (!known.includes(name)) {
-        throw new Error(name === "core" ? "core is always included; it is not loaded by name." : "Missing or unknown skill: " + name);
-      }
-    }
+    for (const name of names) checkSkillName(name, known);
   } catch (err) {
     throw new DelegationRefusal("Shared skills: " + (err?.message || String(err)));
   }
@@ -154,7 +150,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
   const env = environment && typeof environment === "object" ? environment : {};
   const {
     prompt, skills, cwd, sessionId, fresh, model, effort, alibaba, provider, profile,
-    timeoutSec, readOnly, role, allowSelfCall,
+    timeoutSec, readOnly, role, roleNote, allowSelfCall,
   } = opts;
   const signal = opts.signal;
   const baseAgent = config?.agents?.[agentName];
@@ -340,6 +336,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     readOnly: readOnlyCall,
     callRole,
     roleContract: roleContract(callRole),
+    ...(roleNote ? { roleNote } : {}),
     model: chosenModel ?? null,
     effort: chosenEffort ?? null,
     ...(dynamicRouteInfo ? { dynamicRoute: dynamicRouteInfo } : {}),
@@ -360,12 +357,12 @@ export async function prepareDelegation(config, agentName, options = {}, environ
 }
 
 /** Estimated tokens of the notes and skills that the hub sends to a helper before its task. */
-export function estimateNotes(config, { agentName, alibaba = false, readOnly, role, skills, subHelper = false, blockedNote }) {
+export function estimateNotes(config, { agentName, alibaba = false, readOnly, role, roleNote, skills, subHelper = false, blockedNote }) {
   const agent = config.agents[agentName];
   const api = agent.provider === "gemini";
   const notes = helperNotes(config, {
     agent: alibaba ? { ...agent, ...agent.alibaba } : agent,
-    caller: currentCaller(), api, readOnly: readOnly || api, role, subHelper, blockedNote,
+    caller: currentCaller(), api, readOnly: readOnly || api, role, roleNote, subHelper, blockedNote,
     skillsNote: config.includeSharedSkills
       ? helperSkillsNote(api ? [] : selectedSkillNames(config, readOnly, skills), { api, findFiles: !api })
       : undefined,
@@ -376,10 +373,10 @@ export function estimateNotes(config, { agentName, alibaba = false, readOnly, ro
 
 /** What the call sends at its start and which project files its task names. Token numbers are estimates. */
 export function estimateDelegation(config, decision) {
-  const { agentName, readOnly, skills, subHelper, alibaba, callRole: role, actions: { note: blockedNote } } = decision;
+  const { agentName, readOnly, skills, subHelper, alibaba, callRole: role, roleNote, actions: { note: blockedNote } } = decision;
   return {
     taskTokens: textTokens(decision.prompt),
-    notesTokens: estimateNotes(config, { agentName, alibaba, readOnly, role, skills, subHelper, blockedNote }),
+    notesTokens: estimateNotes(config, { agentName, alibaba, readOnly, role, roleNote, skills, subHelper, blockedNote }),
     files: namedFiles(decision.prompt, decision.cwd),
   };
 }

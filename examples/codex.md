@@ -45,7 +45,7 @@ Codex was opened inside it. Leave it out if you also open projects kept elsewher
 Check with `codex mcp get agent-hub`. Run `npm run setup:skills` in a developer checkout, or
 `~/.agent-hub/bin/agent-hub install --component skills` on an installed copy.
 Restart Codex to see `get_skills`, `find_files`, `find_symbol`, `semantic_search`, `keyword_search`,
-`hybrid_search`, `get_symbol_source`, `file_outline`, `text_search`, `symbol_context`, `changed_symbols`, `find_references`, `find_callers`, `find_dependencies`,
+`hybrid_search`, `get_symbol_source`, `inspect_file`, `file_outline`, `text_search`, `symbol_context`, `changed_symbols`, `find_references`, `find_callers`, `find_dependencies`,
 `impact_analysis`, `lsp_lookup`, `project_index`, `list_agents`, `list_models`, `ask_panel`, `pipeline`, `wait_jobs`, `ask_gemini`,
 `ask_deepseek`, `ask_qwen`, `ask_glm`, `ask_antigravity` and `ask_claude`.
 Remove the registration with `codex mcp remove agent-hub`, or run `~/.agent-hub/bin/agent-hub uninstall` on an

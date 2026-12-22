@@ -5,7 +5,7 @@
 // An editing call moves on only when the first agent did not start its work, so two agents never mix their changes.
 import { fallbackError } from "./config.js";
 import { normalizeRoleOverride } from "./pipeline/presets.js";
-import { AgentFailure, askAgent, inheritedReadOnly } from "./runner.js";
+import { AgentFailure, askAgent, folderSettings, inheritedReadOnly } from "./runner.js";
 
 const REFUSED = { not_installed: "it is not installed", disabled: "it is disabled" };
 // A bare number is not enough: error output can also name line 429 of a file.
@@ -42,7 +42,9 @@ function wasResumed(error) {
  * askAgent, and then the configured replacements in order while the agents are unavailable. Any other failure ends
  * the search. The answer says who gave it. When nobody can, the first error is the one reported.
  */
-export async function askWithFallback(config, agentName, options = {}, ask = askAgent) {
+export async function askWithFallback(hubConfig, agentName, options = {}, ask = askAgent) {
+  // A workspace can name other replacements.
+  const { config } = folderSettings(hubConfig, options.cwd);
   try {
     return await ask(config, agentName, options);
   } catch (error) {

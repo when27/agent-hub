@@ -317,13 +317,20 @@ const LOOKUP_CALLS = [
   ["impact_analysis", { symbol: "shout" }, /greetVisitor/],
   ["lsp_lookup", { path: "src/greet.ts", line: 3, column: 10, kind: "definition" }, /src\/shout\.ts:1/],
   ["changed_symbols", {}, /Not a git repository/], // Git is optional, and the sample is no repository
+  ["inspect_file", { path: "data/sample.zip" }, /ZIP archive[\s\S]*hello\.txt/i],
+  ["inspect_file", { path: "data/sample.zip", entry: "hello.txt" }, /1: Hello from the archive/],
 ];
+
+/** A ZIP file with one stored text file. */
+const SAMPLE_ZIP = "UEsDBBQAAAAAAAAAIQBqGstnFwAAABcAAAAJAAAAaGVsbG8udHh0SGVsbG8gZnJvbSB0aGUgYXJjaGl2ZQpQSwECFAAUAAAAAAAAACEAahrLZxcAAAAXAAAACQAAAAAAAAAAAAAAAAAAAAAAaGVsbG8udHh0UEsFBgAAAAABAAEANwAAAD4AAAAAAA==";
 
 function writeSampleProject(folder) {
   for (const [name, lines] of Object.entries(SAMPLE_PROJECT)) {
     fs.mkdirSync(dirname(join(folder, name)), { recursive: true });
     fs.writeFileSync(join(folder, name), lines.join("\n") + "\n");
   }
+  fs.mkdirSync(join(folder, "data"), { recursive: true });
+  fs.writeFileSync(join(folder, "data", "sample.zip"), Buffer.from(SAMPLE_ZIP, "base64"));
 }
 
 async function runFresh(options) {

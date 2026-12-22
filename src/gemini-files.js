@@ -17,6 +17,11 @@ export const LIMITS = Object.freeze({
   MAX_QUERY_LENGTH: 200,
 });
 
+const PRIVATE_DIRS = [
+  "secrets", "secret", "credentials", "creds", "certs", "certificates", "private",
+  ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker",
+];
+
 const BLOCKED_DIRS = new Set([
   "node_modules",
   "vendor",
@@ -49,13 +54,7 @@ const BLOCKED_DIRS = new Set([
   "venv",
   "virtualenv",
   "site-packages",
-  "secrets",
-  "secret",
-  "credentials",
-  "creds",
-  "certs",
-  "certificates",
-  "private",
+  ...PRIVATE_DIRS,
 ]);
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -94,18 +93,7 @@ const ALLOWED_EXTENSIONLESS_FILES = new Set([
   "justfile",
 ]);
 
-const BLOCKED_EXACT_FILES = new Set([
-  "package-lock.json",
-  "npm-shrinkwrap.json",
-  "yarn.lock",
-  "pnpm-lock.yaml",
-  "composer.lock",
-  "cargo.lock",
-  "poetry.lock",
-  "gemfile.lock",
-  "pipfile.lock",
-  "go.sum",
-  "gemini-budget.json",
+const SECRET_EXACT_FILES = new Set([
   "auth.json",
   "token.json",
   "tokens.json",
@@ -120,11 +108,26 @@ const BLOCKED_EXACT_FILES = new Set([
   "wp-config.php",
 ]);
 
-const SENSITIVE_NAME_PATTERNS = [
+const BLOCKED_EXACT_FILES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "composer.lock",
+  "cargo.lock",
+  "poetry.lock",
+  "gemfile.lock",
+  "pipfile.lock",
+  "go.sum",
+  "gemini-budget.json",
+  ...SECRET_EXACT_FILES,
+]);
+
+const SECRET_NAME_PATTERNS = [
   /(^|[._-])(dot)?env([._-]|$)/i,
   /secret/i,
   /credential/i,
-  /password|passwd|htpasswd|shadow/i,
+  /password|passwd|htpasswd/i,
   /private[_-]?key|privkey/i,
   /^id_(rsa|ed25519|ecdsa|dsa)(\.|$)/i,
   /api[_-]?key/i,
@@ -132,6 +135,11 @@ const SENSITIVE_NAME_PATTERNS = [
   /service[_-]?account/i,
   /keystore|truststore/i,
   /master\.key$/i,
+];
+
+const SENSITIVE_NAME_PATTERNS = [
+  ...SECRET_NAME_PATTERNS,
+  /shadow/i,
   /\.min\.(js|css)$/i,
   /\.bundle\.js$/i,
   /\.map$/i,
@@ -165,6 +173,22 @@ export function isBlockedSegment(segment) {
 
 export function isBlockedDirName(name) {
   return BLOCKED_DIRS.has(name.toLowerCase());
+}
+
+/** Folders that usually hold keys. Unlike build folders they stay closed for every tool. */
+export function isPrivateDirName(name) {
+  return PRIVATE_DIRS.includes(name.toLowerCase());
+}
+
+/**
+ * Names that usually hold passwords or keys, for tools without a list of allowed extensions. Narrower than
+ * isSensitiveFileName, which also leaves out generated files and everything with "shadow" in its name.
+ */
+export function isSecretFileName(name) {
+  const lower = name.toLowerCase().replace(/\.(gz|bz2|xz|zst|bak|old|orig)$/, "");
+  return SECRET_EXACT_FILES.has(lower.replace(/^\./, ""))
+    || SECRET_NAME_PATTERNS.some((pattern) => pattern.test(lower))
+    || /^g?shadow-?$|\.(pem|key|pfx|p12|p8|jks|kdbx?|ppk|gpg|pgp|asc|ovpn|keytab)$/.test(lower);
 }
 
 export function isSensitiveFileName(name) {

@@ -11,7 +11,7 @@ export async function readLimitedBody(response, maxBytes) {
 }
 
 /** The text of a request to one of the hub's own servers. The rest of one that is too large is read and dropped. */
-export async function readRequestBody(req, maxBytes) {
+export async function readRequestBytes(req, maxBytes) {
   const chunks = [];
   let total = 0;
   let tooLarge = false;
@@ -30,5 +30,11 @@ export async function readRequestBody(req, maxBytes) {
     return { error: true };
   }
   if (tooLarge) return { tooLarge: true };
-  return { text: Buffer.concat(chunks).toString("utf8") };
+  return { bytes: Buffer.concat(chunks) };
+}
+
+/** The same as text. */
+export async function readRequestBody(req, maxBytes) {
+  const { bytes, ...problem } = await readRequestBytes(req, maxBytes);
+  return bytes ? { text: bytes.toString("utf8") } : problem;
 }

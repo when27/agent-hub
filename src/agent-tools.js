@@ -3,7 +3,7 @@ import { setMaxListeners } from "node:events";
 import { z } from "zod";
 import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, fallbackError } from "./config.js";
 import { askWithFallback } from "./fallback.js";
-import { HubRefusal, inheritedReadOnly, supportsReadOnly } from "./runner.js";
+import { HubRefusal, folderSettings, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { GeminiReader } from "./gemini-client.js";
 import { formatModelCatalog, listModels } from "./models.js";
@@ -59,7 +59,14 @@ import {
   submitWorkerReport,
 } from "./pipeline/index.js";
 
+import { appRequestTool } from "./connections/mcp.js";
+import { createNotifier } from "./connections/notify.js";
+import { pluginRoles } from "./plugins/extensions.js";
 import { skillNames } from "./skill-server.js";
+import { announcedQueue } from "./work-queue/announce.js";
+import { workTool } from "./work-queue/mcp.js";
+import { createWorkQueue } from "./work-queue/store.js";
+import { readWorkspaces } from "./workspaces/store.js";
 
 export { effortOptions };
 
@@ -116,10 +123,39 @@ export function refusalText(err, prefix = "") {
   return prefix + message;
 }
 
-const roleField = z.enum(ROLES).optional().describe(
-  "Role contract for the helper: reader, planner, implementor, auditor, test-writer, or debloater. " +
-  "Auditor, test-writer, and debloater get focused instructions and a structured JSON handoff; read_only and the normal guards still control permissions.",
-);
+/** The role parameter: the hub's roles and those of enabled plugins. */
+export function roleSchema(roles = []) {
+  const added = roles.map(({ id, title, base }) => `${id} (${title}, works as ${base})`).join("; ");
+  return z.enum([...ROLES, ...roles.map(({ id }) => id)]).optional().describe(
+    "Role contract for the helper: reader, planner, implementor, auditor, test-writer, or debloater. " +
+    "Auditor, test-writer, and debloater get focused instructions and a structured JSON handoff; read_only and the normal guards still control permissions." +
+    (added ? ` From plugins: ${added.length > 400 ? `${added.slice(0, 399)}…` : added}.` : ""),
+  );
+}
+
+/** The tools that reach beyond this chat. Each one is offered only when the user has set it up. */
+function outsideTools(config, { stateDir, by }) {
+  const tools = [];
+  if (config.workQueue?.enabled === true) {
+    tools.push(workTool({ queue: announcedQueue(createWorkQueue({ stateDir }), createNotifier({ stateDir })), by }));
+  }
+  const appRequest = appRequestTool({ stateDir });
+  if (appRequest) tools.push(appRequest);
+  return tools;
+}
+
+/** What the workspaces change for the hub's folder, and which ones exist. */
+function workspaceLines(stateDir, active, problem) {
+  if (problem) return ["", `[agent-hub workspaces] Calls are refused until this is fixed: ${problem}`];
+  const entries = Object.entries(readWorkspaces(stateDir).workspaces);
+  if (!entries.length) return [];
+  const shown = entries.slice(0, 20).map(([name, { path }]) => `${name} (${path})`).join(", ");
+  return [
+    "",
+    `[agent-hub workspaces] ${active ? `This folder uses the settings of the workspace "${active}".` : "This folder belongs to no workspace."} ` +
+      `Pass one of these folders as cwd to use its settings: ${shown}${entries.length > 20 ? ` and ${entries.length - 20} more` : ""}.`,
+  ];
+}
 
 const PIPELINE_ROLE_PARAMS = [
   ["worker", "worker"],
@@ -145,6 +181,8 @@ export function registerAgentTools(server) {
   // Separate MCP clients, but preserve the parent conversation on nested calls.
   const scope = process.env.AGENT_HUB_SCOPE || randomUUID();
   const caller = currentCaller();
+  const stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+  const roleField = roleSchema(pluginRoles(stateDir));
 
   // Opt-in persistent helper processes, owned by this server and stopped with it.
   const workers = config.workers || {};
@@ -194,9 +232,15 @@ export function registerAgentTools(server) {
       annotations: { readOnlyHint: true },
     },
     async () => {
+      let settings = config, workspace, workspaceProblem;
+      try {
+        ({ config: settings, workspace } = folderSettings(config));
+      } catch (err) {
+        workspaceProblem = err.message;
+      }
       const fallbacks = [["readOnlyFallback", "read-only fallback"], ["editFallback", "editing fallback"]]
-        .map(([key, label]) => ({ key, label, problem: fallbackError(config, key) }));
-      const lines = Object.entries(config.agents).map(([name, agent]) => {
+        .map(([key, label]) => ({ key, label, problem: fallbackError(settings, key) }));
+      const lines = Object.entries(settings.agents).map(([name, agent]) => {
         const reasons = [];
         if (name === caller) reasons.push("this is you");
         if (!agent.enabled) reasons.push("disabled in config");
@@ -204,8 +248,8 @@ export function registerAgentTools(server) {
         if (inheritedReadOnly() && !supportsReadOnly(agent)) reasons.push("no read-only mode, and you were started read-only");
         const status = reasons.length ? `unavailable (${reasons.join(", ")})` : `available as ask_${name}`;
         const subHelper = subHelperNote(agent, name);
-        const fallback = fallbacks.filter(({ key, problem }) => !problem && config[key]?.[name]?.length)
-          .map(({ key, label }) => `; ${label}: ${config[key][name].map((entry) => entry.agent).join(", ")}`).join("");
+        const fallback = fallbacks.filter(({ key, problem }) => !problem && settings[key]?.[name]?.length)
+          .map(({ key, label }) => `; ${label}: ${settings[key][name].map((entry) => entry.agent).join(", ")}`).join("");
         return `- ${name} (${agent.title || name}): ${status}${subHelper ? `; ${subHelper}` : ""}${fallback}`;
       });
       if (currentDepth() === 0) {
@@ -213,34 +257,35 @@ export function registerAgentTools(server) {
         lines.push("- pipeline: operation presets (low/medium/high) and High DevOps pipeline locks, diff gate, blind billboard and verdict");
       }
       lines.push("- wait_jobs: long-poll, inspect, or cancel backgrounded or auto-yielded ask_* and ask_panel jobs");
-      lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${config.maxDepth}.`);
+      lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${settings.maxDepth}.`);
       const savedSettings = readSettings(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
       if (savedSettings.preset) {
         const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings));
         if (presetGuide) lines.push("", `[agent-hub operation preset] ${presetGuide}`);
       }
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
-      const subHelperProblems = Object.entries(config.agents)
+      const subHelperProblems = Object.entries(settings.agents)
         .map(([name, agent]) => subHelperError(agent, name))
         .filter(Boolean);
       if (subHelperProblems.length) {
         lines.push("", `[agent-hub subHelper] Left out: ${subHelperProblems.join(" ")}`);
       }
       for (const { label, problem } of fallbacks) if (problem) lines.push("", `[agent-hub ${label}] Off: ${problem}`);
-      const jobsProblem = helperJobsError(config);
+      const jobsProblem = helperJobsError(settings);
       if (jobsProblem) {
         lines.push("", `[agent-hub helper jobs] Left out: ${jobsProblem}`);
       } else {
-        const jobs = helperJobsGuide(config, {
+        const jobs = helperJobsGuide(settings, {
           caller,
           isInstalled: (agent) => agent?.provider === "gemini" || Boolean(agent?.command && commandExists(agent.command)),
         });
         if (jobs) lines.push("", jobs);
       }
-      const harnessHubProblem = harnessHubError(config);
+      const harnessHubProblem = harnessHubError(settings);
       if (harnessHubProblem) {
         lines.push("", `[agent-hub harness hub] Off: ${harnessHubProblem}`);
       }
+      lines.push(...workspaceLines(stateDir, workspace, workspaceProblem));
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
   );
@@ -408,6 +453,12 @@ export function registerAgentTools(server) {
         }
       },
     );
+  }
+
+  if (currentDepth() === 0 && !inheritedReadOnly()) {
+    for (const { name, handler, ...tool } of outsideTools(config, { stateDir, by: `${caller}-${scope.slice(0, 8)}` })) {
+      server.registerTool(name, tool, handler);
+    }
   }
 
   // One question to several agents at once, read-only, answers side by side. Offered only to agents

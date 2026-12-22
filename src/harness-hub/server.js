@@ -12,6 +12,7 @@ import { loadConfig } from "../config.js";
 import { readRequestBody } from "../limited-body.js";
 import { listRuns, readProjectRoots } from "../pipeline/run.js";
 import { listPresetTemplates } from "../pipeline/templates.js";
+import { pluginPresets } from "../plugins/extensions.js";
 import { PRESETS, PRESET_OVERRIDE_SETTING_KEYS, presetOverridesFromSettings, resolvePreset } from "../pipeline/presets.js";
 import { discoverSelectableModels } from "../pipeline/models-catalog.js";
 import { readModel as probeModel } from "./model-probe.js";
@@ -1094,7 +1095,7 @@ export function createWindowServer({
     return json(res, 200, {
       preset: settings.preset ?? null,
       ...overrides,
-      templates: listPresetTemplates(),
+      templates: listPresetTemplates(pluginPresets(stateDir)),
       runs,
       activeRunId: runs[0]?.key ?? runs[0]?.id ?? null,
     });

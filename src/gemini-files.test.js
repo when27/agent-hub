@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { LIMITS, createReader, isAllowedFileName, isLocalSearchFileName } from "./gemini-files.js";
+import { LIMITS, createReader, isAllowedFileName, isLocalSearchFileName, isPrivateDirName, isSecretFileName } from "./gemini-files.js";
 
 function writeFixture(root, relPath, content) {
   const full = path.join(root, ...relPath.split("/"));
@@ -27,6 +27,15 @@ describe("file name rules", () => {
       "password.min.js", ".password.ts", "secret.ts", "secpasswordret.ts",
     ]) assert.equal(isLocalSearchFileName(name), false, name);
     assert.equal(isLocalSearchFileName("app.js"), true);
+  });
+
+  it("recognizes files that hold keys, also as a packed or saved copy", () => {
+    for (const name of [
+      ".env", ".ENV.local", ".env.gz", "id_rsa", "id_rsa.bak", "server.key", "server.key.gz", "Server.PEM.old", "credentials.json", "credentials.json.gz", ".npmrc", ".netrc",
+    ]) assert.equal(isSecretFileName(name), true, name);
+    for (const name of ["readme.md", "keyboard.js", "level.pak", "monkey.png", "data.gz", "environment.ts"]) assert.equal(isSecretFileName(name), false, name);
+    for (const name of [".ssh", ".AWS", ".gnupg"]) assert.equal(isPrivateDirName(name), true, name);
+    for (const name of ["src", "aws", "ssh"]) assert.equal(isPrivateDirName(name), false, name);
   });
 });
 

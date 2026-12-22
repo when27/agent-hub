@@ -385,7 +385,7 @@ test("helpers query existing indexes for their exact assigned root and get no ma
   const names = (await helper.listTools()).tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
     "changed_symbols", "file_outline", "find_callers", "find_dependencies", "find_files", "find_references", "find_symbol",
-    "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "keyword_search", "lsp_lookup",
+    "get_skills", "get_symbol_source", "hybrid_search", "impact_analysis", "inspect_file", "keyword_search", "lsp_lookup",
     "semantic_search", "symbol_context", "text_search",
   ]);
   assert.match(helper.getInstructions(), /find_symbol/);

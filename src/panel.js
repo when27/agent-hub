@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HUB_ROOT, callableAgents, currentDepth } from "./config.js";
 import { markedSections } from "./marked-sections.js";
-import { HubRefusal, askAgent, helperSkillsPrompt, supportsReadOnly } from "./runner.js";
+import { HubRefusal, askAgent, folderSettings, helperSkillsPrompt, supportsReadOnly } from "./runner.js";
 import { PRESETS, presetOverridesFromSettings, resolvePreset } from "./pipeline/presets.js";
 import { readBillboardContext, submitBillboardNote } from "./pipeline/billboard.js";
 import { getRunStatus, resolveRunDir } from "./pipeline/run.js";
@@ -41,13 +41,15 @@ export function panelMembers(config, caller, requested) {
  * `ms`. `activity.members[name]` is each member's activity object, for progress reports, and
  * `onAnswer(entry)` fires as each member finishes.
  */
-export async function askPanel(config, {
+export async function askPanel(hubConfig, {
   prompt, agents, memberOptions, skills, cwd, scope, fresh, timeoutSec, pool, reader, caller, activity = {}, onAnswer, signal, ask = askAgent,
   role, origin, blind = false,
 } = {}) {
   // A helper the hub started could otherwise fan out into panels of panels, each waiting for slots
   // its parents hold.
   if (currentDepth() > 0) throw new HubRefusal("Panels can only be started directly, not by a helper the hub started.");
+  // A workspace can switch members off and choose other models.
+  const { config } = folderSettings(hubConfig, cwd);
   const members = panelMembers(config, caller, agents);
   const results = members.map((m) => (m.problem ? { name: m.name, error: m.problem, refused: true } : { name: m.name }));
   const queue = results.filter((r) => !r.error);

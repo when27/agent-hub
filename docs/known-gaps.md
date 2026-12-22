@@ -12,6 +12,22 @@ Things Agent Hub does not do, or that nobody has tested yet.
   `C:\Users\O'Brien`, the skill hooks fail in cmd and PowerShell; everything else works. The same applies to a path with
   spaces on a drive where Windows short (8.3) file names are turned off. `doctor` warns about it. To fix it,
   install Node.js 24+ and run `agent-hub install --node "C:\Program Files\nodejs\node.exe"` once; the choice is saved.
+- **Remotes, connections and web hooks.** The commands for `ssh`, WSL and containers are tested with stand-ins, not with a
+  real server, distribution or container. Notifications were not sent to a real Slack or Discord, and no web hook came
+  from GitHub itself; their formats follow the public documentation. GitHub signs no time, so a copied request of its
+  could start a trigger again after an hour or a restart of `serve`.
+- **Secrets in the environment.** A helper gets the environment of the program that started it. One that `serve` starts
+  could therefore read the variables that connections and web hooks name.
+- **Events need an open `serve`.** Triggers and jobs that name an agent run only while `agent-hub serve` is open. It does
+  not start with the computer. Cron times that pass while it is closed are not made up for.
+- **Undo.** It covers the files that history copied before an editing call, and cannot tell a helper's changes from yours
+  made at the same time. See [History](history.md#what-undo-can-and-cannot-do).
+- **File formats.** Unreal, Unity and other proprietary files show headers, tables and names, not the objects in them.
+  Encrypted content, RAR and 7z archives, and the text of PDF pages cannot be read. The game formats were tested mostly
+  with small files built for the tests.
+- **Workspaces.** The preset and its roles are the same in every workspace, and `pipeline preflight` checks them with the
+  hub's own settings. Settings go by the folder a call starts in: an editing call that starts above a workspace is not
+  held by the gates of that workspace.
 - **Your own agent.** The edit lock covers hub calls only, not the agent you chat with editing the same folder.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).
@@ -145,9 +161,5 @@ Things Agent Hub does not do, or that nobody has tested yet.
   at 25%. Native parity was verified by regenerated fixtures and the Rust suite in the second pass; the `rust`
   variant still falls back per component when native files are unavailable. A live screenshot comparison across
   every OS/theme was not done.
-- **Deferred revamp work.** Still open from the revamp request: embedded terminal/PTY, automatic updates of all
-  connected harnesses (`agent-hub clients update` runs on request), general inbound work endpoints and outbound
-  application adapters, multi-workspace and remote/headless orchestration, language databases, game-archive and
-  general specialist parsers, plugin manifests and community presets, event-driven triggers, machine-wide statistics,
-  complete snapshots and replay, provider failover for editing calls, per-action approval gates (file deletion,
-  network, git push), and a comprehensive injection audit beyond the changed role, preset and handoff paths.
+- **Models and keys on this computer.** `doctor` finds Ollama and LM Studio with their models, but saving one as a DSH
+  provider is done by hand, and API keys in the environment are not looked for.

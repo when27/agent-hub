@@ -27,7 +27,7 @@ Or add it to one project's `.mcp.json`:
 Run `npm run setup:skills` in a developer checkout, or `~/.agent-hub/bin/agent-hub install --component skills` on an
 installed copy, and restart Claude Code. It then gets `get_skills`,
 `find_files`, `find_symbol`, `semantic_search`, `keyword_search`, `hybrid_search`,
-`get_symbol_source`, `file_outline`, `text_search`, `symbol_context`, `changed_symbols`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis`,
+`get_symbol_source`, `inspect_file`, `file_outline`, `text_search`, `symbol_context`, `changed_symbols`, `find_references`, `find_callers`, `find_dependencies`, `impact_analysis`,
 `lsp_lookup`, `project_index`, `list_agents`, `list_models`, `ask_panel`, `pipeline`, `wait_jobs`, `ask_gemini`, `ask_deepseek`, `ask_qwen`, `ask_glm`,
 `ask_antigravity` and `ask_codex`.
 Remove it with `claude mcp remove agent-hub --scope user`, or run `~/.agent-hub/bin/agent-hub uninstall` on an

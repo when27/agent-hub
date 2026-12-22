@@ -6,6 +6,27 @@ What is new, changed and fixed in each version of Agent Hub, newest first.
 
 ### New
 
+- **Work from other programs.** Programs on this computer can hand jobs to your agents through `agent-hub serve`
+  (`/v1/work`) or `agent-hub work add`, and read the answers there. A job that names an agent is answered read-only; one
+  without waits until a chat takes it. See [Work queue](docs/automation.md#work-queue).
+- **Triggers** start a job at set times, after files changed, after a branch moved, or when GitHub or another program sends
+  a signed web hook. They run while `agent-hub serve` is open. See [Triggers](docs/automation.md#triggers).
+- **Connections and notifications.** `agent-hub connections` lets your chats call a program you choose, within the paths
+  you allow, and sends a message to Slack, Discord or your own program when a job is done. Keys stay in environment
+  variables. See [Connections](docs/automation.md#connections).
+- **Workspaces.** Give a project folder its own default models, limits and approval gates, and ask one question in several
+  projects at once with `agent-hub workspaces run`. See [Workspaces](docs/projects-and-remotes.md#workspaces).
+- **Remotes.** `agent-hub remotes ask` asks the Agent Hub on another computer over `ssh`, in WSL or in a container.
+  Nothing is opened to the network. See [Remotes](docs/projects-and-remotes.md#remotes).
+- **History, replay and undo (off by default).** `agent-hub history on` keeps helper calls. Compare two, ask one again with
+  another agent, or put back the files that an editing call changed. See [History](docs/history.md).
+- **Plugins.** A folder with skills, roles, file formats and presets that you can add and share. It holds no code, and
+  changed content stays off until you enable it again. See [Plugins](docs/plugins.md).
+- **`inspect_file` and `agent-hub inspect`** show what is inside archives, Office files, databases, programs, media and
+  game files such as Unreal and Quake PAK, Unity bundles, Valve VPK and Doom WAD. They only read. See
+  [Looking inside other files](docs/file-parsers.md).
+- **A `language-notes` skill** with a short page for each of 14 languages. An agent loads only the page it needs, with
+  `get_skills {"names":["language-notes/rust"]}`.
 - **Harness Hub in the Start menu.** **Add to Start menu** in the manager, or `agent-hub app install`, now adds
   **Harness Hub** itself (Windows). Pin it to the taskbar: the window that opens with your first chat uses the same
   button. **Manage Agent Hub** in its sidebar opens the manager in its own window, and when Harness Hub cannot start,

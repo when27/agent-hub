@@ -1,4 +1,6 @@
+import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { HUB_ROOT } from "./config.js";
 import { INDEX_LIMITS, formatFindFilesResult } from "./file-index.js";
 import {
   PROJECT_INDEX_LIMITS,
@@ -32,6 +34,7 @@ const PARAMETER_ALIASES = {
   lsp_lookup: withPath({}),
   find_dependencies: symbolAliases,
   changed_symbols: withPath({}),
+  inspect_file: withPath({}),
 };
 const REQUIRED_PARAMETERS = {
   text_search: ["pattern"],
@@ -48,6 +51,7 @@ const REQUIRED_PARAMETERS = {
   find_dependencies: ["path", "symbol"],
   file_outline: ["path"],
   lsp_lookup: ["path"],
+  inspect_file: ["path"],
 };
 const PARAMETER_UNLESS = { get_symbol_source: { symbol: ["symbols"] } };
 
@@ -94,11 +98,12 @@ export function createWorkspaceTools({
 } = {}) {
   const options = { root, env, embeddings, stateBase, limits, staleMs, now };
   if (mode === "full") {
-    return { kind: "full", management: true, manager: createProjectIndex({ ...options, watch: watch === true }) };
+    return { kind: "full", management: true, env: env ?? process.env, manager: createProjectIndex({ ...options, watch: watch === true }) };
   }
   return {
     kind: "helper",
     management: false,
+    env: env ?? process.env,
     helper: createHelperIndex(options),
     tools: Array.isArray(tools) ? new Set(tools) : null,
   };
@@ -324,6 +329,28 @@ export function registerWorkspaceTools(server, workspace) {
       }
     });
   }
+
+  registerTool("inspect_file", {
+    title: "Look inside a binary file",
+    description: "Show what is in an archive, database, document, picture, program or game file. Needs no index.",
+    inputSchema: {
+      path: z.string().trim().min(1).max(1024),
+      entry: z.string().min(1).max(1024).optional().describe("File or table inside it; a.zip!b.txt for nested ones."),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
+  }, async (args) => {
+    try {
+      // Loaded on first use: most connections never need the parsers.
+      const [{ inspectFile }, { pluginParsers }] = await Promise.all([import("./file-inspect/index.js"), import("./plugins/extensions.js")]);
+      const { base, limit: outermost } = (workspace.manager ?? workspace.helper).fileRoots();
+      const plugins = pluginParsers(workspace.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
+      return { content: [{ type: "text", text: inspectFile({ ...args, root: isAbsolute(args.path) ? outermost : base, plugins }) }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: "text", text: error?.message || "inspect_file failed." }] };
+    }
+  });
 
   if (workspace.management) {
     server.registerTool(

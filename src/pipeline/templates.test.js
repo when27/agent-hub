@@ -228,3 +228,12 @@ test("templates reject the same settings keys as saved settings", () => {
     assert.equal(JSON.stringify(settings).includes('"label"'), false);
   }
 });
+
+test("presets of plugins stand beside the ready-made ones and cannot replace them", () => {
+  const document = getPresetTemplate("no-alibaba").document;
+  const fromPlugins = [{ id: "game:unity", document }];
+  assert.equal(listPresetTemplates().some(({ id }) => id === "game:unity"), false);
+  assert.deepEqual(listPresetTemplates(fromPlugins).map(({ id }) => id), [...PRESET_TEMPLATES.map(({ id }) => id), "game:unity"]);
+  assert.deepEqual(getPresetTemplate("game:unity", fromPlugins).document, document);
+  assert.equal(getPresetTemplate("game:unity"), null);
+});

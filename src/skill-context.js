@@ -59,12 +59,13 @@ const LOOKUP_TOOL_LINES = {
   impact_analysis: "impact_analysis: transitive callers and reverse importers.",
   lsp_lookup: "lsp_lookup: JS/TS definition or references at a file position.",
   changed_symbols: "changed_symbols: declarations changed or removed since a git base, with callers.",
+  inspect_file: "inspect_file: what is inside an archive, database, document, game or other binary file.",
 };
 
 // Guide lines follow the workflow: find, read, then check callers.
 const TOOL_ORDER = [
   "hybrid_search", "keyword_search", "semantic_search", "text_search", "find_files", "find_symbol", "lsp_lookup",
-  "get_symbol_source", "symbol_context", "file_outline",
+  "get_symbol_source", "symbol_context", "file_outline", "inspect_file",
   "find_callers", "find_references", "find_dependencies", "impact_analysis", "changed_symbols",
 ];
 
@@ -110,12 +111,12 @@ export function workspaceLookupGuide({ management = false, tools } = {}) {
     "Baseline (always ready): find_files (path match), find_symbol (declaration locations).",
     "Indexed workflow (auto-opens startup index when present):",
     "- Find: hybrid_search (start here; opt path, skip_tests, kind, include_source), keyword_search, semantic_search (opt-in embeddings), text_search (live exact/regex grep).",
-    "- Read: file_outline (file declarations), symbol_context (source + callees + callers + test count), get_symbol_source (<=10 symbols/addresses or signature_only).",
+    "- Read: file_outline (file declarations), symbol_context (source + callees + callers + test count), get_symbol_source (<=10 symbols/addresses or signature_only), inspect_file (archives, databases, documents, game files; no index needed).",
     "- Before editing: find_callers, find_references, impact_analysis (opt skip_tests), find_dependencies, lsp_lookup (TS/JS when features.lsp is on).",
     "- After editing: changed_symbols (changed/removed declarations and callers vs git base).",
     management
       ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (status|list|refresh|deactivate; opt embeddings:true, features). Activate an indexed project without asking; ask before indexing a new one. Use "." only if the startup folder itself is the project. After compaction, run status if unsure which project is active.'
-      : "Helper scope: all 15 lookup tools above are read-only and scoped to your assigned folder (indexed tools need an existing index; otherwise use find_files, find_symbol and normal reads).",
+      : "Helper scope: all 16 lookup tools above are read-only and scoped to your assigned folder (indexed tools need an existing index; otherwise use find_files, find_symbol and normal reads).",
   ];
   if (management) lines.push(largeIndexGuide);
   return lines.join("\n");

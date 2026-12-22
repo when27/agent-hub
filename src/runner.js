@@ -12,6 +12,9 @@ import { openLiveCall } from "./live-feed.js";
 import { helperRole } from "./helper-role.js";
 import { blockActions } from "./delegation/action-gates.js";
 import { evaluateActionGates, evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
+import { startRecording } from "./history/recorder.js";
+import { resolveRole } from "./plugins/extensions.js";
+import { resolveWorkspace } from "./workspaces/overlay.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -77,6 +80,26 @@ export class AgentFailure extends Error {
 /** True when a hub above this one was started read-only, so everything below it must be too. */
 export function inheritedReadOnly() {
   return process.env.AGENT_HUB_READ_ONLY === "1";
+}
+
+/**
+ * The settings for calls in this folder: the hub's own, or with those of the workspace it belongs to. A broken
+ * workspaces file refuses the call, because its rules may forbid what the call is about to do.
+ */
+export function folderSettings(config, folder) {
+  const { config: settings, name, problem } = resolveWorkspace(STATE_DIR, config, folder || process.cwd());
+  if (problem) throw new HubRefusal(`${problem} Fix it with: agent-hub workspaces list`, "workspace");
+  return { config: settings, workspace: name };
+}
+
+/** The base role and the instructions of a role that a plugin adds ("plugin:role"). Any other role stays as it is. */
+export function pluginRole(role) {
+  if (typeof role !== "string" || !role.includes(":")) return { role };
+  try {
+    return resolveRole(STATE_DIR, role);
+  } catch (error) {
+    throw new HubRefusal(error.message);
+  }
 }
 
 /**
@@ -181,10 +204,12 @@ export function resolveModel(agent, model) {
  * Throws HubRefusal when a guard says no, and Error when the CLI fails.
  * `activity` ({ last }) is updated whenever the helper prints something, for progress reports.
  */
-export async function askAgent(config, agentName, {
+export async function askAgent(hubConfig, agentName, {
   prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly,
   activity = {}, signal, allowSelfCall, panel, role, origin, blind = false, approval,
 } = {}) {
+  const { config, workspace } = folderSettings(hubConfig, cwd);
+  const { role: chosenRole, note: roleNote } = pluginRole(role);
   const baseAgent = config.agents[agentName];
   const caller = currentCaller();
   const depth = currentDepth();
@@ -202,7 +227,10 @@ export async function askAgent(config, agentName, {
     throw new HubRefusal("Choose either alibaba or provider/model/profile selectors, not both.");
   }
   let agent = routedAgent(baseAgent, alibaba);
-  if (!agent.enabled) throw new HubRefusal(`${agent.title || agentName} is disabled in agents.config.json.`, "disabled");
+  if (!agent.enabled) {
+    const where = workspace ? `agents.config.json or in the workspace "${workspace}"` : "agents.config.json";
+    throw new HubRefusal(`${agent.title || agentName} is disabled in ${where}.`, "disabled");
+  }
   const api = agent.provider === "gemini";
   const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
   if (allowSelfCall !== undefined && typeof allowSelfCall !== "boolean") {
@@ -219,7 +247,7 @@ export async function askAgent(config, agentName, {
   const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
-  const callRole = helperRole({ role, prompt, readOnly: readOnlyCall });
+  const callRole = helperRole({ role: chosenRole, prompt, readOnly: readOnlyCall });
   const policy = evaluateDelegationPolicy(config, { role: callRole, readOnly: readOnlyCall, caller, agent: agentName });
   const gate = resolveApproval({
     policy,
@@ -284,7 +312,7 @@ export async function askAgent(config, agentName, {
 
   // Preamble, then the agent's own note (e.g. agy cannot get approvals), then the read-only note.
   const notes = helperNotes(config, {
-    agent, caller, api, blind, readOnly: readOnlyCall, role: callRole, subHelper, blockedNote: gated.note,
+    agent, caller, api, blind, readOnly: readOnlyCall, role: callRole, roleNote, subHelper, blockedNote: gated.note,
     skillsNote: helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles: !api }),
     helperTools: api ? null : helperSettings(config),
   });
@@ -351,7 +379,7 @@ export async function askAgent(config, agentName, {
     );
   }
 
-  let editLock, session, result, reply, worker, failure, refusal, live, pooled = false;
+  let editLock, session, result, reply, worker, failure, refusal, live, recording, pooled = false;
   try {
     session = openSession({
       policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller,
@@ -431,12 +459,26 @@ export async function askAgent(config, agentName, {
       role: callRole,
       origin,
     });
+    // Off unless the user switched the history on. A blind review stays unseen until all are in, so it is not recorded.
+    recording = blind ? undefined : startRecording({
+      stateDir: STATE_DIR,
+      call: {
+        id: callId, at: new Date(started).toISOString(), caller, agent: agentName, model: chosenModel, effort: chosenEffort,
+        asked: { model, effort }, alibaba, provider, profile, role: role ?? callRole, readOnly: readOnlyCall, skills, timeoutSec, folder, prompt,
+        parent: process.env.AGENT_HUB_PARENT_CALL, panel,
+      },
+    });
     // Blind billboard calls never stream thinking/text/tool details or answers to Harness Hub.
     live = blind
       ? {
           doing() { rawLive.doing("Blind review in progress (hidden until 4/4 lock)"); },
           item() {},
           end: (payload) => rawLive.end(payload),
+        }
+      : recording ? {
+          ...rawLive,
+          event(kind, event) { recording.event(kind, event); rawLive.event(kind, event); },
+          item(item) { recording.item(item); rawLive.item(item); },
         }
       : rawLive;
     if (blind) rawLive.doing("Blind review in progress (hidden until 4/4 lock)");
@@ -504,7 +546,7 @@ export async function askAgent(config, agentName, {
     else failure = err;
   } finally {
     try {
-      if (live) {
+      if (live || recording) {
         let status = "failed", answer, error;
         if (failure) {
           error = String(failure?.message ?? failure);
@@ -525,6 +567,8 @@ export async function askAgent(config, agentName, {
           status = "failed";
           error = `${agentName} returned no output.`;
         }
+        // Before the edit lock is given back: the files it compares must be the ones this call left.
+        await recording?.finish({ status, answer, error, ms: Date.now() - started });
         live.end({
           status,
           at: Date.now(),

@@ -63,13 +63,13 @@ test("tool description size and workspaceLookupGuide stay within limits", async 
   const { connect } = await stage3Fixture(t);
   const { client } = await connect();
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 18);
   const totalChars = tools.reduce((sum, tool) => sum + JSON.stringify({
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,
   }).length, 0);
-  assert.ok(totalChars <= 12500, `expected <= 12500 chars for 17 tools, got ${totalChars}`);
+  assert.ok(totalChars <= 12500, `expected <= 12500 chars for 18 tools, got ${totalChars}`);
 
   const guideChars = workspaceLookupGuide({ management: true }).length;
   assert.ok(guideChars <= 3400, `expected <= 3400 chars for workspaceLookupGuide, got ${guideChars}`);

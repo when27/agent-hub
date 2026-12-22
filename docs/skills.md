@@ -24,6 +24,14 @@ Agent Hub ships these skills:
 | `debloating` | Before removing bloat, simplifying or optimizing finished code |
 | `agent-hub-use` | Before listing models, delegating or using workspace search |
 | `agent-hub-development` | Before changing, testing or releasing Agent Hub itself |
+| `language-notes` | Before writing code in one language: a short page for that language only |
+
+**Topics.** A skill can have a folder `topics/` with one Markdown file per topic. Loading the skill lists them, and
+`get_skills {"names":["language-notes/rust"]}` loads only that one, so an agent never pays for the others.
+`language-notes` has pages for Bash, C++, C#, GDScript, Go, Java, JavaScript, Lua, PowerShell, Python, Rust, shaders,
+SQL and TypeScript: traps, what changed between versions, and commands to check the code.
+
+An enabled [plugin](plugins.md) adds its own skills to the index, named after the plugin.
 
 Every feature addition or behavior change must update the relevant shared skills and documentation together. For example, `agent-hub-use` explains how to call a saved DSH provider/model pair through `ask_deepseek` (with `profile` when both profiles define it) from [model discovery](agents.md#finding-models-saved-in-deepseek-harness).
 
@@ -125,7 +133,7 @@ whose only keys are `edit` and `read`, each an array of skill names; anything el
 name, is refused before the helper starts.
 
 The helper's skills-only connection exposes only the lookup tools listed in `helperTools` (five by
-default; `"all"` gives all 15), described in [configuration](configuration.md).
+default; `"all"` gives all 16), described in [configuration](configuration.md).
 
 For each authorized helper or panel call, pass the names that match the assignment in `skills`.
 Repeat the selection on resumed calls. Loading a skill in the caller does not select it for a

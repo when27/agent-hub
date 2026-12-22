@@ -144,16 +144,16 @@ test("CLI worker settings allow skill reads without approving other MCP tools", 
     assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_WORKSPACE_ROOT, "/assigned/workspace");
     assert.equal(config.mcpServers["agent-hub"].env.AGENT_HUB_EDIT_TOKEN, undefined);
     const allowedAt = claude.indexOf("--allowedTools");
-    assert.deepEqual(claude.slice(allowedAt + 1, allowedAt + 18),
+    assert.deepEqual(claude.slice(allowedAt + 1, allowedAt + 19),
       ["mcp__agent-hub__get_skills", "mcp__agent-hub__delegate_search", "mcp__agent-hub__find_files",
-        "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__file_outline", "mcp__agent-hub__text_search", "mcp__agent-hub__symbol_context", "mcp__agent-hub__changed_symbols", "mcp__agent-hub__lsp_lookup"]);
+        "mcp__agent-hub__find_symbol", "mcp__agent-hub__semantic_search", "mcp__agent-hub__keyword_search", "mcp__agent-hub__hybrid_search", "mcp__agent-hub__find_references", "mcp__agent-hub__find_callers", "mcp__agent-hub__find_dependencies", "mcp__agent-hub__impact_analysis", "mcp__agent-hub__get_symbol_source", "mcp__agent-hub__file_outline", "mcp__agent-hub__inspect_file", "mcp__agent-hub__text_search", "mcp__agent-hub__symbol_context", "mcp__agent-hub__changed_symbols", "mcp__agent-hub__lsp_lookup"]);
     const agy = harness("antigravity", undefined, readOnly).protocol.args;
     const settings = JSON.parse(readFileSync(agy[agy.indexOf("--settings") + 1], "utf8"));
     const home = homedir().replaceAll("\\", "/");
     // Only the read-only hub path tools among MCP tools, and reads of the home folder, expanded to real paths.
     assert.deepEqual(settings.permissions.allow,
       ["mcp(agent-hub/get_skills)", "mcp(agent-hub/delegate_search)", "mcp(agent-hub/find_files)",
-        "mcp(agent-hub/find_symbol)", "mcp(agent-hub/semantic_search)", "mcp(agent-hub/keyword_search)", "mcp(agent-hub/hybrid_search)", "mcp(agent-hub/find_references)", "mcp(agent-hub/find_callers)", "mcp(agent-hub/find_dependencies)", "mcp(agent-hub/impact_analysis)", "mcp(agent-hub/get_symbol_source)", "mcp(agent-hub/file_outline)", "mcp(agent-hub/text_search)", "mcp(agent-hub/symbol_context)", "mcp(agent-hub/changed_symbols)", "mcp(agent-hub/lsp_lookup)", `read_file(${home})`]);
+        "mcp(agent-hub/find_symbol)", "mcp(agent-hub/semantic_search)", "mcp(agent-hub/keyword_search)", "mcp(agent-hub/hybrid_search)", "mcp(agent-hub/find_references)", "mcp(agent-hub/find_callers)", "mcp(agent-hub/find_dependencies)", "mcp(agent-hub/impact_analysis)", "mcp(agent-hub/get_symbol_source)", "mcp(agent-hub/file_outline)", "mcp(agent-hub/inspect_file)", "mcp(agent-hub/text_search)", "mcp(agent-hub/symbol_context)", "mcp(agent-hub/changed_symbols)", "mcp(agent-hub/lsp_lookup)", `read_file(${home})`]);
     assert.doesNotMatch(JSON.stringify(settings), /\{home\}|\{hubRoot\}/);
     // Credential stores stay unreadable even though home is allowed (deny wins, verified live).
     for (const secret of [".codex/auth.json", ".claude/.credentials.json", ".dsh/.credentials.yaml", ".ssh", "AppData/Roaming"]) {

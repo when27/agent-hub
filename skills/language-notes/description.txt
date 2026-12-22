@@ -1,0 +1,1 @@
+Use before writing or fixing code in one language. Load only its topic, e.g. language-notes/rust: traps, version changes and check commands on one short page.

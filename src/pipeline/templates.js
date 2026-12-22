@@ -25,21 +25,31 @@ export const PRESET_TEMPLATES = deepFreeze([
     "high"),
 ]);
 
-/** Every template with the settings change that applies it: the preset and all role models. */
-export function listPresetTemplates() {
-  return PRESET_TEMPLATES.map(({ id, title, summary, document }) => ({
+function withPlugins(pluginPresets) {
+  return [...PRESET_TEMPLATES, ...pluginPresets.map(({ id, document }) => {
+    const [plugin, name] = id.split(":");
+    return { id, title: name, summary: `The ${document.preset ?? "unset"} preset with the role models of the plugin ${plugin}.`, document };
+  })];
+}
+
+/**
+ * Every template with the settings change that applies it: the preset and all role models.
+ * `pluginPresets` are those of the enabled plugins (src/plugins/extensions.js).
+ */
+export function listPresetTemplates(pluginPresets = []) {
+  return withPlugins(pluginPresets).map(({ id, title, summary, document }) => ({
     id,
     title,
     summary,
     preset: document.preset,
     settings: {
       preset: document.preset,
-      ...Object.fromEntries(PRESET_ROLE_KEYS.map((role) => [PRESET_ROLE_SETTING_MAP[role], structuredClone(document.overrides[role])])),
+      ...Object.fromEntries(PRESET_ROLE_KEYS.map((role) => [PRESET_ROLE_SETTING_MAP[role], structuredClone(document.overrides[role] ?? null)])),
     },
   }));
 }
 
 /** A copy of one template with its portable preset, or null when the ID is unknown. */
-export function getPresetTemplate(id) {
-  return structuredClone(PRESET_TEMPLATES.find((template) => template.id === id) ?? null);
+export function getPresetTemplate(id, pluginPresets = []) {
+  return structuredClone(withPlugins(pluginPresets).find((template) => template.id === id) ?? null);
 }

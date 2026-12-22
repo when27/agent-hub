@@ -16,6 +16,7 @@
       "mcp(agent-hub/impact_analysis)",
       "mcp(agent-hub/get_symbol_source)",
       "mcp(agent-hub/file_outline)",
+      "mcp(agent-hub/inspect_file)",
       "mcp(agent-hub/text_search)",
       "mcp(agent-hub/symbol_context)",
       "mcp(agent-hub/changed_symbols)",

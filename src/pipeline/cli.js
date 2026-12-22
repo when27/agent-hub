@@ -23,6 +23,7 @@ import {
 } from "./presets.js";
 import { fetchPresetText } from "./remote-preset.js";
 import { formatPresetPreview, previewPresetRun } from "./run-preview.js";
+import { pluginPresets } from "../plugins/extensions.js";
 import { getPresetTemplate, listPresetTemplates } from "./templates.js";
 
 const IMPORT_USAGE = "Usage: node bin/hub.js presets import <file.json | https link | template:ID> --dry-run|--apply";
@@ -42,10 +43,12 @@ function readPresetFile(file) {
 }
 
 /** The preset behind a file name, an https link or template:ID. `host` is set for a link. */
-async function readDocument(source, fetch) {
+async function readDocument(source, { fetch, stateDir }) {
   if (source.startsWith("template:")) {
-    const template = getPresetTemplate(source.slice("template:".length));
-    if (!template) throw new Error(unknownTemplate(source.slice("template:".length)));
+    const id = source.slice("template:".length);
+    const plugins = pluginPresets(stateDir);
+    const template = getPresetTemplate(id, plugins);
+    if (!template) throw new Error(unknownTemplate(id, plugins));
     return { document: template.document };
   }
   const isLink = /^[a-z][a-z0-9+.-]*:\/\//i.test(source);
@@ -54,8 +57,8 @@ async function readDocument(source, fetch) {
   return { document: parsed.document, host: isLink ? new URL(source).hostname : undefined };
 }
 
-function unknownTemplate(id) {
-  return `Unknown template ${JSON.stringify(id)}. Choose one of: ${listPresetTemplates().map((template) => template.id).join(", ")}.`;
+function unknownTemplate(id, plugins) {
+  return `Unknown template ${JSON.stringify(id)}. Choose one of: ${listPresetTemplates(plugins).map((template) => template.id).join(", ")}.`;
 }
 
 function runListOrGuide(presetName, extra, { stdout, stderr, usage }) {
@@ -77,18 +80,19 @@ function runListOrGuide(presetName, extra, { stdout, stderr, usage }) {
   return 0;
 }
 
-function runTemplates(extra, { stdout, stderr, usage }) {
+function runTemplates(extra, { stateDir, stdout, stderr, usage }) {
   if (extra.length > 1) return usage("Usage: node bin/hub.js presets templates [ID]");
+  const plugins = pluginPresets(stateDir);
   if (extra.length === 0) {
-    for (const template of listPresetTemplates()) {
+    for (const template of listPresetTemplates(plugins)) {
       writeLine(stdout, `${template.id.padEnd(18)} ${template.title}: ${template.summary}`);
     }
     return 0;
   }
   const id = extra[0];
-  const template = getPresetTemplate(id);
+  const template = getPresetTemplate(id, plugins);
   if (!template) {
-    writeLine(stderr, unknownTemplate(id));
+    writeLine(stderr, unknownTemplate(id, plugins));
     return 2;
   }
   stdout.write(formatPortablePreset(template.document));
@@ -138,7 +142,7 @@ function runPreview(extra, { config, stateDir, caller, commandExists, estimateRo
 async function runPortable(kind, extra, context) {
   const { config, stateDir, caller, commandExists, fetch, stdout, stderr, usage } = context;
   const preview = async (source) => {
-    const { document, host } = await readDocument(source, fetch);
+    const { document, host } = await readDocument(source, context);
     if (host) writeLine(stdout, `Preset link host: ${host}`);
     const checked = previewPresetImport(readSettings(stateDir), document, { config, caller, commandExists });
     writeLine(stdout, formatPortablePreview(checked));

@@ -158,6 +158,8 @@ indexed search. See [Project search](project-search.md).
 | `node bin/hub.js ask <agent> "<prompt>"` | Asks one agent and prints its answer (`--dry-run [--json]` previews without running) | Yes, one call |
 | `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
 | `node bin/hub.js stats [--since 1h\|24h\|7d\|30d\|all] [--json]` | Observed helper tool-call and execution statistics from the call log (any positive `<n>h`/`<n>d` range works) | No |
+| `node bin/hub.js work\|triggers\|connections\|workspaces\|remotes\|history\|plugins` | [Jobs and events](automation.md), [projects and other computers](projects-and-remotes.md), [history](history.md) and [plugins](plugins.md) | Only `workspaces run`, `remotes ask` and `history replay` |
+| `node bin/hub.js inspect FILE [ENTRY]` | Shows what is [inside a file](file-parsers.md) | No |
 | `node bin/hub.js presets export\|validate FILE\|import FILE --dry-run\|--apply` | Export, check, preview or explicitly apply a [portable preset](pipeline.md#portable-presets) | No |
 | `npm test` | Offline tests with fake agents | No |
 | `npm run smoke` | About 20 real calls checking everything end to end | **Yes** |
@@ -241,7 +243,7 @@ when a check fails.
 | `src/native-files.js`, `src/native-search.js` | Names and places of the native files; loading the search addon, or nothing when it is missing, broken or of another version. See [Native files](#native-files) |
 | `src/local-embeddings.js`, `src/embedding-model.js`, `bin/setup-embeddings.js` | Offline inference and model verification |
 | `skills/core/` | Core rules inlined everywhere (2 KiB cap) |
-| `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand |
+| `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand, and optional single pages in `topics/` |
 | `src/skills.js`, `bin/setup-skills.js` | Skill reader and client instruction installer |
 | `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js`, `dsh/helper-skills.js` | Lifecycle handlers and shared context |
 | `src/runner.js` | One call: checks (including the approval gate), locks, running the helper, injecting role contracts, observing tool counts, logging |
@@ -255,8 +257,17 @@ when a check fails.
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/fallback.js` | Optional `readOnlyFallback` and `editFallback`: asking another agent when one is unavailable |
 | `src/helper-prompt.js`, `src/marked-sections.js` | The hub's notes before a helper's task, shared with the dry run; headings that text from elsewhere cannot fake. See [Prompt safety](prompt-safety.md) |
-| `src/openai-api/` | [`agent-hub serve`](openai-endpoint.md): the endpoint (`server.js`), the command (`cli.js`) and its key (`key.js`) |
-| `src/limited-body.js` | Reads HTTP answers and requests up to a size limit |
+| `src/openai-api/` | [`agent-hub serve`](openai-endpoint.md): the endpoint (`server.js`), the command (`cli.js`) and its key (`key.js`). `cli.js` also runs the work queue and the triggers |
+| `src/work-queue/` | [Work queue](automation.md#work-queue): jobs on disk (`store.js`), addresses (`routes.js`), running jobs with an agent (`runner.js`), the `work` tool (`mcp.js`) and command, notifications (`announce.js`) |
+| `src/connections/` | [Connections](automation.md#connections): checks (`rules.js`), settings (`store.js`), requests (`client.js`), notifications (`notify.js`), the `app_request` tool (`mcp.js`) |
+| `src/triggers/` | [Triggers](automation.md#triggers): `engine.js` runs them, `schedule.js`, `files.js`, `git.js` and `webhook.js` are the four kinds |
+| `src/workspaces/` | [Workspaces](projects-and-remotes.md#workspaces): settings (`store.js`), joining them with the hub's (`overlay.js`), one question for several projects (`run.js`) |
+| `src/remotes/` | [Remotes](projects-and-remotes.md#remotes): command lines for ssh, WSL and containers (`command.js`) and the call (`call.js`) |
+| `src/history/` | [History](history.md): saving calls (`recorder.js`, `store.js`), copies of files and undo (`checkpoints.js`), `compare.js` |
+| `src/plugins/` | [Plugins](plugins.md): checks (`manifest.js`), installed copies (`store.js`), what they add (`extensions.js`), file formats as data (`layout.js`) |
+| `src/file-inspect/` | [`inspect_file`](file-parsers.md): bounded reading (`reader.js`), choosing a parser (`index.js`), parsers in `documents/` and `game/` |
+| `src/limited-body.js`, `src/stdin-text.js` | Read HTTP answers and requests, and text piped into a command, up to a size limit |
+| `src/named-settings.js` | The settings files with named entries (`connections.json`, `remotes.json`, `triggers.json`): reading, checking, saving under the mutex |
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`), ready-made presets (`templates.js`), presets from a link (`remote-preset.js`), who would run (`run-preview.js`) and the `presets` command (`cli.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js` | Turning hook events into chat reports |
@@ -267,7 +278,7 @@ when a check fails.
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
 | `src/gemini*.js` | The Gemini reader and its budget |
-| `bin/hub.js` | Terminal CLI (`list`, `models`, `presets`, `stats`, `serve`, `ask` including `--dry-run`, `panel`) |
+| `bin/hub.js` | Terminal CLI (`list`, `models`, `presets`, `stats`, `serve`, `ask` including `--dry-run`, `panel`, `inspect`, and the commands of the folders above) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |

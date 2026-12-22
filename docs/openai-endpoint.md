@@ -67,5 +67,8 @@ A request may be up to 1 MiB with 200 messages. Four run at once, within the hub
 | 503 | The endpoint was stopped before the answer was ready |
 | 504 | The agent ran out of time |
 
+The same server also takes [jobs for the work queue](automation.md#work-queue) under `/v1/work` and signed
+[web hooks](automation.md#web-hooks) under `/hooks/`, and runs your triggers while it is open.
+
 Web pages cannot use the endpoint: requests with an `Origin` header are refused, and so are those for another host name.
 Any program that can read the key file can use it, and with it your agents, so treat the file like a password.

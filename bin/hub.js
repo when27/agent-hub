@@ -10,13 +10,16 @@
 //   node bin/hub.js presets [low|medium|high]
 import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, loadConfig } from "../src/config.js";
 import { askWithFallback, unavailableReason } from "../src/fallback.js";
-import { HubRefusal } from "../src/runner.js";
+import { canPromptForApproval, resolveApproval } from "../src/delegation/policy.js";
+import { HubRefusal, folderSettings, pluginRole } from "../src/runner.js";
 import { killAllChildren } from "../src/workers.js";
 import { askPanel, formatPanel } from "../src/panel.js";
 import { formatModelCatalog, listModels } from "../src/models.js";
 import { agentStatus, panelStatus } from "../src/progress.js";
 import { flushLiveFeed } from "../src/live-feed.js";
 import { ROLES } from "../src/harness-hub/protocol.js";
+import { pluginRoles } from "../src/plugins/extensions.js";
+import { readWorkspaces } from "../src/workspaces/store.js";
 
 // Ctrl+C (or a kill) must take the helper with it: its edit lock dies with this process, and a
 // helper left running would keep editing an unlocked folder.
@@ -29,6 +32,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 
 const [command, ...rest] = process.argv.slice(2);
 const config = loadConfig();
+const stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
 const skills = ["ask", "panel"].includes(command) && rest.includes("--skills")
   ? (flag("--skills") ?? "").split(",").map(name => name.trim())
   : undefined;
@@ -43,6 +47,15 @@ function flag(name) {
   }
   rest.splice(i, 2);
   return value;
+}
+
+function canAsk() {
+  return canPromptForApproval({
+    stdinTTY: process.stdin.isTTY === true,
+    stdoutTTY: process.stdout.isTTY === true,
+    stderrTTY: process.stderr.isTTY === true,
+    depth: currentDepth(),
+  });
 }
 
 async function askYesNo(question) {
@@ -69,16 +82,49 @@ function takeSwitch(name) {
 
 function cliRole(value) {
   if (value === undefined) return undefined;
-  if (!ROLES.includes(value)) {
-    console.error(`Invalid --role ${JSON.stringify(value)}. Choose one of: ${ROLES.join(", ")}.`);
+  const roles = [...ROLES, ...pluginRoles(stateDir).map(({ id }) => id)];
+  if (!roles.includes(value)) {
+    console.error(`Invalid --role ${JSON.stringify(value)}. Choose one of: ${roles.join(", ")}.`);
     process.exit(2);
   }
   return value;
 }
 
+function callFolder(cwd, workspace) {
+  if (workspace === undefined) return cwd;
+  const { workspaces, problems } = readWorkspaces(stateDir);
+  if (cwd === undefined && Object.hasOwn(workspaces, workspace)) return workspaces[workspace].path;
+  console.error(cwd !== undefined ? "Choose either --cwd or --workspace."
+    : [`Unknown workspace ${JSON.stringify(workspace)}.`, ...problems].join(" "));
+  process.exit(2);
+}
+
 function cliOrigin(as) {
   return { harness: as ? as.toLowerCase() : "terminal" };
 }
+
+// These change the hub's own settings or start work beside the running call. A helper that used them would get around
+// the limits of the call it belongs to, such as its depth and its read-only mode.
+const OWN_COMMANDS = {
+  plugins: async (args) => (await import("../src/plugins/cli.js")).pluginsCommand(args, { stateDir }),
+  history: async (args) => (await import("../src/history/cli.js")).historyCommand(args, { config, stateDir, ask: askWithFallback, askYesNo }),
+  workspaces: async (args) => (await import("../src/workspaces/cli.js")).workspacesCommand(args, { config, stateDir }),
+  triggers: async (args) => (await import("../src/triggers/cli.js")).triggersCommand(args, { config, stateDir }),
+  connections: async (args) => (await import("../src/connections/cli.js")).connectionsCommand(args, { stateDir }),
+  remotes: async (args) => (await import("../src/remotes/cli.js")).remotesCommand(args, {
+    config, stateDir, askYesNo: canAsk() ? askYesNo : undefined,
+  }),
+  work: async (args) => {
+    const { workCommand } = await import("../src/work-queue/cli.js");
+    const { createNotifier } = await import("../src/connections/notify.js");
+    const notifier = createNotifier({ stateDir, log: (line) => console.error(`[agent-hub] ${line}`) });
+    try {
+      return await workCommand(args, { stateDir, notifier });
+    } finally {
+      await notifier.close();
+    }
+  },
+};
 
 // On a terminal, say what the helpers are doing every 15 s (stderr, so stdout stays the answer).
 function showProgress(describe) {
@@ -88,7 +134,17 @@ function showProgress(describe) {
   return () => clearInterval(timer);
 }
 
-if (command === "list") {
+if (Object.hasOwn(OWN_COMMANDS, command)) {
+  if (currentDepth() > 0) {
+    console.error(`"agent-hub ${command}" is for the user and the main chat, not for a helper that the hub started.`);
+    process.exitCode = 1;
+  } else {
+    process.exitCode = await OWN_COMMANDS[command](rest);
+  }
+} else if (command === "inspect") {
+  const { inspectCommand } = await import("../src/file-inspect/cli.js");
+  process.exitCode = inspectCommand(rest, { stateDir });
+} else if (command === "list") {
   const callable = new Set(callableAgents(config).map(([name]) => name));
   for (const [name, agent] of Object.entries(config.agents)) {
     const onPath = agent.provider === "gemini" ? "API" : commandExists(agent.command) ? "on PATH" : "NOT on PATH";
@@ -127,7 +183,7 @@ if (command === "list") {
       const stats = await collectComputerStats({ since, now });
       report = json ? stats : formatComputerStats(stats);
     } else {
-      const summary = readCallMetrics({ stateDir: process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, since, now });
+      const summary = readCallMetrics({ stateDir, since, now });
       report = json ? summary : formatStatsReport(summary);
     }
     console.log(json ? JSON.stringify(report, null, 2) : report);
@@ -139,20 +195,20 @@ if (command === "list") {
   const { presetsCommand } = await import("../src/pipeline/cli.js");
   const { estimateNotes } = await import("../src/delegation/prepare.js");
   process.exitCode = await presetsCommand(rest, {
-    config, caller: currentCaller(), stateDir: process.env.AGENT_HUB_STATE_DIR || HUB_ROOT,
+    config, caller: currentCaller(), stateDir,
     estimateRole: (role) => estimateNotes(config, {
       agentName: role.agent, readOnly: role.access === "read-only", role: role.role === "worker" ? "implementor" : role.role,
     }),
   });
 } else if (command === "serve") {
   const { serveCommand } = await import("../src/openai-api/cli.js");
-  process.exitCode = await serveCommand(rest, { config, stateDir: process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, cwd: process.cwd() });
+  process.exitCode = await serveCommand(rest, { config, stateDir, cwd: process.cwd() });
 } else if (command === "ask") {
   const as = flag("--as");
   if (as) process.env.AGENT_HUB_CALLER = as;
   const role = cliRole(flag("--role"));
   const origin = cliOrigin(as);
-  const cwd = flag("--cwd");
+  const cwd = callFolder(flag("--cwd"), flag("--workspace"));
   const fresh = takeSwitch("--fresh");
   const readOnly = takeSwitch("--read-only");
   const dryRun = takeSwitch("--dry-run");
@@ -170,35 +226,31 @@ if (command === "list") {
   if (prompt === "-" || (!prompt && !process.stdin.isTTY)) prompt = await readStdin();
 
   if (!agentName || !prompt.trim()) {
-    console.error('Usage: node bin/hub.js ask <agent> "<prompt>" [--skills a,b] [--role <role>] [--cwd <dir>] [--model <name>] [--provider <id>] [--profile <desktop|headless>] [--session <id>] [--as <caller>] [--read-only] [--dry-run] [--json]');
+    console.error('Usage: node bin/hub.js ask <agent> "<prompt>" [--skills a,b] [--role <role>] [--cwd <dir> | --workspace <name>] [--model <name>] [--provider <id>] [--profile <desktop|headless>] [--session <id>] [--as <caller>] [--read-only] [--dry-run] [--json]');
     process.exit(2);
   }
   const activity = { started: Date.now() };
   let stop = () => {};
   try {
     const { estimateDelegation, prepareDelegation, publicPreview, formatDelegationPreview } = await import("../src/delegation/prepare.js");
-    const { canPromptForApproval, resolveApproval } = await import("../src/delegation/policy.js");
+    const { config: settings } = folderSettings(config, cwd);
+    const { role: baseRole, note: roleNote } = pluginRole(role);
     let decision;
     try {
-      decision = await prepareDelegation(config, agentName, {
-        prompt, skills, cwd, fresh, sessionId, model, effort, alibaba, provider, profile, timeoutSec, readOnly, role,
+      decision = await prepareDelegation(settings, agentName, {
+        prompt, skills, cwd, fresh, sessionId, model, effort, alibaba, provider, profile, timeoutSec, readOnly, role: baseRole, roleNote,
         // A real call also finds programs added to the saved Windows PATH after this shell started, as askAgent does.
       }, dryRun ? undefined : { commandExists });
     } catch (error) {
       // askAgent refuses an agent that cannot be called for the same reason, and a read-only call may have a fallback.
       if (dryRun || !unavailableReason(error)) throw error;
     }
-    const preview = decision && publicPreview(decision, dryRun ? estimateDelegation(config, decision) : undefined);
+    const preview = decision && publicPreview(decision, dryRun ? estimateDelegation(settings, decision) : undefined);
     if (dryRun) {
       console.log(json ? JSON.stringify(preview, null, 2) : formatDelegationPreview(preview));
       if (!preview.ready) process.exitCode = 1;
     } else {
-      const interactive = canPromptForApproval({
-        stdinTTY: process.stdin.isTTY === true,
-        stdoutTTY: process.stdout.isTTY === true,
-        stderrTTY: process.stderr.isTTY === true,
-        depth: currentDepth(),
-      });
+      const interactive = canAsk();
       const approval = { interactive, approved: false, actions: false };
       if (interactive && decision?.policy.decision === "confirm") {
         approval.approved = await askYesNo(`Approve editing call to ${agentName} as ${preview.role}? [y/N] `);
@@ -281,14 +333,31 @@ if (command === "list") {
   node bin/hub.js serve [--port 8791] [--cwd <dir>]
                                                offer the agents to other programs as a local, read-only
                                                OpenAI-compatible endpoint until you press Ctrl+C
+  node bin/hub.js work <list|show|add|take|finish|release|cancel|clear>
+                                               the queue of jobs that other programs and triggers hand in
+  node bin/hub.js triggers <list|add|enable|disable|remove|test>
+                                               start jobs at set times, after file or Git changes, or by web hook
+  node bin/hub.js connections <list|add|remove|test|call>
+                                               programs the hub may call or send notifications to
+  node bin/hub.js workspaces <list|show|add|set|unset|remove|which|run>
+                                               projects with settings of their own; ask several at once
+  node bin/hub.js remotes <list|add|remove|test|ask>
+                                               agent-hub on other computers, in WSL or in containers
+  node bin/hub.js plugins <list|show|check|add|enable|disable|remove|new>
+                                               skills, roles, file formats and presets from a folder of yours
+  node bin/hub.js history <on|off|status|list|show|compare|replay|undo|remove>
+                                               keep, compare, repeat and undo helper calls (off until you turn it on)
+  node bin/hub.js inspect <file> [entry]       show what is in an archive, database, document or game file
   node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
       --cwd <dir>       folder the agent works in
+      --workspace <name> the folder of a workspace instead of --cwd
       --fresh           start a new conversation
       --read-only       run the agent in its no-edit mode (skips the folder edit lock)
       --dry-run         preview route, access, policy, named files and estimated tokens without running anything (--json for JSON)
       --alibaba         run deepseek on the Alibaba route (deepseek-v4.1-flash-1214) instead of native DeepSeek
       --skills a,b      preload skills from the index by name (not for the Gemini API)
-      --role <role>     helper role and contract: ${ROLES.join(", ")}
+      --role <role>     helper role and contract: ${ROLES.join(", ")},
+                        or one of an enabled plugin
       --session <id>    continue an earlier session
       --model <name>    use this model instead of the agent's default (agents with modelArgs), or with --provider for a saved DSH route
       --provider <id>   saved DSH provider ID from list_models (deepseek; requires --model)

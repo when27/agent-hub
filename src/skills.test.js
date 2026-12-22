@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT } from "./config.js";
-import { CORE_LIMIT, DESCRIPTION_LIMIT, coreRules, getSkills, rawDescription } from "./skills.js";
+import { CORE_LIMIT, DESCRIPTION_LIMIT, coreRules, getSkills, rawDescription, skillTopics } from "./skills.js";
 
 test("the index lists every skill but core and never includes skill text", t => {
   const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
@@ -55,6 +55,38 @@ test("names return only those skills' text, once each, in filename order", t => 
   }
 });
 
+test("a topic is loaded alone, and the skill itself only names its topics", t => {
+  const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["notes", "plain"]) {
+    mkdirSync(join(root, name, "topics"), { recursive: true });
+    writeFileSync(join(root, name, "SKILL.md"), "BODY-" + name);
+  }
+  writeFileSync(join(root, "notes", "topics", "rust.md"), "RUST-BODY\n");
+  writeFileSync(join(root, "notes", "topics", "go.md"), "GO-BODY");
+  writeFileSync(join(root, "notes", "topics", "Not a topic.md"), "HIDDEN");
+  writeFileSync(join(root, "notes", "topics", "empty.md"), " ");
+  assert.equal(getSkills(["notes"], root), "## notes/SKILL.md\nBODY-notes\n\nTopics, each loaded alone with get_skills: notes/empty, notes/go, notes/rust");
+  assert.equal(getSkills(["plain"], root), "## plain/SKILL.md\nBODY-plain");
+  assert.equal(getSkills(["notes/rust", "notes/rust", "plain"], root), "## notes/rust\nRUST-BODY\n\n## plain/SKILL.md\nBODY-plain");
+  assert.doesNotMatch(getSkills([], root), /rust|RUST/, "topics stay out of the index");
+  assert.throws(() => getSkills(["notes/empty"], root), /Empty skill file: empty\.md/);
+  assert.throws(() => getSkills(["notes/cobol"], root), /unknown skill: notes\/cobol\. Topics of notes: empty, go, rust\./);
+  for (const name of ["notes/../plain", "notes/rust/x", "notes/rust.md", "notes/", "/rust", "core/rust", "plain/rust"]) {
+    assert.throws(() => getSkills([name], root), /unknown skill|core is always included/, name);
+  }
+});
+
+test("each language page is short enough to be worth loading", () => {
+  const topics = skillTopics("language-notes");
+  assert.ok(topics.length >= 14);
+  for (const topic of topics) {
+    const text = getSkills(["language-notes/" + topic]);
+    assert.ok(Buffer.byteLength(text) <= 3072, topic + " has " + Buffer.byteLength(text) + " bytes");
+    assert.match(text, /^Check/m, topic + " does not say how to check code");
+  }
+});
+
 test("core is capped at runtime, counts every core file, and is never loaded by name", t => {
   const root = mkdtempSync(join(tmpdir(), "hub-skills-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -88,7 +120,7 @@ test("an oversized description is ignored and a long one is cut to the index lim
 
 test("the installed core rules stay short and every shipped skill is indexed with a trigger", () => {
   assert.ok(Buffer.byteLength(coreRules()) <= CORE_LIMIT, "skills/core is over the inline limit");
-  for (const name of ["programming-principles", "testing", "auditing", "debloating", "agent-hub-use", "agent-hub-development"]) {
+  for (const name of ["programming-principles", "testing", "auditing", "debloating", "agent-hub-use", "agent-hub-development", "language-notes"]) {
     assert.match(getSkills(), new RegExp("^- " + name + ": Use before \\S+", "m"));
     const { length } = rawDescription(join(HUB_ROOT, "skills"), name);
     assert.ok(length <= DESCRIPTION_LIMIT, name + " has a description the index would cut: " + length);

@@ -45,6 +45,16 @@ plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending c
   or local paths, from a file or a link.
 - **Use your agents from other programs.** `agent-hub serve` offers them, read-only, to programs that speak the OpenAI
   format, on this computer only. See [OpenAI-compatible endpoint](docs/openai-endpoint.md).
+- **Let work start by itself.** Other programs can hand jobs to your agents, and jobs can start at set times, after file
+  changes, after a branch moved or by web hook. The hub can tell Slack, Discord or your own program when one is done. See
+  [Work from other programs](docs/automation.md).
+- **Several projects and computers.** Give each project its own models and limits, ask in several at once, or ask the
+  agents on another computer. See [Several projects](docs/projects-and-remotes.md).
+- **Look back and undo.** Keep a history of helper calls, compare and repeat them, and put changed files back. It is off
+  until you turn it on. See [History](docs/history.md).
+- **Look inside other files.** Agents can read what is in archives, databases, Office documents and game files. See
+  [formats](docs/file-parsers.md).
+- **Add your own.** A [plugin](docs/plugins.md) is a folder with skills, roles, file formats and presets, without code.
 - **Work in one window.** The Harness Hub window on Windows has a **Terminal** page of its own.
 - **Check what is running and what happened.** `agent-hub status` and `agent-hub gui status` report runtime, MCP
   servers, window, manager and in-flight state without changing anything. `agent-hub stats` summarizes observed
@@ -126,6 +136,12 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub stats [--since 7d] [--json]` | Observed helper tool-call and execution statistics from this hub's call log |
 | `agent-hub status [--json]` | Show hub runtime, agents, active MCP servers, Harness Hub window, Manager GUI presence and in-flight slots |
 | `agent-hub gui status [--json]` | Show whether the Manager GUI is running, from its heartbeat |
+| `agent-hub serve` | Offer your agents to other programs on this computer, and run the work queue and triggers |
+| `agent-hub work\|triggers\|connections` | [Jobs, events and notifications](docs/automation.md) |
+| `agent-hub workspaces\|remotes` | [Settings per project, other computers](docs/projects-and-remotes.md) |
+| `agent-hub history` | [Look back, repeat and undo](docs/history.md) |
+| `agent-hub plugins` | [Add skills, roles, formats and presets](docs/plugins.md) |
+| `agent-hub inspect FILE` | [See what is inside a file](docs/file-parsers.md) |
 | `agent-hub check` | See whether a newer release is out |
 | `agent-hub variant auto\|js\|rust` | Choose the Harness Hub window and search runtime variant |
 | `agent-hub terminal [--projects DIR]` | Open an external terminal in a project folder or the app folder |
@@ -159,6 +175,11 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 | [Change log](CHANGELOG.md) | What is new, changed and fixed in each version |
 | [Update manager](docs/update-manager.md) | Updates, repair, rollback and publishing a release |
 | [OpenAI-compatible endpoint](docs/openai-endpoint.md) | Using your agents from other programs |
+| [Work from other programs](docs/automation.md) | Work queue, triggers, web hooks, connections and notifications |
+| [Several projects and other computers](docs/projects-and-remotes.md) | Settings per project, and hubs on other computers |
+| [History, replay and undo](docs/history.md) | Keeping helper calls and putting files back |
+| [Plugins](docs/plugins.md) | Your own skills, roles, file formats and presets |
+| [Looking inside other files](docs/file-parsers.md) | Which files can be read, and how to add a format |
 | [Prompt safety](docs/prompt-safety.md) | What the hub puts into prompts and how it keeps text from posing as orders |
 | [Shared skills](docs/skills.md) | Writing skills and how each agent loads them |
 | [Project search](docs/project-search.md) | Search tools, indexing, privacy and troubleshooting |
