@@ -2,7 +2,7 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
-## Unreleased
+## 0.9.0 (2026-12-22)
 
 ### New
 

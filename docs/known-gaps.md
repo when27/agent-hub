@@ -42,7 +42,9 @@ Things Agent Hub does not do, or that nobody has tested yet.
   arm64 programs are built and started by automatic checks, but nobody has used them by hand yet. They are not signed
   with a paid certificate. Windows 11 Smart App Control may block them; the hub then uses the browser window and the
   JavaScript search. They need glibc 2.28 or newer on Linux and macOS 13.5 or newer. Startup speed and memory use of the
-  window vary with the graphics driver.
+  window vary with the graphics driver. On Windows it tries Vulkan first, which was measured on one computer only; if it
+  starts slowly on yours, set `WGPU_BACKEND=dx12`. Not tried by hand: an update from GitHub with a restart of the window,
+  dragging it between monitors, the system clipboard, and closing it right after a change while the hub is slow.
 - **Native search speed.** A first index of this repository is about four times as fast as with JavaScript (about
   1.5 seconds against 6.1 seconds on a loaded development computer). Parsing runs on a background thread, and the word
   index and symbols of non-AST languages are made in the same native pass; the remaining time is mostly scanning,
@@ -103,14 +105,14 @@ Things Agent Hub does not do, or that nobody has tested yet.
   process enumeration fails. Detection depends on process names or executable paths matching these known or
   AI-like patterns. Each instance is a flat, read-only card in the canvas process lane (no parent-child edges, no
   termination controls); the sidebar keeps only a count, a provenance legend and a **Show on canvas** button. The
-  browser page implements this; Rust native window parity is tracked below.
+  browser page and the native window both do this; see **Native window parity** below.
 - **Statistics cover observed helper streams only.** `agent-hub stats` summarizes this hub's `logs/calls.jsonl`
   (newest 8 MiB by default) and the tool events observed on helper output streams. It is not machine-wide tool
   usage. Gemini API calls produce no helper tool events, legacy log lines have no `toolCounts`, and malformed counts
   are treated as missing coverage rather than zero. Dedupe is bounded per call (2048 seen ids, 64 pending keys, 256
   calls per event), so a very long call can overcount after the window rolls. Counts classify names by explicit
   namespace or a known-tool list; bare ambiguous names stay `unknown`.
-- **Portable preset limits.** Version 1 only; JSON only (no YAML, templates or URLs); 64 KiB maximum. Labels are
+- **Portable preset limits.** Version 1 only; JSON only (no YAML); 64 KiB maximum. Labels are
   local: stripped on export and rejected on import. `testWriter` stays `null` to keep inheriting the worker.
   Preflight checks configured routes, commands and option compatibility but does not validate credentials, and
   saved DSH routes only warn. The `--apply` stale-settings check is compare-before-save, not a lock or a
@@ -154,11 +156,11 @@ Things Agent Hub does not do, or that nobody has tested yet.
 - **Terminal.** **Open terminal** starts an external terminal window in a validated existing folder; it is not an
   embedded terminal or PTY and there is no arbitrary command input, shell control, history or output capture. Linux
   needs one of the allowlisted terminal programs on an absolute `PATH` entry. Unsupported systems return an error.
-- **Revamp native parity.** Browser and native windows both place AI process instances as flat cards in a dedicated
+- **Native window parity.** Browser and native windows both place AI process instances as flat cards in a dedicated
   wrapping canvas lane under session trees, with the compact count/provenance legend and **Show on canvas** button
   in the sidebar (icons-only keeps the count). Both expose the Processes filter, read-only process inspector,
   loading/refreshing/unavailable/empty states and automatic fit down to 4% for large lanes while manual zoom stays
-  at 25%. Native parity was verified by regenerated fixtures and the Rust suite in the second pass; the `rust`
+  at 25%. Native parity was verified by regenerated fixtures and the Rust suite; the `rust`
   variant still falls back per component when native files are unavailable. A live screenshot comparison across
   every OS/theme was not done.
 - **Models and keys on this computer.** `doctor` finds Ollama and LM Studio with their models, but saving one as a DSH
