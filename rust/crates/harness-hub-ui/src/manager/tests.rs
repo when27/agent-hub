@@ -1642,7 +1642,7 @@ fn view_renders_pages_controls_and_dark_theme() {
         for label in [
             "Check for updates daily",
             "Open this manager when an agent app starts",
-            "Update the agent apps once a day when Harness Hub opens",
+            "Update the agent apps when Harness Hub opens",
             "Runtime variant",
             "Effective state: Rust native window + Rust native search.",
             "Save runtime variant",

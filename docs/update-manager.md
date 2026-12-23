@@ -51,7 +51,7 @@ The manager can install, update, check and clean up Agent Hub. Here is what each
 | `uninstall` | Removes managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. If you linked the CLI, run `npm unlink -g agent-hub` separately. |
 | `clients` / `clients install <ids>` | Lists agent CLIs and whether their command was found. Installs the clients you choose with winget or the vendor script. These changes are not recorded in the update journal. |
 | `clients update [ids]` | Updates the installed agent CLIs, or only the ones you name, the way each was installed. Use `--dry-run` to see the commands first. |
-| `autoupdate on` / `autoupdate off` | [Updates the agent apps once a day](#update-the-agent-apps-by-themselves). Off by default. |
+| `autoupdate on` / `autoupdate off` | [Updates the agent apps when Harness Hub opens](#update-the-agent-apps-by-themselves), or stops doing it. On by default. |
 | `notifications on` / `notifications off` | Opts you in or out of daily checks when a full MCP server starts. Delivery depends on your OS and desktop session. Nothing is installed automatically. |
 | `variant auto\|js\|rust` | Saves the [runtime variant](#runtime-variant) for new hub processes. Use `--dry-run` to preview or `--json` for the event list. |
 | `terminal [--projects DIR]` | Opens an external terminal window in an existing folder, or in the Agent Hub app folder when you leave out `--projects`. See [Open terminal](#open-terminal). |
@@ -150,13 +150,28 @@ when you installed this version.
 
 ## Update the agent apps by themselves
 
-You can let the hub update the agent apps once a day. Turn on
-**Update the agent apps once a day when Harness Hub opens** in the manager, or run `agent-hub autoupdate on`. When
-Harness Hub opens and a day has passed since the last time, it runs `clients update` in the background for the agent
-apps that are connected to the hub. An app that is open is left alone and gets its turn on another day. When the hub
-cannot tell which programs are running, it updates nothing more. On macOS and Linux, an app that came from npm or
-Homebrew is left alone too, so that no second copy appears. `agent-hub doctor` shows the last result. The updates come
-from the same sources as `clients update`. They are not recorded for `rollback`.
+You don't have to keep your agents' programs up to date yourself. Each time Harness Hub opens, it looks for new versions
+of the agents you connected and installs them in the background. If you open it several times in a row, it looks at most
+once an hour.
+
+An agent that you're using right now isn't touched, and nothing is updated while a helper runs. The agent gets its turn
+when you close it or the helper is done, as long as Harness Hub is open, or else the next time it opens. Only the
+program that would be replaced counts: your Claude or Codex desktop app can stay open while the `claude` or `codex`
+command is updated. The desktop apps update themselves.
+
+Each program is updated the way it was installed:
+
+- From npm: with npm. The hub then starts the new version once. If it doesn't work, the version before it is put back,
+  and the hub waits a day before it tries again. A program that is broken already is installed again. npm 12 skips
+  install scripts unless someone allows them, and Claude Code needs its own, so the hub allows that one script and no
+  others.
+- On Windows otherwise: with winget.
+- On macOS and Linux otherwise: with the vendor's install script, at most once a day, because it downloads the whole
+  program each time. A program from Homebrew is left alone, so that you don't end up with a second copy.
+
+To see what happened, open **Settings** in Harness Hub, or run `agent-hub doctor`. To turn it off, clear
+**Update the agent apps when Harness Hub opens** in the manager, or run `agent-hub autoupdate off`. When the hub can't
+tell which programs are running, it stops without updating anything more. These updates aren't recorded for `rollback`.
 
 ## Status commands
 

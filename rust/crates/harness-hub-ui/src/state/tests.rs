@@ -343,6 +343,11 @@ fn apply_reports_changes_like_javascript() {
     let second_update = state.apply(message(update, NOW), NOW);
     assert!(!second_update.changed);
 
+    let apps = json!({"type": "agentApps", "text": "Last check: done."});
+    assert!(state.apply(message(apps.clone(), NOW), NOW).changed);
+    assert!(!state.apply(message(apps, NOW), NOW).changed);
+    assert_eq!(state.agent_apps, "Last check: done.");
+
     // Sessions always report a change, even for the same key.
     assert!(state.apply(session_message("claude:s1"), NOW).changed);
     assert!(state.apply(session_message("claude:s1"), NOW).changed);

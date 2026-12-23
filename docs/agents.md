@@ -111,7 +111,8 @@ time you look. If one of them can't answer, you get the defaults from the settin
 For Claude, the hub asks twice when it can: your `claude` command, and the copy of Claude Code that the Claude app brings
 along. The app updates itself, so it often knows new models first. Models that only the app knows are added by their
 full name, and a note tells you that your command is behind. Calls always use your `claude` command, so short names
-such as `opus` mean the newest model that this command knows. `claude update` brings it up to date.
+such as `opus` mean the newest model that this command knows. Harness Hub [keeps the command up to
+date](update-manager.md#update-the-agent-apps-by-themselves), unless you turned that off.
 
 ### Finding models saved in DeepSeek Harness
 

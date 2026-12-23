@@ -123,6 +123,7 @@ impl Page {
         settings: &HubSettings,
         can_pin: bool,
         version: &str,
+        agent_apps: &str,
         update: Option<&UpdateStatus>,
         busy: Option<&str>,
         error: Option<&str>,
@@ -182,6 +183,7 @@ impl Page {
                                                     ui,
                                                     palette,
                                                     version,
+                                                    agent_apps,
                                                     update,
                                                     update_checking,
                                                     update_busy,
@@ -528,6 +530,7 @@ fn app_updates_card(
     ui: &mut egui::Ui,
     palette: &Palette,
     version: &str,
+    agent_apps: &str,
     update: Option<&UpdateStatus>,
     update_checking: bool,
     update_busy: bool,
@@ -569,6 +572,28 @@ fn app_updates_card(
                     ),
                 );
             },
+        );
+
+        setting_row(
+            ui,
+            palette,
+            narrow,
+            &mut first,
+            |ui| {
+                copy_label(ui, palette, "Agent apps");
+                copy_desc(
+                    ui,
+                    palette,
+                    "Your connected agents are updated when Harness Hub opens. The manager has a switch for it.",
+                );
+                let status = if agent_apps.is_empty() {
+                    "Not checked yet"
+                } else {
+                    agent_apps
+                };
+                copy_status(ui, palette, status);
+            },
+            |_ui, _rtl| {},
         );
 
         setting_row(

@@ -293,7 +293,7 @@ fn page_texts(
 ) -> Vec<String> {
     let mut page = Page;
     render(width, height, |ui| {
-        let _ = page.show(ui, &LIGHT, settings, true, version, update, busy, error);
+        let _ = page.show(ui, &LIGHT, settings, true, version, "", update, busy, error);
     })
 }
 
@@ -364,6 +364,7 @@ impl Harness {
                 data.settings,
                 data.can_pin,
                 data.version,
+                "",
                 data.update,
                 data.busy,
                 data.error,
@@ -504,7 +505,7 @@ fn headless_settings_page_hides_always_on_top_without_pin_support() {
     let settings = HubSettings::default();
     let mut page = Page;
     let texts = render(1200.0, 1400.0, |ui| {
-        let _ = page.show(ui, &LIGHT, &settings, false, "0.6.0", None, None, None);
+        let _ = page.show(ui, &LIGHT, &settings, false, "0.6.0", "", None, None, None);
     });
     assert_has(&texts, "Open the window");
     assert_has(&texts, "Close when all harnesses are closed");
@@ -777,11 +778,11 @@ fn headless_settings_page_stacks_rows_on_narrow_windows() {
     let settings = HubSettings::default();
     let mut page = Page;
     let (_, wide) = render_full(1200.0, 1400.0, |ui| {
-        let _ = page.show(ui, &LIGHT, &settings, true, "0.6.0", None, None, None);
+        let _ = page.show(ui, &LIGHT, &settings, true, "0.6.0", "", None, None, None);
     });
     let mut page = Page;
     let (_, narrow) = render_full(700.0, 2400.0, |ui| {
-        let _ = page.show(ui, &LIGHT, &settings, true, "0.6.0", None, None, None);
+        let _ = page.show(ui, &LIGHT, &settings, true, "0.6.0", "", None, None, None);
     });
     let wide_label = text_position(&wide, "Operation preset");
     let wide_desc = text_position(
@@ -961,4 +962,22 @@ fn headless_settings_page_shows_and_resets_specialist_overrides() {
     let mut harness = Harness::new(1200.0, 1800.0);
     let (action, _) = harness.click_text(&data, "Reset");
     assert_eq!(action, Action::Patch(json!({ "presetTestWriter": null })));
+}
+
+#[test]
+fn headless_settings_page_says_what_the_last_agent_app_update_did() {
+    let settings = HubSettings::default();
+    for (agent_apps, shown) in [
+        ("", "Not checked yet"),
+        ("Last check: done.", "Last check: done."),
+    ] {
+        let mut page = Page;
+        let texts = render(1200.0, 1400.0, |ui| {
+            let _ = page.show(
+                ui, &LIGHT, &settings, true, "0.6.0", agent_apps, None, None, None,
+            );
+        });
+        assert_has(&texts, "Agent apps");
+        assert_has(&texts, shown);
+    }
 }

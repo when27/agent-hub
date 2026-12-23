@@ -130,7 +130,7 @@ export function newerClaudeModels(commandOutput, appOutput) {
   }
   if (!models.length) return null;
   const note = `Your claude command is version ${command.version}, and the Claude app already has ${app.version}. `
-    + "Its newer models are listed by their full name. To let short names such as opus mean them too, run: claude update";
+    + "Its newer models are listed by their full name. Short names such as opus mean them too once the command is up to date. Harness Hub updates it when it opens.";
   return { models, note };
 }
 

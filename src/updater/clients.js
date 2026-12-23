@@ -1,20 +1,26 @@
 import fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { delimiter, dirname, join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
-import { isTestRun, realHome } from "./platform.js";
+import { findNpm, isTestRun, realHome, realPath } from "./platform.js";
+import { isNewerVersion } from "../claude-app.js";
 import {
   clearCommandCache, commandExists as hubCommandExists, findExecutableOnPath, hubPath,
 } from "../config.js";
+import { findCommand } from "../executable-lookup.js";
+import { pathKey } from "../hub-path.js";
 import { discoverManifests, HARNESS_ID, resolveBase } from "./harnesses/manifests.js";
 
 const RUN_TIMEOUT_MS = 20 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
+const QUICK_RUN_MS = 60 * 1000;
 // winget's documented codes. Windows hands them to Node.js as unsigned numbers; runWinget makes them signed again.
 const WINGET_NO_UPGRADE = -1978335189;
 const WINGET_NOT_FOUND = -1978335212;
 const WINGET_ALREADY_INSTALLED = new Set([WINGET_NO_UPGRADE, -1978335135]);
-const PACKAGE_MANAGER_FOLDERS = /[\\/](?:node_modules|Cellar|Caskroom|pnpm|\.bun|\.volta)[\\/]/;
+const OTHER_MANAGERS = /[\\/](?:Cellar|Caskroom|pnpm|\.bun|\.volta)[\\/]/;
+const PLAIN_VERSION = /^\d+\.\d+\.\d+$/;
+const NODE_SCRIPT = /^#!.*\bnode\b/;
 const WINGET_ARGS = [
   "--exact",
   "--source",
@@ -45,10 +51,37 @@ function installerRunner(ctx) {
   return ctx.runner ?? runProcess;
 }
 
-/** The program file behind a command on macOS and Linux, with links followed, or undefined. */
+/** The program file behind a command with links followed, or undefined. */
 function findProgram(command, { path = hubPath() } = {}) {
-  const file = findExecutableOnPath(command, path);
-  return file && fs.realpathSync(file);
+  const file = process.platform === "win32" ? findCommand(command, { path }) : findExecutableOnPath(command, path);
+  return file && (realPath(file) ?? file);
+}
+
+/** The command and arguments that start one file of an npm package. */
+function packageStart(file) {
+  if (/\.[cm]?js$/i.test(file)) return [process.execPath, file];
+  if (/\.exe$/i.test(file)) return [file];
+  return NODE_SCRIPT.test(fs.readFileSync(file, "latin1").slice(0, 200)) ? [process.execPath, file] : [file];
+}
+
+/** The npm package installed with `npm install -g` that `program` belongs to, or null. */
+function readNpmPackage(name, program, platform) {
+  if (!name || !program) return null;
+  let modules = join(dirname(program), "node_modules");
+  let prefix = dirname(program);
+  if (platform !== "win32") {
+    const at = program.indexOf(`/lib/node_modules/${name}/`);
+    if (at < 0 || OTHER_MANAGERS.test(program)) return null;
+    prefix = program.slice(0, at);
+    modules = join(prefix, "lib", "node_modules");
+  }
+  const folder = join(modules, name);
+  try {
+    const { version, bin, scripts } = JSON.parse(fs.readFileSync(join(folder, "package.json"), "utf8"));
+    return PLAIN_VERSION.test(version) ? { name, prefix, modules, folder, version, bin, scripts } : null;
+  } catch {
+    return null; // not an npm install, or a preview version that the user chose
+  }
 }
 
 function isDirectory(path) {
@@ -71,7 +104,9 @@ function resolveContext(ctx = {}) {
       ...(ctx.env ? { env } : {}),
     });
   });
-  return { platform, home, env, detect };
+  // Whoever brings an own `commandExists` describes another computer than this one.
+  const programPath = ctx.programPath ?? (ctx.commandExists ? () => undefined : findProgram);
+  return { platform, home, env, detect, programPath };
 }
 
 function detectClient(manifest, context) {
@@ -125,6 +160,13 @@ export async function listClients(ctx = {}) {
   return clients;
 }
 
+/** The program file that an update of this agent app replaces, or undefined. */
+export async function findClientProgram(id, ctx = {}) {
+  const { manifests } = await discoverManifests();
+  const client = manifests.find((manifest) => manifest.id === id)?.client;
+  return client && resolveContext(ctx).programPath(client.command, ctx);
+}
+
 /** Windows looks for a bare program name in the working folder first, so installers never run from the user's own. */
 function installerFolder({ platform = process.platform, env = process.env } = {}) {
   return platform === "win32" ? win32.join(env.SystemRoot || env.windir || "C:\\Windows", "System32") : undefined;
@@ -166,6 +208,77 @@ async function updateWingetPackage(id, ctx = {}) {
   return { kind: "failed" };
 }
 
+/** Updates a global npm package with npm itself. A new version that does not start is replaced by the old one again. */
+async function updateNpmPackage(client, found, program, ctx) {
+  const path = ctx.path ?? hubPath();
+  const npm = (ctx.findNpm ?? findNpm)([join(found.modules, "npm", "bin", "npm-cli.js")], path);
+  if (!npm) return { kind: "failed" };
+  const runner = installerRunner(ctx);
+  const key = pathKey(ctx.env);
+  // Install scripts call `node`, which the PATH of an app may lack.
+  const env = { ...ctx.env, [key]: [path, dirname(process.execPath)].join(delimiter) };
+  const run = (command, args, timeout) =>
+    runner(command, args, { cwd: installerFolder(ctx), env, windowsHide: true, timeout });
+  // Global, so that no .npmrc of a project counts.
+  const askNpm = async (...args) => {
+    const result = await run(process.execPath, [npm, ...args, "--global"], QUICK_RUN_MS);
+    return result.status === 0 ? result.stdout.trim() : "";
+  };
+  const read = () => readNpmPackage(found.name, program, ctx.platform);
+  const starts = async (installed) => {
+    const bin = typeof installed?.bin === "string" ? installed.bin : installed?.bin?.[client.command];
+    if (!bin) return false;
+    const file = join(installed.folder, bin);
+    if (!fs.existsSync(file)) return false;
+    const [command, ...args] = packageStart(file);
+    return (await run(command, [...args, "--version"], QUICK_RUN_MS)).status === 0;
+  };
+
+  const latest = parseLatest(await askNpm("view", `${found.name}@latest`, "version", "scripts", "--json"));
+  if (!latest) return { kind: "unchecked" };
+  const hasWorked = await starts(found);
+  const target = isNewerVersion(latest.version, found.version) ? latest : found;
+  if (target === found && hasWorked) return { kind: "current" };
+
+  const needsScript = ["preinstall", "install", "postinstall"].some((name) => target.scripts?.[name] || found.scripts?.[name]);
+  if (needsScript && await askNpm("config", "get", "ignore-scripts") === "true") return { kind: "scripts-off" };
+  const install = (version) => run(process.execPath, [
+    npm, "install", "--global", "--prefix", found.prefix, `${found.name}@${version}`,
+    // npm 12 skips install scripts that nobody allowed, and Claude Code does not start without its own.
+    ...(needsScript ? [`--allow-scripts=${found.name}`] : []),
+    "--no-audit", "--no-fund",
+  ], RUN_TIMEOUT_MS);
+
+  const { status } = await install(target.version);
+  const installed = read();
+  const works = await starts(installed);
+  if (status === 0 && works && installed.version === target.version) return { kind: "updated", version: target.version };
+  if (!hasWorked || (works && installed.version === found.version)) return { kind: "failed", isCostly: true };
+  await install(found.version);
+  return { kind: await starts(read()) ? "restored" : "failed", version: target.version, isCostly: true };
+}
+
+/** Version and scripts from `npm view --json`, or null when there is no plain version in it. */
+function parseLatest(text) {
+  try {
+    const { version, scripts } = JSON.parse(text);
+    return PLAIN_VERSION.test(version) ? { version, scripts } : null;
+  } catch {
+    return null; // offline, or an answer that is not npm's
+  }
+}
+
+function npmResult(client, { kind, version }) {
+  if (kind === "updated") return [true, `${client.title} was updated to ${version}.`];
+  if (kind === "current") return [true, `${client.title} is already up to date.`];
+  const text = {
+    unchecked: `npm could not look up the newest version of ${client.title}. Are you online?`,
+    "scripts-off": `${client.title} was left alone, because npm's ignore-scripts setting is on and it needs its install script.`,
+    restored: `${client.title} ${version} did not work, so the version before it was put back.`,
+  }[kind];
+  return [false, text ?? updateFailureMessage(client), "warning"];
+}
+
 function updateFailureMessage(client) {
   return `${client.title} could not be updated. Close it and try again, or see ${client.docs}.`;
 }
@@ -174,6 +287,7 @@ function noUpdaterMessage(client, platform) {
   return `No automatic updater for ${client.title} on ${platform}. Update it from ${client.docs}.`;
 }
 
+/** Updates the given clients, or all. A result with `isCostly` downloaded a whole program and need not be repeated soon. */
 export async function updateClients(ids, ctx = {}) {
   const { manifests } = await discoverManifests();
   const selected = Array.isArray(ids) && ids.length === 0 ? null : await validateClientIds(ids, manifests);
@@ -188,13 +302,24 @@ export async function updateClients(ids, ctx = {}) {
   for (const manifest of targets) {
     const id = manifest.id;
     const client = manifest.client;
-    const done = (updated, message, status = "info") => {
+    const done = (updated, message, status = "info", isCostly = false) => {
       report(id, message, status);
-      results.push({ id, updated, message });
+      results.push({ id, updated, message, ...(isCostly ? { isCostly } : {}) });
     };
     try {
       if (selected && !detectClient(manifest, context).installed) {
         done(false, `${client.title} is not installed. Run agent-hub clients install ${id}.`, "warning");
+        continue;
+      }
+      const program = context.programPath(client.command, ctx);
+      const npmPackage = readNpmPackage(client.npm, program, context.platform);
+      if (npmPackage) {
+        if (ctx.preview) done(false, `Planned: npm install --global ${client.npm}@latest for ${client.title}.`, "planned");
+        else {
+          const outcome = await updateNpmPackage(client, npmPackage, program, { ...ctx, ...context });
+          const [updated, message, status] = npmResult(client, outcome);
+          done(updated, message, status, outcome.isCostly);
+        }
         continue;
       }
       const installer = client.install?.[context.platform];
@@ -216,12 +341,13 @@ export async function updateClients(ids, ctx = {}) {
         else if (outcome.kind === "not-winget")
           done(false, `${client.title} was not installed with winget. Update it the way you installed it, or see ${client.docs}.`, "warning");
         else done(false, updateFailureMessage(client), "warning");
-      } else if (PACKAGE_MANAGER_FOLDERS.test((ctx.programPath ?? findProgram)(client.command, ctx) ?? "")) {
+      } else if (OTHER_MANAGERS.test(program ?? "") || /[\\/]node_modules[\\/]/.test(program ?? "")) {
         // The script would install a second copy beside it.
         done(false, `${client.title} was installed with npm or Homebrew. Update it the same way, or see ${client.docs}.`, "warning");
       } else {
         const outcome = await installWithScript(installer, { ...ctx, ...context });
-        if (outcome.ok) done(true, `${client.title} was updated.`);
+        // The script downloads the newest version each time, also when it is installed already.
+        if (outcome.ok) done(true, `${client.title} was updated.`, "info", true);
         else done(false, updateFailureMessage(client), "warning");
       }
     } catch {

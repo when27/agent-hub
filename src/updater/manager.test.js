@@ -388,7 +388,7 @@ test("first run status, packaged doctor hints and setup validation stay safe", a
   assert(page.includes('document.createElement("code")'));
   assert(page.includes("could not be installed. Install it from "));
   assert(page.includes('id="autoupdate"'));
-  assert(page.includes("Update the agent apps once a day when Harness Hub opens"));
+  assert(page.includes("Update the agent apps when Harness Hub opens"));
   assert(page.includes('autoupdate: "Saving automatic updates"'));
   new Script(page.match(/<script>([\s\S]+)<\/script>/)[1]);
 
@@ -398,7 +398,7 @@ test("first run status, packaged doctor hints and setup validation stay safe", a
   assert.equal(initial.version, "9.9.9");
   assert.equal(initial.platform, process.platform);
   assert.equal(initial.notifications, false);
-  assert.equal(initial.autoUpdate, false);
+  assert.equal(initial.autoUpdate, true, "on until the user turns it off");
   assert.equal(initial.clients.length, 4);
   for (const client of initial.clients) {
     assert.deepEqual(Object.keys(client).sort(), ["canInstall", "docs", "hasProfile", "id", "installed", "signIn", "title"]);

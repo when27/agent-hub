@@ -226,6 +226,7 @@ export function createWindowServer({
   let modelsPending = null;
   let modelsPendingForced = false;
   let updateStatus = null;
+  let agentApps = "";
   let updateCheckPending = null;
   let updateCheckPendingForced = false;
   let updateCheckSeq = 0;
@@ -561,6 +562,13 @@ export function createWindowServer({
     if (!exiting && !canEnd(reason)) return;
     markExiting();
     try { onExit?.(reason); } catch { /* the window process still exits */ }
+  }
+
+  /** What the last automatic update of the agent apps did, as one line. */
+  function setAgentApps(text) {
+    if (text === agentApps) return;
+    agentApps = text;
+    broadcast({ type: "agentApps", text });
   }
 
   function setHarnesses(open) {
@@ -1197,6 +1205,7 @@ export function createWindowServer({
       ...(updateStatus ? { update: updateStatus } : {}),
     });
     writeLine(res, { type: "harnesses", open: harnessesOpen });
+    writeLine(res, { type: "agentApps", text: agentApps });
     writeLine(res, { type: "processes", ...processesPayload });
     for (const session of store.sessions()) writeLine(res, { type: "session", session });
     for (const call of calls) writeLine(res, { type: "change", change: snapshot(call) });
@@ -1482,6 +1491,7 @@ export function createWindowServer({
     sendClose,
     noteBrowserExited,
     forgetPage,
+    setAgentApps,
     setHarnesses,
     setProcesses,
     flushSnapshot,

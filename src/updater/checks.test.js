@@ -5,7 +5,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { healthChecks, isPortFree } from "./checks.js";
-import { saveAutoUpdate } from "./auto-update.js";
+import { describeAutoUpdate, saveAutoUpdate } from "./auto-update.js";
 
 function fixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-checks-")));
@@ -292,17 +292,19 @@ test("health checks show the last automatic update only when it is on", async (t
   const ctx = baseContext(fx);
   fs.mkdirSync(ctx.dir);
   const save = (results) => fs.writeFileSync(join(ctx.dir, "autoupdate-last"), JSON.stringify({ at: Date.UTC(2026, 0, 2, 3), results }));
-  save([{ id: "claude", updated: true, message: "Claude Code was updated." }, { id: "codex", updated: false, message: "OpenAI Codex is open and was left alone." }]);
+  save([{ id: "claude", updated: true, message: "Claude Code was updated." }, { id: "codex", updated: false, message: "OpenAI Codex is in use." }]);
+  saveAutoUpdate(ctx.dir, false);
   const line = async () => byId(await healthChecks(ctx)).autoupdate;
   assert.equal(await line(), undefined);
 
   saveAutoUpdate(ctx.dir, true);
   assert.deepEqual(await line(), {
     id: "autoupdate", status: "info",
-    message: "Last automatic update of the agent apps, 2026-01-02: Claude Code was updated. OpenAI Codex is open and was left alone.",
+    message: `Automatic updates of the agent apps. ${describeAutoUpdate(ctx.dir)}`,
   });
+  assert.match((await line()).message, /Last check .*Jan.*: Claude Code was updated\. OpenAI Codex is in use\.$/);
   save([]);
-  assert.match((await line()).message, /2026-01-02: nothing to update\.$/);
+  assert.match((await line()).message, /Jan.*: nothing to update\.$/);
   fs.writeFileSync(join(ctx.dir, "autoupdate-last"), "{");
   assert.equal(await line(), undefined);
 });

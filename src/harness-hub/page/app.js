@@ -323,6 +323,7 @@ function renderSettingsIfActive(force = false) {
     onSaveSetting: saveSetting,
     update: state.update,
     version: state.hello?.version || "",
+    agentApps: state.agentApps,
     updateChecking: updateCheckInFlight,
     updateBusy,
     restartBusy,

@@ -44,6 +44,8 @@ function isHttpsUrl(value) {
   }
 }
 
+const NPM_PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+
 function validateClient(client, file) {
   if (!isPlainObject(client)) throw new Error(`Invalid manifest client in ${file}`);
   for (const field of ["title", "command", "signIn", "docs"]) {
@@ -52,6 +54,9 @@ function validateClient(client, file) {
     }
   }
   if (!/^[A-Za-z0-9_.-]+$/.test(client.command) || !isHttpsUrl(client.docs)) {
+    throw new Error(`Invalid manifest client in ${file}`);
+  }
+  if (client.npm !== undefined && !(typeof client.npm === "string" && NPM_PACKAGE.test(client.npm))) {
     throw new Error(`Invalid manifest client in ${file}`);
   }
   if (client.install === undefined) return;

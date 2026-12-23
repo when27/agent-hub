@@ -8,6 +8,7 @@
     "command": "codex",
     "signIn": "codex login",
     "docs": "https://developers.openai.com/codex/cli/",
+    "npm": "@openai/codex",
     "install": {
       "win32": { "winget": "OpenAI.Codex" },
       "darwin": { "script": "https://chatgpt.com/codex/install.sh", "shell": "sh" },

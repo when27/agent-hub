@@ -87,6 +87,7 @@ hubWindow.setProcesses([app, claudeCode(pids.chat), claudeCode(pids.endedChat), 
 ended.add(pids.endedChat);
 hubWindow.check();
 hubWindow.setProcesses([app, claudeCode(pids.chat), ...others]);
+hubWindow.setAgentApps("Last check 23 Dec, 11:45: Claude Code was updated to 2.1.357. OpenAI Codex is in use and gets its turn when you close it.");
 
 const startedAt = performance.now();
 const child = spawn(binary, [], {

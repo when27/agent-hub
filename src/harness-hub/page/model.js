@@ -289,6 +289,7 @@ export function createState() {
     closed: false,
     hello: null,
     update: null,
+    agentApps: "",
     settings: { ...DEFAULT_SETTINGS },
     openHarnesses: null,
     processes: [],
@@ -1315,6 +1316,12 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
       const next = normalizeUpdateStatus(msg.update);
       const changed = JSON.stringify(next) !== JSON.stringify(state.update);
       state.update = next;
+      return { changed, kind: "update" };
+    }
+    case "agentApps": {
+      const text = typeof msg.text === "string" ? msg.text : "";
+      const changed = text !== state.agentApps;
+      state.agentApps = text;
       return { changed, kind: "update" };
     }
     case "harnesses": {

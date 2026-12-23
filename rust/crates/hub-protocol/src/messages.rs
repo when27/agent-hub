@@ -296,6 +296,8 @@ pub enum StreamMessage {
         rev: Option<u64>,
     },
     Update(Option<UpdateStatus>),
+    /// What the last automatic update of the agent apps did, as one line.
+    AgentApps(String),
     Ping,
     Synced,
     Focus,
@@ -328,6 +330,7 @@ impl StreamMessage {
             "update" => Some(Self::Update(
                 message.get("update").and_then(normalize_update_status),
             )),
+            "agentApps" => Some(Self::AgentApps(string_or_empty(message.get("text")))),
             "harnesses" => match message.get("open") {
                 Some(Value::Null) => Some(Self::Harnesses(None)),
                 Some(Value::Array(items)) => {

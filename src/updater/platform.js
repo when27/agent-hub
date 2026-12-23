@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { spawnSync, spawn } from "node:child_process";
-import { basename, dirname, join, resolve, sep, win32 } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -89,13 +89,27 @@ export function openBrowser(url) {
   );
   child.unref();
 }
+/** The path with links followed, or undefined when it is not there or may not be read. */
+export function realPath(path) {
+  try {
+    return fs.realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+/** npm's own script, to run it with Node.js instead of through a shell. `first` are paths to try before the usual ones. */
+export function findNpm(first = [], path = process.env.PATH) {
+  const npm = system().npm;
+  const candidates = [...first, process.env.npm_execpath, resolve(dirname(process.execPath), npm)];
+  for (const entry of (path || "").split(delimiter)) {
+    const folder = entry.replaceAll('"', "");
+    // A relative entry would lead into the current project.
+    if (isAbsolute(folder)) candidates.push(process.platform === "win32" ? join(folder, npm) : realPath(join(folder, "npm")));
+  }
+  return candidates.find((file) => file?.endsWith("npm-cli.js") && fs.existsSync(file));
+}
 export function installModules(dir) {
-  const candidates = [process.env.npm_execpath, resolve(dirname(process.execPath), system().npm)];
-  if (process.platform === "win32")
-    for (const folder of (process.env.PATH || "").split(";")) {
-      if (folder) candidates.push(resolve(folder.replaceAll('"', ""), system().npm));
-    }
-  const npm = candidates.find((path) => path?.endsWith("npm-cli.js") && fs.existsSync(path));
+  const npm = findNpm();
   const args = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
   const [command, ...params] = npm ? [process.execPath, npm, ...args] : ["npm", ...args];
   const result = spawnSync(command, params, {

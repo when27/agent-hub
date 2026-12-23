@@ -4,14 +4,17 @@ What's new in each version of Agent Hub, newest first.
 
 ## Unreleased
 
-This version is about seeing what is going on. Harness Hub now shows which program each chat belongs to, and your agents
-stick to the preset you picked without you having to remind them.
+This version is about seeing what is going on, and about not having to look after things yourself. Harness Hub shows which
+program each chat belongs to and keeps your agents' programs up to date, and your agents stick to the preset you picked.
 
 ### New
 
 - Harness Hub now connects the cards that belong together. A dotted line runs from each AI program at the bottom to the
   chats and helpers it runs, the chat's card shows the program's number (`PID`), and the program's card names its chats.
   Click a card to see what it belongs to and jump there. See [Harness Hub](docs/agents.md#harness-hub).
+- Your agent apps stay up to date by themselves. When Harness Hub opens, it updates the command-line programs of the agents
+  you connected. One that you're using gets its turn when you close it. **Settings** shows what the last check did. See
+  [Update the agent apps by themselves](docs/update-manager.md#update-the-agent-apps-by-themselves).
 - Your agents follow the Low or Medium preset on their own. Choosing one counts as your permission, so they stop asking.
   After changing code they call the auditor, fix what it found and then call the debloater. What you say in the chat
   still wins. See [What the agent is told](docs/pipeline.md#what-the-agent-is-told).
@@ -25,6 +28,8 @@ stick to the preset you picked without you having to remind them.
 
 ### Changed
 
+- Updating the agent apps by themselves used to be off until you turned it on, and ran once a day. It's now on until you
+  turn it off, and runs each time Harness Hub opens, at most once an hour.
 - A quiet chat no longer says "Process closed" while its app is still open. It now says "Chat closed · app still open",
   or "Chat closed" when the app is gone too. The app's own card says that its chats are closed, instead of claiming that
   it never saw a prompt.
@@ -34,9 +39,13 @@ stick to the preset you picked without you having to remind them.
 
 ### Fixed
 
+- Agent programs that came from npm were never updated. They now are, with npm itself. If a new version doesn't work, the
+  hub puts the old one back, and a `claude` command that npm 12 left half installed gets repaired.
+- An open desktop app, such as Claude or Codex, kept the separate command-line program from being updated. It no longer
+  does.
 - New Claude models were missing from the menus in **Presets & Pipeline**. The hub only asked your `claude` command, and
   that one can be older than the Claude app. Now it asks the app's own copy too, adds the models your command doesn't
-  know yet, and tells you when the command is behind. `claude update` brings it up to date.
+  know yet, and tells you when the command is behind.
 - The **Changelog** page in Harness Hub broke longer points into pieces.
 - In Claude Code, a changed preset only took effect one message late.
 - When you had picked the agent you're chatting with as auditor or debloater, the preset told it to call itself, which
@@ -46,6 +55,8 @@ stick to the preset you picked without you having to remind them.
 
 - Update with the manager, or run `npm run setup:skills` in a checkout, so that the hooks are registered again. Then
   restart your apps and the Harness Hub window.
+- Don't want automatic updates of your agent apps? Clear **Update the agent apps when Harness Hub opens** in the manager, or
+  run `agent-hub autoupdate off`. If you had turned them off before, they stay off.
 - Codex asks you to trust the changed Stop hook: open `/hooks`. Until you do, the review check stays off there.
 
 ## 0.9.1 (2026-12-22)

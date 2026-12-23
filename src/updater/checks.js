@@ -3,7 +3,7 @@ import net from "node:net";
 import { appStatus } from "./app.js";
 import { formatBytes, planCleanup } from "./cleanup.js";
 import { findLocalModelServers } from "./local-models.js";
-import { autoUpdateOn, lastAutoUpdate } from "./auto-update.js";
+import { autoUpdateOn, describeAutoUpdate } from "./auto-update.js";
 import { DEFAULT_API_PORT } from "../openai-api/key.js";
 
 const TWO_GB = 2 * 1024 * 1024 * 1024;
@@ -152,13 +152,8 @@ async function checkLocalModels(ctx) {
 }
 
 function checkAutoUpdate(ctx) {
-  const last = autoUpdateOn(ctx.dir) ? lastAutoUpdate(ctx.dir) : null;
-  if (!last) return null;
-  const day = new Date(last.at).toISOString().slice(0, 10);
-  return {
-    status: "info",
-    message: `Last automatic update of the agent apps, ${day}: ${last.results.map((result) => result.message).join(" ") || "nothing to update."}`,
-  };
+  const text = autoUpdateOn(ctx.dir) && describeAutoUpdate(ctx.dir);
+  return text ? { status: "info", message: `Automatic updates of the agent apps. ${text}` } : null;
 }
 
 const CHECKS = [

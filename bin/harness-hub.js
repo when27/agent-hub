@@ -20,7 +20,8 @@ import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
 import { harnessHubSettings, loadConfig } from "../src/config.js";
 import { appWindowProgram, openManager } from "../src/updater/app.js";
-import { startDueClientUpdate } from "../src/updater/auto-update.js";
+import { createUpdateStarter } from "../src/updater/app-use.js";
+import { describeAutoUpdate } from "../src/updater/auto-update.js";
 import { managerHome } from "../src/updater/platform.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 import { activeServers } from "../src/updater/runtime.js";
@@ -402,6 +403,8 @@ function spawnWindowScript({ mode = "raise", topmost = false } = {}) {
   });
 }
 
+const AGENT_APPS_MS = 10_000;
+let runningPrograms = null;
 let lastRaiseAt = -Infinity;
 
 function runWindowJob({ mode, topmost = false }) {
@@ -434,6 +437,7 @@ function startWatcher() {
       },
       onProcesses: (processes) => {
         if (shuttingDown) return;
+        runningPrograms = processes;
         try { hubWindow.setProcesses(processes); } catch { /* ignore */ }
       },
     });
@@ -863,4 +867,15 @@ if (normalizedReport) {
 
 startWatcher();
 void startWindow();
-startDueClientUpdate(managerHome());
+if (!testContext) {
+  // The update runs as its own program and leaves its result in a small file.
+  const startUpdate = createUpdateStarter({ stateBase: stateDir });
+  const updateAgentApps = () => {
+    try {
+      startUpdate(runningPrograms);
+      hubWindow.setAgentApps(describeAutoUpdate(managerHome()));
+    } catch { /* tried again in a few seconds */ }
+  };
+  updateAgentApps();
+  setInterval(updateAgentApps, AGENT_APPS_MS).unref();
+}

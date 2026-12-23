@@ -776,6 +776,12 @@ describe("model", () => {
     assert.equal(state.update, null);
     assert.deepEqual(applyMessage(state, { type: "update", update: null }), { changed: false, kind: "update" });
 
+    assert.deepEqual(applyMessage(state, { type: "agentApps", text: "Last check: done." }), { changed: true, kind: "update" });
+    assert.deepEqual(applyMessage(state, { type: "agentApps", text: "Last check: done." }), { changed: false, kind: "update" });
+    assert.equal(state.agentApps, "Last check: done.");
+    applyMessage(state, { type: "agentApps", text: 7 });
+    assert.equal(state.agentApps, "");
+
     applyMessage(state, { type: "hello", v: 2, update: ["not-an-object"] });
     assert.equal(state.update, null);
   });

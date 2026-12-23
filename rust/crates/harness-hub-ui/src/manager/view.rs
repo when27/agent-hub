@@ -646,7 +646,7 @@ fn settings_page(ui: &mut egui::Ui, state: &mut ManagerState, palette: &Palette,
                 ui,
                 enabled,
                 &mut value,
-                "Update the agent apps once a day when Harness Hub opens",
+                "Update the agent apps when Harness Hub opens",
             ) {
                 state.click(ButtonId::AutoUpdate(value), now_ms);
             }

@@ -1581,6 +1581,15 @@ test("processes event follows harnesses in the initial stream, updates on live a
   assert.ok(stream.lines.indexOf(initialHarnesses) < stream.lines.indexOf(initialProcesses),
     "the initial processes event comes after harnesses");
 
+  ctx.hubWindow.setAgentApps("Looking for updates…");
+  ctx.hubWindow.setAgentApps("Looking for updates…");
+  ctx.hubWindow.setAgentApps("Last check: done.");
+  await stream.waitFor((line) => line.type === "agentApps" && line.text === "Last check: done.");
+  assert.deepEqual(stream.lines.filter((line) => line.type === "agentApps").map((line) => line.text),
+    ["", "Looking for updates…", "Last check: done."], "sent on connecting and when it changes");
+  const later = openStream(t, ctx.port, ctx.viewToken);
+  assert.deepEqual(await later.waitFor((line) => line.type === "agentApps"), { type: "agentApps", text: "Last check: done." });
+
   assert.equal((await report(ctx, {
     harness: "claude", id: "s1", event: "prompt", pid: 100, prompt: "SECRET PROMPT", at: 1_000_000,
   })).status, 200);

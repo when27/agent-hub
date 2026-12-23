@@ -17,6 +17,11 @@ export function fingerprint(base = root) {
     sum.update(fs.readFileSync(join(base, name)));
   return sum.digest("hex");
 }
+/** Whether a helper is running. `base` is the hub's state folder. */
+export function isHelperRunning(base) {
+  const folder = join(base, "run");
+  return fs.existsSync(folder) && fs.readdirSync(folder).some((name) => isAlive(Number(name.match(/^(\d+)-/)?.[1])));
+}
 /** Whether the user wants to hear of updates and the last look was more than a day ago. */
 export function isUpdateCheckDue(dir = managerHome()) {
   const readFile = (name) => fs.readFileSync(join(dir, name), "utf8");

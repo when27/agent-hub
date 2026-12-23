@@ -265,6 +265,7 @@ export function renderSettingsView(root, {
   onSaveSetting,
   update = null,
   version = "",
+  agentApps = "",
   updateChecking = false,
   updateBusy = false,
   restartBusy = false,
@@ -438,6 +439,16 @@ export function renderSettingsView(root, {
   updatesControl.appendChild(checkUpdateBtn);
   updatesRow.appendChild(updatesControl);
   appUpdatesCard.appendChild(updatesRow);
+
+  const agentAppsRow = el("div", "setting-row");
+  const agentAppsCopy = el("div", "setting-copy");
+  agentAppsCopy.appendChild(el("span", "setting-label", "Agent apps"));
+  agentAppsCopy.appendChild(el("div", "setting-desc", "Your connected agents are updated when Harness Hub opens. The manager has a switch for it."));
+  const agentAppsStatus = el("div", "settings-update-status", agentApps || "Not checked yet");
+  agentAppsStatus.id = "setting-agent-apps-status";
+  agentAppsCopy.appendChild(agentAppsStatus);
+  agentAppsRow.appendChild(agentAppsCopy);
+  appUpdatesCard.appendChild(agentAppsRow);
 
   const restartRow = el("div", "setting-row");
   const restartCopy = el("div", "setting-copy");

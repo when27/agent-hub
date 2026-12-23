@@ -580,6 +580,7 @@ impl ShellApp {
                     &state.settings,
                     state.can_pin,
                     &state.version,
+                    &state.agent_apps,
                     state.update.as_ref(),
                     data.busy,
                     data.error.as_deref(),

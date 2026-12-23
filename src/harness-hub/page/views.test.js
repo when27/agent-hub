@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { renderMarkdownToDom, renderPresetsView } from "./views.js";
+import { renderMarkdownToDom, renderPresetsView, renderSettingsView } from "./views.js";
 
 /** Just enough of a page to read back what was put into it, as nested [tag, ...content]. */
 class FakeElement {
@@ -75,6 +75,17 @@ describe("presets page", () => {
     };
   });
   afterEach(() => { globalThis.document = realDocument; });
+
+  it("says in the settings what the last update of the agent apps did", () => {
+    const status = (options) => {
+      const root = new FakeElement("div");
+      renderSettingsView(root, { settings: {}, ...options });
+      const all = (node) => (node instanceof FakeElement ? [node, ...node.children.flatMap(all)] : []);
+      return all(root).find((node) => node.id === "setting-agent-apps-status").read();
+    };
+    assert.deepEqual(status({}), ["div", "Not checked yet"]);
+    assert.deepEqual(status({ agentApps: "Last check: done." }), ["div", "Last check: done."]);
+  });
 
   it("shows the note of a model agent in a model-pref-note element", () => {
     const root = new FakeElement("div");

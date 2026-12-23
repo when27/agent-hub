@@ -8,8 +8,7 @@ import { Transaction, lock, read, atomic } from "./transaction.js";
 import {
   updateSource, dependencies, dependencyHash, checkRelease, packageMarker, installedVersionMessage,
 } from "./source.js";
-import { activeServers, fingerprint, isUpdateCheckDue } from "./runtime.js";
-import { isAlive } from "../locks.js";
+import { activeServers, fingerprint, isHelperRunning, isUpdateCheckDue } from "./runtime.js";
 import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./cleanup.js";
 import { isRuntimeMode, readRuntimeMode, writeRuntimeMode } from "../runtime-mode.js";
 import { launchTerminal } from "./terminal.js";
@@ -164,13 +163,6 @@ async function changeApp(ctx) {
   if (shortcut) ctx.report("app", "Added Harness Hub to the Start menu. To pin it, open it, right-click its taskbar icon and choose Pin to taskbar.");
   else ctx.report("app", "Could not add the Start menu entry. Another program may already use the name Harness Hub there. Open " + exe + " instead.", "warning");
 }
-function busy(base) {
-  const folder = join(base, "run");
-  return (
-    fs.existsSync(folder) &&
-    fs.readdirSync(folder).some((name) => isAlive(Number(name.match(/^(\d+)-/)?.[1])))
-  );
-}
 export async function manage(options) {
   if (!actions.includes(options.action)) throw new Error("Unknown action.");
   if (options.only && options.component && options.component !== "skills")
@@ -204,8 +196,8 @@ async function runManager(options) {
     if (options.clientUpdate === true || Array.isArray(options.clientIds)) {
       if (options.due) {
         const { runDueClientUpdates } = await import("./auto-update.js");
-        // A helper that is running keeps its app in use. The next window tries again.
-        if (!ctx.preview && !busy(ctx.stateBase)) await runDueClientUpdates(ctx);
+        // A helper that is running keeps its app in use. The open window starts this again when it is done.
+        if (!ctx.preview && !isHelperRunning(ctx.stateBase)) await runDueClientUpdates(ctx);
         return events;
       }
       const { installClients, listClients, updateClients } = await import("./clients.js");
@@ -253,7 +245,7 @@ async function runManager(options) {
       if (!reportCleanup(ctx, events)) ctx.report("cleanup", "No old files to clean up");
       return events;
     }
-    if (busy(ctx.stateBase))
+    if (isHelperRunning(ctx.stateBase))
       throw new Error("Agent calls in progress. Retry after they finish.");
     const result = applyCleanup(ctx);
     if (result.changed) {
@@ -318,7 +310,7 @@ async function runManager(options) {
         saveAutoUpdate(ctx.dir, on);
       }
       ctx.report("autoupdate", on
-        ? "The agent apps are checked and updated once a day when Harness Hub opens. Apps that are open are left alone."
+        ? "The agent apps are updated when Harness Hub opens. One that is in use gets its turn when you close it."
         : "The agent apps are no longer updated by themselves.", ctx.preview ? "planned" : "info");
       return events;
     }
@@ -352,7 +344,7 @@ async function runManager(options) {
       events[events.length - 1].restartRequired = changed;
       return events;
     }
-    if (!ctx.preview && busy(ctx.stateBase) && !ctx.component)
+    if (!ctx.preview && isHelperRunning(ctx.stateBase) && !ctx.component)
       throw new Error("Agent calls in progress. Retry after they finish.");
     if (!ctx.preview && packageMarker()?.status === "installing" &&
         (ctx.action !== "update" || ctx.local || ctx.component))

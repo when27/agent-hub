@@ -277,6 +277,7 @@ pub struct HubState {
     pub can_pin: bool,
     pub closed: bool,
     pub update: Option<UpdateStatus>,
+    pub agent_apps: String,
     pub settings: HubSettings,
     /// Latest settings revision the server reported (`settingsRev`), when it sends one.
     pub settings_rev: Option<u64>,
@@ -403,6 +404,14 @@ impl HubState {
                 Applied {
                     changed,
                     kind: AppliedKind::Settings,
+                }
+            }
+            StreamMessage::AgentApps(text) => {
+                let changed = self.agent_apps != text;
+                self.agent_apps = text;
+                Applied {
+                    changed,
+                    kind: AppliedKind::Update,
                 }
             }
             StreamMessage::Update(next) => {

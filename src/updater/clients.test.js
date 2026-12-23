@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { installClients, listClients, updateClients, validateClientIds } from "./clients.js";
 import { manage } from "./manager.js";
+import { findNpm } from "./platform.js";
 
 function tempHome(t) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-clients-")));
@@ -686,4 +687,217 @@ test("a test run is recognised with and without a process per file, a normal sta
   assert.equal(ask("--test", "--test-isolation=process"), "test run: true");
   assert.equal(ask("--test", "--test-isolation=none"), "test run: true");
   assert.equal(ask(), "test run: false");
+});
+
+/** A computer whose `claude` came from `npm install -g`. `starts` decides which versions run. */
+function npmComputer(t, {
+  version, latest = version, starts = () => true, platform = "win32", ignoreScripts = "false", install = () => 0,
+  bin = "bin/claude.exe", binContent = "", createBin = true, scripts = { postinstall: "node install.cjs" }, latestScripts,
+}) {
+  const prefix = tempHome(t);
+  const modules = platform === "win32" ? join(prefix, "node_modules") : `${prefix}/lib/node_modules`;
+  const folder = platform === "win32" ? join(modules, "@anthropic-ai", "claude-code") : `${modules}/@anthropic-ai/claude-code`;
+  const binPath = join(folder, bin);
+  const put = (next) => {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(join(folder, "package.json"), JSON.stringify({
+      name: "@anthropic-ai/claude-code", version: next, bin: { claude: bin }, scripts,
+    }));
+    if (createBin) {
+      fs.mkdirSync(dirname(binPath), { recursive: true });
+      fs.writeFileSync(binPath, binContent);
+    }
+  };
+  const read = () => JSON.parse(fs.readFileSync(join(folder, "package.json"), "utf8")).version;
+  put(version);
+  const installs = [];
+  const startRuns = [];
+  const update = () => updateClients(["claude"], {
+    home: prefix, env: { PATH: "somewhere" }, path: "somewhere", platform, commandExists: () => true,
+    programPath: () => (platform === "win32" ? join(prefix, "claude.cmd") : `${folder}/${bin}`),
+    findNpm: () => "npm-cli.js",
+    fetch: async () => assert.fail("npm does the download"),
+    runner: async (command, args, options) => {
+      assert.ok(options.timeout > 0);
+      if (args.at(-1) === "--version") {
+        startRuns.push([command, ...args]);
+        return { status: starts(read(), installs) ? 0 : 1, stdout: "", stderr: "" };
+      }
+      assert.deepEqual([command, args[0]], [process.execPath, "npm-cli.js"]);
+      assert.ok(args.includes("--global"), "settings of a project must not count");
+      if (args[1] === "view") {
+        const answer = latest
+          ? JSON.stringify({ version: latest, ...(latestScripts !== undefined ? { scripts: latestScripts } : {}) })
+          : "";
+        return { status: latest ? 0 : 1, stdout: answer, stderr: "" };
+      }
+      if (args[1] === "config") return { status: 0, stdout: `${ignoreScripts}\n`, stderr: "" };
+      installs.push(args.slice(1));
+      const wanted = args.find((arg) => arg.startsWith("@anthropic-ai/claude-code@")).split("@").at(-1);
+      const outcome = install(wanted);
+      const status = typeof outcome === "object" && outcome !== null ? outcome.status : outcome;
+      if (status === 0 || outcome?.wrote) put(wanted);
+      return { status, stdout: "", stderr: "" };
+    },
+  });
+  return { prefix, folder, binPath, installs, startRuns, update, read };
+}
+
+test("a command from npm is updated by npm, with leave for its own install script only", async (t) => {
+  for (const platform of ["win32", ...(process.platform === "win32" ? [] : ["linux"])]) {
+    const pc = npmComputer(t, { version: "2.1.346", latest: "2.1.357", platform });
+    assert.deepEqual(await pc.update(), [{ id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." }]);
+    assert.deepEqual(pc.installs, [[
+      "install", "--global", "--prefix", pc.prefix, "@anthropic-ai/claude-code@2.1.357",
+      "--allow-scripts=@anthropic-ai/claude-code", "--no-audit", "--no-fund",
+    ]]);
+  }
+});
+
+test("npm installs nothing when the newest version is there and works, or cannot be looked up", async (t) => {
+  for (const [version, latest, updated, message] of [
+    ["2.1.357", "2.1.357", true, /already up to date/],
+    ["2.1.400", "2.1.357", true, /already up to date/],
+    ["2.1.346", null, false, /could not look up the newest version/],
+    ["2.1.346", "2.2.0-beta.1", false, /could not look up/],
+    ["2.1.346", "2.1.357 --force", false, /could not look up/],
+  ]) {
+    const pc = npmComputer(t, { version, latest });
+    const [result] = await pc.update();
+    assert.equal(result.updated, updated, latest);
+    assert.match(result.message, message);
+    assert.equal("isCostly" in result, false, "nothing was downloaded");
+    assert.deepEqual(pc.installs, []);
+  }
+});
+
+test("a command that npm left without its install script is repaired, even when its version is the newest", async (t) => {
+  const pc = npmComputer(t, { version: "2.1.357", starts: (version, installs) => installs.length > 0 });
+  assert.equal((await pc.update())[0].message, "Claude Code was updated to 2.1.357.");
+  assert.equal(pc.installs.length, 1);
+});
+
+test("a new version that does not start is replaced by the one before it", async (t) => {
+  const pc = npmComputer(t, { version: "2.1.346", latest: "2.1.357", starts: (version) => version === "2.1.346" });
+  const [result] = await pc.update();
+  assert.deepEqual([result.updated, result.isCostly, pc.read()], [false, true, "2.1.346"]);
+  assert.match(result.message, /2\.1\.357 did not work, so the version before it was put back/);
+  assert.deepEqual(pc.installs.map((args) => args[4]), ["@anthropic-ai/claude-code@2.1.357", "@anthropic-ai/claude-code@2.1.346"]);
+});
+
+test("a failed npm install is reported and leaves the working version alone", async (t) => {
+  const pc = npmComputer(t, { version: "2.1.346", latest: "2.1.357", install: () => 1 });
+  const [result] = await pc.update();
+  assert.deepEqual([result.updated, result.isCostly, pc.read(), pc.installs.length], [false, true, "2.1.346", 1]);
+  assert.match(result.message, /could not be updated/);
+});
+
+test("npm's ignore-scripts setting is respected, because the new version could not start without its script", async (t) => {
+  const pc = npmComputer(t, { version: "2.1.346", latest: "2.1.357", ignoreScripts: "true" });
+  const [result] = await pc.update();
+  assert.match(result.message, /ignore-scripts setting is on/);
+  assert.deepEqual(pc.installs, []);
+});
+
+test("npm package files start through Node.js or directly by their kind, and a missing bin file does not start", async (t) => {
+  const cases = [
+    ["javascript", { bin: "bin/claude.js", binContent: "console.log('hi');\n" }, (file) => [process.execPath, file, "--version"]],
+    ["extensionless node script", { bin: "bin/claude", binContent: "#!/usr/bin/env node\nconsole.log('hi');\n" }, (file) => [process.execPath, file, "--version"]],
+    ["exe", { bin: "bin/claude.exe", binContent: "" }, (file) => [file, "--version"]],
+    ["extensionless other script", { bin: "bin/claude", binContent: "#!/bin/sh\necho hi\n" }, (file) => [file, "--version"]],
+  ];
+  for (const [name, options, expected] of cases) {
+    const pc = npmComputer(t, { version: "2.1.346", ...options });
+    const [result] = await pc.update();
+    assert.equal(result.updated, true, name);
+    assert.deepEqual(pc.startRuns, [expected(pc.binPath)], name);
+  }
+
+  const missing = npmComputer(t, { version: "2.1.346", bin: "bin/claude.js", createBin: false, scripts: {} });
+  const [result] = await missing.update();
+  assert.equal(result.updated, false);
+  assert.equal(result.isCostly, true);
+  assert.deepEqual(missing.startRuns, []);
+  assert.equal(missing.installs.length, 1);
+});
+
+test("a new version that adds an install script still gets --allow-scripts, unless npm ignores scripts", async (t) => {
+  const pc = npmComputer(t, {
+    version: "2.1.346", latest: "2.1.357", scripts: {}, latestScripts: { postinstall: "node install.cjs" },
+  });
+  assert.deepEqual((await pc.update())[0], { id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." });
+  assert.deepEqual(pc.installs, [[
+    "install", "--global", "--prefix", pc.prefix, "@anthropic-ai/claude-code@2.1.357",
+    "--allow-scripts=@anthropic-ai/claude-code", "--no-audit", "--no-fund",
+  ]]);
+
+  const off = npmComputer(t, {
+    version: "2.1.346", latest: "2.1.357", scripts: {}, latestScripts: { postinstall: "node install.cjs" }, ignoreScripts: "true",
+  });
+  const [result] = await off.update();
+  assert.match(result.message, /ignore-scripts setting is on/);
+  assert.deepEqual(off.installs, []);
+});
+
+test("npm install that exits non-zero is not reported as updated and puts the old version back", async (t) => {
+  const pc = npmComputer(t, {
+    version: "2.1.346", latest: "2.1.357",
+    install: () => ({ status: 1, wrote: true }),
+  });
+  const [result] = await pc.update();
+  assert.equal(result.updated, false);
+  assert.match(result.message, /2\.1\.357 did not work, so the version before it was put back/);
+  assert.equal(pc.read(), "2.1.346");
+  assert.deepEqual(pc.installs.map((args) => args[4]), [
+    "@anthropic-ai/claude-code@2.1.357", "@anthropic-ai/claude-code@2.1.346",
+  ]);
+});
+
+test("findNpm ignores relative PATH entries and finds npm through absolute ones after npm_execpath and the npm beside node", (t) => {
+  const savedExecPath = process.execPath;
+  const savedNpmExec = process.env.npm_execpath;
+  t.after(() => {
+    process.execPath = savedExecPath;
+    if (savedNpmExec === undefined) delete process.env.npm_execpath;
+    else process.env.npm_execpath = savedNpmExec;
+  });
+  const writeNpm = (file) => {
+    fs.mkdirSync(dirname(file), { recursive: true });
+    fs.writeFileSync(file, "// npm\n");
+    return file;
+  };
+  const root = tempHome(t);
+  const nodeFolder = join(root, "node");
+  const besideNode = process.platform === "win32"
+    ? join(nodeFolder, "node_modules", "npm", "bin", "npm-cli.js")
+    : join(root, "lib", "node_modules", "npm", "bin", "npm-cli.js");
+  process.execPath = join(nodeFolder, process.platform === "win32" ? "node.exe" : "node");
+  delete process.env.npm_execpath;
+
+  const pathFolder = join(root, "path-bin");
+  let viaPath;
+  if (process.platform === "win32") {
+    viaPath = writeNpm(join(pathFolder, "node_modules", "npm", "bin", "npm-cli.js"));
+  } else {
+    const target = writeNpm(join(root, "npm-package", "lib", "node_modules", "npm", "bin", "npm-cli.js"));
+    fs.mkdirSync(pathFolder, { recursive: true });
+    fs.symlinkSync(target, join(pathFolder, "npm"));
+    viaPath = fs.realpathSync(target);
+  }
+  const relativeEntry = relative(process.cwd(), pathFolder);
+  if (!isAbsolute(relativeEntry)) {
+    assert.equal(findNpm([], relativeEntry), undefined, "a relative PATH entry is ignored");
+    assert.equal(findNpm([], [relativeEntry, pathFolder].join(delimiter)), viaPath, "the absolute entry is found");
+  }
+  assert.equal(findNpm([], pathFolder), viaPath);
+
+  const first = writeNpm(join(root, "first-npm", "npm-cli.js"));
+  const fromEnv = writeNpm(join(root, "env-npm", "npm-cli.js"));
+  process.env.npm_execpath = fromEnv;
+  assert.equal(findNpm([first], pathFolder), first, "paths in first are tried before npm_execpath");
+  assert.equal(findNpm([], pathFolder), fromEnv, "npm_execpath is tried before PATH");
+  writeNpm(besideNode);
+  assert.equal(findNpm([], pathFolder), fromEnv, "npm_execpath is tried before the npm beside node");
+  delete process.env.npm_execpath;
+  assert.equal(findNpm([], pathFolder), besideNode, "the npm beside node is tried before PATH");
 });

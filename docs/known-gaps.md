@@ -161,6 +161,9 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   manager's own window passes the key through a private pipe instead.
 - Opening the manager with an agent app depends on the app starting the hub's MCP server. An app that is not
   registered, or that starts its servers later, opens the manager later or not at all.
+- Automatic updates of agent apps from npm were tested with the real npm 11 and 12 and a small made-up package, not with
+  every version of Claude Code and Codex. A program that you start in the few seconds in which it is being replaced may
+  fail to open; start it again. pnpm, Bun and Volta installs are left alone.
 - The Harness Hub restart snapshot is short-lived and limited: 30-minute TTL, at most 30 sessions, 64 processes and
   256 KiB. It is cleaned both when it's written and when it's read. It stores session metadata and process records
   only, never prompts, transcripts, steps, command lines or full paths. It is removed on a clean close. It restores

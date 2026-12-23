@@ -8,6 +8,7 @@
     "command": "claude",
     "signIn": "claude auth login",
     "docs": "https://docs.claude.com/en/docs/claude-code/overview",
+    "npm": "@anthropic-ai/claude-code",
     "install": {
       "win32": { "winget": "Anthropic.ClaudeCode" },
       "darwin": { "script": "https://claude.ai/install.sh", "shell": "bash" },

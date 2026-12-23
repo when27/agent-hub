@@ -8,6 +8,7 @@ import { isAlive as defaultIsAlive } from "../locks.js";
 import { HARNESSES } from "./protocol.js";
 
 const HARNESS_ORDER = Object.keys(HARNESSES);
+const LIST_TIMEOUT_MS = 15_000;
 const NAMES = new Map([
   ["claude", "claude"],
   ["codex", "codex"],
@@ -163,6 +164,21 @@ function powershellPath(env = process.env) {
 
 function sameOpen(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** One reading of the AI processes, or null when the system does not give it in time. `unref`: it keeps no program open. */
+export function listProcessesOnce({ env, watch = startHarnessWatcher, unref = false } = {}) {
+  return new Promise((done) => {
+    let watcher;
+    const finish = (list) => {
+      clearTimeout(timer);
+      queueMicrotask(() => watcher?.stop());
+      done(list);
+    };
+    const timer = setTimeout(finish, LIST_TIMEOUT_MS, null);
+    if (unref) timer.unref();
+    watcher = watch({ env, getChats: () => [], onOpen() {}, onProcesses: finish });
+  });
 }
 
 /** Runs watch.ps1 or ps and reports the open harness list, or null when it cannot look. */
