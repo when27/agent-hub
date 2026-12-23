@@ -73,12 +73,14 @@ function runTests(copy, tests, isolation, timeoutMs) {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [...options, ...tests], { cwd: copy, env, stdio: ["ignore", output, "ignore"] });
     // An endless loop in a mutant also stops the timer of the test runner.
-    const timer = setTimeout(() => child.kill(), timeoutMs + 1000);
+    // Only Windows then reports no exit code: elsewhere the test runner still ends itself with one.
+    let isStopped = false;
+    const timer = setTimeout(() => { isStopped = true; child.kill(); }, timeoutMs + 1000);
     child.on("error", fail);
     child.on("close", (code) => {
       clearTimeout(timer);
       const names = [...readFileSync(outputPath, "utf8").matchAll(/^\s*not ok \d+ - (.*)$/gm)].map((match) => match[1].trim());
-      done({ code, isStopped: code === null, failed: names.filter((name) => !name.endsWith(".test.js")) });
+      done({ code, isStopped: isStopped || code === null, failed: names.filter((name) => !name.endsWith(".test.js")) });
     });
   }).finally(() => closeSync(output));
 }
@@ -125,6 +127,7 @@ export async function testMutants({ project = PROJECT, file, tests, lines = [1, 
   while (chosen.length > max) chosen.splice(random.int(chosen.length), 1);
   const result = { total: mutants.length, tested: chosen.length, caught: 0, notLoaded: 0, survived: [] };
 
+  const survivors = new Set();
   const base = mkdtempSync(join(tmpdir(), "hub-mutation-"));
   const copies = [];
   try {
@@ -145,7 +148,7 @@ export async function testMutants({ project = PROJECT, file, tests, lines = [1, 
       for (let mutant; (mutant = chosen.shift());) {
         writeFileSync(join(copy, file), source.slice(0, mutant.start) + mutant.text + source.slice(mutant.end));
         const { code, isStopped, failed } = await runTests(copy, tests, isolation, timeoutMs);
-        if (code === 0) result.survived.push({ line: mutant.line, title: mutant.title });
+        if (code === 0) survivors.add(mutant);
         else if (failed.length || isStopped) result.caught += 1;
         else result.notLoaded += 1;
       }
@@ -153,7 +156,8 @@ export async function testMutants({ project = PROJECT, file, tests, lines = [1, 
   } finally {
     removeCopies(base);
   }
-  result.survived.sort((left, right) => left.line - right.line);
+  // In the order of the source: the copies finish in any order.
+  result.survived = mutants.filter((mutant) => survivors.has(mutant)).map(({ line, title }) => ({ line, title }));
   return result;
 }
 

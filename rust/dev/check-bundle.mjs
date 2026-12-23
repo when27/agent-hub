@@ -13,8 +13,9 @@ import { readFlatTar } from "../../src/updater/tar.js";
 
 // Node.js 24 itself needs glibc 2.28, so a program that needs more would fail where the hub runs.
 const NEWEST_GLIBC = [2, 28];
+// All parts of glibc and the compiler's own library; libutil opens the shell of the Terminal page.
 // Everything else, such as X11, Wayland and Vulkan, must be looked up at run time, because servers do not have it.
-const LINUX_LIBRARIES = /^(?:libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux[\w-]*)\.so\.\d+$/;
+const LINUX_LIBRARIES = /^(?:libc|libm|libdl|libpthread|librt|libutil|libgcc_s|ld-linux[\w-]*)\.so\.\d+$/;
 
 const [folder] = process.argv.slice(2);
 if (!folder) throw new Error("Usage: node rust/dev/check-bundle.mjs <folder>");

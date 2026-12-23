@@ -12,6 +12,11 @@ const USAGE = `Usage: agent-hub inspect FILE [ENTRY] [--offset N] [--limit N]
   --offset N   first row to show
   --limit N    how many rows to show (up to ${MAX_ROWS})`;
 
+/** The whole drive, so private folders anywhere on the way are refused. On macOS /tmp and /var lie in /private, which holds no keys. */
+function outerFolder(file) {
+  return process.platform === "darwin" && file.startsWith("/private/") ? "/private" : parse(file).root;
+}
+
 /** Returns the exit code: 0 ok, 1 failed, 2 wrong usage. */
 export function inspectCommand(args, { stateDir, cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr }) {
   let values, positionals;
@@ -36,8 +41,7 @@ export function inspectCommand(args, { stateDir, cwd = process.cwd(), stdout = p
   try {
     // A Windows short name such as ADMINI~1 could hide a private folder, so the path is checked in its full form.
     if (existsSync(file)) file = realpathSync.native(file);
-    // The whole drive is the outer folder, so private folders anywhere on the way are still refused.
-    stdout.write(`${inspectFile({ root: parse(file).root, path: file, entry: positionals[1], ...rows, plugins: pluginParsers(stateDir) })}\n`);
+    stdout.write(`${inspectFile({ root: outerFolder(file), path: file, entry: positionals[1], ...rows, plugins: pluginParsers(stateDir) })}\n`);
     return 0;
   } catch (error) {
     stderr.write(`${error?.message || error}\n`);

@@ -10,6 +10,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { zstdDecompressSync } from "node:zlib";
 import { classifyAntigravityCall, classifyCodexMcp, classifyToolName } from "./tool-counter.js";
+import { zstdFrameEnd } from "./zstd-frames.js";
 
 export const HARNESS_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "claude", title: "Claude Code" }),
@@ -396,28 +397,27 @@ function scanZstdFile(candidate, { limits, shouldStop, marker, onLine, onOversiz
       tooLarge = true;
       break;
     }
-    let result;
+    const end = zstdFrameEnd(compressed, at);
+    if (end === undefined) {
+      unreadableTail = true;
+      break;
+    }
+    let output;
     try {
-      result = zstdDecompressSync(compressed.subarray(at), { info: true, maxOutputLength: remaining });
+      output = zstdDecompressSync(compressed.subarray(at, end), { maxOutputLength: remaining });
     } catch (error) {
       if (error?.code === "ERR_BUFFER_TOO_LARGE") tooLarge = true;
       else unreadableTail = true;
       break;
     }
-    const consumed = result?.engine?.bytesWritten;
-    if (!Number.isSafeInteger(consumed) || consumed <= 0) {
-      unreadableTail = true;
-      break;
-    }
-    const output = result.buffer;
-    if (output && output.length > 0) {
+    if (output.length > 0) {
       totalOut += output.length;
       if (scanChunk(output, state, options, shouldStop)) {
         stopped = true;
         break;
       }
     }
-    at += consumed;
+    at = end;
   }
   // An unfinished or corrupt last frame keeps the lines already decoded from earlier frames.
   if (!stopped && !tooLarge && !unreadableTail && (state.tooLong || state.length > 0)) {

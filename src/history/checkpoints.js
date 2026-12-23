@@ -70,6 +70,14 @@ function foldName(relPath) {
   return relPath.normalize("NFC").toLowerCase();
 }
 
+/**
+ * Whether the real path of something that is no link itself is still this path. Its case may differ: Windows and macOS
+ * find a file under any, and tell the one on disk.
+ */
+function isSamePath(real, path) {
+  return foldName(real) === foldName(path);
+}
+
 // Read a regular file without following links, up to maxBytes, hashing what was read.
 function readBytes(fsx, fullPath, maxBytes) {
   let fd;
@@ -570,7 +578,7 @@ function inspectDisk(fsx, folderReal, segments) {
     if (!stat.isDirectory()) return { state: "error", reason: "A parent path is not a folder" };
     try {
       const real = fsx.realpathSync.native ? fsx.realpathSync.native(current) : fsx.realpathSync(current);
-      if (!isWithinRoot(folderReal, real) || normalizeForCompare(real) !== normalizeForCompare(current)) {
+      if (!isWithinRoot(folderReal, real) || !isSamePath(real, current)) {
         return { state: "error", reason: "A parent folder is a link or leaves the folder" };
       }
     } catch {
@@ -590,7 +598,7 @@ function inspectDisk(fsx, folderReal, segments) {
   if (!stat.isFile()) return { state: "error", target, reason: "Path is not a regular file" };
   try {
     const real = fsx.realpathSync.native ? fsx.realpathSync.native(target) : fsx.realpathSync(target);
-    if (!isWithinRoot(folderReal, real) || normalizeForCompare(real) !== normalizeForCompare(target)) {
+    if (!isWithinRoot(folderReal, real) || !isSamePath(real, target)) {
       return { state: "error", target, reason: "Path is a link or leaves the folder" };
     }
   } catch {
@@ -706,7 +714,7 @@ function ensureParents(fsx, folderReal, segments) {
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("A parent path is not a plain folder");
     const real = fsx.realpathSync.native ? fsx.realpathSync.native(current) : fsx.realpathSync(current);
-    if (!isWithinRoot(folderReal, real) || normalizeForCompare(real) !== normalizeForCompare(current)) {
+    if (!isWithinRoot(folderReal, real) || !isSamePath(real, current)) {
       throw new Error("Path leaves the folder");
     }
   }

@@ -34,8 +34,9 @@ export function namedFiles(prompt, folder) {
   const files = new Map();
   const names = prompt.split(BETWEEN_WORDS)
     .filter((word) => word.length <= MAX_PATH_CHARS)
-    .map((word) => word.replace(/[.:!]+$/, "").replace(LINE_NUMBERS, ""))
-    .filter((word) => /[\\/.]/.test(word));
+    // Forward slashes work everywhere; a task can name a path the Windows way on any system.
+    .map((word) => word.replace(/[.:!]+$/, "").replace(LINE_NUMBERS, "").replaceAll("\\", "/"))
+    .filter((word) => /[/.]/.test(word));
   let root;
   try { root = realpathSync.native(folder); } catch { return []; }
   for (const name of [...new Set(names)].slice(0, MAX_CANDIDATES)) {

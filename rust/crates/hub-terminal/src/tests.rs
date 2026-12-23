@@ -75,6 +75,7 @@ impl Fixture {
         String::from_utf8(bytes).unwrap()
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn select_first_cells(&mut self, count: u16) {
         self.panel.selection = Some(Selection {
             anchor: (0, 0),
