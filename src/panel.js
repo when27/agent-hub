@@ -214,7 +214,7 @@ function billboardMemberOptions(config, slot) {
 }
 
 /**
- * Run the High-preset 4-family Blind Billboard panel (GLM-5.4, Qwen4-Max, Opus 5.5 xhigh, Neon high)
+ * Run the High-preset 4-family Blind Billboard panel (GLM-5.4, Qwen4-Max, Opus xhigh, Neon high)
  * against a compiled pipeline run. Always pairs compiled_brief.md with raw combined.diff and locks
  * each reviewer's note into temporary/<runId>/billboard/note_<slot>.md without revealing other notes.
  */

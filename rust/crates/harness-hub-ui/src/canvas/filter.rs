@@ -121,6 +121,7 @@ fn query_matches(node: &Node, needle: &str) -> bool {
         source,
         node.harness.as_str(),
         node.process_name.as_str(),
+        node.link_text.as_str(),
         status_id,
         pid_label.as_deref().unwrap_or(""),
         pid_digits.as_deref().unwrap_or(""),
@@ -229,6 +230,9 @@ mod tests {
             pid: None,
             last_seen_at: None,
             refreshing: false,
+            program: String::new(),
+            links: vec![],
+            link_text: String::new(),
             process: None,
         }
     }
@@ -373,6 +377,8 @@ mod tests {
             status,
             description: description.to_string(),
             last_seen_at: Some(1_700_000_000_000.0),
+            chats: vec![],
+            calls: vec![],
         };
         crate::state::build_process_node(&record, false)
     }

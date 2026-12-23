@@ -435,14 +435,7 @@ impl Canvas {
                         let node_response =
                             ui.interact(node_interact, node_egui_id, egui::Sense::click_and_drag());
                         let label = if node.kind == crate::state::NodeKind::Process {
-                            format!(
-                                "{} {}, {}, {}, {}",
-                                node::role_name(node.role),
-                                node.title,
-                                node.provenance,
-                                node.subtitle,
-                                node.status_text
-                            )
+                            node::accessible_process_label(node)
                         } else {
                             node::accessible_label(node)
                         };
@@ -723,6 +716,7 @@ impl Canvas {
                     view_min,
                     self.view.transform,
                     &self.edges,
+                    input.selected,
                     input.palette,
                     now_ms,
                 );
@@ -1127,6 +1121,7 @@ impl Canvas {
             id: node.id.clone(),
             parent_id: node.parent_id.clone(),
             running: node.running,
+            links: node.links.clone(),
         }
     }
 
@@ -1755,7 +1750,11 @@ impl Canvas {
                                         y: aligned.y,
                                     },
                                 );
-                                let edges = compute_edges(&self.layout_trees, &self.positions);
+                                let edges = compute_edges(
+                                    &self.layout_trees,
+                                    self.layout_lane.as_ref(),
+                                    &self.positions,
+                                );
                                 let bounds = compute_bounds(&self.positions);
                                 self.edges = edges;
                                 self.bounds = bounds;

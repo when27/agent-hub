@@ -28,6 +28,12 @@ import {
   zoomAtPoint,
 } from "./layout.js";
 
+/** The straight pieces of a line, with its rounded corners cut off. */
+function segmentsOf(d) {
+  const numbers = [...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
+  return numbers.slice(1).map((point, i) => [numbers[i], point]);
+}
+
 function sampleTree() {
   return [
     {
@@ -139,10 +145,6 @@ describe("layout", () => {
       ...extra,
     ],
   }];
-  const segmentsOf = (d) => {
-    const numbers = [...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
-    return numbers.slice(1).map((point, i) => [numbers[i], point]);
-  };
   const assertClear = ({ edges, positions }) => {
     for (const edge of edges) {
       for (const [id, rect] of positions) {
@@ -817,10 +819,59 @@ describe("process lane layout", () => {
     // Even the overall node bounds stay unchanged until an actual process card exists.
     assert.deepEqual(laid.bounds, bare.bounds);
 
-    // A malformed parent link in a lane tree still never draws an edge.
+    // A malformed parent link in a lane tree never draws an edge between process cards.
     const linked = laneTree(2);
     linked.nodes[1].parentId = linked.nodes[0].id;
     assert.deepEqual(computeLayout([linked]).edges, []);
+  });
+
+  it("joins process cards with the chats and helpers they run, without moving anything", () => {
+    const sessions = sampleTree();
+    const plain = laneTree(3);
+    const linked = laneTree(3);
+    linked.nodes[0].links = ["session:s1", "missing"];
+    linked.nodes[2].links = ["call:c"];
+    const before = computeLayout([...sessions, plain]);
+    const after = computeLayout([...sessions, linked]);
+    assert.deepEqual(after.positions, before.positions);
+    assert.deepEqual(after.bounds, before.bounds);
+
+    const links = after.edges.filter((edge) => edge.kind === "link");
+    assert.deepEqual(after.edges.filter((edge) => edge.kind !== "link"), before.edges);
+    assert.deepEqual(links.map((edge) => [edge.key, edge.parentId, edge.childId, edge.arrow, edge.running]), [
+      ["session:s1~>process:p00", "session:s1", "process:p00", "", false],
+      ["call:c~>process:p02", "call:c", "process:p02", "", false],
+    ]);
+    for (const edge of links) {
+      const from = after.positions.get(edge.parentId);
+      const to = after.positions.get(edge.childId);
+      assert.ok(edge.d.startsWith(`M ${from.x + 24} ${from.y + from.h} `), edge.d);
+      assert.ok(edge.d.endsWith(` ${to.x + 24} ${to.y}`), edge.d);
+      for (const [id, rect] of after.positions) {
+        if (id === edge.parentId || id === edge.childId) continue;
+        for (const [a, b] of segmentsOf(edge.d)) {
+          assert.equal(segmentIntersectsRect(a, b, rect), false, `${edge.key} runs through ${id}`);
+        }
+      }
+    }
+  });
+
+  it("leads a process line around the cards when the process was dragged beside its chat", () => {
+    const sessions = sampleTree();
+    const linked = laneTree(1);
+    linked.nodes[0].links = ["session:s1"];
+    const placed = new Map([["process:p00", { x: 900, y: 40 }]]);
+    const { edges, positions } = computeLayout([...sessions, linked], placed);
+    const link = edges.find((edge) => edge.kind === "link");
+    for (const [id, rect] of positions) {
+      for (const [a, b] of segmentsOf(link.d)) {
+        assert.equal(segmentIntersectsRect(a, b, rect), false, `the line runs through ${id}`);
+      }
+    }
+    const [, end] = segmentsOf(link.d).at(-1);
+    const to = positions.get("process:p00");
+    const gap = Math.max(to.x - end.x, end.x - to.x - to.w, to.y - end.y, end.y - to.y - to.h);
+    assert.ok(Math.abs(gap) <= 12, `the line ends at the process, not ${gap} away`);
   });
 
   it("lays out a process-only lane at canvas padding and bounds 64 cards into a grid", () => {

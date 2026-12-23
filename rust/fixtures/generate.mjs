@@ -176,6 +176,11 @@ export function layoutFixture() {
     const placed = new Map([["process:p05", { x: 700, y: 40 }]]);
     const sizes = new Map();
     const anchors = new Map();
+    // One process beside its chat (placed by hand), several below it, one that runs two, and a link to nowhere.
+    nodes[0].links = ["t0n0"];
+    nodes[2].links = ["t0n2", "t0n1"];
+    nodes[5].links = ["t0n1"];
+    nodes[8].links = ["t0n0", "missing"];
     const lane = { key: "lane:processes", state: "ready", refreshing: false, nodes };
     const tree = { ...lane, lane: layout.PROCESS_LANE, rootId: null, message: "" };
     const out = layout.computeLayout(
@@ -208,6 +213,12 @@ function snapshot(state) {
     closed: state.closed,
     running: model.countRunningHelpers(state),
     trees: { task: trees("task"), active: trees("active"), all: trees("all") },
+    canvas: model.getCanvasTrees(state, "all").map((tree) => ({
+      key: tree.key,
+      nodes: tree.nodes.map((node) => ({
+        id: node.id, doing: node.doing, program: node.program ?? "", links: node.links ?? [], linkText: node.linkText ?? "",
+      })),
+    })),
     chats: model.listChats(state),
     stats: model.collectCanvasStats(model.getVisibleTrees(state, "all")),
     items: [...state.calls.values()].map((call) => ({
@@ -270,6 +281,30 @@ const STREAMS = {
     session("claude:s6", { review: "done" }), session("claude:s7", { review: null }),
   ],
   manyItems: [hello(), session("claude:s1"), change("a", { info: info(), items: Array.from({ length: 405 }, (_, i) => ({ key: `k${i}`, kind: "thinking", text: String(i) })) })],
+  links: [
+    hello(), session("claude:s1", { status: "working" }), session("codex:s2", { startedAt: 500 }), session("claude:s3", { startedAt: 2000, status: "closed" }),
+    session("claude:s4", { startedAt: 3000, status: "closed" }), change("a", { info: info({ title: "Look it up" }) }),
+    {
+      type: "processes", state: "ready",
+      processes: [
+        { id: "p1", pid: 1, harness: "claude", source: "mcp", chats: ["claude:s1", "claude:s1", "", 7, "bad\nkey", "x".repeat(201), "gone:1"] },
+        { id: "p2", pid: 2, harness: "deepseek", source: "mcp", calls: ["a"], chats: "claude:s1" },
+        { id: "p3", pid: 3, harness: "claude", source: "mcp", chats: ["claude:s3", "claude:s4"] },
+        { id: "p4", pid: null, harness: "codex", source: "mcp", chats: ["codex:s2"] },
+        { id: "p5", pid: 5, harness: "codex", source: "foreign", chats: Array.from({ length: 40 }, (_, i) => `codex:${i}`), calls: {} },
+      ],
+    },
+  ],
+  linksOfApps: [
+    hello(), session("claude:s1"), session("claude:s2", { startedAt: 2000 }), session("claude:s3", { startedAt: 3000, status: "closed" }),
+    {
+      type: "processes", state: "ready",
+      processes: [
+        { id: "p1", pid: 1, harness: "claude", source: "mcp", chats: ["claude:s3"] },
+        { id: "p2", pid: 2, harness: "claude", source: "mcp", chats: ["claude:s2", "claude:s1", "claude:s3"] },
+      ],
+    },
+  ],
   processes: [
     hello(),
     {

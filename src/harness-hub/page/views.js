@@ -115,7 +115,7 @@ const PRESET_ROLE_META = Object.freeze([
     label: "Billboard Slot 3 (Opus)",
     shortLabel: "Billboard: Opus slot",
     pool: "auditors",
-    desc: "Default: Opus 5.5 (xhigh)",
+    desc: "Default: Opus (xhigh)",
   }),
   Object.freeze({
     key: "presetBillboardNeon",
@@ -526,6 +526,11 @@ function appendInline(parent, text) {
   flush();
 }
 
+/** Whether a line carries on the paragraph or list item before it, as lines of a wrapped file do. */
+function continuesText(line) {
+  return Boolean(line?.trim()) && !/^#{1,6}\s|^\s*(`{3,}|~{3,}|[-*+]\s|\d+[.)]\s)/.test(line);
+}
+
 export function renderMarkdownToDom(markdown, installedVersion = "") {
   const container = el("div", "md");
   const versions = [];
@@ -592,10 +597,15 @@ export function renderMarkdownToDom(markdown, installedVersion = "") {
           ? /^\s*\d+[.)]\s+(.*)$/.exec(lines[i])
           : /^\s*[-*+]\s+(.*)$/.exec(lines[i]);
         if (!m) break;
-        const li = document.createElement("li");
-        appendInline(li, m[1]);
-        list.appendChild(li);
+        const item = [m[1]];
         i += 1;
+        while (continuesText(lines[i])) {
+          item.push(lines[i].trim());
+          i += 1;
+        }
+        const li = document.createElement("li");
+        appendInline(li, item.join(" "));
+        list.appendChild(li);
       }
       container.appendChild(list);
       continue;
@@ -604,14 +614,7 @@ export function renderMarkdownToDom(markdown, installedVersion = "") {
     // Paragraph
     const para = [line];
     i += 1;
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !/^#{1,6}\s+/.test(lines[i]) &&
-      !/^(`{3,}|~{3,})/.test(lines[i].trim()) &&
-      !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+[.)]\s+/.test(lines[i])
-    ) {
+    while (continuesText(lines[i])) {
       para.push(lines[i]);
       i += 1;
     }
@@ -1407,6 +1410,10 @@ function buildModelPrefsCard({
       return `${name} (${reasons.join(", ")})`;
     });
     body.appendChild(el("div", "model-pref-note", `Partial discovery: ${parts.join(", ")}.`));
+  }
+
+  for (const entry of Array.isArray(models?.agents) ? models.agents : []) {
+    if (typeof entry?.note === "string" && entry.note) body.appendChild(el("div", "model-pref-note", entry.note));
   }
 
   const pools = { workers, auditors };

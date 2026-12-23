@@ -1,7 +1,7 @@
 # Work from other programs, events and notifications
 
-Agent Hub can take work from outside a chat, start it at set times or after changes, and tell another program when it is
-done. Everything here is off until you set it up, and everything runs on this computer.
+Agent Hub can take work from outside a chat, start work at set times or after changes, and let another program know
+when it is done. None of this is on until you set it up, and it all runs on this computer.
 
 | Part | What it does | Needs |
 | --- | --- | --- |
@@ -9,18 +9,21 @@ done. Everything here is off until you set it up, and everything runs on this co
 | [Triggers](#triggers) | Hand in a job at set times, after file changes, after a branch moved, or by web hook | `agent-hub serve` |
 | [Connections](#connections) | Let an agent call a program of yours, and send notifications | nothing |
 
-`agent-hub serve` runs the queue and the triggers for as long as it is open, beside the
-[OpenAI-compatible endpoint](openai-endpoint.md).
+While `agent-hub serve` is open, it runs the work queue and the triggers, alongside the [OpenAI-compatible
+endpoint](openai-endpoint.md).
 
 ## Work queue
 
 A job is a title, a source and a task text. There are two kinds:
 
-- **With an agent** (`agent`): `agent-hub serve` asks that agent, at most two jobs at a time. The agent is always
-  read-only and works in the folder that `serve` was started for. A job cannot choose a folder, skills or permissions.
-- **Without an agent**: the job stays `open` until a chat or a person takes it.
+- With an agent (`agent`): `agent-hub serve` asks that agent to do the job, at most two jobs at a time. The agent
+  is always read-only, and it works in the folder that `serve` was started for. A job cannot choose a folder, skills
+  or permissions.
+- Without an agent: the job stays `open` until a chat or a person takes it.
 
 ### From a terminal
+
+You can add, list, take and finish jobs from a terminal:
 
 ```powershell
 agent-hub work add "Look for notes that are out of date" --title "Old notes"
@@ -32,7 +35,7 @@ agent-hub work finish ID --answer "Done: ..."
 agent-hub work clear           # remove finished jobs
 ```
 
-Use `-` as the task or the answer to read it from standard input.
+Use `-` for the task or the answer when you want to read it from standard input.
 
 ### From another program
 
@@ -40,27 +43,31 @@ With `agent-hub serve` running, send the key as `Authorization: Bearer <key>`, a
 
 | Request | What it does |
 | --- | --- |
-| `POST /v1/work` | Hands in a job: `title`, `source`, `task`, and optionally `agent`, `model`, `effort`, `alibaba`, `role`, `timeoutSec`. Unknown fields are refused |
+| `POST /v1/work` | Hands in a job. Give `title`, `source` and `task`, plus any of `agent`, `model`, `effort`, `alibaba`, `role` or `timeoutSec` you need. Unknown fields are refused |
 | `GET /v1/work?state=open&limit=50` | Lists jobs |
-| `GET /v1/work/ID?wait=30` | One job. `wait` holds the answer back for up to 55 seconds until the job is finished |
-| `DELETE /v1/work/ID` | Cancels it. A running agent is stopped |
+| `GET /v1/work/ID?wait=30` | Gets one job. With `wait`, the answer is held back for up to 55 seconds until the job is finished |
+| `DELETE /v1/work/ID` | Cancels the job. A running agent is stopped |
 
 ### In a chat
 
-Set `"workQueue": { "enabled": true }` in `agents.config.json` and restart the app. The chat then has the tool `work`
-(`list`, `take`, `show`, `finish`, `release`). Helpers never get it. The task is shown to the chat as text from another
-program, not as your own words.
+To use the queue from a chat, set `"workQueue": { "enabled": true }` in `agents.config.json` and restart the app. The
+chat then gets the tool `work` (`list`, `take`, `show`, `finish`, `release`). Helpers never get it. The chat sees the
+task as text from another program, not as your own words.
 
 ### Good to know
 
-- States: `open`, `taken`, `queued`, `running`, `done`, `failed`, `cancelled`. A job that was running when `serve`
-  stopped ends as `failed`, and nothing is started twice.
-- A job that a chat took and never finished stays `taken`. `agent-hub work show ID` names who has it, and
-  `agent-hub work release ID --by NAME` with that name puts it back.
-- Up to 200 unfinished jobs. While `serve` is open it removes finished ones after 7 days, or when there are more than 500.
-- Jobs are kept in `local/work/` in the hub's folder, with their task and answer in plain text.
+- A job is in one of these states: `open`, `taken`, `queued`, `running`, `done`, `failed`, `cancelled`. If `serve`
+  stops while a job is running, the job ends as `failed`, and nothing is ever started twice.
+- If a chat takes a job and never finishes it, the job stays `taken`. `agent-hub work show ID` tells you who has it.
+  Then `agent-hub work release ID --by NAME`, with that name, puts it back.
+- The queue holds up to 200 unfinished jobs. While `serve` is open, it removes finished jobs after 7 days, or when
+  there are more than 500.
+- Jobs live in `local/work/` in the hub's folder. Their task and answer are kept in plain text.
 
 ## Triggers
+
+You can set up a trigger to hand in a job at a set time, after a file changes, after a branch moves, or from a web
+hook. Here are some examples:
 
 ```powershell
 agent-hub triggers add nightly --schedule "0 2 * * 1-5" --task "Look for failing notes" --agent gemini
@@ -71,34 +78,38 @@ agent-hub triggers list
 agent-hub triggers test nightly
 ```
 
-A trigger hands a job to the work queue, so the rules above apply: with `--agent` it is answered read-only, without one
-it waits for a chat. The text of the event (changed files, commit subjects, the content of a web hook) follows your task
-as marked text from outside.
+A trigger hands a job to the work queue, so the rules above still apply. With `--agent`, the job is answered
+read-only. Without one, it waits for a chat. The text of the event (changed files, commit subjects, the content of a
+web hook) follows your task as marked text from outside.
 
 | Kind | Rules |
 | --- | --- |
-| `--schedule` | `every 30m`, `every 6h`, `every 2d`, or the five cron fields in local time. Times that passed while `serve` was closed are not made up for; an `every` schedule goes on from its last run |
-| `--files` | Patterns with `*`, `**` and `?`, relative to `--folder`. It waits until nothing has changed for `--settle` seconds (5). Changes made while its last job is unfinished do not start another one, so a job that changes files cannot start itself |
+| `--schedule` | `every 30m`, `every 6h`, `every 2d`, or the five cron fields in local time. Times that passed while `serve` was closed are not made up for. An `every` schedule goes on from its last run |
+| `--files` | Patterns with `*`, `**` and `?`, relative to `--folder`. It waits until nothing has changed for `--settle` seconds (5). A change made while its last job is unfinished does not start another one, so a job that changes files cannot start itself |
 | `--branch` | Looks every 30 seconds and starts when the branch points to another commit. It never fetches: `origin/main` moves when you or another program fetch. A move during an unfinished job waits for that job |
-| `--webhook` | `POST /hooks/NAME` on the port of `serve`. The value is the **name** of the environment variable with the secret |
+| `--webhook` | `POST /hooks/NAME` on the port of `serve`. The value is the **name** of the environment variable that holds the secret |
 
-Every trigger starts at most 30 jobs an hour and never a second one while its last is unfinished. Only one `serve` per
-hub folder runs schedules and watches folders; another one that is open answers web hooks and takes over when the first
-one stops.
+Each trigger starts at most 30 jobs an hour, and never a second one while its last job is unfinished. Only one
+`serve` per hub folder runs schedules and watches folders. Another one that is open answers web hooks and takes over
+when the first one stops.
 
 ### Web hooks
 
-GitHub's `X-Hub-Signature-256` works as it is: set the same secret there and in the environment variable. Other programs
-can send `X-Agent-Hub-Timestamp` (Unix or ISO time) and `X-Agent-Hub-Signature: sha256=<HMAC of "timestamp.body">`, at most five
-minutes old. A wrong signature, an unknown name and a switched-off trigger give the same answer. The same request is
-accepted once per hour, a body may have 256 KiB, and the hub key is not needed.
+Web hooks let another program start a trigger by sending a request.
 
-`serve` listens on this computer only. To receive web hooks from outside, run a tunnel program of your choice that sends
-`/hooks/` to the port of `serve` and sets the `Host` header to `127.0.0.1:8791` (with the port of `serve`). Do not open `/v1` to others.
+GitHub's `X-Hub-Signature-256` works out of the box: set the same secret there and in the environment variable. Other
+programs can send `X-Agent-Hub-Timestamp` (a Unix or ISO time) and
+`X-Agent-Hub-Signature: sha256=<HMAC of "timestamp.body">`, at most five minutes old. A wrong signature, an unknown
+name and a switched-off trigger all get the same answer. The same request is accepted once per hour, a body may have
+256 KiB, and the hub key is not needed.
+
+`serve` only listens on this computer. To receive web hooks from outside, run a tunnel program of your choice that
+sends `/hooks/` to the port of `serve` and sets the `Host` header to `127.0.0.1:8791` (with the port of `serve`). Do
+not open `/v1` to others.
 
 ## Connections
 
-A connection is one program with a fixed address.
+A connection is one program with a fixed address. Here is how you add and try one:
 
 ```powershell
 agent-hub connections add tracker https://tracker.example.com/api --secret-header "Authorization=TRACKER_TOKEN" --secret-prefix "Bearer " --allow "GET /issues/**" --allow "POST /issues"
@@ -107,17 +118,18 @@ agent-hub connections add chat --url-env DISCORD_WEBHOOK --events work.done,work
 agent-hub connections test chat --send
 ```
 
-- **Requests.** When at least one connection with an address exists, chats get the tool `app_request` after a restart.
-  Helpers never get it. Without `--allow` only `GET` and `HEAD` work. `*` stands for one part of a path and `/**` for
-  everything below. Redirects are not followed. An address on the internet must use `https`. `http` works only for
-  `localhost`, names that end in `.local`, and private addresses written as numbers.
-- **Secrets** are read from environment variables when they are needed. The settings keep only the variable's name, and
+- Requests: once at least one connection with an address exists, chats get the tool `app_request` after a restart.
+  Helpers never get it. Without `--allow`, only `GET` and `HEAD` work. `*` stands for one part of a path, and `/**`
+  for everything below it. Redirects are not followed. An address on the internet must use `https`. `http` works
+  only for `localhost`, names that end in `.local`, and private addresses written as numbers.
+- Secrets are read from environment variables when they are needed. The settings keep only the variable's name, and
   a value that looks like a key is refused.
-- **Notifications** go to a secret web address in an environment variable (`--url-env`), as `json`, `slack` or
-  `discord`. Events: `work.open`, `work.done`, `work.failed`, `trigger.fired`, or `*`. They hold the title, source and
-  state of a job, never its task or answer. A failed message is tried three times.
+- Notifications go to a secret web address in an environment variable (`--url-env`), as `json`, `slack` or
+  `discord`. Events: `work.open`, `work.done`, `work.failed`, `trigger.fired`, or `*`. They hold the title, source
+  and state of a job, never its task or answer. A failed message is tried three times.
 
 ## Files
 
-`local/work/`, `local/triggers.json`, `local/triggers-state.json` and `local/connections.json` in the hub's
-folder. A mistake in one entry leaves out that entry and `list` says why; a file that cannot be read is never overwritten.
+These files live in the hub's folder: `local/work/`, `local/triggers.json`, `local/triggers-state.json` and
+`local/connections.json`. A mistake in one entry leaves out that entry, and `list` says why. A file that cannot be
+read is never overwritten.

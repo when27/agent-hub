@@ -1,6 +1,6 @@
 # Running Agent Hub from source
 
-For working on Agent Hub itself, or managing a checkout instead of the installed copy. The
+Read this when you work on Agent Hub itself, or when you manage a checkout instead of the installed copy. The
 [installer](../README.md#install) does all of this for you.
 
 - [Set up a checkout](#set-up-a-checkout)
@@ -13,9 +13,14 @@ For working on Agent Hub itself, or managing a checkout instead of the installed
 
 ## Set up a checkout
 
+Here is how to get a checkout ready: get the hub and the agents you need, register the hub in each app, and run the
+checks. The steps marked as optional can wait.
+
 ### 1. Get the hub
 
-Install [Node.js](https://nodejs.org) 24+ (20.3+ works for baseline `find_files`, `find_symbol` and skills; persisted `project_index` databases with Tree-sitter AST, FTS5, code graph, HNSW and local TypeScript LSP require Node 24+) and Git, then:
+Install [Node.js](https://nodejs.org) 24+ and Git, then run these commands. Node 20.3+ is enough for baseline
+`find_files`, `find_symbol` and skills. Persisted `project_index` databases with Tree-sitter AST, FTS5, code graph,
+HNSW and local TypeScript LSP require Node 24+.
 
 ```powershell
 git clone https://github.com/when27/agent-hub.git
@@ -23,8 +28,9 @@ cd agent-hub
 npm ci
 ```
 
-`npm ci` installs the pinned Tree-sitter parser, WASM grammars, TypeScript language service, JSON-RPC runtime and ONNX/tokenizer dependencies.
-Recent npm versions may report that `onnxruntime-node`'s install script was blocked. On Windows x64 that is fine: the CPU runtime the hub uses ships in the package.
+`npm ci` installs the pinned Tree-sitter parser, WASM grammars, TypeScript language service, JSON-RPC runtime and
+ONNX/tokenizer dependencies. Recent npm versions may report that the install script of `onnxruntime-node` was blocked.
+On Windows x64 that is fine: the CPU runtime the hub uses ships in the package.
 
 ### 2. Install and sign in to the agents
 
@@ -37,27 +43,26 @@ You only need the agents you use. The hub skips any CLI that is not on PATH.
 | Codex | `npm install -g @openai/codex` | `codex login` | 0.177.4 |
 | DeepSeek Harness | the DeepSeek Harness desktop app; add its `bin` folder to your user PATH | save your key on the app's Models page (DeepSeek API) | |
 
-- **Claude on Windows:** without `--allow-scripts`, `claude.exe` stays a placeholder that Windows refuses to run.
-- **DeepSeek:** the hub runs `dsh --profile headless`, which ships with dsh's credentials store turned off. The
-  hub passes [dsh/headless.patch.yml](../dsh/headless.patch.yml), which turns it on, so the key saved on the Models
-  page is used. The signed-in DeepSeek Account can't be used from headless; dsh refuses it.
-  For parallel calls, the hub answers each MCP request separately, including errors. In both headless and
-  ACP mode, dsh owns the model transcript. Its DeepSeek Messages adapter uses `tool_use_id` (the equivalent
-  of Chat Completions' `tool_call_id`). dsh recovers unanswered calls with error results after interruptions
-  and rejects incomplete or duplicate results before sending the next request.
-- **PATH on Windows:** the hub adds the PATH saved in the registry to its own, so a CLI installed after an app
-  started is still found.
+- On Windows, without `--allow-scripts`, `claude.exe` stays a placeholder that Windows refuses to run.
+- The hub runs `dsh --profile headless`, which ships with dsh's credentials store turned off. The hub passes
+  [dsh/headless.patch.yml](../dsh/headless.patch.yml), which turns it on, so the key saved on the Models page is used.
+  The signed-in DeepSeek Account can't be used from headless; dsh refuses it. For parallel calls, the hub answers each
+  MCP request separately, including errors. In both headless and ACP mode, dsh owns the model transcript. Its
+  DeepSeek Messages adapter uses `tool_use_id`, which is the equivalent of Chat Completions' `tool_call_id`. dsh
+  recovers unanswered calls with error results after interruptions. It also rejects incomplete or duplicate results
+  before sending the next request.
+- On Windows, the hub adds the PATH saved in the registry to its own. That way a CLI installed after an app started
+  is still found.
 
 ### 3. Register the hub in each app
 
-For automatic setup, start each desired app once so its profile exists. Run
-`node bin/updater.js install --dry-run`, then `node bin/updater.js install`. Supply
-`--projects "<absolute path to projects>"` for clients that start outside your projects.
-The manager handles steps 3 and 4. Restart clients and review any hook trust prompts.
-The manual instructions below cover individual clients.
+For automatic setup, start each app you want once so its profile exists. Run `node bin/updater.js install --dry-run`,
+then `node bin/updater.js install`. Supply `--projects "<absolute path to projects>"` for clients that start outside
+your projects. The manager handles steps 3 and 4. Restart clients and review any hook trust prompts. The manual
+instructions below cover individual clients.
 
-Use the matching file in [examples/](../examples/) and replace `<path-to-agent-hub>` with the full path to your
-clone (forward slashes work on Windows). Each registration sets `AGENT_HUB_CALLER` to that agent's name.
+Use the matching file in [examples/](../examples/) and replace `<path-to-agent-hub>` with the full path to your clone.
+Forward slashes work on Windows. Each registration sets `AGENT_HUB_CALLER` to that agent's name.
 
 | App | How | Example |
 | --- | --- | --- |
@@ -66,24 +71,24 @@ clone (forward slashes work on Windows). Each registration sets `AGENT_HUB_CALLE
 | Codex (app and `codex` CLI) | `[mcp_servers.agent-hub]` in `~/.codex/config.toml` | [codex.md](../examples/codex.md) |
 | DeepSeek Harness desktop app | `insert:` block in `~/.dsh/profiles/desktop/cordis.patch.yml` | [deepseek-harness.md](../examples/deepseek-harness.md) |
 
-The Antigravity and DeepSeek desktop apps start the hub in their own app folder, where it cannot reach your
-projects. Their examples set `AGENT_HUB_PROJECTS_DIR` to the folder that holds your projects; replace
-`<path-to-your-projects>` with its full path. The hub uses that folder only when it was started outside it, so
-`agy` run inside a project still uses that project. In these apps the agent activates a project by name each session, for
-example `project_index {"action":"activate","path":"my-project"}`, so mention the project in your request. To check any app, ask it to run `project_index`
-with `{"action":"status"}` and read "Trusted startup folder".
+The Antigravity and DeepSeek desktop apps start the hub in their own app folder, where it cannot reach your projects.
+Their examples set `AGENT_HUB_PROJECTS_DIR` to the folder that holds your projects. Replace `<path-to-your-projects>`
+with its full path. The hub uses that folder only when it was started outside it, so `agy` run inside a project still
+uses that project. In these apps the agent activates a project by name each session, for example
+`project_index {"action":"activate","path":"my-project"}`. Mention the project in your request. To check any app, ask
+it to run `project_index` with `{"action":"status"}` and read "Trusted startup folder".
 
-Codex passes only listed variables to MCP servers, so keep the `env_vars` line from
-[codex.md](../examples/codex.md), including `AGENT_HUB_SUB_HELPER` for sub-helper searches. Without it,
-depth, read-only, the edit lock and the helper workspace lookup root stop working through Codex.
+Codex passes only listed variables to MCP servers. Keep the `env_vars` line from
+[codex.md](../examples/codex.md), including `AGENT_HUB_SUB_HELPER` for sub-helper searches. Without it, depth,
+read-only, the edit lock and the helper workspace lookup root stop working through Codex.
 
 ### 4. Install shared skill instructions
 
-Run `npm run setup:skills` from a trusted checkout. It installs lifecycle handlers and updates
-the marked fallback instructions for installed clients. The handlers run code from this checkout
-across projects. Keep the checkout at this path. Run setup again after installing another client.
-Restart the clients. In Codex, open `/hooks`, inspect the SessionStart command and trust it.
-Codex skips untrusted hooks. Review any hook prompts in the other clients too.
+Run `npm run setup:skills` from a trusted checkout. It installs lifecycle handlers and updates the marked fallback
+instructions for installed clients. The handlers run code from this checkout across projects, so keep the checkout at
+this path. Restart the clients afterwards. If you install another client later, run setup again. In Codex, open
+`/hooks`, inspect the SessionStart command and trust it, because Codex skips untrusted hooks. Review any hook prompts
+in the other clients too.
 
 | Client | Global instructions (default location) |
 | --- | --- |
@@ -94,20 +99,20 @@ Codex skips untrusted hooks. Review any hook prompts in the other clients too.
 
 ### 5. Add the Gemini key (optional)
 
-Run `npm run setup:gemini` and replace `GEMINI_API_KEY` in the new `local/.env`. Keys never go in Git.
-See [Gemini API reader](agents.md#gemini-api-reader).
+Run `npm run setup:gemini` and replace `GEMINI_API_KEY` in the new `local/.env`. Keys never go in Git. See
+[Gemini API reader](agents.md#gemini-api-reader) for more.
 
 ### 6. Set up local embeddings (optional)
 
-Run `npm run setup:embeddings` once to download and verify the local MiniLM model (`Xenova/all-MiniLM-L6-v2`)
-for `semantic_search` and semantic hybrid ranking. See [local model setup](../examples/local-embeddings.md) for
-checksums and offline installation. Without it, baseline lookup, Tree-sitter AST, BM25 keyword search,
-code graph and TypeScript LSP still work offline.
+Run `npm run setup:embeddings` once to download and verify the local MiniLM model (`Xenova/all-MiniLM-L6-v2`), which
+backs `semantic_search` and semantic hybrid ranking. See [local model setup](../examples/local-embeddings.md) for
+checksums and offline installation. Without it, baseline lookup, Tree-sitter AST, BM25 keyword search, code graph and
+TypeScript LSP still work offline.
 
 ### 7. Restart and check
 
-Restart every app you registered: each one starts its own copy of the hub when it starts, and loads new
-hub code only then. Then:
+Restart every app you registered. Each one starts its own copy of the hub when it starts, and loads new hub code only
+then. Then run:
 
 ```powershell
 node bin/hub.js list
@@ -115,22 +120,22 @@ npm test
 npm run smoke -- --quick
 ```
 
-`list` should show every installed agent as callable. `npm test` is free. The quick smoke test uses real quota. By default it includes Qwen and GLM when `dsh` is installed.
-Use `npm run smoke -- --quick --agents codex,claude` to limit it to those two agents.
+`list` should show every installed agent as callable. `npm test` is free. The quick smoke test uses real quota. By
+default it includes Qwen and GLM when `dsh` is installed. To ask only Codex and Claude, use `npm run smoke -- --quick
+--agents codex,claude`.
 
 ### 8. Index your projects (optional)
 
-The indexed search tools need one index per project. With the hooks from step 4 installed, each agent checks this at the
-start of a conversation about a project. If the project has no index, the agent asks before your first request
+The indexed search tools need one index per project. With the hooks from step 4 installed, each agent checks for one
+at the start of a conversation about a project. If the project has no index, the agent asks before your first request
 whether to index it with meaning search (needs step 6), without it, or not at all. It asks once per project in a
-conversation, not after a resume or compaction, and helpers never ask. A "no" lasts for that conversation. This is
-an instruction to the agent, so a model can occasionally miss it.
+conversation, not after a resume or compaction, and helpers never ask. A "no" lasts for that conversation. This is an
+instruction to the agent, so a model can occasionally miss it.
 
-If a scan finds more than 10,000 eligible files, the hub pauses before saving changes. The agent asks
-whether to proceed. Approval applies to that project's saved index and future refreshes. Declining
-leaves any existing index intact. Large projects can take more time, memory and disk space, especially
-with embeddings enabled. See [large projects](project-search.md#large-projects) for the approval
-and retry steps.
+If a scan finds more than 10,000 eligible files, the hub pauses before saving changes, and the agent asks whether to
+proceed. If you approve, that covers the project's saved index and future refreshes. Declining leaves any existing
+index intact. Large projects can take more time, memory and disk space, especially with embeddings enabled. See
+[large projects](project-search.md#large-projects) for the approval and retry steps.
 
 To index without waiting for the question, ask the agent to run this in a session started in the project's folder:
 
@@ -143,92 +148,110 @@ indexed search. See [Project search](project-search.md).
 
 ## Commands
 
+This table lists the commands for setup, checks and everyday work. The last column shows whether a command uses
+quota.
+
 | Command | What it does | Uses quota? |
 | --- | --- | --- |
-| `node bin/updater.js doctor` | Check dependencies, integrations, context, indexes and restarts without applying changes | No |
-| `node bin/updater.js install` | Configure detected clients, including MCP registrations and lifecycle hooks | No |
-| `node bin/updater.js clients` / `clients install claude codex` | List agent CLIs or install chosen ones with winget or the vendor script | No |
-| `node bin/updater.js update --dry-run` | Preview a source update and local changes | No |
-| `node bin/updater.js repair` | Recover an interrupted update or reconcile the current checkout | No |
-| `node bin/updater.js variant auto\|js\|rust` | Save the runtime variant (`--dry-run` previews) | No |
-| `node bin/updater.js terminal [--projects DIR]` | Open an allowlisted external terminal in an existing folder (`--dry-run` plans only) | No |
-| `node bin/updater.js status [--json]` | Read-only hub status: runtime, agents, MCP servers, window, manager GUI presence, in-flight slots | No |
-| `node bin/updater.js gui status [--json]` | Read-only Manager GUI presence report | No |
-| `node bin/hub.js list` | Shows each agent and whether it can be called | No |
-| `node bin/hub.js ask <agent> "<prompt>"` | Asks one agent and prints its answer (`--dry-run [--json]` previews without running) | Yes, one call |
+| `node bin/updater.js doctor` | Checks dependencies, integrations, context, indexes and restarts without applying changes | No |
+| `node bin/updater.js install` | Sets up the clients it finds, including MCP registrations and lifecycle hooks | No |
+| `node bin/updater.js clients` / `clients install claude codex` | Lists agent CLIs, or installs the ones you choose with winget or the vendor script | No |
+| `node bin/updater.js update --dry-run` | Previews a source update and local changes | No |
+| `node bin/updater.js repair` | Recovers an interrupted update or reconciles the current checkout | No |
+| `node bin/updater.js variant auto\|js\|rust` | Saves the runtime variant (`--dry-run` previews it) | No |
+| `node bin/updater.js terminal [--projects DIR]` | Opens an allowlisted external terminal in a folder that exists (`--dry-run` only plans) | No |
+| `node bin/updater.js status [--json]` | Read-only hub status: runtime, agents, MCP servers, window, Manager GUI presence, in-flight slots | No |
+| `node bin/updater.js gui status [--json]` | Read-only report of Manager GUI presence | No |
+| `node bin/hub.js list` | Shows each agent and whether you can call it | No |
+| `node bin/hub.js ask <agent> "<prompt>"` | Asks one agent and prints its answer (`--dry-run [--json]` shows a preview without running) | Yes, one call |
 | `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
-| `node bin/hub.js stats [--since 1h\|24h\|7d\|30d\|all] [--json]` | Observed helper tool-call and execution statistics from the call log (any positive `<n>h`/`<n>d` range works) | No |
+| `node bin/hub.js stats [--since 1h\|24h\|7d\|30d\|all] [--json]` | Tool-call and execution statistics the hub observed from helpers, taken from the call log (any positive `<n>h`/`<n>d` range works) | No |
 | `node bin/hub.js work\|triggers\|connections\|workspaces\|remotes\|history\|plugins` | [Jobs and events](automation.md), [projects and other computers](projects-and-remotes.md), [history](history.md) and [plugins](plugins.md) | Only `workspaces run`, `remotes ask` and `history replay` |
 | `node bin/hub.js inspect FILE [ENTRY]` | Shows what is [inside a file](file-parsers.md) | No |
-| `node bin/hub.js presets export\|validate FILE\|import FILE --dry-run\|--apply` | Export, check, preview or explicitly apply a [portable preset](pipeline.md#portable-presets) | No |
-| `npm test` | Offline tests with fake agents | No |
-| `npm run smoke` | About 20 real calls checking everything end to end | **Yes** |
+| `node bin/hub.js presets export\|validate FILE\|import FILE --dry-run\|--apply` | Exports, checks, previews or explicitly applies a [portable preset](pipeline.md#portable-presets) | No |
+| `npm test` | Runs offline tests with fake agents | No |
+| `npm run smoke` | About 20 real calls that check everything end to end | **Yes** |
 | `npm run setup:skills` | Installs or refreshes the lifecycle hooks and global instructions for each client | No |
-| `npm run setup:embeddings` | Downloads/caches local MiniLM model for `semantic_search` | No |
+| `npm run setup:embeddings` | Downloads and caches the local MiniLM model for `semantic_search` | No |
 | `node bin/benchmark-search.js .` | Measures HNSW recall@5 and latency on an indexed project | No |
-| `node bin/benchmark-relevance.js` | Scores hybrid, keyword and semantic search against labelled queries using its own `local/bench` index; a comment directly above a target counts as a hit | No |
-| `node bin/benchmark-tasks.js` | Checks task answers, planted bugs and removed features (`--long`), then with `--run` compares DeepSeek across `--ways` (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`) in a Git repository with packages | Only with `--run` |
+| `node bin/benchmark-relevance.js` | Scores hybrid, keyword and semantic search against labelled queries with its own `local/bench` index. A comment directly above a target counts as a hit | No |
+| `node bin/benchmark-tasks.js` | Checks task answers, planted bugs and removed features (`--long`). With `--run` it also compares DeepSeek across `--ways` (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`) in a Git repository with packages | Only with `--run` |
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
 | `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
 
-Use Node 24+ for the [update manager](update-manager.md). `npm run manager -- gui` opens its browser page, and
+The [update manager](update-manager.md) needs Node 24+. `npm run manager -- gui` opens its browser page, and
 `npm run build:manager` builds the launchers under `dist/`.
 
 ## Updating a checkout
 
-Run `node bin/updater.js update` from a trusted checkout. The manager can fast-forward a clean
-`main` branch from the official origin. For local changes or a checkout you pulled yourself, use
-`node bin/updater.js update --local`. Run `node bin/updater.js doctor` afterward. Restart clients listed in the report,
-including any running in the system tray. Older servers without heartbeat support need a one-time restart. See
+This section shows how to update the checkout and get the clients to use the new code.
+
+Run `node bin/updater.js update` from a trusted checkout. The manager can fast-forward a clean `main` branch from the
+official origin. If you have local changes, or you pulled the checkout yourself, use
+`node bin/updater.js update --local`. Run `node bin/updater.js doctor` afterward. Restart clients listed in the
+report, including any running in the system tray. Older servers without heartbeat support need a one-time restart. See
 [recovery and rollback](update-manager.md#recovery).
 
 ## Call log and dashboard
 
-`logs/calls.jsonl` records every call that starts: caller, agent, depth, folder, read-only, duration, worker
-pid, and whether it was refused, cancelled, timed out or failed (with the error). CLI agent calls include the
-first 500 prompt characters; Gemini calls don't.
+The call log keeps a record of every call that starts, and the dashboard turns it into a page you can look through.
 
-`npm run dashboard` writes `logs/dashboard.html` (`npm run dashboard -- --open` opens it). It shows calls over
-time by agent, the outcome per agent, who asks whom, the time each call took, a per-agent table (median and p90
-time, read-only share, worker reuse) and the latest calls with their errors, with filters for time, agent,
-caller and mode. It is one file that loads nothing from the network. Prompts are left out unless you pass
-`-- --prompts`, and folders show only their last two parts. It makes no agent calls.
+`logs/calls.jsonl` records every call that starts. It stores the caller, agent, depth, folder, read-only flag,
+duration and worker pid. It also notes whether the call was refused, cancelled, timed out or failed, with the error if
+there was one. CLI agent calls include the first 500 prompt characters. Gemini calls don't.
 
-`agent-hub stats` (`src/metrics/report.js`) reads only the newest 8 MiB of `logs/calls.jsonl` by default (older
-lines are reported as truncated), skips unparseable lines and reports aggregates: calls, completed, failed,
-cancelled, timedOut, refused, total and average duration, output characters, worker reuse, tool counts and
-coverage, in total and per agent. Outcomes are exclusive, in the order cancelled, timedOut, refused, failed,
-completed. `--since` accepts `all`, a positive `<n>h` or `<n>d` range (for example `1h`, `24h`, `7d`, `30d`) or,
-from code, an epoch-millisecond cutoff. The report never returns prompts, commands, folders, errors or raw lines.
+`npm run dashboard` writes `logs/dashboard.html`. `npm run dashboard -- --open` opens it. It shows calls over time by
+agent, the outcome per agent, who asks whom, the time each call took, a per-agent table with median and p90 time,
+read-only share and worker reuse, and the latest calls with their errors. Filters cover time, agent, caller and mode.
+It is one file that loads nothing from the network. Prompts are left out unless you pass `-- --prompts`, and folders
+show only their last two parts. It makes no agent calls.
 
-New calls also log an optional `toolCounts: { "v": 1, "hub": n, "other": n, "unknown": n }` field counted by
-`src/metrics/tool-counter.js` from the helper's observed event stream while the call runs (Claude, Codex,
-Antigravity, DeepSeek headless and ACP; sampled through `noteEvent` in `src/progress.js`). Explicit Agent Hub MCP
-namespaces count as `hub`; other explicit MCP namespaces and well-known ordinary coding tools count as `other`;
-bare ambiguous or unrecognized names count as `unknown`. Duplicate ids within one call are deduplicated in a
-bounded window. The counter keeps only three integers: no tool arguments, prompts, paths, commands or output.
-Gemini API calls, legacy log lines and malformed `toolCounts` values have no counts and are reported as missing
-coverage. These are observed helper event streams and this execution log only — never machine-wide tool usage.
+`agent-hub stats` (`src/metrics/report.js`) reads only the newest 8 MiB of `logs/calls.jsonl` by default, and older
+lines are reported as truncated. It skips unparseable lines and reports aggregates: calls, completed, failed,
+cancelled, timedOut, refused, total and average duration, output characters, worker reuse, tool counts and coverage,
+in total and per agent. Outcomes are exclusive, in the order cancelled, timedOut, refused, failed, completed.
+`--since` accepts `all`, a positive `<n>h` or `<n>d` range (for example `1h`, `24h`, `7d`, `30d`), or an
+epoch-millisecond cutoff from code. The report never returns prompts, commands, folders, errors or raw lines.
+
+New calls also log an optional `toolCounts: { "v": 1, "hub": n, "other": n, "unknown": n }` field.
+`src/metrics/tool-counter.js` counts it from the helper's event stream while the call runs, for Claude, Codex,
+Antigravity, DeepSeek headless and ACP. It samples the stream through `noteEvent` in `src/progress.js`. Explicit
+Agent Hub MCP namespaces count as `hub`. Other explicit MCP namespaces and well-known ordinary coding tools count as
+`other`. Bare ambiguous or unrecognized names count as `unknown`. Duplicate ids within one call are counted once,
+inside a limited window. The counter keeps only three integers. It stores no tool arguments, prompts, paths, commands
+or output. Gemini API calls, legacy log lines and malformed `toolCounts` values have no counts and are reported as
+missing coverage. These counts come from observed helper event streams and this execution log only, never
+machine-wide tool usage.
 
 ## Smoke test
 
-`npm run smoke` runs the real agents through the hub and checks what the offline tests can't. The number of calls depends on which agents you enable. For each selected CLI helper on PATH, it checks that
+`npm run smoke` runs the real agents through the hub and checks what the offline tests can't. The number of calls
+depends on which agents you enable. For each selected CLI helper on PATH, it checks that
 
 - the helper answers a read-only question
 - a read-only request to create a file leaves no file, including when a worker pool is available
 - an editing request creates the file and leaves no folder lock behind
 
-Then, once: a second editor on a locked folder is refused before anything runs; a timed-out call stops every
-process in the agent's tree; a read-only Codex helper sees only `get_skills` and the assigned-workspace
-[workspace lookup tools](project-search.md) on its hub; and over MCP (a real client starting
-`src/server.js`) the tools are listed with their options, `project_index` activates/refreshes/deactivates
-a project, a read-only call sends progress, a two-agent panel answers, and a cancelled call stops its worker.
+Then it runs these checks once:
 
-Options: `--agents codex,claude`, `--quick` (one answer and one write check per agent), `--only
-agents,lock,timeout,nested,mcp`, `--keep` (keep the temporary folders), `--timeout <sec>`. The exit code is 1
+- a second editor on a locked folder is refused before anything runs.
+- a timed-out call stops every process in the agent's tree.
+- a read-only Codex helper sees only `get_skills` and the assigned-workspace
+  [workspace lookup tools](project-search.md) on its hub.
+- over MCP, with a real client starting `src/server.js`:
+  - the tools are listed with their options.
+  - `project_index` activates, refreshes and deactivates a project.
+  - a read-only call sends progress.
+  - a two-agent panel answers.
+  - a cancelled call stops its worker.
+
+Options: `--agents codex,claude`, `--quick` (one answer and one write check per agent),
+`--only agents,lock,timeout,nested,mcp`, `--keep` (keep the temporary folders), `--timeout <sec>`. The exit code is 1
 when a check fails.
 
 ## Project layout
+
+This table maps paths in the repository to what they hold.
 
 | Path | Contents |
 | --- | --- |
@@ -274,9 +297,10 @@ when a check fails.
 | `src/harness-report.js` | Turning hook events into chat reports |
 | `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`) |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
-| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), per-instance AI process inventory (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (session trees plus the AI process lane built by `getCanvasTrees`, `buildProcessLane` and `buildProcessNode`, wrapped by `layoutProcessLane`, with the read-only process Inspector) |
+| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (session trees plus the AI process lane built by `getCanvasTrees`, `buildProcessLane` and `buildProcessNode`, wrapped by `layoutProcessLane`, joined to their chats by `linkProcesses` and `computeLinks`, with the read-only process Inspector) |
 | `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
+| `src/claude-app.js` | Finding the copy of Claude Code that the Claude app brings along, which often knows newer models than the `claude` command |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
 | `src/gemini*.js` | The Gemini reader and its budget |
@@ -310,72 +334,77 @@ when a check fails.
 
 ## Roles, handoffs, skills and tests
 
-- **Role contracts and handoffs.** `src/helper-role.js` holds the prompt contracts for `auditor`, `test-writer` and
-  `debloater` and the shared handoff instruction. `src/runner.js` injects the chosen contract for CLI helpers (not
-  the Gemini API reader); `read_only`, folder locks and the regular runner guards remain the only permission
-  authority. `src/handoff.js` validates version 1 handoffs: only `version`, `requestedRole` (`none`, `test-writer` or
-  `debloater`) and `findings`; each finding has only `location` (relative `file:line`), `severity`, `issue`, `action`
-  and `evidence`; `location` is at most 400 characters and `issue`, `action` and `evidence` are single-line text up to
-  1000, 1000 and 2000 characters; at most 100 findings and 32 KiB.
-  It reads the last fenced JSON block or the whole answer and never grants permissions or executes anything.
-- **Shared skills.** `skills/testing/` and `skills/auditing/` are diff-scoped guides; `skills/agent-hub-use/` covers
-  specialist roles and handoffs, dynamic presets and preflight, portable presets, long runs, dry-run previews,
-  approval gates, status and statistics commands, the runtime variant, terminal and canvas AI processes;
-  `skills/agent-hub-development/` lists maintenance rules. `src/skills.test.js` checks the catalog index,
-  description limits, core budget and MCP skill forwarding. When a feature or option changes, update the relevant
-  guides (`docs/agents.md`, `docs/pipeline.md`, `docs/configuration.md`, `docs/skills.md`,
-  `docs/update-manager.md`, `docs/development.md`, `docs/known-gaps.md`), both shared skills, examples and
-  `bin/check-fresh-install.js` tool checks together, then verify with `get_skills` and the skills test.
-- **Tests.** Role contracts and injection: `src/helper-role.test.js`, `src/runner.test.js`. Handoff validation:
-  `src/handoff.test.js`. Presets, preflight, dynamic capacity and MCP schemas: `src/pipeline/presets.test.js`,
-  `src/pipeline/run.test.js`, `src/pipeline/mcp.test.js`. Portable presets: `src/pipeline/portable.test.js`.
-  Status commands and presence: `src/updater/status.test.js`. Delegation dry-run, policy and CLI:
-  `src/delegation/prepare.test.js`, `src/delegation/policy.test.js`, `src/delegation/cli.test.js`. Observed tool
-  statistics: `src/metrics/tool-counter.test.js`, `src/metrics/report.test.js`. Runtime variant, terminal and
-  manager GUI: `src/updater/runtime-mode.test.js`, `src/updater/terminal.test.js`, `src/updater/gui-runtime.test.js`; Harness Hub app
-  and opening the manager with an agent app: `src/updater/app.test.js`. Fallback agents:
-  `src/fallback.test.js`. Hostile text in prompts: `src/prompt-safety.test.js`; add a case there when the hub puts a new
-  kind of text into a prompt. AI process
-  inventory and restart recovery: `src/harness-hub/process-inventory.test.js`, `src/harness-hub/snapshot.test.js`,
-  `src/harness-hub/restart-recovery.test.js`, `src/harness-hub/sessions.test.js`, `src/harness-hub/server.test.js`
-  and `src/harness-hub/page/model.test.js`; process lane layout and card/filter/search behavior:
-  `src/harness-hub/page/layout.test.js` and `src/harness-hub/page/model.test.js`. Progress and tool counting:
-  `src/progress.test.js`. After changing
+This section covers roles and handoffs, the shared skills, the tests that go with them, and a few rules for modules
+that are easy to break.
+
+- The prompt contracts for `auditor`, `test-writer` and `debloater`, and the shared handoff instruction, live in
+  `src/helper-role.js`. `src/runner.js` injects the chosen contract for CLI helpers, but not for the Gemini API reader.
+  `read_only`, folder locks and the regular runner guards remain the only permission authority. `src/handoff.js`
+  validates version 1 handoffs. A handoff has only `version`, `requestedRole` (`none`, `test-writer` or `debloater`)
+  and `findings`. Each finding has only `location` (a relative `file:line`), `severity`, `issue`, `action` and
+  `evidence`. `location` is at most 400 characters. `issue`, `action` and `evidence` are single-line text of up to
+  1000, 1000 and 2000 characters. There can be at most 100 findings, and 32 KiB in total. It reads the last fenced
+  JSON block or the whole answer, and it never grants permissions or executes anything.
+- `skills/testing/` and `skills/auditing/` are guides that focus on the change in a diff.
+  `skills/agent-hub-use/` covers specialist roles and handoffs, dynamic presets and preflight, portable presets, long
+  runs, dry-run previews, approval gates, status and statistics commands, the runtime variant, terminal and canvas AI
+  processes. `skills/agent-hub-development/` lists maintenance rules. `src/skills.test.js` checks the catalog index,
+  description limits, the core budget and MCP skill forwarding. When a feature or option changes, update the
+  relevant guides (`docs/agents.md`, `docs/pipeline.md`, `docs/configuration.md`, `docs/skills.md`,
+  `docs/update-manager.md`, `docs/development.md`, `docs/known-gaps.md`), both shared skills, examples and the
+  `bin/check-fresh-install.js` tool checks together. Then verify with `get_skills` and the skills test.
+- `src/helper-role.test.js` and `src/runner.test.js` cover role contracts and injection. `src/handoff.test.js` covers
+  handoff validation. `src/pipeline/presets.test.js`, `src/pipeline/run.test.js` and `src/pipeline/mcp.test.js` cover
+  presets, preflight, dynamic capacity and MCP schemas. `src/pipeline/portable.test.js` covers portable presets.
+  `src/updater/status.test.js` covers status commands and presence. `src/delegation/prepare.test.js`,
+  `src/delegation/policy.test.js` and `src/delegation/cli.test.js` cover delegation dry-run, policy and CLI.
+  `src/metrics/tool-counter.test.js` and `src/metrics/report.test.js` cover observed tool statistics.
+  `src/updater/runtime-mode.test.js`, `src/updater/terminal.test.js` and `src/updater/gui-runtime.test.js` cover the
+  runtime variant, terminal and manager GUI. `src/updater/app.test.js` covers the Harness Hub app and opening the
+  manager with an agent app. `src/fallback.test.js` covers fallback agents. `src/prompt-safety.test.js` covers hostile
+  text in prompts; add a case there when the hub puts a new kind of text into a prompt.
+  `src/harness-hub/process-inventory.test.js`, `src/harness-hub/snapshot.test.js`,
+  `src/harness-hub/restart-recovery.test.js`, `src/harness-hub/sessions.test.js`, `src/harness-hub/server.test.js` and
+  `src/harness-hub/page/model.test.js` cover AI process inventory and restart recovery.
+  `src/harness-hub/page/layout.test.js` and `src/harness-hub/page/model.test.js` cover process lane layout and
+  card/filter/search behavior. `src/progress.test.js` covers progress and tool counting. After changing
   `src/harness-hub/page/model.js` or `page/layout.js`, regenerate fixtures with `node rust/fixtures/generate.mjs`.
-- **Fuzz, property and mutation tests.** `*.fuzz.test.js` and similar files run with `npm test` for a few seconds,
-  always with the same input. `FUZZ_ROUNDS=20000 node --test FILE` runs longer, and a failure prints the `FUZZ_SEED`
-  and `FUZZ_ROUNDS=1` that repeat it. `npm run test:mutation -- src/FILE.js [TEST.js...]` breaks the file in small
-  ways, one at a time and only in copies in the temporary folder, and lists each change that no test noticed; without
-  test files it uses `src/FILE.test.js`. `--lines 10-40` limits it to a part, `--max` (60) and `--jobs` (2) bound the
-  work and `--seed` picks other mutants. It refuses files that start programs or delete, move or copy files, because a
-  mutant can lose the check that protects real ones. The `testing` skill says which technique fits which risk.
-- **Second-pass modules.** `src/delegation/prepare.js` must stay side-effect-free and mirror `runner.js` guards;
-  `runner.js` imports `policy.js` (not `prepare.js`) and enforces the gate before route resolution and locks.
-  MCP callers never pass `approval`; only the local interactive CLI host does. `src/metrics/tool-counter.js` keeps
-  only bounded integer counts and opaque dedupe keys and must never store tool arguments or throw into a call.
-  `src/pipeline/portable.js` depends on `presets.js` and `preflight.js`; keep labels, scripts, URLs and paths out of
-  portable documents. `src/updater/status.js` and `presence.js` are strictly observational: no lock, no directory
-  creation or deletion, and no auth key, URL, token or port in presence files.
+- `*.fuzz.test.js` and similar files run with `npm test` for a few seconds, always with the same input.
+  `FUZZ_ROUNDS=20000 node --test FILE` runs longer, and a failure prints the `FUZZ_SEED` and `FUZZ_ROUNDS=1` that
+  repeat it. `npm run test:mutation -- src/FILE.js [TEST.js...]` breaks the file in small ways, one at a time and only
+  in copies in the temporary folder, and lists each change that no test noticed. Without test files it uses
+  `src/FILE.test.js`. `--lines 10-40` limits it to a part, `--max` (60) and `--jobs` (2) limit the work, and `--seed`
+  picks other mutants. It refuses files that start programs or delete, move or copy files, because a mutant can lose
+  the check that protects real ones. The `testing` skill says which technique fits which risk.
+- `src/delegation/prepare.js` must stay side-effect-free and mirror `runner.js` guards. `runner.js` imports
+  `policy.js`, not `prepare.js`, and enforces the gate before route resolution and locks. MCP callers never pass
+  `approval`. Only the local interactive CLI host does. `src/metrics/tool-counter.js` keeps only limited integer
+  counts and opaque dedupe keys. It must never store tool arguments or throw into a call. `src/pipeline/portable.js`
+  depends on `presets.js` and `preflight.js`. Keep labels, scripts, URLs and paths out of portable documents.
+  `src/updater/status.js` and `presence.js` only look at state: they take no lock and create or delete no directory.
+  Presence files hold no auth key, URL, token or port.
 
 ## Native files
 
-Two programs in `rust/` make Agent Hub faster. Both are optional: without them the JavaScript search and the browser
-window do the same work.
+Two programs in `rust/` make Agent Hub faster. Both are optional. Without them, the JavaScript search and the
+browser window do the same work.
 
 | Program | Crate | Used by |
 | --- | --- | --- |
 | `agent-hub-search.<system>.node` | `rust/crates/search-engine` | `src/native-search.js`, for folder walks, `text_search`, symbols, the word index and vector search |
 | `harness-hub-ui` or `harness-hub-ui.exe` | `rust/crates/harness-hub-ui` | `src/harness-hub/native-ui.js`, as the Harness Hub window |
 
-They are read from `native/<version>/` in the hub folder, where `<version>` is the hub's own version. An update therefore
-never replaces a file that is in use, and files of another version are ignored. The saved [runtime variant](configuration.md#runtime-variant) (`auto`, `js` or `rust`, in `local/runtime-mode.json`) and the environment overrides decide when each component is used; `AGENT_HUB_NATIVE=0` always turns both off. See
-the [environment variables](configuration.md) for the others.
+The hub reads them from `native/<version>/` in its own folder, where `<version>` is the hub's own version. That way an
+update never replaces a file that is in use, and files of another version are ignored. The saved
+[runtime variant](configuration.md#runtime-variant) (`auto`, `js` or `rust`, in `local/runtime-mode.json`) and the
+environment overrides decide when each component is used. `AGENT_HUB_NATIVE=0` always turns both off. See the
+[environment variables](configuration.md) for the others.
 
-Building needs [Rust](https://rustup.rs/) and, on Windows, the C++ workload of Visual Studio Build Tools.
+To build them, you need [Rust](https://rustup.rs/) and, on Windows, the C++ workload of Visual Studio Build Tools.
 
 | Command | What it does |
 | --- | --- |
-| `npm run build:native -- --install` | Builds both programs, packs them into `dist-native/` and installs them into `native/<version>/` of this checkout. `--no-build` packs what is already built, `--out DIR` uses another folder |
+| `npm run build:native -- --install` | Builds both programs, packs them into `dist-native/` and installs them into `native/<version>/` of this checkout. `--no-build` packs what is already built, and `--out DIR` uses another folder |
 | `node rust/dev/check-bundle.mjs dist-native` | Starts both programs of a bundle and checks which system libraries they need |
 | `cargo test --manifest-path rust/Cargo.toml` | Runs the Rust tests, offline |
 | `npm test` with `AGENT_HUB_NATIVE=0`, then with `1` | Tests the JavaScript search, then the addon. With `1` a missing addon is a failure |
@@ -384,17 +413,17 @@ Rules for changes:
 
 - The addon must return the same results as the JavaScript code. When it cannot, for example for a regular expression
   Rust does not support, it says so and JavaScript takes over.
-- A changed export needs a higher `NATIVE_API_VERSION` in both `src/native-files.js` and
+- When you change an export, raise `NATIVE_API_VERSION` in both `src/native-files.js` and
   `rust/crates/search-engine/src/lib.rs`. The hub does not load an addon with another number.
 - `[workspace.package] version` in `rust/Cargo.toml` must equal `version` in `package.json`.
 - Every exported function and method has `#[napi(catch_unwind)]`, so a bug in Rust becomes an error instead of ending
   the hub.
-- The AST index exports `analyzeBatchEncoded` and `analyzeBatchFull` run asynchronously (`AsyncTask` on a libuv worker
-  thread). `NativeAstIndex` shares its core behind a mutex and a closed flag so `close()` and `stats()` never block the
-  main thread; keep that rule when adding exports, and keep `analyzeBatchFull` identical to the JavaScript fallback
-  (`analyzeBatchLocked`, `extractSymbols`, `passageTokensBatch`).
+- The AST index exports `analyzeBatchEncoded` and `analyzeBatchFull`. Both run asynchronously, as an `AsyncTask` on a
+  libuv worker thread. `NativeAstIndex` shares its core behind a mutex and a closed flag, so `close()` and `stats()`
+  never block the main thread. Keep that rule when you add exports. Also keep `analyzeBatchFull` identical to the
+  JavaScript fallback (`analyzeBatchLocked`, `extractSymbols`, `passageTokensBatch`).
 
-[How releases ship them](update-manager.md#native-bundles) is described with the update manager.
+The [update manager page](update-manager.md#native-bundles) describes how releases ship them.
 
 ### Native window
 
@@ -403,40 +432,51 @@ The window talks to the same `src/harness-hub/server.js` as the page. To try a b
 
 | Command | What it does |
 | --- | --- |
-| `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute; `--reconnect` also drops the connection once, `--binary FILE` opens another build. It fails when the window never connects |
+| `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute. `--reconnect` also drops the connection once, and `--binary FILE` opens another build. It fails when the window never connects |
 | `node rust/dev/demo-window.mjs --release --bench --seconds 9` | Reports graphics initialization, first UI pass, connection and five seconds of continuous UI callbacks. Use `--uncapped` to request no vsync for this measurement. Neither rate measures displayed frames. |
-| `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `page/layout.js` or `page/model.js`; `npm test` fails while they are out of date |
+| `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `page/layout.js` or `page/model.js`. `npm test` fails while they are out of date |
 
-The hub opens the browser window instead when the program cannot start, does not connect within 30 seconds, or ends with exit code 3. The program uses exit code 3 when it could show nothing, for example without a usable graphics device, even after it connected. Keep `CANNOT_START` in `main.rs` equal to `NATIVE_UI_CANNOT_START` in `src/harness-hub/native-ui.js`.
+The hub opens the browser window instead when the program cannot start, does not connect within 30 seconds, or ends
+with exit code 3. The program uses exit code 3 when it could show nothing, for example without a usable graphics
+device, even after it connected. Keep `CANNOT_START` in `main.rs` equal to `NATIVE_UI_CANNOT_START` in
+`src/harness-hub/native-ui.js`.
 
-When testing native restart or update, move the window and save a setting immediately before the action. The native client sends pending bounds and waits for earlier writes to finish before requesting a restart or update. A failed write does not block the action.
+When testing native restart or update, move the window and save a setting immediately before the action. The native
+client sends pending bounds and waits for earlier writes to finish before requesting a restart or update. A failed
+write does not block the action.
 
-When the window closes it sends the writes it has left at once, so two can reach the server together. Each settings and bounds write therefore carries `X-Hub-Write: <window>-<write>`, where `<window>` is the `X-Hub-Window` number of the `/open` answer, and the server skips a write older than the newest one it applied for that route. The page sends no number and is always applied.
+When the window closes it sends the writes it has left at once, so two can reach the server together. Each settings
+and bounds write therefore carries `X-Hub-Write: <window>-<write>`, where `<window>` is the `X-Hub-Window` number of
+the `/open` answer, and the server skips a write older than the newest one it applied for that route. The page sends
+no number and is always applied.
 
-The browser page serializes its settings saves through one queue and waits for that queue to drain before requesting a restart or update, so saves arrive in the order the user made them and are not lost behind the restart.
+The browser page serializes its settings saves through one queue and waits for that queue to drain before requesting
+a restart or update, so saves arrive in the order the user made them and are not lost behind the restart.
 
-On Windows the window tries Vulkan, then Direct3D 12, then OpenGL, because Vulkan started faster and used less memory where it was measured. `WGPU_BACKEND` (for example `dx12`) picks one and turns the other attempts off.
+On Windows the window tries Vulkan, then Direct3D 12, then OpenGL, because Vulkan started faster and used less memory
+where it was measured. `WGPU_BACKEND` (for example `dx12`) picks one and turns the other attempts off.
 
 ## Removing a checkout
 
-Preview with `node bin/updater.js uninstall --dry-run`, then use
-`node bin/updater.js uninstall` to remove managed integrations while keeping the checkout, models, local
-configuration and indexes. For manual cleanup follow the steps below.
+This section shows how to remove the hub's integrations when you no longer want them.
 
-Remove the block between `<!-- agent-hub:skills -->` and `<!-- /agent-hub:skills -->`
-from each [global instruction file](#4-install-shared-skill-instructions).
-In the [lifecycle files](skills.md), remove only the SessionStart, UserPromptSubmit and Stop handlers pointing at
-`bin/skill-hook.js` for Codex and Claude, the `agent-hub-skills` group for Antigravity,
-and the marked `# agent-hub:skills` through `# /agent-hub:skills` block in each DeepSeek profile.
-Restore `[]` if a profile has no other patches.
+Preview with `node bin/updater.js uninstall --dry-run`, then use `node bin/updater.js uninstall` to remove managed
+integrations while keeping the checkout, models, local configuration and indexes. For manual cleanup follow the steps
+below.
+
+In each [global instruction file](#4-install-shared-skill-instructions), remove the block between `<!--
+agent-hub:skills -->` and `<!-- /agent-hub:skills -->`. In the [lifecycle files](skills.md), remove only the
+SessionStart, UserPromptSubmit and Stop handlers pointing at `bin/skill-hook.js` for Codex and Claude, the
+`agent-hub-skills` group for Antigravity, and the marked `# agent-hub:skills` through `# /agent-hub:skills` block in
+each DeepSeek profile. Restore `[]` if a profile has no other patches.
 
 | App | Remove with |
 | --- | --- |
-| Claude Code | `claude mcp remove agent-hub --scope user`, or delete the `agent-hub` entry in `~/.claude.json` |
-| Antigravity | `agy mcp remove agent-hub` |
-| Codex | `codex mcp remove agent-hub` |
-| DeepSeek Harness | delete the `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` |
+| Claude Code | Run `claude mcp remove agent-hub --scope user`, or delete the `agent-hub` entry in `~/.claude.json` |
+| Antigravity | Run `agy mcp remove agent-hub` |
+| Codex | Run `codex mcp remove agent-hub` |
+| DeepSeek Harness | Delete the `mcp-agent-hub` block in `~/.dsh/profiles/desktop/cordis.patch.yml` |
 
 Restart the app afterwards. Project indexes and the embedding model stay in the hub's `local/indexes/` and
-`local/models/` (or `~/.agent-hub/app/local/indexes/` and `~/.agent-hub/app/local/models/` on an installed copy);
-delete those folders to remove them.
+`local/models/` (or `~/.agent-hub/app/local/indexes/` and `~/.agent-hub/app/local/models/` on an installed copy).
+Delete those folders to remove them.

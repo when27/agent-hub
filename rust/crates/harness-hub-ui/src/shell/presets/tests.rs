@@ -47,8 +47,8 @@ fn models_fixture() -> Value {
         ],
         "agents": [
             { "agent": "deepseek", "title": "DeepSeek Harness" },
-            { "agent": "claude", "title": "Claude Code", "fallback": true },
-            { "agent": "gemini", "error": "timeout" }
+            { "agent": "claude", "title": "Claude Code", "fallback": true, "note": "Your claude command is old." },
+            { "agent": "gemini", "error": "timeout", "note": "" }
         ]
     })
 }
@@ -106,7 +106,7 @@ fn pipeline_fixture() -> Value {
                             "blocking": 1
                         },
                         {
-                            "name": "Opus 5.5 (xhigh)",
+                            "name": "Opus (xhigh)",
                             "status": "locked",
                             "findings": 0,
                             "blocking": 0,
@@ -529,7 +529,7 @@ fn resolved_billboard_handles_objects_unlock_and_verdict() {
         vec![
             "GLM-5.4".to_owned(),
             "Qwen4-Max".to_owned(),
-            "Opus 5.5 (xhigh)".to_owned(),
+            "Opus (xhigh)".to_owned(),
             "Neon (high)".to_owned()
         ]
     );
@@ -542,7 +542,7 @@ fn resolved_billboard_handles_objects_unlock_and_verdict() {
     assert_eq!(board.slots[1].findings, 1);
     assert_eq!(board.slots[1].blocking, 1);
     assert_eq!(board.slots[1].verdict, "");
-    assert_eq!(board.slots[2].name, "Opus 5.5 (xhigh)");
+    assert_eq!(board.slots[2].name, "Opus (xhigh)");
     assert_eq!(board.slots[2].verdict, "Defer");
     assert_eq!(board.slots[3].name, "Neon (high)");
     assert_eq!(board.slots[3].findings, 3);
@@ -622,7 +622,7 @@ fn resolved_billboard_handles_legacy_arrays_and_positional_slots() {
     assert_eq!(board.slots[1].name, "Qwen4-Max");
     assert!(board.slots[1].locked);
     // OPUS is position 3 in billboardSlots, while the board order is glm, qwen, opus, neon.
-    assert_eq!(board.slots[2].name, "Opus 5.5 (xhigh)");
+    assert_eq!(board.slots[2].name, "Opus (xhigh)");
     assert!(!board.slots[2].locked);
     assert_eq!(board.slots[3].name, "Neon (high)");
     assert!(board.slots[3].locked);
@@ -1049,7 +1049,7 @@ fn headless_high_preset_opens_extended_roles_and_shows_all_twelve() {
     assert_has(&texts, "BLIND BILLBOARD SLOTS (HIGH PRESET)");
     assert_has(&texts, "Default: GLM-5.4");
     assert_has(&texts, "Default: Qwen4-Max");
-    assert_has(&texts, "Default: Opus 5.5 (xhigh)");
+    assert_has(&texts, "Default: Opus (xhigh)");
     assert_has(&texts, "Default: Neon (high)");
     assert_has(&texts, "1 customized");
     assert_has(&texts, "Reset all");
@@ -1062,6 +1062,7 @@ fn headless_high_preset_opens_extended_roles_and_shows_all_twelve() {
         &texts,
         "Partial discovery: claude (fallback), gemini (failed).",
     );
+    assert_has(&texts, "Your claude command is old.");
     assert_has(&texts, "DeepSeek V4");
     assert_has(&texts, "alibaba/deepseek-v4 (high)");
     assert_has(&texts, "opus-5.5 (xhigh)");
@@ -1825,7 +1826,7 @@ fn acceptance_high_pipeline_locks_and_billboard_transition_from_sealed_to_reveal
     for verdict in ["Good", "Needs fix", "Clear", "Fine"] {
         assert_has(&texts, verdict);
     }
-    for name in ["GLM-5.4", "Qwen4-Max", "Opus 5.5 (xhigh)", "Neon (high)"] {
+    for name in ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon (high)"] {
         assert_has(&texts, name);
     }
     assert_has(&texts, "45s left");

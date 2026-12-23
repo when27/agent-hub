@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   INVENTORY_LIMIT,
+  appsOfChats,
   buildProcessInventory,
   mergeProcessInventory,
   sanitizeInventoryRecord,
@@ -194,7 +195,7 @@ test("prompts, transcripts, command lines and paths never appear in records", ()
     assert.equal(text.includes(secret), false, secret);
   }
   assert.equal(records[0].source, "mcp");
-  assert.deepEqual(Object.keys(records[0]).sort(), RECORD_KEYS);
+  assert.deepEqual(Object.keys(records[0]).sort(), [...RECORD_KEYS, "chats"].sort());
 });
 
 test("the inventory is bounded and keeps connected instances first", () => {
@@ -304,7 +305,7 @@ test("an app whose hub server runs is connected before its first prompt, and an 
   for (const pid of [10, 20]) {
     assert.equal(records.get(pid).source, "mcp", String(pid));
     assert.equal(records.get(pid).status, "unknown", "a connection does not prove work");
-    assert.equal(records.get(pid).description, "Connected to Hub · no prompt seen yet");
+    assert.equal(records.get(pid).description, "Connected to Hub · its chats appear once they get a prompt");
   }
   assert.equal(records.get(10).name, "OpenAI Codex");
   assert.equal(records.has(11), false, "the app's own codex.exe is part of the app");
@@ -419,4 +420,105 @@ test("a second call without a pid does not split a session that another call tie
   });
   assert.deepEqual(records.map((record) => record.id), ["pid:80"]);
   assert.match(records[0].description, /2 helpers$/);
+});
+
+test("a record names the chats and helper calls that its process runs", () => {
+  const records = byPid(buildProcessInventory({
+    processes: [
+      proc({ pid: 10, name: "Claude", path: CLAUDE_APP, window: true, parents: [1] }),
+      claude(12, { parents: [10, 1] }),
+      claude(13, { parents: [10, 1] }),
+      proc({ pid: 60, name: "agy", path: AGY, parents: [59, 500, 13] }), // started through a shell
+      proc({ pid: 61, name: "agy", path: AGY, parents: [500, 13] }),
+    ],
+    sessions: [session({ pid: 12 }), session({ pid: 13, key: "claude:s2", id: "s2" })],
+    calls: [
+      call({ id: "c1", hubPid: 500, pid: 59, origin: { harness: "claude", id: "s2", pid: 13 }, sessionKey: "claude:s2" }),
+      call({ id: "c2", hubPid: 500, pid: 61, origin: { harness: "claude", id: "s2", pid: 13 }, sessionKey: "claude:s2" }),
+      call({ id: "c3", hubPid: 500, origin: { harness: "claude", id: "s2", pid: 13 }, sessionKey: "claude:s2" }),
+    ],
+    servers: [{ pid: 500, ppid: 13, harness: "claude" }],
+    isAlive: () => true, now: 1,
+  }));
+  assert.deepEqual(records.get(12).chats, ["claude:s1"]);
+  assert.deepEqual(records.get(13).chats, ["claude:s2"], "the chat's calls name it again, but it is listed once");
+  assert.deepEqual([60, 61].map((pid) => records.get(pid).calls), [["c1"], ["c2"]]);
+  assert.equal("calls" in records.get(13), false);
+});
+
+test("chats and calls without a process of their own still name their chat", () => {
+  const records = buildProcessInventory({
+    sessions: [session({ pid: null })],
+    calls: [call({ id: "c9", origin: { harness: "codex", id: "x1", pid: null }, sessionKey: "codex:x1" })],
+    isAlive: () => false, now: 1,
+  });
+  assert.deepEqual(records.map((record) => [record.harness, record.pid, record.chats]), [
+    ["claude", null, ["claude:s1"]], ["codex", null, ["codex:x1"]],
+  ]);
+});
+
+test("an open app names its closed chats and says that they are closed", () => {
+  const app = proc({ pid: 10, name: "Claude", path: CLAUDE_APP, window: true, parents: [1] });
+  const closedChats = [{ key: "claude:s1", pid: 10 }, { key: "claude:s2", pid: 10 }, { key: "claude:s3", pid: 99 }];
+  const connected = buildProcessInventory({
+    processes: [app], closedChats, servers: [{ pid: 500, ppid: 10, harness: "claude" }], isAlive: () => true, now: 1,
+  });
+  assert.deepEqual(connected.map((record) => [record.pid, record.source, record.description, record.chats]), [
+    [10, "mcp", "Open · its chats are closed right now", ["claude:s1", "claude:s2"]],
+  ]);
+  const alone = buildProcessInventory({ processes: [app], closedChats, isAlive: () => true, now: 1 });
+  assert.deepEqual(alone.map(({ lastSeenAt, ...record }) => record), connected.map(({ lastSeenAt, ...record }) => record),
+    "an app that ran a chat of the hub is no stranger, even without a hub server of its own");
+});
+
+test("an app with a running and a closed chat keeps a card for the closed one", () => {
+  const processes = [proc({ pid: 10, name: "Claude", path: CLAUDE_APP, window: true, parents: [1] }), claude(12, { parents: [10, 1] })];
+  const cards = (closedChats) => buildProcessInventory({
+    processes, closedChats, sessions: [session({ pid: 12 })], isAlive: () => true, now: 1,
+  }).map((record) => [record.pid, record.source, record.description, record.chats]);
+  const running = cards([]);
+  assert.deepEqual(running.map(([pid, , , chats]) => [pid, chats]), [[12, ["claude:s1"]]]);
+  assert.deepEqual(cards([{ key: "claude:s2", pid: 10 }]), [
+    [10, "mcp", "Open · its other chats are closed right now", ["claude:s2"]], ...running,
+  ]);
+});
+
+test("the app behind a chat is the outermost open one of the same harness", () => {
+  const processes = [
+    proc({ pid: 10, name: "Claude", path: CLAUDE_APP, window: true, parents: [1] }),
+    claude(11, { parents: [10, 1] }),
+    claude(12, { parents: [11, 10, 1] }),
+    claude(30, { parents: [2] }),
+    proc({ pid: 40, name: "codex", path: "C:\\codex\\codex.exe", parents: [10, 1] }),
+  ];
+  const chat = (key, harness, pid) => ({ key, harness, pid });
+  assert.deepEqual([...appsOfChats(processes, [
+    chat("claude:s1", "claude", 12), chat("claude:terminal", "claude", 30), chat("claude:gone", "claude", 77),
+    chat("claude:wrong", "claude", 40), chat("codex:x", "codex", 40), null,
+  ])], [["claude:s1", 10]]);
+  assert.equal(appsOfChats(null, null).size, 0);
+});
+
+test("links of a restored record are cleaned and limited", () => {
+  const record = { id: "pid:1", pid: 1, harness: "claude", name: "Claude Code", source: "mcp", status: "idle", description: "x" };
+  const many = Array.from({ length: 40 }, (_, index) => `claude:${index}`);
+  const clean = sanitizeInventoryRecord({ ...record, chats: ["claude:s1", "claude:s1", "", 5, "a\u0007b", "x".repeat(500), ...many], calls: "c1" });
+  assert.deepEqual(clean.chats, ["claude:s1", ...many.slice(0, 29)]);
+  assert.equal("calls" in clean, false);
+  assert.equal("chats" in sanitizeInventoryRecord({ ...record, chats: [7] }), false);
+});
+
+test("only an MCP record keeps chats and calls", () => {
+  const record = {
+    id: "pid:1", pid: 1, harness: "claude", name: "Claude Code", source: "mcp", status: "idle", description: "x",
+    chats: ["claude:s1"], calls: ["c1"],
+  };
+  const kept = sanitizeInventoryRecord(record);
+  assert.deepEqual(kept.chats, ["claude:s1"]);
+  assert.deepEqual(kept.calls, ["c1"]);
+  for (const source of ["foreign", "unknown"]) {
+    const clean = sanitizeInventoryRecord({ ...record, source });
+    assert.equal("chats" in clean, false, source);
+    assert.equal("calls" in clean, false, source);
+  }
 });

@@ -17,7 +17,7 @@ import { PRESETS, PRESET_OVERRIDE_SETTING_KEYS, presetOverridesFromSettings, res
 import { discoverSelectableModels } from "../pipeline/models-catalog.js";
 import { readModel as probeModel } from "./model-probe.js";
 import { createSessions, rememberRecent } from "./sessions.js";
-import { INVENTORY_LIMIT, buildProcessInventory, mergeProcessInventory } from "./process-inventory.js";
+import { INVENTORY_LIMIT, appsOfChats, buildProcessInventory, mergeProcessInventory, openApps } from "./process-inventory.js";
 import { SNAPSHOT_TTL_MS, buildSnapshot, readSnapshot, removeSnapshot, writeSnapshot } from "./snapshot.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -115,7 +115,7 @@ function publicInfo(info, sessionKey) {
   const out = {};
   if (isPlainObject(info)) {
     for (const key of Object.keys(info)) {
-      if (key === "origin" || key === "transcript") continue;
+      if (key === "origin" || key === "transcript" || key === "pid") continue;
       out[key] = info[key];
     }
   }
@@ -191,6 +191,7 @@ export function createWindowServer({
   let processesObservedAt = now();
   let evidenceStamp = now();
   let processesPayload = { state: "loading", processes: [] };
+  const appOfChat = new Map(); // chat key to the pid of the desktop app that started the chat's own program
   let processesJson = "";
   let snapshotTimer = null;
   const hubs = new Map();
@@ -592,6 +593,7 @@ export function createWindowServer({
         doing: call.doing,
         running: !call.end,
         hubPid: call.hubPid,
+        pid: call.info?.pid,
         origin,
         sessionKey: store.sessionOfCall(call.id),
       });
@@ -605,12 +607,27 @@ export function createWindowServer({
     try { mcpServers = readServers(); } catch { mcpServers = []; }
   }
 
+  /** The closed chats whose app is still open. An app is remembered while its chat runs, and forgotten with either. */
+  function closedChatsOfApps(processes, sessions) {
+    for (const [key, pid] of appsOfChats(processes, sessions)) appOfChat.set(key, pid);
+    const chats = new Map(store.sessions().map((session) => [session.key, session]));
+    const open = openApps(processes);
+    // Another program may get the pid of an app that closed: the harness must still be the chat's.
+    for (const [key, pid] of appOfChat) {
+      if (!chats.has(key) || open.get(pid) !== chats.get(key).harness) appOfChat.delete(key);
+    }
+    return [...appOfChat].filter(([key]) => chats.get(key).status === "closed").map(([key, pid]) => ({ key, pid }));
+  }
+
   function computeProcesses() {
     if (rawProcesses === null) return { state: "unavailable", processes: [] };
     refreshServers();
+    const processes = Array.isArray(rawProcesses) ? rawProcesses : [];
+    const sessions = store.inventorySessions();
     const live = buildProcessInventory({
-      processes: Array.isArray(rawProcesses) ? rawProcesses : [],
-      sessions: store.inventorySessions(),
+      processes,
+      sessions,
+      closedChats: closedChatsOfApps(processes, sessions),
       calls: inventoryCalls(),
       servers: mcpServers,
       isAlive: alive,

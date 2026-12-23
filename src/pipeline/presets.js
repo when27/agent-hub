@@ -71,7 +71,7 @@ const ROSTER_HIGH = [
   },
   {
     stage: "Architect (Planner)",
-    model: "GPT-6.3 Astra (temporary) -> Opus 5.5 (xhigh)",
+    model: "GPT-6.3 Astra (temporary) -> Opus (xhigh)",
     setting: "temporary GPT-6.3 Astra, xhigh transition",
     responsibility: "Breaks requests into scoped tasks and assigns non-overlapping folder ownership",
   },
@@ -89,13 +89,13 @@ const ROSTER_HIGH = [
   },
   {
     stage: "Blind Billboard",
-    model: "GLM-5.4, Qwen4-Max, Opus 5.5 (xhigh), Neon (high)",
+    model: "GLM-5.4, Qwen4-Max, Opus (xhigh), Neon (high)",
     setting: "4-family blind notes after compiled_brief.md and combined.diff",
     responsibility: "Submits evidence-gated findings without seeing other slots",
   },
   {
     stage: "Final Judge",
-    model: "Opus 5.5 (xhigh)",
+    model: "Opus (xhigh)",
     setting: "xhigh effort",
     responsibility: "Unlocks billboard, reconciles notes against own verdict, approves patches, clears final push",
   },
@@ -449,9 +449,9 @@ export const PRESETS = deepFreeze({
     architect: {
       agent: "codex",
       model: "gpt-6.3-astra",
-      transitionModel: "opus-5.5",
+      transitionModel: "opus",
       transitionEffort: "xhigh",
-      label: "GPT-6.3 Astra (temporary) -> Opus 5.5 (xhigh)",
+      label: "GPT-6.3 Astra (temporary) -> Opus (xhigh)",
       responsibility: "Breaks requests into scoped tasks and assigns non-overlapping folder ownership",
     },
     implementation: {
@@ -471,14 +471,14 @@ export const PRESETS = deepFreeze({
     billboard: [
       { slot: "glm", agent: "glm", model: "glm-5.4", effort: "high", file: "note_glm.md", label: "GLM-5.4" },
       { slot: "qwen", agent: "qwen", model: "qwen4-max", effort: "high", file: "note_qwen.md", label: "Qwen4-Max" },
-      { slot: "opus", agent: "claude", model: "opus", effort: "xhigh", file: "note_opus.md", label: "Opus 5.5 (xhigh)" },
+      { slot: "opus", agent: "claude", model: "opus", effort: "xhigh", file: "note_opus.md", label: "Opus (xhigh)" },
       { slot: "neon", agent: "antigravity", model: "gemini-4-neon-high", effort: "high", file: "note_neon.md", label: "Neon (high)" },
     ],
     finalJudge: {
       agent: "claude",
       model: "opus",
       effort: "xhigh",
-      label: "Opus 5.5 (xhigh)",
+      label: "Opus (xhigh)",
       responsibility: "Unlocks billboard, reconciles notes against own verdict, approves patches, clears final push",
     },
     ...specialistDefaults(),

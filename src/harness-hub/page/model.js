@@ -126,7 +126,7 @@ export const OPERATION_PRESETS = Object.freeze({
     summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, an Opus judge, and a debloat step before push.",
     workers: 6,
     reader: "Gemini Helium (high)",
-    auditor: "Opus 5.5 (xhigh)",
+    auditor: "Opus (xhigh)",
     billboard: true,
     maxPatchCycles: 2,
     stages: Object.freeze([
@@ -142,15 +142,15 @@ export const OPERATION_PRESETS = Object.freeze({
       "GLM-5.4",
       "Qwen4-Max",
       "Neon (high)",
-      "Opus 5.5 (xhigh)",
+      "Opus (xhigh)",
     ]),
     roster: Object.freeze([
       Object.freeze({ role: "Orchestrator", model: "Normal Claude (ultracode off)", count: 1, notes: "Coordinates the single-branch run." }),
-      Object.freeze({ role: "Architect (Planner)", model: "GPT-6.3 Astra (temporary) → Opus 5.5 (xhigh)", count: 1, notes: "Plans, then locks the implementation directories." }),
+      Object.freeze({ role: "Architect (Planner)", model: "GPT-6.3 Astra (temporary) → Opus (xhigh)", count: 1, notes: "Plans, then locks the implementation directories." }),
       Object.freeze({ role: "Implementation", model: "DeepSeek workers (Alibaba, locked directories)", count: 6, notes: "Up to 6 workers as needed; each writes report.md and scratch/ in its locked directory." }),
       Object.freeze({ role: "Compiler / Gate", model: "Gemini Helium (high)", count: 1, notes: "Verifies reports against raw combined.diff and test output." }),
-      Object.freeze({ role: "Blind Billboard", model: "GLM-5.4 · Qwen4-Max · Opus 5.5 (xhigh) · Neon (high)", count: 4, notes: "Read-isolated model families until all 4 slots lock in." }),
-      Object.freeze({ role: "Final Judge", model: "Opus 5.5 (xhigh)", count: 1, notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles." }),
+      Object.freeze({ role: "Blind Billboard", model: "GLM-5.4 · Qwen4-Max · Opus (xhigh) · Neon (high)", count: 4, notes: "Read-isolated model families until all 4 slots lock in." }),
+      Object.freeze({ role: "Final Judge", model: "Opus (xhigh)", count: 1, notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles." }),
       DEBLOATER_ROW,
     ]),
   }),
@@ -183,6 +183,7 @@ const PROCESS_ID_MAX = 200;
 const PROCESS_HARNESS_MAX = 64;
 const PROCESS_NAME_MAX = 120;
 const PROCESS_DESCRIPTION_MAX = 400;
+const PROCESS_LINKS_MAX = 30;
 const CONTROL_TEXT_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu;
 const PROCESS_ID_BAD_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 const ORPHAN_SESSION_PREFIX = "orphan:";
@@ -359,7 +360,7 @@ export function resolveBillboardSlotLabels(overrides = {}) {
   return [
     labelFor("presetBillboardGlm", defaultAt(0, "GLM-5.4")),
     labelFor("presetBillboardQwen", defaultAt(1, "Qwen4-Max")),
-    labelFor("presetBillboardOpus", defaultAt(3, "Opus 5.5 (xhigh)")),
+    labelFor("presetBillboardOpus", defaultAt(3, "Opus (xhigh)")),
     labelFor("presetBillboardNeon", defaultAt(2, "Neon (high)")),
   ];
 }
@@ -414,9 +415,9 @@ export function presetDefaultRoleLabel(presetId, settingKey, settings = null) {
     case "presetReader":
       return "Gemini / Helium";
     case "presetAuditor":
-      return lowOrMedium ? "GPT-6.3 Astra · high" : "Opus 5.5 · xhigh";
+      return lowOrMedium ? "GPT-6.3 Astra · high" : "Opus · xhigh";
     case "presetArchitect":
-      return lowOrMedium ? "User's harness" : "GPT-6.3 Astra → Opus 5.5 · xhigh";
+      return lowOrMedium ? "User's harness" : "GPT-6.3 Astra → Opus · xhigh";
     case "presetOrchestrator":
       return "Normal Claude · ultracode off";
     case "presetCompiler":
@@ -426,7 +427,7 @@ export function presetDefaultRoleLabel(presetId, settingKey, settings = null) {
     case "presetBillboardQwen":
       return "Qwen4-Max · high";
     case "presetBillboardOpus":
-      return "Opus 5.5 · xhigh";
+      return "Opus · xhigh";
     case "presetBillboardNeon":
       return "Neon · high";
     case "presetTestWriter":
@@ -540,6 +541,13 @@ function cleanProcessText(value, max) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+/** The chat keys or call ids that a process record names. */
+function cleanProcessLinks(value) {
+  if (!Array.isArray(value)) return [];
+  const clean = value.filter((id) => typeof id === "string" && id && id.length <= PROCESS_ID_MAX && !PROCESS_ID_BAD_PATTERN.test(id));
+  return [...new Set(clean)].slice(0, PROCESS_LINKS_MAX);
+}
+
 function normalizeProcessEntry(raw) {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.id !== "string") return null;
@@ -561,6 +569,8 @@ function normalizeProcessEntry(raw) {
     status,
     description: cleanProcessText(raw.description, PROCESS_DESCRIPTION_MAX),
     lastSeenAt: Number.isFinite(raw.lastSeenAt) ? raw.lastSeenAt : null,
+    chats: cleanProcessLinks(raw.chats),
+    calls: cleanProcessLinks(raw.calls),
   };
 }
 
@@ -647,7 +657,8 @@ export function processNodeId(processId) {
 
 /**
  * One canvas node for an AI process record. Processes are flat, read-only canvas nodes:
- * they have no parent and carry no call prompt, steps, or timing fields.
+ * they have no parent and carry no call prompt, steps, or timing fields. `linkProcesses` fills in
+ * `links`, the ids of the chats and helpers on the canvas that this process runs, and `linkText`.
  */
 function processNodeFromRecord(proc, refreshing) {
   const description = processDescription(proc);
@@ -671,6 +682,8 @@ function processNodeFromRecord(proc, refreshing) {
     lastSeenAt: proc.lastSeenAt,
     running: proc.status === "working",
     refreshing: Boolean(refreshing),
+    links: [],
+    linkText: "",
     process: proc,
   };
 }
@@ -705,6 +718,55 @@ export function buildProcessLane(processes, processesState = "ready") {
     message: processesStateMessage(state, nodes.length),
     nodes,
   };
+}
+
+/** What a process card says about the chats and helpers it is joined with. */
+function processLinkText(nodes) {
+  const helper = nodes.find((node) => node.kind === "call");
+  if (helper) return `Runs ${helper.title}`;
+  const open = nodes.filter((node) => node.status !== "closed");
+  if (open.length === 1) return `Runs ${open[0].title}`;
+  if (open.length > 1) return `Runs ${open.length} chats`;
+  if (nodes.length > 0) return nodes.length === 1 ? "Ran 1 closed chat" : `Ran ${nodes.length} closed chats`;
+  return "";
+}
+
+/** The canvas nodes that a process record names, whether they are on the canvas or not. */
+export function processLinkIds(proc) {
+  return [...(proc?.chats ?? []).map(sessionNodeId), ...(proc?.calls ?? []).map(callNodeId)];
+}
+
+/** The process records that run, or ran, the chat or helper of this canvas node. */
+export function processesOfNode(state, nodeId) {
+  return (Array.isArray(state?.processes) ? state.processes : []).filter((proc) => processLinkIds(proc).includes(nodeId));
+}
+
+/**
+ * Join every process card with the chats and helpers it runs: the card says what it runs, the chat names the PID of
+ * that card in `program`, and linked cards come first, in the order of their chats, so that their lines stay short.
+ */
+export function linkProcesses(trees) {
+  const lane = trees.find((tree) => tree?.lane === PROCESS_LANE);
+  if (!lane) return trees;
+  const shown = new Map();
+  for (const tree of trees) if (tree !== lane) for (const node of tree.nodes) shown.set(node.id, node);
+  const places = new Map([...shown.keys()].map((id, index) => [id, index]));
+  const runs = new Map();
+  const cards = lane.nodes.map((node) => {
+    const links = processLinkIds(node.process).filter((id) => shown.has(id));
+    for (const id of links) if (!runs.has(id)) runs.set(id, node);
+    return { ...node, links, linkText: processLinkText(links.map((id) => shown.get(id))) };
+  });
+  const place = (card) => Math.min(...card.links.map((id) => places.get(id)), Infinity);
+  cards.sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)));
+
+  const withProgram = (node) => {
+    const card = node.kind === "session" ? runs.get(node.id) : undefined;
+    if (!card) return node;
+    if (node.status === "closed") return { ...node, doing: "Chat closed · app still open" };
+    return card.pid ? { ...node, program: card.subtitle } : node;
+  };
+  return trees.map((tree) => (tree === lane ? { ...tree, nodes: cards } : { ...tree, nodes: tree.nodes.map(withProgram) }));
 }
 
 export function canvasSourceSet(value) {
@@ -1397,7 +1459,7 @@ export function buildSessionNode(session, callsForSession) {
     : status === "working"
       ? "Working on prompt"
       : status === "closed"
-        ? "Process closed"
+        ? "Chat closed"
         : "Waiting for prompt";
 
   return {
@@ -1557,14 +1619,15 @@ export function getVisibleTrees(state, showMode = state.settings.show) {
 /**
  * Canvas projection: collapsed session trees plus the dedicated AI process lane.
  * getVisibleTrees stays session-only for chats and existing callers. The process lane is
- * always appended, including an empty lane that carries its loading/unavailable/empty state.
+ * always appended, including an empty lane that carries its loading/unavailable/empty state, and its
+ * cards are joined with the chats and helpers they run.
  */
 export function getCanvasTrees(state, showMode = state.settings.show, collapsedIds = null) {
   // Chats count as MCP native, so without that tab their trees are not built at all.
   const sessionTrees = canvasSourceSet(state.settings.canvasSources).has("mcp")
     ? filterTreesWithCollapse(getVisibleTrees(state, showMode), collapsedIds)
     : [];
-  const trees = [...sessionTrees, buildProcessLane(state.processes, state.processesState)];
+  const trees = linkProcesses([...sessionTrees, buildProcessLane(state.processes, state.processesState)]);
   return filterTreesBySource(trees, state.settings.canvasSources);
 }
 
@@ -1665,6 +1728,7 @@ export function matchesNodeFilter(node, { query = "", roleFilter = "all", status
     node.source,
     node.harness,
     node.processName,
+    node.linkText,
     node.status,
     Number.isFinite(node.pid) ? `pid ${node.pid}` : "",
     Number.isFinite(node.pid) ? String(node.pid) : "",

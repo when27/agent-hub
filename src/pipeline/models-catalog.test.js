@@ -596,6 +596,7 @@ test("discoverSelectableModels propagates fallback flags and filters non-read-on
           source: "live",
           efforts: ["low", "high"],
           models: [{ id: "edit-model" }],
+          note: "Your command is old.",
         }),
     now: () => 42,
   });
@@ -610,6 +611,7 @@ test("discoverSelectableModels propagates fallback flags and filters non-read-on
   assert.equal(editOption.supportsEdit, true);
   assert.equal(editOption.supportsReadOnly, false);
   assert.equal(result.auditors.some((option) => option.key === "editonly::model:edit-model"), false);
+  assert.deepEqual(result.agents.map((entry) => entry.note), [undefined, "Your command is old."]);
   assert.deepEqual(result.agents.map((entry) => [entry.agent, entry.source, entry.fallback, entry.count]), [
     ["codex", "fallback", true, 1],
     ["editonly", "live", false, 1],

@@ -1636,6 +1636,8 @@ fn sidebar_process(
         status,
         description: description.to_owned(),
         last_seen_at: Some(1_700_000_000_000.0),
+        chats: vec![],
+        calls: vec![],
     }
 }
 
@@ -3458,6 +3460,58 @@ fn view_model_carries_process_lane_and_keeps_selection_across_activity_refresh()
     view.start_frame(state.visible(), ShowMode::Task, 10_600.0);
     assert_eq!(view.selected(), None);
     assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(0));
+}
+
+#[test]
+fn collapsing_a_chat_clears_the_links_of_its_helper_process_card() {
+    let state = base_state(vec![
+        session_message(
+            "s1",
+            "claude",
+            "Claude Code",
+            Some("Please fix the bug"),
+            2.0,
+        ),
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+        process_message(
+            ProcessState::Ready,
+            vec![ProcessRecord {
+                calls: vec!["c1".to_owned()],
+                ..sidebar_process(
+                    "mcp:4200",
+                    Some(4200),
+                    "claude",
+                    "claude.exe",
+                    ProcessSource::Mcp,
+                    ProcessStatus::Working,
+                    "Running a helper",
+                )
+            }],
+        ),
+    ]);
+    let mut view = ViewModel::default();
+    view.on_state_changed();
+    view.start_frame(state.visible(), ShowMode::All, 10_000.0);
+    let card = |view: &ViewModel| view.trees().last().expect("process lane").nodes[0].clone();
+    let expanded = card(&view);
+    assert_eq!(expanded.links, vec!["call:c1".to_owned()]);
+    assert_eq!(expanded.link_text, "Runs Running helper");
+
+    view.toggle_collapse("session:s1");
+    view.start_frame(state.visible(), ShowMode::All, 10_100.0);
+    let collapsed = card(&view);
+    assert!(collapsed.links.is_empty(), "links: {:?}", collapsed.links);
+    assert!(
+        collapsed.link_text.is_empty(),
+        "link text: {:?}",
+        collapsed.link_text
+    );
+
+    view.toggle_collapse("session:s1");
+    view.start_frame(state.visible(), ShowMode::All, 10_200.0);
+    let expanded_again = card(&view);
+    assert_eq!(expanded_again.links, expanded.links);
+    assert_eq!(expanded_again.link_text, expanded.link_text);
 }
 
 #[test]

@@ -1633,6 +1633,54 @@ test("processes event follows harnesses in the initial stream, updates on live a
   assert.equal(back.processes[0].source, "foreign");
 });
 
+test("an open app keeps its closed chats until the app closes, and a helper's process names its call", async (t) => {
+  const alive = new Set([10, 12, 60]);
+  const ctx = await withCookie(t, { isAlive: (pid) => alive.has(pid), snapshotDebounceMs: 60_000 });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const app = { pid: 10, parents: [1], name: "Claude", path: "C:\\Program Files\\WindowsApps\\Claude_1.0_x64__pz\\app\\Claude.exe", window: true };
+  const own = { pid: 12, parents: [10, 1], name: "claude", path: "C:\\claude-code\\claude.exe", window: false };
+  const helper = { pid: 60, parents: [12, 10, 1], name: "agy", path: "C:\\agy\\agy.exe", window: false };
+  const links = () => ctx.hubWindow.processes().processes.map((entry) => [entry.pid, entry.chats, entry.calls]);
+
+  assert.equal((await report(ctx, { harness: "claude", id: "s1", event: "prompt", pid: 12, at: 1_000_000 })).status, 200);
+  assert.equal((await feed(ctx, [{
+    id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 12 }, agent: "antigravity", started: 1_000_000 },
+  }], { pid: 12 })).status, 200);
+  assert.equal((await feed(ctx, [{ id: "c1", info: { origin: { harness: "claude", id: "s1", pid: 12 }, agent: "antigravity", started: 1_000_000, pid: 60 } }], { pid: 12 })).status, 200);
+  ctx.hubWindow.setProcesses([app, own, helper]);
+  assert.deepEqual(links(), [[12, ["claude:s1"], undefined], [60, undefined, ["c1"]]]);
+  const shown = await stream.waitFor((line) => line.type === "change" && line.change.id === "c1");
+  assert.equal("pid" in shown.change.info, false, "the page gets links, not the pid of a call");
+
+  assert.equal((await feed(ctx, [{ id: "c1", end: { status: "done", at: 1_000_100 } }], { pid: 12 })).status, 200);
+  alive.delete(12);
+  ctx.hubWindow.check();
+  ctx.hubWindow.setProcesses([app]);
+  assert.deepEqual(links(), [[10, ["claude:s1"], undefined]], "the chat's own program ended, its app did not");
+
+  ctx.hubWindow.setProcesses([]);
+  ctx.hubWindow.setProcesses([app]);
+  assert.deepEqual(links(), [[10, undefined, undefined]], "another app that gets the same pid later has no part in the chat");
+});
+
+test("a closed app's pid taken by another program drops its closed chats in the next process list", async (t) => {
+  const alive = new Set([10, 12]);
+  const ctx = await withCookie(t, { isAlive: (pid) => alive.has(pid), snapshotDebounceMs: 60_000 });
+  const app = { pid: 10, parents: [1], name: "Claude", path: "C:\\Program Files\\WindowsApps\\Claude_1.0_x64__pz\\app\\Claude.exe", window: true };
+  const own = { pid: 12, parents: [10, 1], name: "claude", path: "C:\\claude-code\\claude.exe", window: false };
+  const codex = { pid: 10, parents: [1], name: "codex", path: "C:\\codex\\codex.exe", window: false };
+
+  assert.equal((await report(ctx, { harness: "claude", id: "s1", event: "prompt", pid: 12, at: 1_000_000 })).status, 200);
+  ctx.hubWindow.setProcesses([app, own]);
+  alive.delete(12);
+  ctx.hubWindow.check();
+  ctx.hubWindow.setProcesses([codex]);
+  const record = ctx.hubWindow.processes().processes.find((entry) => entry.pid === 10);
+  assert.ok(record, "the other program gets a card of its own");
+  assert.equal("chats" in record, false);
+  assert.notEqual(record.source, "mcp");
+});
+
 test("restart restores sanitized sessions and process inventory, reconciles live data, and expires stale snapshots", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "harness-restart-"));
   const stateDir = join(root, "state");

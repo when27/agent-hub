@@ -256,7 +256,10 @@ class Worker {
     if (signal?.aborted) return Promise.reject(cancelledError());
     this.busy = true;
     this.activity = activity ?? null;
-    if (activity) activity.pid = this.pid;
+    if (activity) {
+      activity.pid = this.pid;
+      activity.live?.process?.(this.pid);
+    }
     this.lastUsed = Date.now();
     clearTimeout(this.idleTimer);
     return new Promise((resolve, reject) => {

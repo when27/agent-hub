@@ -1,7 +1,7 @@
 # Looking inside other files
 
-Text tools show nothing useful for an archive, a database or a game file. `inspect_file` (for agents) and
-`agent-hub inspect FILE [ENTRY]` (for you) print what is in one: facts, a list of its content, and notes.
+A text tool shows you nothing useful when you open an archive, a database or a game file. `inspect_file` (for agents)
+and `agent-hub inspect FILE [ENTRY]` (for you) show you what is inside one: facts, a list of its content, and notes.
 
 ```powershell
 agent-hub inspect notes.docx
@@ -12,27 +12,28 @@ agent-hub inspect outer.zip "inner.zip!readme.txt"
 
 | Kind | Files |
 | --- | --- |
-| Archives | ZIP and what is built on it (`.jar`, `.apk`, `.nupkg`, `.vsix`, `.whl`, `.pk3`, `.xpi`, ...), tar, gzip |
+| Archives | ZIP and formats built on it (`.jar`, `.apk`, `.nupkg`, `.vsix`, `.whl`, `.pk3`, `.xpi`, ...), tar, gzip |
 | Documents | Word, Excel and PowerPoint (`.docx`, `.xlsx`, `.pptx`), PDF, Jupyter notebooks |
 | Data | SQLite, CSV and TSV, JSON Lines, INI and similar settings files |
 | Programs | Windows PE, ELF, WebAssembly |
 | Media | PNG, JPEG, GIF, BMP, WebP, ICO, TGA, PSD, WAV, Ogg, FLAC, MP3, MIDI, fonts |
 | Game files | Unreal packages and PAK, Unity bundles, Godot PCK, Valve VPK, Quake PAK, Doom WAD, Bethesda BSA and BA2, DDS textures, binary glTF |
 
-`ENTRY` is a file inside an archive or a table of a database. It is unpacked in memory only, up to a size limit, and shown
-as text or inspected in turn.
+`ENTRY` is a file inside an archive or a table of a database. The hub unpacks it in memory only, up to a size limit,
+and shows it as text or inspects it in turn.
 
-- **It only reads.** No file is written, no program started and no macro or script run.
-- An agent can inspect files in its project folder only. Folders and files that may hold sign-ins or keys are refused, as
-  for the search tools, also inside an archive.
-- Encrypted content is named, not opened. Proprietary formats change: Unreal and Unity files show their header, tables
-  and names, not the objects in them. PDF shows facts such as the version and page count, not the text of its pages.
+- It only reads. It never writes a file, starts a program, or runs a macro or a script.
+- An agent can inspect files in its project folder only. Folders and files that may hold sign-ins or keys are refused,
+  as for the search tools, including inside an archive.
+- Encrypted content is named, not opened. Proprietary formats change: Unreal and Unity files show their header,
+  tables and names, not the objects in them. A PDF shows facts such as the version and page count, not the text of
+  its pages.
 - The tool is on for main chats. Helpers get it when `helperTools` names `inspect_file` or is `"all"`.
-- A [plugin](plugins.md#a-file-format-as-data) can describe further formats without code.
+- A [plugin](plugins.md#a-file-format-as-data) can describe more formats without code.
 
 ## Writing a parser
 
-Parsers for the hub itself live in `src/file-inspect/documents/` and `src/file-inspect/game/` and are listed in
+Parsers for the hub itself live in `src/file-inspect/documents/` and `src/file-inspect/game/`, and are listed in
 `src/file-inspect/index.js`. A parser is a plain object:
 ```js
 export const vpkParser = {
@@ -45,10 +46,10 @@ export const vpkParser = {
 };
 ```
 
-`options` is `{ name, offset, limit }`: the file name without its folder, the first row to list and how many (already
-checked whole numbers; `limit` is at most 200).
+`options` is `{ name, offset, limit }`: the file name without its folder, the first row to list, and how many rows.
+The numbers are already checked to be whole numbers, and `limit` is at most 200.
 
-`inspect` returns a report. It is plain data; the caller cuts, cleans and prints it:
+`inspect` returns a report. It is plain data, and the caller cuts, cleans and prints it:
 
 ```js
 {
@@ -58,13 +59,16 @@ checked whole numbers; `limit` is at most 200).
 }
 ```
 
-`openEntry` returns `{ reader }` for the content of one file in the archive, or throws a `FormatError` that says why it
-cannot be read (missing, encrypted, unknown compression, too large). Unpacked content is at most `MAX_ENTRY_BYTES`.
+`openEntry` returns `{ reader }` for the content of one file in the archive. If the file cannot be read, it throws a
+`FormatError` that says why: the file is missing, encrypted, uses an unknown compression, or is too large. Unpacked
+content is at most `MAX_ENTRY_BYTES`.
 
 Rules:
 
-- `reader` comes from `reader.js`. All access goes through it: no `fs`, no network, no child process, no temporary file.
-- Input is untrusted. Check counts and sizes against `reader.size` before a loop or an allocation, and stop at a limit
-  of your own (`MAX_ENTRIES`) with a note. A damaged file is a `FormatError`, never a `TypeError`, `RangeError` or a hang.
+- `reader` comes from `reader.js`. Every read goes through it: no `fs`, no network, no child process, no temporary
+  file.
+- The input is not trusted. Check counts and sizes against `reader.size` before a loop or an allocation, and stop at
+  a limit of your own (`MAX_ENTRIES`) with a note. A damaged file gives a `FormatError`, never a `TypeError`,
+  `RangeError` or a hang.
 - Never put file content into an error message.
 - `matches` looks at the content first. The extension only decides for formats without a signature.

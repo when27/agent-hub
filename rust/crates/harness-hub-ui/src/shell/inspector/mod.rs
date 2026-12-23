@@ -2,7 +2,7 @@
 
 use super::logic;
 use super::style;
-use crate::state::{Call, Item, Node, NodeKind, NodeStatus};
+use crate::state::{Call, Item, Node, NodeKind, NodeStatus, build_process_node, process_link_ids};
 use crate::theme::Palette;
 use eframe::egui;
 use eframe::egui::{Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke};
@@ -90,7 +90,8 @@ struct NavEntry {
     id: String,
     title: String,
     role: &'static str,
-    model: String,
+    /// The model of a helper, the folder of a chat or the PID of a process.
+    detail: String,
     status_text: String,
     status: NodeStatus,
     running: bool,
@@ -103,7 +104,7 @@ impl NavEntry {
             id: node.id.clone(),
             title: node.title.clone(),
             role: node.role.id(),
-            model: node.model.clone(),
+            detail: nav_detail(node).to_owned(),
             status_text: node.status_text.clone(),
             status: node.status,
             running: node.running,
@@ -115,12 +116,45 @@ impl NavEntry {
         self.id == node.id
             && self.title == node.title
             && self.role == node.role.id()
-            && self.model == node.model
+            && self.detail == nav_detail(node)
             && self.status_text == node.status_text
             && self.status == node.status
             && self.running == node.running
             && self.order == node.order
     }
+}
+
+fn nav_detail(node: &Node) -> &str {
+    match node.kind {
+        NodeKind::Call => &node.model,
+        NodeKind::Session => &node.folder,
+        NodeKind::Process => &node.subtitle,
+    }
+}
+
+/// For a process the chats and helpers it runs, for a chat or helper the process that runs it.
+fn linked_entries(
+    state: &crate::state::HubState,
+    trees: &[crate::state::Tree],
+    selected: &str,
+) -> Vec<NavEntry> {
+    if let Some(process_id) = selected.strip_prefix("process:") {
+        let Some(process) = state.process(process_id) else {
+            return Vec::new();
+        };
+        return process_link_ids(process)
+            .filter_map(|id| find_selected(trees, &id))
+            .map(|(_, node)| NavEntry::from_node(node))
+            .collect();
+    }
+    let runs =
+        |process: &&hub_protocol::ProcessRecord| process_link_ids(process).any(|id| id == selected);
+    state
+        .processes
+        .iter()
+        .filter(runs)
+        .map(|process| NavEntry::from_node(&build_process_node(process, false)))
+        .collect()
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -131,6 +165,8 @@ struct Navigation {
     next: Option<String>,
     /// All helper calls of the selected chat, ordered like `getSessionHelpers`.
     helpers: Vec<NavEntry>,
+    /// The other end of the lines between chats or helpers and their processes.
+    linked: Vec<NavEntry>,
 }
 
 impl Navigation {
@@ -141,6 +177,7 @@ impl Navigation {
     ) -> Self {
         let mut navigation = Self {
             selected: selected.to_owned(),
+            linked: linked_entries(state, trees, selected),
             ..Self::default()
         };
         let Some((tree, node)) = find_selected(trees, selected) else {
@@ -171,14 +208,14 @@ impl Navigation {
         navigation
     }
 
-    /// Whether the cached navigation still describes the same selected node and helpers.
+    /// Whether the cached navigation still describes the same selected node, helpers and processes.
     fn matches(
         &self,
         state: &crate::state::HubState,
         trees: &[crate::state::Tree],
         selected: &str,
     ) -> bool {
-        if self.selected != selected {
+        if self.selected != selected || self.linked != linked_entries(state, trees, selected) {
             return false;
         }
         let Some((tree, node)) = find_selected(trees, selected) else {
@@ -436,14 +473,12 @@ fn contents(
                 scroll = scroll.max_height((ui.available_height() - JUMP_ROW_HEIGHT).max(1.0));
             }
             let output = scroll.show(ui, |ui| {
-                let InspectorState { navigation, .. } = &mut *state;
-                let helpers = if navigation.selected == id {
-                    navigation.helpers.as_slice()
-                } else {
-                    &[]
+                let (helpers, linked) = match state.navigation_for(id) {
+                    Some(navigation) => (&navigation.helpers[..], &navigation.linked[..]),
+                    None => (&[][..], &[][..]),
                 };
                 padded(ui, |ui| {
-                    chat_contents(ui, palette, node, helpers, &mut action)
+                    chat_contents(ui, palette, node, helpers, linked, &mut action)
                 });
                 if jump_to_latest {
                     ui.scroll_to_cursor_animation(
@@ -483,7 +518,13 @@ fn contents(
                 scroll = scroll.max_height((ui.available_height() - JUMP_ROW_HEIGHT).max(1.0));
             }
             let output = scroll.show(ui, |ui| {
-                padded(ui, |ui| helper_contents(ui, palette, call, now_ms, state));
+                let programs = state
+                    .navigation_for(id)
+                    .map(|navigation| navigation.linked.clone())
+                    .unwrap_or_default();
+                padded(ui, |ui| {
+                    helper_contents(ui, palette, call, &programs, now_ms, state, &mut action)
+                });
                 if jump_to_latest {
                     ui.scroll_to_cursor_animation(
                         Some(egui::Align::BOTTOM),
@@ -514,7 +555,15 @@ fn contents(
                 .id_salt(("inspector_scroll", id, state.generation))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    padded(ui, |ui| process_contents(ui, palette, process));
+                    padded(ui, |ui| {
+                        process_contents(ui, palette, process);
+                        let linked = state.navigation_for(id).map_or(&[][..], |nav| &nav.linked);
+                        if !linked.is_empty() {
+                            ui.add_space(10.0);
+                            section_label(ui, palette, "Runs these cards");
+                            links(ui, palette, linked, &mut action);
+                        }
+                    });
                 });
         }
     }
@@ -714,6 +763,7 @@ fn chat_contents(
     palette: &Palette,
     node: &Node,
     helpers: &[NavEntry],
+    programs: &[NavEntry],
     action: &mut InspectorAction,
 ) {
     meta_row(ui, palette, "Harness", dash(&node.subtitle));
@@ -744,17 +794,33 @@ fn chat_contents(
         });
     }
 
+    if !programs.is_empty() {
+        ui.add_space(10.0);
+        let label = if node.status == NodeStatus::Closed {
+            "Ran in this app"
+        } else {
+            "Runs in this program"
+        };
+        section_label(ui, palette, label);
+        links(ui, palette, programs, action);
+    }
+
     ui.add_space(10.0);
     section_label(ui, palette, &format!("Helpers ({})", helpers.len()));
     if helpers.is_empty() {
         boxed_note(ui, palette, "No helper calls yet.");
     } else {
-        for helper in helpers {
-            if helper_link(ui, palette, helper) {
-                action.select = Some(helper.id.clone());
-            }
-            ui.add_space(4.0);
+        links(ui, palette, helpers, action);
+    }
+}
+
+/// One button per card; a click opens that card.
+fn links(ui: &mut egui::Ui, palette: &Palette, entries: &[NavEntry], action: &mut InspectorAction) {
+    for entry in entries {
+        if helper_link(ui, palette, entry) {
+            action.select = Some(entry.id.clone());
         }
+        ui.add_space(4.0);
     }
 }
 
@@ -824,14 +890,14 @@ fn helper_link(ui: &mut egui::Ui, palette: &Palette, entry: &NavEntry) -> bool {
                             .selectable(false),
                         );
                         let role_label = crate::state::role_label(entry.role);
-                        let role_model = if entry.model.is_empty() {
+                        let role_detail = if entry.detail.is_empty() {
                             format!("«{role_label}»")
                         } else {
-                            format!("«{role_label}» · {}", entry.model)
+                            format!("«{role_label}» · {}", entry.detail)
                         };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(role_model)
+                                RichText::new(role_detail)
                                     .size(10.5)
                                     .color(style::role_color(palette, entry.role)),
                             )
@@ -859,8 +925,10 @@ fn helper_contents(
     ui: &mut egui::Ui,
     palette: &Palette,
     call: &Call,
+    programs: &[NavEntry],
     now_ms: f64,
     state: &mut InspectorState,
+    action: &mut InspectorAction,
 ) {
     let role = logic::call_role(call);
     let status = logic::call_status_label(call);
@@ -902,6 +970,12 @@ fn helper_contents(
         ui.ctx().request_repaint_after(ELAPSED_TICK);
     }
     ui.add_space(10.0);
+
+    if !programs.is_empty() {
+        section_label(ui, palette, "Runs in this program");
+        links(ui, palette, programs, action);
+        ui.add_space(6.0);
+    }
 
     if !call.info.prompt.is_empty() {
         copy_section_head(

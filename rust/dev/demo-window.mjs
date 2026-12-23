@@ -33,7 +33,10 @@ if (!existsSync(binary)) {
 const pageDir = join(rustDir, "..", "src", "harness-hub", "page");
 const stateDir = mkdtempSync(join(tmpdir(), "hub-demo-window-"));
 saveSettings(stateDir, { theme: values.theme });
-const hubWindow = createWindowServer({ pageDir, stateDir, version: "demo", isAlive: () => true, onBounds: (bounds) => console.log("bounds", bounds) });
+// Made-up programs: the Claude app runs one chat in a program of its own, and the program of its other chat has ended.
+const pids = { app: 5120, chat: 5204, endedChat: 5310, codex: 6040, helper: 7001 };
+const ended = new Set();
+const hubWindow = createWindowServer({ pageDir, stateDir, version: "demo", isAlive: (pid) => !ended.has(pid), onBounds: (bounds) => console.log("bounds", bounds) });
 const { port } = await hubWindow.listen();
 const base = `http://127.0.0.1:${port}`;
 
@@ -53,11 +56,12 @@ async function post(path, body) {
     if (!isClosing) throw err;
   }
 }
-const feed = (calls) => post("/feed", { hub: "demo", pid: process.pid, calls });
+const feed = (calls) => post("/feed", { hub: "demo", pid: pids.chat, calls });
 
-const origin = { harness: "claude", id: "demo-chat", pid: process.pid };
+const origin = { harness: "claude", id: "demo-chat", pid: pids.chat };
 await post("/session", { session: { ...origin, event: "prompt", folder: "C:/work/demo", model: "opus", effort: "high", prompt: "Build the demo" } });
-await post("/session", { session: { harness: "codex", id: "demo-two", pid: process.pid, event: "prompt", folder: "C:/work/other", prompt: "Review it" } });
+await post("/session", { session: { harness: "codex", id: "demo-two", pid: pids.codex, event: "prompt", folder: "C:/work/other", prompt: "Review it" } });
+await post("/session", { session: { harness: "claude", id: "demo-old", pid: pids.endedChat, event: "prompt", folder: "C:/work/old", prompt: "Finished earlier" } });
 
 const roles = ["implementor", "reader", "auditor", "planner"];
 const count = Math.max(1, Number(values.helpers) || 12);
@@ -65,11 +69,24 @@ await feed(Array.from({ length: count }, (_, i) => ({
   id: `job-${i}`, reset: true, doing: "Reading files",
   info: {
     caller: "claude", agent: "deepseek", title: `Helper ${i + 1}`, role: roles[i % roles.length], readOnly: i % 2 === 1, folder: "C:/work/demo",
-    model: "demo-model", effort: "max", started: Date.now() - i * 4000, origin, prompt: `Work on part ${i + 1}.`,
+    model: "demo-model", effort: "max", started: Date.now() - i * 4000, origin, ...(i === 0 ? { pid: pids.helper } : {}), prompt: `Work on part ${i + 1}.`,
     ...(i % 5 === 4 ? { parent: `job-${i - 1}` } : {}),
   },
   items: [{ key: "t0", kind: "text", text: "Starting. " }, { key: "x0", kind: "tool", text: "read src/app.js", state: "running" }],
 })));
+
+const program = (pid, parents, name, path, window = false) => ({ pid, parents, name, path, window });
+const app = program(pids.app, [1], "Claude", "C:\\Program Files\\WindowsApps\\Claude_1.0_x64__demo\\app\\Claude.exe", true);
+const claudeCode = (pid) => program(pid, [pids.app, 1], "claude", "C:\\claude-code\\claude.exe");
+const others = [
+  program(pids.codex, [1], "codex", "C:\\codex\\codex.exe"),
+  program(pids.helper, [pids.chat, pids.app, 1], "dsh", "C:\\dsh\\dsh.exe"),
+  program(8100, [1], "Cursor", "C:\\Cursor\\Cursor.exe", true),
+];
+hubWindow.setProcesses([app, claudeCode(pids.chat), claudeCode(pids.endedChat), ...others]);
+ended.add(pids.endedChat);
+hubWindow.check();
+hubWindow.setProcesses([app, claudeCode(pids.chat), ...others]);
 
 const startedAt = performance.now();
 const child = spawn(binary, [], {

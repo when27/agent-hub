@@ -270,7 +270,8 @@ export async function discoverSelectableModels(config, { listModelsFn = listMode
       continue;
     }
     options.push(...built);
-    agents.push({ agent: name, title, source, fallback, count: built.length });
+    const note = typeof catalog.note === "string" && catalog.note ? { note: catalog.note } : {};
+    agents.push({ agent: name, title, source, fallback, count: built.length, ...note });
   }
   return {
     generatedAt: now(),

@@ -178,3 +178,12 @@ test("snapshot persistence replaces live activity descriptions with generic stat
   assert.equal(JSON.stringify(snapshot).includes("/example"), false);
   assert.equal(JSON.stringify(snapshot).includes("ls "), false);
 });
+
+test("snapshot persistence drops the chats and calls that link a live process record", () => {
+  const snapshot = buildSnapshot({
+    processes: [processRecord({ source: "mcp", chats: ["claude:s1"], calls: ["c1"] })],
+    now: 1000,
+  });
+  assert.equal("chats" in snapshot.processes[0], false);
+  assert.equal("calls" in snapshot.processes[0], false);
+});

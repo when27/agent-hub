@@ -1,7 +1,7 @@
 # Plugins
 
-A plugin is a folder of yours that adds skills, roles, file formats and presets to Agent Hub. It holds text and JSON only:
-**nothing in it is ever run**. A program does not belong in a plugin; connect one through
+A plugin is a folder of yours that adds skills, roles, file formats and presets to Agent Hub. It holds text and JSON
+only: **nothing in it is ever run**. A program does not belong in a plugin. Connect one through
 [connections](automation.md#connections) or as an MCP server of the agent itself.
 
 ```powershell
@@ -13,14 +13,17 @@ agent-hub plugins show example-plugin
 agent-hub plugins disable example-plugin
 ```
 
-`add` copies the folder to `local/plugins/` in the hub's folder. After changing your own copy, run
-`plugins add FOLDER --replace --enable`. Restart the agent apps afterwards, because they read tools and roles at the start.
+`add` copies the folder to `local/plugins/` in the hub's folder. After you change your own copy, run
+`plugins add FOLDER --replace --enable`. Restart the agent apps afterwards, because they read tools and roles at the
+start.
 
-**Read a plugin of someone else before you enable it.** It cannot run anything, but its skills and roles are instructions
-that your agents follow. `plugins show` prints them. The hub remembers the exact content you enabled: when a file in
-`local/plugins/` changes, the plugin adds nothing until you enable it again.
+**Read a plugin of someone else before you enable it.** It cannot run anything, but its skills and roles are
+instructions that your agents follow. `plugins show` prints them. The hub remembers the exact content you enabled:
+when a file in `local/plugins/` changes, the plugin adds nothing until you enable it again.
 
 ## plugin.json
+
+Here is a small example of the file:
 
 ```json
 {
@@ -45,8 +48,8 @@ that your agents follow. `plugins show` prints them. The hub remembers the exact
 | `presets` | `presets/NAME.json`, a [portable preset](pipeline.md) | As `template:my-game:cheap` for `presets import`, and on the Presets & Pipeline page |
 
 A plugin cannot replace anything of the hub, give an agent more access, or change settings. Limits: 200 files, 2 MB,
-folders four deep, no links, 20 entries per part. Panels, the work queue, triggers and remotes take the six built-in roles
-only.
+folders four deep, no links, 20 entries per part. Panels, the work queue, triggers and remotes take the six built-in
+roles only.
 
 ## A file format as data
 
@@ -80,12 +83,13 @@ only.
 
 | Type | Reads |
 | --- | --- |
-| `u8` … `u64`, `i8` … `i64`, `f32`, `f64` | A number. `format`: `hex`, `size` or `time`; `values` gives numbers a name |
-| `text`, `cstring` | Text with a `length`, or up to a zero byte. `encoding`: `utf8`, `latin1` or `utf16le` |
+| `u8` … `u64`, `i8` … `i64`, `f32`, `f64` | A number. `format` can be `hex`, `size` or `time`, and `values` gives numbers a name |
+| `text`, `cstring` | Text with a `length`, or text up to a zero byte. `encoding` can be `utf8`, `latin1` or `utf16le` |
 | `bytes` | Up to 64 bytes, shown as hexadecimal |
 | `skip`, `seek` | Moves on by `length` bytes, or to `offset` |
-| `list` | `count` times the inner `fields`, one line each in the form of `row`. Up to three lists inside each other |
+| `list` | The inner `fields`, repeated `count` times, one line each in the form of `row`. Up to three lists inside each other |
 
-`length`, `offset` and `count` are numbers or the name of an earlier number field. `"when": { "field": "Version", "is": 2 }`
-(or `atLeast`) reads a field only then. `hidden` reads without showing. A file that does not fit the description gives a
-clear error, and size limits keep a wrong description from running for ever.
+`length`, `offset` and `count` are numbers or the name of an earlier number field.
+`"when": { "field": "Version", "is": 2 }` (or `atLeast`) reads a field only then. `hidden` reads a field without
+showing it. A file that does not fit the description gives a clear error, and size limits keep a wrong description
+from running forever.

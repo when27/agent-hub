@@ -160,6 +160,34 @@ test("a call sends one reset snapshot, then deltas, and the end record at once",
   await flushLiveFeed(200);
 });
 
+test("the program of a call reaches the window with the first snapshot or as a small change later", async (t) => {
+  const stateDir = stateFolder(t);
+  const hubWindow = await fakeWindow(t);
+  writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
+  const early = openLiveCall(CONFIG, info({ callId: "early" }), optionsFor(stateDir));
+  const late = openLiveCall(CONFIG, info({ callId: "late" }), optionsFor(stateDir));
+  early.process(4200);
+  await waitUntil(() => hubWindow.requests.length >= 1, "the snapshots");
+  const first = Object.fromEntries(hubWindow.requests[0].body.calls.map((call) => [call.id, call.info.pid]));
+  assert.deepEqual(first, { early: 4200, late: undefined });
+
+  for (const wrong of [undefined, 0, -1, 1.5, "4300"]) late.process(wrong);
+  late.process(4300);
+  await waitUntil(() => hubWindow.requests.length >= 2, "the change");
+  const changes = hubWindow.requests[1].body.calls;
+  assert.equal(changes.length, 1);
+  assert.deepEqual([changes[0].id, changes[0].reset, changes[0].info.pid, changes[0].info.agent], ["late", undefined, 4300, "codex"]);
+
+  late.process(4300);
+  late.end({ status: "done", at: 456 });
+  late.process(4400);
+  early.end({ status: "done", at: 456 });
+  await flushLiveFeed(1000);
+  const rest = hubWindow.requests.slice(2).flatMap((entry) => entry.body.calls);
+  assert.ok(rest.length >= 2);
+  assert.equal(rest.some((call) => call.info), false, "the same pid again, or one after the end, sends nothing");
+});
+
 test("updates are batched into one request", async (t) => {
   const stateDir = stateFolder(t);
   const hubWindow = await fakeWindow(t);

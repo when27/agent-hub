@@ -309,7 +309,7 @@ test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and loc
   assert.throws(() => readBillboardNotes(runDir), /opus/);
 
   // Once opus submits its own blind note, all 4 lock and unlock for reconciliation.
-  submitBillboardNote(runDir, { slot: "opus", model: "Opus 5.5 (xhigh)", summary: "Clean", findings: [] });
+  submitBillboardNote(runDir, { slot: "opus", model: "Opus (xhigh)", summary: "Clean", findings: [] });
   const unlocked = readBillboardNotes(runDir);
   assert.ok(unlocked.notes.glm && unlocked.notes.qwen && unlocked.notes.neon && unlocked.notes.opus);
 });

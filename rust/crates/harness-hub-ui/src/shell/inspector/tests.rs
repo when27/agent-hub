@@ -1380,6 +1380,108 @@ fn inspector_shows_full_text_without_preview_buttons() {
 }
 
 #[test]
+fn process_and_chat_link_to_each_other_in_the_inspector() {
+    let process = |chats: &[&str]| StreamMessage::Processes {
+        state: hub_protocol::ProcessState::Ready,
+        processes: vec![hub_protocol::ProcessRecord {
+            id: "pid:4200".to_owned(),
+            pid: Some(4200),
+            harness: "claude".to_owned(),
+            name: "claude.exe".to_owned(),
+            source: hub_protocol::ProcessSource::Mcp,
+            status: hub_protocol::ProcessStatus::Working,
+            description: "Working".to_owned(),
+            last_seen_at: None,
+            chats: chats.iter().map(|key| (*key).to_owned()).collect(),
+            calls: vec!["c1".to_owned()],
+        }],
+    };
+    let mut state = filter_state();
+    let _ = state.apply(process(&["s1", "gone"]), 1000.0);
+    let trees = state.visible().visible_trees(ShowMode::All, 1000.0);
+    let linked = |id: &str| -> Vec<(String, String)> {
+        Navigation::from_trees(state.visible(), &trees, id)
+            .linked
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.detail.clone()))
+            .collect()
+    };
+    let program = vec![("process:pid:4200".to_owned(), "PID 4200".to_owned())];
+    assert_eq!(linked("session:s1"), program);
+    assert_eq!(linked("call:c1"), program);
+    let cards: Vec<String> = linked("process:pid:4200")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(cards, ["session:s1", "call:c1"]);
+
+    let node = &trees[0].nodes[0];
+    let mut ui_state = InspectorState::default();
+    ui_state.set_navigation(state.visible(), &trees, "session:s1");
+    let texts = render(1000.0, 1400.0, |ui| {
+        let target = InspectorTarget::Chat {
+            id: "session:s1",
+            node,
+        };
+        let _ = panel(ui, &crate::theme::LIGHT, target, 10_000.0, &mut ui_state);
+    });
+    assert_has(&texts, "RUNS IN THIS PROGRAM");
+    assert_has(&texts, "«AI Process» · PID 4200");
+
+    let record = state.visible().processes[0].clone();
+    ui_state.set_navigation(state.visible(), &trees, "process:pid:4200");
+    let texts = render(1000.0, 1400.0, |ui| {
+        let target = InspectorTarget::Process {
+            id: "process:pid:4200",
+            process: &record,
+        };
+        let _ = panel(ui, &crate::theme::LIGHT, target, 10_000.0, &mut ui_state);
+    });
+    assert_has(&texts, "RUNS THESE CARDS");
+    assert_has(&texts, "The Architect");
+
+    // A process that stops running the chat takes its link away.
+    let _ = state.apply(process(&[]), 1000.0);
+    ui_state.set_navigation(state.visible(), &trees, "session:s1");
+    assert!(ui_state.navigation.linked.is_empty());
+}
+
+#[test]
+fn helper_inspector_names_the_program_that_runs_it() {
+    let process = StreamMessage::Processes {
+        state: hub_protocol::ProcessState::Ready,
+        processes: vec![hub_protocol::ProcessRecord {
+            id: "pid:4200".to_owned(),
+            pid: Some(4200),
+            harness: "claude".to_owned(),
+            name: "claude.exe".to_owned(),
+            source: hub_protocol::ProcessSource::Mcp,
+            status: hub_protocol::ProcessStatus::Working,
+            description: "Working".to_owned(),
+            last_seen_at: None,
+            chats: vec![],
+            calls: vec!["c1".to_owned()],
+        }],
+    };
+    let mut state = filter_state();
+    let _ = state.apply(process, 1000.0);
+    let trees = state.visible().visible_trees(ShowMode::All, 1000.0);
+    let call = state.visible().call("c1").cloned().expect("helper");
+    let mut ui_state = InspectorState::default();
+    ui_state.set_navigation(state.visible(), &trees, "call:c1");
+    let texts = render(1000.0, 1400.0, |ui| {
+        let target = InspectorTarget::Helper {
+            id: "call:c1",
+            call: &call,
+        };
+        let _ = panel(ui, &crate::theme::LIGHT, target, 10_000.0, &mut ui_state);
+    });
+    assert_has(&texts, "RUNS IN THIS PROGRAM");
+    assert_has(&texts, "Claude Code");
+    assert_has(&texts, "«AI Process» · PID 4200");
+}
+
+#[test]
 fn process_inspector_has_no_call_navigation_and_cannot_copy_markdown() {
     let process = hub_protocol::ProcessRecord {
         id: "mcp:4200".to_owned(),
@@ -1390,6 +1492,8 @@ fn process_inspector_has_no_call_navigation_and_cannot_copy_markdown() {
         status: hub_protocol::ProcessStatus::Working,
         description: "Building the canvas UI".to_owned(),
         last_seen_at: Some(1_700_000_000_000.0),
+        chats: vec![],
+        calls: vec![],
     };
     let state = base_state(vec![
         session_message("s1", "Claude Code", Some("Please fix the bug"), 2.0),

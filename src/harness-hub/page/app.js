@@ -486,7 +486,7 @@ function renderPresetsIfNeeded(force = false) {
     state.models.error,
     state.models.workers.map((m) => [m?.key, m?.efforts]),
     state.models.auditors.map((m) => [m?.key, m?.efforts]),
-    state.models.agents.map((a) => [a?.agent, a?.source, a?.error ?? "", a?.fallback === true]),
+    state.models.agents.map((a) => [a?.agent, a?.source, a?.error ?? "", a?.fallback === true, a?.note ?? ""]),
   ]);
   if (!force && sig === drawnPresets) return;
   if (!force && isSelectFocusedIn(dom.presetsRoot)) {

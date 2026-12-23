@@ -77,6 +77,7 @@ export function normalizeInfo(info) {
   if (typeof info.started === "number" && Number.isFinite(info.started)) out.started = info.started;
   if (typeof info.resumed === "boolean") out.resumed = info.resumed;
   if (ROLES.includes(info.role)) out.role = info.role;
+  if (Number.isSafeInteger(info.pid) && info.pid > 0) out.pid = info.pid;
   const origin = normalizeOrigin(info.origin);
   if (origin) out.origin = origin;
   return out;

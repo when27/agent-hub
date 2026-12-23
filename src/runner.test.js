@@ -1027,6 +1027,29 @@ test("a blind call runs, and the window sees neither its prompt, its steps nor i
   assert.doesNotMatch(JSON.stringify(records), /EVENTS|npm test/);
 });
 
+test("a blind call still tells the window which program runs it", async (t) => {
+  const hubWindow = await liveWindow(t);
+  const activity = {};
+  const cfg = {
+    ...config(),
+    agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.1-flash-lite" } },
+    harnessHub: { enabled: true },
+  };
+  const reader = {
+    async run() {
+      activity.live.process(4321);
+      return { id: "gem-1", text: "blind ok" };
+    },
+  };
+  const answer = await askAgent(cfg, "gemini", { prompt: "Review this plan", cwd: work, blind: true, reader, activity });
+  assert.equal(answer, "blind ok");
+  await flushLiveFeed(1000);
+  const records = hubWindow.requests.flatMap((entry) => entry.body.calls ?? []);
+  const program = records.find((record) => record.info?.pid);
+  assert.ok(program, "the window learned the pid of the program");
+  assert.equal(program.info.pid, 4321);
+});
+
 test("a blind call also runs with the window turned off", async () => {
   const off = { ...liveConfig(), harnessHub: { enabled: false } };
   const answer = JSON.parse(await askAgent(off, "fake", { prompt: "q", cwd: work, readOnly: true, blind: true }));

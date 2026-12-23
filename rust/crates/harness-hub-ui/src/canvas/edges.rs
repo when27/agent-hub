@@ -1,7 +1,7 @@
-//! Edge drawing: finished edges first, then the animated dashed running edges on top.
+//! Edge drawing: the dotted lines to processes first, then finished edges, then the animated running edges on top.
 
 use crate::canvas::paint::world_to_screen;
-use crate::layout::{Edge, PathSegment, Transform, arrow_points, rounded_segments};
+use crate::layout::{Edge, EdgeKind, PathSegment, Transform, arrow_points, rounded_segments};
 use crate::theme::Palette;
 use eframe::egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
 
@@ -124,13 +124,51 @@ fn draw_arrow(
     painter.line_segment([t, b], stroke);
 }
 
+/// Width, dash and gap on screen of a line to a process. Zoomed out it stays as thick as at 100%, or it would vanish
+/// among the dots of the background. The page draws `stroke-dasharray: 2 5` with round caps, which make a dash longer
+/// by the width of the line and the gap shorter.
+pub(super) fn link_stroke(scale: f32, is_selected: bool) -> (f32, f32, f32) {
+    let width = if is_selected { 2.25 } else { 1.5 };
+    let zoom = scale.max(1.0);
+    (width * zoom, (2.0 + width) * zoom, (5.0 - width) * zoom)
+}
+
+/// The lines from chats and helpers to the processes that run them. Those of the selected card stand out.
+fn draw_links(
+    painter: &Painter,
+    view_rect: Rect,
+    view_min: Pos2,
+    transform: Transform,
+    edges: &[Edge],
+    selected: Option<&str>,
+    palette: &Palette,
+) {
+    let scale = transform.scale as f32;
+    for edge in edges.iter().filter(|edge| edge.kind == EdgeKind::Link) {
+        let is_selected = selected.is_some_and(|id| id == edge.parent_id || id == edge.child_id);
+        let (width, dash, gap) = link_stroke(scale, is_selected);
+        let opacity = if is_selected { 1.0 } else { 0.7 };
+        let stroke = Stroke::new(width, palette.role_process.gamma_multiply(opacity));
+        if !edge_visible(edge, view_min, transform, view_rect, stroke.width) {
+            continue;
+        }
+        let polyline = polyline_for_edge(edge, view_min, transform);
+        if polyline.len() < 2 {
+            continue;
+        }
+        painter.extend(Shape::dashed_line(&polyline, stroke, dash, gap));
+    }
+}
+
 /// Draw all edges and report whether a running edge was visible (so the window keeps animating).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_edges(
     painter: &Painter,
     view_rect: Rect,
     view_min: Pos2,
     transform: Transform,
     edges: &[Edge],
+    selected: Option<&str>,
     palette: &Palette,
     now_ms: f64,
 ) -> bool {
@@ -139,10 +177,13 @@ pub fn draw_edges(
     } else {
         return false;
     };
+    draw_links(
+        painter, view_rect, view_min, transform, edges, selected, palette,
+    );
     let mut drew_running = false;
     for running_pass in [false, true] {
         for edge in edges {
-            if edge.running != running_pass {
+            if edge.running != running_pass || edge.kind == EdgeKind::Link {
                 continue;
             }
             let width = if edge.running { 1.75 } else { 1.5 } * scale;

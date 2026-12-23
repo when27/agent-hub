@@ -162,11 +162,13 @@ function buildDeltas(feed) {
     } else if (pending.reset) {
       record.reset = true;
       if (pending.info) record.info = pending.info;
+    } else if (pending.info) {
+      record.info = pending.info;
     }
     if (pending.doingSet) record.doing = pending.doing;
     if (pending.items.length) record.items = pending.items;
     if (pending.endSet) record.end = call.end;
-    if (record.reset || record.items || record.doing !== undefined || record.end) {
+    if (record.reset || record.info || record.items || record.doing !== undefined || record.end) {
       records.push(record);
       sent.push(call);
     }
@@ -469,7 +471,7 @@ function evictCalls(feed, keepId) {
 }
 
 export function openLiveCall(config, info = {}, options = {}) {
-  const noop = { event() {}, item() {}, doing() {}, end() {} };
+  const noop = { event() {}, item() {}, doing() {}, process() {}, end() {} };
   try {
     if (process.env.AGENT_HUB_WINDOW === "0") return noop;
     if (config === undefined || config === null) return noop;
@@ -524,6 +526,16 @@ export function openLiveCall(config, info = {}, options = {}) {
         try {
           if (call.ended) return;
           setDoing(call, clip(redact(String(text ?? ""))));
+        } catch { /* the window must never break a call */ }
+      },
+      /** The program that does this call, so that the window can join the call with its process card. */
+      process(pid) {
+        try {
+          if (call.ended || call.info.pid === pid || !normalizeInfo({ pid })?.pid) return;
+          call.info = { ...call.info, pid };
+          call.pending.info = call.info;
+          call.dirty = true;
+          wake(call.feed, false);
         } catch { /* the window must never break a call */ }
       },
       end(end) {

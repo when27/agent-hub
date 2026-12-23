@@ -167,6 +167,14 @@ pub struct Node {
     pub last_seen_at: Option<f64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub refreshing: bool,
+    /// Set by `link_processes`: on a chat the PID of the program it runs in, on a process card the ids of the
+    /// chats and helpers it runs and the line that says so.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub program: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link_text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process: Option<ProcessRecord>,
 }
@@ -463,6 +471,7 @@ impl HubState {
     ) -> Vec<Tree> {
         let mut trees = self.visible_trees(show, now_ms);
         trees.push(self.process_lane());
+        link_processes(&mut trees);
         filter_trees_by_source(trees, sources)
     }
 
@@ -1403,6 +1412,9 @@ pub fn build_process_node(process: &ProcessRecord, refreshing: bool) -> Node {
         pid: process.pid,
         last_seen_at: process.last_seen_at,
         refreshing,
+        program: String::new(),
+        links: vec![],
+        link_text: String::new(),
         process: Some(process.clone()),
     }
 }
@@ -1445,6 +1457,94 @@ pub fn build_process_lane(processes: &[ProcessRecord], state: ProcessState) -> T
         refreshing,
         filtered: false,
         message: processes_state_message(lane_state, list.len()).to_owned(),
+    }
+}
+
+/// `processLinkIds`: the canvas nodes that a process record names, whether they are on the canvas or not.
+pub fn process_link_ids(process: &ProcessRecord) -> impl Iterator<Item = String> + '_ {
+    let chats = process.chats.iter().map(|key| format!("session:{key}"));
+    let calls = process.calls.iter().map(|id| format!("call:{id}"));
+    chats.chain(calls)
+}
+
+/// `processLinkText`: what a process card says about the chats and helpers it is joined with.
+fn process_link_text(nodes: &[&Node]) -> String {
+    if let Some(helper) = nodes.iter().find(|node| node.kind == NodeKind::Call) {
+        return format!("Runs {}", helper.title);
+    }
+    let open: Vec<&&Node> = nodes
+        .iter()
+        .filter(|node| node.status != NodeStatus::Closed)
+        .collect();
+    match (open.as_slice(), nodes.len()) {
+        ([chat], _) => format!("Runs {}", chat.title),
+        ([_, ..], _) => format!("Runs {} chats", open.len()),
+        ([], 0) => String::new(),
+        ([], 1) => "Ran 1 closed chat".to_owned(),
+        ([], count) => format!("Ran {count} closed chats"),
+    }
+}
+
+/// `linkProcesses`: join every process card with the chats and helpers it runs. The card says what it runs, the chat
+/// names the PID of that card, and linked cards come first, in the order of their chats.
+pub fn link_processes(trees: &mut [Tree]) {
+    let is_lane = |tree: &Tree| tree.lane.as_deref() == Some(PROCESS_LANE);
+    let mut shown: HashMap<&str, (usize, &Node)> = HashMap::new();
+    let nodes = trees.iter().filter(|tree| !is_lane(tree));
+    for (place, node) in nodes.flat_map(|tree| &tree.nodes).enumerate() {
+        shown.insert(&node.id, (place, node));
+    }
+    let Some(lane) = trees.iter().find(|tree| is_lane(tree)) else {
+        return;
+    };
+
+    let mut programs: HashMap<String, Option<String>> = HashMap::new();
+    let mut cards: Vec<(usize, Node)> = Vec::with_capacity(lane.nodes.len());
+    for card in &lane.nodes {
+        let mut links = Vec::new();
+        let mut linked = Vec::new();
+        let mut first = usize::MAX;
+        for id in card.process.iter().flat_map(process_link_ids) {
+            let Some(&(place, node)) = shown.get(id.as_str()) else {
+                continue;
+            };
+            first = first.min(place);
+            linked.push(node);
+            programs
+                .entry(id.clone())
+                .or_insert_with(|| card.pid.map(|_| card.subtitle.clone()));
+            links.push(id);
+        }
+        let link_text = process_link_text(&linked);
+        cards.push((
+            first,
+            Node {
+                links,
+                link_text,
+                ..card.clone()
+            },
+        ));
+    }
+    cards.sort_by_key(|(first, _)| *first);
+
+    for tree in trees {
+        if is_lane(tree) {
+            tree.nodes = cards.drain(..).map(|(_, card)| card).collect();
+            continue;
+        }
+        for node in &mut tree.nodes {
+            let Some(program) = programs
+                .get(&node.id)
+                .filter(|_| node.kind == NodeKind::Session)
+            else {
+                continue;
+            };
+            if node.status == NodeStatus::Closed {
+                node.doing = "Chat closed · app still open".to_owned();
+            } else {
+                node.program = program.clone().unwrap_or_default();
+            }
+        }
     }
 }
 
@@ -1751,7 +1851,7 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
     } else {
         match status {
             NodeStatus::Working => "Working on prompt".to_string(),
-            NodeStatus::Closed => "Process closed".to_string(),
+            NodeStatus::Closed => "Chat closed".to_string(),
             _ => "Waiting for prompt".to_string(),
         }
     };
@@ -1819,6 +1919,9 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
         pid: None,
         last_seen_at: None,
         refreshing: false,
+        program: String::new(),
+        links: vec![],
+        link_text: String::new(),
         process: None,
     }
 }
@@ -1885,6 +1988,9 @@ fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> No
         pid: None,
         last_seen_at: None,
         refreshing: false,
+        program: String::new(),
+        links: vec![],
+        link_text: String::new(),
         process: None,
     }
 }

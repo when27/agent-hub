@@ -1,11 +1,12 @@
 # Pipeline and operation presets
 
-Operation Presets choose the orchestration scale and roster for a task. They are not thinking effort: `effort` still
-sets the reasoning effort of each model call, while the preset only selects who works, the worker capacity and how
-reviews are gathered. Worker counts are capacity ("up to N workers as needed"), not required headcount. No preset
-is set by default. The user chooses `low`, `medium`, `high`, or leaves the preset
-unset. The choice is saved as `preset` in `local/harness-hub.json` (`null` while unset; see
-[configuration](configuration.md#harness-hub-settings)).
+A preset decides who helps with your work: which agents write code, which one looks things up, and who checks the result.
+Pick `low` for small tasks, `medium` for everyday features and `high` when you want a whole team with several reviewers.
+Until you pick one, nothing is set and your agent works as usual.
+
+A preset doesn't change how hard a model thinks; that's still `effort`. The number of workers is a maximum, not a target:
+"up to 6" means your agent takes as many as the task can use. Your choice is saved as `preset` in
+`local/harness-hub.json` (`null` while unset; see [configuration](configuration.md#harness-hub-settings)).
 
 - [Operation presets](#operation-presets)
 - [What the agent is told](#what-the-agent-is-told)
@@ -25,110 +26,113 @@ unset. The choice is saved as `preset` in `local/harness-hub.json` (`null` while
 
 | Preset | Roster |
 | --- | --- |
-| `low` | 1 Architect (the user's active harness), up to 2 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), then a read-only Debloater; optional Test Writer |
-| `medium` | 1 Architect (the user's active harness), up to 6 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), then a read-only Debloater; optional Test Writer |
-| `high` | Single-branch, multi-model DevOps pipeline with up to 6 workers as needed, a blind billboard, an Opus judge, a debloat step before the push and an optional Test Writer, described below |
+| `low` | 1 Architect (your active harness), up to 2 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), then a read-only Debloater, with an optional Test Writer |
+| `medium` | 1 Architect (your active harness), up to 6 Alibaba DeepSeek implementor workers as needed, 1 reader (Gemini / Helium), 1 auditor (GPT-6.3 Astra), then a read-only Debloater, with an optional Test Writer |
+| `high` | A single-branch, multi-model DevOps pipeline with up to 6 workers as needed, a blind billboard, an Opus judge, a debloat step before the push and an optional Test Writer, all described below |
 
-No preset is chosen until the user picks one. Leaving `preset` unset keeps the ordinary manual workflow without a
-preset roster. A preset only records the orchestration scale: the architect is still the user's active harness, and it
-starts the readers, workers and auditors the preset describes.
+The architect is always the agent you're chatting with. It starts the readers, workers and auditors that the preset
+describes. Without a preset, you tell your agent yourself which helpers to use.
 
-- **Low** is for small, focused tasks: one architect, up to two Alibaba DeepSeek implementor workers as needed, one
+- Low is for small, focused tasks: one architect, up to two Alibaba DeepSeek implementor workers as needed, one
   read-only Gemini / Helium reader and one GPT-6.3 Astra auditor.
-- **Medium** is for standard feature work: the same architect, reader and auditor, with capacity for up to six
-  Alibaba DeepSeek implementor workers divided by area as needed.
-- **High** runs the single-branch, multi-model DevOps pipeline below. It avoids `git worktree` overhead: all workers
-  edit one branch, and non-overlapping folder locks keep them apart.
+- Medium is for standard feature work: the same architect, reader and auditor, with capacity for up to six Alibaba
+  DeepSeek implementor workers divided by area as needed.
+- High runs the single-branch, multi-model DevOps pipeline below. It avoids `git worktree` overhead: all workers edit
+  one branch, and non-overlapping folder locks keep them apart.
 
-In every preset the **Debloater** comes last: once the auditor's (in High the final judge's) blocking and major
-findings are fixed, it looks for dead code, duplication and repeated work in the change. It reports; the architect
-applies what is worth it and runs the tests again.
+In every preset the Debloater comes last. Once the auditor's blocking and major findings are fixed (in High, the
+final judge's), it looks for dead code, duplication and repeated work in the change. It reports. The architect applies
+what is worth it and runs the tests again.
 
 ## What the agent is told
 
-While a preset is selected, every chat gets it as an instruction: at the start, after compaction and with each prompt.
-Selecting a preset is your permission to call its helpers, so the agent does not ask again. What you say in a chat wins,
-for example "no helpers this time".
+While a preset is selected, every chat gets it as an instruction: at the start, after compaction and with each
+prompt. Selecting a preset is your permission to call its helpers, so the agent does not ask again. What you say in a
+chat wins, for example "no helpers this time".
 
 For Low and Medium the instruction gives this order, with the exact call for each role:
 
 1. Give independent parts with separate files to workers, and do small or connected parts itself.
-2. After changing code, run the **auditor**, fix its blocking and major findings, add missing tests and run the tests.
-3. Run the **debloater**, apply what is worth it and test again.
+2. After changing code, run the auditor, fix its blocking and major findings, add missing tests and run the tests.
+3. Run the debloater, apply what is worth it and test again.
 
-A step may be left out for questions, documentation and an edit of a few lines, or when you say so, and the agent has to
-name it in its answer. A role that you saved for the agent you are chatting with cannot be called through the hub, so
-the agent is told to do that step itself in a separate pass.
+A step may be left out for questions, documentation and an edit of a few lines, or when you say so. The agent has to
+name the step it left out in its answer. A role that you saved for the agent you are chatting with cannot be called
+through the hub, so the agent is told to do that step itself in a separate pass.
 
-The auditor and the debloater need no access to Git: when a call passes `role: "auditor"` or `"debloater"`, the hub adds
-the changes of `cwd` to the prompt, new files included. It compares with the last commit, or, when it knows the chat, with
-the commit from before the work began, so commits made meanwhile are reviewed too. Up to 150,000 characters are added,
-code first; the names of files that did not fit, and of lock files, are listed. Blind reviews get the diff of their run instead.
+The auditor and the debloater need no access to Git. When a call passes `role: "auditor"` or `"debloater"`, the hub
+adds the changes of `cwd` to the prompt, new files included. It compares with the last commit. When it knows the chat,
+it uses the commit from before the work began instead, so commits made meanwhile are reviewed too. Up to 150,000
+characters are added, code first. The names of files that did not fit, and of lock files, are listed. Blind reviews
+get the diff of their run instead.
 
 ## Review check
 
-When an agent wants to finish under Low or Medium, a hook looks whether code changed since the work began and whether
-the auditor and the debloater ran after that. If a step is missing, the agent is sent back **once** with the call to
-make. It can also answer that the work is not finished, that the changes are not its own or that you left the step out.
+When an agent wants to finish under Low or Medium, a hook checks whether code changed since the work began and
+whether the auditor and the debloater ran after that. If a step is missing, the agent is sent back **once** with the
+call to make. It can also answer that the work is not finished, that the changes are not its own or that you left the
+step out.
 
 - An edit of up to 3 files and 20 lines does not count, and neither do documents, pictures and lock files.
-- It counts a review only when the call named the role, succeeded, came from the same chat and was given changes to read.
-  With several changed projects, each needs its own.
-- It works in Git projects: the folders of the chat, the folders of its hub calls and, in Claude Code, the folders of the
-  files it edited. Files that somebody else changes in the same project at that time count too.
-- Antigravity does not tell the hub which chat a call comes from. There, a review counts for every chat of that project,
-  and only the folders of the chat itself are checked.
-- An app's own subagents are not asked; the chat that started them is.
-- While something runs in the background it waits, at most twice, and asks after that.
-- High is not checked this way; a run tracks its own [debloat step](#execution-flow).
+- It counts a review only when the call named the role, succeeded, came from the same chat and was given changes to
+  read. With several changed projects, each needs its own.
+- It works in Git projects. It looks at the folders of the chat, the folders of its hub calls and, in Claude Code, the
+  folders of the files it edited. Files that somebody else changes in the same project at that time count too.
+- Antigravity does not tell the hub which chat a call comes from. There, a review counts for every chat of that
+  project, and only the folders of the chat itself are checked.
+- An app's own subagents are not asked. The chat that started them is.
+- While something runs in the background, it waits at most twice and asks after that.
+- High is not checked this way. A run tracks its own [debloat step](#execution-flow).
 - [Harness Hub](agents.md#harness-hub) shows the result on the chat: audit and debloat step done, missing or skipped.
 
 It works in Claude Code, Codex and Antigravity. Set `"reviewCheck": false` in `agents.config.json` to turn it off, or
-select no preset. Each chat has a small file in `local/review-work/` with the time, folder and state of its work, never
-a prompt or answer; it is removed after two days.
+select no preset. Each chat has a small file in `local/review-work/` with the time, folder and state of its work. It
+never holds a prompt or answer, and it is removed after two days.
 
 ## Dynamic capacity and specialists
 
 Worker counts are capacity, not a fixed number of agents that must start. A run creates up to `workerLimit` slots;
 slots with no assignment are `unassigned`, not pending work. An explicit assignment, an acquired folder lock or a
-report on an active slot counts as participation. Existing run records without `workerLimit` stay readable: the
-limit falls back to the preset or the existing worker count, and a later folder lock can activate an unassigned slot.
-The hub reports `workerLimit`, `activeWorkerIds`, `activeWorkerCount` and `unassignedWorkerIds` in `status`.
-Assignments beyond the limit are refused before the run is written, and `submit_report` for an unassigned slot is
-refused with `WORKER_UNASSIGNED`.
+report on an active slot counts as participation. Existing run records without `workerLimit` stay readable. The limit
+falls back to the preset or the existing worker count, and a later folder lock can activate an unassigned slot. The
+hub reports `workerLimit`, `activeWorkerIds`, `activeWorkerCount` and `unassignedWorkerIds` in `status`. Assignments
+beyond the limit are refused before the run is written, and `submit_report` for an unassigned slot is refused with
+`WORKER_UNASSIGNED`.
 
-Every preset also carries routes for the `test-writer` and `debloater` roles. The Test Writer is optional; the
+Every preset also carries routes for the `test-writer` and `debloater` roles. The Test Writer is optional, and the
 Debloater runs after the auditor:
 
 | Role | Setting key | Default route | Access |
 | --- | --- | --- | --- |
-| `test-writer` | `presetTestWriter` | DeepSeek Alibaba (`alibaba: true`), effort `high` | Editing when called without `read_only` |
-| `debloater` | `presetDebloater` | DeepSeek Alibaba (`alibaba: true`), effort `low` | Marked read-only; call with `read_only: true` unless editing is explicitly intended |
+| `test-writer` | `presetTestWriter` | DeepSeek Alibaba (`alibaba: true`), with effort `high` | Can edit when called without `read_only` |
+| `debloater` | `presetDebloater` | DeepSeek Alibaba (`alibaba: true`), with effort `low` | Marked read-only. Call it with `read_only: true` unless editing is explicitly intended |
 
 The `test-writer` route follows a `worker` override unless `presetTestWriter` is set separately. The `debloater`
 route uses its own `presetDebloater` override and stays read-only. Both are dispatched with `ask_<agent>` and `role`
-(see [Roles and handoffs](agents.md#roles-and-handoffs)). The [instruction for the agent](#what-the-agent-is-told) contains
-these routes as calls, for example `ask_deepseek {"alibaba":true,"effort":"high"}`.
+(see [Roles and handoffs](agents.md#roles-and-handoffs)). The [instruction for the agent](#what-the-agent-is-told)
+contains these routes as calls, for example `ask_deepseek {"alibaba":true,"effort":"high"}`.
 
 ## Preflight
 
 `pipeline {"action":"preflight","preset":"high"}` checks a preset's configured routes before any helper starts. It
-uses `preset` from the argument, or the saved preset when omitted; `"none"` checks the no-preset error. It uses the
-currently saved role overrides and never starts agents, reads secrets or changes settings. Save new routes with
-`set_preset` before checking them.
+uses the `preset` from the argument, or the saved preset when the argument is omitted; `"none"` checks the no-preset
+error. It uses the currently saved role overrides and never starts agents, reads secrets or changes settings. Save new
+routes with `set_preset` before checking them.
 
 The result contains `ok` (true when there are no blockers), `preset`, `workerLimit`, `roles`, `warnings` and
 `blockers`. Each role entry reports `role`, `settingKey`, `agent`, optional `model`, `effort`, `alibaba`, `provider`
 and `profile`, `readOnly`, `available`, and `reasons` when unavailable. Blockers cover unknown or disabled agents,
 commands missing from `PATH`, models or efforts the route does not support, roles that run read-only without a
 no-edit mode, editing roles pointed at the read-only Gemini API reader, contradictory `alibaba` plus provider/model
-selectors, and self-calls. The orchestrator, architect and final judge may be the calling harness itself: that is a
-warning to do the role in your own session. Fixed-model billboard shortcuts such as GLM and Qwen are checked using the arguments
-actually dispatched, and a billboard slot owned by the calling harness is a warning to submit that slot manually with
-`submit_note`, not a blocker. Saved DSH provider/model routes produce a warning that they are checked when called,
-and invalid overrides passed directly to the preflight function are ignored with a warning (invalid saved values are
-already treated as unset); a `workerLimit` above `maxInFlight` warns that fewer calls can run at once. A read-only
-connection also warns that editing roles cannot edit.
+selectors, and self-calls.
+
+The orchestrator, architect and final judge may be the calling harness itself. That is a warning to do the role in
+your own session. Fixed-model billboard shortcuts such as GLM and Qwen are checked using the arguments actually
+dispatched. A billboard slot owned by the calling harness is a warning to submit that slot manually with `submit_note`,
+not a blocker. Saved DSH provider/model routes produce a warning that they are checked when called. Invalid overrides
+passed directly to the preflight function are ignored with a warning (invalid saved values are already treated as
+unset). A `workerLimit` above `maxInFlight` warns that fewer calls can run at once. A read-only connection also warns
+that editing roles cannot edit.
 
 ## Templates and preview
 
@@ -142,14 +146,15 @@ node bin/hub.js presets preview medium                         # who would run, 
 ```
 
 There are five: `standard-medium`, `small-change`, `no-gemini-api`, `no-alibaba` and `thorough-review`. They live in
-`src/pipeline/templates.js`. `presets preview` shows for each role the agent, model, effort and access, whether it can be
-called here, and about how many tokens of notes and skills it starts with, then the order of the steps. Your task and the
-files a helper reads come on top. Without a level it uses the selected preset, and `--json` prints the same as data.
+`src/pipeline/templates.js`. `presets preview` shows, for each role, the agent, model, effort and access, whether it
+can be called here, and about how many tokens of notes and skills it starts with. It then shows the order of the
+steps. Your task and the files a helper reads come on top. Without a level, it uses the selected preset, and `--json`
+prints the same as data.
 
 ## Portable presets
 
-The CLI exports the selected preset and the 12 role overrides as a portable JSON file and imports it on another
-machine. In a checkout use `node bin/hub.js presets ...`; an installed copy exposes the same commands as
+The CLI can export the selected preset and the 12 role overrides as a portable JSON file, then import it on another
+machine. In a checkout, use `node bin/hub.js presets ...`; an installed copy exposes the same commands as
 `agent-hub presets ...`.
 
 ```sh
@@ -160,9 +165,9 @@ node bin/hub.js presets import my-presets.json --apply
 node bin/hub.js presets validate https://example.com/team-preset.json
 ```
 
-`validate` and `import` take a file, `template:ID` or an `https` link. A link must lead to a public address, may redirect
-three times and may be 64 KiB; it is read once and never updated by itself. Look at the dry run before you apply a
-preset from someone else: it chooses which agents get your code.
+`validate` and `import` take a file, `template:ID` or an `https` link. A link must lead to a public address, may
+redirect three times and may be 64 KiB. It is read once and never updated by itself. Look at the dry run before you
+apply a preset from someone else: it chooses which agents get your code.
 
 The version 1 document is plain JSON with exactly the top-level keys `version`, `preset` and `overrides`:
 
@@ -179,33 +184,32 @@ The version 1 document is plain JSON with exactly the top-level keys `version`, 
 
 `preset` is `"low"`, `"medium"`, `"high"` or `null` (unset). `overrides` uses the 12 role keys `worker`, `reader`,
 `auditor`, `orchestrator`, `architect`, `compiler`, `billboardGlm`, `billboardQwen`, `billboardOpus`,
-`billboardNeon`, `testWriter` and `debloater` (omitted roles are read as `null`). Each value is `null` (preset
-default) or an object with `agent` and optionally `model`, `effort`, `alibaba`, `provider` and `profile`. In
+`billboardNeon`, `testWriter` and `debloater`. Omitted roles are read as `null`. Each value is `null` (preset default)
+or an object with `agent` and optionally `model`, `effort`, `alibaba`, `provider` and `profile`. In
 `local/harness-hub.json` these roles correspond to `presetWorker`, `presetReader`, `presetAuditor`,
 `presetOrchestrator`, `presetArchitect`, `presetCompiler`, `presetBillboardGlm`, `presetBillboardQwen`,
 `presetBillboardOpus`, `presetBillboardNeon`, `presetTestWriter` and `presetDebloater`.
 
-- **Export** (`exportPortablePreset`, `formatPortablePreset` in `src/pipeline/portable.js`) prints deterministic
-  pretty JSON with every role key present. Display `label`s are local-only and stripped. A `testWriter` override
-  that only inherits the worker stays `null` in the file, so an import keeps inheriting the worker instead of
-  baking in the exporter's current worker route.
-- **Validate** (`parsePortablePreset` plus `previewPresetImport`) checks the file against the current settings and
-  config, prints the preview and writes nothing; it exits 1 when the document is invalid or blocked. The preview
-  runs preflight whenever `preset` is non-null, so a blocked route stops the import; `null` unsets the preset
-  without preflight.
-- **Import** needs exactly one explicit flag. `--dry-run` previews changes, warnings and blockers and never writes.
-  `--apply` is the only form that saves; it previews first, then re-reads settings and refuses if they changed
-  between preview and save (nothing is written; retry). Passing neither flag or both flags exits 2.
-- **What is applied.** Only `preset` and the 12 role override keys are written, in one atomic settings update;
-  unrelated preferences in `local/harness-hub.json` are left untouched. A document with no changes still reports
+- Export (`exportPortablePreset`, `formatPortablePreset` in `src/pipeline/portable.js`) prints readable JSON with
+  every role key present. The same settings always give the same text. Display `label`s are local-only and stripped. A
+  `testWriter` override that only inherits the worker stays `null` in the file, so an import keeps inheriting the
+  worker instead of baking in the exporter's current worker route.
+- Validate (`parsePortablePreset` plus `previewPresetImport`) checks the file against the current settings and config,
+  prints the preview and writes nothing. It exits 1 when the document is invalid or blocked. The preview runs
+  preflight whenever `preset` is non-null, so a blocked route stops the import. `null` unsets the preset without
+  preflight.
+- Import needs exactly one explicit flag. `--dry-run` previews changes, warnings and blockers and never writes.
+  `--apply` is the only form that saves. It previews first, then re-reads settings and refuses if they changed
+  between preview and save. In that case nothing is written; retry. Passing neither flag or both flags exits 2.
+- When it is applied, only `preset` and the 12 role override keys are written, in one atomic settings update.
+  Unrelated preferences in `local/harness-hub.json` are left untouched. A document with no changes still reports
   success without rewriting. The stale-settings check is a compare-before-save guard, not a lock or a
-  compare-and-swap: a concurrent writer that slips in after the check can still be overwritten.
-- **What is rejected.** Documents over 64 KiB (`MAX_PORTABLE_PRESET_BYTES`), any version other than 1, unknown
-  top-level keys, unknown roles, unknown override keys, `label` (labels stay local and must be set again after an
-  import), wrong shapes or types, and model or text values that look like scripts, URLs, environment references
-  or paths. `parsePortablePreset` applies the same rules to JSON text or an object and never throws: it returns
-  `{ok: true, document}` or `{ok: false, error}`. `exportPortablePreset` throws safely on malformed stored
-  settings.
+  compare-and-swap. A concurrent writer that slips in after the check can still be overwritten.
+- What is rejected: documents over 64 KiB (`MAX_PORTABLE_PRESET_BYTES`), any version other than 1, unknown top-level
+  keys, unknown roles, unknown override keys, `label` (labels stay local and must be set again after an import), wrong
+  shapes or types, and model or text values that look like scripts, URLs, environment references or paths.
+  `parsePortablePreset` applies the same rules to JSON text or an object and never throws. It returns
+  `{ok: true, document}` or `{ok: false, error}`. `exportPortablePreset` throws safely on malformed stored settings.
 
 The module also exports `PORTABLE_PRESET_VERSION` (1), `MAX_PORTABLE_PRESET_BYTES` (65536), `PORTABLE_OVERRIDE_KEYS`
 (`agent`, `model`, `effort`, `alibaba`, `provider`, `profile`), `previewPresetImport`, `sameSettings` and
@@ -214,49 +218,47 @@ The module also exports `PORTABLE_PRESET_VERSION` (1), `MAX_PORTABLE_PRESET_BYTE
 ## High preset pipeline
 
 The High preset runs one branch with several model families and no `git worktree` overhead. Workers edit disjoint
-folders in the same working tree, and a blind billboard reviews the result before a final judge acts.
+folders in the same working tree. A blind billboard reviews the result before a final judge acts.
 
 | Role | Model | Count | Notes |
 | --- | --- | --- | --- |
-| Orchestrator | Normal Claude (`ultracode` off) | 1 | Coordinates the single-branch run |
-| Architect / Planner | GPT-6.3 Astra temporary, then Opus 5.5 (`xhigh`) | 1 | Plans the task, then locks the implementation directories |
-| Implementation | Alibaba DeepSeek workers | Up to 6 as needed | Non-overlapping folder locks, each with `report.md` and `scratch/` |
-| Compiler / Gate | Gemini Helium (`high`) | 1 | Checks worker reports against raw `combined.diff` and test output, then writes `compiled_brief.md` |
-| Blind Billboard | GLM-5.4, Qwen4-Max, Opus 5.5 (`xhigh`), Neon (`high`) | 4 | Read-isolated panel slots |
-| Final Judge | Opus 5.5 (`xhigh`) | 1 | Unlocks the billboard only after all 4 slots lock, reconciles `accept` / `reject` / `defer`, and dispatches blocking patches |
-| Debloater | Alibaba DeepSeek (`low`) | 1 | Read-only pass over the approved change, before the push |
+| Orchestrator | Normal Claude, with `ultracode` off | 1 | Keeps the single-branch run coordinated |
+| Architect / Planner | GPT-6.3 Astra (temporary), then Opus (`xhigh`) | 1 | Plans the task first, then locks the implementation directories |
+| Implementation | Alibaba DeepSeek workers | Up to 6 as needed | Non-overlapping folder locks, each with its `report.md` and `scratch/` |
+| Compiler / Gate | Gemini Helium (`high`) | 1 | Checks worker reports against the raw `combined.diff` and test output, then writes `compiled_brief.md` |
+| Blind Billboard | GLM-5.4, Qwen4-Max, Opus (`xhigh`), Neon (`high`) | 4 | Panel slots that read in isolation |
+| Final Judge | Opus (`xhigh`) | 1 | Unlocks the billboard only after all 4 slots lock. Reconciles `accept` / `reject` / `defer` and dispatches blocking patches |
+| Debloater | Alibaba DeepSeek (`low`) | 1 | A read-only pass over the approved change, before the push |
 
-The optional Test Writer route is available in High runs as well; it is dispatched through `ask_*` with its role
+The optional Test Writer route is available in High runs as well. It is dispatched through `ask_*` with its role
 rather than being a pipeline stage.
 
 ## Execution flow
 
-1. **Plan & Lock.** The architect writes `task_spec.md` and records non-overlapping folder locks in `locks.json`.
-   Locks keep parallel workers out of each other's folders.
-2. **Parallel Implementation.** Up to six Alibaba DeepSeek workers as needed edit their locked folders. Each maintains
-   `worker_NN/report.md` and its own `worker_NN/scratch/` folder, heartbeats its locks while working and releases
+1. Plan & Lock: the architect writes `task_spec.md` and records non-overlapping folder locks in `locks.json`. The
+   locks keep parallel workers out of each other's folders.
+2. Parallel Implementation: up to six Alibaba DeepSeek workers as needed edit their locked folders. Each one keeps
+   `worker_NN/report.md` and its own `worker_NN/scratch/` folder, heartbeats its locks while it works and releases
    them when done.
-3. **Compile Brief & Check Ground Truth.** Gemini Helium (`high`) acts as compiler and gate: it checks each worker
-   report against the raw `combined.diff` and test output, then writes `compiled_brief.md`.
-4. **Post Blind Billboard Reviews.** Four read-isolated panel slots review the run context through
-   `ask_panel` with `blind_billboard`. Each slot writes its own `billboard/note_*.md` and cannot read another slot's
-   note.
-5. **Reconcile Verdict & Dispatch Patches.** After all four slots lock (submit their notes), Opus 5.5 (`xhigh`) as
-   Final Judge unlocks the billboard, reads every note, reconciles the `accept` / `reject` / `defer` verdicts into
+3. Compile Brief & Check Ground Truth: Gemini Helium (`high`) acts as compiler and gate. It checks each worker report
+   against the raw `combined.diff` and test output, then writes `compiled_brief.md`.
+4. Post Blind Billboard Reviews: four read-isolated panel slots review the run context through `ask_panel` with
+   `blind_billboard`. Each slot writes its own `billboard/note_*.md` and cannot read another slot's note.
+5. Reconcile Verdict & Dispatch Patches: after all four slots lock (submit their notes), Opus (`xhigh`) as Final
+   Judge unlocks the billboard and reads every note. It reconciles the `accept` / `reject` / `defer` verdicts into
    `billboard/final_verdict.md` and dispatches blocking patches.
-6. **Debloat.** A verdict with `approve_push` moves the run to `debloat`. The debloater reviews the approved change,
-   the architect applies what is worth it, and `submit_debloat` records the result in `debloat.md`. When files changed,
-   it needs the checks that ran afterwards, each with its command and exit code 0, because no reviewer sees those
-   edits.
-7. **Re-Verify & Push.** The run is `ready_to_push`. Patches are re-verified against the raw diff, tests and reports
+6. Debloat: a verdict with `approve_push` moves the run to `debloat`. The debloater reviews the approved change, the
+   architect applies what is worth it, and `submit_debloat` records the result in `debloat.md`. When files changed, it
+   needs the checks that ran afterwards, each with its command and exit code 0, because no reviewer sees those edits.
+7. Re-Verify & Push: the run is `ready_to_push`. Patches are re-verified against the raw diff, tests and reports
    before pushing. Patching is capped at **2 patch cycles**; after that the run escalates to the user instead of
-   looping. A completed run takes no new verdict (`RUN_COMPLETED`); start a patch cycle or a new run instead. Runs
-   started before the debloat step existed go from the verdict straight to `ready_to_push`, and Harness Hub leaves that
-   step out.
+   looping. A completed run takes no new verdict (`RUN_COMPLETED`). Start a patch cycle or a new run instead. Runs
+   started before the debloat step existed go from the verdict straight to `ready_to_push`, and Harness Hub leaves
+   that step out.
 
 ## Workspace layout
 
-Each run keeps its state under `temporary/run_01/` (later runs use `run_02`, `run_03` and so on):
+Each run keeps its state under `temporary/run_01/`; later runs use `run_02`, `run_03` and so on:
 
 ```text
 temporary/run_01/
@@ -278,101 +280,108 @@ temporary/run_01/
   debloat.md
 ```
 
-- `run.json` holds the run state: current stage, patch cycle, worker status and billboard slot status.
+- `run.json` holds the run state: the current stage, patch cycle, worker status and billboard slot status.
 - `task_spec.md` is the agreed plan from Plan & Lock.
 - `locks.json` holds the non-overlapping folder locks, with TTLs and heartbeats.
-- `combined.diff` is the raw diff generated with `src/safe-git.js`; it is the ground truth for the compiler and the
+- `combined.diff` is the raw diff generated with `src/safe-git.js`. It is the ground truth for the compiler and the
   billboard.
 - `compiled_brief.md` is the gate's brief built from worker reports, the raw diff and test output.
 - `worker_01` to `worker_06` hold each worker's `report.md` plus its private `scratch/` folder.
 - `billboard/` holds the four slot notes plus the judge's `final_verdict.md`.
 - `debloat.md` says what the debloat step removed, or that nothing needed it.
 
-Agent Hub's own `.gitignore` includes `temporary/`. Add `temporary/` to `.gitignore` in any external target project as well so run artifacts stay local and out of Git; `src/safe-git.js` also excludes `temporary/` and sensitive files when capturing `combined.diff`. While a Blind Billboard is locked (`< 4/4`), notes are sealed in the hub's isolated vault directory outside the project workspace and materialized into `temporary/<runId>/billboard/note_*.md` only once all four slots lock.
+Agent Hub's own `.gitignore` includes `temporary/`. Add `temporary/` to `.gitignore` in any external target project as
+well, so run artifacts stay local and out of Git. `src/safe-git.js` also excludes `temporary/` and sensitive files
+when it captures `combined.diff`. While a Blind Billboard is locked (`< 4/4`), notes stay sealed in the hub's isolated
+vault directory outside the project workspace. They are copied into `temporary/<runId>/billboard/note_*.md` only once
+all four slots lock.
 
 ## Guardrails
 
-Four rules are built into the pipeline server and do not depend on a prompt being followed:
+Four rules are built into the pipeline server. They do not depend on a prompt being followed:
 
-1. **Stale-lock timeout.** Locks in `locks.json` have a TTL and a heartbeat. A crashed or hung worker's lock is
-   released automatically after its TTL expires, so a run does not stay blocked on a dead worker.
-2. **Diff over prose.** The compiler and reviewers never receive only `compiled_brief.md`. The hub requires the raw
+1. Stale-lock timeout: locks in `locks.json` have a TTL and a heartbeat. When a crashed or hung worker's TTL expires,
+   its lock is released automatically, so a run does not stay blocked on a dead worker.
+2. Diff over prose: the compiler and reviewers never receive only `compiled_brief.md`. The hub requires the raw
    `combined.diff`, generated through `src/safe-git.js`, so claims can always be checked against the actual change.
-3. **Enforced blindness at the tool layer.** Reading `billboard/note_*.md` is blocked until all four slots have
-   locked in. The rule is enforced by the tools, not left to the prompt.
-4. **Evidence-gated findings and a 2-cycle cap.** Findings need a file, a line range and a concrete failure path.
-   The patch loop stops after two cycles and escalates to the user instead of continuing.
+3. Enforced blindness at the tool layer: reading `billboard/note_*.md` is blocked until all four slots have locked
+   in. The tools enforce the rule, not the prompt.
+4. Findings need proof, and the patch loop has a 2-cycle cap. Each finding needs a file, a line range and a concrete
+   failure path. The patch loop stops after two cycles and escalates to the user instead of continuing.
 
 ## The pipeline tool
 
-`pipeline` is a full-mode tool at depth zero. Helpers do not get it. Actions:
+`pipeline` is a full-mode tool at depth zero. Helpers do not get it. Its actions are:
 
 | Action | Does |
 | --- | --- |
-| `preset_info` | Shows the available presets, the current preset, each preset's roster, role settings and fresh guide |
-| `set_preset` | Chooses `"low"`, `"medium"`, `"high"` or clears the preset (`"none"` -> `null`), and optionally overrides role models: `worker`, `auditor`, `reader` (dedicated reader), `architect`, `orchestrator`, `compiler`, `test_writer`, `debloater`, and the four High Blind Billboard slots (`billboard_glm`, `billboard_qwen`, `billboard_opus`, `billboard_neon`). Pass `"default"` for any role to reset it. Saved in `local/harness-hub.json` |
-| `preflight` | Checks the configured routes for a preset and saved overrides without starting agents; returns `ok`, `preset`, `workerLimit`, `roles`, `warnings` and `blockers` |
-| `init` | Creates a run workspace and its starting files under `temporary/run_NN/`; slots without assignments start `unassigned` |
-| `status` | Shows a run's stage, `workerLimit`, `activeWorkerIds`, `activeWorkerCount`, `unassignedWorkerIds`, worker reports, locks, billboard slots and patch cycle |
-| `list` | Lists known runs |
-| `lock_acquire` | Takes a folder lock for a worker |
-| `lock_heartbeat` | Refreshes a held lock's TTL |
-| `lock_release` | Releases a held lock |
-| `lock_list` | Lists held locks and their remaining TTLs |
-| `submit_report` | Records a worker's `report.md` and changed files; refused with `WORKER_UNASSIGNED` for an unassigned slot |
-| `compile` | Captures the authoritative raw `combined.diff` via `src/safe-git.js` (excluding `temporary/` and sensitive files), writes `compiled_brief.md`, and advances the run to `billboard` |
-| `billboard_context` | Returns the read-only context for one billboard slot |
-| `submit_note` | Records one billboard slot's note |
-| `read_billboard` | Returns all billboard notes after all four slots have locked in; blocked before that |
-| `submit_verdict` | Records the Final Judge's verdict and blocking patch list; with `approve_push` the run goes on to `debloat` |
-| `submit_debloat` | Records the debloat step (`summary`, and `files_touched` with passing `commands` when files changed) and clears the push |
-| `start_patch_cycle` | Starts a patch cycle; refused once the 2-cycle cap is reached |
+| `preset_info` | Shows the available presets, the current preset, and each preset's roster, role settings and fresh guide |
+| `set_preset` | Chooses `"low"`, `"medium"`, `"high"` or clears the preset (`"none"` -> `null`). It can also override role models: `worker`, `auditor`, `reader` (dedicated reader), `architect`, `orchestrator`, `compiler`, `test_writer`, `debloater`, and the four High Blind Billboard slots (`billboard_glm`, `billboard_qwen`, `billboard_opus`, `billboard_neon`). Pass `"default"` for any role to reset it. Saved in `local/harness-hub.json` |
+| `preflight` | Checks the configured routes for a preset and its saved overrides without starting agents. Returns `ok`, `preset`, `workerLimit`, `roles`, `warnings` and `blockers` |
+| `init` | Creates a run workspace and its starting files under `temporary/run_NN/`. Slots with no assignment start `unassigned` |
+| `status` | Shows where a run stands: its stage, `workerLimit`, `activeWorkerIds`, `activeWorkerCount`, `unassignedWorkerIds`, worker reports, locks, billboard slots and patch cycle |
+| `list` | Lists the runs the hub knows about |
+| `lock_acquire` | Locks a folder for a worker |
+| `lock_heartbeat` | Refreshes the TTL of a held lock |
+| `lock_release` | Releases a lock that is held |
+| `lock_list` | Lists the held locks and how much of their TTL remains |
+| `submit_report` | Records a worker's `report.md` and changed files. For an unassigned slot it is refused with `WORKER_UNASSIGNED` |
+| `compile` | Captures the authoritative raw `combined.diff` with `src/safe-git.js`, leaving out `temporary/` and sensitive files. Writes `compiled_brief.md` and moves the run to `billboard` |
+| `billboard_context` | Returns the read-only context for a single billboard slot |
+| `submit_note` | Records the note for one billboard slot |
+| `read_billboard` | Returns all billboard notes after all four slots have locked in. Before that it is blocked |
+| `submit_verdict` | Records the Final Judge's verdict and list of blocking patches. With `approve_push`, the run moves on to `debloat` |
+| `submit_debloat` | Records the debloat step (`summary`, and `files_touched` with passing `commands` when files changed), then clears the push |
+| `start_patch_cycle` | Starts a patch cycle. Once the 2-cycle cap is reached, it is refused |
 
 ## Blind billboard panels
 
 For the High preset pipeline, `ask_panel` accepts the optional `blind_billboard` and `run_id` parameters. With
 `blind_billboard: true` and a run's `run_id`, the panel runs the four read-isolated slots (GLM-5.4, Qwen4-Max,
-Opus 5.5 `xhigh` and Neon `high`) against the run context, and each slot returns its own note. Slots never see each
-other's notes. Any saved `presetBillboard*` slot overrides in `local/harness-hub.json` are respected; unset slots keep
-their default model. The hub enforces this at the tool layer: reading `billboard/note_*.md` stays blocked until all
-four slots lock in, whether the caller uses `ask_panel` or the `pipeline` tool. See
-[Panels](agents.md#panels) for ordinary panels. Blind slots answer only with their dedicated reviewer JSON
-(`summary` plus `findings`); the generic role-contract and handoff block is not injected into a blind review. When a
-slot belongs to the calling harness, the caller submits that slot manually with `pipeline {"action":"submit_note"}`.
+Opus `xhigh` and Neon `high`) against the run context, and each slot returns its own note. Slots never see each
+other's notes. Any saved `presetBillboard*` slot overrides in `local/harness-hub.json` are respected, and unset slots
+keep their default model. The hub enforces this at the tool layer. Reading `billboard/note_*.md` stays blocked until
+all four slots lock in, whether the caller uses `ask_panel` or the `pipeline` tool. See [Panels](agents.md#panels) for
+ordinary panels. Blind slots answer only with their dedicated reviewer JSON (`summary` plus `findings`). The generic
+role-contract and handoff block is not injected into a blind review. When a slot belongs to the calling harness, the
+caller submits that slot manually with `pipeline {"action":"submit_note"}`.
 
 ## Harness Hub GUI controls
 
-The Harness Hub window exposes the presets and the pipeline run alongside the usual agent tree:
+The Harness Hub window shows the presets and the pipeline run alongside the usual agent tree:
 
-- **Topbar Preset Switcher.** Choose Low, Medium or High, or leave the operation preset unset. The choice is the same
-  `preset` value saved in `local/harness-hub.json`, controls orchestration scale rather than thinking effort, and takes
-  effect on your very next prompt in Claude Code, Codex and Antigravity without interrupting in-flight tasks.
-- **Presets & Pipeline view.** Shows the selected preset's roster with a **Capacity** column and **Preset Role Models** with dedicated **Preferred
-  Worker**, **Preferred Reader** and **Preferred Auditor** model/effort selectors plus customizable **Architect**,
-  **Orchestrator**, **Compiler / Gate**, **Specialist Roles** (Test Writer and Debloater) and all four
-  **Blind Billboard** slots—each showing the active preset's model
-  and thinking effort inline on its `Preset default (<model · effort>)` option and populated automatically via
-  `list_models` (`GET /models`, with on-demand refresh), with per-role **Reset** and **Reset all** actions—and the
-  active pipeline run: stage, worker locks, compiled brief, billboard slots, verdict and patch cycle.
-- **Canvas search, role filters and alignment guides.** Search node text and filter nodes by role (`processes`, `reader`, `planner`,
-  `implementor`, `auditor`, `test-writer`, `debloater`, panel, failed) to find helpers or AI processes in a busy canvas. Search matches a process card by name, harness, PID, source, status or description. Dragging or arrow-nudging a node shows positioning
-  guide lines and tick marks for edge/center alignment against neighboring nodes (`Alt+drag` bypasses snapping;
-  `Shift+drag` snaps to the 20 px grid).
-- **AI process lane.** Every detected AI process instance is a flat, read-only card in a dedicated wrapping lane
-  below the session trees, with its friendly name, `«AI Process»`, `PID <n>` or `Session · no PID`, provenance
-  badge (`MCP native`, `Foreign AI`, `Unknown`), status and sanitized description; a loading refresh shows a
-  refreshing indicator. The lane's default width fits four cards per row (narrower viewports fit fewer) and it
-  widens to at most six on wider viewports (64 cards lay out as 16 rows at the default width); it never draws
-  parent-child edges and has no command lines,
-  window titles or termination controls. Loading, unavailable and empty lanes show their own state card. The
-  sidebar keeps only a compact count, provenance legend and **Show on canvas** button (icons-only mode keeps the
-  count). **Clear finished** does not remove process cards, the HUD counts calls/helpers only, and clicking a
-  process card opens a read-only Inspector with no prompt or call controls.
-- **App & Updates (Settings & sidebar).** Harness Hub checks GitHub releases on launch (`GET /update`). Settings
-  includes an **App & Updates** section with a **Check for updates** action and a **Restart** button (`POST /restart`).
-  When a newer release is available, an **Update & Restart** button (`POST /update`) appears in both Settings and the
-  sidebar footer.
-- **HUD.** Shows live overview counters on the canvas for the tree's calls and helpers.
-- **Inspector.** Resize the inspector, filter its steps, and move between sibling calls without returning to the
+- In the topbar, the **Preset Switcher** lets you choose Low, Medium or High, or leave the operation preset unset. The
+  choice is the same `preset` value saved in `local/harness-hub.json`. It controls orchestration scale rather than
+  thinking effort, and it takes effect on your very next prompt in Claude Code, Codex and Antigravity without
+  interrupting in-flight tasks.
+- The **Presets & Pipeline** view shows the selected preset's roster with a **Capacity** column. It also shows
+  **Preset Role Models**, with dedicated **Preferred Worker**, **Preferred Reader** and **Preferred Auditor**
+  model/effort selectors. You can customize **Architect**, **Orchestrator**, **Compiler / Gate**, **Specialist Roles**
+  (Test Writer and Debloater) and all four **Blind Billboard** slots. Every one of these menus shows the active
+  preset's model and thinking effort on its `Preset default (<model · effort>)` option and is filled automatically via
+  `list_models` (`GET /models`, with on-demand refresh). There are per-role **Reset** and **Reset all** actions. The
+  same view shows the active pipeline run: stage, worker locks, compiled brief, billboard slots, verdict and patch
+  cycle.
+- You can search node text and filter nodes by role (`processes`, `reader`, `planner`, `implementor`, `auditor`,
+  `test-writer`, `debloater`, panel, failed) to find helpers or AI processes in a busy canvas. Search matches a
+  process card by name, harness, PID, source, status or description. When you drag or arrow-nudge a node, positioning
+  guide lines and tick marks appear for edge/center alignment against neighboring nodes. `Alt+drag` bypasses
+  snapping, and `Shift+drag` snaps to the 20 px grid.
+- Every detected AI process instance is a flat, read-only card in a dedicated wrapping lane below the session trees.
+  A card shows the friendly name, `«AI Process»`, `PID <n>` or `Session · no PID`, a badge saying where it came from
+  (`MCP native`, `Foreign AI`, `Unknown`), the status and a description with private details removed. While a refresh
+  loads, it shows a refreshing indicator. The lane's default width fits four cards per row (narrower viewports fit
+  fewer), and it widens to at most six on wider viewports. At the default width, 64 cards lay out as 16 rows. The
+  lane never draws parent-child edges and has no command lines, window titles or termination controls. Loading,
+  unavailable and empty lanes show their own state card. The sidebar keeps only a compact count, a legend of where
+  processes come from and a **Show on canvas** button; icons-only mode keeps the count. **Clear finished** does not
+  remove process cards, the HUD counts calls/helpers only, and clicking a process card opens a read-only Inspector
+  with no prompt or call controls.
+- Restarts and updates are under **App & Updates** in Settings. When there's a newer release, the sidebar offers it
+  too. Harness Hub checks GitHub releases on launch (`GET /update`). Settings includes an **App & Updates** section
+  with a **Check for updates** action and a **Restart** button (`POST /restart`). When a newer release is available,
+  an **Update & Restart** button (`POST /update`) appears in both Settings and the sidebar footer.
+- The **HUD** shows live overview counters on the canvas for the tree's calls and helpers.
+- In the **Inspector**, you can resize it, filter its steps, and move between sibling calls without returning to the
   canvas.
-- **`?` shortcuts modal.** Press `?` to open the list of keyboard shortcuts.
+- Press `?` to open the **shortcuts modal** and see the list of keyboard shortcuts.

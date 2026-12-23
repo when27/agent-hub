@@ -1644,6 +1644,9 @@ mod tests {
             pid: None,
             last_seen_at: None,
             refreshing: false,
+            program: String::new(),
+            links: vec![],
+            link_text: String::new(),
             process: None,
         };
         let mut done = node.clone();

@@ -651,7 +651,7 @@ const ROLE_META: [RoleMeta; 12] = [
         key: RoleKey::BillboardOpus,
         role: "billboard-opus",
         label: "Billboard Slot 3 (Opus)",
-        desc: "Default: Opus 5.5 (xhigh)",
+        desc: "Default: Opus (xhigh)",
         pool: RolePool::Auditors,
     },
     RoleMeta {
@@ -1352,11 +1352,14 @@ fn render_models_meta(
     }
 
     let mut partial_parts: Vec<String> = Vec::new();
+    let mut agent_notes: Vec<&str> = Vec::new();
     if let Some(Value::Array(agents)) = models.and_then(|value| value.get("agents")) {
         for entry in agents {
             let Some(object) = entry.as_object() else {
                 continue;
             };
+            let agent_note = object.get("note").and_then(Value::as_str);
+            agent_notes.extend(agent_note.filter(|text| !text.is_empty()));
             let fallback = object.get("fallback") == Some(&Value::Bool(true));
             let failed = object.get("error").is_some_and(js_truthy);
             if !fallback && !failed {
@@ -1377,16 +1380,18 @@ fn render_models_meta(
             partial_parts.push(format!("{name} ({})", reasons.join(", ")));
         }
     }
+    let small_note = |ui: &mut egui::Ui, text: &str| {
+        let text = RichText::new(text).size(11.0).color(palette.fg_faint);
+        ui.add(egui::Label::new(text).wrap().selectable(true));
+    };
     if !partial_parts.is_empty() {
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("Partial discovery: {}.", partial_parts.join(", ")))
-                    .size(11.0)
-                    .color(palette.fg_faint),
-            )
-            .wrap()
-            .selectable(true),
+        small_note(
+            ui,
+            &format!("Partial discovery: {}.", partial_parts.join(", ")),
         );
+    }
+    for agent_note in agent_notes {
+        small_note(ui, agent_note);
     }
 }
 

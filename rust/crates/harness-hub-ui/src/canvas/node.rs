@@ -6,6 +6,7 @@ use crate::theme::Palette;
 use eframe::egui::{
     Color32, CornerRadius, FontId, Galley, Painter, Rect, Stroke, StrokeKind, pos2, vec2,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 
 pub const NODE_WORLD_H: f32 = 148.0;
@@ -102,6 +103,19 @@ pub(super) fn accessible_label(node: &Node) -> String {
         label.push_str(review_text(node));
     }
     label
+}
+
+pub(super) fn accessible_process_label(node: &Node) -> String {
+    let name = format!("{} {}", role_name(node.role), node.title);
+    let parts = [
+        name.as_str(),
+        &node.provenance,
+        &node.subtitle,
+        &node.link_text,
+        &node.status_text,
+    ];
+    let shown: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    shown.join(", ")
 }
 
 /// A missing or skipped step is drawn in the warning colour.
@@ -656,28 +670,26 @@ fn draw_process_node(
                 0.0
             };
         let status_left = (content_right - status_group_w).max(content_left);
-        if node.refreshing {
-            let metric_color = palette.accent;
+        let (metric_text, metric_color, metric_left) = if node.refreshing {
             let dot_r = 3.0 * scale;
             let dot_center = pos2(content_left + dot_r, foot_center);
-            content.circle_filled(dot_center, dot_r, metric_color);
-            let metrics_max = (status_left - 8.0 * scale - (content_left + 10.0 * scale)).max(0.0);
-            if let Some(galley) = text_galley(
-                &content,
-                "Refreshing…",
-                FontId::proportional(11.0 * scale),
+            content.circle_filled(dot_center, dot_r, palette.accent);
+            ("Refreshing…", palette.accent, content_left + 10.0 * scale)
+        } else {
+            (node.link_text.as_str(), palette.fg_faint, content_left)
+        };
+        if let Some(galley) = text_galley(
+            &content,
+            metric_text,
+            FontId::proportional(11.0 * scale),
+            metric_color,
+            (status_left - 8.0 * scale - metric_left).max(0.0),
+        ) {
+            content.galley(
+                pos2(metric_left, foot_center - galley.size().y / 2.0),
+                galley,
                 metric_color,
-                metrics_max,
-            ) {
-                content.galley(
-                    pos2(
-                        content_left + 10.0 * scale,
-                        foot_center - galley.size().y / 2.0,
-                    ),
-                    galley,
-                    metric_color,
-                );
-            }
+            );
         }
         status_icon(
             &content,
@@ -1013,9 +1025,14 @@ pub fn draw_node(
                     subtitle_width = (content_width - width - 6.0 * scale).max(0.0);
                 }
             }
+            let subtitle = if node.program.is_empty() {
+                Cow::Borrowed(node.subtitle.as_str())
+            } else {
+                Cow::Owned(format!("{} · {}", node.subtitle, node.program))
+            };
             if let Some(galley) = text_galley(
                 &content,
-                &node.subtitle,
+                &subtitle,
                 FontId::proportional(11.0 * scale),
                 palette.fg_muted,
                 subtitle_width,

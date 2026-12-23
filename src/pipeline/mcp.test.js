@@ -221,7 +221,7 @@ test("pipeline MCP tool enforces presets, real safe-git diff, vault blindness, d
     action: "submit_note",
     run_id: "run_01",
     slot: "opus",
-    model: "Opus 5.5 (xhigh)",
+    model: "Opus (xhigh)",
     summary: "Opus independent review",
     findings: [],
   });

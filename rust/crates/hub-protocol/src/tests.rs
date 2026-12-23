@@ -2006,6 +2006,8 @@ fn processes_messages_normalize_entries_like_javascript() {
                     status: ProcessStatus::Idle,
                     description: "Idle · connected to Hub".to_owned(),
                     last_seen_at: Some(1_700_000_000_000.0),
+                    chats: vec![],
+                    calls: vec![],
                 }
             );
             assert_eq!(processes[1].pid, Some(4200));

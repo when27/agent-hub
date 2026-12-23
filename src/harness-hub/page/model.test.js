@@ -26,6 +26,7 @@ import {
   getCanvasTrees,
   getSiblingCallIds,
   getVisibleTrees,
+  linkProcesses,
   listChats,
   matchesNodeFilter,
   MAX_PROCESSES,
@@ -46,6 +47,7 @@ import {
   processPidLabel,
   processSourceLabel,
   processStatusLabel,
+  processesOfNode,
   processesStateMessage,
   ROLE_LABELS,
   roleLabel,
@@ -582,12 +584,12 @@ describe("model", () => {
   });
 
   it("resolves billboard slot labels in glm, qwen, opus, neon order and applies them to the roster", () => {
-    assert.deepEqual(resolveBillboardSlotLabels(), ["GLM-5.4", "Qwen4-Max", "Opus 5.5 (xhigh)", "Neon (high)"]);
-    assert.deepEqual(resolveBillboardSlotLabels(null), ["GLM-5.4", "Qwen4-Max", "Opus 5.5 (xhigh)", "Neon (high)"]);
+    assert.deepEqual(resolveBillboardSlotLabels(), ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon (high)"]);
+    assert.deepEqual(resolveBillboardSlotLabels(null), ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon (high)"]);
     assert.deepEqual(resolveBillboardSlotLabels({ presetBillboardGlm: { agent: "x", unknown: true } }), [
       "GLM-5.4",
       "Qwen4-Max",
-      "Opus 5.5 (xhigh)",
+      "Opus (xhigh)",
       "Neon (high)",
     ]);
 
@@ -604,7 +606,7 @@ describe("model", () => {
     assert.deepEqual(labels, ["GLM Custom", "Qwen Custom (high)", "Opus Custom (xhigh)", "Neon Custom (high)"]);
 
     const partial = resolveBillboardSlotLabels({ presetBillboardNeon: neon });
-    assert.deepEqual(partial, ["GLM-5.4", "Qwen4-Max", "Opus 5.5 (xhigh)", "Neon Custom (high)"]);
+    assert.deepEqual(partial, ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon Custom (high)"]);
 
     const roster = resolvePresetRoster("high", { presetBillboardOpus: opus });
     assert.equal(
@@ -643,7 +645,7 @@ describe("model", () => {
       "Debloat",
       "Re-Verify & Push",
     ]);
-    assert.deepEqual(OPERATION_PRESETS.high.billboardSlots, ["GLM-5.4", "Qwen4-Max", "Neon (high)", "Opus 5.5 (xhigh)"]);
+    assert.deepEqual(OPERATION_PRESETS.high.billboardSlots, ["GLM-5.4", "Qwen4-Max", "Neon (high)", "Opus (xhigh)"]);
     assert.ok(OPERATION_PRESETS.high.roster.some((row) => row.role === "Orchestrator" && /ultracode off/.test(row.model)));
     assert.ok(OPERATION_PRESETS.high.roster.some((row) => row.role === "Final Judge" && /xhigh/.test(row.model)));
     assert.ok(OPERATION_PRESETS.high.roster.some((row) => row.role === "Compiler / Gate" && /combined\.diff/.test(row.notes)));
@@ -788,7 +790,7 @@ describe("model", () => {
       assert.equal(presetDefaultRoleLabel(id, "presetCompiler"), "Gemini Helium · high");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardGlm"), "GLM-5.4 · high");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardQwen"), "Qwen4-Max · high");
-      assert.equal(presetDefaultRoleLabel(id, "presetBillboardOpus"), "Opus 5.5 · xhigh");
+      assert.equal(presetDefaultRoleLabel(id, "presetBillboardOpus"), "Opus · xhigh");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardNeon"), "Neon · high");
       assert.equal(presetDefaultRoleLabel(id, "presetTestWriter"), "DeepSeek Alibaba · high");
       assert.equal(presetDefaultRoleLabel(id, "presetDebloater"), "DeepSeek Alibaba · low (read-only)");
@@ -797,13 +799,13 @@ describe("model", () => {
     for (const id of ["high", null, undefined, "extreme"]) {
       assert.equal(presetDefaultRoleLabel(id, "presetWorker"), "DeepSeek Alibaba · high");
       assert.equal(presetDefaultRoleLabel(id, "presetReader"), "Gemini / Helium");
-      assert.equal(presetDefaultRoleLabel(id, "presetAuditor"), "Opus 5.5 · xhigh");
-      assert.equal(presetDefaultRoleLabel(id, "presetArchitect"), "GPT-6.3 Astra → Opus 5.5 · xhigh");
+      assert.equal(presetDefaultRoleLabel(id, "presetAuditor"), "Opus · xhigh");
+      assert.equal(presetDefaultRoleLabel(id, "presetArchitect"), "GPT-6.3 Astra → Opus · xhigh");
       assert.equal(presetDefaultRoleLabel(id, "presetOrchestrator"), "Normal Claude · ultracode off");
       assert.equal(presetDefaultRoleLabel(id, "presetCompiler"), "Gemini Helium · high");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardGlm"), "GLM-5.4 · high");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardQwen"), "Qwen4-Max · high");
-      assert.equal(presetDefaultRoleLabel(id, "presetBillboardOpus"), "Opus 5.5 · xhigh");
+      assert.equal(presetDefaultRoleLabel(id, "presetBillboardOpus"), "Opus · xhigh");
       assert.equal(presetDefaultRoleLabel(id, "presetBillboardNeon"), "Neon · high");
       assert.equal(presetDefaultRoleLabel(id, "presetTestWriter"), "DeepSeek Alibaba · high");
       assert.equal(presetDefaultRoleLabel(id, "presetDebloater"), "DeepSeek Alibaba · low (read-only)");
@@ -1085,6 +1087,8 @@ describe("model", () => {
       status: "working",
       description: "Building the canvas UI",
       lastSeenAt: 1700000000000,
+      chats: [],
+      calls: [],
     });
     assert.equal(state.processes[1].lastSeenAt, null);
     assert.equal(state.processes[2].description, "second instance with whitespace");
@@ -1374,6 +1378,63 @@ describe("model", () => {
     const collapsed = filterTreesWithCollapse(getCanvasTrees(state, "all"), new Set(["session:claude:s1"]));
     assert.equal(collapsed[0].nodes.length, 1);
     assert.equal(collapsed.at(-1).nodes.length, 5);
+  });
+
+  it("joins process cards with the chats and helpers they run", () => {
+    const state = createState();
+    const chat = (key, startedAt, status = "working") => applyMessage(state, {
+      type: "session", session: { key, harness: "claude", title: "Claude Code", status, turn: 1, turnAt: 5000, startedAt },
+    });
+    chat("claude:s1", 1000);
+    chat("claude:s2", 2000);
+    chat("claude:s3", 3000, "closed");
+    applyMessage(state, { type: "change", change: { id: "c1", info: { session: "claude:s1", title: "Look it up", started: 6000 } } });
+    const record = (pid, extra) => ({
+      id: `pid:${pid}`, pid, harness: "claude", name: "Claude Code", source: "mcp", status: "working", description: "x", ...extra,
+    });
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        record(1), record(2, { chats: ["claude:s3"] }), record(3, { chats: ["claude:s2", "claude:gone"] }),
+        record(4, { calls: ["c1", "c1", 7, ""] }), record(5, { chats: ["claude:s1"] }),
+      ],
+    });
+    const trees = getCanvasTrees(state, "all");
+    const cards = trees.at(-1).nodes;
+    assert.deepEqual(cards.map((node) => [node.pid, node.links, node.linkText]), [
+      [5, ["session:claude:s1"], "Runs The Architect"],
+      [4, ["call:c1"], "Runs Look it up"],
+      [3, ["session:claude:s2"], "Runs The Architect"],
+      [2, ["session:claude:s3"], "Ran 1 closed chat"],
+      [1, [], ""],
+    ], "linked cards come first, in the order of their chats");
+    const nodes = new Map(trees.flatMap((tree) => tree.nodes).map((node) => [node.id, node]));
+    assert.equal(nodes.get("session:claude:s1").program, "PID 5");
+    assert.equal(nodes.get("session:claude:s2").program, "PID 3");
+    assert.equal(nodes.get("session:claude:s3").program, undefined);
+    assert.equal(nodes.get("session:claude:s3").doing, "Chat closed · app still open");
+    assert.equal(getVisibleTrees(state, "all").at(-1).nodes[0].doing, "Chat closed", "only the canvas knows the process cards");
+    assert.deepEqual(processesOfNode(state, "session:claude:s2").map((proc) => proc.pid), [3]);
+    assert.deepEqual(processesOfNode(state, "call:c1").map((proc) => proc.pid), [4]);
+    assert.deepEqual(processesOfNode(null, "call:c1"), []);
+
+    applyMessage(state, { type: "processes", state: "ready", processes: [record(9, { chats: ["claude:s1", "claude:s2", "claude:s3"] })] });
+    assert.equal(getCanvasTrees(state, "all").at(-1).nodes[0].linkText, "Runs 2 chats");
+    applyMessage(state, { type: "processes", state: "ready", processes: [record(9, { chats: "claude:s1", calls: { 0: "c1" } })] });
+    assert.deepEqual(getCanvasTrees(state, "all").at(-1).nodes[0].links, [], "a malformed list links nothing");
+    const withoutLane = getVisibleTrees(state, "all");
+    assert.equal(linkProcesses(withoutLane), withoutLane);
+  });
+
+  it("shows the session of a chat without a pid as its process, without a made-up PID", () => {
+    const state = createState();
+    applyMessage(state, { type: "session", session: { key: "codex:s1", harness: "codex", title: "Codex", status: "idle", startedAt: 1 } });
+    applyMessage(state, {
+      type: "processes", state: "ready",
+      processes: [{ id: "session:codex:s1", pid: null, harness: "codex", source: "mcp", status: "idle", description: "x", chats: ["codex:s1"] }],
+    });
+    const [chat, lane] = getCanvasTrees(state, "all");
+    assert.equal(chat.nodes[0].program, undefined);
+    assert.deepEqual(lane.nodes[0].links, ["session:codex:s1"]);
   });
 
   it("handles process-only, restored-loading, unavailable, and empty lane projections", () => {

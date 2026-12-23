@@ -14,9 +14,12 @@ import {
   hasHiddenLastText,
   processDescription,
   processDisplayName,
+  processLinkIds,
+  processNodeId,
   processPidLabel,
   processSourceLabel,
   processStatusLabel,
+  processesOfNode,
   resolveSessionKey,
   reviewLabel,
   roleLabel,
@@ -123,6 +126,15 @@ function buildSessionMarkdown(state, session) {
   }
   return lines.join("\n");
 }
+
+const programsSig = (programs) => programs.map((proc) => [proc.id, processDisplayName(proc), proc.status].join(":")).join("|");
+
+const programLinks = (programs) => programs.map((proc) => ({
+  id: processNodeId(proc.id),
+  title: processDisplayName(proc),
+  detail: `«${roleLabel("process")}» · ${processPidLabel(proc.pid)}`,
+  status: processStatusLabel(proc.status),
+}));
 
 export class InspectorController {
   constructor({
@@ -383,7 +395,7 @@ export class InspectorController {
         this.close();
         return;
       }
-      this.renderCall(call);
+      this.renderCall(state, call);
       this.updateToolbar();
     } else if (this.nodeId.startsWith("process:")) {
       const processId = this.nodeId.slice("process:".length);
@@ -393,7 +405,7 @@ export class InspectorController {
         this.close();
         return;
       }
-      this.renderProcess(proc);
+      this.renderProcess(state, proc);
       this.updateToolbar();
     } else {
       this.updateToolbar();
@@ -403,6 +415,7 @@ export class InspectorController {
   renderSession(state, session) {
     const helpers = getSessionHelpers(state, session.key);
     const status = effectiveSessionStatus(session, helpers);
+    const programs = processesOfNode(state, sessionNodeId(session.key));
     const sig = [
       "s",
       session.key,
@@ -413,6 +426,7 @@ export class InspectorController {
       session.turn,
       session.prompt || "",
       reviewLabel(session.review),
+      programsSig(programs),
       // Not their live output: rebuilding the list several times a second would swallow clicks.
       ...helpers.map((h) => [h.id, formatCallTitle(h), roleForCall(h), h.info.model, callStatus(h)].join(":")),
     ].join("|");
@@ -443,34 +457,61 @@ export class InspectorController {
       this.scrollEl.appendChild(sec);
     }
 
-    const listSec = el("section", "insp-section");
-    listSec.appendChild(el("div", "insp-section-label", `Helpers (${helpers.length})`));
-    if (helpers.length === 0) {
-      listSec.appendChild(el("div", "insp-box", "No helper calls yet."));
-    } else {
-      const list = el("div", "helper-link-list");
-      for (const h of helpers) {
-        const btn = el("button", "helper-link");
-        btn.type = "button";
-        const main = el("div", "helper-link-main");
-        main.appendChild(el("div", "helper-link-title", formatCallTitle(h)));
-        main.appendChild(el("div", "helper-link-role", `«${roleLabel(roleForCall(h))}»${h.info.model ? " · " + h.info.model : ""}`));
-        const st = el("div", "helper-link-status", statusLabel(callStatus(h)));
-        btn.appendChild(main);
-        btn.appendChild(st);
-        btn.addEventListener("click", () => {
-          if (this.onSelectNode) this.onSelectNode(callNodeId(h.id));
-        });
-        list.appendChild(btn);
-      }
-      listSec.appendChild(list);
+    if (programs.length > 0) {
+      this.scrollEl.appendChild(this.linksSection(status === "closed" ? "Ran in this app" : "Runs in this program", programLinks(programs)));
     }
-    this.scrollEl.appendChild(listSec);
+    this.scrollEl.appendChild(this.linksSection(`Helpers (${helpers.length})`, helpers.map((h) => ({
+      id: callNodeId(h.id),
+      title: formatCallTitle(h),
+      detail: `«${roleLabel(roleForCall(h))}»${h.info.model ? " · " + h.info.model : ""}`,
+      status: statusLabel(callStatus(h)),
+    })), "No helper calls yet."));
     this.updateJumpBtn();
   }
 
+  /** A section with one button per card; a click opens that card. */
+  linksSection(label, links, emptyText = "") {
+    const section = el("section", "insp-section");
+    section.appendChild(el("div", "insp-section-label", label));
+    if (links.length === 0) {
+      section.appendChild(el("div", "insp-box", emptyText));
+    } else {
+      const list = el("div", "helper-link-list");
+      for (const link of links) {
+        const btn = el("button", "helper-link");
+        btn.type = "button";
+        const main = el("div", "helper-link-main");
+        main.appendChild(el("div", "helper-link-title", link.title));
+        main.appendChild(el("div", "helper-link-role", link.detail));
+        btn.appendChild(main);
+        btn.appendChild(el("div", "helper-link-status", link.status));
+        btn.addEventListener("click", () => {
+          if (this.onSelectNode) this.onSelectNode(link.id);
+        });
+        list.appendChild(btn);
+      }
+      section.appendChild(list);
+    }
+    return section;
+  }
+
+  /** The chats and helpers a process runs, as links to their cards. */
+  processLinks(state, proc) {
+    const nodes = new Map(getVisibleTrees(state, "all").flatMap((tree) => tree.nodes).map((node) => [node.id, node]));
+    return processLinkIds(proc).filter((id) => nodes.has(id)).map((id) => {
+      const node = nodes.get(id);
+      return {
+        id,
+        title: node.title,
+        detail: [`«${roleLabel(node.role)}»`, node.kind === "session" ? node.folder : node.model].filter(Boolean).join(" · "),
+        status: node.statusText,
+      };
+    });
+  }
+
   /** Compact read-only inspector for an AI process card: no prompt, steps, or call controls. */
-  renderProcess(proc) {
+  renderProcess(state, proc) {
+    const links = this.processLinks(state, proc);
     const sig = [
       "p",
       proc.id,
@@ -481,6 +522,7 @@ export class InspectorController {
       proc.status || "",
       proc.description || "",
       proc.lastSeenAt ?? "",
+      ...links.map((link) => [link.id, link.title, link.detail, link.status].join(":")),
     ].join("|");
     if (sig === this.lastSig) return;
     this.lastSig = sig;
@@ -515,6 +557,7 @@ export class InspectorController {
     box.title = description;
     descriptionSec.appendChild(box);
     this.scrollEl.appendChild(descriptionSec);
+    if (links.length > 0) this.scrollEl.appendChild(this.linksSection("Runs these cards", links));
     this.updateJumpBtn();
   }
 
@@ -529,6 +572,7 @@ export class InspectorController {
     for (const label of ["Role", "Status", "Model", "Effort", "Access", "Asked by", "Folder", "Elapsed"]) {
       meta[label] = addMetaRow(grid, label, "—");
     }
+    const programs = el("div");
     const prompt = el("section", "insp-section hidden");
     const promptHead = prompt.appendChild(el("div", "insp-section-head"));
     promptHead.appendChild(el("div", "insp-section-label", "Prompt"));
@@ -578,10 +622,12 @@ export class InspectorController {
     const stepsEmpty = steps.appendChild(el("div", "insp-box"));
     const stepsList = steps.appendChild(el("div", "insp-steps"));
     const result = el("section", "insp-section hidden");
-    this.scrollEl.append(grid, prompt, steps, result);
+    this.scrollEl.append(grid, programs, prompt, steps, result);
     this.callView = {
       id: call.id,
       meta,
+      programs,
+      programsSig: "",
       prompt,
       promptBox,
       promptCopyBtn,
@@ -598,9 +644,21 @@ export class InspectorController {
     };
   }
 
-  renderCall(call) {
-    if (this.callView?.id !== call.id) this.buildCallView(call);
-    else if (this.call === call && this.lastSig === String(call.rev)) return; // after a reconnect it is another object
+  /** The program of a helper comes and goes without a change to its call. */
+  renderCallPrograms(state, call) {
+    const programs = processesOfNode(state, callNodeId(call.id));
+    const sig = programsSig(programs);
+    if (sig === this.callView.programsSig) return;
+    this.callView.programsSig = sig;
+    this.callView.programs.textContent = "";
+    if (programs.length > 0) this.callView.programs.appendChild(this.linksSection("Runs in this program", programLinks(programs)));
+  }
+
+  renderCall(state, call) {
+    const isNew = this.callView?.id !== call.id;
+    if (isNew) this.buildCallView(call);
+    this.renderCallPrograms(state, call);
+    if (!isNew && this.call === call && this.lastSig === String(call.rev)) return; // after a reconnect it is another object
     this.lastSig = String(call.rev);
     const view = this.callView;
     const status = callStatus(call);

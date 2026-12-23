@@ -10,6 +10,7 @@ const PROCESS_ID_MAX: usize = 200;
 const PROCESS_HARNESS_MAX: usize = 64;
 const PROCESS_NAME_MAX: usize = 120;
 const PROCESS_DESCRIPTION_MAX: usize = 400;
+const PROCESS_LINKS_MAX: usize = 30;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -121,6 +122,10 @@ pub struct ProcessRecord {
     pub status: ProcessStatus,
     pub description: String,
     pub last_seen_at: Option<f64>,
+    /// Keys of the chats this process runs, or ran while its app was open.
+    pub chats: Vec<String>,
+    /// Ids of the helper calls this process does.
+    pub calls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -795,7 +800,29 @@ fn normalize_process_entry(value: &Value) -> Option<ProcessRecord> {
         status,
         description: clean_process_text(raw.get("description"), PROCESS_DESCRIPTION_MAX),
         last_seen_at: finite_number(raw.get("lastSeenAt")),
+        chats: clean_process_links(raw.get("chats")),
+        calls: clean_process_links(raw.get("calls")),
     })
+}
+
+/// `cleanProcessLinks`: the chat keys or call ids that a process record names.
+fn clean_process_links(value: Option<&Value>) -> Vec<String> {
+    let mut links: Vec<String> = Vec::new();
+    for id in value.and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = id.as_str() else { continue };
+        if id.is_empty()
+            || id.encode_utf16().count() > PROCESS_ID_MAX
+            || id.chars().any(is_role_control)
+            || links.iter().any(|known| known == id)
+        {
+            continue;
+        }
+        links.push(id.to_owned());
+        if links.len() == PROCESS_LINKS_MAX {
+            break;
+        }
+    }
+    links
 }
 
 fn positive_process_id(value: &Value) -> Option<u64> {

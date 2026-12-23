@@ -2,7 +2,9 @@
 //! selection and cached trees. No egui type lives here so the rules can be tested directly.
 
 use crate::client::{Startup, WindowBounds};
-use crate::state::{Chat, HubState, Tree, filter_collapsed, filter_trees_by_source};
+use crate::state::{
+    Chat, HubState, Tree, filter_collapsed, filter_trees_by_source, link_processes,
+};
 use hub_protocol::{CanvasSources, EndStatus, ItemState, ProcessSource, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -505,11 +507,13 @@ impl ViewModel {
             let (chats, mut trees) = state.snapshot(show, now_ms);
             trees.push(state.process_lane());
             self.chats = chats;
-            let (collapsed, hidden_counts) = if self.collapsed.is_empty() {
+            let (mut collapsed, hidden_counts) = if self.collapsed.is_empty() {
                 (trees, HashMap::new())
             } else {
                 filter_collapsed(&trees, &self.collapsed)
             };
+            // After collapsing, so that a program names only the cards that are there.
+            link_processes(&mut collapsed);
             let filtered = filter_trees_by_source(collapsed, sources);
             if let Some(id) = &self.selected {
                 let exists = if let Some(key) = id.strip_prefix("call:") {

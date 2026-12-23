@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { HUB_ROOT, loadConfig } from "./config.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { createHubServer } from "./hub-server.js";
-import { formatModelCatalog, listModels, parseAgyModels, parseClaudeModels, parseCodexModels, runDiscoveryProbe } from "./models.js";
+import { formatModelCatalog, listModels, newerClaudeModels, parseAgyModels, parseClaudeModels, parseCodexModels, runDiscoveryProbe } from "./models.js";
 import { HubRefusal } from "./runner.js";
 
 test("parseAgyModels parses tab-separated ID and display name", () => {
@@ -75,6 +75,85 @@ test("parseClaudeModels reads only type=control_response models", () => {
     { id: "claude-sonnet-live", name: "Sonnet Live", efforts: ["medium"] },
   ]);
   assert.equal(parseClaudeModels(JSON.stringify({ type: "assistant", message: {} })), null);
+});
+
+const claudeOutput = (version, models) => JSON.stringify({
+  type: "control_response",
+  response: {
+    response: {
+      ...(version ? { claude_code_version: version } : {}),
+      models: models.map(([value, resolvedModel, displayName, supportedEffortLevels = ["low", "max", "wild"]]) =>
+        ({ value, resolvedModel, displayName, supportedEffortLevels })),
+    },
+  },
+}) + "\n";
+const OLD_CLAUDE = [["default", "claude-opus-5-5", "Default"], ["opus", "claude-opus-5-5", "Opus 5.5"], ["claude-opus-5", "claude-opus-5", "Opus 5"]];
+const NEW_CLAUDE = [
+  ["default", "claude-opus-5-6", "Default"], ["opus", "claude-opus-5-6", "Opus 5.6"], ["fast", "claude-opus-5-6", "Again"],
+  ["claude-opus-5-5", "claude-opus-5-5", "Opus 5.5"], ["claude-extra-1", undefined, "Extra"], ["custom", "other-model", "Not Claude"],
+];
+
+test("models that only the newer Claude Code of the Claude app knows join the list by their full name", async () => {
+  const shipped = loadConfig(join(HUB_ROOT, "agents.config.json"));
+  const started = [];
+  const list = (outputs) => listModels(shipped, "claude", {
+    commandExists: () => true,
+    findClaudeApp: () => "C:/app/claude.exe",
+    probe: async (command) => {
+      started.push(command);
+      return outputs[command] ? { ok: true, stdout: outputs[command] } : { ok: false, reason: "broken" };
+    },
+  });
+  const catalog = await list({ claude: claudeOutput("2.1.99", OLD_CLAUDE), "C:/app/claude.exe": claudeOutput("2.1.100", NEW_CLAUDE) });
+  assert.deepEqual(started, ["claude", "C:/app/claude.exe"]);
+  assert.deepEqual(catalog.models.map((model) => [model.id, model.name, model.efforts]), [
+    ["default", "Default", ["low", "max"]],
+    ["claude-opus-5-6", "Opus 5.6", ["low", "max"]],
+    ["claude-extra-1", "Extra", ["low", "max"]],
+    ["opus", "Opus 5.5", ["low", "max"]],
+    ["claude-opus-5", "Opus 5", ["low", "max"]],
+  ]);
+  assert.match(catalog.note, /version 2\.1\.99, and the Claude app already has 2\.1\.100/);
+  assert.match(formatModelCatalog(catalog), /\nNote: Your claude command is version 2\.1\.99/);
+
+  const alone = await list({ claude: claudeOutput("2.1.99", OLD_CLAUDE) });
+  assert.deepEqual(alone.models.map((model) => model.id), ["default", "opus", "claude-opus-5"], "a broken copy changes nothing");
+  assert.equal("note" in alone, false);
+  assert.equal(formatModelCatalog(alone).includes("Note:"), false);
+  const broken = await list({ "C:/app/claude.exe": claudeOutput("2.1.100", NEW_CLAUDE) });
+  assert.equal(broken.fallback, true, "calls use the command, so its failure still counts");
+});
+
+test("the Claude app's list is used only when it is newer and has something to add", () => {
+  const old = claudeOutput("2.1.99", OLD_CLAUDE);
+  assert.equal(newerClaudeModels(old, claudeOutput("2.1.99", NEW_CLAUDE)), null);
+  assert.equal(newerClaudeModels(old, claudeOutput("2.1.98", NEW_CLAUDE)), null);
+  assert.equal(newerClaudeModels(old, claudeOutput("2.1.100", OLD_CLAUDE)), null);
+  assert.equal(newerClaudeModels(old, claudeOutput("", NEW_CLAUDE)), null);
+  assert.equal(newerClaudeModels(claudeOutput("", OLD_CLAUDE), claudeOutput("2.1.100", NEW_CLAUDE)), null);
+  assert.equal(newerClaudeModels(old, "no answer"), null);
+});
+
+test("only Claude is asked twice, and never by a test that brings its own probe", async () => {
+  const shipped = loadConfig(join(HUB_ROOT, "agents.config.json"));
+  const options = { commandExists: () => true, probe: async () => ({ ok: false }) };
+  await listModels(shipped, "codex", { ...options, findClaudeApp: () => assert.fail("Codex has no Claude app") });
+  const started = [];
+  await listModels(shipped, "claude", { commandExists: () => true, probe: async (command) => { started.push(command); return { ok: false }; } });
+  assert.deepEqual(started, ["claude"]);
+});
+
+test("listModels hands its environment to the Claude app finder", async () => {
+  const shipped = loadConfig(join(HUB_ROOT, "agents.config.json"));
+  const env = { PATH: "test-path", LOCALAPPDATA: "/nonexistent" };
+  const seen = [];
+  await listModels(shipped, "claude", {
+    commandExists: () => true,
+    env,
+    findClaudeApp: (options) => { seen.push(options); return null; },
+    probe: async () => ({ ok: true, stdout: claudeOutput("2.1.99", OLD_CLAUDE) }),
+  });
+  assert.deepEqual(seen, [{ env }]);
 });
 
 test("listModels discovers live CLI models with expected args, stdin, trusted cwd and stripped trace env", async () => {

@@ -21,6 +21,9 @@ const CORNER_R = 8;
 const BAR_OFFSET = 28;
 const BAR_DROP = ROW_GAP - BAR_OFFSET; // from the bar above a helper down to the helper
 const ROUTE_CLEAR = COL_GAP / 2; // the middle of the gap between two nodes
+const LINK_INSET = 24; // a process line leaves and enters near the left corner, clear of the lines between helpers
+const LINK_BAR = 14;
+const LINK_STEP = 8; // between the bars of process lines side by side
 /** The view to arrange chats and helpers for while the real one is unknown. */
 const DEFAULT_VIEW = Object.freeze({ w: NODE_W * 6 + COL_GAP * 5, h: 960 });
 /** An arrangement stays until another one shows everything this much larger, so growing chats do not jump around. */
@@ -148,18 +151,29 @@ function hitsAny(points, rects) {
   return rects.some((rect) => pathHitsRect(points, rect));
 }
 
-/**
- * Route an edge to a child below its parent: down the trunk, along a bar, down to the child. When
- * another node is in the way, go down through a free gap beside one of the nodes instead.
- */
+/** Route an edge to a child below its parent, and share the trunk and the bar with its siblings. */
 function routeDown(parentRect, childRect, obstacles) {
-  const px = parentRect.x + parentRect.w / 2;
-  const py = parentRect.y + parentRect.h;
-  const cx = childRect.x + childRect.w / 2;
-  const cy = childRect.y;
+  const start = { x: parentRect.x + parentRect.w / 2, y: parentRect.y + parentRect.h };
+  const end = { x: childRect.x + childRect.w / 2, y: childRect.y };
+  return routeBetween(start, end, BAR_OFFSET, BAR_DROP, obstacles);
+}
+
+/** Route the line from a chat or helper to the process that runs it. `index` keeps the bars of several lines apart. */
+function routeLink(nodeRect, processRect, index, obstacles) {
+  if (processRect.y < nodeRect.y + nodeRect.h + 16) return routeFreeEdge(nodeRect, processRect, obstacles);
+  const start = { x: nodeRect.x + LINK_INSET, y: nodeRect.y + nodeRect.h };
+  const end = { x: processRect.x + LINK_INSET, y: processRect.y };
+  return routeBetween(start, end, LINK_BAR, LINK_BAR + (index % 5) * LINK_STEP, obstacles);
+}
+
+/**
+ * Down from the start, along a bar, down to the end. When another node is in the way, go down through a
+ * free gap beside one of the nodes instead.
+ */
+function routeBetween({ x: px, y: py }, { x: cx, y: cy }, highOffset, lowOffset, obstacles) {
   const half = (cy - py) / 2;
-  const highBar = py + Math.min(BAR_OFFSET, half);
-  const lowBar = cy - Math.min(BAR_DROP, half);
+  const highBar = py + Math.min(highOffset, half);
+  const lowBar = cy - Math.min(lowOffset, half);
   const via = (barY) => [{ x: px, y: py }, { x: px, y: barY }, { x: cx, y: barY }, { x: cx, y: cy }];
 
   const direct = via(lowBar);
@@ -284,11 +298,38 @@ function arrowFromPoints(points) {
   return `M ${r(bx + px)} ${r(by + py)} L ${r(end.x)} ${r(end.y)} L ${r(bx - px)} ${r(by - py)}`;
 }
 
+/** The lines from chats and helpers to the processes that run them. */
+function computeLinks(processes, positions) {
+  const links = [];
+  for (const { id: processId, links: nodeIds } of processes) {
+    const processRect = positions.get(processId);
+    for (const nodeId of processRect && Array.isArray(nodeIds) ? nodeIds : []) {
+      const nodeRect = positions.get(nodeId);
+      if (!nodeRect) continue;
+      const obstacles = [];
+      for (const [id, rect] of positions) if (id !== nodeId && id !== processId) obstacles.push(rect);
+      links.push({
+        key: `${nodeId}~>${processId}`,
+        parentId: nodeId,
+        childId: processId,
+        d: roundedOrthPath(routeLink(nodeRect, processRect, links.length, obstacles), CORNER_R),
+        arrow: "",
+        running: false,
+        kind: "link",
+      });
+    }
+  }
+  return links;
+}
+
 /** Compute edges for all visible trees using current node positions. */
 export function computeEdges(trees, positions) {
   const edges = [];
   for (const tree of trees) {
-    if (tree?.lane === PROCESS_LANE) continue;
+    if (tree?.lane === PROCESS_LANE) {
+      edges.push(...computeLinks(tree.nodes ?? [], positions));
+      continue;
+    }
     const { byId, children } = buildChildrenMap(tree.nodes);
     for (const [parentId, childIds] of children.entries()) {
       const parentRect = positions.get(parentId);

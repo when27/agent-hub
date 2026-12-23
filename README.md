@@ -1,9 +1,11 @@
 # agent-hub
 
-A local MCP server that lets your coding agents ask each other for help. Claude Code, Google Antigravity,
-DeepSeek Harness and Codex each register the same server, and each gets a tool for every *other* agent. When
-one agent calls another CLI agent, the hub runs the other agent's official CLI on your machine, hands it the question,
-and returns its answer. It works like you copy-pasting between apps, done automatically and with safety rails.
+Your coding agents can't talk to each other. Agent Hub changes that.
+
+It connects Claude Code, Google Antigravity, DeepSeek Harness and Codex on your computer, so that the one you're chatting
+with can ask the others for help. When Claude wants a second opinion from Codex, the hub starts the real Codex program,
+hands it the question and brings back the answer. It's what you'd do by copying and pasting between apps, without the
+copying and pasting, and with a few safety rails.
 
 ```
 Claude Code ──┐                        ┌── claude -p                (Claude Code)
@@ -13,54 +15,57 @@ Codex       ──┘                        └── codex exec / app-server  
                                        └── Gemini API               (read-only reader)
 ```
 
-Each CLI agent runs on its own subscription or quota, so a call to Codex uses your Codex plan, not your Claude
-plan. Only `ask_gemini` uses the Gemini API key, and it has a monthly spending cap.
+Every agent runs on its own subscription. Asking Codex uses your Codex plan, not your Claude plan. The one exception is the
+Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spending cap.
 
 ## What it does
 
-- **Find available models.** Use `list_models` with an agent name. For [DeepSeek Harness](docs/agents.md#finding-models-saved-in-deepseek-harness), the listing includes saved providers and model IDs, and `ask_deepseek` can call a saved pair with `provider` and `model`.
-- **Ask another agent.** Tell the agent you're chatting with "ask Codex to run the tests" and it does. Follow-up
-  questions continue the same conversation.
-- **Ask several at once.** "Get a panel's opinion on this design" sends one question to several agents and puts their
-  answers side by side.
-- **Hand off focused follow-up.** Give a helper a role such as `auditor`, `test-writer` or `debloater`; specialists
-  return a compact JSON handoff with evidence, so an orchestrator can dispatch the next step without prose walls.
-- **Keep edits safe.** Reviews and questions can run read-only, and only one helper can edit a folder at a time. An
-  optional `approvalGates` policy in `agents.config.json` can `allow`, `confirm` (interactive local terminal only) or
-  `deny` editing calls by role, and switch off deleting files, network access or Git pushes for a helper.
-- **Stop runaway calls.** Helpers can't call other agents through the hub, and a timeout or cancel stops everything a
-  helper started.
-- **Share skills.** Put your instructions in [one folder](skills/) and every agent can load them when a task needs them.
-- **Search your code.** Agents look up files, symbols, callers and meanings in a local index instead of reading whole
-  files. One call shows a function with everything that calls it, or what your last edit changed and who still uses it.
-- **Watch your agents work.** The Harness Hub window opens when you prompt an agent and draws your chats and their
-  helpers as a tree you can move around, with each helper's role, steps and answer. Every detected AI process on
-  your computer is its own read-only card in a wrapping **AI Processes** lane below the session trees (marked `MCP
-  native`, `Foreign AI` or `Unknown`, with PID or session and a truthful description); the sidebar keeps a compact
-  count, a provenance legend and **Show on canvas**. See [Harness Hub](docs/agents.md#harness-hub).
-- **Preview a call first.** `agent-hub ask codex "Fix the failing test" --dry-run` shows the resolved route, model,
-  effort, role, access, skills, folder, timeout and approval decision without running anything or using quota.
-- **Start from a preset template**, or share your own: `agent-hub presets export`, `validate` and
-  `import --dry-run|--apply` carry the selected preset and all 12 role routes as versioned JSON without labels, scripts
-  or local paths, from a file or a link.
-- **Use your agents from other programs.** `agent-hub serve` offers them, read-only, to programs that speak the OpenAI
-  format, on this computer only. See [OpenAI-compatible endpoint](docs/openai-endpoint.md).
-- **Let work start by itself.** Other programs can hand jobs to your agents, and jobs can start at set times, after file
-  changes, after a branch moved or by web hook. The hub can tell Slack, Discord or your own program when one is done. See
-  [Work from other programs](docs/automation.md).
-- **Several projects and computers.** Give each project its own models and limits, ask in several at once, or ask the
-  agents on another computer. See [Several projects](docs/projects-and-remotes.md).
-- **Look back and undo.** Keep a history of helper calls, compare and repeat them, and put changed files back. It is off
-  until you turn it on. See [History](docs/history.md).
-- **Look inside other files.** Agents can read what is in archives, databases, Office documents and game files. See
-  [formats](docs/file-parsers.md).
-- **Add your own.** A [plugin](docs/plugins.md) is a folder with skills, roles, file formats and presets, without code.
-- **Work in one window.** The Harness Hub window on Windows has a **Terminal** page of its own.
-- **Check what is running and what happened.** `agent-hub status` and `agent-hub gui status` report runtime, MCP
-  servers, window, manager and in-flight state without changing anything. `agent-hub stats` summarizes observed
-  helper tool calls and call outcomes from this hub's log; `--computer` counts the tool names in the chat logs of Claude
-  Code, Codex, Antigravity and DeepSeek Harness instead. A dashboard still
-  shows who asked whom and how long it took.
+**Let agents help each other**
+
+- Say "ask Codex to run the tests", and your agent does. Follow-up questions continue the same conversation.
+- Say "get a panel's opinion on this design", and several agents answer the same question side by side.
+- Give a helper a job, such as `auditor`, `test-writer` or `debloater`. It comes back with a short list of findings that your
+  main agent can act on.
+- Pick any model your agents offer. `list_models` shows what is there, including the
+  [providers you saved in DeepSeek Harness](docs/agents.md#finding-models-saved-in-deepseek-harness).
+- Share your instructions. Put them in [one folder](skills/), and every agent loads them when a task needs them.
+
+**Stay in control**
+
+- Questions and reviews can run read-only, and only one helper at a time can edit a folder. If you want more say, an
+  `approvalGates` setting in `agents.config.json` can allow an edit, ask you first (in a terminal on this computer) or
+  refuse it, per role. It can also keep helpers from deleting files, using the network or
+  contacting Git servers.
+- Helpers can't call other agents through the hub. When a call times out or you cancel it, everything it started stops too.
+- Try a call first: `agent-hub ask codex "Fix the failing test" --dry-run` shows who would run, with which model and which
+  rights. Nothing starts, and no quota is used.
+- Keep a [history](docs/history.md) of helper calls, compare and repeat them, and put changed files back. It's off until you
+  turn it on.
+
+**See what is going on**
+
+- The [Harness Hub](docs/agents.md#harness-hub) window opens when you prompt an agent. It draws your chats and their helpers
+  as a tree, with what each one is doing and what it answered. Below the tree you see the AI programs running on your
+  computer, with a line to the chats they run.
+- Its native window also has a **Terminal** page, so you can keep your shell next to your agents.
+- `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing.
+
+**Find things faster**
+
+- Agents look up files, functions, callers and meanings in an index on your computer instead of reading whole files. One call
+  shows a function with everything that calls it, or what your last edit changed and who still uses it.
+- They can also look [inside other files](docs/file-parsers.md): archives, databases, Office documents and game files.
+
+**Make it your own**
+
+- [Presets](docs/pipeline.md#operation-presets) decide which helpers your agent uses for bigger work. Start from a ready-made
+  one, or share yours as a small file with `agent-hub presets`.
+- Let work [start by itself](docs/automation.md): at set times, after files change, after a branch moves or by web hook. The
+  hub can tell Slack, Discord or your own program when a job is done.
+- Use your agents [from other programs](docs/openai-endpoint.md) that speak the OpenAI format. `agent-hub serve` offers them
+  read-only, on this computer only.
+- Give [each project](docs/projects-and-remotes.md) its own models and limits, or ask the agents on another computer.
+- Add skills, roles, file formats and presets with a [plugin](docs/plugins.md). It's a folder without any code.
 
 ## Install
 
@@ -112,9 +117,9 @@ Chat with your main agent as usual and say who should help:
 - "Have Claude review `src/locks.js`, read-only."
 - "Get a panel's opinion on this design."
 
-The helper you name is the one that runs. If you ask for a helper without naming one, your agent can pick from the
-[helper job table](docs/configuration.md#helper-jobs). You can also name a model or effort level, see
-[model and effort values](docs/agents.md#model-and-effort-values).
+The helper you name is the one that runs. If you don't name one, your agent can pick from the
+[helper job table](docs/configuration.md#helper-jobs). You can also ask for a certain
+[model or effort level](docs/agents.md#model-and-effort-values).
 
 The first time you work in a project, your agent asks whether to index it for search. The index stays on your computer.
 
@@ -129,13 +134,13 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub clients update` | Update the installed agent command-line tools |
 | `agent-hub autolaunch on\|off` | Open the manager when an agent app starts (off by default) |
 | `agent-hub doctor` | Check that everything is set up correctly |
-| `agent-hub list` | Show which agents can be called |
+| `agent-hub list` | Show which agents you can ask |
 | `agent-hub ask codex "Review src/locks.js" --read-only` | Ask one agent; uses your quota (`--dry-run [--json]` previews without running) |
 | `agent-hub panel "Is this retry logic safe?"` | Ask several agents; uses quota for each one |
-| `agent-hub presets export\|validate FILE\|import FILE --dry-run\|--apply` | Export, check, preview or explicitly apply the selected preset and 12 role overrides |
-| `agent-hub stats [--since 7d] [--json]` | Observed helper tool-call and execution statistics from this hub's call log |
-| `agent-hub status [--json]` | Show hub runtime, agents, active MCP servers, Harness Hub window, Manager GUI presence and in-flight slots |
-| `agent-hub gui status [--json]` | Show whether the Manager GUI is running, from its heartbeat |
+| `agent-hub presets export\|validate FILE\|import FILE --dry-run\|--apply` | Save your preset as a file, check one, see what it would change, or load it |
+| `agent-hub stats [--since 7d] [--json]` | What your helpers have been doing, from this hub's own call log |
+| `agent-hub status [--json]` | What is running right now: the hub, your agents, the windows and the helpers at work |
+| `agent-hub gui status [--json]` | Whether the manager is open |
 | `agent-hub serve` | Offer your agents to other programs on this computer, and run the work queue and triggers |
 | `agent-hub work\|triggers\|connections` | [Jobs, events and notifications](docs/automation.md) |
 | `agent-hub workspaces\|remotes` | [Settings per project, other computers](docs/projects-and-remotes.md) |
@@ -143,18 +148,19 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub plugins` | [Add skills, roles, formats and presets](docs/plugins.md) |
 | `agent-hub inspect FILE` | [See what is inside a file](docs/file-parsers.md) |
 | `agent-hub check` | See whether a newer release is out |
-| `agent-hub variant auto\|js\|rust` | Choose the Harness Hub window and search runtime variant |
-| `agent-hub terminal [--projects DIR]` | Open an external terminal in a project folder or the app folder |
+| `agent-hub variant auto\|js\|rust` | Choose between the browser page and the native window, and between JavaScript and native search |
+| `agent-hub terminal [--projects DIR]` | Open a terminal window in a project folder or the app folder |
 
 ## Upgrading
 
-Click **Apply update** in the manager or run `agent-hub update`. Agent Hub checks for a newer stable release,
-downloads and verifies it, then upgrades the existing installation. Restart any clients listed in the results.
-Use `agent-hub check` to check without installing. If old files can be removed, the manager asks first.
-Choose **Clean up old files** or run `agent-hub cleanup` to review them later.
+Click **Apply update** in the manager or run `agent-hub update`. Agent Hub looks for a newer stable release, downloads it,
+checks it and installs it over the old one. Afterwards, restart the apps it names. `agent-hub check` only looks and
+installs nothing. If there are old files to remove, the manager asks first. You can also do that later with
+**Clean up old files** or `agent-hub cleanup`.
 
-If your copy predates self-updates and only tells you to download a launcher, install the first release with
-self-updates once using [Releases](https://github.com/when27/agent-hub/releases/latest) or the PowerShell command above.
+Some very old copies can't update themselves and only tell you to download a launcher. In that case, install the newest
+version once from [Releases](https://github.com/when27/agent-hub/releases/latest) or with the PowerShell command above.
+
 Your settings, skills, keys and indexes are kept. If a release changes a settings or skill file
 that you edited, yours stays and the new one is saved next to it as `<name>.new`. The
 [update manager guide](docs/update-manager.md) covers repair and rollback.
@@ -170,7 +176,7 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 
 | Page | What's in it |
 | --- | --- |
-| [How the agents work together](docs/agents.md) | Tools and options, models, read-only mode, panels, permissions, the Gemini reader and its spending cap |
+| [How the agents work together](docs/agents.md) | Everything about asking agents: tools, models, read-only mode, panels, permissions, Harness Hub and the Gemini reader |
 | [Install guide](docs/install.md) | Every install route, security warnings, checking downloads, file locations |
 | [Change log](CHANGELOG.md) | What is new, changed and fixed in each version |
 | [Update manager](docs/update-manager.md) | Updates, repair, rollback and publishing a release |

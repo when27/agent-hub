@@ -128,7 +128,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
             summary: "Single-branch multi-model DevOps pipeline with up to 6 DeepSeek workers as needed, a blind billboard, an Opus judge, and a debloat step before push.",
             workers: 6,
             reader: "Gemini Helium (high)",
-            auditor: "Opus 5.5 (xhigh)",
+            auditor: "Opus (xhigh)",
             billboard: true,
             max_patch_cycles: 2,
             stages: vec![
@@ -140,7 +140,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                 "Debloat",
                 "Re-Verify & Push",
             ],
-            billboard_slots: vec!["GLM-5.4", "Qwen4-Max", "Neon (high)", "Opus 5.5 (xhigh)"],
+            billboard_slots: vec!["GLM-5.4", "Qwen4-Max", "Neon (high)", "Opus (xhigh)"],
             roster: vec![
                 RosterRow {
                     role: "Orchestrator",
@@ -150,7 +150,7 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                 },
                 RosterRow {
                     role: "Architect (Planner)",
-                    model: "GPT-6.3 Astra (temporary) → Opus 5.5 (xhigh)".to_owned(),
+                    model: "GPT-6.3 Astra (temporary) → Opus (xhigh)".to_owned(),
                     count: 1,
                     notes: "Plans, then locks the implementation directories.",
                 },
@@ -168,13 +168,13 @@ pub fn operation_preset(id: PresetId) -> OperationPreset {
                 },
                 RosterRow {
                     role: "Blind Billboard",
-                    model: "GLM-5.4 · Qwen4-Max · Opus 5.5 (xhigh) · Neon (high)".to_owned(),
+                    model: "GLM-5.4 · Qwen4-Max · Opus (xhigh) · Neon (high)".to_owned(),
                     count: 4,
                     notes: "Read-isolated model families until all 4 slots lock in.",
                 },
                 RosterRow {
                     role: "Final Judge",
-                    model: "Opus 5.5 (xhigh)".to_owned(),
+                    model: "Opus (xhigh)".to_owned(),
                     count: 1,
                     notes: "Unlocks billboard, reconciles accept/reject/defer, dispatches blocking fixes, hard cap 2 patch cycles.",
                 },
@@ -208,21 +208,21 @@ pub fn preset_default_role_label(preset: Option<PresetId>, key: RoleKey) -> &'st
             if low_or_medium {
                 "GPT-6.3 Astra · high"
             } else {
-                "Opus 5.5 · xhigh"
+                "Opus · xhigh"
             }
         }
         RoleKey::Architect => {
             if low_or_medium {
                 "User's harness"
             } else {
-                "GPT-6.3 Astra → Opus 5.5 · xhigh"
+                "GPT-6.3 Astra → Opus · xhigh"
             }
         }
         RoleKey::Orchestrator => "Normal Claude · ultracode off",
         RoleKey::Compiler => "Gemini Helium · high",
         RoleKey::BillboardGlm => "GLM-5.4 · high",
         RoleKey::BillboardQwen => "Qwen4-Max · high",
-        RoleKey::BillboardOpus => "Opus 5.5 · xhigh",
+        RoleKey::BillboardOpus => "Opus · xhigh",
         RoleKey::BillboardNeon => "Neon · high",
         RoleKey::TestWriter => "DeepSeek Alibaba · high",
         RoleKey::Debloater => "DeepSeek Alibaba · low (read-only)",
@@ -240,7 +240,7 @@ pub fn resolve_billboard_slot_labels(settings: &HubSettings) -> [String; 4] {
     [
         label_for(RoleKey::BillboardGlm, "GLM-5.4"),
         label_for(RoleKey::BillboardQwen, "Qwen4-Max"),
-        label_for(RoleKey::BillboardOpus, "Opus 5.5 (xhigh)"),
+        label_for(RoleKey::BillboardOpus, "Opus (xhigh)"),
         label_for(RoleKey::BillboardNeon, "Neon (high)"),
     ]
 }

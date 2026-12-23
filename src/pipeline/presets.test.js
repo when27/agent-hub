@@ -114,7 +114,7 @@ test("high preset defines the multi-model DevOps pipeline and blind billboard", 
   assert.equal(high.orchestrator.agent, "claude");
   assert.equal(high.orchestrator.mode, "normal (ultracode off)");
   assert.equal(high.architect.agent, "codex");
-  assert.equal(high.architect.transitionModel, "opus-5.5");
+  assert.equal(high.architect.transitionModel, "opus");
   assert.equal(high.architect.transitionEffort, "xhigh");
   assert.equal(high.compiler.agent, "antigravity");
   assert.equal(high.compiler.model, "gemini-helium-high");
@@ -186,7 +186,7 @@ test("roleOverrideError accepts null and valid role overrides", () => {
     effort: "xhigh",
     label: "Qwen 4 Max",
   }), undefined);
-  assert.equal(roleOverrideError({ agent: "claude", model: "opus", label: "Opus 5.5 (xhigh)" }), undefined);
+  assert.equal(roleOverrideError({ agent: "claude", model: "opus", label: "Opus (xhigh)" }), undefined);
   assert.equal(roleOverrideError({ agent: "codex", model: "m".repeat(120), effort: "HIGH" }), undefined);
   assert.equal(roleOverrideError({ agent: "a".repeat(32) }), undefined);
   assert.equal(Object.getPrototypeOf(normalizeRoleOverride({ agent: "codex" })), Object.prototype);
@@ -269,7 +269,7 @@ test("formatRoleOverride builds concise labels or uses a clean label", () => {
     formatRoleOverride({ agent: "deepseek", provider: "alibaba-deepseek", model: "qwen4-max", effort: "high" }),
     "deepseek [alibaba-deepseek/qwen4-max] (high)",
   );
-  assert.equal(formatRoleOverride({ agent: "claude", model: "opus", effort: "xhigh", label: "  Opus 5.5 (xhigh)  " }), "Opus 5.5 (xhigh)");
+  assert.equal(formatRoleOverride({ agent: "claude", model: "opus", effort: "xhigh", label: "  Opus (xhigh)  " }), "Opus (xhigh)");
   assert.equal(formatRoleOverride({ agent: "codex", model: "m" }), "codex / m");
   assert.equal(formatRoleOverride({ agent: "deepseek", alibaba: true }), "deepseek (alibaba)");
   assert.equal(formatRoleOverride({ agent: "deepseek" }), "deepseek");
@@ -670,7 +670,7 @@ test("resolvePreset updates architect and Architect (Planner) roster row on low,
     architect: { agent: "claude", model: "opus", effort: "xhigh", label: "Opus Planner" },
   });
   assert.deepEqual(high.architect, {
-    transitionModel: "opus-5.5",
+    transitionModel: "opus",
     transitionEffort: "xhigh",
     responsibility: highBase.architect.responsibility,
     agent: "claude",
@@ -684,10 +684,10 @@ test("resolvePreset updates architect and Architect (Planner) roster row on low,
   assert.equal(highRow.setting, "xhigh effort");
   assert.equal(highRow.responsibility, highBase.architect.responsibility);
   assert.equal(highBase.architect.agent, "codex");
-  assert.equal(highBase.architect.label, "GPT-6.3 Astra (temporary) -> Opus 5.5 (xhigh)");
+  assert.equal(highBase.architect.label, "GPT-6.3 Astra (temporary) -> Opus (xhigh)");
   assert.equal(
     highBase.roster.find((item) => item.stage === "Architect (Planner)").model,
-    "GPT-6.3 Astra (temporary) -> Opus 5.5 (xhigh)",
+    "GPT-6.3 Astra (temporary) -> Opus (xhigh)",
   );
 
   const highAlibaba = resolvePreset("high", { architect: { agent: "deepseek", alibaba: true, effort: "max" } });
@@ -752,12 +752,12 @@ test("resolvePreset updates orchestrator and compiler slots and roster rows on h
 test("resolvePreset updates each billboard slot and the Blind Billboard roster row on high", () => {
   const base = getPreset("high");
   const baseRow = base.roster.find((item) => item.stage === "Blind Billboard");
-  const expectedBaseModel = "GLM-5.4, Qwen4-Max, Opus 5.5 (xhigh), Neon (high)";
+  const expectedBaseModel = "GLM-5.4, Qwen4-Max, Opus (xhigh), Neon (high)";
   assert.equal(baseRow.model, expectedBaseModel);
   const baseSlots = {
     glm: { file: "note_glm.md", agent: "glm", label: "GLM-5.4" },
     qwen: { file: "note_qwen.md", agent: "qwen", label: "Qwen4-Max" },
-    opus: { file: "note_opus.md", agent: "claude", label: "Opus 5.5 (xhigh)" },
+    opus: { file: "note_opus.md", agent: "claude", label: "Opus (xhigh)" },
     neon: { file: "note_neon.md", agent: "antigravity", label: "Neon (high)" },
   };
   for (const [role, slotKey] of [
@@ -817,17 +817,17 @@ test("resolvePreset applies multiple billboard and settings-derived overrides to
   assert.deepEqual(multi.billboard.map((slot) => slot.label), [
     "glm / glm-6",
     "Qwen4-Max",
-    "Opus 5.5 (xhigh)",
+    "Opus (xhigh)",
     "Helium Neon (high)",
   ]);
   assert.equal(
     multi.roster.find((item) => item.stage === "Blind Billboard").model,
-    "glm / glm-6, Qwen4-Max, Opus 5.5 (xhigh), Helium Neon (high)",
+    "glm / glm-6, Qwen4-Max, Opus (xhigh), Helium Neon (high)",
   );
   assert.equal(multi.billboard[0].override, true);
   assert.equal(multi.billboard[1].override, undefined);
   assert.deepEqual(getPreset("high").billboard.map((slot) => slot.label), [
-    "GLM-5.4", "Qwen4-Max", "Opus 5.5 (xhigh)", "Neon (high)",
+    "GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon (high)",
   ]);
 
   const fromSettings = presetOverridesFromSettings({
@@ -957,7 +957,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
   assert.doesNotMatch(orchestrated, /\. Orchestrator locks\/stages\./);
   assert.match(orchestrated, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
   assert.match(orchestrated, /Gemini Helium gates combined\.diff\/compiled_brief\.md;/);
-  assert.match(orchestrated, /blind billboard \(GLM-5\.4, Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
+  assert.match(orchestrated, /blind billboard \(GLM-5\.4, Qwen4-Max, Opus \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
   assert.ok(orchestrated.length <= 650);
 
   const compiled = formatPresetGuide("high", {
@@ -974,10 +974,10 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
   });
   assert.match(
     billboard,
-    /blind billboard \(claude \/ opus \(high\), Qwen4-Max, Opus 5\.5 \(xhigh\), gemini \/ gemini-helium-…\) locks 4 notes before reveal;/,
+    /blind billboard \(claude \/ opus \(high\), Qwen4-Max, Opus \(xhigh\), gemini \/ gemini-helium-…\) locks 4 notes before reveal;/,
   );
   assert.doesNotMatch(billboard, /GLM-5\.4/);
-  assert.doesNotMatch(billboard, /Opus 5\.5 \(xhigh\), Neon \(high\)/);
+  assert.doesNotMatch(billboard, /Opus \(xhigh\), Neon \(high\)/);
   assert.match(billboard, /Architect plans;/);
   assert.ok(billboard.length <= 650);
 
@@ -988,7 +988,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
     builtBillboard,
     /blind billboard \(GLM-5\.4, Qwen4-Max, claude \/ opus-6 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/,
   );
-  assert.doesNotMatch(builtBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon/);
+  assert.doesNotMatch(builtBillboard, /Qwen4-Max, Opus \(xhigh\), Neon/);
   assert.ok(builtBillboard.length <= 650);
 
   assert.equal(
@@ -1037,7 +1037,7 @@ test("formatPresetGuide clips long custom role and billboard routes within budge
   });
   assert.ok(highBillboard.includes(`glm / ${"B".repeat(33)}…`));
   assert.equal(highBillboard.includes("B".repeat(41)), false);
-  assert.match(highBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
+  assert.match(highBillboard, /Qwen4-Max, Opus \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
   assert.ok(highBillboard.length <= 650);
 
   const highAll = formatPresetGuide("high", {

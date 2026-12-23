@@ -1,7 +1,8 @@
 // Pure per-instance process inventory. Raw process entries only carry sanitized fields
 // (pid, parents, name, path, window); nothing here reads command lines or prompts. A process is
 // labelled "mcp" only with live evidence: a hub session or running call with its pid, a hub MCP
-// server it started, or being a helper the hub started.
+// server it started, or being a helper the hub started. The same evidence says which chats and
+// helper calls a process runs, so that the window can join their cards.
 import { isAlive as defaultIsAlive } from "../locks.js";
 import { HARNESSES } from "./protocol.js";
 import { baseName, countsAsOpen, harnessOf, hasAiName, withoutExe } from "./harness-watch.js";
@@ -14,6 +15,7 @@ const MAX_HARNESS = 32;
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 200;
 const MAX_DOING = 120;
+const MAX_LINKS = 30;
 const HARNESS_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const SOURCES = new Set(["mcp", "foreign", "unknown"]);
 const STATUSES = new Set(["working", "idle", "unknown"]);
@@ -40,7 +42,9 @@ const EXTERNAL_APPS = new Map([
 const EXTERNAL_ORDER = [...new Set([...EXTERNAL_APPS.values()].map((entry) => entry.harness))];
 const HARNESS_RANK = new Map([...HARNESS_ORDER, ...EXTERNAL_ORDER, "other"].map((harness, index) => [harness, index]));
 const FOREIGN_DESCRIPTION = "Running externally · activity unavailable";
-const CONNECTED_DESCRIPTION = "Connected to Hub · no prompt seen yet";
+const CONNECTED_DESCRIPTION = "Connected to Hub · its chats appear once they get a prompt";
+const CHATS_CLOSED_DESCRIPTION = "Open · its chats are closed right now";
+const OTHER_CHATS_CLOSED_DESCRIPTION = "Open · its other chats are closed right now";
 const HELPER_DESCRIPTION = "Helper started by the Hub";
 // Parts of an app that are not an AI instance of their own.
 const COMPONENT_NAME = /helper|sandbox|service|crashpad|renderer|gpu-process|utility|updater|launcher|installer/;
@@ -156,6 +160,30 @@ export function appOfServer(processes, server) {
   return linkHubProcesses(entriesByPid(processes), [server], []).appOf.get(server?.pid);
 }
 
+/**
+ * The desktop app behind each chat that runs in a program of its own, as chat key to pid. Such a program
+ * ends when its chat goes quiet, and then only this tells which app the chat belongs to.
+ */
+export function appsOfChats(processes, sessions) {
+  const rawByPid = entriesByPid(processes);
+  const apps = new Map();
+  for (const session of Array.isArray(sessions) ? sessions : []) {
+    const own = rawByPid.get(session?.pid);
+    if (!own || harnessOf(own) !== session.harness) continue;
+    const app = own.parents.map((pid) => rawByPid.get(pid))
+      .filter((entry) => entry && harnessOf(entry) === session.harness)
+      .findLast(countsAsOpen);
+    if (app) apps.set(session.key, app.pid);
+  }
+  return apps;
+}
+
+/** The listed programs that count as an open app, as pid to harness. */
+export function openApps(processes) {
+  const open = [...entriesByPid(processes).values()].filter((entry) => harnessOf(entry) && countsAsOpen(entry));
+  return new Map(open.map((entry) => [entry.pid, harnessOf(entry)]));
+}
+
 function normalizeSessionEvidence(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const harness = typeof raw.harness === "string" ? raw.harness.toLowerCase() : "";
@@ -192,6 +220,7 @@ function normalizeCallEvidence(raw) {
     originId: typeof origin.id === "string" && origin.id ? origin.id.slice(0, 128) : null,
     originPid: positivePid(origin.pid) ?? null,
     hubPid: positivePid(raw.hubPid) ?? null,
+    pid: positivePid(raw.pid) ?? null,
     sessionKey: typeof raw.sessionKey === "string" && raw.sessionKey ? raw.sessionKey.slice(0, MAX_ID) : null,
     doing: cleanText(raw.doing, MAX_DOING),
   };
@@ -218,6 +247,12 @@ function displayName(harness, fallback) {
   if (Object.hasOwn(HARNESSES, harness)) return HARNESSES[harness];
   const clean = cleanText(fallback, MAX_NAME);
   return clean || harness;
+}
+
+function cleanLinks(value) {
+  if (!Array.isArray(value)) return [];
+  const clean = value.filter((id) => typeof id === "string" && id && id.length <= MAX_ID && cleanText(id, MAX_ID) === id);
+  return [...new Set(clean)].slice(0, MAX_LINKS);
 }
 
 function compareRecords(a, b) {
@@ -255,18 +290,24 @@ export function sanitizeInventoryRecord(raw) {
   };
   const lastSeenAt = finiteNumber(raw.lastSeenAt);
   if (lastSeenAt !== undefined) out.lastSeenAt = lastSeenAt;
+  for (const key of raw.source === "mcp" ? ["chats", "calls"] : []) { // only the hub's own evidence links cards
+    const links = cleanLinks(raw[key]);
+    if (links.length) out[key] = links;
+  }
   return out;
 }
 
 /**
  * Per-instance records for OS processes plus live hub evidence. `servers` are the running hub MCP
- * servers as { pid, ppid, harness }.
+ * servers as { pid, ppid, harness }, and `closedChats` the closed chats of an open app as { key, pid }.
+ * A record names the chats it runs or ran in `chats`, and the helper calls it runs in `calls`.
  */
 export function buildProcessInventory({
   processes = [],
   sessions = [],
   calls = [],
   servers = [],
+  closedChats = [],
   isAlive = defaultIsAlive,
   now = Date.now(),
   processSeenAt,
@@ -288,6 +329,7 @@ export function buildProcessInventory({
     onlyApp.set(harness, onlyApp.has(harness) ? null : pid);
   }
   const onlyAppOf = (harness) => onlyApp.get(harness) ?? null;
+  const closedChatsOf = (pid) => closedChats.filter((chat) => chat.pid === pid).map((chat) => chat.key);
 
   const activeSessions = new Map();
   const evidenceByPid = new Map();
@@ -378,10 +420,16 @@ export function buildProcessInventory({
       status,
       description: describeConnected({ status, doing, helpers: callsRunning }),
       lastSeenAt: evidenceAt,
+      chats: [
+        ...bucket.sessions.map((session) => session.key),
+        ...bucket.calls.map((call) => call.sessionKey),
+        ...closedChatsOf(pid),
+      ],
     };
   };
 
-  // A desktop app whose chats run in processes of their own is already shown by those chats.
+  // A desktop app whose chats run in processes of their own is already shown by those chats,
+  // unless it also has closed ones: they need a card that they belong to.
   const shownByChats = new Set();
   for (const pid of evidenceByPid.keys()) {
     const entry = rawByPid.get(pid);
@@ -391,9 +439,12 @@ export function buildProcessInventory({
       if (harnessOf(rawByPid.get(parent)) === harness) shownByChats.add(parent);
     }
   }
-  const plainRecord = (entry, harness, name, source, status, description) => ({
-    id: `pid:${entry.pid}`, pid: entry.pid, harness, name, source, status, description, lastSeenAt: rawSeenAt,
+  const plainRecord = (entry, harness, name, source, status, description, links = {}) => ({
+    id: `pid:${entry.pid}`, pid: entry.pid, harness, name, source, status, description, lastSeenAt: rawSeenAt, ...links,
   });
+  const callsOfHelper = (entry) => liveCalls
+    .filter((call) => call.pid && (call.pid === entry.pid || entry.parents.includes(call.pid)))
+    .map((call) => call.id);
 
   // External GUI apps often run several helper processes of the same name. Only processes
   // with a window count, unless none has one (then one representative shows the app running).
@@ -423,7 +474,9 @@ export function buildProcessInventory({
     if (helpers.has(entry.pid)) {
       // A helper may start more processes of its own; the first one stands for all of them.
       if (!identity || entry.parents.some((pid) => helpers.has(pid))) continue;
-      addRecord(plainRecord(entry, identity.harness, identity.name, "mcp", "working", HELPER_DESCRIPTION));
+      addRecord(plainRecord(entry, identity.harness, identity.name, "mcp", "working", HELPER_DESCRIPTION, {
+        calls: callsOfHelper(entry),
+      }));
       continue;
     }
     if (!identity) {
@@ -433,7 +486,8 @@ export function buildProcessInventory({
       addRecord(plainRecord(entry, "other", name, "unknown", "unknown", FOREIGN_DESCRIPTION));
       continue;
     }
-    if (shownByChats.has(entry.pid)) continue;
+    const chats = closedChatsOf(entry.pid);
+    if (shownByChats.has(entry.pid) && !chats.length) continue;
     const visible = identity.external
       ? (!identity.gui || entry.window !== false)
       : countsAsOpen(entry);
@@ -444,6 +498,12 @@ export function buildProcessInventory({
       externalGuiGroups.set(identity.harness, group);
     }
     if (!visible) continue;
+    // An app that ran a chat of the hub is no stranger, even when only that chat was connected.
+    if (chats.length) {
+      const description = shownByChats.has(entry.pid) ? OTHER_CHATS_CLOSED_DESCRIPTION : CHATS_CLOSED_DESCRIPTION;
+      addRecord(plainRecord(entry, identity.harness, identity.name, "mcp", "unknown", description, { chats }));
+      continue;
+    }
     if (connectedApps.has(entry.pid)) {
       addRecord(plainRecord(entry, identity.harness, identity.name, "mcp", "unknown", CONNECTED_DESCRIPTION));
       continue;
@@ -476,6 +536,7 @@ export function buildProcessInventory({
       status,
       description: describeConnected({ status, doing, helpers }),
       lastSeenAt: evidenceAt,
+      chats: [key],
     });
   }
   for (const [key, entry] of callOnly) {
@@ -491,6 +552,7 @@ export function buildProcessInventory({
       status: "working",
       description: describeConnected({ status: "working", doing, helpers }),
       lastSeenAt: evidenceAt,
+      chats: entry.calls.map((call) => call.sessionKey),
     });
   }
 

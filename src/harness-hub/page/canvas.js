@@ -155,7 +155,9 @@ export class CanvasController {
     this.viewport = viewport;
     this.gridSvg = gridSvg;
     this.worldEl = worldEl;
-    this.edgesSvg = edgesSvg;
+    this.linkLayer = createSvgEl("g"); // below the lines between helpers
+    this.edgeLayer = createSvgEl("g");
+    edgesSvg.append(this.linkLayer, this.edgeLayer);
     this.nodesEl = nodesEl;
     this.emptyEl = emptyEl;
     this.filterBar = filterBar;
@@ -396,6 +398,12 @@ export class CanvasController {
     const px = Math.round(x);
     const py = Math.round(y);
     this.worldEl.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${scale})`;
+    // Thin dotted lines would vanish among the dots of the background when zoomed out.
+    const linkZoom = String(Math.max(1, 1 / scale));
+    if (linkZoom !== this.linkZoom) {
+      this.linkZoom = linkZoom;
+      this.linkLayer.style.setProperty("--link-zoom", linkZoom);
+    }
     const step = Math.max(8, GRID_STEP * scale);
     this.gridPattern.setAttribute("width", String(step));
     this.gridPattern.setAttribute("height", String(step));
@@ -483,6 +491,7 @@ export class CanvasController {
     const prev = this.selectedId ? this.nodeEls.get(this.selectedId) : null;
     if (prev) prev.el.classList.remove("is-selected");
     this.selectedId = nodeId;
+    this.renderEdges(); // the lines to the processes of the selected card stand out
     const next = this.selectedId ? this.nodeEls.get(this.selectedId) : null;
     if (!next) return;
     next.el.classList.add("is-selected");
@@ -996,9 +1005,10 @@ export class CanvasController {
     entry.panelBadge.classList.toggle("hidden", !isPanel);
     if (node.subtitle && !isPanel) {
       entry.subtitle.classList.remove("hidden");
-      if (entry.subtitle.textContent !== node.subtitle) {
-        entry.subtitle.textContent = node.subtitle;
-        entry.subtitle.title = node.subtitle;
+      const subtitle = [node.subtitle, node.program].filter(Boolean).join(" · ");
+      if (entry.subtitle.textContent !== subtitle) {
+        entry.subtitle.textContent = subtitle;
+        entry.subtitle.title = subtitle;
       }
     } else {
       entry.subtitle.classList.add("hidden");
@@ -1064,9 +1074,10 @@ export class CanvasController {
     entry.el.classList.toggle("is-refreshing", Boolean(node.refreshing));
     const provenance = node.provenance || "";
     const subtitle = node.subtitle || "";
+    const linkText = node.linkText || "";
     entry.el.setAttribute(
       "aria-label",
-      `${roleLabel(node.role)} ${node.title}, ${provenance}, ${subtitle}, ${node.statusText}`
+      [`${roleLabel(node.role)} ${node.title}`, provenance, subtitle, linkText, node.statusText].filter(Boolean).join(", ")
     );
 
     const stereo = `«${roleLabel(node.role)}»`;
@@ -1087,8 +1098,11 @@ export class CanvasController {
       entry.stepLine.textContent = description;
       entry.stepLine.title = description;
     }
-    const metricText = node.refreshing ? "Refreshing…" : "";
-    if (entry.metrics.textContent !== metricText) entry.metrics.textContent = metricText;
+    const metricText = node.refreshing ? "Refreshing…" : linkText;
+    if (entry.metrics.textContent !== metricText) {
+      entry.metrics.textContent = metricText;
+      entry.metrics.title = metricText;
+    }
     entry.metrics.classList.toggle("is-refreshing", Boolean(node.refreshing));
 
     const statusCls = `uml-status is-${node.status}`;
@@ -1126,26 +1140,30 @@ export class CanvasController {
       activeKeys.add(edge.key);
       let entry = this.edgeEls.get(edge.key);
       if (!entry) {
-        const path = createSvgEl("path", { class: "edge-path" });
+        const isLink = edge.kind === "link";
+        const path = createSvgEl("path", { class: isLink ? "edge-path is-link" : "edge-path" });
         const arrow = createSvgEl("path", { class: "edge-arrow" });
-        this.edgesSvg.appendChild(path);
-        this.edgesSvg.appendChild(arrow);
+        (isLink ? this.linkLayer : this.edgeLayer).append(path, arrow);
         entry = { path, arrow };
         this.edgeEls.set(edge.key, entry);
       }
       entry.path.setAttribute("d", edge.d);
       entry.arrow.setAttribute("d", edge.arrow);
+      if (edge.kind === "link") {
+        entry.path.classList.toggle("is-selected", [edge.parentId, edge.childId].includes(this.selectedId));
+        continue;
+      }
       if (entry.running !== edge.running) {
         entry.running = edge.running;
         entry.path.classList.toggle("is-running", edge.running);
         entry.arrow.classList.toggle("is-running", edge.running);
         // Lines share the trunk: running ones are drawn last so that they stay visible there.
         if (edge.running) {
-          this.edgesSvg.append(entry.path, entry.arrow);
+          this.edgeLayer.append(entry.path, entry.arrow);
           // The same start time keeps the dashes of all lines on one trunk together.
           for (const animation of entry.path.getAnimations()) animation.startTime = 0;
         } else {
-          this.edgesSvg.prepend(entry.path, entry.arrow);
+          this.edgeLayer.prepend(entry.path, entry.arrow);
         }
       }
     }

@@ -486,7 +486,7 @@ export function registerAgentTools(server) {
           background: backgroundField,
           yield_after_sec: yieldAfterField,
           role: roleField,
-          blind_billboard: z.boolean().optional().describe("Run the High-preset 4-family Blind Billboard (GLM-5.4, Qwen4-Max, Opus 5.5 xhigh, Neon high) into run_id without revealing notes until all 4 lock."),
+          blind_billboard: z.boolean().optional().describe("Run the High-preset 4-family Blind Billboard (GLM-5.4, Qwen4-Max, Opus xhigh, Neon high) into run_id without revealing notes until all 4 lock."),
           run_id: z.string().optional().describe("Pipeline run ID under temporary/ (e.g. run_01) when blind_billboard is true."),
         },
         annotations: { openWorldHint: true, readOnlyHint: false },

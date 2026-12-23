@@ -246,6 +246,41 @@ fn parses_lists_paragraphs_and_code_fences() {
 }
 
 #[test]
+fn keeps_a_wrapped_bullet_in_one_piece() {
+    let doc = ParsedChangelog::parse(
+        "- First point that\n  goes on with `code\n  words` here.\n- Second\n1. One\n   more\n\nText\n- b\n## 1.2.0\n",
+        "",
+    );
+    let text = |text: &str| Inline::Text(text.to_owned());
+    assert_eq!(
+        doc.blocks[..4],
+        [
+            Block::List {
+                ordered: false,
+                items: vec![
+                    vec![
+                        text("First point that goes on with "),
+                        Inline::Code("code words".to_owned()),
+                        text(" here."),
+                    ],
+                    vec![text("Second")],
+                ],
+            },
+            Block::List {
+                ordered: true,
+                items: vec![vec![text("One more")]],
+            },
+            Block::Paragraph(vec![text("Text")]),
+            Block::List {
+                ordered: false,
+                items: vec![vec![text("b")]],
+            },
+        ]
+    );
+    assert_eq!(doc.blocks.len(), 5, "the heading ends the list");
+}
+
+#[test]
 fn parses_inline_markdown_subset() {
     assert_eq!(
         parse_inlines("a `b` **c**"),

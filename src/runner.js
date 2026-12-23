@@ -486,6 +486,7 @@ export async function askAgent(hubConfig, agentName, {
       ? {
           doing() { rawLive.doing("Blind review in progress (hidden until 4/4 lock)"); },
           item() {},
+          process: (pid) => rawLive.process(pid),
           end: (payload) => rawLive.end(payload),
         }
       : recording ? {
@@ -702,7 +703,10 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
       cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
     });
     trackChild(child); // killed with the hub on shutdown or Ctrl+C
-    if (activity) activity.pid = child.pid;
+    if (activity) {
+      activity.pid = child.pid;
+      activity.live?.process?.(child.pid);
+    }
     let stdout = "";
     let stderr = "";
     let timedOut = false;

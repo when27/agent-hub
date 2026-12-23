@@ -719,8 +719,13 @@ impl ParsedChangelog {
                     if next.ordered != ordered {
                         break;
                     }
-                    items.push(parse_inlines(next.text));
+                    let mut item = vec![next.text];
                     i += 1;
+                    while i < lines.len() && continues_text(lines[i]) {
+                        item.push(lines[i].trim());
+                        i += 1;
+                    }
+                    items.push(parse_inlines(&item.join(" ")));
                 }
                 blocks.push(Block::List { ordered, items });
                 continue;
@@ -728,16 +733,8 @@ impl ParsedChangelog {
 
             let mut para_lines = vec![line];
             i += 1;
-            while i < lines.len() {
-                let next = lines[i];
-                if next.trim().is_empty()
-                    || heading_parts(next).is_some()
-                    || fence_marker(next).is_some()
-                    || list_item(next).is_some()
-                {
-                    break;
-                }
-                para_lines.push(next);
+            while i < lines.len() && continues_text(lines[i]) {
+                para_lines.push(lines[i]);
                 i += 1;
             }
             let paragraph = para_lines.join(" ");
@@ -751,6 +748,14 @@ impl ParsedChangelog {
             versions,
         }
     }
+}
+
+/// Whether a line carries on the paragraph or list item before it, as lines of a wrapped file do.
+fn continues_text(line: &str) -> bool {
+    !line.trim().is_empty()
+        && heading_parts(line).is_none()
+        && fence_marker(line).is_none()
+        && list_item(line).is_none()
 }
 
 fn parse_inlines(text: &str) -> Vec<Inline> {

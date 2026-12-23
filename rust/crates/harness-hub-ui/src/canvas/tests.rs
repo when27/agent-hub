@@ -64,6 +64,9 @@ fn make_node(
         pid: None,
         last_seen_at: None,
         refreshing: false,
+        program: String::new(),
+        links: vec![],
+        link_text: String::new(),
         process: None,
     }
 }
@@ -1848,7 +1851,11 @@ fn dragging_moves_only_the_node_and_hold_still_does_nothing() {
     );
     assert_eq!(world_rect(&canvas, "session:s1"), root_before);
     assert_eq!(canvas.positions.len(), 2);
-    let expected_edges = crate::layout::compute_edges(&canvas.layout_trees, &canvas.positions);
+    let expected_edges = crate::layout::compute_edges(
+        &canvas.layout_trees,
+        canvas.layout_lane.as_ref(),
+        &canvas.positions,
+    );
     assert_eq!(canvas.edges, expected_edges);
     let edge_after = canvas
         .edges
@@ -2206,6 +2213,8 @@ fn process_record(
         status,
         description: description.to_string(),
         last_seen_at: Some(1_700_000_000_000.0),
+        chats: vec![],
+        calls: vec![],
     }
 }
 
@@ -4100,4 +4109,33 @@ fn review_reaches_the_card_label_and_warns_for_open_steps() {
     assert_eq!(color("Audit done · debloat skipped"), LIGHT.status_warn);
     assert_eq!(color("Audit missing"), LIGHT.status_warn);
     assert_eq!(color("Audit done · debloat done"), LIGHT.fg_muted);
+}
+
+#[test]
+fn process_accessible_label_contains_the_link_text_and_skips_empty_parts() {
+    let mut node = make_node("p", None, NodeKind::Process, NodeRole::Process, false);
+    node.title = "Claude Code".to_owned();
+    node.provenance = "MCP native".to_owned();
+    node.subtitle = "PID 4200".to_owned();
+    node.link_text = "Runs Fix bug".to_owned();
+    node.status_text = "working".to_owned();
+    assert_eq!(
+        super::node::accessible_process_label(&node),
+        "AI Process Claude Code, MCP native, PID 4200, Runs Fix bug, working"
+    );
+    node.provenance.clear();
+    node.status_text.clear();
+    assert_eq!(
+        super::node::accessible_process_label(&node),
+        "AI Process Claude Code, PID 4200, Runs Fix bug"
+    );
+}
+
+#[test]
+fn a_line_to_a_process_keeps_its_thickness_when_zoomed_out_and_grows_when_zoomed_in() {
+    let stroke = super::edges::link_stroke;
+    assert_eq!(stroke(1.0, false), (1.5, 3.5, 3.5));
+    assert_eq!(stroke(0.05, false), stroke(1.0, false));
+    assert_eq!(stroke(2.0, false), (3.0, 7.0, 7.0));
+    assert_eq!(stroke(0.36, true), (2.25, 4.25, 2.75));
 }

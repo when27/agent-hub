@@ -72,6 +72,19 @@ fn assert_strings(actual: Vec<String>, expected: &[&str]) {
 
 fn snapshot(state: &HubState, now: f64) -> Value {
     let all_trees = state.visible_trees(ShowMode::All, now);
+    let canvas: Vec<Value> = state
+        .canvas_trees(ShowMode::All, now)
+        .iter()
+        .map(|tree| {
+            let node = |node: &Node| {
+                json!({
+                    "id": &node.id, "doing": &node.doing, "program": &node.program,
+                    "links": &node.links, "linkText": &node.link_text,
+                })
+            };
+            json!({ "key": &tree.key, "nodes": tree.nodes.iter().map(node).collect::<Vec<_>>() })
+        })
+        .collect();
     let items: Vec<Value> = state
         .calls()
         .iter()
@@ -96,6 +109,7 @@ fn snapshot(state: &HubState, now: f64) -> Value {
             "active": state.visible_trees(ShowMode::Active, now),
             "all": &all_trees,
         },
+        "canvas": canvas,
         "chats": state.chats(now),
         "stats": state.stats(&all_trees),
         "items": items,
@@ -1526,6 +1540,9 @@ fn test_node(id: &str, parent_id: Option<&str>) -> Node {
         pid: None,
         last_seen_at: None,
         refreshing: false,
+        program: String::new(),
+        links: vec![],
+        link_text: String::new(),
         process: None,
     }
 }
@@ -1708,6 +1725,8 @@ fn process_record(
         status,
         description: description.to_owned(),
         last_seen_at: None,
+        chats: vec![],
+        calls: vec![],
     }
 }
 

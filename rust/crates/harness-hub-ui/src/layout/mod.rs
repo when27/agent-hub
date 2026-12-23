@@ -27,6 +27,11 @@ const CORNER_R: f64 = 8.0;
 const BAR_OFFSET: f64 = 28.0;
 const BAR_DROP: f64 = ROW_GAP - BAR_OFFSET;
 const ROUTE_CLEAR: f64 = COL_GAP / 2.0;
+/// A process line leaves and enters near the left corner, clear of the lines between helpers.
+const LINK_INSET: f64 = 24.0;
+const LINK_BAR: f64 = 14.0;
+/// Between the bars of process lines side by side.
+const LINK_STEP: f64 = 8.0;
 /// The view to arrange chats and helpers for while the real one is unknown.
 const DEFAULT_VIEW: Size = Size {
     w: PROCESS_LANE_MAX_WIDTH,
@@ -77,6 +82,9 @@ pub struct LayoutNode {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub running: bool,
+    /// On a process card: the chats and helpers it runs.
+    #[serde(default)]
+    pub links: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -166,6 +174,8 @@ impl Positions {
 pub enum EdgeKind {
     Branch,
     Free,
+    /// From a chat or helper to the process that runs it.
+    Link,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,7 +196,10 @@ impl Edge {
 
     /// The `arrow` attribute of the JavaScript edge.
     pub fn svg_arrow(&self) -> String {
-        arrow_svg(&self.points)
+        match self.kind {
+            EdgeKind::Link => String::new(),
+            EdgeKind::Branch | EdgeKind::Free => arrow_svg(&self.points),
+        }
     }
 }
 
@@ -353,7 +366,45 @@ pub fn segment_intersects_rect(p1: Point, p2: Point, rect: Rect, margin: f64) ->
     max_x > left && min_x < right && max_y > top && min_y < bottom
 }
 
-pub fn compute_edges(trees: &[LayoutTree], positions: &Positions) -> Vec<Edge> {
+/// The lines from chats and helpers to the processes that run them.
+fn compute_links(
+    processes: &[LayoutNode],
+    positions: &Positions,
+    obstacles: &[(&str, Rect)],
+) -> Vec<Edge> {
+    let mut links: Vec<Edge> = Vec::new();
+    for process in processes {
+        let Some(process_rect) = positions.get(&process.id) else {
+            continue;
+        };
+        for node_id in &process.links {
+            let Some(node_rect) = positions.get(node_id) else {
+                continue;
+            };
+            links.push(Edge {
+                parent_id: node_id.clone(),
+                child_id: process.id.clone(),
+                points: route_link(
+                    node_rect,
+                    process_rect,
+                    links.len(),
+                    obstacles,
+                    node_id,
+                    &process.id,
+                ),
+                running: false,
+                kind: EdgeKind::Link,
+            });
+        }
+    }
+    links
+}
+
+pub fn compute_edges(
+    trees: &[LayoutTree],
+    lane: Option<&LayoutLane>,
+    positions: &Positions,
+) -> Vec<Edge> {
     let mut edges = Vec::new();
     let obstacles: Vec<(&str, Rect)> = positions.iter().collect();
     for tree in trees {
@@ -392,6 +443,9 @@ pub fn compute_edges(trees: &[LayoutTree], positions: &Positions) -> Vec<Edge> {
                 });
             }
         }
+    }
+    if let Some(lane) = lane {
+        edges.extend(compute_links(&lane.nodes, positions, &obstacles));
     }
     edges
 }
@@ -779,7 +833,7 @@ pub fn compute_layout_with_lane(
         );
     }
 
-    let edges = compute_edges(trees, &positions);
+    let edges = compute_edges(trees, lane, &positions);
     let bounds = compute_bounds(&positions);
     Layout {
         positions,
@@ -1822,7 +1876,7 @@ fn hits_any_obstacles(
     false
 }
 
-/// Routes below a parent through a bar, trying a detour gap on each side of an obstacle when blocked.
+/// Routes to a child below its parent. Siblings share the trunk and the bar.
 fn route_down(
     parent_rect: Rect,
     child_rect: Rect,
@@ -1830,13 +1884,70 @@ fn route_down(
     parent_id: &str,
     child_id: &str,
 ) -> Vec<Point> {
-    let px = parent_rect.x + parent_rect.w / 2.0;
-    let py = parent_rect.y + parent_rect.h;
-    let cx = child_rect.x + child_rect.w / 2.0;
-    let cy = child_rect.y;
+    let start = Point {
+        x: parent_rect.x + parent_rect.w / 2.0,
+        y: parent_rect.y + parent_rect.h,
+    };
+    let end = Point {
+        x: child_rect.x + child_rect.w / 2.0,
+        y: child_rect.y,
+    };
+    route_between(
+        start,
+        end,
+        (BAR_OFFSET, BAR_DROP),
+        obstacles,
+        parent_id,
+        child_id,
+    )
+}
+
+/// Routes from a chat or helper to the process that runs it. `index` keeps the bars of several lines apart.
+fn route_link(
+    node_rect: Rect,
+    process_rect: Rect,
+    index: usize,
+    obstacles: &[(&str, Rect)],
+    node_id: &str,
+    process_id: &str,
+) -> Vec<Point> {
+    if process_rect.y < node_rect.y + node_rect.h + 16.0 {
+        return route_free_edge(node_rect, process_rect, obstacles, node_id, process_id);
+    }
+    let start = Point {
+        x: node_rect.x + LINK_INSET,
+        y: node_rect.y + node_rect.h,
+    };
+    let end = Point {
+        x: process_rect.x + LINK_INSET,
+        y: process_rect.y,
+    };
+    let low_bar = LINK_BAR + (index % 5) as f64 * LINK_STEP;
+    route_between(
+        start,
+        end,
+        (LINK_BAR, low_bar),
+        obstacles,
+        node_id,
+        process_id,
+    )
+}
+
+/// Down from the start, along a bar, down to the end. `bars` are the distances of the high bar from the start and of
+/// the low bar from the end. When another node is in the way, a free gap beside one of the nodes is tried instead.
+fn route_between(
+    start: Point,
+    end: Point,
+    bars: (f64, f64),
+    obstacles: &[(&str, Rect)],
+    parent_id: &str,
+    child_id: &str,
+) -> Vec<Point> {
+    let Point { x: px, y: py } = start;
+    let Point { x: cx, y: cy } = end;
     let half = (cy - py) / 2.0;
-    let high_bar = py + js_min(BAR_OFFSET, half);
-    let low_bar = cy - js_min(BAR_DROP, half);
+    let high_bar = py + js_min(bars.0, half);
+    let low_bar = cy - js_min(bars.1, half);
     let via = |bar_y: f64| {
         vec![
             Point { x: px, y: py },

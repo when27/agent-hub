@@ -1,4 +1,5 @@
 // On-demand model discovery shared by the MCP list_models tool and `node bin/hub.js models <agent>`.
+import { findClaudeAppCommand, isNewerVersion } from "./claude-app.js";
 import { dshProfiles, formatDshProfiles } from "./dsh-models.js";
 import { spawn } from "cross-spawn";
 import { HUB_ROOT, commandExists, effortOptions, hubEnv, modelAliasEntries } from "./config.js";
@@ -73,8 +74,8 @@ export function parseCodexModels(stdout) {
     });
 }
 
-/** Parse `claude` stream-json NDJSON output, reading only `type: "control_response"` model entries. */
-export function parseClaudeModels(stdout) {
+/** The answer to the initialize request in `claude` stream-json output, when it lists models. */
+function claudeAnswer(stdout) {
   if (typeof stdout !== "string" || !stdout.trim()) return null;
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -86,23 +87,51 @@ export function parseClaudeModels(stdout) {
       continue;
     }
     if (obj?.type !== "control_response") continue;
-    const list = obj?.response?.response?.models;
-    if (!Array.isArray(list)) continue;
-    return list
-      .filter((m) => m && typeof m === "object" && typeof m.value === "string" && m.value)
-      .map((m) => {
-        const name = typeof m.displayName === "string" && m.displayName ? m.displayName : undefined;
-        const efforts = Array.isArray(m.supportedEffortLevels)
-          ? m.supportedEffortLevels.filter((lvl) => typeof lvl === "string" && lvl)
-          : [];
-        return {
-          id: m.value,
-          ...(name ? { name } : {}),
-          ...(efforts.length ? { efforts } : {}),
-        };
-      });
+    const answer = obj?.response?.response;
+    if (!Array.isArray(answer?.models)) continue;
+    const version = /^\d+\.\d+\.\d+/.exec(answer.claude_code_version)?.[0] ?? "";
+    return { version, models: answer.models.filter((m) => m && typeof m === "object" && typeof m.value === "string" && m.value) };
   }
   return null;
+}
+
+function claudeModel(m, id = m.value) {
+  const name = typeof m.displayName === "string" && m.displayName ? m.displayName : undefined;
+  const efforts = Array.isArray(m.supportedEffortLevels)
+    ? m.supportedEffortLevels.filter((lvl) => typeof lvl === "string" && lvl)
+    : [];
+  return {
+    id,
+    ...(name ? { name } : {}),
+    ...(efforts.length ? { efforts } : {}),
+  };
+}
+
+/** Parse `claude` stream-json NDJSON output, reading only `type: "control_response"` model entries. */
+export function parseClaudeModels(stdout) {
+  return claudeAnswer(stdout)?.models.map((m) => claudeModel(m)) ?? null;
+}
+
+/**
+ * What the newer Claude Code of the Claude app knows and the `claude` command does not: the models by their full ID,
+ * because the command decides itself what an alias such as "opus" means, and a note for the user.
+ */
+export function newerClaudeModels(commandOutput, appOutput) {
+  const command = claudeAnswer(commandOutput);
+  const app = claudeAnswer(appOutput);
+  if (!command?.version || !app?.version || !isNewerVersion(app.version, command.version)) return null;
+  const known = new Set(command.models.flatMap((m) => [m.value, m.resolvedModel]));
+  const models = [];
+  for (const m of app.models) {
+    const id = typeof m.resolvedModel === "string" && m.resolvedModel ? m.resolvedModel : m.value;
+    if (m.value === "default" || !id.startsWith("claude-") || known.has(id)) continue;
+    known.add(id);
+    models.push(claudeModel(m, id));
+  }
+  if (!models.length) return null;
+  const note = `Your claude command is version ${command.version}, and the Claude app already has ${app.version}. `
+    + "Its newer models are listed by their full name. To let short names such as opus mean them too, run: claude update";
+  return { models, note };
 }
 
 /** Run a short, bounded CLI probe in a trusted working directory without project hooks. */
@@ -266,17 +295,23 @@ export async function listModels(config, agentName, options = {}) {
   if (!options.probe && !checkCommand(agent.command)) return fallback(`"${agent.command}" is not on PATH`);
 
   const probe = options.probe ?? runDiscoveryProbe;
-  const result = await probe(agent.command, spec.args, {
+  const ask = (command) => probe(command, spec.args, {
     cwd: options.cwd ?? HUB_ROOT,
     env: options.env ?? hubEnv(),
     stdin: spec.stdin,
     timeoutMs: options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS,
     maxBytes: options.maxBytes ?? DEFAULT_DISCOVERY_MAX_BYTES,
   });
+  // With a `probe` of its own, a test decides about the app's copy as well and never starts the real one.
+  const findAppCommand = options.findClaudeApp ?? (options.probe ? () => null : findClaudeAppCommand);
+  const appCommand = spec.parse === parseClaudeModels ? findAppCommand(options.env ? { env: options.env } : {}) : null;
+  const [result, appResult] = await Promise.all([ask(agent.command), appCommand ? ask(appCommand) : null]);
 
   if (!result?.ok) return fallback(result?.reason || "CLI discovery failed");
   const parsed = spec.parse(result.stdout);
   if (!parsed?.length) return fallback("could not parse CLI model list");
+  const newer = appResult?.ok ? newerClaudeModels(result.stdout, appResult.stdout) : null;
+  if (newer) parsed.splice(parsed[0].id === "default" ? 1 : 0, 0, ...newer.models);
 
   for (const model of parsed) {
     if (model.id === agent.model) model.default = true;
@@ -287,7 +322,7 @@ export async function listModels(config, agentName, options = {}) {
       if (efforts.includes(suffix)) model.efforts = [suffix];
     }
   }
-  return { ...base, source: "live", fallback: false, models: parsed };
+  return { ...base, source: "live", fallback: false, models: parsed, ...(newer ? { note: newer.note } : {}) };
 }
 
 /** Format a model catalog returned by `listModels` into readable text for MCP and CLI output. */
@@ -300,6 +335,7 @@ export function formatModelCatalog(catalog) {
   } else {
     lines.push("Source: hub configuration");
   }
+  if (catalog.note) lines.push(`Note: ${catalog.note}`);
 
   if (!catalog.selectable) {
     lines.push("Model selection: not supported (fixed by configuration; omit model).");

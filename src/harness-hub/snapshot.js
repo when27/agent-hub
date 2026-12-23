@@ -68,6 +68,9 @@ export function buildSnapshot({
     if (clean.pid) seenPids.add(clean.pid);
     // Live progress may quote commands or paths. Persist only a generic status description.
     clean.description = persistentDescription(clean);
+    // Which chats and helpers a program runs is known again as soon as it reports.
+    delete clean.chats;
+    delete clean.calls;
     clean.lastSeenAt = clean.lastSeenAt ?? savedAt;
     cleanProcesses.push(clean);
   }

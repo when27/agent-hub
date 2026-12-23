@@ -298,6 +298,7 @@ fn edge_kind_name(kind: EdgeKind) -> &'static str {
     match kind {
         EdgeKind::Branch => "branch",
         EdgeKind::Free => "free",
+        EdgeKind::Link => "link",
     }
 }
 
@@ -530,21 +531,25 @@ fn sample_tree() -> Vec<LayoutTree> {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:a".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: false,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:b".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:c".to_string(),
                 parent_id: Some("call:b".to_string()),
                 running: true,
+                links: vec![],
             },
         ],
     }]
@@ -579,12 +584,14 @@ fn wide_tree(count: usize, extra: Vec<LayoutNode>) -> LayoutTree {
         id: "root".to_string(),
         parent_id: None,
         running: true,
+        links: vec![],
     });
     for index in 0..count {
         nodes.push(LayoutNode {
             id: format!("h{index}"),
             parent_id: Some("root".to_string()),
             running: true,
+            links: vec![],
         });
     }
     nodes.extend(extra);
@@ -708,11 +715,13 @@ fn uses_a_straight_line_for_a_single_aligned_child() {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:only".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
+                links: vec![],
             },
         ],
     }];
@@ -743,6 +752,7 @@ fn preserves_user_placed_nodes_when_the_tree_grows() {
         id: "call:d".to_string(),
         parent_id: Some("session:s1".to_string()),
         running: true,
+        links: vec![],
     });
     let second = compute_layout(&trees, &placed, &sizes, &anchors);
     assert_eq!(
@@ -764,11 +774,13 @@ fn routes_edges_around_both_nodes_when_a_helper_is_dragged_beside_or_above() {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:side".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
+                links: vec![],
             },
         ],
     }];
@@ -791,7 +803,7 @@ fn routes_edges_around_both_nodes_when_a_helper_is_dragged_beside_or_above() {
             h: NODE_H,
         },
     );
-    let edges = compute_edges(&trees, &positions);
+    let edges = compute_edges(&trees, None, &positions);
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].kind, EdgeKind::Free);
     assert!(edges[0].svg_arrow().starts_with("M "));
@@ -839,16 +851,19 @@ fn wraps_many_helpers_into_rows_that_keep_the_trunk_free() {
                 id: "n1".to_string(),
                 parent_id: Some("h1".to_string()),
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "n2".to_string(),
                 parent_id: Some("h1".to_string()),
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "n3".to_string(),
                 parent_id: Some("h5".to_string()),
                 running: true,
+                links: vec![],
             },
         ];
         let laid = layout_simple(&wide(count, extra));
@@ -889,6 +904,7 @@ fn keeps_the_architects_in_place_while_a_tree_grows() {
             id: "r2".to_string(),
             parent_id: None,
             running: true,
+            links: vec![],
         }],
     };
     let before = layout_simple(&[wide_tree(1, Vec::new()), second.clone()]);
@@ -941,12 +957,14 @@ fn chats(sizes: &[usize]) -> Vec<LayoutTree> {
                 id: root_id.clone(),
                 parent_id: None,
                 running: true,
+                links: vec![],
             }];
             for helper in 0..helpers {
                 nodes.push(LayoutNode {
                     id: format!("t{tree_index}h{helper}"),
                     parent_id: Some(root_id.clone()),
                     running: true,
+                    links: vec![],
                 });
             }
             LayoutTree { root_id, nodes }
@@ -1231,6 +1249,7 @@ fn lays_out_multiple_trees_side_by_side_without_overlap() {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
+                links: vec![],
             }],
         },
         LayoutTree {
@@ -1239,6 +1258,7 @@ fn lays_out_multiple_trees_side_by_side_without_overlap() {
                 id: "session:s2".to_string(),
                 parent_id: None,
                 running: false,
+                links: vec![],
             }],
         },
     ];
@@ -1257,11 +1277,13 @@ fn handles_parent_cycles_safely_without_looping_forever() {
                 id: "a".to_string(),
                 parent_id: Some("b".to_string()),
                 running: false,
+                links: vec![],
             },
             LayoutNode {
                 id: "b".to_string(),
                 parent_id: Some("a".to_string()),
                 running: false,
+                links: vec![],
             },
         ],
     }];
@@ -2166,6 +2188,7 @@ fn deep_chain_of_5000_nodes_does_not_overflow_the_stack() {
             id: format!("n{index}"),
             parent_id,
             running: index % 2 == 0,
+            links: vec![],
         });
     }
     let trees = vec![LayoutTree {
@@ -2198,21 +2221,25 @@ fn duplicate_node_ids_do_not_panic_or_loop() {
                 id: "r".to_string(),
                 parent_id: None,
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "a".to_string(),
                 parent_id: Some("r".to_string()),
                 running: false,
+                links: vec![],
             },
             LayoutNode {
                 id: "a".to_string(),
                 parent_id: Some("r".to_string()),
                 running: true,
+                links: vec![],
             },
             LayoutNode {
                 id: "b".to_string(),
                 parent_id: Some("a".to_string()),
                 running: true,
+                links: vec![],
             },
         ],
     }];
@@ -2240,6 +2267,7 @@ fn process_nodes(count: usize) -> Vec<LayoutNode> {
             id: format!("process:p{index:02}"),
             parent_id: None,
             running: false,
+            links: vec![],
         })
         .collect()
 }
@@ -2347,6 +2375,7 @@ fn process_lane_wraps_by_measured_card_size_and_skips_duplicates() {
             id: format!("process:{id}"),
             parent_id: None,
             running: false,
+            links: vec![],
         })
         .collect();
     let mut sizes = HashMap::new();
@@ -2420,16 +2449,19 @@ fn process_lane_wraps_by_measured_card_size_and_skips_duplicates() {
             id: String::new(),
             parent_id: None,
             running: false,
+            links: vec![],
         },
         LayoutNode {
             id: "process:a".to_string(),
             parent_id: None,
             running: false,
+            links: vec![],
         },
         LayoutNode {
             id: "process:a".to_string(),
             parent_id: None,
             running: false,
+            links: vec![],
         },
     ];
     let deduped = layout_process_lane(
@@ -2485,16 +2517,19 @@ fn process_lane_sits_below_sessions_without_changing_session_geometry_or_edges()
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: false,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:a".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: false,
+                links: vec![],
             },
             LayoutNode {
                 id: "call:b".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
+                links: vec![],
             },
         ],
     };
@@ -2610,6 +2645,7 @@ fn manual_process_placement_stays_pinned_and_counts_toward_bounds() {
             id: "session:s1".to_string(),
             parent_id: None,
             running: false,
+            links: vec![],
         }],
     }];
     let baseline = compute_layout_with_lane(
