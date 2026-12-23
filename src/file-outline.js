@@ -11,19 +11,22 @@ const MAX_OUTLINE_DECLS = 120;
 const MAX_OUTLINE_CHARS = 12000;
 const NOTE_RESERVE_CHARS = 120;
 
-/** Compute nesting depth from line ranges (outer/wider ranges enclose inner ones). */
+/**
+ * Compute nesting depth from line ranges (outer/wider ranges enclose inner ones). Lines alone cannot tell a member from
+ * a neighbour that starts on the same line, so there the container decides.
+ */
 function assignNesting(decls) {
   const sorted = [...decls].sort((a, b) =>
-    a.start - b.start || (b.end - b.start) - (a.end - a.start) || (a.column ?? 0) - (b.column ?? 0));
+    a.start - b.start || (a.column ?? 0) - (b.column ?? 0) || (b.end - b.start) - (a.end - a.start));
   const stack = [];
   return sorted.map(decl => {
     while (stack.length) {
       const top = stack[stack.length - 1];
-      if (decl.start >= top.start && decl.end <= top.end) break;
+      if (decl.end <= top.end && (decl.start > top.start || decl.container === top.name)) break;
       stack.pop();
     }
     const depth = stack.length;
-    stack.push({ start: decl.start, end: decl.end });
+    stack.push(decl);
     return { ...decl, depth };
   });
 }

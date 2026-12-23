@@ -85,7 +85,7 @@ function turnState({ done, fail }) {
     finish(id, text) {
       if (s.dead || !s.busy) return;
       s.busy = false;
-      done({ id, text: text ?? "" });
+      done({ id, text });
       s.pump();
     },
     fail(err) {
@@ -363,7 +363,7 @@ function codexProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fa
   let threadId = sessionId;
   let turnId = null;
   let finalText = null;
-  let lastText = "";
+  let lastText = null;
 
   const threadSettings = () => {
     // Read-only never asks for approval, so nothing (not even the auto reviewer) can widen the sandbox.
@@ -415,7 +415,7 @@ function codexProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fa
   s.startTurn = (text) => {
     turnId = null;
     finalText = null;
-    lastText = "";
+    lastText = null;
     // app-server takes effort per turn (it carries over to later turns); config.toml applies without it.
     rpc.request("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }], ...(effort && { effort }) }, (result) => {
       if (isObject(result?.turn) && result.turn.id) turnId = result.turn.id;

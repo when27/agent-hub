@@ -106,7 +106,8 @@ function countInFlight(slotDir) {
   mkdirSync(slotDir, { recursive: true });
   let count = 0;
   for (const file of readdirSync(slotDir, { withFileTypes: true })) {
-    if (!file.isFile()) continue;
+    // The folder also holds files that are no slots, such as pipeline-roots.json.
+    if (!file.isFile() || !/^\d+-.+\.json$/.test(file.name)) continue;
     const path = join(slotDir, file.name);
     if (stale(path, file.name)) rmSync(path, { force: true }); // left behind by a hub that crashed
     else count++;

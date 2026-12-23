@@ -335,6 +335,7 @@ describe("askGemini", () => {
     {
       const { budget, reservations } = createBudgetTracker();
       let fetchCalls = 0;
+      let isBodyReleased = false;
       await assert.rejects(
         () =>
           askGemini({
@@ -345,13 +346,15 @@ describe("askGemini", () => {
             budget,
             fetchImpl: async () => {
               fetchCalls += 1;
-              return makeJsonResponse(
+              const response = makeJsonResponse(
                 { error: { message: `raw secret body ${DUMMY_KEY}` } },
                 { ok: false, status: 429 }
               );
+              return { ...response, ok: false, status: 429, body: { cancel: async () => { isBodyReleased = true; } } };
             },
           }),
         (err) => {
+          assert.ok(isBodyReleased, "an unread body keeps its connection open");
           assert.match(err.message, /HTTP 429/);
           assert.doesNotMatch(err.message, /raw secret body/);
           assert.ok(!err.message.includes(DUMMY_KEY));

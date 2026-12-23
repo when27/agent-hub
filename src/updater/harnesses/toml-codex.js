@@ -573,7 +573,7 @@ export function createTomlCodexTransform({
   path, root, knownRoots, nodeCommand, projectsDir, uninstall, id, report,
 }) {
   const context = { root, knownRoots };
-  return text => {
+  const transform = text => {
     const before = parseSafe(text, path);
     if (before.mcp_servers !== undefined && !isPlainObject(before.mcp_servers)) {
       throw new Error(`Expected an mcp_servers table in ${path}`);
@@ -632,4 +632,6 @@ export function createTomlCodexTransform({
     sameUnmanaged(before, after, config => normalizeConfig(config, context), path);
     return next;
   };
+  // A byte order mark would hide the first line from the scanner.
+  return text => (text.startsWith("\uFEFF") ? "\uFEFF" + transform(text.slice(1)) : transform(text));
 }

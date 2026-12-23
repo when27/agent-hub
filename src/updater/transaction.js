@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import { dirname, join, resolve, basename } from "node:path";
 import { randomUUID, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
-import { isAlive } from "../locks.js";
+import { LOCK_MAX_AGE_MS, isAlive } from "../locks.js";
 import { isDeepStrictEqual } from "node:util";
 import { git, packageIdentity } from "./source.js";
 import { root, hash } from "./platform.js";
+
+const UNFINISHED_LOCK_MS = 5000;
 
 export function checkPath(file) {
   let path = resolve(file);
@@ -62,6 +64,15 @@ function retryWhileInUse(change) {
     }
   }
 }
+/** The program that holds the lock is still at work. A crash or a full disk can leave an empty lock, or a number that is in use again. */
+function isLockHeld(path, owner) {
+  const ageMs = Date.now() - (fs.statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  try {
+    return isAlive(JSON.parse(owner).pid) && ageMs < LOCK_MAX_AGE_MS;
+  } catch {
+    return ageMs < UNFINISHED_LOCK_MS; // just being written
+  }
+}
 export function lock(dir) {
   const path = join(dir, "manager.lock");
   checkPath(path);
@@ -71,13 +82,14 @@ export function lock(dir) {
     try {
       fs.writeFileSync(path, value, { flag: "wx", mode: 0o600 });
       return () => {
-        if (read(path) === value) fs.unlinkSync(path);
+        if (read(path) === value) retryWhileInUse(() => fs.unlinkSync(path));
       };
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
       const owner = read(path);
-      if (!owner || isAlive(JSON.parse(owner).pid)) break;
-      if (read(path) === owner) fs.unlinkSync(path);
+      if (owner === null) continue; // released since
+      if (isLockHeld(path, owner)) break;
+      if (read(path) === owner) retryWhileInUse(() => fs.unlinkSync(path));
     }
   }
   throw new Error("Another update is running.");
@@ -115,6 +127,13 @@ function removeEmptyDirs(dirs) {
     }
   }
 }
+/** Like the editors of this file, accept one that is empty or starts with a byte order mark (trim removes it). */
+function parseClaude(text) {
+  return JSON.parse(text?.trim() || "{}");
+}
+function claudeEntry(text) {
+  return parseClaude(text).mcpServers?.["agent-hub"] ?? null;
+}
 // Backups can contain client configuration. Never print them or store them in the checkout.
 export class Transaction {
   constructor(dir) {
@@ -149,7 +168,7 @@ export class Transaction {
   write(file, before, after) {
     if (before === after) return;
     const claude = basename(file) === ".claude.json";
-    const snapshot = claude ? (JSON.parse(before || "{}").mcpServers?.["agent-hub"] ?? null) : before;
+    const snapshot = claude ? claudeEntry(before) : before;
     const createdDirs = before === null ? missingDirectories(file) : [];
     this.record({
       kind: "file",
@@ -158,7 +177,7 @@ export class Transaction {
       before: snapshot,
       original: digest(before),
       after: digest(after),
-      installed: claude ? (JSON.parse(after).mcpServers?.["agent-hub"] ?? null) : undefined,
+      installed: claude ? claudeEntry(after) : undefined,
       ...(createdDirs.length ? { createdDirs } : {}),
     });
     if (after !== null) return atomic(file, after, before);
@@ -201,7 +220,7 @@ export class Transaction {
         const current = read(item.file);
         if (digest(current) === item.original) continue;
         if (item.claude) {
-          const entry = JSON.parse(current || "{}").mcpServers?.["agent-hub"] ?? null;
+          const entry = claudeEntry(current);
           if (isDeepStrictEqual(entry, item.before)) continue;
           if (!isDeepStrictEqual(entry, item.installed))
             throw new Error("Rollback paused to preserve newer Claude registration.");
@@ -209,7 +228,7 @@ export class Transaction {
           throw new Error("Rollback paused to preserve newer changes in " + basename(item.file));
         actions.push(() => {
           if (item.claude) {
-            const cfg = JSON.parse(current || "{}");
+            const cfg = parseClaude(current);
             if (item.before === null) delete cfg.mcpServers?.["agent-hub"];
             else (cfg.mcpServers ??= {})["agent-hub"] = item.before;
             if (item.original === null && digest(current) === item.after) {

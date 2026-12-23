@@ -27,7 +27,7 @@ import { SYMBOL_LIMITS, extractSymbols, languageForPath } from "./symbols.js";
 import { projectFeatures, searchSchema, storeAnalysis } from "./search-store.js";
 import { vectorGraph } from "./hnsw.js";
 import { runSearch, createFileLabeler, createRangeKindFilter, renderHitSource } from "./advanced-search.js";
-import { buildFilters, checkIndexedKind, hasMatchingFile } from "./symbol-map.js";
+import { buildFilters, checkIndexedKind, hasMatchingFile, unknownKindMessage } from "./symbol-map.js";
 import { start as startChangeWatcher } from "./change-watcher.js";
 import { loadNativeSearch } from "./native-search.js";
 
@@ -471,28 +471,7 @@ function scanSafeProjectFiles(rootReal, {
 
   const visit = (dirFull, relDir, depth, inheritedRules) => {
     if (stop) return;
-    const isRoot = !relDir;
-    let dirStat;
-    try {
-      dirStat = fs.lstatSync(dirFull, { bigint: true });
-    } catch {
-      if (isRoot) throw new Error("workspace folder is no longer available.");
-      return;
-    }
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      if (isRoot) throw new Error("workspace folder is no longer available.");
-      return;
-    }
-    if (!isRoot) {
-      let real;
-      try {
-        real = fs.realpathSync.native(dirFull);
-      } catch {
-        return;
-      }
-      if (!isWithinRoot(rootReal, real) || normalizeForCompare(real) !== normalizeForCompare(dirFull)) return;
-    }
-
+    const isRoot = !relDir; // checked above, like every other folder just before its visit
     const ignoreContent = readGitignore(dirFull, relDir);
     const checker = ignoreContent === null ? null : createIgnoreChecker(ignoreContent, relDir);
     const rules = checker ? inheritedRules.concat([{ base: relDir, checker }]) : inheritedRules;
@@ -1214,8 +1193,23 @@ function rankSymbolEntries(entries, validated) {
   return matches;
 }
 
+/** Turn stored rows into entries, leaving out unsafe ones. Rows of one file follow each other, so its path is checked once. */
+function symbolRowsToEntries(rows) {
+  const entries = [];
+  let checkedPath;
+  let isSafe = false;
+  for (const row of rows) {
+    if (row.rel_path !== checkedPath) {
+      checkedPath = row.rel_path;
+      isSafe = isSafeRelativeFilePath(checkedPath);
+    }
+    const entry = isSafe ? symbolRowToEntry(row) : null;
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
 function symbolRowToEntry(row) {
-  if (!row || !isSafeRelativeFilePath(row.rel_path)) return null;
   const name = typeof row.name === "string" ? row.name : "";
   const kind = typeof row.kind === "string" ? row.kind : "";
   const line = Number(row.line);
@@ -1697,7 +1691,12 @@ function folderCheck(rootReal) {
 
 /** Whether a path still holds the very file its row describes: the same identity, size and times. */
 function isUnchangedFile(rootReal, name, row) {
-  const stat = row && fs.lstatSync(path.join(rootReal, name), { bigint: true, throwIfNoEntry: false });
+  let stat;
+  try {
+    stat = row && fs.lstatSync(path.join(rootReal, name), { bigint: true });
+  } catch {
+    return false; // gone, or Windows is just deleting it
+  }
   return Boolean(stat) && stat.isFile() && stat.nlink === 1n && Number(stat.size) === row.size &&
     String(stat.dev) === row.dev && String(stat.ino) === row.ino &&
     String(stat.mtimeNs) === row.mtime_ns && String(stat.ctimeNs) === row.ctime_ns;
@@ -1775,6 +1774,11 @@ function makeQueryValidator(limits) {
   return (raw) => normalizeEmbeddingVector(raw, limits.MAX_VECTOR_DIM);
 }
 
+/** A cached file in the shape of a files row, for matchesRow. */
+function cachedFileRow(file) {
+  return file && { size: file.size, mtime_ns: file.mtimeNs, ctime_ns: file.ctimeNs, dev: file.dev, ino: file.ino };
+}
+
 class InMemorySymbolIndex {
   constructor(root, { limits, staleMs, now, excludeBase }) {
     this.root = resolveWorkspaceRoot(root, "workspace");
@@ -1792,17 +1796,19 @@ class InMemorySymbolIndex {
     this.rootSig = null;
   }
 
-  ensureFresh(force) {
+  ensureFresh(force, isCurrent) {
     const info = readRootInfo(this.root);
     if (!sameIdentity(info, this.identity)) {
       throw new Error("workspace folder changed identity; restart the hub connection.");
     }
+    if (isCurrent && !force && this.builtAt !== null) return;
     const now = this.now();
     const stale = this.builtAt === null || force || now - this.builtAt >= this.staleMs ||
       !this.rootSig || this.rootSig.mtimeNs !== info.mtimeNs || this.rootSig.ctimeNs !== info.ctimeNs;
     if (!stale) return;
+    const known = { get: relPath => cachedFileRow(this.fileCache.get(relPath)) };
     const scan = scanSafeProjectFiles(this.root, {
-      limits: this.limits, excludeBase: this.excludeBase, admitted: this.admitted,
+      limits: this.limits, excludeBase: this.excludeBase, admitted: this.admitted, known,
     });
     const nextCache = new Map();
     const entries = [];
@@ -1861,21 +1867,34 @@ class InMemorySymbolIndex {
     this.scans += 1;
   }
 
-  find(args) {
+  /** `isCurrent`: the caller knows that no file changed since the last call. */
+  find(args, { isCurrent = false } = {}) {
     const validated = validateSymbolArgs(args);
     if (validated.error) return { error: validated.error };
     try {
-      this.ensureFresh(validated.refresh);
+      this.ensureFresh(validated.refresh, isCurrent);
     } catch (err) {
       return { error: err?.message || "symbol index unavailable." };
     }
     const ranked = rankSymbolEntries(this.entries, validated);
+    if (validated.kind && !ranked.length) {
+      const kinds = new Set(this.entries.map(entry => entry.kind));
+      if (kinds.size && !kinds.has(validated.kind)) return { error: unknownKindMessage(validated.kind, [...kinds].sort()) };
+    }
     return buildSymbolResult(validated, ranked, this.root, validated.limit, this.limits, {
       indexed: this.entries.length,
       indexTruncated: this.truncated || Boolean(this.admittedTruncated),
       partial: this.partial,
     });
   }
+}
+
+/** Watch a project, but not the index files that the hub itself may keep inside it. */
+function startProjectWatcher(rootReal, stateIndexBase, now) {
+  return startChangeWatcher(rootReal, {
+    now,
+    ignore: relPath => isWithinRoot(stateIndexBase, path.join(rootReal, ...relPath.split("/"))),
+  });
 }
 
 class IndexContextBase {
@@ -1903,7 +1922,12 @@ class IndexContextBase {
     if (!session.textCache) session.textCache = { map: new Map(), chars: 0 };
     const textCache = session.textCache;
     const refuse = (name, reason) => {
-      const isGone = !fs.lstatSync(path.join(rootReal, ...name.split("/")), { throwIfNoEntry: false });
+      let isGone = false;
+      try {
+        isGone = !fs.lstatSync(path.join(rootReal, ...name.split("/")), { throwIfNoEntry: false });
+      } catch {
+        // There, but not readable: one such file must not end the whole search.
+      }
       if (isGone) freshPaths.add(name); // seen to be gone, so the answer does not lack it
       return { ok: false, reason: isGone ? "missing" : reason, stampMatches: false };
     };
@@ -1964,7 +1988,7 @@ class IndexContextBase {
    * Say which files differ from the index a query just used. Uses the same safe scan as a refresh,
    * so ignored and private paths are never named. Files the query read fresh from disk are not missing from it.
    */
-  driftNote(ctx, { inherited, parentIgnores, admitted, freshPaths } = {}) {
+  driftNote(ctx, { inherited, parentIgnores, admitted, freshPaths, scanFiles = scanSafeProjectFiles } = {}) {
     try {
       validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash); // rows of another folder's index mean nothing here
       const selectFiles = "SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files";
@@ -1973,7 +1997,7 @@ class IndexContextBase {
         ? ctx.db.prepare(selectFiles).all()
         : ctx.db.prepare(`${selectFiles} LIMIT ?`).all(maxDbFiles);
       const indexed = new Map(rows.map(row => [row.rel_path, row]));
-      const scan = scanSafeProjectFiles(ctx.rootReal, {
+      const scan = scanFiles(ctx.rootReal, {
         limits: this.limits, excludeBase: this.stateIndexBase, inherited, parentIgnores, admitted, known: indexed,
       });
       const drift = { changed: [], added: [], deletedCount: 0 };
@@ -2163,20 +2187,11 @@ class ProjectIndexManager extends IndexContextBase {
   }
 
   startWatcher(rootReal) {
-    if (!this.watchEnabled) return null;
-    return startChangeWatcher(rootReal, {
-      now: this.now,
-      ignore: relPath => isWithinRoot(this.stateIndexBase, path.join(rootReal, ...relPath.split("/"))),
-    });
+    return this.watchEnabled ? startProjectWatcher(rootReal, this.stateIndexBase, this.now) : null;
   }
 
   closeWatcher(watcher = this.watcher) {
-    if (!watcher) return;
-    try {
-      watcher.close();
-    } catch {
-      // closing a watcher must not break shutdown
-    }
+    watcher?.close();
   }
 
   ensureWatcher(active) {
@@ -3034,16 +3049,12 @@ class ProjectIndexManager extends IndexContextBase {
     } catch (err) {
       throw new Error(`project index database is unreadable (${err?.message || err}).`);
     }
-    const entries = [];
-    for (const row of rows) {
-      const entry = symbolRowToEntry(row);
-      if (entry) entries.push(entry);
-    }
-    return { entries, dbTruncated, gaps };
+    return { entries: symbolRowsToEntries(rows), dbTruncated, gaps };
   }
 
   queryActiveSymbols(validated) {
     const active = this.active;
+    checkIndexedKind(active.db, validated.kind);
     const { entries, dbTruncated, gaps } = this.activeSymbolEntries(validated);
     const ranked = rankSymbolEntries(entries, validated);
     const result = buildSymbolResult(validated, ranked, active.rootReal, validated.limit, this.limits, {
@@ -3707,9 +3718,10 @@ class HelperIndex extends IndexContextBase {
       const { ctx, error } = await this.readOnlyContext();
       if (!ctx) throw new Error(error || "Activate this workspace on a full hub connection first.");
       const chunkRanges = tool === "hybrid_search";
+      const folderState = await this.folderState();
       return this.searchWithNote(ctx, tool, args,
         (request, allowed) => this.searchVectors(request, { chunkRanges, allowed }),
-        freshPaths => this.helperDriftNote(ctx, freshPaths));
+        freshPaths => this.helperDriftNote(ctx, folderState, freshPaths));
     };
     this.searchQueue = (this.searchQueue ?? Promise.resolve()).then(run, run);
     return this.searchQueue;
@@ -3738,6 +3750,23 @@ class HelperIndex extends IndexContextBase {
     this.readOnlyMeta = null;
     this.vectors = null;
     this.closed = false;
+    this.watchEnabled = options.watch === true;
+    this.watcher = null;
+    this.folderStateId = 0;
+    this.driftScan = null;
+  }
+
+  /**
+   * A number that stays the same while the watcher vouches that no file changed. Without a watcher every
+   * call gets a new one. Ask for it before reading files, so that a change during the read counts for the next call.
+   */
+  async folderState() {
+    if (this.watchEnabled && !this.closed) this.watcher ??= startProjectWatcher(this.root, this.stateIndexBase, this.now);
+    if (!(await this.watcher?.isClean())) {
+      this.watcher?.markScanStart();
+      this.folderStateId += 1;
+    }
+    return this.folderStateId;
   }
 
   verifyRoot() {
@@ -3861,7 +3890,7 @@ class HelperIndex extends IndexContextBase {
       remaining -= stored.length;
       index.fileCache.set(row.rel_path, {
         size: row.size, dev: row.dev, ino: row.ino, mtimeNs: row.mtime_ns, ctimeNs: row.ctime_ns,
-        state: 1, partial: Number(row.truncated ?? 0) !== 0, symbols: stored.map(symbolRowToEntry).filter(Boolean),
+        state: 1, partial: Number(row.truncated ?? 0) !== 0, symbols: symbolRowsToEntries(stored),
       });
     }
   }
@@ -3881,13 +3910,16 @@ class HelperIndex extends IndexContextBase {
         index.version = this.dataVersion;
         index.builtAt = null;
       }
-      return index.find({ ...args, refresh: true });
+      const folderState = await this.folderState();
+      const isCurrent = index.folderState === folderState;
+      const result = index.find({ ...args, refresh: validated.refresh || !isCurrent }, { isCurrent });
+      if (!result.error) index.folderState = folderState;
+      return result;
     } catch (err) {
       return { error: err?.message || "find_symbol failed." };
     }
   }
 
-  /** Files a writer's parent ignore rules left out cannot be recognized here, so only admitted paths count. */
   /** A helper cannot read ignore rules above its root, so when there are any it may only name indexed files. */
   liveNameFilter(ctx) {
     const admitted = this.admittedPaths(ctx);
@@ -3895,8 +3927,14 @@ class HelperIndex extends IndexContextBase {
     return admitted ? name => admitted.has(name) && isAllowed(name) : isAllowed;
   }
 
-  helperDriftNote(ctx, freshPaths) {
-    return this.driftNote(ctx, { admitted: this.admittedPaths(ctx), freshPaths });
+  helperDriftNote(ctx, folderState, freshPaths) {
+    // The admitted paths come from the index, so another version of it needs its own scan.
+    const key = `${folderState}:${this.dataVersion}`;
+    const scanFiles = (root, options) => {
+      if (this.driftScan?.key !== key) this.driftScan = { key, scan: scanSafeProjectFiles(root, options) };
+      return this.driftScan.scan;
+    };
+    return this.driftNote(ctx, { admitted: this.admittedPaths(ctx), freshPaths, scanFiles });
   }
 
   async semanticSearch(args) {
@@ -3914,6 +3952,7 @@ class HelperIndex extends IndexContextBase {
       }
       if (opened.error) return { error: opened.error };
       const ctx = opened.ctx;
+      const folderState = withNote ? await this.folderState() : null;
       const meta = ctx.meta;
       const expectedModel = metaValue(meta, "embedding_model");
       if (!expectedModel) {
@@ -3940,7 +3979,7 @@ class HelperIndex extends IndexContextBase {
       });
       if (!result) return { error: "semantic_search failed." };
       return withNote && !result.error
-        ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded, note: this.helperDriftNote(ctx) } : result;
+        ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded, note: this.helperDriftNote(ctx, folderState) } : result;
     } catch (err) {
       return { error: err?.message || "semantic_search failed." };
     }
@@ -3948,6 +3987,9 @@ class HelperIndex extends IndexContextBase {
 
   async close() {
     this.closed = true;
+    this.watcher?.close();
+    this.watcher = null;
+    this.driftScan = null;
     closeDb(this.readOnlyDb);
     this.readOnlyDb = null;
     this.readOnlyMeta = null;

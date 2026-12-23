@@ -29,6 +29,9 @@ Things Agent Hub does not do, or that nobody has tested yet.
   hub's own settings. Settings go by the folder a call starts in: an editing call that starts above a workspace is not
   held by the gates of that workspace.
 - **Your own agent.** The edit lock covers hub calls only, not the agent you chat with editing the same folder.
+- **Folders the hub may not read.** Search leaves out a folder that the system does not let it open, without a note.
+- **Blind review of Agent Hub itself.** Sealed notes of a High run wait in `run/pipeline-vault` of the hub's folder. When
+  the project is that same folder, a reviewer that looks there could read them early.
 - **Hard kills.** Killing the hub process itself can leave a helper running (Windows job objects would need
   native code).
 - **Harness Hub browser renderer.** Tested with a real window on Windows 11 and Microsoft Edge only. On macOS and Linux the window may take

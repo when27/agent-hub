@@ -17,6 +17,18 @@ export function fingerprint(base = root) {
     sum.update(fs.readFileSync(join(base, name)));
   return sum.digest("hex");
 }
+/** Whether the user wants to hear of updates and the last look was more than a day ago. */
+export function isUpdateCheckDue(dir = managerHome()) {
+  const readFile = (name) => fs.readFileSync(join(dir, name), "utf8");
+  try {
+    if (readFile("notifications") !== "on") return false;
+    if (fs.existsSync(join(dir, "state.json")) && JSON.parse(readFile("state.json")).uninstalled) return false;
+    if (!fs.existsSync(join(dir, "last-check"))) return true;
+    return !(Date.now() - Number(readFile("last-check")) < 86400000); // also true when that is no number
+  } catch {
+    return false; // the settings are missing or damaged
+  }
+}
 export function heartbeat(mode) {
   try {
     const dir = join(managerHome(), "servers");

@@ -438,14 +438,28 @@ function symbolContainer(desc, scope) {
   return scope?.name ?? "";
 }
 
+/**
+ * Visit a syntax tree from top to bottom. `visit` says which children follow, and with which scope. The open nodes are
+ * kept in a list instead of on the call stack, which a few thousand nested brackets in one file would overflow.
+ */
+function walkTree(root, visit, isStopped = () => false) {
+  const pending = [[root, null]];
+  const addChildren = (node, scope) => {
+    for (const child of node.namedChildren.toReversed()) if (child) pending.push([child, scope]);
+  };
+  while (pending.length && !isStopped()) {
+    const [node, scope] = pending.pop();
+    visit(node, scope, addChildren);
+  }
+}
+
 function extractSymbolsAndBlocks(root, family, limits) {
   const rawSymbols = [];
   const rootBlocks = [];
   const rawLimit = Math.max(limits.MAX_SYMBOLS_PER_FILE, 1) * 2;
   let stopped = false;
 
-  const visit = (node, scope) => {
-    if (!node || stopped) return;
+  const visit = (node, scope, addChildren) => {
     const desc = describeDeclaration(node, scope, family);
     let childScope = scope;
     if (desc) {
@@ -487,14 +501,10 @@ function extractSymbolsAndBlocks(root, family, limits) {
         childScope.block = scope?.block ?? null;
       }
     }
-    for (let i = 0; i < node.namedChildCount; i += 1) {
-      const child = node.namedChild(i);
-      if (child) visit(child, childScope);
-      if (stopped) break;
-    }
+    addChildren(node, childScope);
   };
 
-  visit(root, null);
+  walkTree(root, visit, () => stopped);
   const symbols = finalizeSymbols(rawSymbols, limits);
   return { symbols, rootBlocks };
 }
@@ -752,28 +762,22 @@ function callReceiver(callee) {
   return object.type === "identifier" ? object.text : "?";
 }
 
-function markJsPattern(node, skipIds) {
-  if (!node) return;
-  const type = node.type;
-  if (type === "identifier" || type === "shorthand_property_identifier_pattern" || type === "shorthand_property_identifier") {
-    skipIds.add(node.id);
-    return;
-  }
-  if (type === "assignment_pattern" || type === "object_assignment_pattern") {
-    markJsPattern(node.childForFieldName("left") ?? node.childForFieldName("name"), skipIds);
-    return;
-  }
-  if (type === "pair_pattern") {
-    markJsPattern(node.childForFieldName("value"), skipIds);
-    return;
-  }
-  if (type === "required_parameter" || type === "optional_parameter") {
-    markJsPattern(node.childForFieldName("pattern"), skipIds);
-    return;
-  }
-  if (type === "rest_pattern" || type === "array_pattern" || type === "object_pattern" || type === "parenthesized_pattern") {
-    for (const child of node.namedChildren) {
-      if (child) markJsPattern(child, skipIds);
+function markJsPattern(root, skipIds) {
+  const pending = [root]; // a list, because patterns can be nested deeper than the call stack
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node) continue;
+    const type = node.type;
+    if (type === "identifier" || type === "shorthand_property_identifier_pattern" || type === "shorthand_property_identifier") {
+      skipIds.add(node.id);
+    } else if (type === "assignment_pattern" || type === "object_assignment_pattern") {
+      pending.push(node.childForFieldName("left") ?? node.childForFieldName("name"));
+    } else if (type === "pair_pattern") {
+      pending.push(node.childForFieldName("value"));
+    } else if (type === "required_parameter" || type === "optional_parameter") {
+      pending.push(node.childForFieldName("pattern"));
+    } else if (type === "rest_pattern" || type === "array_pattern" || type === "object_pattern" || type === "parenthesized_pattern") {
+      for (const child of node.namedChildren) pending.push(child);
     }
   }
 }
@@ -912,9 +916,7 @@ function extractRelations(root, family, limits) {
     }
   };
 
-  const visit = (node, scope) => {
-    if (!node) return;
-
+  const visit = (node, scope, addChildren) => {
     if (family === "python") {
       if (node.type === "import_statement" || node.type === "import_from_statement" || node.type === "future_import_statement") {
         emitPythonImports(node, scope);
@@ -931,9 +933,7 @@ function extractRelations(root, family, limits) {
         if (content !== null) addImport(content, sourceNode, scope);
         if (!declaration) return;
       }
-      for (const child of node.namedChildren) {
-        if (child) visit(child, scope);
-      }
+      addChildren(node, scope);
       return;
     }
 
@@ -995,9 +995,7 @@ function extractRelations(root, family, limits) {
               return;
             }
           }
-          for (const child of node.namedChildren) {
-            if (child) visit(child, scope);
-          }
+          addChildren(node, scope);
           return;
         }
       }
@@ -1008,9 +1006,7 @@ function extractRelations(root, family, limits) {
           addUsage("call", targetNode, scope, callReceiver(callee));
         }
       }
-      for (const child of node.namedChildren) {
-        if (child) visit(child, scope);
-      }
+      addChildren(node, scope);
       return;
     }
 
@@ -1021,9 +1017,7 @@ function extractRelations(root, family, limits) {
         skipIds.add(targetNode.id);
         addUsage("call", targetNode, scope, callReceiver(callee));
       }
-      for (const child of node.namedChildren) {
-        if (child) visit(child, scope);
-      }
+      addChildren(node, scope);
       return;
     }
 
@@ -1033,12 +1027,10 @@ function extractRelations(root, family, limits) {
       addUsage("reference", node, scope);
     }
 
-    for (const child of node.namedChildren) {
-      if (child) visit(child, nextScope);
-    }
+    addChildren(node, nextScope);
   };
 
-  visit(root, null);
+  walkTree(root, visit);
 
   const selectedImports = imports.slice(0, maxRelations);
   const remaining = Math.max(0, maxRelations - selectedImports.length);

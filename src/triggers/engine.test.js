@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeJsonFile } from "../harness-hub/protocol.js";
-import { isAlive } from "../locks.js";
+import { isAlive, withMutex } from "../locks.js";
 import { WorkError } from "../work-queue/store.js";
 import { createTriggerEngine, triggerLeasePath } from "./engine.js";
 import { readTriggerStates, settingsFile, updateTriggerState } from "./store.js";
@@ -554,4 +554,20 @@ test("a branch or folder changed while nothing ran is a new start, not a move", 
   ctx.queue.finishAll();
   await third.start();
   assert.equal(ctx.queue.submitted.length, 2, "a move on the same branch while nothing ran still counts");
+});
+
+test("an engine decides who leads only while it holds the hub's lock", async (t) => {
+  withUtc(t);
+  const ctx = makeCtx(t, { triggers: { tick: { enabled: true, when: { schedule: "every 1m" }, task: "Tick" } } });
+  const engine = ctx.build();
+  let starting;
+  await withMutex(join(ctx.stateDir, "locks"), async () => {
+    starting = engine.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(engine.status().leader, false, "another engine may be taking the lead right now");
+    writeJsonFile(triggerLeasePath(ctx.stateDir), { version: 1, id: "other-engine", pid: process.pid, at: T0 });
+  });
+  await starting;
+  assert.equal(engine.status().leader, false);
+  assert.equal(engine.status().standby, true);
 });

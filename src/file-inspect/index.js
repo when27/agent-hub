@@ -64,38 +64,35 @@ function resolveInspectPath(root, rawPath) {
   return { fullPath: real, name: parts.join("/") };
 }
 
-/** Text in UTF-8 or UTF-16 with a mark, or undefined when the start looks like anything else. */
-function readText(reader) {
+/** The encoding of text in UTF-8, or in UTF-16 with a mark. Undefined when the start looks like anything else. */
+function textEncoding(reader) {
   const start = reader.bytes(0, Math.min(reader.size, 4096));
-  const isUtf16 = start.length >= 2 && start[0] === 0xff && start[1] === 0xfe;
-  if (!isUtf16) {
-    if (start.includes(0)) return undefined;
-    let sample = start;
-    // The sample may end inside a character.
-    for (let cut = 0; cut < 4 && sample.length > 0 && start.length === 4096 && (sample.at(-1) & 0x80); cut += 1) sample = sample.subarray(0, -1);
-    try {
-      new TextDecoder("utf-8", { fatal: true }).decode(sample);
-    } catch {
-      return undefined;
-    }
+  if (start[0] === 0xff && start[1] === 0xfe) return "utf-16le";
+  if (start[0] === 0xfe && start[1] === 0xff) return "utf-16be";
+  if (start.includes(0)) return undefined;
+  try {
+    // The start of a longer file may end inside a character, which `stream` allows.
+    new TextDecoder("utf-8", { fatal: true }).decode(start, { stream: start.length < reader.size });
+    return "utf-8";
+  } catch {
+    return undefined;
   }
-  const length = Math.min(reader.size, MAX_TEXT_BYTES);
-  return { text: new TextDecoder(isUtf16 ? "utf-16le" : "utf-8").decode(reader.bytes(0, length)), isCut: length < reader.size };
 }
 
 const textParser = {
   id: "text",
   title: "Text file",
   extensions: [],
-  matches: (reader) => readText(reader) !== undefined,
+  matches: (reader) => textEncoding(reader) !== undefined,
   inspect(reader, { offset, limit }) {
-    const { text, isCut } = readText(reader);
+    const length = Math.min(reader.size, MAX_TEXT_BYTES);
+    const text = new TextDecoder(textEncoding(reader)).decode(reader.bytes(0, length));
     const lines = text.split(/\r\n|\n|\r/);
     if (lines.at(-1) === "") lines.pop();
     return {
       facts: [["Lines", String(lines.length)]],
       lists: [{ heading: "Text", total: lines.length, rows: lines.slice(offset, offset + limit).map((line, index) => `${offset + index + 1}: ${line}`) }],
-      notes: isCut ? [`Only the first ${formatSize(MAX_TEXT_BYTES)} were read.`] : [],
+      notes: length < reader.size ? [`Only the first ${formatSize(MAX_TEXT_BYTES)} were read.`] : [],
     };
   },
 };

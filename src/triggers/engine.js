@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonFile } from "../harness-hub/protocol.js";
-import { isAlive } from "../locks.js";
+import { isAlive, withMutex } from "../locks.js";
 import { markedSections } from "../marked-sections.js";
 import { FINISHED_STATES, sanitizeErrorText } from "../work-queue/store.js";
 import { clearTimerHandle, unrefHandle, watchFiles } from "./files.js";
@@ -307,7 +307,11 @@ export function createTriggerEngine({
     writeJsonFile(leasePath, { version: 1, id: selfId, pid, at });
   }
 
-  function ensureLeader() {
+  /** One engine at a time looks at the lease and takes it, or two that start together would both fire. */
+  const ensureLeader = () => withMutex(join(stateDir, "locks"), checkLease);
+
+  function checkLease() {
+    if (!running) return; // stopped while it waited
     const lease = readLease();
     const ours = lease && lease.id === selfId && lease.pid === pid;
     if (ours) {
@@ -520,7 +524,8 @@ export function createTriggerEngine({
         pollHandle = undefined;
         if (!running) return;
         try {
-          ensureLeader();
+          await ensureLeader();
+          if (!running) return;
           reloadSettings();
           if (leader) await runGitChecks();
         } catch (error) {
@@ -537,7 +542,12 @@ export function createTriggerEngine({
     if (running) return status();
     running = true;
     mkdirSync(join(stateDir, "local"), { recursive: true });
-    ensureLeader();
+    try {
+      await ensureLeader();
+    } catch (error) {
+      logLine(`Trigger engine: could not take the lease (${oneLine(error?.message ?? error, 200)}).`);
+    }
+    if (!running) return status();
     reloadSettings();
     armPoll();
     if (leader) await runGitChecks();

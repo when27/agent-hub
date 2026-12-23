@@ -575,6 +575,21 @@ test("a long transcript is cut to its newest items in a snapshot", async (t) => 
   await flushLiveFeed(300);
 });
 
+test("an update that is too large at once arrives as a snapshot instead", async (t) => {
+  const stateDir = stateFolder(t);
+  const hubWindow = await fakeWindow(t, { handler: ({ res, requests }) => (requests.length === 2 ? answer(res, 413) : false) });
+  writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
+  const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5 }));
+  await waitUntil(() => hubWindow.requests.length >= 1, "the new call");
+  live.item({ key: "big", kind: "text", text: "kept" });
+  await waitUntil(() => hubWindow.requests.length >= 3, "a second try");
+  const [call] = hubWindow.requests[2].body.calls;
+  assert.equal(call.reset, true);
+  assert.deepEqual(call.items.map((item) => item.text), ["kept"]);
+  live.end({ status: "done" });
+  await flushLiveFeed(300);
+});
+
 test("a nested hub waits for a window that is still opening", async (t) => {
   process.env.AGENT_HUB_DEPTH = "1";
   t.after(() => { delete process.env.AGENT_HUB_DEPTH; });
@@ -728,6 +743,16 @@ test("a window that keeps failing is tried once per look, and served again when 
   assert.deepEqual(server.requests[0].body.calls[0].items.map((item) => item.text), ["kept"]);
   live.end({ status: "done", answer: "ok" });
   await flushLiveFeed(200);
+});
+
+test("a window that recovers before the last call ends still hears how it ended", async (t) => {
+  const { live, server, tries, burst, recover } = await failingWindow(t, 100000);
+  await waitUntil(() => tries.length >= burst, "the hub gives up");
+  await delay(50);
+  recover();
+  live.end({ status: "done", answer: "ok" });
+  await waitUntil(() => server.requests.length >= 1, "the end of the call");
+  assert.equal(server.requests[0].body.calls[0].end.status, "done");
 });
 
 test("a window that keeps failing retries only up to the retry cap", async (t) => {

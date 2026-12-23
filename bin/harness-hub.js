@@ -31,6 +31,7 @@ const OPEN_PAGE_MS = 30000;
 const PAGE_CONNECT_MS = 30000;
 const WINDOW_SCRIPT_MS = 5000;
 const WINDOW_SCRIPT_MAX_MS = 15000;
+const RAISE_PAUSE_MS = 1000;
 const REPORT_WAIT_MS = 2000;
 const REPORT_MAX_BYTES = 64 * 1024;
 const READY_REQUEST_MS = 2500;
@@ -401,8 +402,15 @@ function spawnWindowScript({ mode = "raise", topmost = false } = {}) {
   });
 }
 
+let lastRaiseAt = -Infinity;
+
 function runWindowJob({ mode, topmost = false }) {
   if (process.platform !== "win32" || process.env.NODE_TEST_CONTEXT) return;
+  if (mode === "raise") {
+    // Opening by hand asks ten times a second until the page is there. One script waits for the window itself.
+    if (performance.now() - lastRaiseAt < RAISE_PAUSE_MS) return;
+    lastRaiseAt = performance.now();
+  }
   const pid = browserState?.pid ?? browserPid;
   if (!pid) return;
   void spawnWindowScript({ mode, topmost }).then((handle) => {

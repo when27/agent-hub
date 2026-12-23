@@ -69,7 +69,7 @@ export function applyManagedBlock(text, { start, end, block, uninstall, stripEmp
     return { text: next, changed: true };
   }
   if (stripEmptyFlow && spans.length === 0) {
-    next = next.replace(/^[ \t]*\[\][ \t]*(?:\r?\n|$)/m, "");
+    next = next.replace(/^[ \t]*\[[ \t]*\][ \t]*(?:(#[^\r\n]*\r?\n?)|\r?\n|$)/m, "$1");
   }
   if (spans.length === 0) {
     if (next === "") return { text: `${normalizedBlock}\n`, changed: true };

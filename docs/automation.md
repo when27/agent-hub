@@ -43,7 +43,7 @@ With `agent-hub serve` running, send the key as `Authorization: Bearer <key>`, a
 | `POST /v1/work` | Hands in a job: `title`, `source`, `task`, and optionally `agent`, `model`, `effort`, `alibaba`, `role`, `timeoutSec`. Unknown fields are refused |
 | `GET /v1/work?state=open&limit=50` | Lists jobs |
 | `GET /v1/work/ID?wait=30` | One job. `wait` holds the answer back for up to 55 seconds until the job is finished |
-| `POST /v1/work/ID/cancel` | Cancels it. A running agent is stopped |
+| `DELETE /v1/work/ID` | Cancels it. A running agent is stopped |
 
 ### In a chat
 
@@ -55,6 +55,8 @@ program, not as your own words.
 
 - States: `open`, `taken`, `queued`, `running`, `done`, `failed`, `cancelled`. A job that was running when `serve`
   stopped ends as `failed`, and nothing is started twice.
+- A job that a chat took and never finished stays `taken`. `agent-hub work show ID` names who has it, and
+  `agent-hub work release ID --by NAME` with that name puts it back.
 - Up to 200 unfinished jobs. While `serve` is open it removes finished ones after 7 days, or when there are more than 500.
 - Jobs are kept in `local/work/` in the hub's folder, with their task and answer in plain text.
 
@@ -107,8 +109,8 @@ agent-hub connections test chat --send
 
 - **Requests.** When at least one connection with an address exists, chats get the tool `app_request` after a restart.
   Helpers never get it. Without `--allow` only `GET` and `HEAD` work. `*` stands for one part of a path and `/**` for
-  everything below. Redirects are not followed. An address on the internet must use `https`; `http` is for this computer
-  and your own network, and a name that suddenly leads there is refused.
+  everything below. Redirects are not followed. An address on the internet must use `https`. `http` works only for
+  `localhost`, names that end in `.local`, and private addresses written as numbers.
 - **Secrets** are read from environment variables when they are needed. The settings keep only the variable's name, and
   a value that looks like a key is refused.
 - **Notifications** go to a secret web address in an environment variable (`--url-env`), as `json`, `slack` or

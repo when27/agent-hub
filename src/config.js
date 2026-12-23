@@ -9,6 +9,7 @@ import { dshRoutePath, dshToolsPatch, parseRoutePlaceholder, writeDshPatch } fro
 import { roleOverrideError } from "./pipeline/presets.js";
 import { realHome } from "./updater/platform.js";
 import { buildHubPath, envValue, pathKey } from "./hub-path.js";
+import { findCommand } from "./executable-lookup.js";
 export { buildHubPath };
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -237,7 +238,7 @@ export function modelAliasEntries(agent) {
 }
 
 export function loadConfig(path = process.env.AGENT_HUB_CONFIG || join(HUB_ROOT, "agents.config.json")) {
-  const config = JSON.parse(readFileSync(path, "utf8"));
+  const config = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")); // some Windows editors add a byte order mark
   config.maxDepth ??= 2;
   config.maxInFlight ??= 3;
   config.editLocks ??= true;
@@ -289,11 +290,15 @@ export function hubPath(options) {
 }
 
 function readRegistryPath(key) {
-  const r = spawnSync("reg", ["query", key, "/v", "Path"], { encoding: "utf8", windowsHide: true });
+  // By its full path: a bare name is first looked for in the current folder, which can be any project.
+  const reg = win32.join(envValue(process.env, "SystemRoot") || "C:\\Windows", "System32", "reg.exe");
+  const r = spawnSync(reg, ["query", key, "/v", "Path"], { encoding: "utf8", windowsHide: true });
   if (r.status !== 0) return "";
   const m = r.stdout.match(/^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/im);
   return m ? m[1].trim() : "";
 }
+
+const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
 
 /** process.env with the hub's PATH, plus `extra`. Keeps a single PATH key (Windows spells it Path). */
 export function hubEnv(extra = {}) {
@@ -302,6 +307,8 @@ export function hubEnv(extra = {}) {
   for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
   env[key] = hubPath();
   delete env.AGENT_HUB_TRACE; // a debugging switch for this hub only, not for the helpers it starts
+  // npm's .cmd files start a bare "node", which cmd.exe would first look for in the project folder.
+  if (process.platform === "win32" && !envValue(env, NO_CURRENT_FOLDER)) env[NO_CURRENT_FOLDER] = "1";
   return { ...env, ...extra };
 }
 
@@ -332,7 +339,7 @@ export function findExecutableOnPath(command, pathValue, platform = process.plat
   return undefined;
 }
 
-/** True when `command` resolves on the hub's PATH (where on Windows, PATH scan elsewhere). */
+/** True when `command` resolves on the hub's PATH. */
 export function commandExists(command, options) {
   if (!options && commandCache.has(command)) return commandCache.get(command);
   const platform = options?.platform ?? process.platform;
@@ -340,13 +347,7 @@ export function commandExists(command, options) {
   if (platform === "win32") {
     const env = { ...process.env, ...(options?.env ?? {}) };
     const envPath = options?.path ?? (options ? env[pathKey(env)] || "" : hubPath());
-    const key = pathKey(env);
-    for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
-    env[key] = envPath;
-    const systemRoot = envValue(env, "SystemRoot") || envValue(env, "WINDIR") || "C:\\Windows";
-    const whereExe = win32.join(systemRoot, "System32", "where.exe");
-    const whereCmd = existsSync(whereExe) ? whereExe : "where";
-    found = spawnSync(whereCmd, [command], { stdio: "ignore", windowsHide: true, env }).status === 0;
+    found = findCommand(command, { env, platform, path: envPath }) !== undefined;
   } else {
     const pathValue = options?.path ?? (options?.env
       ? buildHubPath({ current: options.env[pathKey(options.env)] || "", platform, env: options.env })

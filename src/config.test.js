@@ -90,6 +90,14 @@ test("commandExists scans PATH on POSIX without running which", { skip: process.
   assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), true);
 });
 
+test("a settings file saved with a byte order mark still loads", (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "hub-config-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "agents.config.json");
+  fs.writeFileSync(file, '\uFEFF{"maxInFlight": 7}');
+  assert.equal(loadConfig(file).maxInFlight, 7);
+});
+
 test("window setting validation turns bad values off and the shipped setting stays on", () => {
   assert.equal(harnessHubError({}), undefined, "a missing window key is valid and off");
   assert.deepEqual(harnessHubSettings({}), { enabled: false, renderer: "auto" });

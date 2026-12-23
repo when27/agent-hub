@@ -278,9 +278,11 @@ test("changed_symbols caps >40 declarations per file and >100 changed files", as
   for (const runner of [call, helper]) {
     const bigOut = await runner("changed_symbols", { path: "src/big.js" });
     assert.match(bigOut, /\+5 more declarations/);
+    assert.match(bigOut, /calls in 5 more changed files outside the filter come from the index/);
 
     const manyOut = await runner("changed_symbols", { limit: 50 });
     assert.match(manyOut, /compared the first 100 of 106 changed files/);
+    assert.doesNotMatch(manyOut, /outside the filter/);
   }
 });
 

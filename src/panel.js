@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HUB_ROOT, callableAgents, currentDepth } from "./config.js";
+import { MAX_TIMEOUT_SEC } from "./delegation/prepare.js";
 import { markedSections } from "./marked-sections.js";
 import { HubRefusal, askAgent, folderSettings, helperSkillsPrompt, supportsReadOnly } from "./runner.js";
 import { PRESETS, presetOverridesFromSettings, resolvePreset } from "./pipeline/presets.js";
@@ -50,6 +51,10 @@ export async function askPanel(hubConfig, {
   if (currentDepth() > 0) throw new HubRefusal("Panels can only be started directly, not by a helper the hub started.");
   // A workspace can switch members off and choose other models.
   const { config } = folderSettings(hubConfig, cwd);
+  const limitSec = timeoutSec ?? config.defaultTimeoutSec ?? 600;
+  if (!Number.isFinite(limitSec) || limitSec <= 0 || limitSec > MAX_TIMEOUT_SEC) {
+    throw new HubRefusal(`timeoutSec must be a positive finite number of seconds up to ${MAX_TIMEOUT_SEC}.`);
+  }
   const members = panelMembers(config, caller, agents);
   const results = members.map((m) => (m.problem ? { name: m.name, error: m.problem, refused: true } : { name: m.name }));
   const queue = results.filter((r) => !r.error);
@@ -78,7 +83,7 @@ export async function askPanel(hubConfig, {
   // the machine is busy waits and tries again, within its own time budget.
   const wanted = Number(config.panel?.concurrency ?? config.maxInFlight ?? 3);
   const limit = Math.max(1, Math.min(Number.isFinite(wanted) ? Math.floor(wanted) : 3, queue.length));
-  const budgetMs = (timeoutSec ?? config.defaultTimeoutSec ?? 600) * 1000;
+  const budgetMs = limitSec * 1000;
   const runOne = async (r) => {
     const started = Date.now();
     r.activity.started = started;

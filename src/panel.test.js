@@ -35,6 +35,21 @@ test("default panel: other subscription agents with a read-only mode, never the 
   ]);
 });
 
+test("a panel refuses a time limit that is no usable number before any member starts", async () => {
+  let calls = 0;
+  const ask = async () => { calls += 1; return "ok"; };
+  for (const timeoutSec of [NaN, Infinity, 0, -1, 5401, "60"]) {
+    await assert.rejects(askPanel(config, { prompt: "q", caller: "claude", timeoutSec, ask }), (error) => {
+      assert.ok(error instanceof HubRefusal);
+      assert.match(error.message, /timeoutSec must be a positive finite number of seconds up to 5400/);
+      return true;
+    }, String(timeoutSec));
+  }
+  assert.equal(calls, 0);
+  await askPanel(config, { prompt: "q", caller: "claude", timeoutSec: 5400, ask });
+  assert.equal(calls, 3);
+});
+
 test("panel skills go only to CLI members and invalid selections fail before dispatch", async () => {
   const cfg = { ...config, includeSharedSkills: true };
   const calls = new Map();

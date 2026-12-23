@@ -922,16 +922,15 @@ fn helper_contents(
     let kind = state.step_kind;
     let filter_active = !filter_text.is_empty() || kind != StepKind::All;
     let tool_ended = call.end.is_some();
-    let matches = |item: &Item| {
-        step_matches_filter(
-            item,
-            logic::tool_state_label(item.state, tool_ended),
-            &filter_text,
-            kind,
-        )
-    };
     let total = shown_items.len();
-    let visible_count = shown_items.iter().filter(|item| matches(item)).count();
+    let visible_items: Vec<_> = shown_items
+        .iter()
+        .filter(|item| {
+            let tool_state = logic::tool_state_label(item.state, tool_ended);
+            step_matches_filter(item, tool_state, &filter_text, kind)
+        })
+        .collect();
+    let visible_count = visible_items.len();
     let steps_label = if filter_active {
         format!("Steps ({visible_count} of {total})")
     } else {
@@ -949,11 +948,9 @@ fn helper_contents(
     } else if visible_count == 0 {
         boxed_note(ui, palette, "No steps match the filter.");
     } else {
-        for item in shown_items {
-            if matches(item) {
-                step(ui, palette, call, item, state);
-                ui.add_space(5.0);
-            }
+        for item in visible_items {
+            step(ui, palette, call, item, state);
+            ui.add_space(5.0);
         }
     }
 

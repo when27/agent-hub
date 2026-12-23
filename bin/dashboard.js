@@ -463,8 +463,9 @@ function durationChart(rows) {
   const timed = rows.filter((r) => r.ms != null && agents.includes(r.agent));
   if (!timed.length) return;
   const TICKS = [[100, "0.1 s"], [1000, "1 s"], [10000, "10 s"], [60000, "1 min"], [600000, "10 min"], [3600000, "1 h"], [36000000, "10 h"]];
-  const lo = Math.max(100, Math.min(...timed.map((r) => r.ms)));
-  const hi = Math.max(...timed.map((r) => r.ms));
+  // Not Math.min(...values): a call takes only about 100,000 arguments, and the log keeps growing.
+  const lo = Math.max(100, timed.reduce((least, r) => Math.min(least, r.ms), Infinity));
+  const hi = timed.reduce((most, r) => Math.max(most, r.ms), 0);
   const from = [...TICKS].reverse().find(([v]) => v <= lo) ?? TICKS[0];
   const to = TICKS.find(([v]) => v >= hi) ?? TICKS[TICKS.length - 1];
   const top = Math.max(to[0], from[0] * 10);

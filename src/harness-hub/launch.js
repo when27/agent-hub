@@ -115,7 +115,7 @@ function hubEnabled(options) {
     // Hook processes load this file; read only the setting instead of pulling in config.js and YAML.
     const config = options.config !== undefined
       ? options.config
-      : JSON.parse(readFileSync(process.env.AGENT_HUB_CONFIG || resolve(HUB_ROOT, "agents.config.json"), "utf8"));
+      : JSON.parse(readFileSync(process.env.AGENT_HUB_CONFIG || resolve(HUB_ROOT, "agents.config.json"), "utf8").replace(/^\uFEFF/, ""));
     const setting = config?.harnessHub;
     if (!setting || typeof setting !== "object" || Array.isArray(setting)) return false;
     if (Object.keys(setting).some((key) => key !== "enabled" && key !== "renderer")) return false;

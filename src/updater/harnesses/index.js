@@ -137,8 +137,13 @@ export async function planHarnesses({
   }
   const selected = manifests.filter(manifest =>
     (only === undefined || manifest.id === only) && !excluded.has(manifest.id));
-  if (selected.some(manifest =>
-    manifest.lifecycle.adapter === "json-hooks" || manifest.lifecycle.adapter === "antigravity-hooks")) {
+  const isProfileThere = manifest => isDirectory(resolveBase(manifest, home, envObject));
+  const installedIds = new Set(selected
+    .filter(manifest => isProfileThere(manifest) || (manifest.client?.command && commandExists(manifest.client.command)))
+    .map(manifest => manifest.id));
+  // Before the first edit, and only for agents that get such a command.
+  if (selected.some(manifest => installedIds.has(manifest.id) &&
+    (manifest.lifecycle.adapter === "json-hooks" || manifest.lifecycle.adapter === "antigravity-hooks"))) {
     validateHookInputs({ root, nodeCommand });
   }
   const globalRoots = new Set([root]);
@@ -154,9 +159,8 @@ export async function planHarnesses({
   for (const manifest of selected) {
     const id = manifest.id;
     const base = resolveBase(manifest, home, envObject);
-    const profileExists = isDirectory(base);
-    const commandFound = Boolean(manifest.client?.command && commandExists(manifest.client.command));
-    const installed = profileExists || commandFound;
+    const profileExists = isProfileThere(manifest);
+    const installed = installedIds.has(id);
     results.push({ id, version: manifest.version, installed });
     if (!installed) {
       reportMessage(id, `skipped: ${base} is not installed`);

@@ -40,7 +40,7 @@ function contextFor(source, caller) {
   return workspaceCompactContext({ management: false, tools: readHelperSettings() });
 }
 
-export function hookOutput(event, state = join(HUB_ROOT, "local", "skill-checkpoints")) {
+export function hookOutput(event, state = join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "skill-checkpoints")) {
   if (event.hook_event_name === "SessionStart") {
     // Claude Code and Codex report startup, resume, clear or compact.
     const source = ["compact", "resume"].includes(event.source) ? event.source : "startup";

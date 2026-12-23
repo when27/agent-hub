@@ -1,4 +1,5 @@
 const MAX_SIGNATURE_CHARS = 120;
+const MAX_NAME_EDITS = 3;
 const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
 const PYTHON_EXT_RE = /\.pyi?$/i;
 const C_LIKE_EXTENSIONS = new Set([
@@ -41,11 +42,15 @@ export function splitLines(text) {
   return lines;
 }
 
+export function unknownKindMessage(kind, kinds) {
+  return `No indexed declaration has kind "${kind}". Kinds here: ${kinds.join(", ")}.`;
+}
+
 /** Refuse a kind no declaration has, naming the ones there are: an empty result would hide the mistake. */
 export function checkIndexedKind(db, kind) {
   if (!kind || db.prepare("SELECT 1 FROM symbols WHERE kind = ? COLLATE NOCASE LIMIT 1").get(kind)) return;
   const kinds = db.prepare("SELECT DISTINCT lower(kind) AS kind FROM symbols WHERE kind IS NOT NULL ORDER BY 1").all();
-  if (kinds.length) throw new Error(`No indexed declaration has kind "${kind}". Kinds here: ${kinds.map(row => row.kind).join(", ")}.`);
+  if (kinds.length) throw new Error(unknownKindMessage(kind, kinds.map(row => row.kind)));
 }
 
 /** Check whether any indexed file in SQLite matches a path filter predicate. */
@@ -589,21 +594,21 @@ export function describeRange(
   return { label: "", kind: null, decl: null };
 }
 
-function editDistance(a, b) {
-  if (a === b) return 0;
-  if (!a.length) return b.length;
-  if (!b.length) return a.length;
+/** Changes needed to turn one text into the other, or Infinity once it is sure to be more than `max`. */
+function editDistance(a, b, max) {
   const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     let diag = prev[0];
-    prev[0] = i;
+    let least = prev[0] = i;
     for (let j = 1; j <= b.length; j++) {
       const next = prev[j];
       prev[j] = a[i - 1] === b[j - 1]
         ? diag
         : 1 + Math.min(diag, prev[j], prev[j - 1]);
+      least = Math.min(least, prev[j]);
       diag = next;
     }
+    if (least > max) return Infinity; // later rows never get smaller
   }
   return prev[b.length];
 }
@@ -612,7 +617,7 @@ function editDistance(a, b) {
 export function suggestSymbols(candidates, query, limit = 3, isAllowed = null) {
   const clean = String(query ?? "").trim().toLowerCase();
   if (!clean) return [];
-  const qWords = new Set(identifierWords(clean));
+  const qWords = [...new Set(identifierWords(clean))];
   const scored = [];
   for (const cand of candidates) {
     const name = String(cand.name ?? "");
@@ -627,11 +632,13 @@ export function suggestSymbols(candidates, query, limit = 3, isAllowed = null) {
     else if (lowerName.startsWith(clean) || lowerQual.startsWith(clean)) score += 60;
     else if (lowerName.includes(clean) || lowerQual.includes(clean) || clean.includes(lowerName)) score += 40;
 
-    for (const w of identifierWords(qualified)) if (qWords.has(w)) score += 20;
+    // Splitting a name into words is the slow part, so first look whether it holds one of them at all.
+    const shared = qWords.filter(word => lowerQual.includes(word));
+    if (shared.length) for (const w of identifierWords(qualified)) if (shared.includes(w)) score += 20;
 
-    if (Math.abs(lowerName.length - clean.length) <= 4) {
-      const dist = editDistance(clean, lowerName);
-      if (dist <= 3) score += (4 - dist) * 15;
+    if (Math.abs(lowerName.length - clean.length) <= MAX_NAME_EDITS) {
+      const dist = editDistance(clean, lowerName, MAX_NAME_EDITS);
+      if (dist <= MAX_NAME_EDITS) score += (MAX_NAME_EDITS + 1 - dist) * 15;
     }
     if (score > 0) {
       const end = Number(cand.endLine ?? cand.end_line);

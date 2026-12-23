@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { SUB_HELPER_ENV, WORKSPACE_ROOT_ENV } from "./config.js";
+import { programFile } from "./executable-lookup.js";
 import { createProtocol, protocolKind } from "./protocols.js";
 import { noteEvent } from "./progress.js";
 
@@ -210,7 +211,7 @@ class Worker {
     });
 
     installExitHook();
-    const child = spawn(agent.command, this.protocol.args, {
+    const child = spawn(programFile(agent.command, env), this.protocol.args, {
       cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
     });
     this.child = child;

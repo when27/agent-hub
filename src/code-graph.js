@@ -761,12 +761,18 @@ function capOutput(lines, maxChars = GRAPH_LIMITS.MAX_OUTPUT_CHARS) {
   return `${output}${suffix}`;
 }
 
+/** The records that use the name of the chosen definitions, or null when they do not share one name. */
+function recordsNaming(defs, recordsByTargetKey) {
+  const names = new Set(defs.identities.map(symbol => targetKeyFor(symbol.name)));
+  return names.size === 1 ? recordsByTargetKey.get([...names][0]) ?? [] : null;
+}
+
 function runFindReferences(graph, symbol, pathArg, limit, { skipTests = false, targetSymbol = null } = {}) {
   const defs = findDefinitionMatches(graph, symbol, pathArg, targetSymbol);
   const displayName = targetSymbol ? targetSymbol.qualified : symbol;
   const displayPath = targetSymbol ? targetSymbol.filePath : pathArg;
   const matches = [];
-  for (const record of graph.usageRecords) {
+  for (const record of recordsNaming(defs, graph.usagesByTargetKey) ?? graph.usageRecords) {
     if (skipTests && isTestFile(record.filePath)) continue;
     const match = resolveRelationForSelection(graph, record, defs, displayName);
     if (match.include) matches.push({ record, match });
@@ -806,9 +812,7 @@ function runFindReferences(graph, symbol, pathArg, limit, { skipTests = false, t
 
 function findMatchingCallRecords(graph, defs, displayName, { skipTests = false, excludeTargetId = null } = {}) {
   const matches = [];
-  const names = new Set(defs.identities.map(symbol => targetKeyFor(symbol.name)));
-  const records = names.size === 1 ? graph.callsByTargetKey.get([...names][0]) ?? [] : graph.callRecords;
-  for (const record of records) {
+  for (const record of recordsNaming(defs, graph.callsByTargetKey) ?? graph.callRecords) {
     if (skipTests && isTestFile(record.filePath)) continue;
     const match = resolveRelationForSelection(graph, record, defs, displayName);
     if (!match.include) continue;

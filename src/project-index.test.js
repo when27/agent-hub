@@ -1274,6 +1274,90 @@ test("graph tools trust a watched-clean scan but still check when dirty or for h
   }
 });
 
+/** Count the folder scans of a helper: only the scan opens the project folder itself. */
+function countScans(t, project) {
+  const original = fs.opendirSync;
+  const root = fs.realpathSync.native(project).toLowerCase();
+  const counter = { scans: 0 };
+  fs.opendirSync = (dir, ...args) => {
+    if (String(dir).toLowerCase() === root) counter.scans += 1;
+    return original(dir, ...args);
+  };
+  t.after(() => { fs.opendirSync = original; });
+  return async query => {
+    counter.scans = 0;
+    const result = await query();
+    return { result, scans: counter.scans };
+  };
+}
+
+test("a watched helper scans again only after a change, and never misses one", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const base = tempDir(t, "hub-pi-helper-watch-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function alpha() {}\n");
+  const manager = createProjectIndex({ root: project, stateBase: base });
+  await manager.activate(".");
+  const watchers = patchWatch(t);
+  let clock = 1000;
+  const helper = createHelperIndex({ root: project, stateBase: base, now: () => clock, watch: true });
+  const measure = countScans(t, project);
+  const search = () => measure(() => helper.advanced("keyword_search", { query: "alpha" }));
+  const symbol = name => measure(() => helper.findSymbol({ query: name }));
+  try {
+    assert.equal(watchers.length, 0, "a helper that never searches watches nothing");
+    assert.equal((await search()).scans, 1);
+    assert.equal(watchers.length, 1);
+    assert.equal((await search()).scans, 0);
+    assert.equal((await symbol("alpha")).scans, 1, "the symbol list has not seen this state yet");
+    clock += 5000; // longer than the freshness window
+    assert.equal((await symbol("alpha")).scans, 0);
+    assert.equal((await measure(() => helper.findSymbol({ query: "alpha", refresh: true }))).scans, 1);
+
+    writeFixture(project, "src/b.js", "export function bravo() {}\n");
+    watchers[0].callback("rename", "src/b.js");
+    const found = await symbol("bravo");
+    assert.equal(found.scans, 1);
+    assert.equal(found.result.matches[0]?.path, "src/b.js");
+    const noted = await search();
+    assert.equal(noted.scans, 1, "the symbol lookup's scan does not stand in for the drift note's");
+    assert.match(noted.result, /files differ from the index \(1 new\).*src\/b\.js/);
+    assert.match((await search()).result, /files differ from the index \(1 new\)/, "the note stays while the file is not indexed");
+
+    await manager.refresh(".");
+    const indexed = await search();
+    assert.equal(indexed.scans, 1, "a new version of the index is compared afresh");
+    assert.doesNotMatch(indexed.result, /files differ/);
+
+    clock += 31000; // the watcher vouches for 30 seconds only
+    assert.equal((await search()).scans, 1);
+  } finally {
+    await helper.close();
+    await manager.close();
+  }
+  assert.equal(watchers[0].handle.closed, true);
+});
+
+test("a helper without a watcher scans for every search", async t => {
+  const base = tempDir(t, "hub-pi-helper-unwatched-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function alpha() {}\n");
+  const manager = createProjectIndex({ root: project, stateBase: base });
+  await manager.activate(".");
+  await manager.close();
+  const helper = createHelperIndex({ root: project, stateBase: base });
+  const measure = countScans(t, project);
+  try {
+    for (let round = 0; round < 2; round++) {
+      assert.equal((await measure(() => helper.advanced("keyword_search", { query: "alpha" }))).scans, 1);
+      assert.equal((await measure(() => helper.findSymbol({ query: "alpha" }))).scans, 1);
+    }
+  } finally {
+    await helper.close();
+  }
+});
+
 test("graph tools check files again after another process writes the index", {
   skip: process.platform !== "win32",
 }, async t => {
@@ -1719,4 +1803,56 @@ test("old indexes without paths_truncated fall back until refreshed, tampered ve
   const status = await refreshed.activate("app", { embeddings: true });
   assert.match(status.text, /Truncated: no$/m);
   await refreshed.close();
+});
+
+test("find_symbol names the kinds there are when the asked one does not exist, with and without an index", async t => {
+  const base = tempDir(t, "hub-pi-symbol-kind-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export class Worker {\n  run() {}\n}\nexport function start() {}\n");
+  const options = { root: project, stateBase: base, staleMs: 60000, now: () => 1000 };
+  const manager = createProjectIndex(options);
+  const helper = createHelperIndex(options);
+  const check = async (index, label) => {
+    const wrong = await index.findSymbol({ name: "start", kind: "functon" });
+    assert.equal(wrong.error, 'No indexed declaration has kind "functon". Kinds here: class, function, method.', label);
+    const other = await index.findSymbol({ name: "start", kind: "class" });
+    assert.equal(other.error, undefined, label);
+    assert.deepEqual(other.matches, [], label);
+    assert.equal((await index.findSymbol({ name: "start", kind: "Function" })).matches.length, 1, label);
+  };
+  try {
+    await check(manager, "no index");
+    await manager.activate(".");
+    await check(manager, "active index");
+    await check(helper, "helper");
+  } finally {
+    await helper.close();
+    await manager.close();
+  }
+});
+
+test("one file that cannot be looked at does not end a search", async t => {
+  const base = tempDir(t, "hub-pi-unreadable-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/open.js", "export const word = 'needle';\n");
+  writeFixture(project, "src/shut.js", "export const other = 'needle';\n");
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  await manager.activate(".");
+  await manager.close();
+  const helper = createHelperIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  const { lstatSync } = fs;
+  const search = () => helper.advanced("text_search", { pattern: "needle" });
+  try {
+    assert.match(await search(), /src\/shut\.js/);
+    fs.lstatSync = (file, ...rest) => {
+      if (String(file).endsWith("shut.js")) throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+      return lstatSync(file, ...rest);
+    };
+    const result = await search();
+    assert.match(result, /src\/open\.js/);
+    assert.doesNotMatch(result, /src\/shut\.js:/);
+  } finally {
+    fs.lstatSync = lstatSync;
+    await helper.close();
+  }
 });

@@ -474,3 +474,24 @@ test("AstIndex bounds its tree cache, disposes on close and rejects after close"
     tiny.close();
   }
 });
+
+test("the JavaScript reader does not overflow the stack on deeply nested code", async (t) => {
+  const saved = process.env.AGENT_HUB_NATIVE;
+  process.env.AGENT_HUB_NATIVE = "0";
+  t.after(() => {
+    if (saved === undefined) delete process.env.AGENT_HUB_NATIVE;
+    else process.env.AGENT_HUB_NATIVE = saved;
+  });
+  const nest = (open, inner, close, depth = 12000) => open.repeat(depth) + inner + close.repeat(depth);
+  const index = new AstIndex();
+  t.after(() => index.close());
+  for (const [file, text] of [
+    ["brackets.js", `const x = ${nest("(", "call()", ")")};\nfunction last() {}\n`],
+    ["pattern.js", `const ${nest("[", "a", "]")} = call();\nfunction last() {}\n`],
+    ["brackets.py", `${nest("(", "call()", ")")}\ndef last():\n    pass\n`],
+  ]) {
+    const { symbols, relations } = await index.analyze(file, text);
+    assert.deepEqual(symbols.map(symbol => symbol.name), ["last"], file);
+    assert.deepEqual(relations.map(relation => `${relation.kind} ${relation.target}`), ["call call"], file);
+  }
+});

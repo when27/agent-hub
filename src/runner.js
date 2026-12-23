@@ -36,6 +36,7 @@ import {
   supportsReadOnly,
 } from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
+import { programFile } from "./executable-lookup.js";
 import { subHelperSettings } from "./sub-helper.js";
 
 export { promptNoteFor, supportsReadOnly };
@@ -674,12 +675,14 @@ export function stdinFor(agent, prompt) {
 // Progress only needs a status line, so huge events are not parsed twice (readReply parses stdout).
 const MAX_EVENT_PARSE = 256 * 1024;
 const MAX_TRACE_LINE = 4 * 1024 * 1024;
+const MAX_STDOUT_CHARS = 256 * 1024 * 1024; // Node.js ends the whole hub when a string passes about 512 million characters
+const MAX_STDERR_CHARS = 64 * 1024; // only the end is ever shown
 
 export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind, name = command, signal }) {
   return new Promise((resolvePromise, reject) => {
     if (signal?.aborted) return reject(cancelledError());
     // Its own process group outside Windows, so a timeout can stop everything it started.
-    const child = spawn(command, args, {
+    const child = spawn(programFile(command, env), args, {
       cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
     });
     trackChild(child); // killed with the hub on shutdown or Ctrl+C
@@ -722,16 +725,21 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
     // Each complete stdout line is a JSON event for the agents that stream; describe it for progress.
     const lines = lineSplitter((line) => {
       trace(name, line);
-      if (!kind || line[0] !== "{") return;
+      if (!kind || !line.trim()) return;
       let event;
       try { event = line.length > MAX_EVENT_PARSE ? undefined : JSON.parse(line); } catch { /* not an event */ }
-      if (event === undefined) {
+      if (!event || typeof event !== "object") {
         if (activity) activity.hasUnreadEvents = true;
         return;
       }
       noteEvent(activity, kind, event);
     }, MAX_TRACE_LINE);
     child.stdout.setEncoding("utf8").on("data", (d) => {
+      if (settled) return;
+      if (stdout.length + d.length > MAX_STDOUT_CHARS) {
+        killTree(child);
+        return finish(undefined, new Error("printed too much output and was stopped."));
+      }
       stdout += d;
       seen();
       lines(d);
@@ -740,7 +748,7 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
       lines.flush();
       if (activity && lines.hasSkipped) activity.hasUnreadEvents = true;
     });
-    child.stderr.setEncoding("utf8").on("data", (d) => { stderr += d; seen(); });
+    child.stderr.setEncoding("utf8").on("data", (d) => { stderr = (stderr + d).slice(-MAX_STDERR_CHARS); seen(); });
     child.stdin.on("error", () => { /* EPIPE when the helper exits early; reported through close */ });
     child.on("error", (err) => finish(undefined, err));
     child.on("close", (exitCode, signal) => finish({

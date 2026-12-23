@@ -283,7 +283,10 @@ test("stdin-json sends the prompt as one JSON message", async () => {
 });
 
 test("a reply that cannot be parsed is logged as a failure", async () => {
-  await assert.rejects(ask("GARBAGE", {}, fake({ responseFormat: "claude" })));
+  await assert.rejects(ask("GARBAGE", {}, fake({ responseFormat: "claude" })), (error) => {
+    assert.equal(error.usedTools, true, "output that is no event may hide work, so no other agent may take over an edit");
+    return true;
+  });
   const entry = lastLog();
   assert.equal(entry.failed, true);
   assert.ok(entry.error);

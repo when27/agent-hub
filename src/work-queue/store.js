@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delayPromise } from "node:timers/promises";
-import { ROLES, isPlainObject, writeJsonFile } from "../harness-hub/protocol.js";
+import { ROLES, isPlainObject, retryWhileBusy, writeJsonFile } from "../harness-hub/protocol.js";
 import { LOCK_MAX_AGE_MS, isAlive, withMutex } from "../locks.js";
 
 export const WORK_STATES = Object.freeze(["open", "taken", "queued", "running", "done", "failed", "cancelled"]);
@@ -214,7 +214,8 @@ export function createWorkQueue({ stateDir, now = Date.now, limits: limitOverrid
     try {
       const stats = statSync(file);
       if (!stats.isFile() || stats.size > MAX_JOB_FILE_BYTES) return undefined;
-      raw = readFileSync(file, "utf8");
+      // Windows refuses this for a moment while the file is replaced. The runner would take the job for removed.
+      raw = retryWhileBusy(() => readFileSync(file, "utf8"));
     } catch {
       return undefined;
     }

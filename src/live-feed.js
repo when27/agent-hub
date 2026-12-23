@@ -323,6 +323,8 @@ async function flushNow(feed) {
       // Sending the same thing again would fail the same way. Later updates of a call the window
       // does not know are answered with 409, and the retry cap ends that.
       dropPending(feed);
+      // A snapshot holds the newest items only and always fits, so it brings back what was too much at once.
+      if (response.status === 413 && !built.snapshot) feed.needSnapshot = true;
       return;
     }
     dropAfterFailure(feed);
@@ -538,6 +540,8 @@ export function openLiveCall(config, info = {}, options = {}) {
           call.end = normalizedEnd;
           call.pending.endSet = true;
           call.dirty = true;
+          // Without a running call nobody looks for a window any more, so this is the last chance to report the end.
+          if (feed.giveUp || feed.paused) checkForWindow(feed);
           updateHeartbeat(feed);
           wake(feed, true);
         } catch { /* the window must never break a call */ }

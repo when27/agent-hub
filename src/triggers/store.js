@@ -1,7 +1,7 @@
 // Trigger settings in <stateDir>/local/triggers.json and per-trigger runtime state in triggers-state.json.
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { ROLES, isPlainObject, writeJsonFile } from "../harness-hub/protocol.js";
+import { ROLES, isPlainObject, retryWhileBusy, writeJsonFile } from "../harness-hub/protocol.js";
 import { withMutex } from "../locks.js";
 import { looksLikeSecret, sanitizeLabel, validEnvName } from "../connections/rules.js";
 import { createNamedSettings } from "../named-settings.js";
@@ -225,17 +225,17 @@ export async function setTriggerEnabled(stateDir, name, enabled) {
   });
 }
 
-/** Per-trigger runtime state read from triggers-state.json, never throwing. */
+/** Per-trigger runtime state read from triggers-state.json, never throwing. `isLocked`: there is a file, but it cannot be read. */
 export function readTriggerStates(stateDir) {
   const file = triggerStateFile(stateDir);
   let text;
   try {
     const stat = statSync(file);
     if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) return { states: {}, problems: ["Trigger state file is not usable."] };
-    text = readFileSync(file, "utf8");
+    text = retryWhileBusy(() => readFileSync(file, "utf8"));
   } catch (error) {
     if (error?.code === "ENOENT") return { states: {}, problems: [] };
-    return { states: {}, problems: [`Could not read trigger state file (${error?.code ?? "error"}).`] };
+    return { states: {}, problems: [`Could not read trigger state file (${error?.code ?? "error"}).`], isLocked: true };
   }
   let raw;
   try {
@@ -264,7 +264,8 @@ export function readTriggerStates(stateDir) {
 export async function updateTriggerState(stateDir, name, patch) {
   if (!validTriggerName(name)) throw new Error("Invalid trigger name.");
   return withMutex(join(stateDir, "locks"), () => {
-    const { states } = readTriggerStates(stateDir);
+    const { states, problems, isLocked } = readTriggerStates(stateDir);
+    if (isLocked) throw new Error(problems[0]); // writing now would drop what the file knows about the other triggers
     const previous = states[name] ?? {};
     const merged = { ...previous };
     for (const [key, value] of Object.entries(patch ?? {})) {

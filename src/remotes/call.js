@@ -5,6 +5,7 @@
 // passed to the transport program: they could hold keys. A timeout or cancel stops only the local
 // process tree, so the work on the other side may still go on.
 import { spawn as defaultSpawn } from "cross-spawn";
+import { programFile } from "../executable-lookup.js";
 import { utf16beText } from "../file-inspect/format.js";
 import { maskKeys } from "../progress.js";
 import { killTree, trackChild } from "../workers.js";
@@ -189,7 +190,9 @@ function runTransport({ remote, name, hubArgs, prompt, timeoutMs, signal, spawn,
     const spawnEnv = cleanEnvironment(env ?? process.env);
     let child;
     try {
-      child = spawnFn(built.command, built.args, {
+      // A test double gets the plain name: which programs this computer has must not matter to it.
+      const program = spawn ? built.command : programFile(built.command, spawnEnv);
+      child = spawnFn(program, built.args, {
         env: spawnEnv,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],

@@ -97,6 +97,12 @@ test("pathsOverlap handles parents, children, neighbours and root scope", () => 
   assert.equal(pathsOverlap("src/A", "src/a", { caseInsensitive: false }), false);
 });
 
+test("letter case separates two folders only where the usual file system does", () => {
+  const ignoresCase = process.platform === "win32" || process.platform === "darwin";
+  assert.equal(pathsOverlap("Src", "src/a.js"), ignoresCase);
+  assert.equal(isDescendantPath("Src", "src/a.js"), ignoresCase);
+});
+
 test("isDescendantPath is one-way containment and rejects root as a child of a folder", () => {
   assert.equal(isDescendantPath("src/a", "src/a"), true);
   assert.equal(isDescendantPath("src/a", "src/a/file.js"), true);

@@ -117,6 +117,16 @@ test("DeepSeek resumes via ACP and declines permission requests", () => {
   assert.equal(failures.length, 1);
 });
 
+test("a Codex turn without any message is reported as missing, not as an empty answer", () => {
+  const { protocol, replies, reply } = harness("codex");
+  reply({});
+  reply({ thread: { id: "thread" } });
+  reply({ turn: { id: "first" } });
+  protocol.receive({ method: "turn/completed", params: { threadId: "thread", turn: { id: "first", status: "completed" } } });
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].text ?? null, null, "Worker.done fails a reply without text");
+});
+
 test("Codex ignores events from other threads and fails an interrupted turn", () => {
   const { protocol, sent, reply, failures, replies } = harness("codex", "old");
   reply({});

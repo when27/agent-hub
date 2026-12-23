@@ -182,3 +182,17 @@ test("a plugin's parser wins over the hub's own, and a damaged file is explained
     assert.throws(() => inspectFile({ root, path: "bad.zip" }), /bad\.zip looks like: .*It could not be read: /);
   });
 });
+
+test("text in every script and encoding is recognized, wherever the look at its start ends", () => {
+  const files = {};
+  for (let lead = 0; lead < 4; lead += 1) {
+    files[`three-${lead}.txt`] = "a".repeat(lead) + "漢字".repeat(2000);
+    files[`four-${lead}.txt`] = "a".repeat(lead) + "😀".repeat(2000);
+  }
+  const swapped = Buffer.from("\uFEFFHello wörld\nsecond", "utf16le").swap16();
+  withProject({ ...files, "big-endian.txt": swapped, "damaged.dat": Buffer.concat([Buffer.alloc(5000, 0x61), Buffer.from([0xff])]), "early.dat": Buffer.concat([Buffer.from([0xe2, 0x82]), Buffer.alloc(5000, 0x61)]) }, (root) => {
+    for (const name of Object.keys(files)) assert.match(inspectFile({ root, path: name }), /Text file/, name);
+    assert.match(inspectFile({ root, path: "big-endian.txt" }), /1: Hello wörld\n {2}2: second/);
+    assert.doesNotMatch(inspectFile({ root, path: "early.dat" }), /Text file/, "half a character at the start is no text");
+  });
+});

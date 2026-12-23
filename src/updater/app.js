@@ -213,7 +213,6 @@ export async function removeApp({ home, root = defaultRoot, platform = process.p
   // The files go last, so a failed attempt can be repeated.
   if (!await runShortcut(REMOVE_SHORTCUT, { exe, env, spawnImpl }))
     throw new Error("The Harness Hub app could not be removed from the Start menu. Try again.");
-  fs.rmSync(settings, { force: true });
   for (const program of [exe, manager]) {
     try {
       fs.rmSync(program, { force: true });
@@ -222,6 +221,7 @@ export async function removeApp({ home, root = defaultRoot, platform = process.p
       fs.renameSync(program, `${program.slice(0, -".exe".length)}.${randomUUID()}.old`);
     }
   }
+  fs.rmSync(settings, { force: true }); // last, because it says that the app is this hub's to remove
   return true;
 }
 

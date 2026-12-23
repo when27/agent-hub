@@ -188,7 +188,10 @@ export function normalizeScopePath(rawPath) {
   return segments.join("/");
 }
 
-export function pathsOverlap(a, b, { caseInsensitive = process.platform === "win32" } = {}) {
+// macOS volumes ignore letter case too, unless they were formatted otherwise.
+const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
+
+export function pathsOverlap(a, b, { caseInsensitive = IGNORES_CASE } = {}) {
   const leftRaw = normalizeScopePath(a);
   const rightRaw = normalizeScopePath(b);
   if (leftRaw === "." || rightRaw === ".") return true;
@@ -199,7 +202,7 @@ export function pathsOverlap(a, b, { caseInsensitive = process.platform === "win
 }
 
 /** One-way containment: true only when childPath equals or is inside parentScope. */
-export function isDescendantPath(parentScope, childPath, { caseInsensitive = process.platform === "win32" } = {}) {
+export function isDescendantPath(parentScope, childPath, { caseInsensitive = IGNORES_CASE } = {}) {
   const parent = normalizeScopePath(parentScope);
   const child = normalizeScopePath(childPath);
   if (parent === ".") return true;

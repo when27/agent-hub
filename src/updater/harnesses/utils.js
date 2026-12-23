@@ -25,7 +25,7 @@ export function eolOf(text) {
 export function parseJsonObject(text, path) {
   let value;
   try {
-    value = text.trim() === "" ? {} : JSON.parse(text);
+    value = JSON.parse(text.trim() || "{}"); // trim also removes a byte order mark, which Windows programs like to add
   } catch {
     // Do not repeat parser messages, which can quote private configuration values.
     throw new Error(`Invalid JSON in ${path}`);

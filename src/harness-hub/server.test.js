@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { applyMessage, callStatus, createState } from "./page/model.js";
 import { createWindowServer } from "./server.js";
 import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
@@ -488,6 +489,18 @@ test("session route validates and reports, takes over the implicit chat, and mov
   assert.equal(s2.effort, "high");
 });
 
+test("one feed request with several calls sends the process list once", async (t) => {
+  const ctx = await withCookie(t, { isAlive: () => true });
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  ctx.advance(5);
+  const info = { origin: { harness: "claude", id: "s1", pid: 100 } };
+  await feed(ctx, ["c1", "c2", "c3"].map((id) => ({ id, reset: true, info })), { hub: "hubA", pid: process.pid });
+  await stream.waitFor((line) => line.type === "change" && line.change.id === "c3");
+  await stream.waitFor((line) => line.type === "processes" && line.processes.length);
+  assert.equal(stream.lines.filter((line) => line.type === "processes" && line.processes.length).length, 1);
+});
+
 test("settings are validated, saved, applied, broadcast, and alwaysOnTop is announced", async (t) => {
   const seen = [];
   const ctx = await withCookie(t, { onSettings: (next, change, previous) => seen.push({ next, change, previous }) });
@@ -722,6 +735,9 @@ test("a hub whose pid died or went quiet has its calls stopped, and a later reco
   const revived = await stream.waitFor((line) => line.type === "change" && line.change.id === "c1" && line.change.doing === "back");
   assert.equal(Object.hasOwn(revived.change, "end"), false);
   assert.equal(ctx.hubWindow.runningCount(), 1);
+  const page = createState();
+  for (const line of stream.lines) applyMessage(page, line);
+  assert.equal(callStatus(page.calls.get("c1")), "working", "the page takes back the stop it showed");
   await feed(ctx, [{ id: "c1", end: { status: "done", at: 3, answer: "ok" } }], { hub: "hubB", pid: process.pid });
   assert.equal(ctx.hubWindow.runningCount(), 0);
 

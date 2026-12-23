@@ -94,7 +94,7 @@ export function windowPaths(stateDir) {
  * bursts with a wait between them: readers wake on the same clock tick as a writer that only waits, so it
  * could meet the same readers every time.
  */
-function retryWhileBusy(action, isBusy = (err) => BUSY_CODES.has(err?.code)) {
+export function retryWhileBusy(action, isBusy = (err) => BUSY_CODES.has(err?.code)) {
   const deadline = performance.now() + BUSY_LIMIT_MS;
   let burstEnd = performance.now() + BUSY_BURST_MS;
   for (;;) {

@@ -250,3 +250,20 @@ test("unifiedDiff captures tracked and untracked changes while excluding tempora
     repo.close();
   }
 });
+
+test("old versions that arrive in many parts are put together correctly", async t => {
+  const base = tempFolder(t);
+  const files = Object.fromEntries(Array.from({ length: 4 }, (_, index) =>
+    [`big${index}.txt`, `${index}é\n`.repeat(400_000 + index)]));
+  const all = { ...files, "empty.txt": "", "small.txt": "x\n" };
+  const folder = createRepository(base, "repo", all);
+  const repository = await openRepository(folder);
+  try {
+    const names = Object.keys(all);
+    const texts = await repository.readFiles(await repository.resolveBase("HEAD"), [names[0], "missing.txt", ...names.slice(1)]);
+    assert.deepEqual([...texts.keys()].sort(), names.toSorted());
+    for (const name of names) assert.ok(texts.get(name) === all[name], name);
+  } finally {
+    repository.close();
+  }
+});

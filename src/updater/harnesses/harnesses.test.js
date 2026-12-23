@@ -2071,3 +2071,56 @@ test("fingerprint covers stylesheets", async () => {
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("a folder name that hook commands cannot hold stops only agents with such a command", async () => {
+  const ws = makeWorkspace();
+  try {
+    mkdirSync(join(ws.home, ".dsh", "profiles", "desktop"), { recursive: true });
+    const options = optionsFor(ws, { root: join(ws.dir, "unsafe\nroot"), commandExists: () => false });
+    const isPathError = error => /Unsafe/.test(error.message);
+    await planHarnesses({ ...options, edit: () => {} }).catch(error => assert.equal(isPathError(error), false, error.message));
+    mkdirSync(join(ws.home, ".codex"));
+    await assert.rejects(planHarnesses(options), isPathError);
+    assert.equal(ws.edits.length, 0, "refused before the first edit");
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("settings that start with a byte order mark are updated and removed like others", async () => {
+  const ws = makeWorkspace();
+  const mark = "\uFEFF";
+  try {
+    fixture(ws);
+    const options = optionsFor(ws, { commandExists: () => false });
+    await planHarnesses(options);
+    const files = [[".codex", "config.toml"], [".codex", "hooks.json"], [".claude", "settings.json"], [".claude.json"]]
+      .map(parts => join(ws.home, ...parts));
+    // The table of the hub on the first line, right after the mark.
+    const table = read(files[0]).slice(read(files[0]).indexOf("[mcp_servers.agent-hub"));
+    write(files[0], mark + table);
+    for (const file of files.slice(1)) write(file, mark + read(file));
+    await planHarnesses({ ...options, nodeCommand: join(ws.dir, "other-node") });
+    for (const file of files) assert.match(read(file), /other-node/, file);
+    await planHarnesses({ ...options, uninstall: true });
+    for (const file of files) assert.doesNotMatch(read(file), /other-node/, file);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("every way to write an empty DeepSeek profile list can be extended", async () => {
+  for (const list of ["[]", "[ ]", "[] # nothing yet", "  [  ]"]) {
+    const ws = makeWorkspace();
+    try {
+      const file = join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml");
+      write(file, `# mine\n${list}\n`);
+      await planHarnesses(optionsFor(ws, { only: "deepseek", commandExists: () => false }));
+      assert.match(read(file), /^# mine\n/, list);
+      assert.match(read(file), /mcp-agent-hub/, list);
+      if (list.includes("#")) assert.match(read(file), /# nothing yet/);
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  }
+});

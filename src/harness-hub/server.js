@@ -440,7 +440,7 @@ export function createWindowServer({
         call.hubPid = hubPid;
       }
     } else {
-      if (!call) return undefined;
+      if (!call) return;
       if (call.end?.status === "stopped" && !Object.hasOwn(record, "end")) {
         call.end = undefined;
         revived = true;
@@ -486,20 +486,12 @@ export function createWindowServer({
     }
     if (revived) appendResult(store.reviveCall(id), outbox);
     if (end) appendResult(store.endCall(id, end), outbox);
-    if (!callMap.has(id)) {
-      evidenceStamp = now();
-      publishProcesses(outbox);
-      scheduleSnapshot();
-      return undefined;
-    }
+    if (!callMap.has(id)) return;
     if (infoDelta) change.info = publicInfo(infoDelta, store.sessionOfCall(id));
-    outbox.push({ type: "change", change });
+    // Only a reset takes back the "stopped" that the page already shows.
+    outbox.push({ type: "change", change: revived ? snapshot(call) : change });
     const charsResult = store.setCallChars(id, callChars(call));
     appendResult(charsResult, outbox);
-    evidenceStamp = now();
-    publishProcesses(outbox);
-    scheduleSnapshot();
-    return change;
   }
 
   function knownInfo() {
@@ -888,6 +880,11 @@ export function createWindowServer({
       }
       const outbox = [];
       for (const record of body.calls) applyChange(record, body.hub, body.pid, outbox);
+      if (body.calls.length) {
+        evidenceStamp = now();
+        publishProcesses(outbox);
+        scheduleSnapshot();
+      }
       broadcastAll(outbox);
       return json(res, 200, { ok: true });
     });

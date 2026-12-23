@@ -902,6 +902,26 @@ export function createSettingsSaveQueue({ send, onApply, onReject } = {}) {
   };
 }
 
+/**
+ * Show a choice at once and save it. When saving fails, go back to what the server has: not simply to the
+ * choice before, because that one may have failed too.
+ */
+export function createChoiceSaver({ queue, settings, onChange }) {
+  const confirmed = new Map();
+  return async function saveChoice(key, value) {
+    if (!queue.isPending(key)) confirmed.set(key, settings[key]);
+    settings[key] = value;
+    onChange();
+    const result = await queue.save({ [key]: value });
+    if (result.ok) {
+      confirmed.set(key, value);
+    } else if (!result.stale) {
+      settings[key] = confirmed.get(key);
+      onChange();
+    }
+  };
+}
+
 export function callStatus(call) {
   if (!call || !call.end) return "working";
   return END_STATUSES.has(call.end.status) ? call.end.status : "done";

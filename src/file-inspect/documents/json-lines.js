@@ -67,11 +67,7 @@ export const jsonLinesParser = {
       }
     }
     if (truncated) notes.push(`Only the first ${MAX_LINES} lines are read.`);
-    const keyRows = [...stats.entries()]
-      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([key, entry]) => `${cut(key, 120)}  ${entry.count}  (${[...entry.types].sort().join(", ")})`);
-    const invalidRows = invalid.map((line) => `Line ${line.number}: ${cut(line.text, 120)}`);
-    const lineRows = lines.map((line) => cut(line.text));
+    const keys = [...stats.entries()].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]));
     return {
       facts: [
         ["Lines", String(lines.length)],
@@ -80,9 +76,9 @@ export const jsonLinesParser = {
         ["Keys", String(stats.size)],
       ],
       lists: [
-        pageOf("Keys", keyRows, options, String),
-        pageOf("Invalid lines", invalidRows, options, String),
-        pageOf("Lines", lineRows, options, String),
+        pageOf("Keys", keys, options, ([key, entry]) => `${cut(key, 120)}  ${entry.count}  (${[...entry.types].sort().join(", ")})`),
+        pageOf("Invalid lines", invalid, options, (line) => `Line ${line.number}: ${cut(line.text, 120)}`),
+        pageOf("Lines", lines, options, (line) => cut(line.text)),
       ],
       notes,
     };

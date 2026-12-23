@@ -56,7 +56,7 @@ function symbolTerms(query) {
   const terms = new Map();
   for (const token of queryTokens(query)) {
     const words = identifierWords(token);
-    if (words.length) terms.set(token.toLowerCase(), { lower: token.toLowerCase(), words });
+    if (words.length) terms.set(token.toLowerCase(), { lower: token.toLowerCase(), words, stems: words.map(stemWord) });
   }
   return [...terms.values()];
 }
@@ -67,9 +67,11 @@ function scoreSymbol(row, cleanQuery, terms) {
   const rawQualified = row.container ? `${row.container}.${rawName}` : rawName;
   const name = rawName.toLowerCase();
   const qualified = rawQualified.toLowerCase();
+  const exact = cleanQuery === qualified || cleanQuery === name;
+  // Splitting every name into words is most of the work. A name without the letters of any term cannot match.
+  if (!exact && !terms.some(term => term.stems.every(stem => qualified.includes(stem)))) return null;
   const words = identifierWords(rawQualified);
   const stems = words.map(stemWord);
-  const exact = cleanQuery === qualified || cleanQuery === name;
   // In a longer sentence, a one-word name such as "run" is more likely plain English than the function.
   const strongName = terms.some(term => term.lower === name) &&
     (terms.length <= 2 || identifierWords(rawName).length >= 2);
@@ -81,8 +83,8 @@ function scoreSymbol(row, cleanQuery, terms) {
     if (strongName && term.lower === name) continue;
     const indices = [];
     let allMatched = true;
-    for (const termWord of term.words) {
-      const stem = stemWord(termWord);
+    for (const [index, termWord] of term.words.entries()) {
+      const stem = term.stems[index];
       let hit = false;
       for (let i = 0; i < words.length; i++) {
         if (termWord === words[i] || stem === stems[i]) {

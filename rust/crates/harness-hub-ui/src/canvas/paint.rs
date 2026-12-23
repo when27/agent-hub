@@ -71,7 +71,11 @@ pub fn draw_grid(
         // A huge virtual area should not spend all memory on dots that are mostly outside a real window.
         return;
     }
+    // Tens of thousands of dots in a large window, on every frame: growing the lists step by step takes most of it.
+    let dots = (cols * rows) as usize;
     let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(dots * 4);
+    mesh.reserve_triangles(dots * 2);
     let mut y = start_y;
     while y < bottom + 0.5 {
         let mut x = start_x;
@@ -80,13 +84,7 @@ pub fn draw_grid(
                 pos2((x - 0.5) as f32, (y - 0.5) as f32),
                 pos2((x + 0.5) as f32, (y + 0.5) as f32),
             );
-            if dot.min.x.is_finite()
-                && dot.max.x.is_finite()
-                && dot.min.y.is_finite()
-                && dot.max.y.is_finite()
-            {
-                mesh.add_colored_rect(dot, palette.dot);
-            }
+            mesh.add_colored_rect(dot, palette.dot);
             x += step;
         }
         y += step;

@@ -279,3 +279,16 @@ test("a server that never answers costs its time limit, not every later message"
   assert.deepEqual(sent, ["dead.example", "live.example"]);
   assert.match(lines.join("\n"), /"dead": work\.done failed/);
 });
+
+test("a time limit with a fraction of a millisecond still sends", async (t) => {
+  const stateDir = tempState(t);
+  await saveConnection(stateDir, "short", { urlEnv: "HOOK", events: ["work.done"], timeoutSec: 1.23456 });
+  const sent = [];
+  const notifier = createNotifier({
+    stateDir, retryDelaysMs: [], log: () => {}, env: { HOOK: "https://short.example/hook" },
+    fetch: (url) => { sent.push(url); return Promise.resolve(new Response("ok")); },
+  });
+  notifier.notify("work.done", { title: "Finished" });
+  await notifier.close();
+  assert.equal(sent.length, 1);
+});

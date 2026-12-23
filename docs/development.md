@@ -254,6 +254,7 @@ when a check fails.
 | `src/protocols.js` | Each agent's worker protocol |
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
+| `src/executable-lookup.js`, `src/hub-path.js` | Finding an agent's program without starting anything; `programFile` gives the full path to start, because Windows looks for a bare name in the project folder first |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/fallback.js` | Optional `readOnlyFallback` and `editFallback`: asking another agent when one is unavailable |
 | `src/helper-prompt.js`, `src/marked-sections.js` | The hub's notes before a helper's task, shared with the dry run; headings that text from elsewhere cannot fake. See [Prompt safety](prompt-safety.md) |

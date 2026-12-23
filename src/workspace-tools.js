@@ -96,9 +96,9 @@ export function createWorkspaceTools({
   watch,
   tools,
 } = {}) {
-  const options = { root, env, embeddings, stateBase, limits, staleMs, now };
+  const options = { root, env, embeddings, stateBase, limits, staleMs, now, watch: watch === true };
   if (mode === "full") {
-    return { kind: "full", management: true, env: env ?? process.env, manager: createProjectIndex({ ...options, watch: watch === true }) };
+    return { kind: "full", management: true, env: env ?? process.env, manager: createProjectIndex(options) };
   }
   return {
     kind: "helper",

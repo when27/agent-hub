@@ -110,7 +110,7 @@ export function createNotifier({
     const url = checked.url;
     const attempts = 1 + delays.length;
     // Messages go out one after another, so a server that never answers must not hold up the rest.
-    const timeoutMs = (connection.timeoutSec ?? DEFAULT_TIMEOUT_SEC) * 1000;
+    const timeoutMs = Math.max(1, Math.round((connection.timeoutSec ?? DEFAULT_TIMEOUT_SEC) * 1000));
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (lifetime.signal.aborted) {
         logLine(`Connection "${name}": ${event} was dropped while closing.`);

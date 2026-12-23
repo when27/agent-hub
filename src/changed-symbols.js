@@ -208,7 +208,7 @@ function formatFileHeader(f) {
 }
 
 /** Join the parts up to the character limit. Whatever does not fit is counted in the closing note. */
-function formatOutput({ broken, files, otherFiles, base, limit, totalFiles, excludedCount }) {
+function formatOutput({ broken, files, otherFiles, base, limit, totalFiles, excludedCount, uncheckedCount }) {
   const lines = [];
   let room = MAX_OUTPUT_CHARS - NOTE_RESERVE_CHARS;
   const push = line => {
@@ -239,6 +239,7 @@ function formatOutput({ broken, files, otherFiles, base, limit, totalFiles, excl
     if (!push(line)) notes.push(`${otherFiles.length} other changed files`);
   }
   if (totalFiles > MAX_FILES_COMPARED) notes.push(`compared the first ${MAX_FILES_COMPARED} of ${totalFiles} changed files; narrow with path`);
+  if (uncheckedCount) notes.push(`calls in ${uncheckedCount} more changed files outside the filter come from the index`);
   if (shownFiles < files.length) notes.push(`showing ${shownFiles} of ${files.length} files with changed code`);
   if (excludedCount) notes.push(`${excludedCount} ignored, private or unreadable ${excludedCount === 1 ? "file" : "files"} left out`);
   if (!lines.length) lines.push(`No changed symbols compared to ${base}.`);
@@ -270,7 +271,10 @@ function selectCandidates({ db, readLive, nameAllowed }, entries, isInFilter) {
       candidates.push({ status: "deleted", oldPath, newPath: null, live: { text: "", stampMatches: false }, isWanted });
     } else excludedCount += Number(isWanted);
   }
-  return { candidates, excludedCount, totalFiles: wanted.length };
+  return {
+    candidates, excludedCount, totalFiles: wanted.length,
+    uncheckedCount: Math.max(0, others.length - MAX_FILES_COMPARED),
+  };
 }
 
 /** Compare the wanted candidates. Also returns the live declarations and calls of files the index has not seen yet. */
@@ -332,5 +336,6 @@ export async function runChangedSymbols(context, args, { getAst, AstIndex }) {
     broken: findBrokenCalls(currentGraph, files),
     files: withLines.filter(file => file.lines.length || file.status !== "modified"),
     otherFiles, base, limit, totalFiles: selection.totalFiles, excludedCount: selection.excludedCount,
+    uncheckedCount: selection.uncheckedCount,
   });
 }

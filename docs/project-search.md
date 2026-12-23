@@ -230,7 +230,8 @@ Queries revalidate paths and scope even against a stale or tampered database, an
 identity fails closed until refreshed.
 
 On Windows, full connections enable a recursive `fs.watch` watcher for the active project
-(non-persistent, so it does not keep the process alive); helpers never watch, and macOS and other
+(non-persistent, so it does not keep the process alive). A helper starts its own on its first lookup and
+uses it only to skip comparing the folder with the index again; it still checks every file it shows. macOS and other
 platforms scan on each query. The watcher starts before activation's pre-scan, and a scan start is
 recorded only when a scan actually runs. If no event has arrived since the last scan started and that
 scan is under 30 seconds old, indexed queries skip both the automatic rescan and the drift scan.

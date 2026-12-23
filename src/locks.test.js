@@ -80,6 +80,14 @@ test("in-flight slots stop at the cap and free up on release", async t => {
   assert.ok((await take("d")).release);
 });
 
+test("counting slots leaves other files in the folder alone", async t => {
+  const { lockDir, slotDir } = dirs(t);
+  mkdirSync(slotDir, { recursive: true });
+  for (const name of ["pipeline-roots.json", ".run.mutex"]) writeFileSync(join(slotDir, name), "[]");
+  assert.ok((await takeSlot({ lockDir, slotDir, max: 1, callId: "a", info: {} })).release);
+  assert.deepEqual(readdirSync(slotDir).sort(), [".run.mutex", `${process.pid}-a.json`, "pipeline-roots.json"].sort());
+});
+
 test("slots of a dead hub, or older than any call can run, do not count", async t => {
   const { lockDir, slotDir } = dirs(t);
   mkdirSync(slotDir, { recursive: true });

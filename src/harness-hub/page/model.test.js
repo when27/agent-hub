@@ -14,6 +14,7 @@ import {
   countProcessSources,
   countRunningForSession,
   countRunningHelpers,
+  createChoiceSaver,
   createSettingsSaveQueue,
   createState,
   filterTreesBySource,
@@ -1927,4 +1928,24 @@ describe("isTemplateInUse", () => {
       [{}, false],
     ]) assert.equal(isTemplateInUse(template, settings), expected, JSON.stringify(settings));
   });
+});
+
+it("a choice that cannot be saved goes back to what the server has", async () => {
+  // Each case: how the server answers the choices "active" and "all", made one right after the other.
+  for (const [answers, expected] of [
+    [[true, true], "all"],
+    [[true, false], "active"],
+    [[false, true], "all"],
+    [[false, false], "task"],
+  ]) {
+    const waiting = [...answers];
+    const settings = { show: "task", other: 1 };
+    const queue = createSettingsSaveQueue({ send: async () => ({ ok: waiting.shift(), status: 200, data: {} }) });
+    const shown = [];
+    const saveChoice = createChoiceSaver({ queue, settings, onChange: () => shown.push(settings.show) });
+    await Promise.all([saveChoice("show", "active"), saveChoice("show", "all")]);
+    assert.deepEqual(settings, { show: expected, other: 1 }, String(answers));
+    assert.deepEqual(shown.slice(0, 2), ["active", "all"], "both choices are shown before the server answers");
+    assert.equal(shown.at(-1), expected);
+  }
 });

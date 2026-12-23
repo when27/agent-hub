@@ -113,7 +113,7 @@ export function notify() {
     linux: ["notify-send", "Agent Hub", msg],
     darwin: ["osascript", "-e", 'display notification "' + msg + '" with title "Agent Hub"'],
     win32: [
-      "powershell.exe",
+      win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       "-NoProfile",
       "-NonInteractive",
       "-Command",

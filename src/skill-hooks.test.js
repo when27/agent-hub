@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -202,6 +202,21 @@ test("Antigravity gets the index at startup and a reload notice once per complet
   appendFileSync(transcriptPath, JSON.stringify({ type: "CHECKPOINT", source: "SYSTEM", status: "DONE", step_index: 15 }) + "\n");
   assert.match(message(invoke()), /Context was compacted/);
   assert.deepEqual(invoke(), {});
+});
+
+test("checkpoint notes are kept in the configured state folder", t => {
+  const base = mkdtempSync(join(tmpdir(), "hub-checkpoint-"));
+  const saved = process.env.AGENT_HUB_STATE_DIR;
+  process.env.AGENT_HUB_STATE_DIR = join(base, "state");
+  t.after(() => {
+    if (saved === undefined) delete process.env.AGENT_HUB_STATE_DIR;
+    else process.env.AGENT_HUB_STATE_DIR = saved;
+    rmSync(base, { recursive: true, force: true });
+  });
+  const transcriptPath = join(base, "transcript.jsonl");
+  writeFileSync(transcriptPath, JSON.stringify({ type: "CHECKPOINT", source: "SYSTEM", status: "DONE", step_index: 1 }) + "\n");
+  assert.ok(hookOutput({ hookEventName: "PreInvocation", transcriptPath }).injectSteps);
+  assert.equal(readdirSync(join(base, "state", "local", "skill-checkpoints")).length, 1);
 });
 
 test("every harness asks about indexing at the start of a person's session, only while the project has no index", t => {

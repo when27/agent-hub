@@ -8,7 +8,7 @@ import { Transaction, lock, read, atomic } from "./transaction.js";
 import {
   updateSource, dependencies, dependencyHash, checkRelease, packageMarker, installedVersionMessage,
 } from "./source.js";
-import { activeServers, fingerprint } from "./runtime.js";
+import { activeServers, fingerprint, isUpdateCheckDue } from "./runtime.js";
 import { isAlive } from "../locks.js";
 import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./cleanup.js";
 import { isRuntimeMode, readRuntimeMode, writeRuntimeMode } from "../runtime-mode.js";
@@ -440,15 +440,9 @@ export async function resumePhase({ id, options }) {
 }
 export function backgroundCheck() {
   const dir = managerHome();
-  const file = join(dir, "last-check");
+  if (!isUpdateCheckDue(dir)) return;
   try {
-    if (
-      read(join(dir, "notifications")) !== "on" ||
-      JSON.parse(read(join(dir, "state.json")) || "{}").uninstalled
-    )
-      return;
-    if (Date.now() - Number(read(file) || 0) < 86400000) return;
-    atomic(file, String(Date.now()));
+    atomic(join(dir, "last-check"), String(Date.now()));
     manage({ action: "check", background: true }).catch(() => {});
   } catch {}
 }

@@ -226,6 +226,7 @@ export async function askGemini({
       throw new Error("Gemini API returned invalid response");
     }
     if (!res.ok) {
+      await res.body?.cancel?.().catch(() => { /* the connection is gone already */ });
       const status = typeof res.status === "number" ? res.status : "unknown";
       if (status === 429) throw new Error("Gemini quota or rate limit reached (HTTP 429). No automatic fallback.");
       throw new Error(`Gemini API request failed (HTTP ${status})`);

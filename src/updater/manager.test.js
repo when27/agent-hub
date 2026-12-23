@@ -10,7 +10,7 @@ import { launch } from "./gui.js";
 import { isPrivateRuntime, managerHome, selectNodeCommand, system } from "./platform.js";
 import { Transaction, lock, read } from "./transaction.js";
 import { discover } from "./components.js";
-import { activeServers } from "./runtime.js";
+import { activeServers, isUpdateCheckDue } from "./runtime.js";
 
 function fixture(t) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-manager-")));
@@ -161,6 +161,54 @@ test("repair can recover a crashed transaction and competing updates are refused
   await assert.rejects(run("install"), /Interrupted/);
   await run("repair");
   assert.equal(read(file), "User instructions\n");
+});
+test("a lock that a crash left behind does not block the manager for good", (t) => {
+  const { dir } = fixture(t);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = join(dir, "manager.lock");
+  const leave = (text, ageMs) => {
+    fs.writeFileSync(file, text);
+    const at = new Date(Date.now() - ageMs);
+    fs.utimesSync(file, at, at);
+  };
+  const inUse = JSON.stringify({ pid: process.pid, nonce: "other" });
+  for (const text of ["", '{"pid":', "null"]) {
+    leave(text, 0);
+    assert.throws(() => lock(dir), /running/, `just being written: ${text}`);
+    leave(text, 60_000);
+    lock(dir)();
+    assert.equal(fs.existsSync(file), false, text);
+  }
+  leave(inUse, 60_000);
+  assert.throws(() => lock(dir), /running/, "a long update keeps its lock");
+  leave(inUse, 3 * 3600_000);
+  lock(dir)();
+  assert.equal(fs.existsSync(file), false, "another program has the number by now");
+});
+test("an empty or marked Claude settings file can be written and rolled back", async (t) => {
+  const { claude, dir } = fixture(t);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const before of ["  \n", '\uFEFF{"mine":1}']) {
+    fs.writeFileSync(claude, before);
+    const tx = new Transaction(dir);
+    tx.write(claude, before, JSON.stringify({ mcpServers: { "agent-hub": { command: "node" } } }));
+    await tx.rollback();
+    assert.equal(JSON.parse(read(claude)).mcpServers?.["agent-hub"], undefined, JSON.stringify(before));
+  }
+});
+test("a server looks for updates at most once a day, and only when that is on", (t) => {
+  const { dir } = fixture(t);
+  fs.mkdirSync(dir, { recursive: true });
+  const set = (name, text) => fs.writeFileSync(join(dir, name), text);
+  assert.equal(isUpdateCheckDue(dir), false, "never switched on");
+  set("notifications", "on");
+  assert.equal(isUpdateCheckDue(dir), true, "never looked");
+  for (const [last, isDue] of [[String(Date.now() - 1000), false], [String(Date.now() - 90000000), true], ["", true], ["damaged", true]]) {
+    set("last-check", last);
+    assert.equal(isUpdateCheckDue(dir), isDue, last);
+  }
+  set("state.json", '{"uninstalled":true}');
+  assert.equal(isUpdateCheckDue(dir), false, "uninstalled");
 });
 test("metadata migration is reversible and preserves explicit approval", async (t) => {
   const { run, home } = fixture(t);

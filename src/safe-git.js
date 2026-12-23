@@ -206,6 +206,9 @@ function readBlobs(rootReal, env, ref, paths) {
     const texts = new Map();
     let stderr = "";
     let pending = Buffer.alloc(0);
+    let chunks = [];
+    let chunkBytes = 0;
+    let neededBytes = 0; // joining the chunks before the current file is complete would copy it again and again
     let receivedBytes = 0;
     let index = 0;
     let failure = null;
@@ -215,6 +218,10 @@ function readBlobs(rootReal, env, ref, paths) {
     };
     const timer = setTimeout(() => stop("git command timed out after 10s."), TIMEOUT_MS);
     const takeCompleteBlobs = () => {
+      pending = Buffer.concat([pending, ...chunks]);
+      chunks = [];
+      chunkBytes = 0;
+      neededBytes = 0;
       let position = 0;
       while (index < names.length) {
         const lineEnd = pending.indexOf(0x0a, position);
@@ -223,7 +230,10 @@ function readBlobs(rootReal, env, ref, paths) {
         let next = lineEnd + 1; // a missing path has no content after its line
         if (header) {
           const contentEnd = next + Number(header[2]);
-          if (contentEnd + 1 > pending.length) break;
+          if (contentEnd + 1 > pending.length) {
+            neededBytes = contentEnd + 1 - position;
+            break;
+          }
           if (header[1] === "blob") texts.set(names[index], pending.subarray(next, contentEnd).toString("utf8"));
           next = contentEnd + 1;
         }
@@ -238,8 +248,9 @@ function readBlobs(rootReal, env, ref, paths) {
         stop("The old versions of the changed files exceed 16 MB. Narrow the comparison with path.");
         return;
       }
-      pending = Buffer.concat([pending, chunk]);
-      takeCompleteBlobs();
+      chunks.push(chunk);
+      chunkBytes += chunk.length;
+      if (pending.length + chunkBytes >= neededBytes) takeCompleteBlobs();
     });
     child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(0, 4096); });
     child.stdin.on("error", () => {}); // git ended early: its exit code or "error" event says why

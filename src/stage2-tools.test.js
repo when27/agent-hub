@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { runFileOutline } from "./file-outline.js";
 import { createHubServer } from "./hub-server.js";
 import { runTextSearch } from "./text-search.js";
 
@@ -277,4 +279,24 @@ test("symbol_context keeps its limit and counts what it leaves out; wrong argume
   for (const [tool, args] of [["hybrid_search", { query: "core" }], ["file_outline", { path: "src/core.ts" }]]) {
     assert.match(await call(tool, { ...args, kind: "fn" }, true), /kind "fn"\. Kinds here: function\./);
   }
+});
+
+test("file_outline does not nest neighbours that start on the same line", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE files (rel_path TEXT); INSERT INTO files VALUES ('a.js');" +
+    "CREATE TABLE symbols (rel_path TEXT, name TEXT, kind TEXT, line INTEGER, column INTEGER, end_line INTEGER, container TEXT)");
+  const add = db.prepare("INSERT INTO symbols VALUES ('a.js', ?, ?, ?, ?, ?, ?)");
+  add.run("A", "class", 1, 7, 1, "");
+  add.run("m", "method", 1, 11, 1, "A");
+  add.run("n", "method", 1, 18, 1, "A");
+  add.run("first", "function", 2, 10, 2, "");
+  add.run("second", "function", 2, 30, 5, "");
+  add.run("inner", "function", 3, 12, 4, "second");
+  const outline = runFileOutline({
+    db, allowed: () => true,
+    read: () => "class A { m() {} n() {} }\nfunction first() {} function second() {\n  function inner() {\n  }\n}\n",
+  }, { path: "a.js" });
+  const depths = outline.split("\n").slice(1).map(line => line.match(/^ */)[0].length / 2);
+  assert.deepEqual(depths, [0, 1, 1, 0, 0, 1], outline); // A, m, n, first, second, inner
+  db.close();
 });

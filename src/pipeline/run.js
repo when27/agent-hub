@@ -106,17 +106,12 @@ function canonicalPath(value) {
 // On Windows some junctions are reported as directories by lstatSync(); the directory entry
 // still reports them as symbolic links, so check both before trusting a path component.
 function isDirentSymlink(filePath) {
+  if (process.platform !== "win32") return false;
   try {
     const resolved = path.resolve(filePath);
-    const parent = path.dirname(resolved);
-    const base = path.basename(resolved);
-    const entries = fs.readdirSync(parent, { withFileTypes: true });
-    const match = entries.find(entry => (
-      process.platform === "win32"
-        ? entry.name.toLowerCase() === base.toLowerCase()
-        : entry.name === base
-    ));
-    return match?.isSymbolicLink() === true;
+    const base = path.basename(resolved).toLowerCase();
+    const entries = fs.readdirSync(path.dirname(resolved), { withFileTypes: true });
+    return entries.some(entry => entry.name.toLowerCase() === base && entry.isSymbolicLink());
   } catch {
     return false;
   }

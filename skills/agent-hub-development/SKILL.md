@@ -32,7 +32,7 @@
 - When full-mode tools or their options change, update the checks in `bin/check-fresh-install.js` and the client tool lists in `examples/`. Verify installed schemas without sending prompts.
 - Raise `SYMBOL_VERSION` in `src/project-index.js` when stored symbols or relations change, so existing indexes are read again. Never ask users to delete an index.
 - Helpers are read-only on the index and never refresh it. Keep every path check, ignore rule and output limit in place for them.
-- Run git on a user's project only through `src/safe-git.js`, which keeps that repository's filters, hooks and settings from running.
+- Run git on a user's project only through `src/safe-git.js`, which keeps that repository's filters, hooks and settings from running. Start agents and other programs through `programFile` in `src/executable-lookup.js`: Windows looks for a bare name in the project folder first.
 
 ## Helpers, roles and presets
 

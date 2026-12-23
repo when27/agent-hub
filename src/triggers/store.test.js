@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeJsonFile } from "../harness-hub/protocol.js";
@@ -171,4 +172,19 @@ test("a trigger whose folder is gone can still be switched off, but not on", asy
   assert.equal((await setTriggerEnabled(dir, "watch", false)).enabled, false);
   assert.equal(JSON.parse(readFileSync(settingsFile(dir), "utf8")).triggers.watch.enabled, false);
   await assert.rejects(setTriggerEnabled(dir, "watch", true), /folder/i);
+});
+
+test("a state file that cannot be read for a moment is not written over", async (t) => {
+  const { dir } = makeState(t);
+  await updateTriggerState(dir, "first", { lastKey: "abc" });
+  const original = fs.readFileSync;
+  const setRead = (read) => { fs.readFileSync = read; syncBuiltinESMExports(); };
+  t.after(() => setRead(original));
+  setRead((file, ...rest) => {
+    if (String(file).endsWith("triggers-state.json")) throw Object.assign(new Error("in use"), { code: "EIO" });
+    return original(file, ...rest);
+  });
+  await assert.rejects(updateTriggerState(dir, "second", { lastKey: "def" }), /Could not read trigger state file \(EIO\)/);
+  setRead(original);
+  assert.deepEqual(readTriggerStates(dir).states, { first: { lastKey: "abc" } });
 });

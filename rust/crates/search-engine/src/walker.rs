@@ -55,7 +55,9 @@ pub fn scan_workspace(options: &ScanOptions) -> Result<ScanResult, String> {
     let excluded = options
         .exclude_base
         .as_deref()
-        .map(|base| normalize_for_compare(Path::new(base)));
+        .map(|base| normalize_for_compare(Path::new(base)))
+        // Compared with every entry, so only when the walk can meet it.
+        .filter(|base| is_within_root(&root, base) || is_within_root(base, &root));
     let mut walker = Walker {
         root: root.clone(),
         max_files: options.max_files.map(u64::from),
@@ -97,23 +99,13 @@ impl Walker<'_> {
             return Ok(());
         }
         let is_root = rel_dir.is_empty();
-        let dir_stat = match fs::symlink_metadata(dir_full) {
-            Ok(stat) => stat,
-            Err(_) => {
-                if is_root {
-                    return Err(WORKSPACE_UNAVAILABLE.to_string());
-                }
-                return Ok(());
-            }
-        };
-        if dir_stat.file_type().is_symlink() || !dir_stat.is_dir() {
-            if is_root {
+        // visit_entries has just checked every other folder.
+        if is_root {
+            let is_folder = fs::symlink_metadata(dir_full)
+                .is_ok_and(|stat| stat.is_dir() && !stat.file_type().is_symlink());
+            if !is_folder {
                 return Err(WORKSPACE_UNAVAILABLE.to_string());
             }
-            return Ok(());
-        }
-        if !is_root && !resolves_in_place(&self.root, dir_full) {
-            return Ok(());
         }
 
         let pushed = match read_gitignore(dir_full, rel_dir)? {
@@ -151,7 +143,7 @@ impl Walker<'_> {
                 return Ok(());
             }
         };
-        let mut names = Vec::new();
+        let mut entries = Vec::new();
         let remaining_budget = self
             .max_entries
             .map(|limit| limit.saturating_sub(self.visited_entries));
@@ -177,17 +169,17 @@ impl Walker<'_> {
             read_count = read_count.saturating_add(1);
             let name = entry.file_name();
             if let Some(name) = name.to_str() {
-                names.push(name.to_string());
+                entries.push((name.to_string(), entry));
             }
         }
-        names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
         self.visited_entries = self.visited_entries.saturating_add(read_count);
         if dir_capped {
             self.truncated = true;
             self.capped = true;
         }
 
-        for name in names {
+        for (name, entry) in entries {
             if self.stop {
                 return Ok(());
             }
@@ -201,11 +193,11 @@ impl Walker<'_> {
                     continue;
                 }
             }
-            let entry_stat = match fs::symlink_metadata(&entry_full) {
-                Ok(stat) => stat,
-                Err(_) => continue,
+            // The listing already holds the type. Opening every entry to ask for it is most of a walk on Windows.
+            let Ok(entry_type) = entry.file_type() else {
+                continue;
             };
-            if entry_stat.file_type().is_symlink() {
+            if entry_type.is_symlink() {
                 continue;
             }
             let rel_path = if rel_dir.is_empty() {
@@ -214,7 +206,7 @@ impl Walker<'_> {
                 format!("{rel_dir}/{name}")
             };
 
-            if entry_stat.is_dir() {
+            if entry_type.is_dir() {
                 if is_blocked_dir_name(&name) || is_ignored(&rel_path, true, rules) {
                     continue;
                 }
@@ -229,7 +221,7 @@ impl Walker<'_> {
                 if self.stop {
                     return Ok(());
                 }
-            } else if entry_stat.is_file() {
+            } else if entry_type.is_file() {
                 if !is_local_search_file_name(&name) {
                     continue;
                 }
@@ -241,9 +233,10 @@ impl Walker<'_> {
                 if is_ignored(&rel_path, false, rules) {
                     continue;
                 }
-                if !resolves_in_place(&self.root, &entry_full) {
+                // It is no link and its folder resolves in place, so the file does too. Whoever reads it checks again.
+                let Ok(entry_stat) = entry.metadata() else {
                     continue;
-                }
+                };
                 let rel_chars = rel_path.encode_utf16().count() as u64;
                 let over_files = self
                     .max_files

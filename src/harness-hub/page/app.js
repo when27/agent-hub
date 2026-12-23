@@ -10,6 +10,7 @@ import {
   collectCanvasStats,
   countProcessSources,
   countRunningHelpers,
+  createChoiceSaver,
   createSettingsSaveQueue,
   createState,
   getCanvasTrees,
@@ -205,6 +206,7 @@ const saveQueue = createSettingsSaveQueue({
     dom.liveRegion.textContent = message;
   },
 });
+const saveChoice = createChoiceSaver({ queue: saveQueue, settings: state.settings, onChange: scheduleRender });
 
 const inspector = new InspectorController({
   panelEl: dom.inspectorEl,
@@ -985,20 +987,14 @@ async function saveSettingsBatch(patch) {
 async function setShowMode(mode) {
   if (!["task", "active", "all"].includes(mode)) return;
   if (state.settings.show === mode) return;
-  state.settings.show = mode;
-  scheduleRender();
-  const err = await saveSetting("show", mode);
-  if (err) dom.liveRegion.textContent = err;
+  await saveChoice("show", mode);
 }
 
 async function changeCanvasSources(next, afterDraw = () => canvas.fit()) {
   if (!CANVAS_SOURCE_CHOICES.includes(next)) return;
   if (state.settings.canvasSources === next) return;
-  state.settings.canvasSources = next;
   afterSourceChange = afterDraw;
-  scheduleRender();
-  const err = await saveSetting("canvasSources", next);
-  if (err) dom.liveRegion.textContent = err;
+  await saveChoice("canvasSources", next);
 }
 
 async function clearFinished() {

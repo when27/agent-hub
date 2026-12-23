@@ -246,6 +246,17 @@ test("removing the app deletes its files and Start entry only when it was instal
   await installApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
   await assert.rejects(removeApp({ ...env, env: ENV, spawnImpl: fakeSpawn([], 1) }), /could not be removed from the Start menu/);
   assert.equal(appStatus(env).installed, true, "a failed removal can be tried again");
+  const { exe } = appPaths(env.home);
+  const { rmSync, renameSync } = fs;
+  const inUse = (original) => (path, ...rest) => {
+    if (path === exe) throw Object.assign(new Error("in use"), { code: "EBUSY" });
+    return original(path, ...rest);
+  };
+  t.after(() => Object.assign(fs, { rmSync, renameSync }));
+  Object.assign(fs, { rmSync: inUse(rmSync), renameSync: inUse(renameSync) });
+  await assert.rejects(removeApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) }), /in use/);
+  Object.assign(fs, { rmSync, renameSync });
+  assert.equal(appStatus(env).installed, true, "also when a program could not be deleted");
   await removeApp({ ...env, env: ENV, spawnImpl: fakeSpawn([]) });
   assert.deepEqual(names(env.home), []);
 });

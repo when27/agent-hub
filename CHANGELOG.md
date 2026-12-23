@@ -2,6 +2,47 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## 0.9.1 (2026-12-22)
+
+### Changed
+
+- **Faster search in large projects.** The native addon lists a project's files about six times as fast on Windows, so a
+  refresh takes about a third less time. Helpers on Windows now watch their folder and compare it with the index again
+  only after a change, which makes `find_symbol` and `file_outline` answer in about 10 ms instead of 400 ms here.
+  Scoring names in `hybrid_search` takes a third of the time it did.
+- **Less work in the background.** A new chat starts the daily look for updates only when it is due, and checking whether
+  an agent is installed starts no program any more. The native window draws its background dots with less work.
+- **`find_symbol` names the kinds there are** when you ask for one that does not exist, instead of finding nothing.
+
+### Fixed
+
+- **Programs in a project folder.** On Windows a project with its own `codex.cmd`, `ssh.exe` or similar could have it
+  started in place of the real one. The hub now starts agents and remotes by their full path.
+- **Harness Hub.** A helper that went quiet and came back no longer stays "stopped" on the page, the end of a chat's last
+  call is no longer lost when the window was away for a moment, a very large update no longer leaves a gap in a helper's steps,
+  and a setting that could not be saved goes back to what it was.
+- **Helper calls.** Very long output is stopped instead of ending the whole hub, a Codex turn without an answer is reported
+  as such, and an agent whose output the hub could not read is no longer taken for one that did nothing. Panels refuse a
+  time limit they cannot use. Other files in the `locks` folder no longer take up a place for a call.
+- **Triggers, jobs and notifications.** Two `agent-hub serve` that start together no longer both run the triggers, a file
+  that Windows holds for a moment no longer loses a job or the state of the triggers, and notifications also work with a time
+  limit such as 1.2345 seconds.
+- **Search.** Deeply nested code no longer stops the JavaScript reader, and a file that cannot be opened no longer ends
+  the whole search. `file_outline` shows members that share a line next to each other, and `changed_symbols` says when it
+  did not look at every changed file.
+- **`inspect_file`** no longer calls long Chinese, Japanese or emoji texts binary, and reads UTF-16 in both byte orders.
+- **Installing and updating.** Settings files that start with a byte order mark, and other ways to write an empty DeepSeek
+  profile, are accepted. A crash can no longer leave a lock that blocks every later update. A folder name that hook
+  commands cannot hold stops only the agents that need such a command. Removing the Start menu app can be repeated when
+  one of its files is in use.
+- **Presets.** Worker folders that differ only in upper and lower case count as the same on macOS too.
+- **Guides.** Canceling a job is `DELETE /v1/work/ID`, and the guide now says which addresses may use plain `http` and how
+  to put back a job that a closed chat still holds.
+
+### Upgrading
+
+- Restart your apps and the Harness Hub window so that they load the new version.
+
 ## 0.9.0 (2026-12-22)
 
 ### New
