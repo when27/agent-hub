@@ -2,8 +2,8 @@
 
 use hub_protocol::{
     CallChange, CanvasSources, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp,
-    ItemState, ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord,
-    SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
+    ItemState, ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Review, ReviewState,
+    Role, SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
 };
 use serde::Serialize;
 use std::cmp::Ordering;
@@ -138,6 +138,9 @@ pub struct Node {
     pub prompt: String,
     pub steps: f64,
     pub steps_label: String,
+    /// `reviewLabel`: set on chat nodes only, empty without a review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_label: Option<String>,
     pub started_at: f64,
     pub ended_at: Option<f64>,
     pub status: NodeStatus,
@@ -789,6 +792,7 @@ impl HubState {
                     started_at,
                     updated_at: started_at,
                     implicit: true,
+                    review: None,
                 };
                 session_keys.insert(key);
                 session_list.push(synthetic);
@@ -1383,6 +1387,7 @@ pub fn build_process_node(process: &ProcessRecord, refreshing: bool) -> Node {
         prompt: String::new(),
         steps: 0.0,
         steps_label: String::new(),
+        review_label: None,
         started_at: 0.0,
         ended_at: None,
         status,
@@ -1702,6 +1707,32 @@ fn is_call_in_filter(call: &Call, session: &SessionRecord, show: ShowMode) -> bo
     }
 }
 
+/// `reviewLabel`: "Audit done · debloat skipped", or "" without a review.
+pub fn review_label(review: Option<Review>) -> String {
+    let Some(review) = review else {
+        return String::new();
+    };
+    let word = |state: ReviewState| match state {
+        ReviewState::Done => "done",
+        ReviewState::Missing => "missing",
+        ReviewState::Skipped => "skipped",
+    };
+    let audit = review.audit.map(|state| format!("audit {}", word(state)));
+    let debloat = review
+        .debloat
+        .map(|state| format!("debloat {}", word(state)));
+    let text = [audit, debloat]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> Node {
     let running_count = calls_for_session
         .iter()
@@ -1772,6 +1803,7 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
         } else {
             format!("{} tasks", session.turn)
         },
+        review_label: Some(review_label(session.review)),
         started_at,
         ended_at,
         status,
@@ -1832,6 +1864,7 @@ fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> No
         doing,
         prompt: call.info.prompt.clone(),
         steps: step_count as f64,
+        review_label: None,
         steps_label: if step_count == 1 {
             "1 step".to_string()
         } else {

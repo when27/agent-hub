@@ -358,6 +358,9 @@ Test Writer and Debloater are assigned only explicitly.
   defaults to read-only: pass `read_only: true` unless an editing call is explicitly intended. In the
   [presets](pipeline.md#operation-presets) it runs after the auditor.
 
+When a call names `role: "auditor"` or `"debloater"`, the hub adds the [changes of the folder](pipeline.md#what-the-agent-is-told)
+to the prompt, because a read-only helper often cannot run Git. A role that the hub only inferred gets no changes.
+
 For CLI helpers, the hub puts the chosen role contract into the prompt before the task. The Gemini API reader gets
 no role contract. A role never grants permission: `read_only`, folder locks and the normal guards still decide what
 the helper may do.
@@ -509,7 +512,8 @@ The Harness Hub is a window that draws your agents as a tree. It opens when you 
 or DeepSeek Harness, or when one of them calls a helper. All chats on the machine share one window.
 
 - **The architect** is the agent you talk to. Its node shows the harness, model, effort, folder, how many helpers are
-  running and whether it is working or idle.
+  running and whether it is working or idle. Under the Low and Medium preset it also shows the
+  [review](pipeline.md#review-check) of its code changes, for example "Audit done · debloat missing".
 - **Helpers** hang below the agent that asked them, and a helper's own searches hang below that helper. Each node shows
   its role, model, effort, access, folder, latest step and status.
 - **Roles** are `reader`, `planner`, `implementor`, `auditor`, `test-writer` and `debloater`. Pass `role` (CLI
@@ -577,8 +581,9 @@ apps.
 How it works:
 
 - **Hooks report your chats.** The [lifecycle hooks](skills.md) tell the window when you send a prompt and when a turn
-  ends. They give up after less than a second, never change what your agent sees, and do nothing inside helpers. Claude
-  Code does not name its model in a hook, so the window reads it from the end of that chat's transcript.
+  ends. The report gives up after less than a second, never changes what your agent sees, and is not sent inside helpers.
+  Claude Code does not name its model in a hook, so the window reads it from the end of that chat's transcript. Under the
+  Low and Medium preset the end of a turn also says whether the [audit and debloat step](pipeline.md#review-check) are done.
 - **One process.** The first prompt or call starts `bin/harness-hub.js`, which serves the window on `127.0.0.1`.
   It starts the [native window](development.md#native-window) when that is installed and selected by the
   [runtime variant](configuration.md#runtime-variant) (`auto` by default). The

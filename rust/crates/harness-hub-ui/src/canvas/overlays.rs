@@ -1628,6 +1628,7 @@ mod tests {
             prompt: String::new(),
             steps: 0.0,
             steps_label: "0 steps".to_string(),
+            review_label: None,
             started_at: 0.0,
             ended_at: None,
             status: NodeStatus::Working,

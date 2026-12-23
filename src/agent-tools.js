@@ -260,7 +260,7 @@ export function registerAgentTools(server) {
       lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${settings.maxDepth}.`);
       const savedSettings = readSettings(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
       if (savedSettings.preset) {
-        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings));
+        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings), { caller });
         if (presetGuide) lines.push("", `[agent-hub operation preset] ${presetGuide}`);
       }
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
@@ -713,14 +713,14 @@ export function registerAgentTools(server) {
                   active,
                   ...roleSettings,
                   preset: resolvePreset(args.preset, overrides),
-                  guide: formatPresetGuide(args.preset, overrides),
+                  guide: formatPresetGuide(args.preset, overrides, { caller }),
                 };
               } else {
                 payload = {
                   active,
                   ...roleSettings,
                   resolvedPreset: active ? resolvePreset(active, overrides) : null,
-                  guide: active ? formatPresetGuide(active, overrides) : null,
+                  guide: active ? formatPresetGuide(active, overrides, { caller }) : null,
                   presets: PRESETS,
                 };
               }
@@ -750,7 +750,7 @@ export function registerAgentTools(server) {
                 preset: saved.preset,
                 ...presetRoleSettings(saved),
                 resolvedPreset: saved.preset ? resolvePreset(saved.preset, overrides) : null,
-                guide: saved.preset ? formatPresetGuide(saved.preset, overrides) : null,
+                guide: saved.preset ? formatPresetGuide(saved.preset, overrides, { caller }) : null,
               };
               break;
             }

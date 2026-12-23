@@ -158,6 +158,24 @@ pub enum ItemState {
     Failed,
 }
 
+/// How far one review step of a chat's code changes got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewState {
+    Done,
+    Missing,
+    Skipped,
+}
+
+/// The audit and debloat steps a chat reported; at least one is present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Review {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit: Option<ReviewState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debloat: Option<ReviewState>,
+}
+
 /// `normalizeSessionPayload`. Times are milliseconds since 1970.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +193,7 @@ pub struct SessionRecord {
     pub started_at: f64,
     pub updated_at: f64,
     pub implicit: bool,
+    pub review: Option<Review>,
 }
 
 /// `normalizeUpdateStatus`.
@@ -503,7 +522,24 @@ fn normalize_session_payload(raw: Option<&Value>, now_ms: f64) -> Option<Session
         started_at: finite_number(raw.get("startedAt")).unwrap_or(now_ms),
         updated_at: finite_number(raw.get("updatedAt")).unwrap_or(now_ms),
         implicit: raw.get("implicit").is_some_and(js_truthy),
+        review: normalize_review(raw.get("review")),
     })
+}
+
+/// `normalizeReview`: the known steps and states only, or `None` when nothing valid is left.
+fn normalize_review(raw: Option<&Value>) -> Option<Review> {
+    let raw = raw?.as_object()?;
+    let step = |key: &str| match raw.get(key).and_then(Value::as_str)? {
+        "done" => Some(ReviewState::Done),
+        "missing" => Some(ReviewState::Missing),
+        "skipped" => Some(ReviewState::Skipped),
+        _ => None,
+    };
+    let review = Review {
+        audit: step("audit"),
+        debloat: step("debloat"),
+    };
+    (review.audit.is_some() || review.debloat.is_some()).then_some(review)
 }
 
 fn normalize_update_status(raw: &Value) -> Option<UpdateStatus> {

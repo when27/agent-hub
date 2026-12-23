@@ -1230,6 +1230,7 @@ fn session_message(
         started_at: 500.0,
         updated_at: 900.0,
         implicit: false,
+        review: None,
     }))
 }
 

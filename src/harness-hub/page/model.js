@@ -973,6 +973,21 @@ export function countTotalForSession(state, sessionKey) {
   return count;
 }
 
+const REVIEW_STATES = new Set(["done", "missing", "skipped"]);
+
+function normalizeReview(raw) {
+  if (!isPlainObject(raw)) return null;
+  const out = {};
+  for (const key of ["audit", "debloat"]) if (Object.hasOwn(raw, key) && REVIEW_STATES.has(raw[key])) out[key] = raw[key];
+  return Object.keys(out).length ? out : null;
+}
+
+/** "Audit done · debloat skipped" for a validated review, "" for null. */
+export function reviewLabel(review) {
+  const text = ["audit", "debloat"].filter((key) => review?.[key]).map((key) => `${key} ${review[key]}`).join(" · ");
+  return text ? text[0].toUpperCase() + text.slice(1) : "";
+}
+
 function normalizeSessionPayload(raw) {
   if (!isPlainObject(raw) || typeof raw.key !== "string" || !raw.key) return null;
   const harness = typeof raw.harness === "string" && raw.harness ? raw.harness : "unknown";
@@ -991,6 +1006,7 @@ function normalizeSessionPayload(raw) {
     startedAt: Number.isFinite(raw.startedAt) ? raw.startedAt : Date.now(),
     updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
     implicit: Boolean(raw.implicit),
+    review: normalizeReview(raw.review),
   };
 }
 
@@ -1401,6 +1417,7 @@ export function buildSessionNode(session, callsForSession) {
     prompt: session.prompt || "",
     steps: session.turn > 0 ? session.turn : 0,
     stepsLabel: session.turn === 1 ? "1 task" : `${session.turn} tasks`,
+    reviewLabel: reviewLabel(session.review),
     startedAt: session.turnAt || session.startedAt || 0,
     endedAt: status === "working" ? null : session.updatedAt || null,
     status,

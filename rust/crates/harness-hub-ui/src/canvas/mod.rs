@@ -444,12 +444,7 @@ impl Canvas {
                                 node.status_text
                             )
                         } else {
-                            format!(
-                                "{} {}, {}",
-                                node::role_name(node.role),
-                                node.title,
-                                node.status_text
-                            )
+                            node::accessible_label(node)
                         };
                         node_response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone())

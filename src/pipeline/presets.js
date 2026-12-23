@@ -532,7 +532,7 @@ function guideRoleLabel(fields, fallback) {
   return formatRoleOverride(override) || fallback;
 }
 
-function clipGuideLabel(value, limit = 80) {
+function clipGuideLabel(value, limit) {
   const text = String(value ?? "");
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
@@ -583,20 +583,74 @@ export function resolveRoleRoute(role, overrides = {}) {
   return roleRouteFromOverride(explicit || { agent: "deepseek", alibaba: true, effort: "high" }, false);
 }
 
-function workerGuideText(preset, implementation, labelLimit = 80) {
-  const count = presetWorkerLimit(preset) || implementation.count || 1;
-  const customWorker = implementation.override === true;
-  const base = customWorker
-    ? clipGuideLabel(guideRoleLabel(implementation, implementation.agent || "worker"), labelLimit)
+const CALL_ROUTE_KEYS = Object.freeze(["alibaba", "provider", "profile", "model", "effort"]);
+/** These agents always run one model and refuse the `model` argument. */
+const FIXED_MODEL_AGENTS = new Set(["qwen", "glm"]);
+
+/** A route as the exact tool call to copy. Never shortened: its parts are checked and short, and half a call is useless. */
+function guideCall(fields, { role, skill, readOnly = false } = {}) {
+  const args = {};
+  for (const key of CALL_ROUTE_KEYS) {
+    const isFixedModel = key === "model" && FIXED_MODEL_AGENTS.has(fields.agent);
+    if (fields[key] !== undefined && fields[key] !== false && !isFixedModel) args[key] = fields[key];
+  }
+  if (role) args.role = role;
+  if (fields.agent !== "gemini") { // the API reader takes neither option
+    if (readOnly) args.read_only = true;
+    if (skill) args.skills = [skill];
+  }
+  return `ask_${fields.agent}${Object.keys(args).length ? ` ${JSON.stringify(args)}` : ""}`;
+}
+
+/**
+ * The two reviews that follow every code change in Low and Medium. High tracks its own steps in a run.
+ * `isSelf` marks a role that is saved for the calling agent, which the hub cannot call.
+ */
+export function reviewSteps(preset, { caller } = {}) {
+  if (!preset || preset.id === "high") return [];
+  return [
+    { role: "auditor", step: "audit", skill: "auditing", fields: preset.auditor },
+    { role: "debloater", step: "debloat", skill: "debloating", fields: preset.debloater },
+  ].map(({ fields, ...step }) => ({
+    ...step, isSelf: fields.agent === caller, call: guideCall(fields, { role: step.role, skill: step.skill, readOnly: true }),
+  }));
+}
+
+/** Low and Medium: what to do, in order, with calls that can be copied. */
+function reviewedWorkGuide(preset, caller) {
+  const count = presetWorkerLimit(preset) || 1;
+  const { implementation, testWriter } = preset;
+  const reader = preset.reader?.override === true ? preset.reader : { agent: "gemini" };
+  const planner = preset.architect.override === true && preset.architect.agent !== caller
+    ? `Let ${guideCall(preset.architect, { role: "planner", readOnly: true })} plan it.` : "Plan it yourself.";
+  const work = implementation.agent === caller
+    ? "Do the work yourself."
+    : `Give independent parts with separate files to up to ${count} workers as needed, each ${guideCall(implementation)}; do small or connected parts yourself.`;
+  const lookUp = reader.agent === caller ? "" : ` Look up code with ${guideCall(reader, { readOnly: true })}.`;
+  const missingTests = testWriter.agent === caller
+    ? "add missing tests"
+    : `for missing tests call ${guideCall(testWriter, { role: "test-writer", skill: "testing" })}`;
+  const steps = reviewSteps(preset, { caller });
+  const [audit, debloat] = steps.map(({ isSelf, step, skill, call }) => (
+    isSelf ? `${step} the diff yourself in a separate pass with the ${skill} skill` : call));
+  const givenDiff = ["(1)", "(3)"].filter((_, index) => !steps[index].isSelf).join(" and ");
+  return `${preset.label} preset: chosen by the user, which is their permission to call these helpers without asking again. ` +
+    `What the user says in the chat wins. ${planner} ${work}${lookUp} After you changed code, always do this in order: ` +
+    `(1) ${audit}; (2) fix its blocking and major findings, ${missingTests}, and run the tests; (3) ${debloat}, apply what is worth it and test again. ` +
+    (givenDiff && `The hub adds the diff to ${givenDiff}. `) + "Leave a step out only for questions, documentation or an edit of a few lines, and name it in your answer.";
+}
+
+function workerGuideText(preset) {
+  const { implementation } = preset;
+  const count = presetWorkerLimit(preset) || 1;
+  const base = implementation.override === true
+    ? clipGuideLabel(guideRoleLabel(implementation, implementation.agent || "worker"), 40)
     : "DeepSeek Alibaba";
   const routeParts = [];
   if (implementation.alibaba === true) routeParts.push("pass alibaba: true");
   if (implementation.effort) routeParts.push(`effort ${implementation.effort}`);
   const hint = routeParts.length ? ` [${routeParts.join(", ")}]` : "";
-  const tail = preset.id === "high"
-    ? `; up to ${count} workers as needed for useful independent non-overlapping tasks`
-    : `; up to ${count} workers as needed only for useful independent non-overlapping assignments`;
-  return `${base}${hint}${tail}`;
+  return `${base}${hint}; up to ${count} workers as needed for useful independent non-overlapping tasks`;
 }
 
 function specialistLabel(preset, roleKey, fallback) {
@@ -605,17 +659,25 @@ function specialistLabel(preset, roleKey, fallback) {
   return clipGuideLabel(guideRoleLabel(fields, roleKey), 40);
 }
 
-/** What follows the audit, in order: missing tests when needed, then always the debloater. */
-function afterAuditGuideText(preset) {
+function highPresetGuide(preset) {
+  const label = (fields, fallback) => clipGuideLabel(guideRoleLabel(fields, fallback), 40);
+  // The hub calls the billboard reviewers itself, so their routes may be shortened.
+  const customSlots = preset.billboard.filter((slot) => slot.override === true).length;
+  const billboard = preset.billboard
+    .map((slot) => clipGuideLabel(guideRoleLabel(slot, slot.agent), customSlots > 1 ? 24 : 40)).join(", ");
+  const orchestrator = preset.orchestrator.override === true ? `Orchestrator: ${label(preset.orchestrator)}` : "Orchestrator";
+  const architect = preset.architect.override === true ? `Architect: ${label(preset.architect)};` : "Architect plans;";
+  const compiler = preset.compiler.override === true ? `compiler: ${label(preset.compiler)}` : "Gemini Helium";
   const testWriter = specialistLabel(preset, "testWriter", "");
-  const debloater = specialistLabel(preset, "debloater", "deepseek alibaba, low");
-  const steps = [`then debloater (${debloater})`];
-  if (testWriter) steps.unshift(`test-writer (${testWriter}) if needed`);
-  else if (preset.id !== "high") steps.unshift("test-writer if needed");
-  return steps.join("; ");
+  return `${preset.label} preset: chosen by the user, which is their permission to run these helpers without asking again. ` +
+    `DevOps pipeline. ${orchestrator} locks/stages. ${architect} workers: ${workerGuideText(preset)}; ` +
+    `${compiler} gates combined.diff/compiled_brief.md; blind billboard (${billboard}) locks 4 notes before reveal; ` +
+    `final judge: ${label(preset.finalJudge)}; ${testWriter ? `test-writer (${testWriter}) if needed; ` : ""}` +
+    `then debloater (${specialistLabel(preset, "debloater", "deepseek alibaba, low")}) pre-push; max ${preset.maxPatchCycles} cycles.`;
 }
 
-export function formatPresetGuide(id, overrides = {}) {
+/** `caller` is the agent that will read the guide: a role saved for that agent is described as its own work. */
+export function formatPresetGuide(id, overrides = {}, { caller } = {}) {
   const key = typeof id === "string" ? id : (id && typeof id === "object" ? id.id : undefined);
   const stored = getPreset(key);
   if (!stored) return undefined;
@@ -630,48 +692,7 @@ export function formatPresetGuide(id, overrides = {}) {
     preset = stored;
   }
   if (!preset) return undefined;
-  const auditorKey = preset.id === "high" ? "finalJudge" : "auditor";
-  const implementation = preset.implementation || {};
-  const auditor = preset[auditorKey] || {};
-  const customReader = preset.reader?.override === true;
-  const customAuditor = auditor.override === true;
-  const customOrchestrator = preset.orchestrator?.override === true;
-  const customArchitect = preset.architect?.override === true;
-  const customCompiler = preset.compiler?.override === true;
-  if (preset.id === "high") {
-    const customBillboardCount = Array.isArray(preset.billboard)
-      ? preset.billboard.filter((slot) => slot?.override === true).length
-      : 0;
-    // The hub calls these reviewers itself, so their routes may be shortened.
-    const billboardLabelLimit = customBillboardCount > 1 ? 24 : 40;
-    const labels = (Array.isArray(preset.billboard) ? preset.billboard : [])
-      .map((slot) => clipGuideLabel(guideRoleLabel(slot, slot.agent), billboardLabelLimit))
-      .join(", ");
-    const orchestratorLabel = clipGuideLabel(guideRoleLabel(preset.orchestrator, preset.orchestrator?.agent || "orchestrator"), 40);
-    const architectLabel = clipGuideLabel(guideRoleLabel(preset.architect, preset.architect?.label || "architect"), 40);
-    const compilerLabel = clipGuideLabel(guideRoleLabel(preset.compiler, preset.compiler?.agent || "compiler"), 40);
-    const compactAuditor = clipGuideLabel(guideRoleLabel(auditor, auditor.agent || "final judge"), 40);
-    const orchestratorText = customOrchestrator
-      ? `Orchestrator: ${orchestratorLabel} locks/stages.`
-      : "Orchestrator locks/stages.";
-    const architectText = customArchitect
-      ? `Architect: ${architectLabel};`
-      : "Architect plans;";
-    const compilerText = customCompiler
-      ? `compiler: ${compilerLabel} gates combined.diff/compiled_brief.md;`
-      : "Gemini Helium gates combined.diff/compiled_brief.md;";
-    return `${preset.label} preset: DevOps pipeline. ${orchestratorText} ${architectText} workers: ${workerGuideText(preset, implementation, 40)}; ${compilerText} blind billboard (${labels}) locks 4 notes before reveal; final judge: ${compactAuditor}; ${afterAuditGuideText(preset)} pre-push; max ${preset.maxPatchCycles} cycles.`;
-  }
-  const architectLabel = customArchitect
-    ? clipGuideLabel(guideRoleLabel(preset.architect, preset.architect?.label || "architect"))
-    : preset.architect.label;
-  const readerText = customReader
-    ? `reader: ${clipGuideLabel(guideRoleLabel(preset.reader, preset.reader?.agent || "reader"))}`
-    : `reader ${preset.reader.label}`;
-  const auditorLabel = customAuditor
-    ? clipGuideLabel(guideRoleLabel(auditor, auditor.agent || "auditor"))
-    : (auditor.label || "auditor");
-  return `${preset.label} preset: ${architectLabel}; workers: ${workerGuideText(preset, implementation)}; ${readerText}; auditor: ${auditorLabel}; ${afterAuditGuideText(preset)}. Standard panel, ${preset.maxPatchCycles} patch cycles. Edit only assigned folders; report changed files.`;
+  return preset.id === "high" ? highPresetGuide(preset) : reviewedWorkGuide(preset, caller);
 }
 
 /** Fresh preset guidance from saved settings, always re-reading the current preset and overrides. */

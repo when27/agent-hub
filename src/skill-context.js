@@ -20,7 +20,7 @@ export const discoveryGuide = "agent-hub skills arrive as core rules plus an ind
 export const compactGuide = "Keep a line naming the agent-hub skills you have loaded in every summary. " +
   "After compaction their text is gone: reload them by name, plus any that now match, before continuing.";
 
-export const delegationGuide = "When an authorized task calls for a hub helper or panel, pass the names of skills that match the " +
+export const delegationGuide = "When you call a hub helper or panel, pass the names of skills that match the " +
   "assignment in the skills array. Helpers also get the index and can load more themselves. Omit skills for ask_gemini; " +
   "ask_panel gives them to every member except the Gemini API reader. If a long ask_* or ask_panel call returns an " +
   "[agent-hub background job] handle, continue waiting with wait_jobs until it completes instead of restarting it.";
@@ -174,11 +174,11 @@ export function findFilesAvailable() {
 }
 
 /** Active operation preset note for main agents, or undefined when unset (no default). */
-export function readOperationPresetGuide(stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT) {
+export function readOperationPresetGuide(stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, { caller = currentCaller() } = {}) {
   try {
     const saved = readSettings(stateDir);
     if (!saved.preset) return undefined;
-    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved));
+    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), { caller });
     return guide ? `[agent-hub operation preset] ${guide}` : undefined;
   } catch {
     return undefined;
@@ -187,7 +187,7 @@ export function readOperationPresetGuide(stateDir = process.env.AGENT_HUB_STATE_
 
 /** Lifecycle context. Hooks may run before MCP connects, so they use the same reader as the tool. */
 export function skillContext(source = "startup", {
-  findFiles = findFilesAvailable(), config, caller = currentCaller(),
+  findFiles = findFilesAvailable(), config, caller = currentCaller(), withPreset = true,
 } = {}) {
   const helper = skillsOnly();
   const helperTools = helper && findFiles ? readHelperSettings(config) : null;
@@ -199,7 +199,7 @@ export function skillContext(source = "startup", {
       ? (findFiles ? "Use this hub for skills and the read-only workspace tools only." : "Use this hub for skills only.")
       : delegationGuide,
     helper ? undefined : readHelperJobsGuide(config, { caller }),
-    helper ? undefined : readOperationPresetGuide(),
+    helper || !withPreset ? undefined : readOperationPresetGuide(undefined, { caller }),
     findFiles
       ? workspaceLookupGuide(helper
         ? { management: false, tools: helperTools }

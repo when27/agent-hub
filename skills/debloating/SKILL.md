@@ -4,7 +4,7 @@ Make finished code smaller, simpler or faster without changing what it does. Run
 
 ## Scope
 
-- Default to the diff against `HEAD` (or the base the caller names) and the code it touches directly. Do not restyle the rest of the repository.
+- Default to the `[agent-hub changes]` section of the prompt, otherwise to the diff against `HEAD` (or the base the caller names), and the code it touches directly. Do not restyle the rest of the repository.
 - Know the behavior you must keep: exports, settings, file formats, output texts, error types, limits, order of effects, security checks and fallbacks. Tests, docs and callers show it.
 - Start from green tests. If the code to simplify has no test, ask for one first (`requestedRole: "test-writer"`).
 

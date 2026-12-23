@@ -809,13 +809,15 @@ test("real agent-hub workspace scan and text_search match between JS and native"
       { pattern: "nativeSearch", path: "src", limit: 5 },
       { pattern: "scanSafeProjectFiles", limit: 10 },
       { pattern: "loadNativeSearch", ignore_case: true, limit: 5 },
-      { pattern: "(?=nativeSearch)", regex: true, limit: 5 },
+      // Slow, because both engines read it with a JavaScript expression: over everything it can reach the time limit of a search.
+      { pattern: "(?=nativeSearch)", regex: true, path: "src", limit: 5 },
     ];
     const jsResults = await withNative({ enabled: false }, () => runTextQueries(manager, queries));
     const nativeResults = await withNative({ enabled: true, addonPath }, () => runTextQueries(manager, queries));
     assert.deepEqual(nativeResults, jsResults);
     for (const result of jsResults) assert.equal(result.ok, true, result.error);
     assert.match(jsResults[0].text, /src\/native-search\.js/);
+    assert.match(jsResults[3].text, /showing 5 of \d+ matches/, "the slow query finds something");
   } finally {
     await manager.close();
   }

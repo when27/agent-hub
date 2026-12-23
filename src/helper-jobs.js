@@ -12,7 +12,7 @@ const JOB_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 const JOB_KEYS = Object.freeze(["use", "agent", "model", "effort", "alibaba", "readOnly"]);
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const HEADER = "[agent-hub helper jobs] When the user wants a helper but names none, pick by job. " +
-  "A helper the user names wins. This is advice, not permission to call one. Skip a job whose tool you do not have.";
+  "A helper the user names wins, then the operation preset. This is advice. Skip a job whose tool you do not have.";
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;

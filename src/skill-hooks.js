@@ -2,6 +2,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeF
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { HUB_ROOT, currentDepth, readHelperSettings } from "./config.js";
+import { harnessOf, isSubagent } from "./harness-report.js";
 import { findFilesAvailable, readOperationPresetGuide, skillContext, workspaceCompactContext } from "./skill-context.js";
 
 // Antigravity has no compact event. Inspect only recent step metadata, never
@@ -32,8 +33,8 @@ function helperProcess() {
   return currentDepth() > 0;
 }
 
-function contextFor(source, caller) {
-  if (!helperProcess()) return skillContext(source, { caller });
+function contextFor(source, caller, event) {
+  if (!helperProcess()) return skillContext(source, { caller, withPreset: !isSubagent(event) });
   if (source !== "compact") return null;
   if (process.env.AGENT_HUB_SHARED_SKILLS !== "0") return skillContext("compact", { caller });
   if (!findFilesAvailable()) return null;
@@ -44,20 +45,20 @@ export function hookOutput(event, state = join(process.env.AGENT_HUB_STATE_DIR |
   if (event.hook_event_name === "SessionStart") {
     // Claude Code and Codex report startup, resume, clear or compact.
     const source = ["compact", "resume"].includes(event.source) ? event.source : "startup";
-    const message = contextFor(source);
+    const message = contextFor(source, harnessOf(event, process.env), event);
     if (!message) return {};
     return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: message } };
   }
   if (event.hook_event_name === "UserPromptSubmit") {
-    if (helperProcess() || process.env.AGENT_HUB_MODE === "skills-only") return {};
-    const note = readOperationPresetGuide();
+    if (helperProcess() || process.env.AGENT_HUB_MODE === "skills-only" || isSubagent(event)) return {};
+    const note = readOperationPresetGuide(undefined, { caller: harnessOf(event, process.env) });
     if (!note) return {};
     return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } };
   }
   if (event.hookEventName === "PreInvocation") {
     const parts = [];
-    if (!helperProcess() && process.env.AGENT_HUB_MODE !== "skills-only" && event.invocationNum === 0) {
-      const presetNote = readOperationPresetGuide();
+    if (!helperProcess() && process.env.AGENT_HUB_MODE !== "skills-only" && event.invocationNum === 0 && !isSubagent(event)) {
+      const presetNote = readOperationPresetGuide(undefined, { caller: "antigravity" });
       if (presetNote) parts.push(presetNote);
     }
     let step;
@@ -68,7 +69,7 @@ export function hookOutput(event, state = join(process.env.AGENT_HUB_STATE_DIR |
       // Already handled: skip the catalog read, so a broken catalog cannot fail every later turn.
       if (!existsSync(claim)) {
         // Build before claiming, so a read error leaves the checkpoint for the next turn.
-        const message = contextFor("compact", "antigravity");
+        const message = contextFor("compact", "antigravity", event);
         if (message) {
           mkdirSync(state, { recursive: true });
           let claimed = true;
@@ -85,7 +86,7 @@ export function hookOutput(event, state = join(process.env.AGENT_HUB_STATE_DIR |
     return parts.length ? inject(parts.join("\n\n")) : {};
   }
   if (event.hookEventName === "SessionStart") {
-    const message = contextFor("startup", "antigravity");
+    const message = contextFor("startup", "antigravity", event);
     return message ? inject(message) : {};
   }
   return {};

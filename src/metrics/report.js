@@ -97,7 +97,7 @@ function createAccumulator() {
 
 // Outcomes are exclusive: cancelled > timedOut > refused > failed > completed.
 // "failed" therefore counts calls that failed without being cancelled, timed out or refused.
-function outcomeOf(entry) {
+export function outcomeOf(entry) {
   if (entry.cancelled === true) return "cancelled";
   if (entry.timedOut === true) return "timedOut";
   if (entry.refused === true || (typeof entry.refused === "string" && entry.refused.trim() !== "")) return "refused";
@@ -177,7 +177,8 @@ function timeOf(entry) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function readLogTail(filePath, maxBytes) {
+/** The end of a log as { buffer, truncated, skipPartialFirst }: the first line may be cut. Empty when the file is missing. */
+export function readLogTail(filePath, maxBytes) {
   let fd;
   try {
     fd = openSync(filePath, "r");

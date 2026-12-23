@@ -46,6 +46,7 @@ Top level:
 | `defaultTimeoutSec` | 600 | Per-call timeout when a call omits `timeout_sec`. MCP `ask_*` and `ask_panel` accept `timeout_sec` up to 5400 seconds |
 | `maxOutputChars` | 60000 | Longer answers are cut |
 | `editLocks` | true | One editor per folder |
+| `reviewCheck` | true | Under the Low and Medium preset, send an agent back once when it wants to stop after changing code without the audit or debloat step. See [Review check](pipeline.md#review-check) |
 | `approvalGates` | absent (editing calls allowed as before) | Optional policy for editing calls: who may edit (`edit`), and whether a helper may delete files (`delete`), use the network (`network`) or contact Git servers (`push`). See [Approval gates](#approval-gates) |
 | `preamble` | | Put before every prompt: who is asking, and that nobody can answer follow-ups |
 | `readOnlyNote` | | Added to read-only prompts |
@@ -212,10 +213,8 @@ reader accepts `readOnly` but its guide omits it because `ask_gemini` has no suc
 
 Names are lowercase letters, digits or hyphens, starting with a letter, up to 30 characters. The table has at most
 6 jobs, and the guide with every job listed must be at most 700 characters. Jobs for disabled agents are allowed
-but not shown. The caller's own agent is left out in full connections, `list_agents`, DeepSeek's context and
-Antigravity's hooks; Claude Code and Codex hooks do not know the caller and may list its own agent (the guide
-header tells the agent to skip a job whose tool it does not have). `list_agents` also leaves out programs that are
-not installed. The guide appears in full connections' MCP instructions, in main-agent lifecycle context and at the
+but not shown. The caller's own agent is left out. `list_agents` also leaves out programs that are not
+installed. The guide appears in full connections' MCP instructions, in main-agent lifecycle context and at the
 end of `list_agents`. Helpers never see it. Restart apps after changing `agents.config.json`.
 
 The shipped `implement` and `small-edit` jobs use the Alibaba route. Without a saved Alibaba key the call fails with

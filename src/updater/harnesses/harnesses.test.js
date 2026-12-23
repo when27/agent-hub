@@ -1816,8 +1816,9 @@ test("registers prompt and stop hooks for Claude and Codex and keeps Antigravity
         assert.equal(handlers.length, 1, `${dir} ${event}`);
         assert.equal(handlers[0].command, expected, `${dir} ${event}`);
         assert.equal(handlers[0].timeout, 10, `${dir} ${event}`);
-        if (event === "SessionStart") assert.equal(Object.hasOwn(handlers[0], "async"), false, `${dir} SessionStart`);
-        else assert.equal(handlers[0].async, true, `${dir} ${event}`);
+        // A background hook cannot ask the agent to go on, and Claude Code delivers its text one prompt late.
+        const isBackground = dir === ".codex" && event === "UserPromptSubmit";
+        assert.equal(handlers[0].async, isBackground ? true : undefined, `${dir} ${event}`);
       }
     }
     const codex = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
@@ -1880,9 +1881,37 @@ test("keeps a trusted SessionStart entry exactly in place and content while comp
       assert.equal(managedHandlersOf(installed, "UserPromptSubmit").length, 1);
       assert.equal(managedHandlersOf(installed, "Stop").length, 1);
       assert.equal(managedHandlersOf(installed, "UserPromptSubmit")[0].command, oldHook);
-      assert.equal(managedHandlersOf(installed, "Stop")[0].async, true);
+      assert.equal(managedHandlersOf(installed, "UserPromptSubmit")[0].async, true);
+      assert.equal(Object.hasOwn(managedHandlersOf(installed, "Stop")[0], "async"), false);
       const before = snapshot(ws.dir);
       await planHarnesses(optionsFor(ws, { only: "codex" }));
+      assert.deepEqual(snapshot(ws.dir), before, "a second run changes nothing");
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("an update makes the background hooks of older versions wait, once", async () => {
+  for (const [dir, file, only, backgroundEvents] of [
+    [".claude", "settings.json", "claude", []], [".codex", "hooks.json", "codex", ["UserPromptSubmit"]],
+  ]) {
+    const ws = makeWorkspace();
+    try {
+      fixture(ws);
+      const path = join(ws.home, dir, file);
+      await planHarnesses(optionsFor(ws, { only }));
+      const config = JSON.parse(read(path));
+      for (const event of ["UserPromptSubmit", "Stop"]) managedHandlersOf(config, event)[0].async = true; // as 0.9.1 wrote it
+      write(path, JSON.stringify(config, null, 2) + "\n");
+      await planHarnesses(optionsFor(ws, { only }));
+      const updated = JSON.parse(read(path));
+      for (const event of ["UserPromptSubmit", "Stop"]) {
+        assert.equal(managedHandlersOf(updated, event).length, 1, `${dir} ${event}`);
+        assert.equal(managedHandlersOf(updated, event)[0].async, backgroundEvents.includes(event) ? true : undefined, `${dir} ${event}`);
+      }
+      const before = snapshot(ws.dir);
+      await planHarnesses(optionsFor(ws, { only }));
       assert.deepEqual(snapshot(ws.dir), before, "a second run changes nothing");
     } finally {
       rmSync(ws.dir, { recursive: true, force: true });

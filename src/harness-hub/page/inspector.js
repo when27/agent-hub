@@ -18,6 +18,7 @@ import {
   processSourceLabel,
   processStatusLabel,
   resolveSessionKey,
+  reviewLabel,
   roleLabel,
   roleForCall,
   safeParentId,
@@ -411,6 +412,7 @@ export class InspectorController {
       session.folder || "",
       session.turn,
       session.prompt || "",
+      reviewLabel(session.review),
       // Not their live output: rebuilding the list several times a second would swallow clicks.
       ...helpers.map((h) => [h.id, formatCallTitle(h), roleForCall(h), h.info.model, callStatus(h)].join(":")),
     ].join("|");
@@ -431,6 +433,7 @@ export class InspectorController {
     addMetaRow(grid, "Folder", session.folder || "—");
     addMetaRow(grid, "Status", statusLabel(status));
     addMetaRow(grid, "Tasks", String(session.turn || 0));
+    if (reviewLabel(session.review)) addMetaRow(grid, "Review", reviewLabel(session.review));
     this.scrollEl.appendChild(grid);
 
     if (session.prompt) {

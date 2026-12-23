@@ -1100,6 +1100,7 @@ fn session_payload_normalizes_defaults() {
             started_at: now,
             updated_at: now,
             implicit: false,
+            review: None,
         }
     );
 
@@ -2131,5 +2132,43 @@ fn processes_messages_normalize_entries_like_javascript() {
             assert!(processes.is_empty());
         }
         other => panic!("expected processes, got {other:?}"),
+    }
+}
+
+#[test]
+fn session_review_keeps_only_known_steps_and_states() {
+    let review = |value: Value| match StreamMessage::from_value(
+        &json!({"type": "session", "session": {"key": "k", "review": value}}),
+        0.0,
+    )
+    .expect("session")
+    {
+        StreamMessage::Session(session) => session.review,
+        other => panic!("expected session, got {other:?}"),
+    };
+    assert_eq!(
+        review(json!({"audit": "done", "debloat": "skipped"})),
+        Some(Review {
+            audit: Some(ReviewState::Done),
+            debloat: Some(ReviewState::Skipped),
+        })
+    );
+    assert_eq!(
+        review(json!({"audit": "later", "debloat": "missing", "tests": "done"})),
+        Some(Review {
+            audit: None,
+            debloat: Some(ReviewState::Missing),
+        })
+    );
+    for bad in [
+        json!(null),
+        json!("done"),
+        json!(["done"]),
+        json!({}),
+        json!({"audit": "DONE"}),
+        json!({"audit": ["done"]}),
+        json!({"constructor": "done", "__proto__": "done", "toString": "done"}),
+    ] {
+        assert_eq!(review(bad.clone()), None, "{bad}");
     }
 }

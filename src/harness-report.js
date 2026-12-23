@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { folderLabel, normalizeSession } from "./harness-hub/protocol.js";
 import { sendReport } from "./harness-hub/launch.js";
+import { currentDepth } from "./config.js";
 import { maskKeys } from "./progress.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,7 +18,8 @@ function antigravityEvent(event) {
     || (typeof event.conversationId === "string" && event.hook_event_name === undefined);
 }
 
-function harnessOf(event, env) {
+/** The harness an event comes from, or undefined. */
+export function harnessOf(event, env) {
   if (antigravityEvent(event)) return "antigravity";
   // Codex started from a Claude Code terminal inherits Claude's variables, so its own field comes first.
   if (event.turn_id !== undefined) return "codex";
@@ -64,8 +66,9 @@ function antigravityEffort(model) {
  * Build one normalized report for a hook event, or undefined when the event is not reported.
  * Harnesses run hooks through a short-lived shell, so the parent process says nothing about the chat:
  * only Claude Code names its own process. Other chats are matched by their id.
+ * `review` is the state of the preset's review steps; `isContinuing` says that a stop was turned into more work.
  */
-export function buildReport(event, env = process.env) {
+export function buildReport(event, env = process.env, { review, isContinuing = false } = {}) {
   try {
     if (!event || typeof event !== "object" || Array.isArray(event)) return undefined;
     const depth = Number.parseInt(env?.AGENT_HUB_DEPTH || "0", 10);
@@ -81,9 +84,10 @@ export function buildReport(event, env = process.env) {
     const prompt = typeof promptText === "string" && promptText ? maskKeys(promptText) : undefined;
     const raw = {
       harness,
-      event: kind,
+      event: kind === "stop" && isContinuing ? "active" : kind,
       folder: folderLabel(event.cwd),
       at,
+      ...(review ? { review } : {}),
     };
     if (harness === "antigravity") {
       raw.id = event.conversationId;
@@ -109,13 +113,33 @@ export function buildReport(event, env = process.env) {
   }
 }
 
+/** Whether an app's own subagent runs the hook. It does one part of a task, so a preset and its reviews are not its job. */
+export function isSubagent(event) {
+  return Boolean(event.agent_id || (event.rootConversationId && event.rootConversationId !== event.conversationId));
+}
+
+/** The folders a chat works in, as its hook event names them. */
+export function foldersOfEvent(event) {
+  return [event.cwd, ...(Array.isArray(event.workspacePaths) ? event.workspacePaths : [])].filter(nonEmpty);
+}
+
+/** The chat of a hook event as the review check knows it, or undefined for a helper or an unknown harness. */
+export function chatOfEvent(event, env = process.env) {
+  if (currentDepth(env) > 0 || env.AGENT_HUB_MODE === "skills-only" || isSubagent(event)) return undefined;
+  const harness = harnessOf(event, env);
+  const id = nonEmpty(harness === "antigravity" ? event.conversationId : event.session_id);
+  if (!harness || !id) return undefined;
+  const pid = harness === "claude" ? claudePid(env) : undefined;
+  return { harness, id, ...(pid ? { pid } : {}) };
+}
+
 /** Build and send the report for a hook event. Never throws; returns the report when built. */
 export async function reportHook(event, options = {}) {
   try {
     const {
-      env = process.env, stateDir, send = sendReport, ...sendOptions
+      env = process.env, stateDir, send = sendReport, review, isContinuing, ...sendOptions
     } = options && typeof options === "object" ? options : {};
-    const report = buildReport(event, env);
+    const report = buildReport(event, env, { review, isContinuing });
     if (!report) return undefined;
     const dir = stateDir ?? env.AGENT_HUB_STATE_DIR ?? HUB_ROOT;
     await send(dir, report, sendOptions);

@@ -10,6 +10,13 @@ const TIMEOUT_MS = 10000;
 const MAX_LIST_BYTES = 4 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 16 * 1024 * 1024;
 const BASE_PATTERN = /^[a-zA-Z0-9._/~^@{}-]+$/;
+const MAX_COUNTED_BYTES = 1024 * 1024; // of one new file
+const MAX_COUNTED_TOTAL = 8 * MAX_COUNTED_BYTES;
+/** Git knows the tree without files by these names, also in a repository that never stored it. */
+const EMPTY_TREES = Object.freeze({
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+});
 const MAX_COPIED_BYTES = 256 * 1024 * 1024; // the index of a repository with about two million files
 /** The only settings taken over from the user and the repository, with the values they may have. */
 const KEPT_SETTINGS = {
@@ -82,7 +89,7 @@ function isSamePath(a, b) {
 }
 
 /** The folder whose .git entry applies to a project: the project itself or the nearest parent. */
-function findWorkTree(rootReal) {
+export function findWorkTree(rootReal) {
   for (let folder = rootReal; ; folder = path.dirname(folder)) {
     if (fs.existsSync(path.join(folder, ".git"))) return folder;
     if (path.dirname(folder) === folder) throw new Error("Not a git repository.");
@@ -273,6 +280,27 @@ function readBlobs(rootReal, env, ref, paths) {
  * the configuration names, so that happens in a private git directory: no filter, hook or path setting of the
  * repository or the user applies there, and the repository is never written. Call close() when done.
  */
+function isSensitivePath(relPath) {
+  const segments = String(relPath || "").replaceAll("\\", "/").split("/").filter(Boolean);
+  if (!segments.length) return false;
+  const base = segments[segments.length - 1];
+  if (isSensitiveFileName(base)) return true;
+  return segments.slice(0, -1).some((seg) => isBlockedDirName(seg));
+}
+
+/** Lines of a text file; 0 for a binary one, as Git counts it, and for one that cannot be read right now. */
+function lineCount(file) {
+  let bytes;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch {
+    return 0;
+  }
+  if (!bytes.length || bytes.includes(0)) return 0;
+  const text = bytes.toString("latin1");
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
 export async function openRepository(rootReal) {
   const location = await locateRepository(rootReal);
   let privateDir = null;
@@ -287,6 +315,7 @@ export async function openRepository(rootReal) {
       GIT_ATTR_NOSYSTEM: "1",
     };
   };
+  const emptyTree = EMPTY_TREES[location.objectFormat] ?? EMPTY_TREES.sha1;
   const commitHash = async base =>
     (await runGit(rootReal, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`], { base })).trim();
 
@@ -312,6 +341,47 @@ export async function openRepository(rootReal) {
         }
       }
       return undefined;
+    },
+
+    /** The newest commit of this branch, or the newest one made before a moment. Without any, the tree without files. */
+    async commitBefore(timeMs) {
+      let head;
+      try {
+        head = await commitHash("HEAD");
+      } catch (error) {
+        if (/has no commits yet/.test(error.message)) return emptyTree;
+        throw error;
+      }
+      if (timeMs === undefined) return head;
+      const args = ["rev-list", "--max-count=1", `--min-age=${Math.floor(timeMs / 1000)}`, head, "--"];
+      return (await runGit(rootReal, args, { env: privateEnv() })).trim() || emptyTree;
+    },
+
+    /**
+     * Files under the project that differ from a commit, untracked ones included, with the number of changed lines.
+     * Like the diff it leaves out sensitive files. `isWanted` is asked before a file is read.
+     */
+    async changedLines(ref, isWanted = () => true) {
+      const env = privateEnv();
+      const [numbers, untracked] = await Promise.all([
+        runGit(rootReal, ["diff", "--numstat", "-z", "--no-renames", "--relative", "--ignore-submodules=all",
+          "--no-ext-diff", "--no-textconv", ref, "--"], { env }),
+        runGit(rootReal, ["ls-files", "--others", "--exclude-standard", "-z"], { env }),
+      ]);
+      const changed = numbers.split("\0").filter(Boolean).map(entry => {
+        const [added, removed, ...name] = entry.split("\t");
+        return { path: name.join("\t"), lines: (Number(added) || 0) + (Number(removed) || 0) }; // "-" for a binary file
+      }).filter(file => !isSensitivePath(file.path) && isWanted(file.path));
+      let bytesLeft = MAX_COUNTED_TOTAL;
+      for (const name of untracked.split("\0")) {
+        if (!name || name.endsWith("/") || isSensitivePath(name) || !isWanted(name)) continue; // a folder here is another repository
+        const stat = fs.lstatSync(path.join(rootReal, name), { throwIfNoEntry: false });
+        if (!stat?.isFile()) continue;
+        const isCounted = stat.size <= Math.min(MAX_COUNTED_BYTES, bytesLeft);
+        if (isCounted) bytesLeft -= stat.size;
+        changed.push({ path: name, lines: isCounted ? lineCount(path.join(rootReal, name)) : 0 });
+      }
+      return changed;
     },
 
     /** First lines of the newest commits that `to` has and `from` has not. Both are full commit names. */
@@ -346,7 +416,7 @@ export async function openRepository(rootReal) {
     /** Unified diff between a commit and the working tree (tracked + untracked), excluding named folders. */
     async unifiedDiff(rawRef = "HEAD", { exclude = [] } = {}) {
       const ref = validateBase(rawRef);
-      const resolvedRef = await commitHash(ref);
+      const resolvedRef = ref === emptyTree ? ref : await commitHash(ref);
       const env = privateEnv();
       const cleanExcludes = [];
       for (const raw of Array.isArray(exclude) ? exclude : []) {
@@ -358,13 +428,6 @@ export async function openRepository(rootReal) {
         cleanExcludes.push(normalized);
       }
       const pathspecs = [".", ...cleanExcludes.map((dir) => `:(exclude)${dir}`)];
-      const isSensitivePath = (relPath) => {
-        const segments = String(relPath || "").replaceAll("\\", "/").split("/").filter(Boolean);
-        if (!segments.length) return false;
-        const base = segments[segments.length - 1];
-        if (isSensitiveFileName(base)) return true;
-        return segments.slice(0, -1).some((seg) => isBlockedDirName(seg));
-      };
       const isWin = process.platform === "win32";
       const cmp = (value) => (isWin ? value.toLowerCase() : value);
       const excludeKeys = cleanExcludes.map(cmp);

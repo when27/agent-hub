@@ -4,6 +4,7 @@ Audit the change, not the repository. Every finding needs a location, a concrete
 
 ## Scope: the diff first
 
+- When the prompt has an `[agent-hub changes]` section, that is the diff to review; read the files it says were not shown.
 - Default base is `HEAD`: the working tree diff, including untracked files that belong to the change. Use the base, commit or release tag the user or handoff names instead when there is one.
   - Tracked edits: `git diff --stat HEAD`, then `git diff HEAD -- <paths>`. Untracked: `git ls-files --others --exclude-standard`.
   - Committed work on a branch: `git diff <base>...HEAD`. With working-tree edits: `git diff <base>`.

@@ -1510,6 +1510,7 @@ fn test_node(id: &str, parent_id: Option<&str>) -> Node {
         prompt: String::new(),
         steps: 0.0,
         steps_label: String::new(),
+        review_label: None,
         started_at: 0.0,
         ended_at: None,
         status: NodeStatus::Working,
@@ -2627,4 +2628,28 @@ fn last_seen_formatting_is_deterministic_utc() {
     assert_eq!(format_last_seen(0.0), None);
     assert_eq!(format_last_seen(f64::NAN), None);
     assert_eq!(format_last_seen(-5.0), None);
+}
+
+#[test]
+fn review_label_names_audit_before_debloat_and_reaches_the_chat_node() {
+    let mut state = HubState::default();
+    state.apply(
+        message(
+            json!({"type": "session", "session": {"key": "claude:s1", "harness": "claude",
+                "review": {"debloat": "skipped", "audit": "done"}}}),
+            NOW,
+        ),
+        NOW,
+    );
+    let trees = state.visible_trees(ShowMode::All, NOW);
+    assert_eq!(
+        trees[0].nodes[0].review_label.as_deref(),
+        Some("Audit done · debloat skipped")
+    );
+    assert_eq!(review_label(None), "");
+    let only_debloat = Review {
+        audit: None,
+        debloat: Some(ReviewState::Done),
+    };
+    assert_eq!(review_label(Some(only_debloat)), "Debloat done");
 }

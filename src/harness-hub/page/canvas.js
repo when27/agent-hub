@@ -689,9 +689,15 @@ export class CanvasController {
     nameTop.appendChild(stereotype);
     nameTop.appendChild(panelBadge);
     nameTop.appendChild(collapseBtn);
+    const subRow = document.createElement("div");
+    subRow.className = "uml-subtitle-row";
+    const review = document.createElement("span");
+    review.className = "uml-review hidden";
+    subRow.appendChild(subtitle);
+    subRow.appendChild(review);
     nameSec.appendChild(nameTop);
     nameSec.appendChild(title);
-    nameSec.appendChild(subtitle);
+    nameSec.appendChild(subRow);
 
     // Compartment 2: attributes
     const attrsSec = document.createElement("div");
@@ -737,6 +743,8 @@ export class CanvasController {
       stereotype,
       title,
       subtitle,
+      subRow,
+      review,
       modelRow,
       effortRow,
       accessRow,
@@ -968,7 +976,14 @@ export class CanvasController {
     entry.el.classList.toggle("is-finished", !node.running && node.kind === "call");
     entry.el.classList.toggle("is-failed", node.status === "failed");
     entry.el.classList.toggle("is-timeout", node.status === "timeout");
-    entry.el.setAttribute("aria-label", `${roleLabel(node.role)} ${node.title}, ${node.statusText}`);
+    const review = node.reviewLabel || "";
+    entry.el.setAttribute("aria-label", `${roleLabel(node.role)} ${node.title}, ${node.statusText}${review ? `, ${review}` : ""}`);
+    if (entry.review.textContent !== review) {
+      entry.review.textContent = review;
+      entry.review.title = review;
+    }
+    entry.review.classList.toggle("hidden", !review);
+    entry.review.classList.toggle("is-warning", /missing|skipped/.test(review));
 
     const stereo = `«${roleLabel(node.role)}»`;
     if (entry.stereotype.textContent !== stereo) entry.stereotype.textContent = stereo;
@@ -988,6 +1003,7 @@ export class CanvasController {
     } else {
       entry.subtitle.classList.add("hidden");
     }
+    entry.subRow.classList.toggle("hidden", !review && (isPanel || !node.subtitle));
 
     const childCount = this.childCounts.get(node.id) ?? 0;
     const collapsed = Boolean(node.collapsed);

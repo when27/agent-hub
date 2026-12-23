@@ -347,6 +347,9 @@ async function waitUntil(predicate, timeout = 5000, label = "condition") {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The hook gives up after 800 ms. For tests of what it reports, its timers run 20 times slower: a busy machine must not decide.
+const PATIENT = { NODE_OPTIONS: "--import=data:text/javascript,const/**/t=globalThis.setTimeout;globalThis.setTimeout=(f,ms,...a)=>t(f,ms*20,...a);" };
+
 function runHookEvent(event, env) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [join(HUB_ROOT, "bin/skill-hook.js")], {
@@ -370,7 +373,7 @@ test("new report events print {} and exit 0 while sending the report", async (t)
     transcript_path: "/home/me/.claude/projects/p/chat.jsonl",
     cwd: "C:\\work\\repo",
     prompt: "secret sk-abcdefghijklmnop",
-  }, { ...fixture.env, CLAUDE_PID: String(process.pid) });
+  }, { ...fixture.env, ...PATIENT, CLAUDE_PID: String(process.pid) });
   assert.equal(prompt.status, 0, prompt.stderr);
   assert.deepEqual(JSON.parse(prompt.stdout), {});
   await waitUntil(() => fixture.requests.length >= 1, 5000, "the prompt report");
@@ -387,7 +390,7 @@ test("new report events print {} and exit 0 while sending the report", async (t)
 
   const stop = await runHookEvent({
     hookEventName: "Stop", conversationId: "agy-chat", fullyIdle: true,
-  }, fixture.env);
+  }, { ...fixture.env, ...PATIENT });
   assert.equal(stop.status, 0, stop.stderr);
   assert.deepEqual(JSON.parse(stop.stdout), {});
   await waitUntil(() => fixture.requests.length >= 2, 5000, "the Antigravity stop report");
@@ -415,7 +418,7 @@ test("Antigravity PreInvocation keeps its output and sends one prompt report", a
     lastUserInput: "please build it",
     invocationNum: 0,
   };
-  const result = await runHookEvent(event, fixture.env);
+  const result = await runHookEvent(event, { ...fixture.env, ...PATIENT });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {});
   await waitUntil(() => fixture.requests.length >= 1, 5000, "the PreInvocation report");
@@ -542,11 +545,11 @@ test("the injected operation preset guide reflects saved reader and other role o
     hookOutput({ hookEventName: "PreInvocation", conversationId: "agy-chat", invocationNum: 0 }));
   const antigravityContext = antigravity.injectSteps?.[0]?.systemMessage?.systemMessage || "";
 
+  assert.match(antigravityContext, /Look up code with ask_claude \{"model":"opus","effort":"xhigh","read_only":true\}/);
   for (const text of [promptContext, antigravityContext]) {
     assert.match(text, /\[agent-hub operation preset\] Medium preset/);
-    assert.match(text, /reader: claude \/ opus \(xhigh\)/);
-    assert.match(text, /workers: deepseek \(alibaba, max\)/);
-    assert.match(text, /auditor: qwen \/ qwen4-max \(high\)/);
-    assert.match(text, /codex \/ gpt-6\.3-astra \(high\)/);
+    assert.match(text, /workers as needed, each ask_deepseek \{"alibaba":true,"effort":"max"\}/);
+    assert.match(text, /\(1\) ask_qwen \{"effort":"high","role":"auditor"/);
+    assert.match(text, /Let ask_codex \{"model":"gpt-6\.3-astra","effort":"high","role":"planner","read_only":true\} plan it/);
   }
 });

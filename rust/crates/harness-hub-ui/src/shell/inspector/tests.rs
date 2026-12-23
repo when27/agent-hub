@@ -37,6 +37,7 @@ fn session_message(key: &str, title: &str, prompt: Option<&str>, turn: f64) -> S
         started_at: 500.0,
         updated_at: 900.0,
         implicit: false,
+        review: None,
     }))
 }
 

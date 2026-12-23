@@ -26,7 +26,7 @@ export const pointer = [
   "",
   discoveryGuide,
   "In full mode only: " + delegationGuide,
-  "Skill loading does not authorize asking other agents or panels.",
+  "Loading a skill is no reason to ask other agents or panels. An operation preset is: the user selected it, so follow it.",
   "",
   "### Workspace search tools",
   "",

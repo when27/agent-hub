@@ -85,6 +85,34 @@ fn has_doing(node: &Node) -> bool {
     !node.doing.trim().is_empty()
 }
 
+fn review_text(node: &Node) -> &str {
+    node.review_label.as_deref().unwrap_or("")
+}
+
+/// Screen reader text of a chat or helper card.
+pub(super) fn accessible_label(node: &Node) -> String {
+    let mut label = format!(
+        "{} {}, {}",
+        role_name(node.role),
+        node.title,
+        node.status_text
+    );
+    if !review_text(node).is_empty() {
+        label.push_str(", ");
+        label.push_str(review_text(node));
+    }
+    label
+}
+
+/// A missing or skipped step is drawn in the warning colour.
+pub(super) fn review_color(review: &str, palette: &Palette) -> Color32 {
+    if review.contains("missing") || review.contains("skipped") {
+        palette.status_warn
+    } else {
+        palette.fg_muted
+    }
+}
+
 /// The rows the node actually shows, skipping empty values like `updateNodeEntry` does.
 fn node_rows(node: &Node) -> Vec<(&'static str, &str)> {
     [
@@ -967,12 +995,30 @@ pub fn draw_node(
         }
         if has_subtitle {
             let subtitle_top = y0 + subtitle_y * scale;
+            // The review sits at the right end; the harness name keeps at least 4em.
+            let mut subtitle_width = content_width;
+            let review = review_text(node);
+            if !review.is_empty() {
+                let color = review_color(review, palette);
+                if let Some(galley) = text_galley(
+                    &content,
+                    review,
+                    FontId::proportional(11.0 * scale),
+                    color,
+                    (content_width - 50.0 * scale).max(0.0),
+                ) {
+                    let width = galley.size().x;
+                    let ty = subtitle_top + ((SUBTITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
+                    content.galley(pos2(content_right - width, ty), galley, color);
+                    subtitle_width = (content_width - width - 6.0 * scale).max(0.0);
+                }
+            }
             if let Some(galley) = text_galley(
                 &content,
                 &node.subtitle,
                 FontId::proportional(11.0 * scale),
                 palette.fg_muted,
-                content_width,
+                subtitle_width,
             ) {
                 let ty = subtitle_top + ((SUBTITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
                 content.galley(pos2(content_left, ty), galley, palette.fg_muted);

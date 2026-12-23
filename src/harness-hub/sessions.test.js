@@ -116,6 +116,7 @@ test("reports create and update a chat with turns and snapshot fields", () => {
     startedAt: 1_000_000,
     updatedAt: 1_000_000,
     implicit: false,
+    review: null,
   });
 
   h.advance(1000);
@@ -723,4 +724,46 @@ test("snapshotSessions is bounded by the chat limit and inventorySessions exclud
   h.store.sweep(null);
   assert.equal(h.store.inventorySessions().length, 0);
   assert.equal(h.store.snapshotSessions().length, 0);
+});
+
+test("review follows prompt, active and stop reports", () => {
+  const h = harness({ alive: [100] });
+  const send = (event, review) => {
+    h.advance(1);
+    h.store.report({ harness: "codex", id: "r1", pid: 100, event, ...(review === undefined ? {} : { review }) });
+    return h.store.sessions()[0].review;
+  };
+  assert.deepEqual(send("stop", { audit: "done" }), { audit: "done" }, "a first report creates the chat with it");
+  assert.equal(send("prompt"), null);
+  assert.deepEqual(send("prompt", { debloat: "skipped" }), { debloat: "skipped" });
+  assert.deepEqual(send("active"), { debloat: "skipped" }, "active without a review keeps it");
+  assert.deepEqual(send("active", { audit: "bogus" }), { debloat: "skipped" });
+  assert.deepEqual(send("active", { audit: "missing" }), { audit: "missing" });
+  assert.equal(h.store.sessions()[0].status, "working");
+  assert.deepEqual(send("stop", { audit: "done", debloat: "done" }), { audit: "done", debloat: "done" });
+  assert.equal(send("stop"), null);
+});
+
+test("a change of review alone is sent to the page", () => {
+  const h = harness({ alive: [100] });
+  h.store.report(report({ event: "stop" }));
+  const result = h.store.report(report({ event: "stop", review: { audit: "missing" } }));
+  assert.deepEqual(sessionEvents(result).at(-1).session.review, { audit: "missing" });
+});
+
+test("review survives the restart snapshot, is validated there, and is null in older snapshots", () => {
+  const h = harness({ alive: [100] });
+  h.store.report(report({ event: "stop", review: { audit: "done", debloat: "missing" } }));
+  const [record] = h.store.snapshotSessions();
+  assert.deepEqual(record.review, { audit: "done", debloat: "missing" });
+  const restore = (entry) => {
+    const store = createSessions({ now: () => 1_000_000, isAlive: () => true });
+    store.restoreSessions([entry], { at: 1_000_000 });
+    return store.sessions()[0].review;
+  };
+  assert.deepEqual(restore(record), { audit: "done", debloat: "missing" });
+  assert.deepEqual(restore({ ...record, review: { audit: "done", debloat: "nope", more: "done" } }), { audit: "done" });
+  assert.equal(restore({ ...record, review: "done" }), null);
+  const { review, ...old } = record;
+  assert.equal(restore(old), null);
 });

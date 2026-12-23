@@ -67,7 +67,7 @@ export async function createHubServer({
       ? (findRoot ? "This connection only serves skills and the read-only workspace tools." : "This connection only serves skills.")
       : delegationGuide,
     restricted ? undefined : readHelperJobsGuide(await folderConfig(config, stateDir, cwd), { caller }),
-    restricted ? undefined : readOperationPresetGuide(env.AGENT_HUB_STATE_DIR || undefined),
+    restricted ? undefined : readOperationPresetGuide(env.AGENT_HUB_STATE_DIR || undefined, { caller }),
     findRoot
       ? workspaceBrief(helperTools
         ? { management: false, tools: helperTools }

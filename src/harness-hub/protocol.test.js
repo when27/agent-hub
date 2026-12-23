@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import {
-  CLOSED_MAX_AGE_MS, WINDOW_VERSION, closedFor, folderLabel, normalizeOrigin, normalizeSession,
+  CLOSED_MAX_AGE_MS, REVIEW_STATES, WINDOW_VERSION, closedFor, folderLabel, normalizeOrigin, normalizeSession,
   readWindowRecord, windowPaths, writeWindowRecord,
 } from "./protocol.js";
 import { DEFAULT_SETTINGS, readSettings, saveSettings, settingsError, settingsPath } from "./settings.js";
@@ -181,5 +181,21 @@ test("the state file can be replaced while other processes keep reading it", asy
   for (let i = 1; i <= 200; i += 1) {
     writeWindowRecord(dir, { v: WINDOW_VERSION, id: `w${i}`, state: "starting" });
     assert.equal(readWindowRecord(dir)?.id, `w${i}`);
+  }
+});
+
+test("a report keeps only the known review steps and states", () => {
+  const base = { harness: "claude", id: "s1", event: "stop" };
+  const review = (value) => normalizeSession({ ...base, review: value })?.review;
+  assert.deepEqual(REVIEW_STATES, ["done", "missing", "skipped"]);
+  assert.ok(Object.isFrozen(REVIEW_STATES));
+  assert.deepEqual(review({ audit: "done", debloat: "skipped" }), { audit: "done", debloat: "skipped" });
+  assert.deepEqual(review({ debloat: "missing" }), { debloat: "missing" });
+  assert.deepEqual(review({ audit: "failed", debloat: "done", tests: "done" }), { debloat: "done" });
+  for (const bad of [undefined, null, "done", 1, ["done"], Object.assign([], { audit: "done" }), {}, { audit: "DONE" }, { audit: ["done"] },
+    { audit: "constructor", debloat: "toString" }, { constructor: "done", ["__proto__"]: "done", toString: "done" },
+    JSON.parse('{"__proto__":{"audit":"done"}}'), Object.create({ audit: "done" })]) {
+    const out = normalizeSession({ ...base, review: bad });
+    assert.equal(Object.hasOwn(out, "review"), false, JSON.stringify(bad));
   }
 });

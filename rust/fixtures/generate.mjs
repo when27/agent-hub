@@ -263,6 +263,12 @@ const STREAMS = {
     { type: "drop", ids: ["a", 5, "missing"] }, { type: "session-gone", key: "codex:s2" },
     { type: "update", update: { available: true, currentVersion: "0.6.0", latestVersion: "0.7.0", packaged: 1, checkedAt: 5 } }, { type: "close" },
   ],
+  review: [
+    hello(), session("claude:s1", { review: { audit: "done", debloat: "skipped" } }), session("codex:s2", { review: { audit: "missing" } }),
+    session("deepseek:s3", { review: { debloat: "done", audit: "later", tests: "done" } }),
+    session("antigravity:s4", { review: { audit: "toString", constructor: "done" } }), session("claude:s5", { review: ["done"] }),
+    session("claude:s6", { review: "done" }), session("claude:s7", { review: null }),
+  ],
   manyItems: [hello(), session("claude:s1"), change("a", { info: info(), items: Array.from({ length: 405 }, (_, i) => ({ key: `k${i}`, kind: "thinking", text: String(i) })) })],
   processes: [
     hello(),

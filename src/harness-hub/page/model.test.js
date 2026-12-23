@@ -6,6 +6,7 @@ import {
   DEFAULT_SETTINGS,
   OPERATION_PRESETS,
   applyMessage,
+  buildSessionNode,
   buildProcessLane,
   buildProcessNode,
   canvasSourceSet,
@@ -32,6 +33,7 @@ import {
   nextCanvasSources,
   isTemplateInUse,
   normalizeRoleOverride,
+  reviewLabel,
   pipelineSettingsUpdates,
   pipelineRunKey,
   presetDefaultRoleLabel,
@@ -1948,4 +1950,31 @@ it("a choice that cannot be saved goes back to what the server has", async () =>
     assert.deepEqual(shown.slice(0, 2), ["active", "all"], "both choices are shown before the server answers");
     assert.equal(shown.at(-1), expected);
   }
+});
+
+describe("chat review state", () => {
+  const stored = (review) => {
+    const state = createState();
+    applyMessage(state, { type: "session", session: { key: "claude:s1", harness: "claude", ...(review === undefined ? {} : { review }) } });
+    return state.sessions.get("claude:s1");
+  };
+
+  it("labels audit before debloat and nothing without a review", () => {
+    assert.equal(reviewLabel(null), "");
+    assert.equal(reviewLabel({ debloat: "skipped", audit: "done" }), "Audit done · debloat skipped");
+    assert.equal(reviewLabel({ audit: "missing" }), "Audit missing");
+    assert.equal(reviewLabel({ debloat: "done" }), "Debloat done");
+  });
+
+  it("validates the payload again", () => {
+    assert.deepEqual(stored({ audit: "done", debloat: "later", extra: "done" }).review, { audit: "done" });
+    for (const bad of [undefined, null, "done", ["done"], {}, { audit: "toString" }, { constructor: "done" }, Object.assign([], { audit: "done" })]) {
+      assert.equal(stored(bad).review, null, JSON.stringify(bad));
+    }
+  });
+
+  it("puts the label on the chat node", () => {
+    assert.equal(buildSessionNode(stored({ audit: "skipped" }), []).reviewLabel, "Audit skipped");
+    assert.equal(buildSessionNode(stored(), []).reviewLabel, "");
+  });
 });

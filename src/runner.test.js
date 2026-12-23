@@ -1212,3 +1212,78 @@ test("observed helper tool calls are recorded as versioned counts on the call lo
   const entry = lastLog();
   assert.deepEqual(entry.toolCounts, { v: 1, hub: 0, other: 1, unknown: 0 });
 });
+
+test("a reviewer's prompt gets the diff only for a role that was asked for, and the log says what was reviewed", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { startWork } = await import("./review/work.js");
+  const { saveSettings } = await import("./harness-hub/settings.js");
+  const state = join(root, "state");
+  const project = join(root, "reviewed");
+  mkdirSync(project, { recursive: true });
+  const git = (date, ...args) => execFileSync("git", [
+    "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.autocrlf=false", "-c", "core.hooksPath=no-hooks", ...args,
+  ], { cwd: project, stdio: "ignore", windowsHide: true, env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+  git("2020-01-01T00:00:00Z", "init", "-b", "main");
+  writeFileSync(join(project, "a.js"), "const before = 1;\n");
+  git("2020-01-01T00:00:00Z", "add", "-A");
+  git("2020-01-01T00:00:00Z", "commit", "-m", "one");
+  writeFileSync(join(project, "a.js"), "const committedInWork = 2;\n");
+  git("2022-01-01T00:00:00Z", "commit", "-am", "two");
+  writeFileSync(join(project, "b.js"), "const uncommitted = 3;\n");
+
+  const savedDepth = process.env.AGENT_HUB_DEPTH;
+  delete process.env.AGENT_HUB_DEPTH;
+  t.after(() => {
+    if (savedDepth !== undefined) process.env.AGENT_HUB_DEPTH = savedDepth;
+    rmSync(join(state, "local"), { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true, maxRetries: 3 });
+  });
+  saveSettings(state, { preset: "medium" });
+  const origin = { harness: "claude", id: "chat-7" };
+  const review = async (options = {}, agent, cwd = project) => {
+    const answer = JSON.parse(await ask("Look at this.", { cwd, readOnly: true, origin, ...options }, agent));
+    return { sent: answer.stdin, log: lastLog() };
+  };
+
+  for (const role of ["auditor", "debloater"]) {
+    const { sent, log } = await review({ role });
+    assert.match(sent, /\[agent-hub changes\]/, role);
+    assert.match(sent, /\+const uncommitted = 3;/);
+    assert.doesNotMatch(sent, /committedInWork/, "no work of this chat: only uncommitted changes");
+    assert.deepEqual([log.role, log.preset, log.chat, log.changedFiles], [role, "medium", "chat-7", 1]);
+  }
+
+  startWork(state, origin, Date.parse("2021-01-01T00:00:00Z"));
+  // The chat's work began before the second commit.
+  const since = await review({ role: "auditor" });
+  assert.match(since.sent, /committedInWork/);
+  assert.equal(since.log.changedFiles, 2);
+
+  const guessed = await review({ prompt: "Review this change." });
+  const blind = await review({ role: "auditor", blind: true });
+  const reader = await review({ role: "reader" });
+  assert.equal(guessed.log.role, "auditor", "the hub guesses the role from the prompt");
+  for (const { sent, log } of [guessed, blind, reader]) {
+    assert.doesNotMatch(sent, /\[agent-hub changes\]|uncommitted/);
+    assert.equal(Object.hasOwn(log, "changedFiles"), false);
+  }
+
+  const plain = await review({ role: "auditor", origin: undefined }, undefined, work);
+  assert.doesNotMatch(plain.sent, /\[agent-hub changes\]/);
+  assert.equal(plain.log.role, "auditor");
+  assert.equal(plain.log.changedFiles, null, "asked for a review, but the hub had no diff to add");
+  assert.equal(Object.hasOwn(plain.log, "chat"), false);
+
+  // /clear and /resume give Claude Code a new chat, while the hub it started keeps the old id.
+  startWork(state, { harness: "claude", id: "chat-8", pid: 4242 }, Date.now());
+  const resumed = await review({ role: "auditor", origin: { ...origin, pid: 4242 } });
+  assert.deepEqual([resumed.log.chat, resumed.log.changedFiles], ["chat-8", 1]);
+
+  // Antigravity names no chat. Its committed work is found through the folder.
+  startWork(state, { harness: "antigravity", id: "chat-9", folders: [project] }, Date.parse("2021-01-01T00:00:00Z"));
+  const nameless = await review({ role: "auditor", origin: { harness: "antigravity", pid: 1 } });
+  assert.match(nameless.sent, /committedInWork/);
+  assert.equal(nameless.log.changedFiles, 2);
+  assert.equal(Object.hasOwn(nameless.log, "chat"), false, "a guessed chat is not logged");
+});

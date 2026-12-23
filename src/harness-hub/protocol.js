@@ -20,6 +20,9 @@ export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor
 
 export const SESSION_EVENTS = Object.freeze(["prompt", "active", "stop"]);
 
+/** What a chat reports about the audit and debloat steps of its code changes. */
+export const REVIEW_STATES = Object.freeze(["done", "missing", "skipped"]);
+
 const LIMITS = Object.freeze({ id: 128, folder: 120, model: 120, effort: 40, prompt: 20000, path: 4096 });
 
 // Elsewhere these codes mean a real problem that waiting does not solve.
@@ -64,6 +67,14 @@ export function normalizeOrigin(raw) {
   return out;
 }
 
+/** The known keys and values of a review report, or undefined when nothing valid is left. */
+export function normalizeReview(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  const out = {};
+  for (const key of ["audit", "debloat"]) if (REVIEW_STATES.includes(raw[key])) out[key] = raw[key];
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** A harness report about one of its chats with known fields only, or undefined when unusable. */
 export function normalizeSession(raw) {
   const origin = normalizeOrigin(raw);
@@ -76,6 +87,8 @@ export function normalizeSession(raw) {
   // A path that is too long is dropped, never shortened.
   if (typeof raw.transcript === "string" && raw.transcript && raw.transcript.length <= LIMITS.path) out.transcript = raw.transcript;
   if (typeof raw.at === "number" && Number.isFinite(raw.at)) out.at = raw.at;
+  const review = normalizeReview(raw.review);
+  if (review) out.review = review;
   return out;
 }
 

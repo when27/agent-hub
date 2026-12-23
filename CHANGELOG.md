@@ -2,6 +2,38 @@
 
 What is new, changed and fixed in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### New
+
+- **Agents follow the preset you chose.** Low and Medium now give every chat a short instruction instead of a list of
+  names: the preset is your permission, so the agent does not ask again, and after changing code it runs the auditor,
+  fixes what was found and then runs the debloater, each with the exact call to use. What you say in the chat still wins.
+  See [What the agent is told](docs/pipeline.md#what-the-agent-is-told).
+- **A check before the agent stops.** When code changed under Low or Medium and the audit or debloat step is missing, the
+  hub sends the agent back once with the missing call. Small edits, documentation and lock files do not count. Turn it
+  off with `"reviewCheck": false` in `agents.config.json`. See [Review check](docs/pipeline.md#review-check).
+- **Reviewers get the changes.** A call with `role: "auditor"` or `"debloater"` now carries the diff of the folder,
+  including commits made since the work began. Before, a read-only helper that may not run commands, such as
+  Antigravity, saw only the finished files.
+- **Harness Hub shows the review of a chat**: audit and debloat step done, missing or skipped.
+
+### Changed
+
+- The call log also records the role, preset and chat of a call, and for reviewers how many changed files they were given.
+
+### Fixed
+
+- **The preset came one prompt late in Claude Code.** Its reminder ran as a background hook, whose text Claude Code
+  delivers with the next prompt. A changed preset therefore started to work only one message later.
+- The preset named your own agent as auditor or debloater when you had saved it for that role, although the hub cannot
+  call it. It now tells the agent to do that step itself.
+
+### Upgrading
+
+- Update with the manager, or run `npm run setup:skills` in a checkout, so that the hooks are registered again, then
+  restart your apps. Codex asks you to trust the changed Stop hook: open `/hooks`. Until then the review check stays off.
+
 ## 0.9.1 (2026-12-22)
 
 ### Changed

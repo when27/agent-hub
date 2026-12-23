@@ -22,6 +22,8 @@ text into these places.
 | Start and compaction context (`src/skill-context.js`) | Core rules, skill index, helper jobs | You | Job texts have a length limit and no control characters; descriptions are cut to one line |
 | Preset guide in every chat (`src/pipeline/presets.js`) | Preset and the route of each role | You, and an agent that calls `set_preset` | Only checked routes appear. Labels are free text, so they are shown in the window but left out here |
 | Presets from a file or link (`src/pipeline/portable.js`) | Preset and routes | Anyone | Labels and unknown fields are refused; nothing changes without `--apply` |
+| Changes for an auditor or debloater (`src/review/changes.js`) | The diff of the folder; names of files left out | Whoever wrote the code | A marked section after a note that it is material to review; names in quotes on one line; key-like text is masked; files whose names suggest credentials are left out |
+| Review check at the end of a turn (`src/review/check.js`) | Project folders, counted lines and the calls of the preset | You, and an agent that calls `set_preset` | No file content and no file names; only checked routes; asked once per prompt |
 | Blind billboard review (`src/panel.js`) | Task, compiled brief, diff | Workers, and whoever wrote the code | Marked sections, after a warning that they are material to review |
 | Panel answers (`src/panel.js`) | One answer per agent | Each agent | Marked sections, so no member can write the answer of another |
 | Gemini API reader (`src/gemini.js`) | Your question, then source text | You, and whoever wrote the code | Source text travels as tool results; the system prompt calls it untrusted |

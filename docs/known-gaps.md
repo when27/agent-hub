@@ -28,6 +28,9 @@ Things Agent Hub does not do, or that nobody has tested yet.
 - **Workspaces.** The preset and its roles are the same in every workspace, and `pipeline preflight` checks them with the
   hub's own settings. Settings go by the folder a call starts in: an editing call that starts above a workspace is not
   held by the gates of that workspace.
+- **Review check.** It was tried with the documented hook formats of Codex and Antigravity, not in their apps. It needs Git,
+  does not see edits made through a shell in a project that the chat's folder and calls do not name, and cannot judge how
+  thorough a review was. Chats in DeepSeek Harness get the preset but are not checked.
 - **Your own agent.** The edit lock covers hub calls only, not the agent you chat with editing the same folder.
 - **Folders the hub may not read.** Search leaves out a folder that the system does not let it open, without a note.
 - **Blind review of Agent Hub itself.** Sealed notes of a High run wait in `run/pipeline-vault` of the hub's folder. When

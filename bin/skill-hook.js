@@ -2,6 +2,7 @@
 // and never lets a window problem change a report event's output or exit code.
 const TOTAL_MS = 800; // leaves room under the 1 s hook limit for Node startup
 const REPORT_MIN_MS = 250; // for the report after slow skill text
+const REVIEW_MS = 7000; // the hook itself may take 10 s
 
 let finished = false;
 let hardStop;
@@ -42,9 +43,30 @@ function waitAtMost(promise, ms) {
   return Promise.race([promise.catch(() => {}), timeout]).finally(() => clearTimeout(timer));
 }
 
-async function reportHookEvent(event) {
+async function reportHookEvent(event, options) {
   const { reportHook } = await import("../src/harness-report.js");
-  await reportHook(event);
+  await reportHook(event, options);
+}
+
+async function hubStateDir() {
+  if (process.env.AGENT_HUB_STATE_DIR) return process.env.AGENT_HUB_STATE_DIR;
+  const [{ dirname, resolve }, { fileURLToPath }] = await Promise.all([import("node:path"), import("node:url")]);
+  return resolve(dirname(fileURLToPath(import.meta.url)), "..");
+}
+
+/** Asked before the review code is loaded, so that a hook stays as fast as before without a preset. */
+async function isPresetSelected() {
+  const { readSettings } = await import("../src/harness-hub/settings.js");
+  return Boolean(readSettings(await hubStateDir()).preset);
+}
+
+/** From this prompt on the chat's changes count as not reviewed. Only needed while a preset is selected. */
+async function noteWork(event) {
+  const { chatOfEvent, foldersOfEvent } = await import("../src/harness-report.js");
+  const chat = chatOfEvent(event);
+  if (!chat || !await isPresetSelected()) return;
+  const { startWork } = await import("../src/review/work.js");
+  startWork(await hubStateDir(), { ...chat, folders: foldersOfEvent(event) });
 }
 
 async function promptSubmit(event) {
@@ -53,16 +75,15 @@ async function promptSubmit(event) {
   try {
     const depth = Number.parseInt(process.env.AGENT_HUB_DEPTH || "0", 10) || 0;
     if (depth === 0 && process.env.AGENT_HUB_MODE !== "skills-only") {
-      const [{ dirname, resolve }, { fileURLToPath }, { readSettings }, { formatPresetGuide, presetOverridesFromSettings }] = await Promise.all([
-        import("node:path"),
-        import("node:url"),
+      const [stateDir, { readSettings }, { formatPresetGuide, presetOverridesFromSettings }, { harnessOf, isSubagent }] = await Promise.all([
+        hubStateDir(),
         import("../src/harness-hub/settings.js"),
         import("../src/pipeline/presets.js"),
+        import("../src/harness-report.js"),
       ]);
-      const hubRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-      const saved = readSettings(process.env.AGENT_HUB_STATE_DIR || hubRoot);
-      if (saved.preset) {
-        const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved));
+      const saved = readSettings(stateDir);
+      if (saved.preset && !isSubagent(event)) {
+        const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), { caller: harnessOf(event, process.env) });
         if (guide) {
           output = JSON.stringify({
             hookSpecificOutput: {
@@ -78,15 +99,44 @@ async function promptSubmit(event) {
   }
   const written = writeOutput(output);
   const report = reportHookEvent(event).catch(() => {});
+  await noteWork(event).catch(() => {}); // without the note there is only no review check
   await waitAtMost(report, TOTAL_MS - 100);
   await written;
   exitNow(0);
 }
 
-async function reportOnly(event) {
+/** The review check for a stop event of any harness. Every failure means: nothing to say. */
+async function reviewOf(event) {
+  try {
+    const { chatOfEvent, foldersOfEvent } = await import("../src/harness-report.js");
+    const chat = chatOfEvent(event);
+    if (!chat || !await isPresetSelected()) return undefined;
+    // Antigravity also stops when the user cancels, a limit is reached or an error happens.
+    if (chat.harness === "antigravity" && !["NO_TOOL_CALL", undefined].includes(event.terminationReason)) return undefined;
+    const { reviewAtStop } = await import("../src/review/check.js");
+    const check = reviewAtStop(chat, {
+      stateDir: await hubStateDir(),
+      folders: foldersOfEvent(event),
+      endsAt: Date.now() + REVIEW_MS,
+      transcript: chat.harness === "claude" ? event.transcript_path : undefined,
+      isWaiting: event.fullyIdle === false || event.background_tasks?.length > 0,
+      isContinuation: event.stop_hook_active === true || event.continuationActive === true,
+    });
+    let result;
+    await waitAtMost(check.then((value) => { result = value; }), REVIEW_MS);
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
+async function stopped(event) {
+  const { review, reason } = await reviewOf(event) ?? {};
   hardStop = setTimeout(() => exitNow(0), TOTAL_MS);
-  const written = writeOutput("{}");
-  const report = reportHookEvent(event).catch(() => {});
+  // The same request in the words of each harness.
+  const decision = event.hookEventName === "Stop" ? "continue" : "block";
+  const written = writeOutput(JSON.stringify(reason ? { decision, reason } : {}));
+  const report = reportHookEvent(event, { review, isContinuing: Boolean(reason) }).catch(() => {});
   await waitAtMost(report, TOTAL_MS - 100);
   await written;
   exitNow(0);
@@ -106,7 +156,9 @@ async function preInvocation(event) {
   if (event.invocationNum === 0) {
     const left = Math.max(REPORT_MIN_MS, TOTAL_MS - (Date.now() - started));
     hardStop = setTimeout(() => exitNow(code), left);
-    await waitAtMost(reportHookEvent(event), left - 50);
+    const report = waitAtMost(reportHookEvent(event), left - 50);
+    await noteWork(event).catch(() => {}); // as above
+    await report;
   }
   exitNow(code);
 }
@@ -137,7 +189,7 @@ if (process.exitCode !== 1) {
   if (hookName === "UserPromptSubmit") {
     await promptSubmit(event);
   } else if (hookName === "Stop" || camelName === "Stop") {
-    await reportOnly(event);
+    await stopped(event);
   } else if (camelName === "PreInvocation") {
     await preInvocation(event);
   } else {

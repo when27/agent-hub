@@ -272,6 +272,7 @@ when a check fails.
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`), ready-made presets (`templates.js`), presets from a link (`remote-preset.js`), who would run (`run-preview.js`) and the `presets` command (`cli.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js` | Turning hook events into chat reports |
+| `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`) |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
 | `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), per-instance AI process inventory (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (session trees plus the AI process lane built by `getCanvasTrees`, `buildProcessLane` and `buildProcessNode`, wrapped by `layoutProcessLane`, with the read-only process Inspector) |
 | `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
@@ -424,7 +425,7 @@ configuration and indexes. For manual cleanup follow the steps below.
 
 Remove the block between `<!-- agent-hub:skills -->` and `<!-- /agent-hub:skills -->`
 from each [global instruction file](#4-install-shared-skill-instructions).
-In the [lifecycle files](skills.md), remove only the SessionStart handlers pointing at
+In the [lifecycle files](skills.md), remove only the SessionStart, UserPromptSubmit and Stop handlers pointing at
 `bin/skill-hook.js` for Codex and Claude, the `agent-hub-skills` group for Antigravity,
 and the marked `# agent-hub:skills` through `# /agent-hub:skills` block in each DeepSeek profile.
 Restore `[]` if a profile has no other patches.

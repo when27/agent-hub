@@ -350,7 +350,10 @@ export function createJsonHooksTransform({
     },
   });
   const sessionHandler = { type: "command", command, timeout: 10 };
-  const reportHandler = { type: "command", command, timeout: 10, async: true };
+  const stopHandler = sessionHandler; // only a hook the harness waits for can ask the agent to go on
+  // Claude Code hands over the text of a background hook one prompt late, so it has to wait for this one. Codex adds the
+  // text to the running turn, and every changed hook there has to be trusted again.
+  const promptHandler = id === "claude" ? sessionHandler : { ...sessionHandler, async: true };
   const context = { root, knownRoots };
   return text => {
     const before = parseJsonObject(text, path);
@@ -358,8 +361,8 @@ export function createJsonHooksTransform({
     if (uninstall && countManagedHooks(before, context) === 0) return text;
     const parsed = deepClone(before);
     updateEvent(parsed, "SessionStart", sessionHandler, uninstall, context);
-    updateEvent(parsed, "UserPromptSubmit", reportHandler, uninstall, context);
-    updateEvent(parsed, "Stop", reportHandler, uninstall, context);
+    updateEvent(parsed, "UserPromptSubmit", promptHandler, uninstall, context);
+    updateEvent(parsed, "Stop", stopHandler, uninstall, context);
     if (isPlainObject(parsed.hooks) && Object.keys(parsed.hooks).length === 0) delete parsed.hooks;
     if (isDeepStrictEqual(before, parsed)) return text;
     sameUnmanaged(before, parsed, value => normalizeHooks(value, context), path);

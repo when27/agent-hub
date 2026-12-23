@@ -1,7 +1,7 @@
 // Chats (architects), matching helper calls to them, and the limits of the window state.
 // Pure state: no timers and no I/O; the clock and process checks are injected.
 import { isAlive as defaultIsAlive } from "../locks.js";
-import { HARNESSES, folderLabel, normalizeOrigin, normalizeSession } from "./protocol.js";
+import { HARNESSES, folderLabel, normalizeOrigin, normalizeReview, normalizeSession } from "./protocol.js";
 
 export const WINDOW_LIMITS = Object.freeze({
   chats: 30,
@@ -87,6 +87,7 @@ export function sessionSnapshot(session) {
     startedAt: session.startedAt,
     updatedAt: session.updatedAt,
     implicit: Boolean(session.implicit),
+    review: session.review ?? null,
   };
 }
 
@@ -121,6 +122,7 @@ export function snapshotSessionRecord(session) {
     updatedAt: finiteTime(session.updatedAt),
     lastReportAt: finiteTime(session.lastReportAt),
     implicit: Boolean(session.implicit),
+    review: session.review ?? null,
   };
 }
 
@@ -167,6 +169,7 @@ export function sanitizeSessionSnapshot(raw) {
     updatedAt,
     lastReportAt: finiteTime(raw.lastReportAt, updatedAt),
     implicit: raw.implicit === true,
+    review: normalizeReview(raw.review) ?? null,
     // When the chat's program was last seen running. A quiet chat keeps an old updatedAt.
     ...(typeof raw.seenAt === "number" && Number.isFinite(raw.seenAt) && raw.seenAt >= updatedAt ? { seenAt: raw.seenAt } : {}),
   };
@@ -351,6 +354,7 @@ export function createSessions({
       transcript: null,
       transcriptAt: null,
       lastReportAt: t,
+      review: null,
     };
     sessions.set(key, session);
     if (call.hubId) rememberRecent(hubIds, call.hubId);
@@ -584,11 +588,14 @@ export function createSessions({
         target.prompt = normalized.prompt ?? null;
         target.activeTurn = true;
         target.transcriptAt = null;
+        target.review = normalized.review ?? null;
       } else if (normalized.event === "active") {
+        if (normalized.review) target.review = normalized.review;
         target.activeTurn = true;
         target.transcriptAt = null;
       } else {
         target.activeTurn = false;
+        target.review = normalized.review ?? null;
       }
       target.lastReportAt = arrival;
       target.updatedAt = arrival;
@@ -615,6 +622,7 @@ export function createSessions({
         transcript: normalized.transcript ?? null,
         transcriptAt: null,
         lastReportAt: arrival,
+        review: normalized.review ?? null,
       };
       sessions.set(targetKey, target);
     }
@@ -751,6 +759,7 @@ export function createSessions({
         transcript: null,
         transcriptAt: null,
         lastReportAt: clean.lastReportAt,
+        review: clean.review,
       };
       sessions.set(session.key, session);
       emitSession(session, result);

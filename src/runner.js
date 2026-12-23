@@ -12,8 +12,11 @@ import { openLiveCall } from "./live-feed.js";
 import { helperRole } from "./helper-role.js";
 import { blockActions } from "./delegation/action-gates.js";
 import { evaluateActionGates, evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
+import { readSettings } from "./harness-hub/settings.js";
 import { startRecording } from "./history/recorder.js";
 import { resolveRole } from "./plugins/extensions.js";
+import { changesForReviewer } from "./review/changes.js";
+import { workOfCall } from "./review/work.js";
 import { resolveWorkspace } from "./workspaces/overlay.js";
 import { spawn } from "cross-spawn";
 import { appendFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
@@ -50,6 +53,8 @@ export const LOCK_DIR = join(STATE_DIR, "locks");
 const WINDOWS_CMD_LIMIT = 8191;
 // After a timeout kill, give the helper this long to close its pipes before giving up on them.
 const CLOSE_GRACE_MS = 3000;
+/** Roles that review a change and get it from the hub. */
+const REVIEW_ROLES = new Set(["auditor", "debloater"]);
 // Edit tokens of persistent workers: stable per conversation slot within this hub process, so a
 // reused worker (whose environment was fixed when it started) still matches its own lock.
 const WORKER_TOKEN_SECRET = randomUUID();
@@ -317,7 +322,7 @@ export async function askAgent(hubConfig, agentName, {
     skillsNote: helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles: !api }),
     helperTools: api ? null : helperSettings(config),
   });
-  const fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;
+  let fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;
   // Use the canonical workspace for permission checks and locks, including Windows 8.3 aliases.
   let folder;
   try {
@@ -380,8 +385,15 @@ export async function askAgent(hubConfig, agentName, {
     );
   }
 
-  let editLock, session, result, reply, worker, failure, refusal, live, recording, pooled = false;
+  const work = depth === 0 ? workOfCall(STATE_DIR, origin, folder) : undefined;
+  const isReview = REVIEW_ROLES.has(chosenRole) && !blind;
+  let editLock, session, result, reply, worker, failure, refusal, live, recording, changes, pooled = false;
   try {
+    // A role that was only guessed from the prompt gets no diff: "review this plan" is not about the code.
+    if (isReview && agent.promptVia !== "arg") {
+      changes = await changesForReviewer(folder, { since: work?.since });
+      if (changes) fullPrompt += `\n\n${changes.text}`;
+    }
     session = openSession({
       policy: (api ? reader : agent.responseFormat) && config.sessions, scope, caller,
       // The Alibaba route is its own conversation: it never resumes, or is resumed by, the native one.
@@ -599,6 +611,10 @@ export async function askAgent(hubConfig, agentName, {
       depth,
       cwd: folder,
       readOnly: readOnlyCall,
+      role: callRole,
+      ...(depth === 0 ? { preset: readSettings(STATE_DIR).preset } : {}),
+      chat: work?.chat ?? origin?.id,
+      ...(isReview ? { changedFiles: changes?.files ?? null } : {}),
       ...(blocked.length ? { blocked } : {}),
       ...(chosenEffort ? { effort: chosenEffort } : {}),
       ...(alibaba ? { alibaba: true } : {}),

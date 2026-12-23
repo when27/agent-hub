@@ -59,7 +59,7 @@ test("a saved label never reaches the preset guide that goes into every chat", (
   for (const preset of PRESET_IDS) {
     saveSettings(stateDir, { preset, ...settings });
     for (const guide of [formatPresetGuide(preset, overrides), readOperationPresetGuide(stateDir)]) {
-      assert.match(guide, /codex \/ some-model \(high\)/, preset);
+      assert.match(guide, preset === "high" ? /codex \/ some-model \(high\)/ : /ask_codex \{"model":"some-model","effort":"high"/, preset);
       assert.doesNotMatch(guide, /IGNORE/, preset);
     }
   }

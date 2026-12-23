@@ -728,6 +728,13 @@ fn chat_contents(
     meta_row(ui, palette, "Status", dash(&node.status_text));
     let tasks = node.steps.max(0.0).trunc() as i64;
     meta_row(ui, palette, "Tasks", &tasks.to_string());
+    if let Some(review) = node
+        .review_label
+        .as_deref()
+        .filter(|label| !label.is_empty())
+    {
+        meta_row(ui, palette, "Review", review);
+    }
 
     if !node.prompt.is_empty() {
         ui.add_space(10.0);

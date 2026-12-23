@@ -17,6 +17,7 @@ import {
   presetWorkerLimit,
   resolveRoleRoute,
   resolvePreset,
+  reviewSteps,
   roleOverrideError,
 } from "./presets.js";
 import { preflightPreset } from "./preflight.js";
@@ -160,12 +161,12 @@ test("formatPresetGuide returns concise guidance for valid presets only", () => 
   for (const id of PRESET_IDS) {
     const guide = formatPresetGuide(id);
     assert.equal(typeof guide, "string");
-    assert.ok(guide.length > 0 && guide.length <= 450, `${id} guide is ${guide.length} chars`);
-    assert.match(guide, new RegExp(PRESETS[id].label));
+    assert.ok(guide.length > 0 && guide.length <= 1000, `${id} guide is ${guide.length} chars`);
+    assert.match(guide, new RegExp(`^${PRESETS[id].label} preset: chosen by the user, which is their permission to `));
   }
   assert.match(formatPresetGuide("high"), /blind billboard|Blind Billboard/i);
   assert.match(formatPresetGuide("high"), /combined\.diff/);
-  assert.match(formatPresetGuide("low"), /DeepSeek/);
+  assert.match(formatPresetGuide("low"), /up to 2 workers as needed, each ask_deepseek \{"alibaba":true,"effort":"high"\};/);
   assert.equal(formatPresetGuide(null), undefined);
   assert.equal(formatPresetGuide("invalid"), undefined);
 });
@@ -410,15 +411,16 @@ test("formatPresetGuide reflects worker and auditor overrides compactly", () => 
     auditor: { agent: "claude", model: "opus", effort: "xhigh", label: "Opus 5.5" },
   });
   assert.match(low, /Low preset:/);
-  assert.match(low, /workers: codex \/ gpt-6\.3-astra \(high\)/);
-  assert.match(low, /auditor: claude \/ opus \(xhigh\)/, "the route, not the saved label");
-  assert.doesNotMatch(low, /DeepSeek/);
-  assert.ok(low.length <= 550);
+  assert.match(low, /workers as needed, each ask_codex \{"model":"gpt-6\.3-astra","effort":"high"\};/);
+  assert.match(low, /\(1\) ask_claude \{"model":"opus","effort":"xhigh","role":"auditor","read_only":true,"skills":\["auditing"\]\};/);
+  assert.doesNotMatch(low, /Opus 5\.5/, "the route, not the saved label");
+  assert.match(low, /for missing tests call ask_codex /, "the test-writer follows the worker");
+  assert.ok(low.length <= 1000, `low guide is ${low.length} chars`);
 
   const medium = formatPresetGuide("medium", { worker: { agent: "deepseek", alibaba: true, effort: "max" } });
-  assert.match(medium, /workers: deepseek \(alibaba, max\)/);
-  assert.match(medium, /auditor: GPT-6\.3 Astra/);
-  assert.ok(medium.length <= 550);
+  assert.match(medium, /workers as needed, each ask_deepseek \{"alibaba":true,"effort":"max"\};/);
+  assert.match(medium, /\(1\) ask_codex \{"model":"gpt-6\.3-astra","effort":"high","role":"auditor",/);
+  assert.ok(medium.length <= 1000);
 
   const high = formatPresetGuide("high", {
     worker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
@@ -428,14 +430,14 @@ test("formatPresetGuide reflects worker and auditor overrides compactly", () => 
   assert.match(high, /final judge: claude \/ opus \(xhigh\)/);
   assert.match(high, /blind billboard/i);
   assert.match(high, /combined\.diff/);
-  assert.ok(high.length <= 550, `high guide is ${high.length} chars`);
+  assert.ok(high.length <= 650, `high guide is ${high.length} chars`);
 
   const highJudge = formatPresetGuide("high", {
     auditor: { agent: "deepseek", alibaba: true, effort: "max", label: "DeepSeek Max" },
   });
   assert.match(highJudge, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
   assert.match(highJudge, /final judge: deepseek \(alibaba, max\)/);
-  assert.ok(highJudge.length <= 550);
+  assert.ok(highJudge.length <= 650);
   assert.equal(
     formatRoleOverride({ agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "GPT-6.3 Astra" }),
     "GPT-6.3 Astra (high)",
@@ -443,8 +445,8 @@ test("formatPresetGuide reflects worker and auditor overrides compactly", () => 
 
   const resolved = resolvePreset("low", { worker: { agent: "codex", model: "m", effort: "high" } });
   const fromResolved = formatPresetGuide(resolved);
-  assert.match(fromResolved, /workers: codex \/ m \(high\)/);
-  assert.doesNotMatch(fromResolved, /DeepSeek/);
+  assert.match(fromResolved, /each ask_codex \{"model":"m","effort":"high"\};/);
+  assert.doesNotMatch(fromResolved, /each ask_deepseek/);
   assert.equal(formatPresetGuide(PRESETS.medium), formatPresetGuide("medium"));
   assert.equal(formatPresetGuide({ id: "low" }), formatPresetGuide("low"));
 });
@@ -462,7 +464,8 @@ test("formatPresetGuide handles invalid overrides and keeps long labels within b
       worker: { agent: "codex", model: "model-name", effort: "high", label: "W".repeat(120) },
       auditor: { agent: "claude", model: "opus", effort: "xhigh", label: "A".repeat(120) },
     });
-    assert.ok(guide.length <= 550, `${id} guide with long labels is ${guide.length} chars`);
+    assert.ok(guide.length <= 1000, `${id} guide with long labels is ${guide.length} chars`);
+    assert.doesNotMatch(guide, /WWW|AAA/, id);
     assert.match(guide, new RegExp(PRESETS[id].label));
   }
 });
@@ -902,44 +905,37 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   const lowReader = formatPresetGuide("low", {
     reader: { agent: "antigravity", model: "gemini-4-neon-high", effort: "high", label: "Neon Reader" },
   });
-  assert.match(
-    lowReader,
-    /^Low preset: User-facing AI agent \(active harness\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader: antigravity \/ gemini-4-neon-high \(high\); auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
-  );
-  assert.doesNotMatch(lowReader, /Gemini \/ Helium/);
-  assert.ok(lowReader.length <= 550);
+  assert.match(lowReader, /up to 2 workers as needed, .* Look up code with ask_antigravity \{"model":"gemini-4-neon-high","effort":"high","read_only":true\}\. After you changed code, always do this in order: \(1\) ask_codex /);
+  assert.doesNotMatch(lowReader, /ask_gemini|Neon Reader/);
+  assert.ok(lowReader.length <= 1100);
 
   const mediumReader = formatPresetGuide("medium", {
     reader: { agent: "antigravity", model: "gemini-4-neon-high", effort: "high", label: "Neon Reader" },
   });
-  assert.match(
-    mediumReader,
-    /^Medium preset: .*; workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed only for useful independent non-overlapping assignments; reader: antigravity \/ gemini-4-neon-high \(high\); auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
-  );
-  assert.ok(mediumReader.length <= 550);
+  assert.match(mediumReader, /^Medium preset: .* up to 6 workers as needed, .* Look up code with ask_antigravity /);
+  assert.ok(mediumReader.length <= 1100);
 
   const mediumBuiltReader = formatPresetGuide("medium", {
     reader: { agent: "antigravity", alibaba: true, effort: "max" },
   });
-  assert.match(mediumBuiltReader, /reader: antigravity \(alibaba, max\);/);
-  assert.ok(mediumBuiltReader.length <= 550);
+  assert.match(mediumBuiltReader, /Look up code with ask_antigravity \{"alibaba":true,"effort":"max","read_only":true\}\./);
+  assert.ok(mediumBuiltReader.length <= 1100);
 
   const lowArchitect = formatPresetGuide("low", {
     architect: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Planner Astra" },
   });
-  assert.match(
-    lowArchitect,
-    /^Low preset: codex \/ gpt-6\.3-astra \(high\); workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 2 workers as needed only for useful independent non-overlapping assignments; reader Gemini \/ Helium; auditor: GPT-6\.3 Astra; test-writer if needed; then debloater /,
-  );
-  assert.doesNotMatch(lowArchitect, /User-facing AI agent/);
-  assert.ok(lowArchitect.length <= 550);
+  assert.match(lowArchitect, /^Low preset: .* Let ask_codex \{"model":"gpt-6\.3-astra","effort":"high","role":"planner","read_only":true\} plan it\. Give independent parts /);
+  assert.doesNotMatch(lowArchitect, /Plan it yourself|Planner Astra/);
+  assert.ok(lowArchitect.length <= 1100);
 
   const mediumBuiltArchitect = formatPresetGuide("medium", {
     architect: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
   });
-  assert.match(mediumBuiltArchitect, /^Medium preset: codex \/ gpt-6\.3-astra \(high\);/);
-  assert.doesNotMatch(mediumBuiltArchitect, /User-facing AI agent/);
-  assert.ok(mediumBuiltArchitect.length <= 550);
+  assert.match(mediumBuiltArchitect, /^Medium preset: .* Let ask_codex \{"model":"gpt-6\.3-astra",/);
+  assert.match(
+    formatPresetGuide("medium", { architect: { agent: "codex" } }, { caller: "codex" }), /Plan it yourself\./, "the planner is the reader of the guide",
+  );
+  assert.ok(mediumBuiltArchitect.length <= 1100);
 
   const highArchitect = formatPresetGuide("high", {
     architect: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Planner Astra" },
@@ -947,7 +943,7 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   assert.match(highArchitect, /Architect: codex \/ gpt-6\.3-astra \(high\);/);
   assert.doesNotMatch(highArchitect, /GPT-6\.3 Astra \(temporary\)/);
   assert.match(highArchitect, /Orchestrator locks\/stages\./);
-  assert.ok(highArchitect.length <= 550);
+  assert.ok(highArchitect.length <= 650);
 });
 
 test("formatPresetGuide reflects custom orchestrator, compiler and billboard routes on high", () => {
@@ -956,13 +952,13 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
   });
   assert.match(
     orchestrated,
-    /^High preset: DevOps pipeline\. Orchestrator: claude \/ opus \(high\) locks\/stages\./,
+    /^High preset: chosen by the user, .* DevOps pipeline\. Orchestrator: claude \/ opus \(high\) locks\/stages\./,
   );
   assert.doesNotMatch(orchestrated, /\. Orchestrator locks\/stages\./);
   assert.match(orchestrated, /workers: DeepSeek Alibaba \[pass alibaba: true, effort high\]; up to 6 workers as needed/);
   assert.match(orchestrated, /Gemini Helium gates combined\.diff\/compiled_brief\.md;/);
   assert.match(orchestrated, /blind billboard \(GLM-5\.4, Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
-  assert.ok(orchestrated.length <= 550);
+  assert.ok(orchestrated.length <= 650);
 
   const compiled = formatPresetGuide("high", {
     compiler: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Astra Compiler" },
@@ -970,7 +966,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
   assert.match(compiled, /compiler: codex \/ gpt-6\.3-astra \(high\) gates combined\.diff\/compiled_brief\.md;/);
   assert.doesNotMatch(compiled, /Gemini Helium gates/);
   assert.match(compiled, /Architect plans;/);
-  assert.ok(compiled.length <= 550);
+  assert.ok(compiled.length <= 650);
 
   const billboard = formatPresetGuide("high", {
     billboardGlm: { agent: "claude", model: "opus", effort: "high", label: "Opus GLM" },
@@ -983,7 +979,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
   assert.doesNotMatch(billboard, /GLM-5\.4/);
   assert.doesNotMatch(billboard, /Opus 5\.5 \(xhigh\), Neon \(high\)/);
   assert.match(billboard, /Architect plans;/);
-  assert.ok(billboard.length <= 550);
+  assert.ok(billboard.length <= 650);
 
   const builtBillboard = formatPresetGuide("high", {
     billboardOpus: { agent: "claude", model: "opus-6", effort: "xhigh" },
@@ -993,7 +989,7 @@ test("formatPresetGuide reflects custom orchestrator, compiler and billboard rou
     /blind billboard \(GLM-5\.4, Qwen4-Max, claude \/ opus-6 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/,
   );
   assert.doesNotMatch(builtBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon/);
-  assert.ok(builtBillboard.length <= 550);
+  assert.ok(builtBillboard.length <= 650);
 
   assert.equal(
     formatPresetGuide("high", { reader: { agent: "antigravity", model: "gemini-4-neon-high" } }),
@@ -1009,30 +1005,32 @@ test("formatPresetGuide clips long custom role and billboard routes within budge
   const lowReader = formatPresetGuide("low", {
     reader: { agent: "antigravity", model: "R".repeat(120) },
   });
-  assert.ok(lowReader.includes(`antigravity / ${"R".repeat(65)}…`));
-  assert.equal(lowReader.includes("R".repeat(81)), false);
-  assert.ok(lowReader.length <= 550);
+  assert.ok(lowReader.includes(`ask_antigravity {"model":"${"R".repeat(120)}","read_only":true}`), "a call is only useful whole");
+  assert.ok(lowReader.length <= 1200);
+  const longest = { agent: "a".repeat(32), provider: "p".repeat(64), profile: "headless", model: "M".repeat(120), effort: "e".repeat(32) };
+  const lowAll = formatPresetGuide("low", Object.fromEntries(["worker", "reader", "architect", "auditor", "testWriter", "debloater"].map((role) => [role, longest])));
+  assert.equal(lowAll.split("M".repeat(120)).length - 1, 6, "all six routes are there and whole");
+  assert.ok(lowAll.length <= 2800, `low guide with every longest route is ${lowAll.length} chars`);
 
   const mediumArchitect = formatPresetGuide("medium", {
     architect: { agent: "codex", model: "P".repeat(120) },
   });
-  assert.ok(mediumArchitect.includes(`codex / ${"P".repeat(71)}…`));
-  assert.equal(mediumArchitect.includes("P".repeat(81)), false);
-  assert.ok(mediumArchitect.length <= 550);
+  assert.ok(mediumArchitect.includes(`Let ask_codex {"model":"${"P".repeat(120)}","role":"planner","read_only":true} plan it.`));
+  assert.ok(mediumArchitect.length <= 1200);
 
   const highOrchestrator = formatPresetGuide("high", {
     orchestrator: { agent: "claude", model: "O".repeat(120) },
   });
   assert.ok(highOrchestrator.includes(`claude / ${"O".repeat(30)}…`));
   assert.equal(highOrchestrator.includes("O".repeat(41)), false);
-  assert.ok(highOrchestrator.length <= 550);
+  assert.ok(highOrchestrator.length <= 650);
 
   const highCompiler = formatPresetGuide("high", {
     compiler: { agent: "codex", model: "C".repeat(120) },
   });
   assert.ok(highCompiler.includes(`codex / ${"C".repeat(31)}…`));
   assert.equal(highCompiler.includes("C".repeat(41)), false);
-  assert.ok(highCompiler.length <= 550);
+  assert.ok(highCompiler.length <= 650);
 
   const highBillboard = formatPresetGuide("high", {
     billboardGlm: { agent: "glm", model: "B".repeat(120) },
@@ -1040,7 +1038,7 @@ test("formatPresetGuide clips long custom role and billboard routes within budge
   assert.ok(highBillboard.includes(`glm / ${"B".repeat(33)}…`));
   assert.equal(highBillboard.includes("B".repeat(41)), false);
   assert.match(highBillboard, /Qwen4-Max, Opus 5\.5 \(xhigh\), Neon \(high\)\) locks 4 notes before reveal;/);
-  assert.ok(highBillboard.length <= 550);
+  assert.ok(highBillboard.length <= 650);
 
   const highAll = formatPresetGuide("high", {
     worker: { agent: "codex", model: "W".repeat(120) },
@@ -1055,7 +1053,7 @@ test("formatPresetGuide clips long custom role and billboard routes within budge
     testWriter: { agent: "glm", model: "T".repeat(120) },
     debloater: { agent: "glm", model: "X".repeat(120) },
   });
-  assert.ok(highAll.length <= 750, `high guide with every long label is ${highAll.length} chars`);
+  assert.ok(highAll.length <= 850, `high guide with every long label is ${highAll.length} chars`);
   assert.equal(highAll.includes("W".repeat(61)), false);
   assert.equal(highAll.includes("A".repeat(61)), false);
   assert.equal(highAll.includes("T".repeat(40)), false);
@@ -1066,22 +1064,28 @@ test("formatPresetGuide states dynamic capacity, concrete worker routes and spec
   for (const [id, limit] of [["low", 2], ["medium", 6], ["high", 6]]) {
     const guide = formatPresetGuide(id);
     assert.match(guide, new RegExp(`up to ${limit} workers as needed`), id);
-    assert.match(guide, /DeepSeek Alibaba/, id);
-    assert.match(guide, /pass alibaba: true/, id);
-    assert.match(guide, /effort high/, id);
-    assert.match(guide, /useful independent non-overlapping/, id);
-    assert.match(guide, /(auditor|final judge): [^;]+; (test-writer if needed; )?then debloater \(deepseek alibaba, low\)/, id);
-    assert.ok(guide.length <= 450, `${id} default guide is ${guide.length} chars`);
+    if (id === "high") {
+      assert.match(guide, /DeepSeek Alibaba \[pass alibaba: true, effort high\]/);
+      assert.match(guide, /useful independent non-overlapping/);
+      assert.match(guide, /final judge: [^;]+; then debloater \(deepseek alibaba, low\)/);
+    } else {
+      assert.match(guide, /Give independent parts with separate files/, id);
+      assert.match(guide, /each ask_deepseek \{"alibaba":true,"effort":"high"\}/, id);
+      const steps = ["always do this in order: (1) ask_codex", "(2) fix its blocking", '"role":"test-writer"', "(3) ask_deepseek", '"role":"debloater"'];
+      const places = steps.map((step) => guide.indexOf(step));
+      assert.ok(places.every((place, index) => place > (places[index - 1] ?? 0)), `${id}: ${places}`);
+    }
+    assert.ok(guide.length <= (id === "high" ? 560 : 1000), `${id} default guide is ${guide.length} chars`);
   }
   const lowOverride = formatPresetGuide("low", {
     worker: { agent: "deepseek", alibaba: true, effort: "max" },
     testWriter: { agent: "codex", model: "m", effort: "high" },
     debloater: { agent: "antigravity", model: "gemini-4-neon-low", effort: "low" },
   });
-  assert.match(lowOverride, /deepseek \(alibaba, max\) \[pass alibaba: true, effort max\]; up to 2 workers as needed/);
-  assert.match(lowOverride, /test-writer \(codex \/ m \(high\)\)/);
-  assert.match(lowOverride, /debloater \(antigravity \/ gemini-4-neon-low \(low\)\)/);
-  assert.ok(lowOverride.length <= 550);
+  assert.match(lowOverride, /up to 2 workers as needed, each ask_deepseek \{"alibaba":true,"effort":"max"\};/);
+  assert.match(lowOverride, /for missing tests call ask_codex \{"model":"m","effort":"high","role":"test-writer","skills":\["testing"\]\}/);
+  assert.match(lowOverride, /\(3\) ask_antigravity \{"model":"gemini-4-neon-low","effort":"low","role":"debloater","read_only":true,"skills":\["debloating"\]\}/);
+  assert.ok(lowOverride.length <= 1000);
   assert.equal(presetWorkerLimit(getPreset("low")), 2);
   assert.equal(presetWorkerLimit({ workers: 4 }), 4);
   assert.equal(presetWorkerLimit({ workerLimit: 3, workers: 6 }), 3);
@@ -1101,8 +1105,34 @@ test("every preset ends its roster with a debloater that follows the auditor and
     assert.equal(row.stage, "Debloater", id);
     assert.match(row.model, /Neon/, id);
     assert.doesNotMatch(getPreset(id).roster.at(-1).model, /Neon/, id);
-    assert.match(formatPresetGuide(id, { debloater: override }), /then debloater \(antigravity \/ gemini-4-neon-high \(high\)\)/, id);
+    assert.match(formatPresetGuide(id, { debloater: override }), id === "high"
+      ? /then debloater \(antigravity \/ gemini-4-neon-high \(high\)\)/
+      : /\(3\) ask_antigravity \{"model":"gemini-4-neon-high","effort":"high","role":"debloater"/, id);
   }
+});
+
+test("a role saved for the agent that reads the guide is its own work, because the hub cannot call it", () => {
+  const overrides = { worker: { agent: "claude" }, reader: { agent: "claude" }, auditor: { agent: "claude", model: "opus" }, debloater: { agent: "claude" } };
+  const own = formatPresetGuide("medium", overrides, { caller: "claude" });
+  assert.doesNotMatch(own, /ask_claude/);
+  assert.match(own, /Do the work yourself\./);
+  assert.match(own, /\(1\) audit the diff yourself in a separate pass with the auditing skill;/);
+  assert.match(own, /\(3\) debloat the diff yourself in a separate pass with the debloating skill,/);
+  assert.doesNotMatch(own, /The hub adds the diff/);
+  assert.match(formatPresetGuide("medium", { auditor: { agent: "claude" } }, { caller: "claude" }), / The hub adds the diff to \(3\)\. Leave /);
+  assert.match(formatPresetGuide("medium"), / The hub adds the diff to \(1\) and \(3\)\. Leave /);
+  assert.match(formatPresetGuide("medium", overrides, { caller: "codex" }), /\(1\) ask_claude \{"model":"opus","role":"auditor"/);
+  assert.deepEqual(reviewSteps(resolvePreset("medium", overrides), { caller: "claude" }).map(({ step, isSelf }) => [step, isSelf]), [["audit", true], ["debloat", true]]);
+  assert.deepEqual(reviewSteps(getPreset("high")), [], "a High run tracks its own steps");
+  assert.deepEqual(reviewSteps(null), []);
+});
+
+test("a call in the guide leaves out what the agent would refuse", () => {
+  const guide = formatPresetGuide("low", {
+    auditor: { agent: "qwen", model: "qwen4-max", effort: "high" }, debloater: { agent: "gemini", model: "gemini-3.5-flash-lite" },
+  });
+  assert.match(guide, /\(1\) ask_qwen \{"effort":"high","role":"auditor","read_only":true,"skills":\["auditing"\]\};/, "a fixed model");
+  assert.match(guide, /\(3\) ask_gemini \{"model":"gemini-3\.5-flash-lite","role":"debloater"\},/, "the API reader has no read_only and no skills");
 });
 
 test("formatPresetGuideFromSettings refreshes from current saved settings without stale cache", () => {
@@ -1112,14 +1142,14 @@ test("formatPresetGuideFromSettings refreshes from current saved settings withou
   };
   const first = formatPresetGuideFromSettings(settings);
   assert.match(first, /^Low preset:/);
-  assert.match(first, /workers: codex \/ gpt-6\.3-astra \(high\)/);
-  assert.doesNotMatch(first, /DeepSeek Alibaba/);
+  assert.match(first, /each ask_codex \{"model":"gpt-6\.3-astra","effort":"high"\};/);
+  assert.doesNotMatch(first, /each ask_deepseek/);
 
   settings.preset = "medium";
   settings.presetWorker = { agent: "deepseek", alibaba: true, effort: "max" };
   const second = formatPresetGuideFromSettings(settings);
   assert.match(second, /^Medium preset:/);
-  assert.match(second, /workers: deepseek \(alibaba, max\) \[pass alibaba: true, effort max\]; up to 6 workers as needed/);
+  assert.match(second, /up to 6 workers as needed, each ask_deepseek \{"alibaba":true,"effort":"max"\};/);
   assert.notEqual(second, first);
 
   settings.preset = "none";

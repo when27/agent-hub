@@ -70,7 +70,7 @@ test("snapshot path lives under run/harness-hub and snapshots exclude sensitive 
   assert.equal(snapshot.v, SNAPSHOT_VERSION);
   assert.equal(snapshot.savedAt, 2000);
   assert.deepEqual(Object.keys(snapshot.sessions[0]).sort(), [
-    "activeTurn", "effort", "folder", "harness", "hubId", "id", "implicit", "key", "lastReportAt", "model", "pid",
+    "activeTurn", "effort", "folder", "harness", "hubId", "id", "implicit", "key", "lastReportAt", "model", "pid", "review",
     "startedAt", "status", "title", "turn", "turnAt", "updatedAt",
   ]);
   assert.deepEqual(Object.keys(snapshot.processes[0]).sort(), [

@@ -515,7 +515,9 @@ async function runFresh(options) {
       for (const event of ["UserPromptSubmit", "Stop"]) {
         const handler = managedHookHandler(path, event);
         assert.ok(handler, `missing managed ${event} hook in ${path}`);
-        assert.equal(handler.async, true, `${event} hook must be async in ${path}`);
+        // Stop has to be able to send the agent back, and Claude Code delivers the text of a background hook one prompt late.
+        const isBackground = event === "UserPromptSubmit" && path.includes(".codex");
+        assert.equal(handler.async, isBackground ? true : undefined, `${event} hook: async in ${path}`);
         assert.equal(handler.timeout, 10, `${event} hook timeout in ${path}`);
       }
     }

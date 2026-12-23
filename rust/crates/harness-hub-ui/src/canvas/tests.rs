@@ -48,6 +48,7 @@ fn make_node(
         prompt: String::new(),
         steps: 0.0,
         steps_label: "1 step".to_string(),
+        review_label: None,
         started_at: 0.0,
         ended_at: None,
         status: NodeStatus::Idle,
@@ -2709,6 +2710,7 @@ fn process_lane_sits_below_session_trees_and_is_nudged_and_auto_arranged() {
             started_at: 1000.0,
             updated_at: 1000.0,
             implicit: false,
+            review: None,
         })),
         0.0,
     );
@@ -3188,6 +3190,7 @@ fn session_and_process_trees(state: ProcessState) -> Vec<Tree> {
             started_at: 1000.0,
             updated_at: 1000.0,
             implicit: false,
+            review: None,
         })),
         0.0,
     );
@@ -4082,4 +4085,19 @@ fn a_much_narrower_window_lays_out_chats_again_once_without_a_process_lane() {
         before.0 + 1,
         "without a selection it lays out again"
     );
+}
+
+#[test]
+fn review_reaches_the_card_label_and_warns_for_open_steps() {
+    let mut node = make_node("a", None, NodeKind::Session, NodeRole::Architect, false);
+    let plain = super::node::accessible_label(&node);
+    node.review_label = Some("Audit done · debloat skipped".to_string());
+    assert_eq!(
+        super::node::accessible_label(&node),
+        format!("{plain}, Audit done · debloat skipped")
+    );
+    let color = |text| super::node::review_color(text, &LIGHT);
+    assert_eq!(color("Audit done · debloat skipped"), LIGHT.status_warn);
+    assert_eq!(color("Audit missing"), LIGHT.status_warn);
+    assert_eq!(color("Audit done · debloat done"), LIGHT.fg_muted);
 }

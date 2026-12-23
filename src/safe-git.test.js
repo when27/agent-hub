@@ -267,3 +267,133 @@ test("old versions that arrive in many parts are put together correctly", async 
     repository.close();
   }
 });
+
+/** Commit everything with a fixed author and committer time. */
+function commitAt(folder, date, message) {
+  git(folder, "add", "-A");
+  const previous = { GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE, GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE };
+  Object.assign(process.env, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+  try {
+    git(folder, "-c", "commit.gpgsign=false", "commit", "-m", message);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+const countLines = async (folder) => {
+  const repository = await openRepository(folder);
+  try {
+    const head = await repository.resolveBase("HEAD");
+    return Object.fromEntries((await repository.changedLines(head)).map(({ path: name, lines }) => [name, lines]));
+  } finally {
+    repository.close();
+  }
+};
+
+test("commitBefore finds the newest commit made before a moment, or the tree without files", async t => {
+  const folder = path.join(tempFolder(t), "repo");
+  fs.mkdirSync(folder);
+  git(folder, "init", "-b", "main");
+  const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+  write(folder, "a.js", "0\n");
+  let repository = await openRepository(folder);
+  try {
+    assert.equal(await repository.commitBefore(Date.now()), emptyTree, "no commits yet");
+    assert.match(await repository.unifiedDiff(emptyTree), /diff --git a\/a\.js b\/a\.js[\s\S]*\+0\n/);
+  } finally {
+    repository.close();
+  }
+  const hashes = [];
+  for (const year of [2020, 2021, 2022]) {
+    write(folder, "a.js", `${year}\n`);
+    commitAt(folder, `${year}-01-01T00:00:00Z`, String(year));
+    hashes.push(git(folder, "rev-parse", "HEAD").trim());
+  }
+  repository = await openRepository(folder);
+  try {
+    const at = date => repository.commitBefore(Date.parse(date));
+    assert.equal(await at("2019-06-01T00:00:00Z"), emptyTree);
+    assert.equal(await at("2020-06-01T00:00:00Z"), hashes[0]);
+    assert.equal(await at("2021-01-01T00:00:00Z"), hashes[1], "a commit of that very second counts");
+    assert.equal(await at("2020-12-31T23:59:59Z"), hashes[0]);
+    assert.equal(await at("2030-01-01T00:00:00Z"), hashes[2]);
+    assert.equal(await repository.commitBefore(), hashes[2]);
+    assert.match(await repository.unifiedDiff(emptyTree), /\+2022\n/, "a repository with commits takes the empty tree too");
+  } finally {
+    repository.close();
+  }
+});
+
+test("changedLines counts added and removed lines, and the lines of new files", async t => {
+  const base = tempFolder(t);
+  const folder = createRepository(base, "repo", {
+    "mod.js": "1\n2\n3\n", "del.js": "1\n2\n", "bin.dat": "a\0b", "same.js": "s\n", "pkg/c.js": "1\n",
+  });
+  write(folder, "mod.js", "1\nchanged\n3\nfour\n");
+  fs.rmSync(path.join(folder, "del.js"));
+  write(folder, "bin.dat", "a\0changed");
+  write(folder, "pkg/c.js", "2\n");
+  write(folder, "new.js", "1\n2\n3\n");
+  write(folder, "open.js", "1\n2\n3");
+  write(folder, "empty.js", "");
+  write(folder, "pkg/new d.js", "one");
+  assert.deepEqual(await countLines(folder), {
+    "mod.js": 3, "del.js": 2, "bin.dat": 0, "pkg/c.js": 2, "new.js": 3, "open.js": 3, "empty.js": 0, "pkg/new d.js": 1,
+  });
+  assert.deepEqual(await countLines(path.join(folder, "pkg")), { "c.js": 2, "new d.js": 1 });
+});
+
+test("changedLines reads only wanted files, a limited amount, and gets past one it cannot read", async t => {
+  const folder = createRepository(tempFolder(t), "repo", { "a.js": "1\n" });
+  write(folder, "a.js", "2\n");
+  const full = "x\n".repeat(512 * 1024); // 1 MiB, the most that is counted of one file
+  write(folder, "big.js", `${full}x`);
+  for (let i = 0; i < 9; i += 1) write(folder, `full-${i}.js`, full);
+  write(folder, "locked.js", "1\n");
+  write(folder, "skipped.js", "1\n");
+  const asked = [];
+  const read = [];
+  const original = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    const name = path.basename(String(file));
+    read.push(name);
+    if (name === "locked.js") throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return original(file, ...rest);
+  });
+  const repository = await openRepository(folder);
+  try {
+    const changed = await repository.changedLines(await repository.commitBefore(), (name) => asked.push(name) && name !== "skipped.js");
+    const lines = Object.fromEntries(changed.map((file) => [file.path, file.lines]));
+    assert.equal(lines["a.js"], 2);
+    assert.equal(lines["big.js"], 0);
+    assert.equal(lines["locked.js"], 0);
+    assert.equal(Object.hasOwn(lines, "skipped.js"), false);
+    const counts = Object.keys(lines).filter((name) => name.startsWith("full-")).map((name) => lines[name]);
+    assert.deepEqual(counts.sort((a, b) => a - b), [0, ...Array(8).fill(512 * 1024)], "8 MiB in all");
+    assert.ok(asked.includes("skipped.js") && !read.includes("skipped.js") && !read.includes("big.js"));
+  } finally {
+    repository.close();
+  }
+});
+
+test("commitBefore and changedLines run no configured command", async t => {
+  const base = tempFolder(t);
+  const folder = createRepository(base, "repo");
+  const marker = path.join(base, "command-ran.txt").replaceAll("\\", "/");
+  const command = `node -e "require('fs').writeFileSync('${marker}','x')"`;
+  write(folder, ".gitattributes", "*.js filter=own diff=own\n");
+  for (const key of ["filter.own.clean", "filter.own.process", "diff.own.textconv", "diff.external", "core.fsmonitor"]) {
+    git(folder, "config", key, command);
+  }
+  write(folder, "a.js", "changed\n");
+  const repository = await openRepository(folder);
+  try {
+    await repository.changedLines(await repository.commitBefore(Date.now()));
+  } finally {
+    repository.close();
+  }
+  assert.equal(fs.existsSync(marker), false, "a configured command ran");
+});

@@ -8,6 +8,8 @@ unset. The choice is saved as `preset` in `local/harness-hub.json` (`null` while
 [configuration](configuration.md#harness-hub-settings)).
 
 - [Operation presets](#operation-presets)
+- [What the agent is told](#what-the-agent-is-told)
+- [Review check](#review-check)
 - [Dynamic capacity and specialists](#dynamic-capacity-and-specialists)
 - [Preflight](#preflight)
 - [Portable presets](#portable-presets)
@@ -42,6 +44,49 @@ In every preset the **Debloater** comes last: once the auditor's (in High the fi
 findings are fixed, it looks for dead code, duplication and repeated work in the change. It reports; the architect
 applies what is worth it and runs the tests again.
 
+## What the agent is told
+
+While a preset is selected, every chat gets it as an instruction: at the start, after compaction and with each prompt.
+Selecting a preset is your permission to call its helpers, so the agent does not ask again. What you say in a chat wins,
+for example "no helpers this time".
+
+For Low and Medium the instruction gives this order, with the exact call for each role:
+
+1. Give independent parts with separate files to workers, and do small or connected parts itself.
+2. After changing code, run the **auditor**, fix its blocking and major findings, add missing tests and run the tests.
+3. Run the **debloater**, apply what is worth it and test again.
+
+A step may be left out for questions, documentation and an edit of a few lines, or when you say so, and the agent has to
+name it in its answer. A role that you saved for the agent you are chatting with cannot be called through the hub, so
+the agent is told to do that step itself in a separate pass.
+
+The auditor and the debloater need no access to Git: when a call passes `role: "auditor"` or `"debloater"`, the hub adds
+the changes of `cwd` to the prompt, new files included. It compares with the last commit, or, when it knows the chat, with
+the commit from before the work began, so commits made meanwhile are reviewed too. Up to 150,000 characters are added,
+code first; the names of files that did not fit, and of lock files, are listed. Blind reviews get the diff of their run instead.
+
+## Review check
+
+When an agent wants to finish under Low or Medium, a hook looks whether code changed since the work began and whether
+the auditor and the debloater ran after that. If a step is missing, the agent is sent back **once** with the call to
+make. It can also answer that the work is not finished, that the changes are not its own or that you left the step out.
+
+- An edit of up to 3 files and 20 lines does not count, and neither do documents, pictures and lock files.
+- It counts a review only when the call named the role, succeeded, came from the same chat and was given changes to read.
+  With several changed projects, each needs its own.
+- It works in Git projects: the folders of the chat, the folders of its hub calls and, in Claude Code, the folders of the
+  files it edited. Files that somebody else changes in the same project at that time count too.
+- Antigravity does not tell the hub which chat a call comes from. There, a review counts for every chat of that project,
+  and only the folders of the chat itself are checked.
+- An app's own subagents are not asked; the chat that started them is.
+- While something runs in the background it waits, at most twice, and asks after that.
+- High is not checked this way; a run tracks its own [debloat step](#execution-flow).
+- [Harness Hub](agents.md#harness-hub) shows the result on the chat: audit and debloat step done, missing or skipped.
+
+It works in Claude Code, Codex and Antigravity. Set `"reviewCheck": false` in `agents.config.json` to turn it off, or
+select no preset. Each chat has a small file in `local/review-work/` with the time, folder and state of its work, never
+a prompt or answer; it is removed after two days.
+
 ## Dynamic capacity and specialists
 
 Worker counts are capacity, not a fixed number of agents that must start. A run creates up to `workerLimit` slots;
@@ -62,9 +107,8 @@ Debloater runs after the auditor:
 
 The `test-writer` route follows a `worker` override unless `presetTestWriter` is set separately. The `debloater`
 route uses its own `presetDebloater` override and stays read-only. Both are dispatched with `ask_<agent>` and `role`
-(see [Roles and handoffs](agents.md#roles-and-handoffs)). The generated preset guide states the concrete worker route
-(for example `DeepSeek Alibaba [pass alibaba: true, effort high]; up to 6 workers as needed ...`) and what runs after
-the audit.
+(see [Roles and handoffs](agents.md#roles-and-handoffs)). The [instruction for the agent](#what-the-agent-is-told) contains
+these routes as calls, for example `ask_deepseek {"alibaba":true,"effort":"high"}`.
 
 ## Preflight
 

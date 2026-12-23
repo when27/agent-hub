@@ -1085,6 +1085,34 @@ input:focus-visible,
   text-overflow: ellipsis;
 }
 
+.uml-subtitle-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.uml-subtitle-row .uml-subtitle {
+  flex: 0 1 auto;
+  min-width: 4em;
+}
+
+.uml-review {
+  flex: 0 0 auto;
+  max-width: calc(100% - 4em - 6px);
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uml-review.is-warning {
+  color: var(--status-warn);
+  font-weight: 600;
+}
+
 .uml-attrs {
   background: var(--surface-subtle);
   display: flex;
