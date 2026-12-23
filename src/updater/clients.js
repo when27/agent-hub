@@ -234,7 +234,7 @@ async function updateNpmPackage(client, found, program, ctx) {
     return (await run(command, [...args, "--version"], QUICK_RUN_MS)).status === 0;
   };
 
-  const latest = parseLatest(await askNpm("view", `${found.name}@latest`, "version", "scripts", "--json"));
+  const latest = parseLatest(await askNpm("view", `${found.name}@latest`, "name", "version", "scripts", "--json"));
   if (!latest) return { kind: "unchecked" };
   const hasWorked = await starts(found);
   const target = isNewerVersion(latest.version, found.version) ? latest : found;
@@ -258,10 +258,10 @@ async function updateNpmPackage(client, found, program, ctx) {
   return { kind: await starts(read()) ? "restored" : "failed", version: target.version, isCostly: true };
 }
 
-/** Version and scripts from `npm view --json`, or null when there is no plain version in it. */
+/** Version and scripts from `npm view --json`, or null when there is no plain version in it. npm 12 answers with a list. */
 function parseLatest(text) {
   try {
-    const { version, scripts } = JSON.parse(text);
+    const { version, scripts } = [JSON.parse(text)].flat().at(-1);
     return PLAIN_VERSION.test(version) ? { version, scripts } : null;
   } catch {
     return null; // offline, or an answer that is not npm's

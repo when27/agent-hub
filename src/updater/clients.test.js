@@ -692,7 +692,7 @@ test("a test run is recognised with and without a process per file, a normal sta
 /** A computer whose `claude` came from `npm install -g`. `starts` decides which versions run. */
 function npmComputer(t, {
   version, latest = version, starts = () => true, platform = "win32", ignoreScripts = "false", install = () => 0,
-  bin = "bin/claude.exe", binContent = "", createBin = true, scripts = { postinstall: "node install.cjs" }, latestScripts,
+  bin = "bin/claude.exe", binContent = "", createBin = true, scripts = { postinstall: "node install.cjs" }, latestScripts, npmMajor = 11,
 }) {
   const prefix = tempHome(t);
   const modules = platform === "win32" ? join(prefix, "node_modules") : `${prefix}/lib/node_modules`;
@@ -726,10 +726,9 @@ function npmComputer(t, {
       assert.deepEqual([command, args[0]], [process.execPath, "npm-cli.js"]);
       assert.ok(args.includes("--global"), "settings of a project must not count");
       if (args[1] === "view") {
-        const answer = latest
-          ? JSON.stringify({ version: latest, ...(latestScripts !== undefined ? { scripts: latestScripts } : {}) })
-          : "";
-        return { status: latest ? 0 : 1, stdout: answer, stderr: "" };
+        assert.ok(args.includes("name"), "npm answers with the bare value when a package has only one of the fields");
+        const answer = { name: "@anthropic-ai/claude-code", version: latest, scripts: latestScripts };
+        return { status: latest ? 0 : 1, stdout: latest ? JSON.stringify(npmMajor < 12 ? answer : [answer]) : "", stderr: "" };
       }
       if (args[1] === "config") return { status: 0, stdout: `${ignoreScripts}\n`, stderr: "" };
       installs.push(args.slice(1));
@@ -744,8 +743,9 @@ function npmComputer(t, {
 }
 
 test("a command from npm is updated by npm, with leave for its own install script only", async (t) => {
-  for (const platform of ["win32", ...(process.platform === "win32" ? [] : ["linux"])]) {
-    const pc = npmComputer(t, { version: "2.1.346", latest: "2.1.357", platform });
+  const platforms = ["win32", ...(process.platform === "win32" ? [] : ["linux"])];
+  for (const [platform, npmMajor] of platforms.flatMap((name) => [[name, 11], [name, 12]])) {
+    const pc = npmComputer(t, { version: "2.1.346", latest: "2.1.357", platform, npmMajor });
     assert.deepEqual(await pc.update(), [{ id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." }]);
     assert.deepEqual(pc.installs, [[
       "install", "--global", "--prefix", pc.prefix, "@anthropic-ai/claude-code@2.1.357",
