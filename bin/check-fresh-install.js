@@ -701,13 +701,15 @@ async function runFresh(options) {
     assert.ok([0, 2].includes(result.status), `exit ${result.status}: ${result.stderr || result.stdout}`);
     const events = JSON.parse(result.stdout);
     assert.deepEqual(events.filter((event) => event.status === "planned"), []);
-    // The saved Windows PATH comes from the registry, so a developer's own dsh is found here even though
-    // this temporary home has never opened DeepSeek Harness. That warning is correct; any other is not.
+    // Two warnings are correct here, any other is not. The saved Windows PATH comes from the registry, so a
+    // developer's own dsh is found even though this temporary home has never opened DeepSeek Harness. And Git
+    // is optional: the clean PATH of this check and the containers have none.
+    const correct = [["Open DeepSeek Harness once", "DeepSeek not opened yet"], ["Git was not found.", "no Git"]];
     const warnings = events.filter((event) => event.status === "warning");
-    const unexpected = warnings.filter((event) => !event.message.startsWith("Open DeepSeek Harness once"));
-    assert.deepEqual(unexpected, []);
+    const reasons = warnings.map((event) => correct.find(([start]) => event.message.startsWith(start))?.[1]);
+    assert.deepEqual(warnings.filter((_, index) => !reasons[index]), []);
     assert.equal(result.status, warnings.length ? 2 : 0);
-    return warnings.length ? "DeepSeek not opened yet" : "clean";
+    return reasons.join(", ") || "clean";
   });
 
   await check("running the launcher again changes nothing", () => {
