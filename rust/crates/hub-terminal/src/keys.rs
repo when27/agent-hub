@@ -292,25 +292,19 @@ mod tests {
     #[test]
     fn alt_lowered_keys_send_escape_first() {
         assert_eq!(
-            bytes(Key::A, Modifiers::ALT, false),
-            Some(b"\x1ba".to_vec())
-        );
-        assert_eq!(
-            bytes(Key::A, Modifiers::ALT | Modifiers::SHIFT, false),
-            Some(b"\x1bA".to_vec())
-        );
-        assert_eq!(
             bytes(Key::Backspace, Modifiers::ALT, false),
             Some(vec![0x1b, 0x7f])
         );
-        assert_eq!(
-            bytes(Key::OpenBracket, Modifiers::ALT, false),
-            Some(b"\x1b[".to_vec())
-        );
-        assert_eq!(
-            bytes(Key::Period, Modifiers::ALT, false),
-            Some(b"\x1b.".to_vec())
-        );
+        for (key, modifiers, sent) in [
+            (Key::A, Modifiers::ALT, b"\x1ba"),
+            (Key::A, Modifiers::ALT | Modifiers::SHIFT, b"\x1bA"),
+            (Key::OpenBracket, Modifiers::ALT, b"\x1b["),
+            (Key::Period, Modifiers::ALT, b"\x1b."),
+        ] {
+            // On a Mac these compose a character, which comes as text.
+            let expected = (!cfg!(target_os = "macos")).then(|| sent.to_vec());
+            assert_eq!(bytes(key, modifiers, false), expected, "{key:?}");
+        }
     }
 
     #[test]
