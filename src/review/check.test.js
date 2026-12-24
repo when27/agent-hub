@@ -122,6 +122,7 @@ test("the agent is asked once per prompt, with both calls, and again after a new
   assert.match(first.reason, /the audit step or the debloat step/);
   assert.match(first.reason, /audit with ask_codex .*"role":"auditor"/);
   assert.match(first.reason, /debloat with ask_deepseek .*"role":"debloater"/);
+  assert.match(first.reason, /If the user said to leave it out.* skip it .*audit with ask_codex/, "the way out comes before the calls");
   assert.deepEqual(await state.stop(), { review: { audit: "skipped", debloat: "skipped" } });
   assert.equal(await state.stop(), undefined, "settled");
 

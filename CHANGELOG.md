@@ -17,6 +17,8 @@ This version makes it quicker to tidy up the canvas in Harness Hub.
 ### Changed
 
 - When you've closed every card, the empty canvas tells you how to bring them back instead of "Waiting for a harness".
+- The [review check](docs/pipeline.md#review-check) asks more calmly. It now tells your agent first that it can skip the
+  review when you said so, and only then which calls to make. When it asks hasn't changed.
 
 ### Fixed
 

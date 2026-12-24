@@ -102,11 +102,11 @@ function reminder(preset, missing, projects) {
   const calls = missing.map(({ step, call }) => (step === "audit"
     ? `audit with ${call}, then fix its blocking and major findings and run the tests`
     : `debloat with ${call}, then apply what is worth it and test again`)).join("; ");
-  return `[agent-hub review check] The user's ${preset.label} preset asks for a review after code changes. This work changed ${changed}, ` +
-    `and the hub has not seen ${missing.map(({ step }) => `the ${step} step`).join(" or ")}${projects.length > 1 ? " for each of them" : ""}. Do it now: ${calls}. ` +
-    "Pass the project folder as cwd; the hub adds the diff. If such a call is still running, wait for it with wait_jobs. " +
-    "Leave it out when the user said to leave it out, the work is not finished yet, or the changes are not yours: " +
-    "then say in one line what you left out and why. You are asked only once.";
+  return `[agent-hub review check] The user's ${preset.label} preset includes a review after code changes. This work changed ${changed}, ` +
+    `and the hub has not seen ${missing.map(({ step }) => `the ${step} step`).join(" or ")}${projects.length > 1 ? " for each of them" : ""}. ` +
+    "If the user said to leave it out, the work is not finished yet, or the changes are not yours, skip it and say in one line what you left out and why. " +
+    `Otherwise, please finish the review before you stop: ${calls}. ` +
+    "Pass the project folder as cwd; the hub adds the diff. If such a call is still running, wait for it with wait_jobs. You are asked only once.";
 }
 
 /**
