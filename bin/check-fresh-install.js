@@ -512,11 +512,11 @@ async function runFresh(options) {
       join(home, ".claude", "settings.json"),
     ]) {
       assert.ok(managedHookCommand(path, "SessionStart"), "missing managed hook in " + path);
-      for (const event of ["UserPromptSubmit", "Stop"]) {
+      for (const event of ["UserPromptSubmit", "PostToolUse", "Stop"]) {
         const handler = managedHookHandler(path, event);
         assert.ok(handler, `missing managed ${event} hook in ${path}`);
         // Stop has to be able to send the agent back, and Claude Code delivers the text of a background hook one prompt late.
-        const isBackground = event === "UserPromptSubmit" && path.includes(".codex");
+        const isBackground = event !== "Stop" && path.includes(".codex");
         assert.equal(handler.async, isBackground ? true : undefined, `${event} hook: async in ${path}`);
         assert.equal(handler.timeout, 10, `${event} hook timeout in ${path}`);
       }
@@ -772,7 +772,7 @@ async function runFresh(options) {
       assert(!text.includes("--agent-hub-managed"), "managed hook remains in " + path);
       const parsed = JSON.parse(text);
       assert.equal(parsed["agent-hub-skills"], undefined);
-      for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+      for (const event of ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]) {
         assert.equal(parsed.hooks?.[event], undefined, `managed ${event} hook remains in ${path}`);
       }
     }

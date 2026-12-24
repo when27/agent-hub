@@ -356,7 +356,7 @@ test("stream hello and snapshots; feed v2 calls match chats; origin and transcri
     version: "9.9.9",
     platform: "win32",
     settings: {
-      open: "prompt", reopen: "new-chat", theme: "system", show: "task", canvasSources: "all",
+      open: "prompt", reopen: "new-chat", theme: "system", show: "task",
       closeWithHarnesses: true, alwaysOnTop: false, minimap: true,
       preset: null,
       presetWorker: null, presetReader: null, presetAuditor: null,
@@ -629,6 +629,46 @@ test("window bounds, clear, and show routes behave and broadcast", async (t) => 
   await snapshot.waitFor((line) => line.type === "hello");
   const ids = snapshot.lines.filter((line) => line.type === "change").map((line) => line.change.id);
   assert.deepEqual([...ids].sort(), ["grand", "parent", "running"]);
+});
+
+test("clear keeps finished calls named in keep with their parents, and refuses bad or oversized bodies", async (t) => {
+  const ctx = await withCookie(t);
+  const stream = openStream(t, ctx.port, ctx.viewToken);
+  await stream.waitFor((line) => line.type === "hello");
+  const origin = { harness: "claude", id: "s1", pid: 100 };
+  await feed(ctx, [
+    { id: "root", reset: true, info: { origin, started: 1 }, end: { status: "done", at: 2 } },
+    { id: "parent", reset: true, info: { origin, parent: "root", started: 3 }, end: { status: "done", at: 4 } },
+    { id: "pinned", reset: true, info: { origin, parent: "parent", started: 5 }, end: { status: "done", at: 6 } },
+    { id: "other", reset: true, info: { origin, started: 7 }, end: { status: "done", at: 8 } },
+  ]);
+
+  const clear = (body) => fetch(`${ctx.base}/clear`, { method: "POST", headers: pageHeaders(ctx), body });
+  for (const keep of ["pinned", [1], {}]) {
+    const response = await clear(JSON.stringify({ keep }));
+    assert.equal(response.status, 400, JSON.stringify(keep));
+  }
+  // SESSION_LIMIT is 64 KiB; the JSON wrapper around this string is already over it.
+  const oversized = await clear(JSON.stringify({ keep: ["x".repeat(64 * 1024)] }));
+  assert.equal(oversized.status, 413);
+
+  const before = openStream(t, ctx.port, ctx.viewToken);
+  await before.waitFor((line) => line.type === "synced");
+  assert.deepEqual(
+    before.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(),
+    ["other", "parent", "pinned", "root"],
+  );
+
+  const kept = await clear(JSON.stringify({ keep: ["pinned"] }));
+  assert.equal(kept.status, 200);
+  const dropped = await stream.waitFor((line) => line.type === "drop");
+  assert.deepEqual(dropped.ids, ["other"]);
+  const after = openStream(t, ctx.port, ctx.viewToken);
+  await after.waitFor((line) => line.type === "synced");
+  assert.deepEqual(
+    after.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(),
+    ["parent", "pinned", "root"],
+  );
 });
 
 test("numbered window writes skip one older than the newest applied; the page's unnumbered writes always apply", async (t) => {
@@ -1444,6 +1484,38 @@ test("POST /manager opens the manager for the page only and reports when it coul
     assert.equal(failed.status, 500);
     assert.deepEqual(await failed.json(), { ok: false, error: "Could not open the manager. Run agent-hub gui." });
   }
+});
+
+test("POST /client-update updates one known agent app at a time, for this page only", async (t) => {
+  const post = (ctx, body, headers = pageHeaders(ctx)) => fetch(`${ctx.base}/client-update`, {
+    method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const without = await withCookie(t);
+  assert.equal((await post(without, { id: "claude" })).status, 501);
+
+  const asked = [];
+  let answer = async () => ({ ok: true, message: "Claude Code is up to date." });
+  const ctx = await withCookie(t, { onClientUpdate: (id) => { asked.push(id); return answer(); } });
+  assert.equal((await post(ctx, { id: "claude" }, { Origin: ctx.base })).status, 403, "no cookie");
+  assert.equal((await post(ctx, { id: "claude" }, pageHeaders(ctx, { Origin: "http://evil.example" }))).status, 403);
+  assert.equal((await fetch(`${ctx.base}/client-update`, { headers: pageHeaders(ctx) })).status, 403);
+  for (const body of ["", "{", "null", {}, { id: 1 }, { id: "constructor" }, { id: "claude --force" }]) {
+    assert.equal((await post(ctx, body)).status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(asked, []);
+
+  assert.deepEqual(await (await post(ctx, { id: "claude" })).json(), { ok: true, message: "Claude Code is up to date." });
+  answer = async () => ({ ok: false, message: "npm failed." });
+  assert.deepEqual(await (await post(ctx, { id: "codex" })).json(), { ok: false, error: "npm failed." });
+
+  let finish;
+  answer = () => new Promise((resolve) => { finish = resolve; });
+  const running = post(ctx, { id: "codex" });
+  while (asked.length < 3) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await post(ctx, { id: "claude" })).status, 409);
+  finish({ ok: true, message: "Updated." });
+  assert.equal((await running).status, 200);
+  assert.deepEqual(asked, ["claude", "codex", "codex"]);
 });
 
 test("POST /restart needs cookie and origin, rejects concurrency, and reports 501/500/409/200", async (t) => {

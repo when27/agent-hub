@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -12,7 +12,7 @@ import { ALLOWED_MODELS } from "./gemini.js";
 import { HELPER_JOBS_LIMIT, helperJobsError, helperJobsGuide, readHelperJobsGuide } from "./helper-jobs.js";
 import { createHubServer } from "./hub-server.js";
 import { clearFileIndexes } from "./file-index.js";
-import { delegationGuide, helperSkillsNote, skillContext } from "./skill-context.js";
+import { delegationGuide, purposeGuide, helperSkillsNote, skillContext } from "./skill-context.js";
 import { hookOutput } from "./skill-hooks.js";
 
 const shipped = loadConfig(join(HUB_ROOT, "agents.config.json"));
@@ -52,18 +52,26 @@ function baseConfig(jobs) {
 
 function withEnv(env, fn) {
   const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  try {
-    return fn();
-  } finally {
+  const restore = () => {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  };
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
+  let result;
+  try {
+    result = fn();
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  if (result && typeof result.then === "function") return result.finally(restore);
+  restore();
+  return result;
 }
 
 function tempDir(t, prefix) {
@@ -414,6 +422,7 @@ test("main agents see the job guide in skillContext and hooks; helpers never see
   const expected = helperJobsGuide(config);
   const clean = {
     AGENT_HUB_CONFIG: configPath,
+    AGENT_HUB_STATE_DIR: base, // not this computer's own preset
     AGENT_HUB_CALLER: undefined,
     AGENT_HUB_DEPTH: undefined,
     AGENT_HUB_MODE: undefined,
@@ -421,7 +430,7 @@ test("main agents see the job guide in skillContext and hooks; helpers never see
   withEnv(clean, () => {
     for (const source of ["startup", "resume", "compact"]) {
       const text = skillContext(source, { config, findFiles: false });
-      assert.ok(text.includes(`${delegationGuide}\n\n${expected}`), `${source}: guide must follow delegationGuide`);
+      assert.ok(text.includes(`${delegationGuide}\n\n${purposeGuide}\n\n${expected}`), `${source}: guide must follow purposeGuide`);
       const hook = hookOutput({ hook_event_name: "SessionStart", source });
       assert.match(hook.hookSpecificOutput.additionalContext, /\[agent-hub helper jobs\]/, source);
     }
@@ -459,6 +468,7 @@ test("Antigravity hooks and DeepSeek context leave out their own jobs; Claude Co
   const state = join(base, "state");
   withEnv({
     AGENT_HUB_CONFIG: configPath,
+    AGENT_HUB_STATE_DIR: base,
     AGENT_HUB_CALLER: undefined,
     AGENT_HUB_DEPTH: undefined,
     AGENT_HUB_MODE: undefined,
@@ -496,10 +506,11 @@ test("full MCP instructions show the job guide directly after delegationGuide; r
   const config = loadConfig(join(HUB_ROOT, "agents.config.json"));
   const expected = helperJobsGuide(config);
   const full = await connectHub(t, {
-    requested: "full", depth: 0, cwd: root, stateBase: root, env: {}, config,
+    requested: "full", depth: 0, cwd: root, stateBase: root, env: { AGENT_HUB_STATE_DIR: root }, config,
   });
   const instructions = full.client.getInstructions();
-  assert.ok(instructions.includes(`${delegationGuide}\n\n${expected}`));
+  assert.ok(instructions.includes(`${delegationGuide}\n\n${purposeGuide}\n\n${expected}`));
+  assert.match(instructions, /A newer preset text in the chat wins\./);
   assert.ok(instructions.indexOf("[agent-hub helper jobs]") > instructions.indexOf(delegationGuide));
 
   const restricted = await connectHub(t, {
@@ -517,7 +528,7 @@ test("full MCP instructions leave out jobs for the caller in env.AGENT_HUB_CALLE
   const root = tempDir(t, "hub-helper-jobs-caller-mcp-");
   const config = loadConfig(join(HUB_ROOT, "agents.config.json"));
   const hub = await connectHub(t, {
-    requested: "full", depth: 0, cwd: root, stateBase: root, env: { AGENT_HUB_CALLER: "deepseek" }, config,
+    requested: "full", depth: 0, cwd: root, stateBase: root, env: { AGENT_HUB_STATE_DIR: root, AGENT_HUB_CALLER: "deepseek" }, config,
   });
   const instructions = hub.client.getInstructions();
   assert.match(instructions, /- find \(Find or explain code\): ask_gemini/);
@@ -525,6 +536,34 @@ test("full MCP instructions leave out jobs for the caller in env.AGENT_HUB_CALLE
   assert.doesNotMatch(instructions, /- implement \(Write or change code\)/);
   assert.doesNotMatch(instructions, /- small-edit \(A small, clearly described change\)/);
   assert.doesNotMatch(instructions, /ask_deepseek/);
+});
+
+test("Low and Medium replace the job list, so that only one reader and one worker are named", async (t) => {
+  const root = tempDir(t, "hub-helper-jobs-preset-");
+  const config = loadConfig(join(HUB_ROOT, "agents.config.json"));
+  const settingsFile = join(root, "local", "harness-hub.json");
+  mkdirSync(join(root, "local"));
+  const textsWith = async (preset) => {
+    writeFileSync(settingsFile, JSON.stringify({ preset, presetReader: { agent: "antigravity", model: "gemini-helium-medium" } }));
+    const hub = await connectHub(t, {
+      requested: "full", depth: 0, cwd: root, stateBase: root, env: { AGENT_HUB_STATE_DIR: root, AGENT_HUB_CALLER: "claude" }, config,
+    });
+    let hookText;
+    withEnv({ AGENT_HUB_STATE_DIR: root, AGENT_HUB_DEPTH: undefined, AGENT_HUB_MODE: undefined }, () => {
+      hookText = skillContext("startup", { config, findFiles: false, caller: "claude" });
+    });
+    return [hub.client.getInstructions(), hookText];
+  };
+  for (const preset of ["low", "medium"]) {
+    for (const text of await textsWith(preset)) {
+      assert.match(text, /call ask_antigravity \{"model":"gemini-helium-medium","read_only":true\}/, preset);
+      assert.doesNotMatch(text, /\[agent-hub helper jobs\]/, preset);
+      assert.doesNotMatch(text, /: ask_gemini/, preset);
+    }
+  }
+  for (const preset of ["high", null]) {
+    for (const text of await textsWith(preset)) assert.match(text, /\[agent-hub helper jobs\]/, String(preset));
+  }
 });
 
 test("model and readOnly validate against the routed agent and dynamic routes refuse job models", () => {
@@ -698,5 +737,42 @@ test("list_agents shows the job guide at the end and leaves out the caller, disa
     assert.doesNotMatch(text, /^- off \(Disabled agent\)/m);
     assert.ok(text.trimEnd().endsWith("- find (Find code): ask_gemini"), "job guide must be the last block");
     assert.match(text, /Missing CLI.*unavailable.*not on PATH/);
+  });
+});
+
+test("list_agents leaves out the helper jobs list under Low and Medium, and shows it for High and no preset", async (t) => {
+  const root = tempDir(t, "hub-helper-jobs-list-preset-");
+  const config = loadConfig(join(HUB_ROOT, "agents.config.json"));
+  const configPath = join(root, "agents.config.json");
+  const settingsFile = join(root, "local", "harness-hub.json");
+  mkdirSync(join(root, "local"));
+  writeFileSync(configPath, JSON.stringify(config));
+  await withEnv({
+    AGENT_HUB_CONFIG: configPath,
+    AGENT_HUB_STATE_DIR: root,
+    AGENT_HUB_CALLER: "claude",
+    AGENT_HUB_DEPTH: undefined,
+    AGENT_HUB_MODE: undefined,
+    AGENT_HUB_READ_ONLY: undefined,
+  }, async () => {
+    const hub = await connectHub(t, {
+      requested: "full", depth: 0, cwd: root, stateBase: root,
+      env: { AGENT_HUB_STATE_DIR: root, AGENT_HUB_CALLER: "claude" }, config,
+      registerAgentTools: undefined, // register the real tools so list_agents runs
+    });
+    for (const preset of ["low", "medium", "high", null]) {
+      writeFileSync(settingsFile, JSON.stringify({ preset, presetReader: { agent: "antigravity", model: "gemini-helium-medium" } }));
+      const result = await hub.client.callTool({ name: "list_agents", arguments: {} });
+      assert.equal(result.isError, undefined, String(preset));
+      const text = textOf(result);
+      if (preset) assert.match(text, /\[agent-hub operation preset\]/, preset);
+      if (preset === "low" || preset === "medium") {
+        assert.doesNotMatch(text, /\[agent-hub helper jobs\]/, preset);
+        assert.doesNotMatch(text, /: ask_gemini/, preset);
+      } else {
+        assert.match(text, /\[agent-hub helper jobs\]/, String(preset));
+        assert.match(text, /- find \(Find or explain code\): ask_gemini/, String(preset));
+      }
+    }
   });
 });

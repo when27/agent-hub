@@ -648,11 +648,13 @@ export function createSessions({
     return result;
   }
 
-  function clearFinished() {
+  /** Removes finished calls, except the ones in `keepIds` and those that a kept or running call belongs to. */
+  function clearFinished(keepIds = []) {
     const result = newResult();
+    const wanted = new Set(keepIds);
     const keep = new Set();
     for (const call of calls.values()) {
-      if (!call.running) continue;
+      if (!call.running && !wanted.has(call.id)) continue;
       keep.add(call.id);
       let parentId = call.parent;
       const seen = new Set();

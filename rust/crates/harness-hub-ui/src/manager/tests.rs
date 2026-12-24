@@ -196,9 +196,9 @@ fn launch_wait_polls_until_exit_or_deadline() {
 #[test]
 fn settings_file_accepts_valid_paths_and_rejects_bad_files() {
     let dir = TempDir::new("settings");
-    let node = dir.path().join("node.exe");
+    // Any program that exists will do. Windows sometimes refused to let the test write one of its own.
+    let node = std::env::current_exe().unwrap();
     let root = dir.path().join("hub");
-    fs::write(&node, "node").unwrap();
     fs::create_dir_all(&root).unwrap();
     let text = json!({
         "v": 1,

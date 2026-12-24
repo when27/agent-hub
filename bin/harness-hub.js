@@ -21,7 +21,7 @@ import { readSettings } from "../src/harness-hub/settings.js";
 import { harnessHubSettings, loadConfig } from "../src/config.js";
 import { appWindowProgram, openManager } from "../src/updater/app.js";
 import { createUpdateStarter } from "../src/updater/app-use.js";
-import { describeAutoUpdate } from "../src/updater/auto-update.js";
+import { describeAutoUpdate, updateClientNow } from "../src/updater/auto-update.js";
 import { managerHome } from "../src/updater/platform.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 import { activeServers } from "../src/updater/runtime.js";
@@ -821,6 +821,11 @@ try {
     checkUpdateOnLaunch: !testContext,
     onRestart: () => spawnReplacementWindow(),
     onUpdate: () => performUpdateAndRestart(),
+    onClientUpdate: testContext ? undefined : async (clientId) => {
+      const result = await updateClientNow(clientId);
+      hubWindow.setAgentApps(describeAutoUpdate(managerHome()));
+      return result;
+    },
     onManager: testContext ? undefined : () => openManager(),
   });
 } catch {

@@ -4,6 +4,8 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as layout from "../../src/harness-hub/page/layout.js";
+import * as cards from "../../src/harness-hub/page/cards.js";
+import * as menu from "../../src/harness-hub/page/menu.js";
 import * as model from "../../src/harness-hub/page/model.js";
 
 export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
@@ -123,80 +125,7 @@ export function layoutFixture() {
     count, wanted, expected: layout.splitRows(Array.from({ length: count }, (_, i) => i), wanted).map((row) => row.length),
   })));
 
-  const laneNodes = (count) => Array.from({ length: count }, (_, index) => ({
-    id: `process:p${String(index).padStart(2, "0")}`,
-    parentId: null,
-    running: false,
-  }));
-  const processLaneCases = [
-    { count: 64 },
-    { count: 64, x: 10, y: 20, maxWidth: layout.PROCESS_LANE_MAX_WIDTH },
-    { count: 64, maxWidth: 888 },
-    {
-      count: 5, x: 10, y: 20, maxWidth: 464,
-      placed: [["process:p02", { x: 900, y: 40 }]],
-      sizes: [
-        ["process:p00", { w: 300, h: 100 }], ["process:p01", { w: 100, h: 80 }],
-        ["process:p02", { w: 100, h: 160 }], ["process:p03", { w: 100, h: 80 }],
-        ["process:p04", { w: 100, h: 80 }],
-      ],
-    },
-    { count: 0, x: 5, y: 6, maxWidth: 100 },
-    { count: 0 },
-  ];
-  const processLanes = processLaneCases.map((item) => {
-    const nodes = laneNodes(item.count);
-    const placed = new Map(item.placed ?? []);
-    const sizes = new Map(item.sizes ?? []);
-    const options = {};
-    if (item.x !== undefined) options.x = item.x;
-    if (item.y !== undefined) options.y = item.y;
-    if (item.maxWidth !== undefined) options.maxWidth = item.maxWidth;
-    const out = layout.layoutProcessLane(nodes, { ...options, placed, sizes });
-    return {
-      nodes, placed: entries(placed), sizes: entries(sizes),
-      options: {
-        x: item.x ?? null, y: item.y ?? null, maxWidth: item.maxWidth ?? null,
-      },
-      expected: {
-        positions: entries(out.positions), rows: out.rows, rowCount: out.rowCount, bounds: out.bounds,
-      },
-    };
-  });
-  const sessionTree = {
-    key: "t0", rootId: "t0n0",
-    nodes: [
-      { id: "t0n0", parentId: null, running: false },
-      { id: "t0n1", parentId: "t0n0", running: true },
-      { id: "t0n2", parentId: "t0n0", running: false },
-    ],
-  };
-  const processLayouts = [undefined, { w: 888, h: 600 }, { w: 5000, h: 1400 }].map((view) => {
-    const nodes = laneNodes(9);
-    const placed = new Map([["process:p05", { x: 700, y: 40 }]]);
-    const sizes = new Map();
-    const anchors = new Map();
-    // One process beside its chat (placed by hand), several below it, one that runs two, and a link to nowhere.
-    nodes[0].links = ["t0n0"];
-    nodes[2].links = ["t0n2", "t0n1"];
-    nodes[5].links = ["t0n1"];
-    nodes[8].links = ["t0n0", "missing"];
-    const lane = { key: "lane:processes", state: "ready", refreshing: false, nodes };
-    const tree = { ...lane, lane: layout.PROCESS_LANE, rootId: null, message: "" };
-    const out = layout.computeLayout(
-      [sessionTree, tree], placed, sizes, anchors,
-      { view },
-    );
-    return {
-      tree: sessionTree, lane, view: view ?? null,
-      placed: entries(placed), sizes: entries(sizes), anchors: entries(anchors),
-      expected: {
-        positions: entries(out.positions), edges: out.edges, bounds: out.bounds,
-        anchors: entries(out.anchors), lanes: out.lanes, sessionBounds: out.sessionBounds,
-      },
-    };
-  });
-  return { layouts, guides, views, covers, rows, processLanes, processLayouts };
+  return { layouts, guides, views, covers, rows };
 }
 
 const withoutRefs = ({ session, call, ...node }) => node;
@@ -215,10 +144,10 @@ function snapshot(state) {
     trees: { task: trees("task"), active: trees("active"), all: trees("all") },
     canvas: model.getCanvasTrees(state, "all").map((tree) => ({
       key: tree.key,
-      nodes: tree.nodes.map((node) => ({
-        id: node.id, doing: node.doing, program: node.program ?? "", links: node.links ?? [], linkText: node.linkText ?? "",
-      })),
+      nodes: tree.nodes.map(({ id, title, doing, ownFolder, runsIn }) => ({ id, title, doing, ownFolder, runsIn })),
     })),
+    otherPrograms: model.otherPrograms(state),
+    otherProgramsMessage: model.otherProgramsMessage(state.processesState, model.otherPrograms(state).length),
     chats: model.listChats(state),
     stats: model.collectCanvasStats(model.getVisibleTrees(state, "all")),
     items: [...state.calls.values()].map((call) => ({
@@ -238,6 +167,31 @@ const session = (key, extra = {}) => ({
 });
 const change = (id, rest) => ({ type: "change", change: { id, ...rest } });
 const info = (extra = {}) => ({ caller: "claude", agent: "deepseek", title: "Job", folder: "/a/b/c", readOnly: false, started: 6000, session: "claude:s1", ...extra });
+
+/** Mixes of open, closed and forgotten chats, running and finished helpers, and programs that may run any of them. */
+function randomPrograms(count) {
+  const random = seededRandom(20261223);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const some = (list) => list.filter(() => random() < 0.35);
+  return Object.fromEntries(Array.from({ length: count }, (_, round) => {
+    const chats = ["claude:a", "claude:b", "codex:c", "codex:d"];
+    const helpers = ["h1", "h2", "h3"];
+    const known = chats.filter(() => random() < 0.8);
+    const programs = Array.from({ length: Math.floor(random() * 6) }, (__, index) => ({
+      id: `p${index}`, pid: random() < 0.2 ? null : 100 - index, harness: pick(["claude", "codex", "cursor", "unknown"]), name: pick(["", "Cursor", "Ollama"]),
+      source: pick(["mcp", "mcp", "foreign", "unknown"]), status: pick(["working", "idle", "unknown"]), description: "", chats: some([...chats, "gone:1"]), calls: some([...helpers, "gone"]),
+    }));
+    return [`programs ${round}`, [
+      hello(),
+      ...known.map((key, index) => session(key, { startedAt: index, status: pick(["working", "idle", "closed", "closed"]), prompt: pick(["Fix it", null]) })),
+      ...helpers.filter(() => random() < 0.8).map((id) => change(id, {
+        info: info({ session: pick([...chats, undefined]), folder: pick(["/a/b/c", "C:/work/repo/agent-hub", ""]) }),
+        ...(random() < 0.5 ? { end: { status: "done", at: 7000 } } : {}),
+      })),
+      { type: "processes", state: pick(["ready", "ready", "ready", "loading"]), processes: programs },
+    ]];
+  }));
+}
 
 /** Streams of messages. The snapshot after the last one must match. */
 const STREAMS = {
@@ -305,6 +259,7 @@ const STREAMS = {
       ],
     },
   ],
+  ...randomPrograms(16),
   processes: [
     hello(),
     {
@@ -389,79 +344,13 @@ export function modelFixture() {
       .map((run) => ({ run, expected: model.pipelineRunKey(run) }));
     const elapsed = [[0, null], [1000, 1000], [1000, 60_999], [1000, 61_000], [1000, 3_661_000], [1000, 90_061_000], [FIXED_NOW - 5000, null], [5000, 1000]]
       .map(([start, end]) => ({ start, end, expected: model.formatElapsed(start, end, FIXED_NOW) }));
-    const canvasSourceValues = ["all", "mcp", "foreign", "unknown", "mcp+foreign", "mcp+unknown", "foreign+unknown"];
-    const nextCanvasSources = canvasSourceValues.flatMap((current) =>
-      ["all", "mcp", "foreign", "unknown"].flatMap((source) =>
-        [false, true].map((add) => ({
-          current,
-          source,
-          add,
-          expected: model.nextCanvasSources(current, source, add),
-        }))
-      )
-    );
-    const processNode = (id, source) => ({ id: `process:${id}`, kind: "process", parentId: null, source });
-    const laneTree = (state, nodes) => ({
-      key: "lane:processes",
-      lane: "processes",
-      rootId: null,
-      state,
-      refreshing: state === "loading",
-      message: state === "loading"
-        ? "Looking for AI processes…"
-        : state === "unavailable"
-          ? "AI process detection is unavailable right now."
-          : state === "empty"
-            ? "No AI processes detected."
-            : "",
-      nodes,
-    });
-    const sessionTree = {
-      key: "claude:s1",
-      rootId: "session:claude:s1",
-      nodes: [
-        { id: "session:claude:s1", parentId: null, source: null },
-        { id: "call:c1", parentId: "session:claude:s1", source: null },
-      ],
-    };
-    const mixedTrees = [
-      sessionTree,
-      laneTree("ready", [
-        processNode("mcp:1", "mcp"),
-        processNode("foreign:2", "foreign"),
-        processNode("unknown:3", "unknown"),
-      ]),
-    ];
-    const readyOnlyMcp = [laneTree("ready", [processNode("mcp:1", "mcp")])];
-    const loadingOnlyMcp = [laneTree("loading", [processNode("mcp:1", "mcp")])];
-    const filterCases = [
-      ...canvasSourceValues.map((value) => ({ name: `mixed ${value}`, value, trees: mixedTrees })),
-      { name: "ready foreign empty", value: "foreign", trees: readyOnlyMcp },
-      { name: "ready foreign+unknown empty", value: "foreign+unknown", trees: readyOnlyMcp },
-      { name: "loading filtered empty", value: "foreign", trees: loadingOnlyMcp },
-      { name: "loading without nodes", value: "foreign", trees: [laneTree("loading", [])] },
-      { name: "unavailable keeps state", value: "foreign", trees: [laneTree("unavailable", [])] },
-      { name: "empty keeps state", value: "foreign", trees: [laneTree("empty", [])] },
-    ];
-    const normalizeTree = (tree) => ({
-      key: tree?.key ?? "",
-      rootId: tree?.rootId ?? null,
-      lane: tree?.lane ?? null,
-      state: tree?.state ?? null,
-      message: tree?.message ?? "",
-      filtered: tree?.filtered === true,
-      refreshing: tree?.refreshing === true,
-      nodes: (Array.isArray(tree?.nodes) ? tree.nodes : []).map((node) => ({
-        id: node.id,
-        source: node.source ?? null,
-      })),
-    });
-    const filterTrees = filterCases.map(({ name, value, trees }) => ({
-      name,
-      value,
-      trees,
-      expected: model.filterTreesBySource(trees, value).map(normalizeTree),
-    }));
+    const chatTitles = [
+      null, "", "  \n\t ", "Fix the login", "  \r\n Fix\tthe   login \nand more", "One\u2028two", "One\u2029two", "a".repeat(80), "a".repeat(81), `${"a".repeat(78)} bc`,
+      "🙂".repeat(80), "🙂".repeat(81), "x ".repeat(300), `x${" ".repeat(500)}y`, "\u0007bell \u009b[31mred", "\u0000", "\u0000\nnext line", "\ufeffmark\ufeffinside", "\u0085next\u0085line",
+      "\u00a0wide\u3000space\u00a0", "e\u0301".repeat(60), "«work» → done…",
+    ].flatMap((prompt) => [["C:\\work\\web-shop", "claude"], ["", "codex"], ["", "other"]].map(([folder, harness]) => ({
+      prompt, folder, harness, expected: model.chatTitle({ prompt, folder, harness }),
+    })));
     return {
       now: FIXED_NOW,
       streams,
@@ -473,15 +362,168 @@ export function modelFixture() {
       stages,
       runKeys,
       elapsed,
-      filterTrees,
-      nextCanvasSources,
+      chatTitles,
     };
   } finally {
     Date.now = realNow;
   }
 }
 
-export const FIXTURES = { "layout.json": layoutFixture, "model.json": modelFixture };
+export function cardsFixture() {
+  const byString = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const marksState = (marks) => ({
+    pinned: [...marks.pinned].sort(byString),
+    colors: [...marks.colors.entries()].sort((a, b) => byString(a[0], b[0])),
+    closed: [...marks.closed.entries()].sort((a, b) => byString(a[0], b[0])),
+  });
+  const marksFrom = (spec) => {
+    const marks = cards.createCardMarks();
+    for (const id of spec.pinned ?? []) marks.pinned.add(id);
+    for (const [id, value] of spec.colors ?? []) marks.colors.set(id, value);
+    for (const [id, value] of spec.closed ?? []) marks.closed.set(id, value);
+    return marks;
+  };
+  const sessionNode = (id, harness = "claude", turn = 1) => ({
+    id: `session:${id}`, kind: "session", parentId: null, session: { harness, turn },
+  });
+  const callNode = (id, parentId, agent = "deepseek") => ({
+    id: `call:${id}`, kind: "call", parentId, call: { info: { agent } },
+  });
+  const hideTree = (key, ...nodes) => ({ key, rootId: nodes[0]?.id ?? null, nodes });
+  const normalizeTree = (tree) => ({
+    key: tree.key ?? "",
+    rootId: tree.rootId ?? null,
+    nodes: tree.nodes.map((node) => ({ id: node.id, parentId: node.parentId ?? null })),
+  });
+  const closedTreeA = hideTree(
+    "a",
+    sessionNode("a"),
+    callNode("deep", "call:under"),
+    callNode("under", "call:top"),
+    callNode("top", "session:a"),
+    callNode("other", "session:a"),
+  );
+  const closedTreeB = hideTree("b", sessionNode("b"), callNode("x", "session:b"));
+  const loopTree = hideTree(
+    "a",
+    sessionNode("a"),
+    callNode("x", "call:y"),
+    callNode("y", "call:x"),
+  );
+  const hideSpecs = [
+    { name: "no closed cards", trees: [closedTreeA, closedTreeB], closed: [] },
+    { name: "closed helper hides what is below it", trees: [closedTreeA, closedTreeB], closed: [["call:top", 0]] },
+    { name: "closing both removes the chat tree whole", trees: [closedTreeA, closedTreeB], closed: [["call:top", 0], ["session:b", 1]] },
+    { name: "parent loops end", trees: [loopTree], closed: [["call:gone", 0]] },
+  ];
+  const hideClosedCards = hideSpecs.map(({ name, trees, closed }) => {
+    const input = trees.map(normalizeTree);
+    const expected = cards.hideClosedCards(input, new Map(closed)).map(normalizeTree);
+    return { name, trees: input, closed, expected };
+  });
+
+  const refreshSpecs = [
+    {
+      name: "missing marks go but a chat stays closed without a new prompt",
+      marks: {
+        pinned: ["call:gone"],
+        colors: [["call:gone", "blue"], ["session:a", "pink"]],
+        closed: [["session:a", 1]],
+      },
+      nodes: [sessionNode("a", "claude", 1)],
+    },
+    {
+      name: "new prompt returns the chat",
+      marks: { closed: [["session:a", 1]] },
+      nodes: [sessionNode("a", "claude", 2)],
+    },
+    {
+      name: "closed helper stays closed while it exists",
+      marks: { closed: [["call:x", 0]] },
+      nodes: [sessionNode("a"), callNode("x", "session:a")],
+    },
+    {
+      name: "missing closed chat marks go",
+      marks: {
+        pinned: ["session:gone"],
+        colors: [["session:gone", "green"]],
+        closed: [["session:gone", 2]],
+      },
+      nodes: [sessionNode("a")],
+    },
+    {
+      name: "no marks stays empty",
+      marks: {},
+      nodes: [sessionNode("a")],
+    },
+  ];
+  const refreshCardMarks = refreshSpecs.map(({ name, marks, nodes }) => {
+    const live = marksFrom(marks);
+    cards.refreshCardMarks(live, nodes);
+    return {
+      name,
+      marks,
+      nodes,
+      expected: marksState(live),
+    };
+  });
+
+  const menuOptions = (options = {}) => ({
+    color: options.color ?? null,
+    isPinned: options.isPinned === true,
+    isMoved: options.isMoved === true,
+    isCollapsed: options.isCollapsed === true,
+    hasChildren: options.hasChildren === true,
+  });
+  const menuNode = (node, options) => {
+    const merged = menuOptions(options);
+    return {
+      node,
+      options: merged,
+      expected: menu.nodeMenu(node, merged),
+    };
+  };
+  const nodeMenu = [
+    menuNode(sessionNode("a"), {}),
+    menuNode({ ...sessionNode("a"), folderFull: "/repo" }, { hasChildren: true, isMoved: true }),
+    menuNode(sessionNode("a"), { isMoved: true, isPinned: true }),
+    menuNode(sessionNode("a"), { color: "blue" }),
+    menuNode(sessionNode("a"), { isCollapsed: true, hasChildren: true }),
+    menuNode(callNode("x", "session:a", "antigravity"), {}),
+    menuNode({ ...callNode("x", "session:a", "deepseek"), folderFull: "C:\\work\\repo" }, {}),
+    menuNode(callNode("x", "session:a", "glm"), {}),
+    menuNode({ ...sessionNode("a"), runsIn: { pid: 5204 } }, {}),
+    menuNode({ ...sessionNode("a"), runsIn: { pid: null } }, {}),
+    menuNode({ ...callNode("x", "session:a"), runsIn: { pid: 7 } }, { isMoved: true }),
+    ...["codex", "gemini", "", "constructor"].map((harness) => menuNode(sessionNode("a", harness), {})),
+    ...["glm", "constructor", ""].map((agent) => menuNode(callNode("x", "session:a", agent), {})),
+  ];
+  const programMenu = [{ harness: "codex", pid: 42 }, { harness: "codex", pid: null }, { harness: "cursor", pid: 7 }, { harness: "constructor", pid: null }]
+    .map((program) => ({ program, expected: menu.programMenu(program) }));
+  const canvasMenu = [
+    { closedCount: 0 },
+    { closedCount: 1 },
+    { closedCount: 3 },
+  ].map((options) => ({
+    options,
+    expected: menu.canvasMenu(options),
+  }));
+
+  return {
+    colors: cards.CARD_COLORS,
+    hideClosedCards,
+    refreshCardMarks,
+    nodeMenu,
+    programMenu,
+    canvasMenu,
+  };
+}
+
+export const FIXTURES = {
+  "layout.json": layoutFixture,
+  "model.json": modelFixture,
+  "cards.json": cardsFixture,
+};
 export const toText = (value) => JSON.stringify(value) + "\n";
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

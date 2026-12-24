@@ -2,11 +2,11 @@
 
 use super::logic;
 use super::style;
-use crate::state::{Call, Item, Node, NodeKind, NodeStatus, build_process_node, process_link_ids};
+use crate::state::{Call, HubState, Item, Node, NodeKind, NodeStatus, process_link_ids};
 use crate::theme::Palette;
 use eframe::egui;
 use eframe::egui::{Color32, CornerRadius, Layout, Margin, RichText, ScrollArea, Stroke};
-use hub_protocol::{EndStatus, ItemKind};
+use hub_protocol::{EndStatus, ItemKind, ProcessRecord, ProcessStatus};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -112,6 +112,23 @@ impl NavEntry {
         }
     }
 
+    fn from_process(process: &ProcessRecord) -> Self {
+        Self {
+            id: crate::state::process_node_id(&process.id),
+            title: crate::state::process_display_name(process),
+            role: "process",
+            detail: crate::state::process_pid_label(process.pid),
+            status_text: crate::state::process_status_label(process.status).to_owned(),
+            status: match process.status {
+                ProcessStatus::Working => NodeStatus::Working,
+                ProcessStatus::Idle => NodeStatus::Idle,
+                ProcessStatus::Unknown => NodeStatus::Unknown,
+            },
+            running: process.status == ProcessStatus::Working,
+            order: 0.0,
+        }
+    }
+
     fn matches_node(&self, node: &Node) -> bool {
         self.id == node.id
             && self.title == node.title
@@ -128,7 +145,6 @@ fn nav_detail(node: &Node) -> &str {
     match node.kind {
         NodeKind::Call => &node.model,
         NodeKind::Session => &node.folder,
-        NodeKind::Process => &node.subtitle,
     }
 }
 
@@ -153,7 +169,7 @@ fn linked_entries(
         .processes
         .iter()
         .filter(runs)
-        .map(|process| NavEntry::from_node(&build_process_node(process, false)))
+        .map(NavEntry::from_process)
         .collect()
 }
 
@@ -165,7 +181,7 @@ struct Navigation {
     next: Option<String>,
     /// All helper calls of the selected chat, ordered like `getSessionHelpers`.
     helpers: Vec<NavEntry>,
-    /// The other end of the lines between chats or helpers and their processes.
+    /// The program that runs a chat or helper, or what a program runs.
     linked: Vec<NavEntry>,
 }
 
@@ -253,12 +269,6 @@ impl Navigation {
                     .map(|call_id| call_sibling_links(state, call_id))
                     .unwrap_or((None, None));
                 self.parent.as_deref() == parent && self.prev == prev && self.next == next
-            }
-            NodeKind::Process => {
-                self.helpers.is_empty()
-                    && self.parent.is_none()
-                    && self.prev.is_none()
-                    && self.next.is_none()
             }
         }
     }
@@ -455,8 +465,8 @@ fn contents(
             action.close = header(
                 ui,
                 palette,
-                "architect",
-                "The Architect",
+                crate::state::role_label("architect"),
+                &node.title,
                 palette.role_architect,
             );
             ui.separator();
@@ -543,7 +553,7 @@ fn contents(
             action.close = header(
                 ui,
                 palette,
-                crate::state::role_label(crate::state::PROCESS_ROLE),
+                crate::state::role_label("process"),
                 &title,
                 palette.role_process,
             );
@@ -587,7 +597,7 @@ fn toolbar(
         None => (None, None, None),
     };
     let copy_label = state.copy_label("copy_md", "Copy MD", now_ms);
-    let is_process =
+    let is_program =
         matches!(target, InspectorTarget::Process { .. }) || target.id().starts_with("process:");
     egui::Frame::new()
         .fill(palette.surface_subtle)
@@ -630,23 +640,13 @@ fn toolbar(
                 ) {
                     action.select = next.clone();
                 }
-                if toolbar_button(ui, "Locate", true, "Center on node") {
+                if toolbar_button(ui, "Locate", !is_program, "Center on node") {
                     action.locate = true;
                 }
-                if toolbar_button(ui, "Reset pos", true, "Reset node position") {
+                if toolbar_button(ui, "Reset pos", !is_program, "Reset node position") {
                     action.reset_position = true;
                 }
-                if toolbar_button(
-                    ui,
-                    &copy_label,
-                    !is_process,
-                    if is_process {
-                        "Processes are read-only"
-                    } else {
-                        "Copy Markdown summary"
-                    },
-                ) && !is_process
-                {
+                if toolbar_button(ui, &copy_label, !is_program, "Copy Markdown summary") {
                     let markdown = build_markdown(target, &state.navigation, now_ms);
                     state.copy_text(ui, "copy_md", &markdown, now_ms);
                 }
@@ -766,7 +766,7 @@ fn chat_contents(
     programs: &[NavEntry],
     action: &mut InspectorAction,
 ) {
-    meta_row(ui, palette, "Harness", dash(&node.subtitle));
+    meta_row(ui, palette, "Harness", dash(&node.app_title));
     meta_row(ui, palette, "Model", dash(&node.model));
     meta_row(ui, palette, "Effort", dash(&node.effort));
     let folder = if !node.folder_full.is_empty() {
@@ -824,7 +824,7 @@ fn links(ui: &mut egui::Ui, palette: &Palette, entries: &[NavEntry], action: &mu
     }
 }
 
-/// Compact read-only details for an AI process card: no prompt, steps, or call controls.
+/// Compact read-only details for an AI program: no prompt, steps, or call controls.
 fn process_contents(ui: &mut egui::Ui, palette: &Palette, process: &hub_protocol::ProcessRecord) {
     meta_row(
         ui,
@@ -1479,6 +1479,24 @@ fn build_markdown(target: &InspectorTarget<'_>, navigation: &Navigation, now_ms:
     }
 }
 
+/// A chat or helper as Markdown, or "" when it is gone: `nodeMarkdown` in `page/inspector.js`.
+pub(super) fn node_markdown(state: &HubState, node_id: &str, now_ms: f64) -> String {
+    if let Some(call_id) = node_id.strip_prefix("call:") {
+        return state
+            .call(call_id)
+            .map(|call| build_call_markdown(call, now_ms))
+            .unwrap_or_default();
+    }
+    if node_id.starts_with("session:") {
+        let trees = state.visible_trees(hub_protocol::ShowMode::All, now_ms);
+        let navigation = Navigation::from_trees(state, &trees, node_id);
+        if let Some((_, node)) = find_selected(&trees, node_id) {
+            return build_session_markdown(node, &navigation.helpers);
+        }
+    }
+    String::new()
+}
+
 fn build_call_markdown(call: &Call, now_ms: f64) -> String {
     let mut lines = Vec::new();
     lines.push(format!("# {}", logic::format_call_title(call)));
@@ -1544,10 +1562,10 @@ fn build_call_markdown(call: &Call, now_ms: f64) -> String {
 }
 
 fn build_session_markdown(node: &Node, helpers: &[NavEntry]) -> String {
-    let harness = if node.subtitle.is_empty() {
+    let harness = if node.app_title.is_empty() {
         "Unknown harness"
     } else {
-        node.subtitle.as_str()
+        node.app_title.as_str()
     };
     let model = if node.model.is_empty() {
         "—"
@@ -1573,7 +1591,7 @@ fn build_session_markdown(node: &Node, helpers: &[NavEntry]) -> String {
     };
     let tasks = node.steps.max(0.0).trunc() as i64;
     let mut lines = vec![
-        "# The Architect".to_owned(),
+        format!("# {}", node.title),
         String::new(),
         format!("- Harness: {harness}"),
         format!("- Model: {model}"),

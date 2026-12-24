@@ -6,12 +6,12 @@ use super::style;
 use super::terminal::{self, TerminalView};
 use super::toolbar::{self, ToolbarView};
 use crate::client::{ClientCommand, ClientEvent, Request, WindowBounds};
-use crate::state::{Call, Item, SyncedState};
+use crate::state::{Call, Chat, Item, OtherProgram, SyncedState};
 use eframe::egui;
 use hub_protocol::{
-    CallChange, CanvasSources, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState,
-    ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord, SessionStatus,
-    ShowMode, StreamMessage, UpdateStatus,
+    CallChange, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState, ProcessRecord,
+    ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord, SessionStatus, ShowMode,
+    StreamMessage, UpdateStatus,
 };
 use hub_terminal::TerminalColors;
 use std::io::Cursor;
@@ -206,11 +206,11 @@ fn a_fresh_picture_drops_answered_choices_but_keeps_pending_ones() {
     let mut tracker = SettingsTracker::default();
     let (confirmed, _) = tracker.choose("show", serde_json::json!("all"));
     assert_eq!(tracker.on_saved(confirmed, None), Some("show"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 
     let (pending, _) = tracker.choose("show", serde_json::json!("active"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Active);
 
     // The report of this choice was lost with the connection and another window chose something
@@ -225,7 +225,7 @@ fn a_fresh_picture_drops_answered_choices_but_keeps_pending_ones() {
 fn a_choice_made_after_a_reconnect_waits_for_its_own_report() {
     let mut tracker = SettingsTracker::default();
     let (first, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
+    tracker.on_synced(ShowMode::Task, None);
     let (second, _) = tracker.choose("show", serde_json::json!("active"));
     assert_eq!(tracker.on_saved(first, None), None);
     assert_eq!(tracker.on_saved(second, None), Some("show"));
@@ -328,7 +328,7 @@ fn delayed_settings_broadcast_after_reconnect_does_not_flash_the_show() {
 fn failed_save_reverts_show_immediately_after_a_reconnect() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
     assert_eq!(
         tracker
@@ -345,13 +345,13 @@ fn synced_without_a_pending_save_clears_stale_unconfirmed_overlays() {
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
     assert_eq!(tracker.on_saved(id, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::Task);
 
     // A save answered right after a reconnect without a matching snapshot stays optimistic until
     // the next idle settings report settles it, then yields so it cannot stick forever.
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, None);
+    tracker.on_synced(ShowMode::Task, None);
     assert_eq!(tracker.on_saved(id, None), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
     tracker.reconcile("show", serde_json::json!("active"), None);
@@ -362,7 +362,7 @@ fn synced_without_a_pending_save_clears_stale_unconfirmed_overlays() {
 fn delayed_older_broadcast_does_not_flash_the_optimistic_show_after_reconnect() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, Some(3));
+    tracker.on_synced(ShowMode::Task, Some(3));
     assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
 
@@ -378,7 +378,7 @@ fn delayed_older_broadcast_does_not_flash_the_optimistic_show_after_reconnect() 
 fn newer_broadcast_after_acknowledged_save_yields_to_an_external_edit() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, Some(3));
+    tracker.on_synced(ShowMode::Task, Some(3));
     assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::All);
 
@@ -391,7 +391,7 @@ fn newer_broadcast_after_acknowledged_save_yields_to_an_external_edit() {
 fn matching_broadcast_at_the_acknowledged_revision_confirms_and_yields() {
     let mut tracker = SettingsTracker::default();
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
-    tracker.on_synced(ShowMode::Task, CanvasSources::ALL, Some(3));
+    tracker.on_synced(ShowMode::Task, Some(3));
     assert_eq!(tracker.on_saved(id, Some(5)), Some("show"));
     assert_eq!(tracker.show(ShowMode::Task), ShowMode::All);
 
@@ -407,7 +407,7 @@ fn ack_arriving_after_newer_synced_snapshot_yields_to_newer_revision() {
     let (id, _) = tracker.choose("show", serde_json::json!("all"));
     // Another client saved "active" at revision 6 and the reconnect snapshot reports it before
     // our HTTP acknowledgement for revision 5 arrives.
-    tracker.on_synced(ShowMode::Active, CanvasSources::ALL, Some(6));
+    tracker.on_synced(ShowMode::Active, Some(6));
     assert_eq!(tracker.show(ShowMode::Active), ShowMode::All);
 
     // Once our ack for revision 5 arrives, the tracker already holds authoritative revision 6,
@@ -1590,11 +1590,55 @@ fn headless_sidebar_lists_chats_and_footer() {
     assert_has(&texts, "1 helpers running");
 }
 
-fn sidebar_process_texts(processes: &[ProcessRecord], state: ProcessState) -> Vec<String> {
+fn other_program(
+    id: &str,
+    name: &str,
+    pid: Option<u64>,
+    source: ProcessSource,
+    note: &'static str,
+    hint: &str,
+) -> OtherProgram {
+    OtherProgram {
+        id: format!("process:{id}"),
+        name: name.to_owned(),
+        harness: "claude".to_owned(),
+        pid,
+        source,
+        note,
+        hint: hint.to_owned(),
+    }
+}
+
+fn sidebar_program_frame(
+    ui_ctx: &egui::Context,
+    frame: &mut u32,
+    mode: sidebar::Mode,
+    chats: &[Chat],
+    programs: &[OtherProgram],
+    processes_state: ProcessState,
+    active_program: Option<&str>,
+    height: f32,
+    events: Vec<egui::Event>,
+) -> (sidebar::SidebarAction, Vec<(String, egui::Rect)>) {
     let palette = light_palette();
-    render(900.0, 1600.0, |ui| {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, height),
+        )),
+        time: Some(f64::from(*frame) * 0.1),
+        events,
+        ..Default::default()
+    };
+    *frame += 1;
+    let mut action = sidebar::SidebarAction::default();
+    let output = ui_ctx.run_ui(input, |ui| {
         egui::Panel::left("sidebar")
-            .exact_size(sidebar::SIDEBAR_WIDTH)
+            .exact_size(if mode == sidebar::Mode::Icons {
+                54.0
+            } else {
+                sidebar::SIDEBAR_WIDTH
+            })
             .resizable(false)
             .frame(
                 egui::Frame::new()
@@ -1602,20 +1646,32 @@ fn sidebar_process_texts(processes: &[ProcessRecord], state: ProcessState) -> Ve
                     .inner_margin(egui::Margin::symmetric(8, 8)),
             )
             .show(ui, |ui| {
-                let _ = sidebar::show(
+                action = sidebar::show(
                     ui,
                     palette,
-                    &[],
+                    chats,
                     "0.6.0",
                     0,
                     sidebar::Navigation {
-                        processes,
-                        processes_state: state,
+                        mode,
+                        programs,
+                        processes_state,
+                        active_program,
                         ..Default::default()
                     },
                 );
             });
-    })
+    });
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_text_positions(&clipped.shape, &mut positions);
+    }
+    output.drop_without_applying_deltas();
+    (action, positions)
+}
+
+fn sidebar_texts(positions: &[(String, egui::Rect)]) -> Vec<String> {
+    positions.iter().map(|(text, _)| text.clone()).collect()
 }
 
 fn sidebar_process(
@@ -1642,62 +1698,38 @@ fn sidebar_process(
 }
 
 #[test]
-fn sidebar_footer_sits_below_the_ai_processes_block_on_the_first_frame() {
-    let processes = [
-        sidebar_process(
+fn sidebar_footer_sits_below_the_other_programs_list() {
+    let programs = [
+        other_program(
             "mcp:1",
-            Some(1),
-            "claude",
             "Claude Code",
+            Some(1),
             ProcessSource::Mcp,
-            ProcessStatus::Working,
-            "x",
+            "",
+            "MCP native · PID 1",
         ),
-        sidebar_process(
+        other_program(
             "foreign:2",
+            "OpenAI Codex",
             Some(2),
-            "codex",
-            "Codex",
             ProcessSource::Foreign,
-            ProcessStatus::Idle,
-            "x",
+            "",
+            "Foreign AI · PID 2",
         ),
     ];
-    let palette = light_palette();
-    let ctx = egui::Context::default();
-    style::init(&ctx);
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(900.0, 600.0),
-        )),
-        time: Some(0.0),
-        ..Default::default()
-    };
-    let output = ctx.run_ui(input, |ui| {
-        egui::Panel::left("sidebar")
-            .exact_size(sidebar::SIDEBAR_WIDTH)
-            .resizable(false)
-            .show(ui, |ui| {
-                let _ = sidebar::show(
-                    ui,
-                    palette,
-                    &[],
-                    "0.7.1",
-                    0,
-                    sidebar::Navigation {
-                        processes: &processes,
-                        processes_state: ProcessState::Ready,
-                        ..Default::default()
-                    },
-                );
-            });
-    });
-    let mut positions = Vec::new();
-    for clipped in &output.shapes {
-        collect_text_positions(&clipped.shape, &mut positions);
-    }
-    output.drop_without_applying_deltas();
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
     let rect_of = |needle: &str| {
         positions
             .iter()
@@ -1705,12 +1737,13 @@ fn sidebar_footer_sits_below_the_ai_processes_block_on_the_first_frame() {
             .map(|(_, rect)| *rect)
             .unwrap_or_else(|| panic!("{needle:?} drawn: {positions:?}"))
     };
-    let unknown = rect_of("Unknown");
-    let button = rect_of("Show on canvas");
+    let last_row = rect_of("OpenAI Codex");
     let helpers = rect_of("helpers running");
-    let version = rect_of("v0.7.1");
-    assert!(unknown.bottom() <= button.top(), "{unknown:?} {button:?}");
-    assert!(button.bottom() <= helpers.top(), "{button:?} {helpers:?}");
+    let version = rect_of("v0.6.0");
+    assert!(
+        last_row.bottom() <= helpers.top(),
+        "{last_row:?} {helpers:?}"
+    );
     assert!(helpers.bottom() <= version.top(), "{helpers:?} {version:?}");
     assert!(
         version.bottom() <= 600.0,
@@ -1719,253 +1752,460 @@ fn sidebar_footer_sits_below_the_ai_processes_block_on_the_first_frame() {
 }
 
 #[test]
-fn headless_sidebar_shows_compact_ai_process_summary_instead_of_rows() {
-    let processes = vec![
-        sidebar_process(
-            "mcp:4200",
-            Some(4200),
-            "claude",
-            "Claude Code",
+fn sidebar_program_rows_follow_given_order_and_click_reports_id() {
+    let programs = [
+        other_program(
+            "p2",
+            "Zeta AI",
+            Some(220),
             ProcessSource::Mcp,
-            ProcessStatus::Working,
-            "Building the canvas UI",
-        ),
-        sidebar_process(
-            "foreign:5100",
-            Some(5100),
-            "codex",
-            "codex",
-            ProcessSource::Foreign,
-            ProcessStatus::Idle,
-            "Running externally · activity unavailable",
-        ),
-        sidebar_process(
-            "foreign:5101",
-            Some(5101),
-            "codex",
-            "codex",
-            ProcessSource::Foreign,
-            ProcessStatus::Unknown,
-            "second instance with whitespace",
-        ),
-        sidebar_process(
-            "session:other",
-            None,
-            "other",
-            "mystery-ai",
-            ProcessSource::Unknown,
-            ProcessStatus::Unknown,
             "",
+            "MCP native · PID 220",
+        ),
+        other_program(
+            "p1",
+            "Alpha AI",
+            Some(110),
+            ProcessSource::Foreign,
+            "",
+            "Foreign AI · PID 110",
         ),
     ];
-    let texts = sidebar_process_texts(&processes, ProcessState::Ready);
-    assert_has(&texts, "AI PROCESSES");
-    assert_eq!(
-        texts.iter().filter(|text| text.as_str() == "4").count(),
-        1,
-        "process count badge: {texts:?}"
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
     );
-    assert_has(&texts, "MCP native");
-    assert_has(&texts, "Foreign AI");
-    assert_has(&texts, "Unknown");
-    assert_has(&texts, "Show on canvas");
-    assert_eq!(
-        texts.iter().filter(|text| text.as_str() == "1").count(),
-        2,
-        "mcp and unknown legend counts: {texts:?}"
+    let texts = sidebar_texts(&positions);
+    assert_has(&texts, "OTHER AI PROGRAMS");
+    assert_has(&texts, "2");
+    assert_has(&texts, "220");
+    assert_has(&texts, "110");
+    let zeta = positions
+        .iter()
+        .find(|entry| entry.0 == "Zeta AI")
+        .map(|entry| entry.1)
+        .expect("first program row");
+    let alpha = positions
+        .iter()
+        .find(|entry| entry.0 == "Alpha AI")
+        .map(|entry| entry.1)
+        .expect("second program row");
+    assert!(
+        zeta.top() < alpha.top(),
+        "rows must keep the order given: {zeta:?} {alpha:?}"
     );
-    assert_eq!(
-        texts.iter().filter(|text| text.as_str() == "2").count(),
-        1,
-        "foreign legend count: {texts:?}"
+
+    let center = zeta.center();
+    let _ = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![egui::Event::PointerMoved(center)],
     );
-    // The per-instance inventory moved to the canvas process lane.
-    for needle in [
+    let _ = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![pointer_button(center, true)],
+    );
+    let (action, _) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![pointer_button(center, false)],
+    );
+    assert_eq!(action.open_program.as_deref(), Some("process:p2"));
+
+    ctx.memory_mut(|memory| memory.request_focus(sidebar::program_row_id("process:p1")));
+    let (action, _) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    assert_eq!(action.open_program.as_deref(), Some("process:p1"));
+}
+
+#[test]
+fn sidebar_program_row_shows_its_note() {
+    let programs = [other_program(
+        "pid:4200",
         "Claude Code",
-        "OpenAI Codex",
-        "PID 4200",
-        "PID 5100",
-        "Session · no PID",
-        "Building the canvas UI",
-        "second instance with whitespace",
-        "Running externally · activity unavailable",
-        "mystery-ai",
+        Some(4200),
+        ProcessSource::Mcp,
+        "Open, no active chat",
+        "MCP native · PID 4200 · Working through MCP",
+    )];
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    let texts = sidebar_texts(&positions);
+    assert_has(&texts, "Claude Code");
+    assert_has(&texts, "4200");
+    assert_has(&texts, "Open, no active chat");
+}
+
+#[test]
+fn sidebar_program_messages_for_loading_empty_and_unavailable() {
+    let ctx = app_context();
+    let mut frame = 0u32;
+    for (state, message) in [
+        (ProcessState::Loading, "Looking for AI programs…"),
+        (ProcessState::Empty, "No other AI programs open."),
+        (
+            ProcessState::Unavailable,
+            "AI programs can't be detected right now.",
+        ),
+        (ProcessState::Ready, "No other AI programs open."),
     ] {
-        assert_lacks(&texts, needle);
+        let (_, positions) = sidebar_program_frame(
+            &ctx,
+            &mut frame,
+            sidebar::Mode::Expanded,
+            &[],
+            &[],
+            state,
+            None,
+            600.0,
+            Vec::new(),
+        );
+        let texts = sidebar_texts(&positions);
+        assert_has(&texts, "OTHER AI PROGRAMS");
+        assert_has(&texts, message);
+        assert!(
+            !texts.iter().any(|text| text.as_str() == "0"),
+            "no count badge at zero for {state:?}: {texts:?}"
+        );
     }
 }
 
 #[test]
-fn headless_sidebar_shows_ai_process_states_and_restored_loading_rows() {
-    let restored = vec![sidebar_process(
-        "session:claude:s1",
-        None,
-        "claude",
-        "Claude Code",
-        ProcessSource::Mcp,
-        ProcessStatus::Idle,
-        "Idle · connected to Hub",
-    )];
-    let loading = sidebar_process_texts(&restored, ProcessState::Loading);
-    assert_has(&loading, "AI PROCESSES");
-    assert_has(&loading, "1");
-    assert_has(&loading, "MCP native");
-    assert_has(&loading, "Show on canvas");
-    assert_has(&loading, "Refreshing process list…");
-    assert_lacks(&loading, "Looking for AI processes…");
-    assert_lacks(&loading, "Claude Code");
-    assert_lacks(&loading, "Idle · connected to Hub");
-
-    let initial = sidebar_process_texts(&[], ProcessState::Loading);
-    assert_has(&initial, "AI PROCESSES");
-    assert_has(&initial, "Looking for AI processes…");
-    assert_has(&initial, "Show on canvas");
-    assert_lacks(&initial, "Refreshing process list…");
-    assert_lacks(&initial, "MCP native");
-
-    let unavailable = sidebar_process_texts(&restored, ProcessState::Unavailable);
-    assert_has(
-        &unavailable,
-        "AI process detection is unavailable right now.",
-    );
-    assert_has(&unavailable, "Show on canvas");
-    assert_lacks(&unavailable, "MCP native");
-    assert_lacks(&unavailable, "Claude Code");
-
-    let empty = sidebar_process_texts(&[], ProcessState::Empty);
-    assert_has(&empty, "No AI processes detected.");
-    assert_has(&empty, "Show on canvas");
-
-    let ready_empty = sidebar_process_texts(&[], ProcessState::Ready);
-    assert_has(&ready_empty, "No AI processes detected.");
-}
-
-#[test]
-fn icons_sidebar_keeps_only_the_compact_process_count() {
-    let processes = vec![
-        sidebar_process(
-            "mcp:4200",
-            Some(4200),
-            "claude",
-            "Claude Code",
-            ProcessSource::Mcp,
-            ProcessStatus::Working,
-            "Building the canvas UI",
-        ),
-        sidebar_process(
-            "foreign:5100",
-            Some(5100),
-            "codex",
-            "codex",
-            ProcessSource::Foreign,
-            ProcessStatus::Idle,
-            "Running externally · activity unavailable",
-        ),
-    ];
-    let palette = light_palette();
-    let texts = render(900.0, 600.0, |ui| {
-        egui::Panel::left("sidebar")
-            .exact_size(54.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.surface_subtle)
-                    .inner_margin(egui::Margin::symmetric(8, 8)),
+fn sidebar_programs_scroll_within_the_maximum_height() {
+    let programs: Vec<OtherProgram> = (0..100)
+        .map(|index| {
+            other_program(
+                &format!("p{index}"),
+                &format!("Program {index}"),
+                Some(1000 + index as u64),
+                ProcessSource::Mcp,
+                "",
+                "MCP native · hint",
             )
-            .show(ui, |ui| {
-                let _ = sidebar::show(
-                    ui,
-                    palette,
-                    &[],
-                    "0.6.0",
-                    0,
-                    sidebar::Navigation {
-                        mode: sidebar::Mode::Icons,
-                        processes: &processes,
-                        processes_state: ProcessState::Ready,
-                        ..Default::default()
-                    },
-                );
-            });
-    });
-    assert_has(&texts, "2");
-    assert_lacks(&texts, "Show on canvas");
-    assert_lacks(&texts, "MCP native");
-    assert_lacks(&texts, "Claude Code");
-    assert_lacks(&texts, "AI PROCESSES");
+        })
+        .collect();
+    let state = view_model_state();
+    let chats = state.visible().chats(10_000.0);
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &chats,
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    let texts = sidebar_texts(&positions);
+    assert_has(&texts, "Program 0");
+    assert_lacks(&texts, "Program 99");
+    assert_has(&texts, "Claude Code");
+    let heading = positions
+        .iter()
+        .find(|entry| entry.0 == "OTHER AI PROGRAMS")
+        .map(|entry| entry.1)
+        .expect("program list heading");
+    let footer = positions
+        .iter()
+        .find(|entry| entry.0.contains("helpers running"))
+        .map(|entry| entry.1)
+        .expect("sidebar footer");
+    assert!(
+        footer.top() - heading.top() <= 220.0,
+        "the list stays near its maximum height: {heading:?} {footer:?}"
+    );
+    assert!(footer.bottom() <= 600.0, "footer stays inside: {footer:?}");
 }
 
 #[test]
-fn show_on_canvas_button_reports_focus_action() {
-    let processes = vec![sidebar_process(
-        "mcp:4200",
-        Some(4200),
-        "claude",
-        "Claude Code",
-        ProcessSource::Mcp,
-        ProcessStatus::Working,
-        "Building the canvas UI",
-    )];
-    let palette = light_palette();
+fn in_a_very_low_window_the_whole_sidebar_scrolls() {
+    let programs: Vec<OtherProgram> = (0..64)
+        .map(|index| {
+            other_program(
+                &format!("p{index}"),
+                &format!("Program {index}"),
+                Some(1000 + index as u64),
+                ProcessSource::Foreign,
+                "",
+                "Foreign AI · hint",
+            )
+        })
+        .collect();
+    let chats = view_model_state().visible().chats(10_000.0);
     let ctx = egui::Context::default();
     style::init(&ctx);
-    ctx.set_theme(egui::ThemePreference::Light);
-    style::apply_visuals(&ctx, palette, egui::Theme::Light);
+    let height = logic::MIN_HEIGHT as f32;
     let mut frame = 0u32;
-    let mut run = |events: Vec<egui::Event>| -> (bool, Vec<(String, egui::Rect)>) {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 600.0),
-            )),
-            time: Some(f64::from(frame) * 0.1),
+    let mut draw = |events| {
+        sidebar_program_frame(
+            &ctx,
+            &mut frame,
+            sidebar::Mode::Expanded,
+            &chats,
+            &programs,
+            ProcessState::Ready,
+            None,
+            height,
             events,
-            ..Default::default()
-        };
-        frame += 1;
-        let mut focus = false;
-        let output = ctx.run_ui(input, |ui| {
-            egui::Panel::left("sidebar")
-                .exact_size(sidebar::SIDEBAR_WIDTH)
-                .resizable(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(palette.surface_subtle)
-                        .inner_margin(egui::Margin::symmetric(8, 8)),
-                )
-                .show(ui, |ui| {
-                    let action = sidebar::show(
-                        ui,
-                        palette,
-                        &[],
-                        "0.6.0",
-                        0,
-                        sidebar::Navigation {
-                            processes: &processes,
-                            processes_state: ProcessState::Ready,
-                            ..Default::default()
-                        },
-                    );
-                    focus = action.focus_processes;
-                });
-        });
-        let mut positions = Vec::new();
-        for clipped in &output.shapes {
-            collect_text_positions(&clipped.shape, &mut positions);
-        }
-        output.drop_without_applying_deltas();
-        (focus, positions)
+        )
+        .1
     };
-    let (_, positions) = run(Vec::new());
-    let center = positions
+    draw(Vec::new());
+    let find = |positions: &[(String, egui::Rect)], text: &str| {
+        positions
+            .iter()
+            .find(|entry| entry.0.contains(text))
+            .map(|entry| entry.1)
+    };
+    let chat = find(&draw(Vec::new()), "Claude Code").expect("a chat");
+    assert!(chat.bottom() < height, "a chat is in view: {chat:?}");
+    draw(vec![egui::Event::PointerMoved(chat.center())]);
+    for _ in 0..40 {
+        draw(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    let footer = find(&draw(Vec::new()), "v0.6.0").expect("the footer is drawn");
+    assert!(footer.bottom() <= height, "it can be reached: {footer:?}");
+}
+
+#[test]
+fn long_non_ascii_program_names_do_not_widen_the_sidebar() {
+    let long_name = format!("{}🚀", "非常长的AI程序名称".repeat(30));
+    let programs = [other_program(
+        "p1",
+        &long_name,
+        Some(4200),
+        ProcessSource::Unknown,
+        "这是一条很长的说明文字，它也应该被截断而不是撑宽侧边栏",
+        "Unknown · PID 4200 · activity unavailable",
+    )];
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    for (text, rect) in &positions {
+        assert!(
+            rect.right() <= sidebar::SIDEBAR_WIDTH + 0.5,
+            "{text:?} widened the sidebar: {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn right_click_and_shift_f10_report_the_program_menu() {
+    let programs = [other_program(
+        "p1",
+        "Orbit Agent",
+        Some(77),
+        ProcessSource::Foreign,
+        "",
+        "Foreign AI · PID 77",
+    )];
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    let row = positions
         .iter()
-        .find(|entry| entry.0 == "Show on canvas")
-        .map(|entry| entry.1.center())
-        .expect("Show on canvas button text");
-    let _ = run(vec![egui::Event::PointerMoved(center)]);
-    let _ = run(vec![pointer_button(center, true)]);
-    let (focus, _) = run(vec![pointer_button(center, false)]);
-    assert!(focus, "clicking Show on canvas must focus the process lane");
+        .find(|entry| entry.0 == "Orbit Agent")
+        .map(|entry| entry.1)
+        .expect("program row");
+    let center = row.center();
+    let _ = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![egui::Event::PointerMoved(center)],
+    );
+    let _ = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![secondary_button(center, true)],
+    );
+    let (action, _) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![secondary_button(center, false)],
+    );
+    let (id, pos) = action.program_menu.expect("right-click menu");
+    assert_eq!(id, "process:p1");
+    assert!(
+        pos.x >= row.left() && pos.x <= row.right() && pos.y >= row.top() && pos.y <= row.bottom(),
+        "menu opens at the pointer: {pos:?} {row:?}"
+    );
+
+    ctx.memory_mut(|memory| memory.request_focus(sidebar::program_row_id("process:p1")));
+    let _ = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    let (action, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Expanded,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    );
+    let (id, pos) = action.program_menu.expect("Shift+F10 menu");
+    assert_eq!(id, "process:p1");
+    let row = positions
+        .iter()
+        .find(|entry| entry.0 == "Orbit Agent")
+        .map(|entry| entry.1)
+        .expect("program row for menu position");
+    assert!(
+        pos.x >= 0.0
+            && pos.x <= sidebar::SIDEBAR_WIDTH
+            && pos.y >= row.top()
+            && pos.y <= row.bottom() + 24.0,
+        "keyboard menu opens at the row: {pos:?} {row:?}"
+    );
+}
+
+#[test]
+fn icons_sidebar_shows_only_the_other_program_count() {
+    let programs = [
+        other_program("p1", "Orbit Agent", Some(1), ProcessSource::Mcp, "", "hint"),
+        other_program("p2", "Nova AI", Some(2), ProcessSource::Foreign, "", "hint"),
+        other_program("p3", "Mystery", None, ProcessSource::Unknown, "", "hint"),
+    ];
+    let ctx = app_context();
+    let mut frame = 0u32;
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Icons,
+        &[],
+        &programs,
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    let texts = sidebar_texts(&positions);
+    assert_has(&texts, "3");
+    assert_lacks(&texts, "OTHER AI PROGRAMS");
+    assert_lacks(&texts, "Orbit Agent");
+
+    let (_, positions) = sidebar_program_frame(
+        &ctx,
+        &mut frame,
+        sidebar::Mode::Icons,
+        &[],
+        &[],
+        ProcessState::Ready,
+        None,
+        600.0,
+        Vec::new(),
+    );
+    let texts = sidebar_texts(&positions);
+    assert!(
+        !texts.iter().any(|text| text.as_str() == "0"),
+        "icons mode has no badge at zero: {texts:?}"
+    );
+    assert_lacks(&texts, "OTHER AI PROGRAMS");
 }
 
 #[test]
@@ -2105,7 +2345,8 @@ fn sidebar_manage_agent_hub_is_an_action_in_both_modes() {
         assert_eq!(action.view, None, "clicking {label:?} must not pick a view");
         assert!(!action.toggle);
         assert!(!action.update);
-        assert!(!action.focus_processes);
+        assert_eq!(action.open_program, None);
+        assert_eq!(action.program_menu, None);
         assert_eq!(action.center_on, None);
     }
 }
@@ -2357,8 +2598,8 @@ fn headless_inspector_for_a_chat() {
             &mut ui_state,
         );
     });
-    assert_has(&texts, "«architect»");
-    assert_has(&texts, "The Architect");
+    assert_has(&texts, "«Architect»");
+    assert_has(&texts, "Please fix the bug");
     assert_has(&texts, "Harness");
     assert_has(&texts, "Claude Code");
     assert_has(&texts, "Model");
@@ -3371,7 +3612,7 @@ fn process_message(state: ProcessState, processes: Vec<ProcessRecord>) -> Stream
 }
 
 #[test]
-fn view_model_carries_process_lane_and_keeps_selection_across_activity_refresh() {
+fn view_model_keeps_program_selection_when_it_moves_onto_a_card() {
     let mut state = base_state(vec![
         session_message(
             "s1",
@@ -3379,13 +3620,6 @@ fn view_model_carries_process_lane_and_keeps_selection_across_activity_refresh()
             "Claude Code",
             Some("Please fix the bug"),
             2.0,
-        ),
-        change_with_items(
-            "c1",
-            "Running helper",
-            1000.0,
-            vec![item_op("i1", ItemKind::Text, "Working.", None, "")],
-            None,
         ),
         process_message(
             ProcessState::Ready,
@@ -3403,29 +3637,15 @@ fn view_model_carries_process_lane_and_keeps_selection_across_activity_refresh()
     let mut view = ViewModel::default();
     view.on_state_changed();
     view.start_frame(state.visible(), ShowMode::All, 10_000.0);
-    let trees = view.trees();
-    let lane = trees.last().expect("process lane");
-    assert_eq!(lane.lane.as_deref(), Some(crate::state::PROCESS_LANE));
-    assert_eq!(lane.key, crate::state::PROCESS_LANE_KEY);
-    assert_eq!(lane.nodes.len(), 1);
-    assert_eq!(lane.nodes[0].id, "process:mcp:4200");
-    assert_eq!(lane.nodes[0].description, "Planning");
-    // The session trees are carried unchanged beside the lane.
-    assert_eq!(
-        &trees[..trees.len() - 1],
-        state
-            .visible()
-            .visible_trees(ShowMode::All, 10_000.0)
-            .as_slice()
-    );
-    assert_eq!(view.stats.total, 2, "HUD stats exclude process nodes");
-
+    assert_eq!(view.programs().len(), 1);
+    assert_eq!(view.programs()[0].id, "process:mcp:4200");
+    assert_eq!(view.programs()[0].name, "Claude Code");
+    assert_eq!(view.programs()[0].pid, Some(4200));
     view.select("process:mcp:4200");
-    view.start_frame(state.visible(), ShowMode::Task, 10_100.0);
+    view.start_frame(state.visible(), ShowMode::All, 10_100.0);
     assert_eq!(view.selected(), Some("process:mcp:4200"));
-    assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(1));
 
-    // Activity-only refresh keeps the selection and updates the pinned nodes by id.
+    // Activity-only refresh keeps the selection.
     let applied = state.apply(
         process_message(
             ProcessState::Ready,
@@ -3443,75 +3663,39 @@ fn view_model_carries_process_lane_and_keeps_selection_across_activity_refresh()
     );
     assert!(applied.changed);
     view.on_state_changed();
-    view.start_frame(state.visible(), ShowMode::Task, 10_300.0);
-    assert_eq!(view.selected(), Some("process:mcp:4200"));
-    let lane = view.trees().last().expect("lane");
-    assert_eq!(lane.nodes[0].description, "Building the canvas UI");
-
-    // A collapsed session never hides process cards.
-    view.toggle_collapse("session:s1");
-    view.start_frame(state.visible(), ShowMode::Task, 10_400.0);
-    assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(1));
+    view.start_frame(state.visible(), ShowMode::All, 10_300.0);
     assert_eq!(view.selected(), Some("process:mcp:4200"));
 
-    // Processes disappearing (empty/unavailable snapshots or clear) drops the selection.
-    state.apply(process_message(ProcessState::Ready, vec![]), 10_500.0);
-    view.on_state_changed();
-    view.start_frame(state.visible(), ShowMode::Task, 10_600.0);
-    assert_eq!(view.selected(), None);
-    assert_eq!(view.trees().last().map(|lane| lane.nodes.len()), Some(0));
-}
-
-#[test]
-fn collapsing_a_chat_clears_the_links_of_its_helper_process_card() {
-    let state = base_state(vec![
-        session_message(
-            "s1",
+    // The program moves onto the chat's card: no longer a sidebar row, still selected.
+    let moved = ProcessRecord {
+        chats: vec!["s1".to_owned()],
+        ..sidebar_process(
+            "mcp:4200",
+            Some(4200),
             "claude",
-            "Claude Code",
-            Some("Please fix the bug"),
-            2.0,
-        ),
-        change_with_items("c1", "Running helper", 1000.0, vec![], None),
-        process_message(
-            ProcessState::Ready,
-            vec![ProcessRecord {
-                calls: vec!["c1".to_owned()],
-                ..sidebar_process(
-                    "mcp:4200",
-                    Some(4200),
-                    "claude",
-                    "claude.exe",
-                    ProcessSource::Mcp,
-                    ProcessStatus::Working,
-                    "Running a helper",
-                )
-            }],
-        ),
-    ]);
-    let mut view = ViewModel::default();
+            "claude.exe",
+            ProcessSource::Mcp,
+            ProcessStatus::Working,
+            "Running the chat",
+        )
+    };
+    let applied = state.apply(process_message(ProcessState::Ready, vec![moved]), 10_400.0);
+    assert!(applied.changed);
     view.on_state_changed();
-    view.start_frame(state.visible(), ShowMode::All, 10_000.0);
-    let card = |view: &ViewModel| view.trees().last().expect("process lane").nodes[0].clone();
-    let expanded = card(&view);
-    assert_eq!(expanded.links, vec!["call:c1".to_owned()]);
-    assert_eq!(expanded.link_text, "Runs Running helper");
+    view.start_frame(state.visible(), ShowMode::All, 10_500.0);
+    assert!(view.programs().is_empty(), "the program has a card now");
+    assert_eq!(view.selected(), Some("process:mcp:4200"));
 
-    view.toggle_collapse("session:s1");
-    view.start_frame(state.visible(), ShowMode::All, 10_100.0);
-    let collapsed = card(&view);
-    assert!(collapsed.links.is_empty(), "links: {:?}", collapsed.links);
-    assert!(
-        collapsed.link_text.is_empty(),
-        "link text: {:?}",
-        collapsed.link_text
-    );
+    // A final frame with the same key does not rebuild the cached program list.
+    let rebuilds = view.rebuild_count();
+    view.start_frame(state.visible(), ShowMode::All, 10_600.0);
+    assert_eq!(view.rebuild_count(), rebuilds);
 
-    view.toggle_collapse("session:s1");
-    view.start_frame(state.visible(), ShowMode::All, 10_200.0);
-    let expanded_again = card(&view);
-    assert_eq!(expanded_again.links, expanded.links);
-    assert_eq!(expanded_again.link_text, expanded.link_text);
+    // The record disappears, so the selection goes too.
+    state.apply(process_message(ProcessState::Ready, vec![]), 10_700.0);
+    view.on_state_changed();
+    view.start_frame(state.visible(), ShowMode::All, 10_800.0);
+    assert_eq!(view.selected(), None);
 }
 
 #[test]
@@ -3539,7 +3723,7 @@ fn headless_inspector_for_an_ai_process_is_read_only() {
             &mut ui_state,
         );
     });
-    assert_has(&texts, "«AI Process»");
+    assert_has(&texts, "«AI Program»");
     assert_has(&texts, "Claude Code");
     assert_has(&texts, "Provenance");
     assert_has(&texts, "MCP native");
@@ -3561,8 +3745,9 @@ fn headless_inspector_for_an_ai_process_is_read_only() {
 }
 
 #[test]
-fn app_selects_process_card_opens_inspector_and_clears_when_it_disappears() {
+fn app_selects_process_opens_inspector_and_clears_when_it_disappears() {
     let mut app = ui_test_app();
+    // Keep only the chat-free program so its description lives in the program list, not a card.
     send_message(
         &mut app,
         process_message(
@@ -3586,8 +3771,10 @@ fn app_selects_process_card_opens_inspector_and_clears_when_it_disappears() {
         collect_shape(&clipped.shape, &mut texts);
     }
     output.drop_without_applying_deltas();
+    time += 0.1;
     assert_has(&texts, "Claude Code");
-    assert_has(&texts, "Building the canvas UI");
+    assert_has(&texts, "4200");
+    assert_lacks(&texts, "Building the canvas UI");
     time += 0.1;
     run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
     time += 0.1;
@@ -3600,7 +3787,7 @@ fn app_selects_process_card_opens_inspector_and_clears_when_it_disappears() {
     }
     output.drop_without_applying_deltas();
     time += 0.1;
-    assert_has(&texts, "«AI Process»");
+    assert_has(&texts, "«AI Program»");
     assert_has(&texts, "Building the canvas UI");
     assert_has(&texts, "Last seen");
     assert_has(&texts, "2023-11-14 22:13:20 UTC");
@@ -3642,12 +3829,14 @@ fn app_selects_process_card_opens_inspector_and_clears_when_it_disappears() {
     }
     output.drop_without_applying_deltas();
     assert_eq!(app.test_selected(), None);
-    assert_lacks(&texts, "«AI Process»");
+    assert_lacks(&texts, "«AI Program»");
 }
 
 #[test]
-fn show_on_canvas_in_the_app_focuses_the_process_lane() {
-    let mut app = ui_test_app();
+fn open_program_from_another_view_selects_and_opens_the_inspector() {
+    let (handle, _commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
     send_message(
         &mut app,
         process_message(
@@ -3663,212 +3852,28 @@ fn show_on_canvas_in_the_app_focuses_the_process_lane() {
             )],
         ),
     );
+    send_message(&mut app, StreamMessage::Synced);
     let ctx = app_context();
     let mut time = 0.0;
-    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
-    let mut positions = Vec::new();
-    for clipped in &output.shapes {
-        collect_text_positions(&clipped.shape, &mut positions);
+    for _ in 0..2 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
     }
-    output.drop_without_applying_deltas();
-    time += 0.1;
-    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
-    let mut positions = Vec::new();
-    for clipped in &output.shapes {
-        collect_text_positions(&clipped.shape, &mut positions);
-    }
-    output.drop_without_applying_deltas();
-    let center = positions
-        .iter()
-        .find(|entry| entry.0 == "Show on canvas")
-        .map(|entry| entry.1.center())
-        .expect("Show on canvas button in the sidebar");
-    assert!(app.test_canvas_following());
-    time += 0.1;
-    run_app_frame(
-        &mut app,
-        &ctx,
-        time,
-        vec![egui::Event::PointerMoved(center)],
-    )
-    .drop_without_applying_deltas();
-    time += 0.1;
-    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, true)])
-        .drop_without_applying_deltas();
-    time += 0.1;
-    let output = run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, false)]);
-    let mut texts = Vec::new();
-    for clipped in &output.shapes {
-        collect_shape(&clipped.shape, &mut texts);
-    }
-    output.drop_without_applying_deltas();
-    assert!(
-        !app.test_canvas_following(),
-        "Show on canvas must fit the process lane and stop auto-follow"
-    );
-    assert_has(&texts, "«AI Process»");
+    app.test_navigate(sidebar::View::Settings);
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    assert_eq!(app.test_page(), sidebar::View::Settings);
+
+    click_text(&mut app, &ctx, &mut time, "Claude Code");
+    assert_eq!(app.test_page(), sidebar::View::Canvas);
+    assert_eq!(app.test_selected(), Some("process:mcp:4200"));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "«AI Program»");
+    assert_has(&texts, "Building the canvas UI");
 }
 
-#[test]
-fn canvas_sources_choice_is_optimistic_confirmed_and_reverted() {
-    let mut tracker = SettingsTracker::default();
-    let foreign = CanvasSources::from_id("foreign").unwrap();
-    let mcp_foreign = CanvasSources::from_id("mcp+foreign").unwrap();
-    let (first, _) = tracker.choose("canvasSources", serde_json::json!("foreign"));
-    assert_eq!(tracker.canvas_sources(CanvasSources::ALL), foreign);
-    let (second, _) = tracker.choose("canvasSources", serde_json::json!("mcp+foreign"));
-    assert_eq!(tracker.canvas_sources(CanvasSources::ALL), mcp_foreign);
-    tracker.reconcile("canvasSources", serde_json::json!("foreign"), None);
-    assert_eq!(
-        tracker.canvas_sources(CanvasSources::ALL),
-        mcp_foreign,
-        "a stale broadcast must not undo the newer sources choice"
-    );
-    assert_eq!(tracker.on_saved(first, None), None);
-    assert_eq!(tracker.on_saved(second, None), Some("canvasSources"));
-    tracker.reconcile("canvasSources", serde_json::json!("mcp+foreign"), None);
-    assert_eq!(tracker.canvas_sources(mcp_foreign), mcp_foreign);
-    tracker.reconcile("canvasSources", serde_json::json!("unknown"), None);
-    let unknown = CanvasSources::from_id("unknown").unwrap();
-    assert_eq!(tracker.canvas_sources(unknown), unknown);
-
-    let (failed, _) = tracker.choose("canvasSources", serde_json::json!("mcp"));
-    assert_eq!(
-        tracker.canvas_sources(unknown),
-        CanvasSources::from_id("mcp").unwrap()
-    );
-    assert!(
-        tracker
-            .on_failed(failed, "Could not save setting.".to_owned())
-            .is_some()
-    );
-    assert_eq!(tracker.canvas_sources(unknown), unknown);
-}
-
-#[test]
-fn choosing_canvas_sources_saves_through_the_show_setting_path() {
+fn program_menu_app() -> (app::ShellApp, TestCommands) {
     let (handle, mut commands) = crate::client::test_handle();
     let mut app = app::ShellApp::new(handle, None, None, false);
     send_message(&mut app, hello_message());
-    send_message(&mut app, StreamMessage::Synced);
-    assert_eq!(app.shown_canvas_sources(), CanvasSources::ALL);
-
-    let foreign = CanvasSources::from_id("foreign").unwrap();
-    app.choose_canvas_sources(foreign);
-    assert_eq!(app.shown_canvas_sources(), foreign);
-    let mut patches = Vec::new();
-    while let Ok(command) = commands.try_recv() {
-        if let ClientCommand::SaveSettings { patch, .. } = command {
-            patches.push(patch);
-        }
-    }
-    assert_eq!(
-        patches,
-        vec![serde_json::json!({"canvasSources": "foreign"})]
-    );
-    app.handle_event(
-        ClientEvent::SettingFailed {
-            id: 1,
-            message: "Could not save setting.".to_owned(),
-        },
-        0.0,
-    );
-    assert_eq!(app.shown_canvas_sources(), CanvasSources::ALL);
-}
-
-#[test]
-fn view_model_filters_by_sources_and_drops_selection_hidden_by_tabs() {
-    let mut state = view_model_state();
-    state.apply(
-        process_message(
-            ProcessState::Ready,
-            vec![
-                sidebar_process(
-                    "mcp:4200",
-                    Some(4200),
-                    "claude",
-                    "claude.exe",
-                    ProcessSource::Mcp,
-                    ProcessStatus::Working,
-                    "Planning",
-                ),
-                sidebar_process(
-                    "foreign:5100",
-                    Some(5100),
-                    "codex",
-                    "codex",
-                    ProcessSource::Foreign,
-                    ProcessStatus::Idle,
-                    "External",
-                ),
-            ],
-        ),
-        1000.0,
-    );
-    let foreign = CanvasSources::from_id("foreign").unwrap();
-    let mut view = ViewModel::default();
-    view.on_state_changed();
-    view.start_frame_with_sources(state.visible(), ShowMode::All, CanvasSources::ALL, 10_000.0);
-    assert!(view.trees().iter().any(|tree| tree.lane.is_none()));
-    let lane = view.trees().last().expect("lane");
-    assert_eq!(lane.nodes.len(), 2);
-    assert!(!lane.filtered);
-
-    view.select("call:c1");
-    view.start_frame_with_sources(state.visible(), ShowMode::All, foreign, 10_100.0);
-    assert_eq!(
-        view.selected(),
-        None,
-        "a call hidden with its session tree behaves like a vanished node"
-    );
-    assert!(
-        view.trees()
-            .iter()
-            .all(|tree| tree.lane.as_deref() == Some(crate::state::PROCESS_LANE)),
-        "mcp off hides every session tree"
-    );
-    let lane = view.trees().last().expect("lane");
-    assert!(lane.filtered);
-    assert_eq!(
-        lane.nodes
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["process:foreign:5100"]
-    );
-
-    view.start_frame_with_sources(state.visible(), ShowMode::All, CanvasSources::ALL, 10_200.0);
-    view.select("process:mcp:4200");
-    view.start_frame_with_sources(state.visible(), ShowMode::All, foreign, 10_210.0);
-    assert_eq!(view.selected(), None);
-    view.select("process:foreign:5100");
-    view.on_state_changed();
-    view.start_frame_with_sources(state.visible(), ShowMode::All, foreign, 10_300.0);
-    assert_eq!(view.selected(), Some("process:foreign:5100"));
-    assert_eq!(
-        view.stats.total, 0,
-        "hidden session helpers leave the HUD stats"
-    );
-}
-
-fn settings_message_with_canvas_sources(value: &str) -> StreamMessage {
-    StreamMessage::parse_line(
-        &format!(r#"{{"type":"settings","settings":{{"canvasSources":"{value}"}}}}"#),
-        0.0,
-    )
-    .expect("settings message")
-}
-
-#[test]
-fn show_on_canvas_switches_hidden_tabs_to_all_and_fits_the_lane() {
-    let (handle, mut commands) = crate::client::test_handle();
-    let mut app = app::ShellApp::new(handle, None, None, false);
-    send_message(&mut app, hello_message());
-    send_message(&mut app, settings_message_with_canvas_sources("foreign"));
-    send_message(
-        &mut app,
-        session_message("s1", "claude", "Claude Code", Some("Fix"), 2.0),
-    );
     send_message(
         &mut app,
         process_message(
@@ -3876,89 +3881,258 @@ fn show_on_canvas_switches_hidden_tabs_to_all_and_fits_the_lane() {
             vec![sidebar_process(
                 "mcp:4200",
                 Some(4200),
-                "claude",
-                "claude.exe",
+                "deepseek",
+                "deepseek.exe",
                 ProcessSource::Mcp,
                 ProcessStatus::Working,
-                "Planning",
+                "Building the canvas UI",
             )],
         ),
     );
     send_message(&mut app, StreamMessage::Synced);
-    assert_eq!(
-        app.shown_canvas_sources(),
-        CanvasSources::from_id("foreign").unwrap()
-    );
-    let ctx = app_context();
-    let mut time = 0.0;
-    let mut positions = Vec::new();
-    for _ in 0..2 {
-        let output = run_app_frame(&mut app, &ctx, time, Vec::new());
-        positions.clear();
-        for clipped in &output.shapes {
-            collect_text_positions(&clipped.shape, &mut positions);
-        }
-        output.drop_without_applying_deltas();
-        time += 0.1;
-    }
-    let center = positions
-        .iter()
-        .find(|entry| entry.0 == "Show on canvas")
-        .map(|entry| entry.1.center())
-        .expect("Show on canvas button");
-
-    run_app_frame(
-        &mut app,
-        &ctx,
-        time,
-        vec![egui::Event::PointerMoved(center)],
-    )
-    .drop_without_applying_deltas();
-    time += 0.1;
-    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, true)])
-        .drop_without_applying_deltas();
-    time += 0.1;
-    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, false)])
-        .drop_without_applying_deltas();
-    time += 0.1;
-    assert_eq!(app.shown_canvas_sources(), CanvasSources::ALL);
-    let mut patches = Vec::new();
-    while let Ok(command) = commands.try_recv() {
-        if let ClientCommand::SaveSettings { patch, .. } = command {
-            patches.push(patch);
-        }
-    }
-    assert_eq!(patches, vec![serde_json::json!({"canvasSources": "all"})]);
-    // The focus applies once the rebuilt canvas trees are laid out on the next frame.
-    let output = run_app_frame(&mut app, &ctx, time, Vec::new());
-    let mut texts = Vec::new();
-    for clipped in &output.shapes {
-        collect_shape(&clipped.shape, &mut texts);
-    }
-    output.drop_without_applying_deltas();
-    assert!(!app.test_canvas_following());
-    assert_has(&texts, "«AI Process»");
+    while commands.try_recv().is_ok() {}
+    (app, commands)
 }
 
 #[test]
-fn choosing_a_chat_in_the_sidebar_adds_mcp_only_when_it_is_off() {
-    for (before, after) in [
-        ("foreign", "mcp+foreign"),
-        ("foreign+unknown", "all"),
-        ("all", "all"),
-        ("mcp", "mcp"),
-        ("mcp+foreign", "mcp+foreign"),
-        ("mcp+unknown", "mcp+unknown"),
-    ] {
-        choose_sidebar_chat_with_sources(before, after);
+fn program_menu_also_opens_while_another_view_is_shown() {
+    let (mut app, _commands) = program_menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    app.test_navigate(sidebar::View::Settings);
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    assert_eq!(app.test_page(), sidebar::View::Settings);
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Open details");
+    assert_has(&texts, "Copy process ID");
+    assert_eq!(app.test_page(), sidebar::View::Settings);
+    assert!(app.test_program_menu_open());
+}
+
+#[test]
+fn program_menu_choices_open_copy_and_update() {
+    let (mut app, mut commands) = program_menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    for needle in ["Open details", "Copy process ID", "Update DeepSeek Harness"] {
+        assert_has(&texts, needle);
+    }
+
+    let output = click_text(&mut app, &ctx, &mut time, "Copy process ID");
+    assert_eq!(copy_text(&output), "4200");
+    assert_eq!(app.test_note(), Some("Copied."));
+
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    click_text(&mut app, &ctx, &mut time, "Open details");
+    assert_eq!(app.test_page(), sidebar::View::Canvas);
+    assert_eq!(app.test_selected(), Some("process:mcp:4200"));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+    assert_has(&texts, "«AI Program»");
+    assert_eq!(
+        ctx.memory(|memory| memory.focused()),
+        Some(sidebar::program_row_id("process:mcp:4200")),
+        "focus returns to the row after a menu choice"
+    );
+
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    click_text(&mut app, &ctx, &mut time, "Update DeepSeek Harness");
+    assert_eq!(app.test_note(), Some("Updating DeepSeek Harness…"));
+    assert_eq!(app.busy(), None);
+    let requested = take_requested_commands(&mut commands);
+    assert_eq!(requested, vec![Request::ClientUpdate("deepseek")]);
+}
+
+#[test]
+fn program_menu_closes_when_its_program_disappears() {
+    let (mut app, _commands) = program_menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    assert!(app.test_program_menu_open());
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Open details");
+
+    send_message(&mut app, process_message(ProcessState::Ready, vec![]));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert!(!app.test_program_menu_open());
+    assert_lacks(&texts, "Open details");
+}
+
+#[test]
+fn escape_closes_the_program_menu_but_not_the_inspector() {
+    let (mut app, _commands) = program_menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    app.test_select("process:mcp:4200");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "«AI Program»");
+
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    assert!(app.test_program_menu_open());
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.test_program_menu_open());
+    assert_eq!(app.test_selected(), Some("process:mcp:4200"));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+    assert_has(&texts, "«AI Program»");
+    assert_eq!(
+        ctx.memory(|memory| memory.focused()),
+        Some(sidebar::program_row_id("process:mcp:4200")),
+        "focus returns to the row after Escape"
+    );
+}
+
+#[test]
+fn tab_closes_the_program_menu_and_keeps_the_focus_on_its_row() {
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let (mut app, _commands) = program_menu_app();
+        let ctx = app_context();
+        let mut time = 0.0;
+        for _ in 0..3 {
+            next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+        }
+        right_click_text(&mut app, &ctx, &mut time, "4200");
+        assert!(app.test_program_menu_open());
+        let tab = vec![key_press(egui::Key::Tab, modifiers)];
+        next_frame(&mut app, &ctx, &mut time, tab).drop_without_applying_deltas();
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+        assert!(!app.test_program_menu_open());
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(sidebar::program_row_id("process:mcp:4200")),
+            "{modifiers:?}"
+        );
     }
 }
 
-fn choose_sidebar_chat_with_sources(before: &str, after: &str) {
+#[test]
+fn the_program_menu_closes_when_its_row_moves_or_the_window_loses_the_focus() {
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20.0),
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for event in [wheel, egui::Event::WindowFocused(false)] {
+        let (mut app, _commands) = program_menu_app();
+        let ctx = app_context();
+        let mut time = 0.0;
+        for _ in 0..3 {
+            next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+        }
+        right_click_text(&mut app, &ctx, &mut time, "4200");
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+        assert!(app.test_program_menu_open(), "it stays open by itself");
+        next_frame(&mut app, &ctx, &mut time, vec![event.clone()]).drop_without_applying_deltas();
+        assert!(!app.test_program_menu_open(), "{event:?}");
+    }
+}
+
+#[test]
+fn program_menu_keeps_shortcuts_and_canvas_keys_quiet() {
+    let (mut app, _commands) = program_menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    assert_eq!(app.shown_mode(), ShowMode::Task);
+    right_click_text(&mut app, &ctx, &mut time, "4200");
+    assert!(app.test_program_menu_open());
+
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Num3, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app.shown_mode(), ShowMode::Task);
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Questionmark, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.test_shortcuts_open());
+    assert!(app.test_program_menu_open());
+
+    app.test_select("process:mcp:4200");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.test_program_menu_open());
+    assert_eq!(app.test_selected(), Some("process:mcp:4200"));
+}
+
+#[test]
+fn saved_or_sent_canvas_sources_is_ignored() {
+    let (handle, _commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(
+            r#"{"type":"settings","settings":{"canvasSources":"foreign"}}"#,
+            0.0,
+        )
+        .expect("settings message"),
+    );
+    assert_eq!(app.test_settings().show, ShowMode::Task);
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(
+            r#"{"type":"settings","settings":{"canvasSources":"mcp+foreign","show":"all"}}"#,
+            0.0,
+        )
+        .expect("settings message"),
+    );
+    assert_eq!(app.test_settings().show, ShowMode::All);
+}
+
+#[test]
+fn choosing_a_chat_in_the_sidebar_centers_it_without_saving_settings() {
     let (handle, mut commands) = crate::client::test_handle();
     let mut app = app::ShellApp::new(handle, None, None, false);
     send_message(&mut app, hello_message());
-    send_message(&mut app, settings_message_with_canvas_sources(before));
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(
+            r#"{"type":"settings","settings":{"show":"all","theme":"light"}}"#,
+            0.0,
+        )
+        .expect("settings"),
+    );
     send_message(
         &mut app,
         session_message("s1", "claude", "Claude Code", Some("Fix"), 2.0),
@@ -3970,54 +4144,38 @@ fn choose_sidebar_chat_with_sources(before: &str, after: &str) {
     send_message(&mut app, StreamMessage::Synced);
     let ctx = app_context();
     let mut time = 0.0;
-    let mut positions = Vec::new();
-    for _ in 0..2 {
-        let output = run_app_frame(&mut app, &ctx, time, Vec::new());
-        positions.clear();
-        for clipped in &output.shapes {
-            collect_text_positions(&clipped.shape, &mut positions);
-        }
-        output.drop_without_applying_deltas();
-        time += 0.1;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
     }
-    let center = positions
-        .iter()
-        .find(|entry| entry.0 == "Claude Code")
-        .map(|entry| entry.1.center())
-        .expect("sidebar chat");
-    run_app_frame(
-        &mut app,
-        &ctx,
-        time,
-        vec![egui::Event::PointerMoved(center)],
-    )
-    .drop_without_applying_deltas();
-    time += 0.1;
-    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, true)])
-        .drop_without_applying_deltas();
-    time += 0.1;
-    run_app_frame(&mut app, &ctx, time, vec![pointer_button(center, false)])
-        .drop_without_applying_deltas();
-    time += 0.1;
-    assert_eq!(
-        app.shown_canvas_sources().id(),
-        after,
-        "selecting a chat adds MCP native to {before} only when it is off"
-    );
+    while commands.try_recv().is_ok() {}
+    click_text(&mut app, &ctx, &mut time, "Claude Code");
+    assert_eq!(app.test_page(), sidebar::View::Canvas);
     let mut patches = Vec::new();
     while let Ok(command) = commands.try_recv() {
         if let ClientCommand::SaveSettings { patch, .. } = command {
             patches.push(patch);
         }
     }
-    let expected = if before == after {
-        Vec::new()
-    } else {
-        vec![serde_json::json!({ "canvasSources": after })]
-    };
-    assert_eq!(patches, expected);
-    run_app_frame(&mut app, &ctx, time, Vec::new()).drop_without_applying_deltas();
-    assert!(!app.test_canvas_following());
+    assert!(
+        patches.is_empty(),
+        "centering a chat saves no setting: {patches:?}"
+    );
+}
+
+#[test]
+fn a_saved_setting_still_round_trips_show() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    app.choose_show(ShowMode::All);
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    assert_eq!(patches, vec![serde_json::json!({"show": "all"})]);
 }
 
 // ---------------------------------------------------------------------------
@@ -4570,4 +4728,797 @@ fn template_patch_goes_through_the_page_save_path() {
     }
     output.drop_without_applying_deltas();
     assert_has(&texts, "Could not save setting.");
+}
+
+// ---------------------------------------------------------------------------
+// Card marks and the right-click menu
+
+fn secondary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn next_frame(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let output = run_app_frame(app, ctx, *time, events);
+    *time += 0.1;
+    output
+}
+
+fn frame_text_centers(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+) -> Vec<(String, egui::Pos2)> {
+    let output = next_frame(app, ctx, time, Vec::new());
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_text_positions(&clipped.shape, &mut positions);
+    }
+    output.drop_without_applying_deltas();
+    positions
+        .into_iter()
+        .map(|(text, rect)| (text, rect.center()))
+        .collect()
+}
+
+fn find_text_center(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+    exact: &str,
+) -> egui::Pos2 {
+    let positions = frame_text_centers(app, ctx, time);
+    positions
+        .iter()
+        .find(|(text, _)| text == exact)
+        .map(|(_, pos)| *pos)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing {exact:?}; rendered: {:?}",
+                positions
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+fn find_canvas_text_rect(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+    exact: &str,
+) -> egui::Rect {
+    let output = next_frame(app, ctx, time, Vec::new());
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_text_positions(&clipped.shape, &mut positions);
+    }
+    output.drop_without_applying_deltas();
+    positions
+        .into_iter()
+        .filter(|(text, _)| text == exact)
+        .map(|(_, rect)| rect)
+        .find(|rect| rect.left() > sidebar::SIDEBAR_WIDTH)
+        .unwrap_or_else(|| panic!("missing canvas text {exact:?}"))
+}
+
+fn click_at(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+    pos: egui::Pos2,
+) -> Vec<egui::OutputCommand> {
+    next_frame(app, ctx, time, vec![egui::Event::PointerMoved(pos)]).drop_without_applying_deltas();
+    next_frame(app, ctx, time, vec![pointer_button(pos, true)]).drop_without_applying_deltas();
+    let output = next_frame(app, ctx, time, vec![pointer_button(pos, false)]);
+    let commands = output.platform_output.commands.clone();
+    output.drop_without_applying_deltas();
+    commands
+}
+
+fn click_text(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+    exact: &str,
+) -> Vec<egui::OutputCommand> {
+    let pos = find_text_center(app, ctx, time, exact);
+    click_at(app, ctx, time, pos)
+}
+
+fn right_click_at(app: &mut app::ShellApp, ctx: &egui::Context, time: &mut f64, pos: egui::Pos2) {
+    next_frame(app, ctx, time, vec![egui::Event::PointerMoved(pos)]).drop_without_applying_deltas();
+    next_frame(app, ctx, time, vec![secondary_button(pos, true)]).drop_without_applying_deltas();
+    next_frame(app, ctx, time, vec![secondary_button(pos, false)]).drop_without_applying_deltas();
+    next_frame(app, ctx, time, Vec::new()).drop_without_applying_deltas();
+}
+
+fn right_click_text(app: &mut app::ShellApp, ctx: &egui::Context, time: &mut f64, exact: &str) {
+    let pos = find_text_center(app, ctx, time, exact);
+    right_click_at(app, ctx, time, pos);
+}
+
+fn menu_texts(app: &mut app::ShellApp, ctx: &egui::Context, time: &mut f64) -> Vec<String> {
+    frame_text_centers(app, ctx, time)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+fn collect_circles(shape: &egui::Shape, fill: egui::Color32, out: &mut Vec<egui::Pos2>) {
+    match shape {
+        egui::Shape::Circle(circle) if circle.fill == fill => out.push(circle.center),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_circles(shape, fill, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn yellow_button_center(
+    app: &mut app::ShellApp,
+    ctx: &egui::Context,
+    time: &mut f64,
+) -> egui::Pos2 {
+    let output = next_frame(app, ctx, time, Vec::new());
+    let mut centers = Vec::new();
+    for clipped in &output.shapes {
+        collect_circles(
+            &clipped.shape,
+            crate::theme::LIGHT.mark_yellow,
+            &mut centers,
+        );
+    }
+    output.drop_without_applying_deltas();
+    assert_eq!(
+        centers.len(),
+        1,
+        "expected one yellow highlight button, got {centers:?}"
+    );
+    centers[0]
+}
+
+fn copy_text(commands: &[egui::OutputCommand]) -> String {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("clipboard text")
+}
+
+fn menu_app() -> (
+    app::ShellApp,
+    tokio::sync::mpsc::UnboundedReceiver<ClientCommand>,
+) {
+    let (handle, commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Fix the bug"), 2.0),
+    );
+    send_message(
+        &mut app,
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+    );
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(
+            r#"{"type":"settings","settings":{"show":"all","theme":"light"}}"#,
+            0.0,
+        )
+        .expect("settings"),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    (app, commands)
+}
+
+#[test]
+fn card_menu_pins_highlights_copies_updates_and_closes() {
+    let (mut app, mut commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    while commands.try_recv().is_ok() {}
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    for needle in [
+        "Open details",
+        "Pin here",
+        "Highlight",
+        "Copy summary",
+        "Update DeepSeek Harness",
+        "Close card",
+        "Hides this helper",
+    ] {
+        assert_has(&texts, needle);
+    }
+
+    click_text(&mut app, &ctx, &mut time, "Pin here");
+    assert!(app.test_marks().pinned.contains("call:c1"));
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Unpin");
+    assert_lacks(&texts, "Reset position");
+    click_text(&mut app, &ctx, &mut time, "Unpin");
+    assert!(!app.test_marks().pinned.contains("call:c1"));
+
+    // Unpinning leaves the card where it is, so Reset position is offered until it is used.
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Pin here");
+    assert_has(&texts, "Reset position");
+    click_text(&mut app, &ctx, &mut time, "Reset position");
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Reset position");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+
+    // Highlight sets a colour, and choosing the active colour again removes it.
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let yellow = yellow_button_center(&mut app, &ctx, &mut time);
+    click_at(&mut app, &ctx, &mut time, yellow);
+    assert_eq!(
+        app.test_marks().colors.get("call:c1"),
+        Some(&crate::state::cards::CardColor::Yellow)
+    );
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let yellow = yellow_button_center(&mut app, &ctx, &mut time);
+    click_at(&mut app, &ctx, &mut time, yellow);
+    assert_eq!(app.test_marks().colors.get("call:c1"), None);
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let commands_out = click_text(&mut app, &ctx, &mut time, "Copy summary");
+    let copied = copy_text(&commands_out);
+    assert!(copied.starts_with("# Running helper"), "{copied}");
+    assert!(copied.contains("- Role: "), "{copied}");
+    assert_eq!(app.test_note(), Some("Copied."));
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    let commands_out = click_text(&mut app, &ctx, &mut time, "Copy folder path");
+    assert_eq!(copy_text(&commands_out), "C:\\work\\project\\src");
+    assert_eq!(app.test_note(), Some("Copied."));
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    click_text(&mut app, &ctx, &mut time, "Update DeepSeek Harness");
+    assert_eq!(app.test_note(), Some("Updating DeepSeek Harness…"));
+    assert_eq!(app.busy(), None);
+    let mut requested = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::Request(request) = command {
+            requested.push(request);
+        }
+    }
+    assert_eq!(requested, vec![Request::ClientUpdate("deepseek")]);
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::ClientUpdate("deepseek"),
+            result: Ok(serde_json::json!({ "ok": true, "message": "Updated DeepSeek Harness." })),
+        },
+        logic::now_unix_ms(),
+    );
+    assert_eq!(app.test_note(), Some("Updated DeepSeek Harness."));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Updated DeepSeek Harness.");
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::ClientUpdate("deepseek"),
+            result: Err("Another update is running.".to_owned()),
+        },
+        logic::now_unix_ms(),
+    );
+    assert_eq!(app.test_note(), Some("Another update is running."));
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    app.test_select("call:c1");
+    click_text(&mut app, &ctx, &mut time, "Close card");
+    assert!(app.test_marks().closed.contains_key("call:c1"));
+    assert_eq!(app.test_selected(), None);
+    assert_eq!(
+        app.test_note(),
+        Some("Card closed. Right-click the empty canvas to bring it back.")
+    );
+}
+
+#[test]
+fn canvas_menu_shows_closed_cards_and_clears_keeping_pinned_helpers() {
+    let (mut app, mut commands) = menu_app();
+    send_message(&mut app, finished_change("c2", "Old helper", 600.0));
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    while commands.try_recv().is_ok() {}
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    click_text(&mut app, &ctx, &mut time, "Pin here");
+    right_click_text(&mut app, &ctx, &mut time, "Old helper");
+    click_text(&mut app, &ctx, &mut time, "Close card");
+    assert!(app.test_marks().closed.contains_key("call:c2"));
+
+    // An empty spot left of the tree below the filter bar.
+    right_click_at(&mut app, &ctx, &mut time, egui::pos2(276.0, 300.0));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    for needle in [
+        "Show the closed card",
+        "Auto-arrange",
+        "Fit to view",
+        "Clear finished helpers",
+    ] {
+        assert_has(&texts, needle);
+    }
+    click_text(&mut app, &ctx, &mut time, "Clear finished helpers");
+    let mut cleared = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::ClearFinished(keep) = command {
+            cleared.push(keep);
+        }
+    }
+    assert_eq!(cleared, vec![vec!["c1".to_owned()]]);
+
+    right_click_at(&mut app, &ctx, &mut time, egui::pos2(276.0, 300.0));
+    assert_eq!(
+        app.test_note(),
+        Some("Card closed. Right-click the empty canvas to bring it back.")
+    );
+    click_text(&mut app, &ctx, &mut time, "Show the closed card");
+    assert!(app.test_marks().closed.is_empty());
+    assert_eq!(app.test_note(), None);
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Old helper");
+}
+
+#[test]
+fn choosing_a_closed_chat_in_the_sidebar_brings_its_card_back() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "Fix the bug");
+    click_text(&mut app, &ctx, &mut time, "Close card");
+    assert!(app.test_marks().closed.contains_key("session:s1"));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Fix the bug");
+
+    click_text(&mut app, &ctx, &mut time, "Claude Code");
+    assert!(!app.test_marks().closed.contains_key("session:s1"));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Fix the bug");
+}
+
+#[test]
+fn a_new_prompt_brings_a_closed_chat_back() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "Fix the bug");
+    click_text(&mut app, &ctx, &mut time, "Close card");
+    assert!(app.test_marks().closed.contains_key("session:s1"));
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Next task"), 3.0),
+    );
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    assert!(!app.test_marks().closed.contains_key("session:s1"));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Next task");
+}
+
+#[test]
+fn card_menu_row_is_in_the_shortcuts_reference() {
+    assert!(
+        super::shortcuts::ROWS
+            .iter()
+            .any(
+                |(description, keys)| *description == "Pin, highlight, update or close a node"
+                    && keys.contains("right-click")
+                    && keys.contains("Shift")
+                    && keys.contains("F10")
+            ),
+        "the shortcuts dialog must list the card menu"
+    );
+}
+
+#[test]
+fn mark_colours_and_tint_come_from_the_palette() {
+    use crate::state::cards::CardColor;
+    use eframe::egui::Color32;
+    let light = &crate::theme::LIGHT;
+    assert_eq!(light.mark_yellow, Color32::from_rgb(0xc2, 0x8a, 0x00));
+    assert_eq!(light.mark_green, Color32::from_rgb(0x2f, 0x9e, 0x44));
+    assert_eq!(light.mark_blue, Color32::from_rgb(0x2f, 0x7f, 0xd6));
+    assert_eq!(light.mark_pink, Color32::from_rgb(0xd6, 0x40, 0x8f));
+    let dark = &crate::theme::DARK;
+    assert_eq!(dark.mark_yellow, Color32::from_rgb(0xe0, 0xb3, 0x41));
+    assert_eq!(dark.mark_green, Color32::from_rgb(0x57, 0xc2, 0x6b));
+    assert_eq!(dark.mark_blue, Color32::from_rgb(0x62, 0xa8, 0xf5));
+    assert_eq!(dark.mark_pink, Color32::from_rgb(0xf0, 0x7a, 0xb8));
+    assert_eq!(
+        light.mark_tint(CardColor::Yellow),
+        Color32::from_rgb(0xf6, 0xef, 0xdb)
+    );
+    assert_eq!(light.mark_color(CardColor::Blue), light.mark_blue);
+}
+
+#[test]
+fn closing_a_chat_card_clears_its_helpers_inspector_but_an_unrelated_close_keeps_it() {
+    let state = view_model_state();
+    let mut view = ViewModel::default();
+    view.on_state_changed();
+    view.start_frame(state.visible(), ShowMode::All, 10_000.0);
+
+    view.select("call:c1");
+    assert!(view.close_card("call:c2"));
+    assert_eq!(
+        view.selected(),
+        Some("call:c1"),
+        "closing an unrelated helper keeps the selection"
+    );
+    assert!(view.close_card("session:s1"));
+    assert_eq!(
+        view.selected(),
+        None,
+        "closing the chat hides its helper and clears the inspector"
+    );
+}
+
+#[test]
+fn reset_pos_in_the_inspector_also_unpins_the_card() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    click_text(&mut app, &ctx, &mut time, "Pin here");
+    assert!(app.test_marks().pinned.contains("call:c1"));
+
+    app.test_select("call:c1");
+    click_text(&mut app, &ctx, &mut time, "Reset pos");
+    assert!(
+        !app.test_marks().pinned.contains("call:c1"),
+        "Reset pos must also unpin the card"
+    );
+}
+
+#[test]
+fn a_pinned_card_stays_held_when_auto_arrange_runs_in_the_next_frame() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    let initial = app.test_node_rect("call:c1").expect("call rect");
+    let start = find_text_center(&mut app, &ctx, &mut time, "Running helper");
+    let target = start + egui::vec2(160.0, 90.0);
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![egui::Event::PointerMoved(start)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, vec![pointer_button(start, true)])
+        .drop_without_applying_deltas();
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![egui::Event::PointerMoved(start + egui::vec2(30.0, 20.0))],
+    )
+    .drop_without_applying_deltas();
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![egui::Event::PointerMoved(target)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![pointer_button(target, false)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    let dragged = app.test_node_rect("call:c1").expect("dragged rect");
+    assert_ne!(dragged, initial, "the drag must move the card");
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    click_text(&mut app, &ctx, &mut time, "Pin here");
+    assert!(app.test_marks().pinned.contains("call:c1"));
+    let held = app.test_node_rect("call:c1").expect("held rect");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::A, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(
+        app.test_node_rect("call:c1"),
+        Some(held),
+        "auto-arrange must keep a pinned card where it is"
+    );
+
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    click_text(&mut app, &ctx, &mut time, "Unpin");
+    assert!(!app.test_marks().pinned.contains("call:c1"));
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::A, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    let arranged = app.test_node_rect("call:c1").expect("arranged rect");
+    assert_ne!(arranged, held, "after Unpin auto-arrange lets the card go");
+    assert_eq!(arranged, initial);
+}
+
+#[test]
+fn choosing_a_closed_chat_centres_its_reopened_card_like_an_open_chat() {
+    let (handle, _commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(
+        &mut app,
+        session_message("s1", "claude", "Claude Code", Some("Fix"), 2.0),
+    );
+    send_message(
+        &mut app,
+        session_message("s2", "codex", "Codex", Some("Other task"), 2.0),
+    );
+    send_message(
+        &mut app,
+        StreamMessage::parse_line(
+            r#"{"type":"settings","settings":{"show":"all","theme":"light"}}"#,
+            0.0,
+        )
+        .expect("settings"),
+    );
+    send_message(&mut app, StreamMessage::Synced);
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+
+    right_click_text(&mut app, &ctx, &mut time, "Other task");
+    click_text(&mut app, &ctx, &mut time, "Close card");
+    assert!(app.test_marks().closed.contains_key("session:s2"));
+    click_text(&mut app, &ctx, &mut time, "OpenAI Codex");
+    assert!(!app.test_marks().closed.contains_key("session:s2"));
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    let reopened = find_canvas_text_rect(&mut app, &ctx, &mut time, "Other task");
+
+    click_text(&mut app, &ctx, &mut time, "Claude Code");
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    let open = find_canvas_text_rect(&mut app, &ctx, &mut time, "Fix");
+    assert!(
+        (reopened.left() - open.left()).abs() < 2.0
+            && (reopened.center().y - open.center().y).abs() < 2.0,
+        "a reopened chat must be centred like an open one: {reopened:?} vs {open:?}"
+    );
+}
+
+#[test]
+fn a_chat_inspector_in_show_all_still_lists_a_closed_helper() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "Running helper");
+    click_text(&mut app, &ctx, &mut time, "Close card");
+    assert!(app.test_marks().closed.contains_key("call:c1"));
+
+    app.test_select("session:s1");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "HELPERS (1)");
+    assert_has(&texts, "Running helper");
+}
+
+#[test]
+fn keyboard_card_menu_pins_and_returns_focus_on_escape_and_tab() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    app.test_focus_node("call:c1");
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    let node_focus = ctx.memory(|memory| memory.focused()).expect("node focus");
+
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Open details");
+    assert_has(&texts, "Pin here");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert!(app.test_marks().pinned.contains("call:c1"));
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    assert_eq!(
+        ctx.memory(|memory| memory.focused()),
+        Some(node_focus),
+        "the card gets its focus back after the menu choice"
+    );
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Unpin");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(node_focus));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Open details");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(node_focus));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+}
+
+#[test]
+fn shift_f10_is_ignored_while_the_search_or_a_toolbar_control_has_focus() {
+    let (mut app, _commands) = menu_app();
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Slash, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    let search_focus = ctx.memory(|memory| memory.focused()).expect("search focus");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+    assert_lacks(&texts, "Auto-arrange");
+
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    let filter_focus = ctx.memory(|memory| memory.focused()).expect("filter focus");
+    assert_ne!(filter_focus, search_focus);
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+    assert_lacks(&texts, "Auto-arrange");
+
+    app.test_focus_node("session:s1");
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    let node_focus = ctx.memory(|memory| memory.focused()).expect("node focus");
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::Tab, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    let toolbar_focus = ctx
+        .memory(|memory| memory.focused())
+        .expect("toolbar focus");
+    assert_ne!(toolbar_focus, node_focus);
+    next_frame(
+        &mut app,
+        &ctx,
+        &mut time,
+        vec![key_press(egui::Key::F10, egui::Modifiers::SHIFT)],
+    )
+    .drop_without_applying_deltas();
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_lacks(&texts, "Open details");
+    assert_lacks(&texts, "Auto-arrange");
 }

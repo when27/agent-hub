@@ -1,13 +1,13 @@
 use super::{
     InspectorAction, InspectorState, InspectorTarget, Navigation, StepKind, build_call_markdown,
-    build_session_markdown, panel, step_matches_filter,
+    build_session_markdown, node_markdown, panel, step_matches_filter,
 };
 use crate::shell::style;
 use crate::state::{Call, CallInfo, SyncedState, Tree};
 use eframe::egui;
 use hub_protocol::{
-    CallChange, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState, Role,
-    SessionRecord, SessionStatus, ShowMode, StreamMessage,
+    CallChange, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState, ProcessRecord,
+    ProcessSource, ProcessStatus, Role, SessionRecord, SessionStatus, ShowMode, StreamMessage,
 };
 
 fn hello_message() -> StreamMessage {
@@ -679,7 +679,7 @@ fn markdown_for_a_chat_matches_the_page_format() {
     );
     assert_eq!(
         build_session_markdown(node, &helpers),
-        "# The Architect\n\n\
+        "# Please fix the bug\n\n\
 - Harness: Claude Code\n\
 - Model: opus-5.5\n\
 - Effort: high\n\
@@ -698,7 +698,7 @@ Please fix the bug\n\n\
     empty.prompt.clear();
     assert_eq!(
         build_session_markdown(&empty, &[]),
-        "# The Architect\n\n\
+        "# Please fix the bug\n\n\
 - Harness: Claude Code\n\
 - Model: opus-5.5\n\
 - Effort: high\n\
@@ -1008,6 +1008,24 @@ fn toolbar_actions_locate_reset_navigate_and_copy_markdown() {
     let (_, _, positions) = run(Vec::new(), 11_300.0);
     let texts: Vec<String> = positions.iter().map(|entry| entry.0.clone()).collect();
     assert_has(&texts, "Copy MD");
+}
+
+#[test]
+fn node_markdown_copies_chats_and_helpers_and_nothing_for_missing_or_programs() {
+    let state = base_state(vec![
+        session_message("s1", "Claude Code", Some("Please fix the bug"), 2.0),
+        call_change("c1", "Job", 1100.0, "s1", None, None, vec![], None),
+    ]);
+    let visible = state.visible();
+    let chat = node_markdown(visible, "session:s1", 2000.0);
+    assert!(chat.starts_with("# Please fix the bug\n"), "{chat}");
+    assert!(chat.contains("## Helpers"), "{chat}");
+    let helper = node_markdown(visible, "call:c1", 2000.0);
+    assert!(helper.starts_with("# Job\n"), "{helper}");
+    assert!(helper.contains("- Role: "), "{helper}");
+    for id in ["call:gone", "session:gone", "process:p", ""] {
+        assert_eq!(node_markdown(visible, id, 2000.0), "", "{id}");
+    }
 }
 
 #[test]
@@ -1426,7 +1444,7 @@ fn process_and_chat_link_to_each_other_in_the_inspector() {
         let _ = panel(ui, &crate::theme::LIGHT, target, 10_000.0, &mut ui_state);
     });
     assert_has(&texts, "RUNS IN THIS PROGRAM");
-    assert_has(&texts, "«AI Process» · PID 4200");
+    assert_has(&texts, "«AI Program» · PID 4200");
 
     let record = state.visible().processes[0].clone();
     ui_state.set_navigation(state.visible(), &trees, "process:pid:4200");
@@ -1438,7 +1456,7 @@ fn process_and_chat_link_to_each_other_in_the_inspector() {
         let _ = panel(ui, &crate::theme::LIGHT, target, 10_000.0, &mut ui_state);
     });
     assert_has(&texts, "RUNS THESE CARDS");
-    assert_has(&texts, "The Architect");
+    assert_has(&texts, "Please fix the bug");
 
     // A process that stops running the chat takes its link away.
     let _ = state.apply(process(&[]), 1000.0);
@@ -1478,7 +1496,7 @@ fn helper_inspector_names_the_program_that_runs_it() {
     });
     assert_has(&texts, "RUNS IN THIS PROGRAM");
     assert_has(&texts, "Claude Code");
-    assert_has(&texts, "«AI Process» · PID 4200");
+    assert_has(&texts, "«AI Program» · PID 4200");
 }
 
 #[test]
@@ -1528,4 +1546,76 @@ fn process_inspector_has_no_call_navigation_and_cannot_copy_markdown() {
                     && nav.helpers.is_empty()
             })
     );
+}
+
+#[test]
+fn program_inspector_disables_locate_reset_and_copy_markdown() {
+    let process = ProcessRecord {
+        id: "mcp:4200".to_owned(),
+        pid: Some(4200),
+        harness: "claude".to_owned(),
+        name: "claude.exe".to_owned(),
+        source: ProcessSource::Mcp,
+        status: ProcessStatus::Working,
+        description: "Building the canvas UI".to_owned(),
+        last_seen_at: None,
+        chats: vec![],
+        calls: vec![],
+    };
+    let palette = light_palette();
+    let ctx = egui::Context::default();
+    style::init(&ctx);
+    ctx.set_theme(egui::ThemePreference::Light);
+    style::apply_visuals(&ctx, palette, egui::Theme::Light);
+    let mut ui_state = InspectorState::default();
+    let mut frame = 0u32;
+    let mut run = |events: Vec<egui::Event>| -> (InspectorAction, Vec<(String, egui::Pos2)>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 1400.0),
+            )),
+            time: Some(f64::from(frame) * 0.1),
+            predicted_dt: 0.1,
+            events,
+            ..Default::default()
+        };
+        frame += 1;
+        let mut action = InspectorAction::default();
+        let output = ctx.run_ui(input, |ui| {
+            let target = InspectorTarget::Process {
+                id: "process:mcp:4200",
+                process: &process,
+            };
+            action = panel(ui, palette, target, 10_000.0, &mut ui_state);
+        });
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_positions(&clipped.shape, &mut positions);
+        }
+        output.drop_without_applying_deltas();
+        (action, positions)
+    };
+    let (_, positions) = run(Vec::new());
+    let texts: Vec<String> = positions.iter().map(|entry| entry.0.clone()).collect();
+    assert_has(&texts, "«AI Program»");
+    assert_has(&texts, "Claude Code");
+    for needle in ["Locate", "Reset pos", "Copy MD"] {
+        assert_has(&texts, needle);
+        let center = positions
+            .iter()
+            .find(|entry| entry.0 == needle)
+            .map(|entry| entry.1)
+            .unwrap_or_else(|| panic!("missing {needle:?}"));
+        let _ = run(vec![egui::Event::PointerMoved(center)]);
+        let _ = run(vec![pointer_button(center, true)]);
+        let (action, _) = run(vec![pointer_button(center, false)]);
+        assert!(!action.locate, "{needle} must be disabled for a program");
+        assert!(
+            !action.reset_position,
+            "{needle} must be disabled for a program"
+        );
+        assert_eq!(action.select, None, "{needle} must not navigate");
+        assert!(!action.close);
+    }
 }

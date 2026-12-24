@@ -2,8 +2,9 @@
 
 mod edges;
 mod filter;
+pub(crate) mod menu_popup;
 mod minimap;
-mod node;
+pub(crate) mod node;
 mod overlays;
 mod paint;
 #[cfg(test)]
@@ -11,15 +12,19 @@ mod tests;
 mod view;
 
 use crate::layout::{
-    Anchor, Bounds, Edge, Guide, LaneLayout, LayoutLane, LayoutNode, LayoutTree, NODE_H, NODE_W,
-    PADDING, PROCESS_LANE, Point, Positions, Rect, Size, compute_alignment_guides, compute_bounds,
-    compute_edges, compute_layout_with_lane, fit_around_covers, zoom_at_point,
+    Anchor, Bounds, Edge, Guide, LayoutNode, LayoutTree, NODE_H, NODE_W, PADDING, Point, Positions,
+    Rect, Size, compute_alignment_guides, compute_bounds, compute_edges, compute_layout,
+    fit_around_covers, zoom_at_point,
 };
-use crate::state::{CanvasStats, Node, ProcessSummary, Tree};
+use crate::state::cards::{
+    self, CanvasChoice, CardChoice, CardMarks, CardMenuState, MenuId, MenuItem,
+};
+use crate::state::{CanvasStats, Node, Tree};
 use crate::theme::Palette;
 use eframe::egui;
-use hub_protocol::CanvasSources;
-use std::collections::{HashMap, HashSet};
+use menu_popup::{MenuOutcome, MenuPopup};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// What the rest of the window passes in for one frame.
@@ -32,8 +37,7 @@ pub struct CanvasInput<'a> {
     pub palette: &'a Palette,
     pub show_minimap: bool,
     pub now_ms: f64,
-    pub canvas_sources: CanvasSources,
-    pub process_summary: ProcessSummary,
+    pub marks: &'a CardMarks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +45,34 @@ pub enum CanvasAction {
     Select(String),
     ToggleCollapse(String),
     ClearSelection,
-    SetCanvasSources(CanvasSources),
+    CardMenu { node_id: String, choice: CardChoice },
+    CanvasMenu(CanvasChoice),
+}
+
+/// What a chosen menu item does: to the card `card_id`, or to the canvas without one.
+fn action_for_item(item: &MenuItem, card_id: Option<String>) -> Option<CanvasAction> {
+    let Some(node_id) = card_id else {
+        return Some(CanvasAction::CanvasMenu(match item.id {
+            MenuId::Reopen => CanvasChoice::Reopen,
+            MenuId::Arrange => CanvasChoice::Arrange,
+            MenuId::Fit => CanvasChoice::Fit,
+            MenuId::Clear => CanvasChoice::Clear,
+            _ => return None,
+        }));
+    };
+    let choice = match item.id {
+        MenuId::Open => CardChoice::Open,
+        MenuId::Collapse => CardChoice::Collapse,
+        MenuId::Pin => CardChoice::Pin,
+        MenuId::Reset => CardChoice::ResetPosition,
+        MenuId::Highlight => CardChoice::Highlight(item.color.flatten()),
+        MenuId::Copy => CardChoice::CopySummary,
+        MenuId::CopyText => CardChoice::CopyText(item.value.clone().unwrap_or_default()),
+        MenuId::Update => CardChoice::Update(item.value.as_deref().and_then(cards::known_harness)?),
+        MenuId::Close => CardChoice::Close,
+        MenuId::Reopen | MenuId::Arrange | MenuId::Fit | MenuId::Clear => return None,
+    };
+    Some(CanvasAction::CardMenu { node_id, choice })
 }
 
 struct NodeInfo<'a> {
@@ -62,6 +93,22 @@ struct ClickRecord {
     time_ms: f64,
     x: f64,
     y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MenuTarget {
+    Card(String),
+    Canvas,
+}
+
+#[derive(Debug, Clone)]
+struct OpenMenu {
+    target: MenuTarget,
+    pos: egui::Pos2,
+    generation: u64,
+    needs_focus: bool,
+    /// The card that had the keyboard before the menu took it.
+    return_focus: Option<String>,
 }
 
 /// What `sync_trees` saw change this frame.
@@ -88,12 +135,14 @@ struct FrameSnapshot {
     scroll_delta: egui::Vec2,
     is_scrolling: bool,
     window_focused: bool,
+    window_blurred: bool,
     left: bool,
     right: bool,
     up: bool,
     down: bool,
     enter: bool,
     space: bool,
+    menu_key: bool,
 }
 
 const DOUBLE_CLICK_MS: f64 = 400.0;
@@ -102,6 +151,9 @@ const REPAINT_TIMER_MS: u64 = 1000;
 const MIN_REPAINT_MS: f64 = 5.0;
 const FALLBACK_LINE_SCROLL_SPEED: f64 = 100.0;
 const FALLBACK_PAGE_HEIGHT: f64 = 600.0;
+
+/// The bottom line of a card with its separator.
+const RUNS_IN_BAND_H: f32 = node::RUNS_IN_H + node::SEPARATOR;
 
 /// The page's Ctrl/Cmd + wheel zoom, applied per raw event like the browser instead of egui's
 /// smoothed `zoom_delta()` exponential. Pinch events are handled separately.
@@ -145,20 +197,19 @@ fn raw_wheel_zoom(input: &egui::InputState, line_scroll_speed: f32) -> f64 {
 pub struct Canvas {
     view: view::ViewState,
     layout_trees: Vec<LayoutTree>,
-    layout_lane: Option<LayoutLane>,
-    last_lane_filtered: bool,
     sizes: HashMap<String, Size>,
+    /// Title and rows of each card when it was measured.
+    measured: HashMap<String, (String, node::CardRows)>,
+    last_style: Option<Arc<egui::Style>>,
+    last_pixels_per_point: Option<f32>,
     tree_keys: Vec<(String, Vec<String>)>,
     child_counts: HashMap<String, usize>,
     running_ids: HashSet<String>,
-    process_ids: HashSet<String>,
     placed: HashMap<String, Point>,
     anchors: HashMap<String, Anchor>,
     positions: Positions,
     edges: Vec<Edge>,
     bounds: Bounds,
-    session_bounds: Bounds,
-    lanes: HashMap<String, LaneLayout>,
     last_view: Option<Size>,
     has_selection: bool,
     laid_out: bool,
@@ -186,6 +237,9 @@ pub struct Canvas {
     pending_open_presets: bool,
     pending_search_enter: bool,
     keys_suppressed: bool,
+    menu: Option<OpenMenu>,
+    menu_generation: u64,
+    window_size: egui::Vec2,
 }
 
 impl Canvas {
@@ -209,7 +263,7 @@ impl Canvas {
         let line_scroll_speed = ui
             .ctx()
             .options(|options| options.input_options.line_scroll_speed);
-        let keys = !self.keys_suppressed;
+        let keys = !self.keys_suppressed && self.menu.is_none();
         let snapshot = ui.ctx().input(|i| {
             let wheel_factor = raw_wheel_zoom(i, line_scroll_speed);
             let pinch_factor = view::clamped_zoom_factor(f64::from(i.zoom_delta()));
@@ -235,17 +289,20 @@ impl Canvas {
                 scroll_delta: i.smooth_scroll_delta(),
                 is_scrolling: i.is_scrolling(),
                 window_focused: i.focused,
+                window_blurred: i.events.contains(&egui::Event::WindowFocused(false)),
                 left: keys && i.key_pressed(egui::Key::ArrowLeft),
                 right: keys && i.key_pressed(egui::Key::ArrowRight),
                 up: keys && i.key_pressed(egui::Key::ArrowUp),
                 down: keys && i.key_pressed(egui::Key::ArrowDown),
                 enter: keys && i.key_pressed(egui::Key::Enter),
                 space: keys && i.key_pressed(egui::Key::Space),
+                menu_key: keys && menu_popup::menu_key(i),
             }
         });
 
         self.has_selection = input.selected.is_some();
-        let tree_changes = self.sync_trees(input);
+        let measure_painter = ui.painter().clone();
+        let tree_changes = self.sync_trees(input, ui.ctx(), &measure_painter);
         let view_changed = self.view.set_size(view_w, view_h);
         if view_changed {
             self.view.covered_top = self.filter_bar_bottom(ui.ctx(), view_rect, input);
@@ -277,9 +334,11 @@ impl Canvas {
         }
 
         if self.can_apply_requests() {
-            let selected_id = input.selected.filter(|id| self.positions.get(id).is_some());
-            let selected_changed = self.view.last_selected.as_deref() != selected_id;
-            let selected_rect = selected_id.and_then(|id| self.positions.get(id));
+            let selected_rect = input
+                .selected
+                .filter(|id| self.positions.get(id).is_some())
+                .and_then(|id| self.positions.get(id));
+            let selected_changed = self.view.last_selected.as_deref() != input.selected;
             let node_dragging = matches!(&self.gesture, view::Gesture::Node { .. });
             if (selected_changed || (view_changed && !node_dragging))
                 && let Some(rect) = selected_rect
@@ -292,13 +351,16 @@ impl Canvas {
                 );
             }
             if selected_changed {
-                self.view.last_selected = selected_id.map(str::to_owned);
+                self.view.last_selected = input.selected.and_then(|id| {
+                    (id.starts_with("process:") || self.positions.get(id).is_some())
+                        .then(|| id.to_owned())
+                });
             }
-            let has_content = !self.positions.is_empty() || self.lanes.contains_key(PROCESS_LANE);
+            let has_content = !self.positions.is_empty();
             // Like the page, only inspect the bounds when trees, layout or view size changed;
             // a pure redraw must not undo a Tab reveal.
             let layout_changed = tree_changes.trees_changed || layout_pending || view_changed;
-            let fit_bounds = self.get_fit_bounds();
+            let fit_bounds = self.bounds;
             let outside = has_content
                 && layout_changed
                 && fit_bounds.w > 0.0
@@ -312,7 +374,7 @@ impl Canvas {
             if view::should_fit(
                 has_content,
                 self.view.following,
-                selected_id.is_some(),
+                input.selected.is_some(),
                 node_dragging,
                 tree_changes.node_ids_changed,
                 outside,
@@ -434,11 +496,7 @@ impl Canvas {
                         };
                         let node_response =
                             ui.interact(node_interact, node_egui_id, egui::Sense::click_and_drag());
-                        let label = if node.kind == crate::state::NodeKind::Process {
-                            node::accessible_process_label(node)
-                        } else {
-                            node::accessible_label(node)
-                        };
+                        let label = node::accessible_label(node);
                         node_response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone())
                         });
@@ -586,23 +644,14 @@ impl Canvas {
             let stats = self
                 .canvas_stats
                 .unwrap_or_else(|| overlays::collect_canvas_stats(input.trees));
-            let empty = self.positions.is_empty() && !self.lane_state_visible();
+            let empty = self.positions.is_empty();
             if empty {
                 self.show_empty(ui.ctx(), view_rect, input.palette);
             }
-            let (escape_clear_selection, next_sources) = self.show_filter_bar(
-                ui.ctx(),
-                view_rect,
-                input.palette,
-                input.trees,
-                input.canvas_sources,
-                &input.process_summary,
-            );
+            let escape_clear_selection =
+                self.show_filter_bar(ui.ctx(), view_rect, input.palette, input.trees);
             if escape_clear_selection {
                 actions.push(CanvasAction::ClearSelection);
-            }
-            if let Some(next) = next_sources {
-                actions.push(CanvasAction::SetCanvasSources(next));
             }
             self.show_hud(ui.ctx(), view_rect, input.palette, &stats);
             if self.pending_search_enter {
@@ -631,6 +680,25 @@ impl Canvas {
                         .as_ref()
                         .is_some_and(|response| response.contains_pointer());
                     hover_flags.insert(visible.info.node.id.clone(), (hovered, collapse_hovered));
+                    if hovered
+                        && let Some(pointer) = snapshot.pointer_pos
+                        && let Some(program) = &visible.info.node.runs_in
+                        && !program.hint.is_empty()
+                    {
+                        let band = RUNS_IN_BAND_H * scale_f;
+                        let top = (visible.info.screen_rect.bottom() - band)
+                            .max(visible.info.screen_rect.top());
+                        let runs_in_rect = egui::Rect::from_min_max(
+                            egui::pos2(visible.info.screen_rect.left(), top),
+                            visible.info.screen_rect.max,
+                        );
+                        if runs_in_rect.contains(pointer) {
+                            let _ = visible
+                                .node_response
+                                .clone()
+                                .on_hover_text_at_pointer(program.hint.clone());
+                        }
+                    }
                 }
             }
 
@@ -663,6 +731,79 @@ impl Canvas {
                 ui.ctx().memory_mut(|memory| memory.request_focus(egui_id));
                 focus_requested = true;
             }
+            let focused_card = all_responses
+                .iter()
+                .find(|(_, response, collapse)| {
+                    response.has_focus()
+                        || collapse
+                            .as_ref()
+                            .is_some_and(|response| response.has_focus())
+                })
+                .map(|(id, _, _)| id.clone());
+            let after_drag = matches!(
+                self.gesture,
+                view::Gesture::Node { moved: true, .. } | view::Gesture::Pan { moved: true, .. }
+            );
+            if !after_drag {
+                if let Some(pos) = snapshot.pointer_pos.filter(|_| hover_layer_ok) {
+                    let clicked_node = visible_nodes.iter().find(|node| {
+                        node.node_response.secondary_clicked()
+                            || node
+                                .collapse_response
+                                .as_ref()
+                                .is_some_and(|response| response.secondary_clicked())
+                    });
+                    if let Some(node) = clicked_node {
+                        let click_pos = node
+                            .node_response
+                            .interact_pointer_pos()
+                            .or_else(|| {
+                                node.collapse_response
+                                    .as_ref()
+                                    .and_then(|response| response.interact_pointer_pos())
+                            })
+                            .unwrap_or(pos);
+                        let target = MenuTarget::Card(node.info.node.id.clone());
+                        self.open_menu(target, click_pos, focused_card.clone());
+                    } else if background_response.secondary_clicked() {
+                        self.open_menu(MenuTarget::Canvas, pos, focused_card.clone());
+                    }
+                }
+                // The search box, the filter buttons and the panels beside the canvas keep their keys.
+                let focus_elsewhere = focused_card.is_none()
+                    && !background_response.has_focus()
+                    && ui.ctx().memory(|memory| memory.focused()).is_some();
+                if !focus_elsewhere && snapshot.menu_key {
+                    let target = focused_card
+                        .or_else(|| input.selected.map(str::to_owned))
+                        .filter(|id| {
+                            input
+                                .trees
+                                .iter()
+                                .any(|tree| tree.nodes.iter().any(|node| node.id == *id))
+                        });
+                    if let Some(id) = target {
+                        let pos = visible_nodes
+                            .iter()
+                            .find(|node| node.info.node.id == id)
+                            .map(|node| node.info.screen_rect.left_top() + egui::vec2(24.0, 24.0))
+                            .or_else(|| {
+                                self.positions.get(&id).and_then(|rect| {
+                                    paint::rect_to_screen(view_min, self.view.transform, rect)
+                                        .map(|screen| screen.left_top() + egui::vec2(24.0, 24.0))
+                                })
+                            })
+                            .unwrap_or(view_rect.left_top() + egui::vec2(24.0, 24.0));
+                        self.open_menu(MenuTarget::Card(id.clone()), pos, Some(id));
+                    } else {
+                        self.open_menu(
+                            MenuTarget::Canvas,
+                            view_rect.left_top() + egui::vec2(24.0, 24.0),
+                            None,
+                        );
+                    }
+                }
+            }
 
             painter.rect_filled(view_rect, 0.0, input.palette.bg_canvas);
             paint::draw_grid(
@@ -672,34 +813,6 @@ impl Canvas {
                 self.view.transform,
                 input.palette,
             );
-            if self.lane_state_visible()
-                && let Some(lane) = self.lanes.get(PROCESS_LANE).cloned()
-            {
-                let lane_tree = input
-                    .trees
-                    .iter()
-                    .find(|tree| tree.lane.as_deref() == Some(PROCESS_LANE));
-                let has_sessions = input.trees.iter().any(|tree| {
-                    tree.lane.as_deref() != Some(PROCESS_LANE) && !tree.nodes.is_empty()
-                });
-                let message = lane_tree.map(|tree| tree.message.as_str()).unwrap_or("");
-                paint::draw_process_lane_state(
-                    &painter,
-                    view_rect,
-                    view_min,
-                    self.view.transform,
-                    Rect {
-                        x: lane.x,
-                        y: lane.y,
-                        w: lane.w,
-                        h: lane.h,
-                    },
-                    &lane.state,
-                    message,
-                    has_sessions,
-                    input.palette,
-                );
-            }
 
             let draw_infos = self.build_visible_infos(
                 input.trees,
@@ -716,7 +829,6 @@ impl Canvas {
                     view_min,
                     self.view.transform,
                     &self.edges,
-                    input.selected,
                     input.palette,
                     now_ms,
                 );
@@ -784,6 +896,8 @@ impl Canvas {
                     collapse_focused,
                     dimmed,
                     matched,
+                    pinned: input.marks.pinned.contains(info.node.id.as_str()),
+                    highlight: input.marks.colors.get(info.node.id.as_str()).copied(),
                 };
                 node::draw_node(
                     &painter,
@@ -807,18 +921,16 @@ impl Canvas {
             );
 
             if let Some(minimap_rect) = minimap_rect_opt {
-                let fit_bounds = self.get_fit_bounds();
                 minimap::draw_minimap(
                     &painter,
                     minimap_rect,
                     &self.positions,
-                    &fit_bounds,
+                    &self.bounds,
                     self.view.transform,
                     self.view.view_w,
                     self.view.view_h,
                     input.palette,
                     &self.running_ids,
-                    &self.process_ids,
                 );
             }
 
@@ -841,6 +953,14 @@ impl Canvas {
                 }
             }
         }
+
+        let window_size = ui.ctx().content_rect().size();
+        let window_resized = std::mem::replace(&mut self.window_size, window_size) != window_size;
+        if used_wheel || window_resized || snapshot.window_blurred {
+            // The card it belongs to has moved, or the user went to another window.
+            self.close_menu(false);
+        }
+        self.show_context_menu(ui, input, &mut actions);
 
         let ctx = ui.ctx();
         if drew_running {
@@ -872,22 +992,114 @@ impl Canvas {
         self.try_apply_request(view::Request::Fit);
     }
 
-    /// Fit once after the next tree layout, for a source tab change.
-    pub fn fit_after_change(&mut self) {
-        self.view.following = true;
-        self.requests
-            .retain(|request| *request != view::Request::Fit);
-        self.requests.insert(0, view::Request::Fit);
-    }
-
-    /// Forget dragged positions, lay out again and fit.
-    pub fn auto_arrange(&mut self) {
-        self.placed.clear();
+    /// Forget dragged positions of unpinned cards, lay out again and fit.
+    pub fn auto_arrange(&mut self, pinned: &BTreeSet<String>) {
+        self.placed.retain(|id, _| pinned.contains(id));
         self.anchors.clear();
         self.clear_guides();
         self.layout_dirty = true;
         self.view.following = true;
         self.try_apply_request(view::Request::AutoArrange);
+    }
+
+    /// Holds a node where it is now, as if the user had dragged it there.
+    pub fn hold_node(&mut self, id: &str) {
+        if let Some(rect) = self.positions.get(id) {
+            self.placed.insert(
+                id.to_owned(),
+                Point {
+                    x: rect.x,
+                    y: rect.y,
+                },
+            );
+        }
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Close the menu, and give the keyboard back to the card that had it when `returns_focus`.
+    pub fn close_menu(&mut self, returns_focus: bool) {
+        if let Some(menu) = self.menu.take()
+            && returns_focus
+            && menu.return_focus.is_some()
+        {
+            self.pending_focus = menu.return_focus;
+        }
+    }
+
+    fn open_menu(&mut self, target: MenuTarget, pos: egui::Pos2, return_focus: Option<String>) {
+        self.menu_generation = self.menu_generation.wrapping_add(1);
+        self.menu = Some(OpenMenu {
+            target,
+            pos,
+            generation: self.menu_generation,
+            needs_focus: true,
+            return_focus,
+        });
+    }
+
+    fn show_context_menu(
+        &mut self,
+        ui: &egui::Ui,
+        input: &CanvasInput<'_>,
+        actions: &mut Vec<CanvasAction>,
+    ) {
+        let Some(open_menu) = self.menu.clone() else {
+            return;
+        };
+        let (groups, accessible, card_id) = match &open_menu.target {
+            MenuTarget::Card(node_id) => {
+                let Some(node) = input
+                    .trees
+                    .iter()
+                    .flat_map(|tree| tree.nodes.iter())
+                    .find(|node| node.id == *node_id)
+                else {
+                    self.menu = None;
+                    return;
+                };
+                let state = CardMenuState {
+                    color: input.marks.colors.get(node_id).copied(),
+                    is_pinned: input.marks.pinned.contains(node_id),
+                    is_moved: self.placed.contains_key(node_id),
+                    is_collapsed: input.hidden_counts.contains_key(node_id),
+                    has_children: self.child_counts.get(node_id).copied().unwrap_or(0) > 0,
+                };
+                (
+                    cards::node_menu(node, &state),
+                    format!("{} menu", node.title),
+                    Some(node_id.clone()),
+                )
+            }
+            MenuTarget::Canvas => (
+                cards::canvas_menu(input.marks.closed.len()),
+                "Canvas menu".to_owned(),
+                None,
+            ),
+        };
+        let popup = MenuPopup {
+            id: egui::Id::unique(("canvas-context-menu", open_menu.generation)),
+            pos: open_menu.pos,
+            width: if card_id.is_some() { 272.0 } else { 196.0 },
+            label: accessible,
+            groups: &groups,
+            needs_focus: open_menu.needs_focus,
+        };
+        match menu_popup::show(ui, input.palette, &popup) {
+            MenuOutcome::Open => {
+                if let Some(menu) = &mut self.menu {
+                    menu.needs_focus = false;
+                }
+            }
+            MenuOutcome::Closed => self.close_menu(false),
+            MenuOutcome::Picked(item) => {
+                actions.extend(action_for_item(&item, card_id));
+                self.close_menu(true);
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     /// Zoom around the centre of the view. The buttons use 1.15 and 1 / 1.15.
@@ -908,19 +1120,6 @@ impl Canvas {
         self.try_apply_request(view::Request::CenterOnTree(session_key.to_string()));
     }
 
-    /// Fit the whole process lane, including its empty-state card when no processes exist.
-    /// Returns false when there is no process lane to focus.
-    pub fn focus_process_lane(&mut self) -> bool {
-        if !self.laid_out || !self.view.is_valid() {
-            if self.layout_lane.is_some() || !self.laid_out {
-                self.requests.push(view::Request::FocusProcessLane);
-                return true;
-            }
-            return false;
-        }
-        self.apply_focus_process_lane_now()
-    }
-
     /// The zoom level for the toolbar, e.g. 100.
     pub fn zoom_percent(&self) -> i32 {
         let scale = self.view.transform.scale;
@@ -934,67 +1133,13 @@ impl Canvas {
     }
 
     #[cfg(test)]
-    pub fn lane_layout(&self, lane: &str) -> Option<&LaneLayout> {
-        self.lanes.get(lane)
-    }
-
-    #[cfg(test)]
     pub fn placed_at(&self, id: &str) -> Option<Point> {
         self.placed.get(id).copied()
     }
 
-    /// Node bounds plus the empty lane state card, so fit and the minimap show loading/empty lanes.
-    pub fn get_fit_bounds(&self) -> Bounds {
-        let node_bounds = self.bounds;
-        let Some(lane) = self.lanes.get(PROCESS_LANE) else {
-            return node_bounds;
-        };
-        let lane_valid = lane.w.is_finite() && lane.w > 0.0 && lane.h.is_finite() && lane.h > 0.0;
-        if !lane.empty || !lane_valid {
-            return node_bounds;
-        }
-        let node_valid = node_bounds.w.is_finite()
-            && node_bounds.w > 0.0
-            && node_bounds.h.is_finite()
-            && node_bounds.h > 0.0;
-        if !node_valid {
-            return Bounds {
-                x: lane.x,
-                y: lane.y,
-                w: lane.w,
-                h: lane.h,
-                min_x: lane.x,
-                min_y: lane.y,
-                max_x: lane.x + lane.w,
-                max_y: lane.y + lane.h,
-            };
-        }
-        let min_x = node_bounds.min_x.min(lane.x);
-        let min_y = node_bounds.min_y.min(lane.y);
-        let max_x = node_bounds.max_x.max(lane.x + lane.w);
-        let max_y = node_bounds.max_y.max(lane.y + lane.h);
-        Bounds {
-            x: min_x,
-            y: min_y,
-            w: max_x - min_x,
-            h: max_y - min_y,
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        }
-    }
-
-    /// The state card of an empty lane. Without any session the start panel shows instead, unless the
-    /// source tabs emptied the lane.
-    fn lane_state_visible(&self) -> bool {
-        let has_sessions = self.layout_trees.iter().any(|tree| !tree.nodes.is_empty());
-        (has_sessions || self.last_lane_filtered)
-            && self.lanes.get(PROCESS_LANE).is_some_and(|lane| lane.empty)
-    }
-
     /// Whether the view moves by itself to keep every tree visible.
-    pub fn is_following(&self) -> bool {
+    #[cfg(test)]
+    fn is_following(&self) -> bool {
         self.view.following
     }
 
@@ -1083,9 +1228,8 @@ impl Canvas {
         }
         let view = self.current_view();
         self.last_view = view;
-        let layout = compute_layout_with_lane(
+        let layout = compute_layout(
             &self.layout_trees,
-            self.layout_lane.as_ref(),
             &self.placed,
             &self.sizes,
             &self.anchors,
@@ -1095,8 +1239,6 @@ impl Canvas {
         self.edges = layout.edges;
         self.bounds = layout.bounds;
         self.anchors = layout.anchors;
-        self.lanes = layout.lanes;
-        self.session_bounds = layout.session_bounds;
         self.laid_out = true;
         self.layout_dirty = false;
     }
@@ -1121,48 +1263,56 @@ impl Canvas {
             id: node.id.clone(),
             parent_id: node.parent_id.clone(),
             running: node.running,
-            links: node.links.clone(),
         }
     }
 
-    fn sync_trees(&mut self, input: &CanvasInput<'_>) -> TreeChanges {
-        let next_sizes: HashMap<String, Size> = input
-            .trees
-            .iter()
-            .flat_map(|tree| tree.nodes.iter())
-            .map(|node| (node.id.clone(), node::measure_size(node)))
-            .collect();
-        let session_trees: Vec<&Tree> = input
-            .trees
-            .iter()
-            .filter(|tree| tree.lane.as_deref() != Some(PROCESS_LANE))
-            .collect();
-        let lane_tree = input
-            .trees
-            .iter()
-            .find(|tree| tree.lane.as_deref() == Some(PROCESS_LANE));
-        let next_lane = lane_tree.map(|tree| LayoutLane {
-            key: tree.key.clone(),
-            state: tree
-                .state
-                .map(|state| state.id().to_owned())
-                .unwrap_or_default(),
-            refreshing: tree.refreshing,
-            nodes: tree.nodes.iter().map(Self::layout_node_of).collect(),
-        });
-        let next_lane_filtered = lane_tree.is_some_and(|tree| tree.filtered);
+    fn sync_trees(
+        &mut self,
+        input: &CanvasInput<'_>,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+    ) -> TreeChanges {
+        let style = ctx.global_style();
+        let pixels_per_point = ctx.pixels_per_point();
+        let remeasure_all = self.last_pixels_per_point != Some(pixels_per_point)
+            || !self
+                .last_style
+                .as_ref()
+                .is_some_and(|last| Arc::ptr_eq(last, &style));
+        let mut next_sizes: HashMap<String, Size> = HashMap::new();
+        let mut live_ids: HashSet<String> = HashSet::new();
+        for tree in input.trees {
+            for node in &tree.nodes {
+                live_ids.insert(node.id.clone());
+                let rows = node::CardRows::of(node);
+                let unchanged = !remeasure_all
+                    && self
+                        .measured
+                        .get(&node.id)
+                        .is_some_and(|(title, last)| *title == node.title && *last == rows);
+                let known = self.sizes.get(&node.id).copied().filter(|_| unchanged);
+                let size = known.unwrap_or_else(|| {
+                    self.measured
+                        .insert(node.id.clone(), (node.title.clone(), rows));
+                    node::measure_size(painter, node)
+                });
+                next_sizes.insert(node.id.clone(), size);
+            }
+        }
+        self.measured.retain(|id, _| live_ids.contains(id));
+        if remeasure_all {
+            self.last_style = Some(style);
+            self.last_pixels_per_point = Some(pixels_per_point);
+        }
         let changed = !self.laid_out
-            || !trees_match(&session_trees, &self.layout_trees, &self.tree_keys)
-            || next_lane != self.layout_lane
-            || next_lane_filtered != self.last_lane_filtered
+            || !trees_match(input.trees, &self.layout_trees, &self.tree_keys)
             || next_sizes != self.sizes;
         if !changed {
             return TreeChanges::default();
         }
         self.sizes = next_sizes;
-        self.layout_lane = next_lane;
-        self.last_lane_filtered = next_lane_filtered;
-        self.tree_keys = session_trees
+        self.tree_keys = input
+            .trees
             .iter()
             .map(|tree| {
                 (
@@ -1171,7 +1321,8 @@ impl Canvas {
                 )
             })
             .collect();
-        let next_trees: Vec<LayoutTree> = session_trees
+        let next_trees: Vec<LayoutTree> = input
+            .trees
             .iter()
             .map(|tree| LayoutTree {
                 root_id: tree.root_id.clone().unwrap_or_default(),
@@ -1180,30 +1331,14 @@ impl Canvas {
             .collect();
         self.layout_trees = next_trees;
 
-        let mut session_ids: HashSet<String> = HashSet::new();
+        let mut ids: HashSet<String> = HashSet::new();
         for tree in &self.layout_trees {
             for node in &tree.nodes {
-                session_ids.insert(node.id.clone());
-            }
-        }
-        let mut ids = session_ids.clone();
-        if let Some(lane) = &self.layout_lane {
-            for node in &lane.nodes {
                 ids.insert(node.id.clone());
             }
         }
         // Like the page's `nextNodes`, keep anchors only for nodes that still exist.
         self.anchors.retain(|id, _| ids.contains(id));
-        // A vanished process must not leave a stale manual placement behind.
-        let stale_processes: Vec<String> = self
-            .placed
-            .keys()
-            .filter(|id| id.starts_with("process:") && !ids.contains(*id) && !next_lane_filtered)
-            .cloned()
-            .collect();
-        for id in stale_processes {
-            self.placed.remove(&id);
-        }
         // Keep `placed` for missing nodes: collapsed or hidden helpers can come back, and
         // only Auto arrange forgets a dragged position.
         let click_gone = match &self.last_click {
@@ -1245,7 +1380,6 @@ impl Canvas {
 
         let mut child_counts: HashMap<String, usize> = HashMap::new();
         let mut running_ids: HashSet<String> = HashSet::new();
-        let mut process_ids: HashSet<String> = HashSet::new();
         for tree in &self.layout_trees {
             for node in &tree.nodes {
                 if node.running {
@@ -1259,27 +1393,12 @@ impl Canvas {
                 }
             }
         }
-        if let Some(lane) = &self.layout_lane {
-            for node in &lane.nodes {
-                process_ids.insert(node.id.clone());
-                if node.running {
-                    running_ids.insert(node.id.clone());
-                }
-            }
-        }
         self.child_counts = child_counts;
         self.running_ids = running_ids;
-        self.process_ids = process_ids;
 
         let mut keys: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
         keys.sort_unstable();
-        let mut signature = keys.join(",");
-        if ids.is_empty()
-            && let Some(lane) = lane_tree
-        {
-            let state = lane.state.map(|state| state.id()).unwrap_or("empty");
-            signature.push_str(&format!("|lane:{state}"));
-        }
+        let signature = keys.join(",");
         let node_ids_changed = signature != self.last_node_sig;
         self.last_node_sig = signature;
         self.layout_dirty = true;
@@ -1302,9 +1421,6 @@ impl Canvas {
             view::Request::CenterOnTree(key) => self.apply_center_on_tree_now(&key),
             view::Request::CenterOnNode(id) => {
                 self.apply_locate_now(&id);
-            }
-            view::Request::FocusProcessLane => {
-                self.apply_focus_process_lane_now();
             }
         }
         true
@@ -1337,7 +1453,7 @@ impl Canvas {
 
     /// Plain `/` focuses the search, and plain `?` (Shift allowed) asks for the shortcuts dialog.
     fn capture_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.keys_suppressed || ctx.text_edit_focused() {
+        if self.keys_suppressed || self.menu.is_some() || ctx.text_edit_focused() {
             return;
         }
         let question = ctx.input_mut(consume_question_mark);
@@ -1355,22 +1471,15 @@ impl Canvas {
         if !self.can_apply_requests() {
             return;
         }
-        self.fit_to(&self.get_fit_bounds());
+        let bounds = self.bounds;
+        self.fit_to(&bounds);
     }
 
     /// Show these bounds in the part of the view that the filter bar, the minimap and the status bar leave free.
     fn fit_to(&mut self, bounds: &Bounds) {
         let (view_w, view_h) = (self.view.view_w, self.view.view_h);
         let top = self.view.covered_top.min(view_h / 2.0);
-        let mut nodes: Vec<Rect> = self.positions.iter().map(|(_, rect)| rect).collect();
-        if let Some(lane) = self.lanes.get(PROCESS_LANE).filter(|lane| lane.empty) {
-            nodes.push(Rect {
-                x: lane.x,
-                y: lane.y,
-                w: lane.w,
-                h: lane.h,
-            });
-        }
+        let nodes: Vec<Rect> = self.positions.iter().map(|(_, rect)| rect).collect();
         let minimap = self
             .view
             .has_minimap
@@ -1384,44 +1493,7 @@ impl Canvas {
         self.view.transform = fit_around_covers(bounds, &nodes, view_w, view_h, top, &covers);
     }
 
-    fn apply_focus_process_lane_now(&mut self) -> bool {
-        if !self.view.is_valid() {
-            return false;
-        }
-        let Some(lane) = self.lanes.get(PROCESS_LANE).cloned() else {
-            return false;
-        };
-        let mut subset = Positions::default();
-        if let Some(layout_lane) = &self.layout_lane {
-            for node in &layout_lane.nodes {
-                if let Some(rect) = self.positions.get(&node.id) {
-                    subset.insert(node.id.clone(), rect);
-                }
-            }
-        }
-        let lane_bounds = if !subset.is_empty() {
-            compute_bounds(&subset)
-        } else if lane.w > 0.0 && lane.h > 0.0 {
-            Bounds {
-                x: lane.x,
-                y: lane.y,
-                w: lane.w,
-                h: lane.h,
-                min_x: lane.x,
-                min_y: lane.y,
-                max_x: lane.x + lane.w,
-                max_y: lane.y + lane.h,
-            }
-        } else {
-            return false;
-        };
-        self.view.following = false;
-        self.fit_to(&lane_bounds);
-        true
-    }
-
     fn apply_auto_arrange_now(&mut self) {
-        self.placed.clear();
         self.anchors.clear();
         self.clear_guides();
         self.layout_dirty = true;
@@ -1540,7 +1612,7 @@ impl Canvas {
             return;
         }
         let meta = minimap::minimap_meta(
-            &self.get_fit_bounds(),
+            &self.bounds,
             self.view.transform,
             self.view.view_w,
             self.view.view_h,
@@ -1750,11 +1822,7 @@ impl Canvas {
                                         y: aligned.y,
                                     },
                                 );
-                                let edges = compute_edges(
-                                    &self.layout_trees,
-                                    self.layout_lane.as_ref(),
-                                    &self.positions,
-                                );
+                                let edges = compute_edges(&self.layout_trees, &self.positions);
                                 let bounds = compute_bounds(&self.positions);
                                 self.edges = edges;
                                 self.bounds = bounds;
@@ -1773,6 +1841,8 @@ impl Canvas {
                         let bounds = compute_bounds(&self.positions);
                         self.bounds = bounds;
                         self.clear_guides();
+                        // The other cards make room for it now that the drag is over.
+                        self.layout_dirty = true;
                     }
                     end = true;
                 }
@@ -1908,7 +1978,7 @@ fn covered_by_area_above(ui: &egui::Ui, pos: egui::Pos2) -> bool {
 
 /// Compare the trees with the stored layout input without cloning anything first.
 fn trees_match(
-    trees: &[&Tree],
+    trees: &[Tree],
     layout_trees: &[LayoutTree],
     tree_keys: &[(String, Vec<String>)],
 ) -> bool {

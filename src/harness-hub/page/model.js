@@ -1,5 +1,6 @@
 // Pure state model for the Harness Hub page.
 // No DOM access so it runs directly in node --test.
+import { hasCardMarks, hideClosedCards, refreshCardMarks } from "./cards.js";
 
 export const HARNESS_LABELS = Object.freeze({
   claude: "Claude Code",
@@ -18,7 +19,7 @@ export const ROLE_LABELS = Object.freeze({
   auditor: "Auditor",
   "test-writer": "Test Writer",
   debloater: "Debloater",
-  process: "AI Process",
+  process: "AI Program",
 });
 
 export const STATUS_LABELS = Object.freeze({
@@ -33,23 +34,11 @@ export const STATUS_LABELS = Object.freeze({
   closed: "closed",
 });
 
-export const CANVAS_SOURCES = Object.freeze(["mcp", "foreign", "unknown"]);
-export const CANVAS_SOURCE_CHOICES = Object.freeze([
-  "all",
-  "mcp",
-  "foreign",
-  "unknown",
-  "mcp+foreign",
-  "mcp+unknown",
-  "foreign+unknown",
-]);
-
 export const DEFAULT_SETTINGS = Object.freeze({
   open: "prompt",
   reopen: "new-chat",
   theme: "system",
   show: "task",
-  canvasSources: "all",
   closeWithHarnesses: true,
   alwaysOnTop: false,
   minimap: true,
@@ -73,7 +62,6 @@ const SETTING_CHOICES = Object.freeze({
   reopen: ["new-chat", "prompt"],
   theme: ["system", "light", "dark"],
   show: ["task", "active", "all"],
-  canvasSources: CANVAS_SOURCE_CHOICES,
   closeWithHarnesses: [true, false],
   alwaysOnTop: [true, false],
   minimap: [true, false],
@@ -162,9 +150,6 @@ const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
 const ITEM_STATES = new Set(["running", "done", "failed"]);
 const MAX_ITEMS = 400;
 export const MAX_PROCESSES = 100;
-export const PROCESS_ROLE = "process";
-export const PROCESS_LANE = "processes";
-export const PROCESS_LANE_KEY = "lane:processes";
 export const PROCESS_SOURCE_LABELS = Object.freeze({
   mcp: "MCP native",
   foreign: "Foreign AI",
@@ -184,6 +169,7 @@ const PROCESS_HARNESS_MAX = 64;
 const PROCESS_NAME_MAX = 120;
 const PROCESS_DESCRIPTION_MAX = 400;
 const PROCESS_LINKS_MAX = 30;
+const CHAT_TITLE_MAX = 80;
 const CONTROL_TEXT_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu;
 const PROCESS_ID_BAD_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 const ORPHAN_SESSION_PREFIX = "orphan:";
@@ -643,93 +629,16 @@ export function processDescription(process) {
   return "Running externally · activity unavailable";
 }
 
-/** Empty-state copy for the AI Processes list. Empty string means the list has rows to show. */
-export function processesStateMessage(processesState, count = 0) {
-  if (processesState === "loading") return count > 0 ? "" : "Looking for AI processes…";
-  if (processesState === "unavailable") return "AI process detection is unavailable right now.";
-  if (processesState === "empty" || count === 0) return "No AI processes detected.";
-  return "";
+/** What the list of other AI programs says instead of rows, "" when it has some. */
+export function otherProgramsMessage(processesState, count) {
+  if (count > 0) return "";
+  if (processesState === "unavailable") return "AI programs can't be detected right now.";
+  return processesState === "loading" ? "Looking for AI programs…" : "No other AI programs open.";
 }
 
-/** Stable canvas node id for one normalized AI process record. */
+/** The id under which the Inspector shows an AI program. */
 export function processNodeId(processId) {
   return `process:${typeof processId === "string" ? processId : ""}`;
-}
-
-/**
- * One canvas node for an AI process record. Processes are flat, read-only canvas nodes:
- * they have no parent and carry no call prompt, steps, or timing fields. `linkProcesses` fills in
- * `links`, the ids of the chats and helpers on the canvas that this process runs, and `linkText`.
- */
-function processNodeFromRecord(proc, refreshing) {
-  const description = processDescription(proc);
-  return {
-    id: processNodeId(proc.id),
-    kind: "process",
-    processId: proc.id,
-    parentId: null,
-    role: PROCESS_ROLE,
-    title: processDisplayName(proc),
-    subtitle: processPidLabel(proc.pid),
-    provenance: processSourceLabel(proc.source),
-    source: proc.source,
-    harness: proc.harness,
-    processName: proc.name,
-    status: proc.status,
-    statusText: processStatusLabel(proc.status),
-    description,
-    doing: description,
-    pid: proc.pid,
-    lastSeenAt: proc.lastSeenAt,
-    running: proc.status === "working",
-    refreshing: Boolean(refreshing),
-    links: [],
-    linkText: "",
-    process: proc,
-  };
-}
-
-export function buildProcessNode(rawProcess, { refreshing = false } = {}) {
-  const proc = normalizeProcessEntry(rawProcess);
-  return proc ? processNodeFromRecord(proc, refreshing) : null;
-}
-
-/**
- * Synthetic process lane tree. Process nodes are ordered by their stable record id so an
- * activity-only refresh (or a reordered snapshot) never reshuffles the lane.
- */
-export function buildProcessLane(processes, processesState = "ready") {
-  const rawList = Array.isArray(processes) ? processes : [];
-  let state;
-  if (processesState === "loading") state = "loading";
-  else if (processesState === "unavailable") state = "unavailable";
-  else if (processesState === "empty") state = "empty";
-  else state = rawList.length > 0 ? "ready" : "empty";
-  const list = state === "loading" || state === "ready" ? normalizeProcessList(rawList) : [];
-  if (state === "ready" && list.length === 0) state = "empty";
-  list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const refreshing = state === "loading";
-  const nodes = list.map((proc) => processNodeFromRecord(proc, refreshing));
-  return {
-    key: PROCESS_LANE_KEY,
-    lane: PROCESS_LANE,
-    rootId: null,
-    state,
-    refreshing,
-    message: processesStateMessage(state, nodes.length),
-    nodes,
-  };
-}
-
-/** What a process card says about the chats and helpers it is joined with. */
-function processLinkText(nodes) {
-  const helper = nodes.find((node) => node.kind === "call");
-  if (helper) return `Runs ${helper.title}`;
-  const open = nodes.filter((node) => node.status !== "closed");
-  if (open.length === 1) return `Runs ${open[0].title}`;
-  if (open.length > 1) return `Runs ${open.length} chats`;
-  if (nodes.length > 0) return nodes.length === 1 ? "Ran 1 closed chat" : `Ran ${nodes.length} closed chats`;
-  return "";
 }
 
 /** The canvas nodes that a process record names, whether they are on the canvas or not. */
@@ -742,91 +651,76 @@ export function processesOfNode(state, nodeId) {
   return (Array.isArray(state?.processes) ? state.processes : []).filter((proc) => processLinkIds(proc).includes(nodeId));
 }
 
+const countText = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
+
 /**
- * Join every process card with the chats and helpers it runs: the card says what it runs, the chat names the PID of
- * that card in `program`, and linked cards come first, in the order of their chats, so that their lines stay short.
+ * Gives every program its one place. `byNode` says which program runs an open chat or a known helper, by the id of that
+ * card, and how many others of the same kind that program runs. `others` are the programs without any of them.
  */
-export function linkProcesses(trees) {
-  const lane = trees.find((tree) => tree?.lane === PROCESS_LANE);
-  if (!lane) return trees;
-  const shown = new Map();
-  for (const tree of trees) if (tree !== lane) for (const node of tree.nodes) shown.set(node.id, node);
-  const places = new Map([...shown.keys()].map((id, index) => [id, index]));
-  const runs = new Map();
-  const cards = lane.nodes.map((node) => {
-    const links = processLinkIds(node.process).filter((id) => shown.has(id));
-    for (const id of links) if (!runs.has(id)) runs.set(id, node);
-    return { ...node, links, linkText: processLinkText(links.map((id) => shown.get(id))) };
-  });
-  const place = (card) => Math.min(...card.links.map((id) => places.get(id)), Infinity);
-  cards.sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)));
-
-  const withProgram = (node) => {
-    const card = node.kind === "session" ? runs.get(node.id) : undefined;
-    if (!card) return node;
-    if (node.status === "closed") return { ...node, doing: "Chat closed · app still open" };
-    return card.pid ? { ...node, program: card.subtitle } : node;
+function placePrograms(state) {
+  const chatsOfCalls = new Set();
+  const busyChats = new Set();
+  for (const call of state.calls.values()) {
+    const key = resolveSessionKey(state, call);
+    chatsOfCalls.add(key);
+    if (!call.end) busyChats.add(key);
+  }
+  const isOpenChat = (key) => {
+    const session = state.sessions.get(key);
+    return busyChats.has(key) || (session ? session.status !== "closed" : chatsOfCalls.has(key));
   };
-  return trees.map((tree) => (tree === lane ? { ...tree, nodes: cards } : { ...tree, nodes: tree.nodes.map(withProgram) }));
-}
-
-export function canvasSourceSet(value) {
-  if (value === "all" || !CANVAS_SOURCE_CHOICES.includes(value)) return new Set(CANVAS_SOURCES);
-  const parts = new Set(String(value).split("+"));
-  return new Set(CANVAS_SOURCES.filter((source) => parts.has(source)));
-}
-
-function canvasSourcesValue(sources) {
-  const on = CANVAS_SOURCES.filter((source) => sources.has(source));
-  return on.length === CANVAS_SOURCES.length ? "all" : on.join("+");
-}
-
-export function nextCanvasSources(current, source, add = false) {
-  if (source === "all") return "all";
-  const currentSet = canvasSourceSet(current);
-  if (!CANVAS_SOURCES.includes(source)) return canvasSourcesValue(currentSet);
-  if (!add) return currentSet.size === 1 && currentSet.has(source) ? "all" : source;
-  const next = new Set(currentSet);
-  if (next.has(source)) {
-    if (next.size === 1) return canvasSourcesValue(next);
-    next.delete(source);
-  } else {
-    next.add(source);
-  }
-  return canvasSourcesValue(next);
-}
-
-export function countProcessSources(processes) {
-  const counts = { mcp: 0, foreign: 0, unknown: 0 };
-  for (const proc of Array.isArray(processes) ? processes : []) {
-    if (proc && Object.hasOwn(counts, proc.source)) counts[proc.source] += 1;
-  }
-  return counts;
-}
-
-export function filterTreesBySource(trees, value) {
-  if (!Array.isArray(trees)) return [];
-  const sources = canvasSourceSet(value);
-  if (sources.size === CANVAS_SOURCES.length) return trees;
-  const keepSessions = sources.has("mcp");
-  const result = [];
-  for (const tree of trees) {
-    if (tree?.lane === PROCESS_LANE) {
-      const nodes = (Array.isArray(tree.nodes) ? tree.nodes : [])
-        .filter((node) => sources.has(node?.source));
-      const nextLane = { ...tree, nodes, filtered: true };
-      const hadNodes = Array.isArray(tree.nodes) && tree.nodes.length > 0;
-      if (hadNodes && nodes.length === 0 && (tree.state === "ready" || tree.state === "loading")) {
-        const labels = CANVAS_SOURCES.filter((source) => sources.has(source)).map(processSourceLabel);
-        nextLane.state = "empty";
-        nextLane.message = `No ${labels.join(" or ")} processes detected.`;
-      }
-      result.push(nextLane);
-    } else if (keepSessions) {
-      result.push(tree);
+  const byNode = new Map();
+  const others = [];
+  for (const proc of state.processes) {
+    const chats = proc.chats.filter(isOpenChat);
+    const calls = proc.calls.filter((id) => state.calls.has(id));
+    if (chats.length + calls.length === 0) others.push(proc);
+    const running = calls.filter((id) => !state.calls.get(id).end);
+    for (const [ids, nodeId, what] of [[chats, sessionNodeId, "chat"], [running, callNodeId, "helper"]]) {
+      const shared = ids.length > 1 ? `+${countText(ids.length - 1, what)}` : "";
+      for (const id of ids) if (!byNode.has(nodeId(id))) byNode.set(nodeId(id), { proc, shared });
     }
   }
-  return result;
+  return { byNode, others };
+}
+
+/** The last line of a card: the program that runs it. A chat always names its app, a helper only while it runs. */
+function runsIn(node, program) {
+  if (program) {
+    const { proc, shared } = program;
+    const name = processDisplayName(proc);
+    return {
+      text: proc.pid ? `${name} · ${proc.pid}` : name,
+      hint: `${processSourceLabel(proc.source)} · ${processPidLabel(proc.pid)}`,
+      shared,
+      source: proc.source,
+      pid: proc.pid,
+    };
+  }
+  if (node.kind !== "session") return null;
+  return { text: node.session.title, hint: "", shared: "", source: node.status === "closed" ? null : "mcp", pid: null };
+}
+
+const SOURCE_ORDER = ["mcp", "foreign", "unknown"];
+
+/**
+ * The AI programs without an open chat or a helper of the hub, for the list in the sidebar. Before the first look at the
+ * computer the hub cannot tell what a connected program runs, so those wait until then.
+ */
+export function otherPrograms(state) {
+  const isLooking = state.processesState === "loading";
+  const rows = placePrograms(state).others.filter((proc) => !(isLooking && proc.source === "mcp")).map((proc) => ({
+    id: processNodeId(proc.id),
+    name: processDisplayName(proc),
+    harness: proc.harness,
+    pid: proc.pid,
+    source: proc.source,
+    note: proc.chats.length > 0 ? "Open, no active chat" : "",
+    hint: `${processSourceLabel(proc.source)} · ${processPidLabel(proc.pid)} · ${processDescription(proc)}`,
+  }));
+  const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  return rows.sort((a, b) => SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source)
+    || compare(a.name, b.name) || (a.pid ?? 0) - (b.pid ?? 0) || compare(a.id, b.id));
 }
 
 /**
@@ -1458,6 +1352,14 @@ export function effectiveSessionStatus(session, callsForSession) {
   return "idle";
 }
 
+/** What a chat is about: the first line of its last prompt, else its folder, else its app. */
+export function chatTitle(session) {
+  const line = /\S.{0,400}/u.exec(session.prompt ?? "")?.[0] ?? "";
+  const letters = Array.from(line.replace(CONTROL_TEXT_PATTERN, " ").replace(/\s+/g, " ").trim());
+  if (letters.length > CHAT_TITLE_MAX) return `${letters.slice(0, CHAT_TITLE_MAX - 1).join("").trimEnd()}…`;
+  return letters.join("") || folderShort(session.folder) || harnessLabel(session.harness);
+}
+
 export function buildSessionNode(session, callsForSession) {
   const runningCount = callsForSession.filter((c) => !c.end).length;
   const status = effectiveSessionStatus(session, callsForSession);
@@ -1468,6 +1370,8 @@ export function buildSessionNode(session, callsForSession) {
       : status === "closed"
         ? "Chat closed"
         : "Waiting for prompt";
+  const title = chatTitle(session);
+  const folder = folderShort(session.folder);
 
   return {
     id: sessionNodeId(session.key),
@@ -1475,13 +1379,14 @@ export function buildSessionNode(session, callsForSession) {
     sessionKey: session.key,
     parentId: null,
     role: "architect",
-    title: "The Architect",
-    subtitle: session.title || harnessLabel(session.harness),
+    title,
+    subtitle: folder === title ? "" : folder,
     model: session.model || "",
     effort: session.effort || "",
     access: "",
-    folder: folderShort(session.folder),
+    folder,
     folderFull: session.folder || "",
+    ownFolder: "",
     doing: stepText,
     prompt: session.prompt || "",
     steps: session.turn > 0 ? session.turn : 0,
@@ -1493,11 +1398,13 @@ export function buildSessionNode(session, callsForSession) {
     statusText: statusLabel(status),
     running: status === "working",
     order: session.startedAt || 0,
+    runsIn: null,
     session,
   };
 }
 
-export function buildCallNode(call, parentNodeId, sessionKey) {
+/** `ownFolder` is set when the helper works in another folder than its chat. */
+export function buildCallNode(call, parentNodeId, session) {
   const status = callStatus(call);
   const role = roleForCall(call);
   const running = !call.end;
@@ -1512,11 +1419,12 @@ export function buildCallNode(call, parentNodeId, sessionKey) {
       doing = statusLabel(status);
     }
   }
+  const folder = folderShort(call.info.folder);
   return {
     id: callNodeId(call.id),
     kind: "call",
     callId: call.id,
-    sessionKey,
+    sessionKey: session.key,
     parentId: parentNodeId,
     role,
     title: formatCallTitle(call),
@@ -1524,8 +1432,9 @@ export function buildCallNode(call, parentNodeId, sessionKey) {
     model: call.info.model || "",
     effort: call.info.effort || "",
     access: accessLabel(call.info.readOnly),
-    folder: folderShort(call.info.folder),
+    folder,
     folderFull: call.info.folder || "",
+    ownFolder: folder === folderShort(session.folder) ? "" : folder,
     doing,
     prompt: call.info.prompt || "",
     steps: stepCount,
@@ -1536,11 +1445,13 @@ export function buildCallNode(call, parentNodeId, sessionKey) {
     statusText: statusLabel(status),
     running,
     order: call.order,
+    runsIn: null,
     call,
   };
 }
 
-export function getVisibleTrees(state, showMode = state.settings.show) {
+/** `pinnedIds` are cards that stay whatever the filter says. */
+export function getVisibleTrees(state, showMode = state.settings.show, pinnedIds = null) {
   const sessionList = Array.from(state.sessions.values());
   const sessionMap = new Map(sessionList.map((s) => [s.key, s]));
   const callsBySession = new Map();
@@ -1585,7 +1496,7 @@ export function getVisibleTrees(state, showMode = state.settings.show) {
     const allCalls = (callsBySession.get(session.key) ?? []).slice().sort((a, b) => a.order - b.order);
     const keepIds = new Set();
     for (const call of allCalls) {
-      if (isCallInFilter(call, session, showMode)) {
+      if (isCallInFilter(call, session, showMode) || pinnedIds?.has(callNodeId(call.id))) {
         keepIds.add(call.id);
         // Keep visible ancestors so nested helpers never dangle.
         let pId = safeParentId(state.calls, call);
@@ -1609,7 +1520,7 @@ export function getVisibleTrees(state, showMode = state.settings.show) {
       const parentId = safeParentId(state.calls, call);
       const parentInTree = parentId && visibleSet.has(parentId) && resolveSessionKey(state, state.calls.get(parentId)) === session.key;
       const parentNodeId = parentInTree ? callNodeId(parentId) : rootNode.id;
-      nodes.push(buildCallNode(call, parentNodeId, session.key));
+      nodes.push(buildCallNode(call, parentNodeId, session));
     }
 
     trees.push({
@@ -1623,19 +1534,27 @@ export function getVisibleTrees(state, showMode = state.settings.show) {
   return trees;
 }
 
-/**
- * Canvas projection: collapsed session trees plus the dedicated AI process lane.
- * getVisibleTrees stays session-only for chats and existing callers. The process lane is
- * always appended, including an empty lane that carries its loading/unavailable/empty state, and its
- * cards are joined with the chats and helpers they run.
- */
-export function getCanvasTrees(state, showMode = state.settings.show, collapsedIds = null) {
-  // Chats count as MCP native, so without that tab their trees are not built at all.
-  const sessionTrees = canvasSourceSet(state.settings.canvasSources).has("mcp")
-    ? filterTreesWithCollapse(getVisibleTrees(state, showMode), collapsedIds)
-    : [];
-  const trees = linkProcesses([...sessionTrees, buildProcessLane(state.processes, state.processesState)]);
-  return filterTreesBySource(trees, state.settings.canvasSources);
+/** What the canvas draws: the visible trees without closed and folded cards, each card with the program that runs it. */
+export function getCanvasTrees(state, showMode = state.settings.show, collapsedIds = null, marks = null) {
+  const visible = hideClosedCards(getVisibleTrees(state, showMode, marks?.pinned), marks?.closed);
+  const { byNode } = placePrograms(state);
+  const appsWithClosedChats = new Set(state.processes.flatMap((proc) => proc.chats).map(sessionNodeId));
+  return filterTreesWithCollapse(visible, collapsedIds).map((tree) => ({
+    ...tree,
+    nodes: tree.nodes.map((node) => {
+      const isAppOpen = node.status === "closed" && appsWithClosedChats.has(node.id);
+      return {
+        ...node,
+        runsIn: runsIn(node, byNode.get(node.id)),
+        doing: isAppOpen ? "Chat closed · app still open" : node.doing,
+      };
+    }),
+  }));
+}
+
+/** Keeps the marks of the right-click menu in step with the chats and helpers that exist. */
+export function syncCardMarks(state, marks) {
+  if (hasCardMarks(marks)) refreshCardMarks(marks, getVisibleTrees(state, "all").flatMap((tree) => tree.nodes));
 }
 
 export function getSessionHelpers(state, sessionKey) {
@@ -1688,6 +1607,9 @@ export function hasHiddenLastText(call) {
   return Boolean(a && a === b);
 }
 
+/** A chat may work in a folder of that name. */
+export const isPanelMember = (node) => node.kind !== "session" && node.subtitle === "panel";
+
 /** Whether a canvas node matches the live search and role/status filters. */
 export function matchesNodeFilter(node, { query = "", roleFilter = "all", statusFilter = "all" } = {}) {
   if (!isPlainObject(node)) return false;
@@ -1696,20 +1618,16 @@ export function matchesNodeFilter(node, { query = "", roleFilter = "all", status
   const statusWant = typeof statusFilter === "string" && statusFilter ? statusFilter.toLowerCase() : "all";
   const role = typeof node.role === "string" ? node.role.toLowerCase() : "";
   const status = typeof node.status === "string" ? node.status.toLowerCase() : "";
-  const isProcess = node.kind === "process" || role === PROCESS_ROLE;
 
   if (roleWant !== "all") {
     if (roleWant === "panel") {
-      if (isProcess || node.subtitle !== "panel") return false;
-    } else if (roleWant === "processes" || roleWant === "process") {
-      if (!isProcess) return false;
+      if (!isPanelMember(node)) return false;
     } else if (role !== roleWant) {
       return false;
     }
   }
 
   if (statusWant !== "all") {
-    if (isProcess && statusWant === "failed") return false;
     const running = Boolean(node.running) || status === "working" || status === "running";
     const failed = status === "failed" || status === "timeout";
     if (statusWant === "running" && !running) return false;
@@ -1730,15 +1648,9 @@ export function matchesNodeFilter(node, { query = "", roleFilter = "all", status
     node.doing,
     node.statusText,
     node.prompt,
-    node.description,
-    node.provenance,
-    node.source,
-    node.harness,
-    node.processName,
-    node.linkText,
+    node.runsIn?.text,
+    node.runsIn?.hint,
     node.status,
-    Number.isFinite(node.pid) ? `pid ${node.pid}` : "",
-    Number.isFinite(node.pid) ? String(node.pid) : "",
   ]
     .filter((value) => typeof value === "string" && value)
     .join("\n")
@@ -1757,7 +1669,6 @@ export function filterTreesWithCollapse(trees, collapsedIds) {
     : new Set(Array.isArray(collapsedIds) ? collapsedIds : []);
   return trees.map((tree) => {
     const nodes = Array.isArray(tree?.nodes) ? tree.nodes : [];
-    if (tree?.lane === PROCESS_LANE) return { ...tree, nodes: nodes.slice() };
     if (collapsed.size === 0 || nodes.length === 0) return { ...tree, nodes };
 
     const byId = new Map();
@@ -1823,15 +1734,14 @@ export function collectCanvasStats(trees) {
   if (!Array.isArray(trees)) return stats;
   const panelGroups = new Set();
   for (const tree of trees) {
-    if (tree?.lane === PROCESS_LANE) continue;
     for (const node of tree?.nodes ?? []) {
-      if (!isPlainObject(node) || node.kind === "process") continue;
+      if (!isPlainObject(node)) continue;
       stats.total += 1;
       const status = typeof node.status === "string" ? node.status : "";
       if (node.running || status === "working" || status === "running") stats.running += 1;
       if (status === "done") stats.done += 1;
       if (status === "failed" || status === "timeout") stats.failed += 1;
-      if (node.subtitle === "panel") panelGroups.add(node.call?.info?.panel || node.panel || node.id);
+      if (isPanelMember(node)) panelGroups.add(node.call?.info?.panel || node.panel || node.id);
     }
   }
   stats.panels = panelGroups.size;

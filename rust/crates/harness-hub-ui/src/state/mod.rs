@@ -1,21 +1,22 @@
 //! Everything the window knows: a port of the state half of `page/model.js`, without any egui type.
 
 use hub_protocol::{
-    CallChange, CanvasSources, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp,
-    ItemState, ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Review, ReviewState,
-    Role, SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
+    CallChange, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp, ItemState,
+    ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Review, ReviewState, Role,
+    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
 };
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+pub mod cards;
 
 const MAX_ITEMS: usize = 400;
 /// Same text cap as `LIMITS.text` in `src/live-transcript.js`, in UTF-16 code units.
 const MAX_TEXT_UNITS: usize = 16_000;
 const ORPHAN_SESSION_PREFIX: &str = "orphan:";
-pub const PROCESS_ROLE: &str = "process";
-pub const PROCESS_LANE: &str = "processes";
-pub const PROCESS_LANE_KEY: &str = "lane:processes";
+/// Letters of a prompt that a chat's card shows as its title (`CHAT_TITLE_MAX`).
+const CHAT_TITLE_MAX: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
@@ -61,7 +62,6 @@ pub struct Call {
 pub enum NodeKind {
     Session,
     Call,
-    Process,
 }
 
 /// What the main agent or a helper does. Only a chat's own node is the architect.
@@ -76,7 +76,6 @@ pub enum NodeRole {
     #[serde(rename = "test-writer")]
     TestWriter,
     Debloater,
-    Process,
 }
 
 impl NodeRole {
@@ -90,7 +89,6 @@ impl NodeRole {
             Self::Auditor => "auditor",
             Self::TestWriter => "test-writer",
             Self::Debloater => "debloater",
-            Self::Process => PROCESS_ROLE,
         }
     }
 
@@ -134,6 +132,8 @@ pub struct Node {
     pub access: String,
     pub folder: String,
     pub folder_full: String,
+    /// The short folder of a helper that works in another one than its chat, else empty.
+    pub own_folder: String,
     pub doing: String,
     pub prompt: String,
     pub steps: f64,
@@ -147,36 +147,21 @@ pub struct Node {
     pub status_text: String,
     pub running: bool,
     pub order: f64,
-    /// Process-only fields. They are skipped for session and call nodes so the serialized
-    /// session trees keep the exact JavaScript shape.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub process_id: Option<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub provenance: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<ProcessSource>,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    /// Set by `arrange_canvas_trees`.
+    pub runs_in: Option<RunsIn>,
+    /// Raw harness id of a chat or the agent of a helper, for the right-click menu's "Update ..." item.
+    #[serde(skip)]
     pub harness: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub process_name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub description: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<f64>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub refreshing: bool,
-    /// Set by `link_processes`: on a chat the PID of the program it runs in, on a process card the ids of the
-    /// chats and helpers it runs and the line that says so.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub program: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub link_text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub process: Option<ProcessRecord>,
+    /// The name of a chat's app, for a chat whose program is unknown. Empty on helpers.
+    #[serde(skip)]
+    pub app_title: String,
+}
+
+impl Node {
+    /// `isPanelMember`: a chat may work in a folder of that name.
+    pub fn is_panel_member(&self) -> bool {
+        self.kind == NodeKind::Call && self.subtitle == "panel"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -186,40 +171,33 @@ pub struct Tree {
     pub key: String,
     pub root_id: Option<String>,
     pub nodes: Vec<Node>,
-    /// Set on the synthetic AI process lane tree (`lane: "processes"`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lane: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub state: Option<ProcessState>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub refreshing: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub filtered: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub message: String,
 }
 
-/// Counts and copy for the compact AI Processes sidebar summary.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProcessSummary {
-    pub total: usize,
-    pub mcp: usize,
-    pub foreign: usize,
-    pub unknown: usize,
-    pub show_count: bool,
-    pub show_legend: bool,
+/// The last line of a card: the program that runs it (`runsIn`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunsIn {
+    /// "Claude Code · 5204"
+    pub text: String,
+    /// "MCP native · PID 5204"
+    pub hint: String,
+    /// "+2 chats" when the same program runs more, else empty.
+    pub shared: String,
+    /// `None` for a closed chat.
+    pub source: Option<ProcessSource>,
+    pub pid: Option<u64>,
+}
+
+/// One row of the sidebar's list of programs without an open chat or a helper (`otherPrograms`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OtherProgram {
+    /// `process:<record id>`, which opens the program in the Inspector.
+    pub id: String,
+    pub name: String,
+    pub harness: String,
+    pub pid: Option<u64>,
+    pub source: ProcessSource,
     pub note: &'static str,
-}
-
-impl ProcessSummary {
-    pub fn count(&self, source: ProcessSource) -> usize {
-        match source {
-            ProcessSource::Mcp => self.mcp,
-            ProcessSource::Foreign => self.foreign,
-            ProcessSource::Unknown => self.unknown,
-        }
-    }
+    pub hint: String,
 }
 
 /// One line of the chat list (`listChats`).
@@ -457,40 +435,195 @@ impl HubState {
 
     /// `getVisibleTrees`. `now_ms` is the start time of a chat known only from a helper without one.
     pub fn visible_trees(&self, show: ShowMode, now_ms: f64) -> Vec<Tree> {
-        let (_, trees, _) = self.build_trees(show, now_ms);
-        trees
+        self.visible_trees_with_pinned(show, now_ms, None)
     }
 
-    /// The synthetic AI process lane tree, including loading/unavailable/empty state.
-    pub fn process_lane(&self) -> Tree {
-        build_process_lane(&self.processes, self.processes_state)
-    }
-
-    /// `getCanvasTrees`: session trees plus the dedicated process lane.
-    pub fn canvas_trees(&self, show: ShowMode, now_ms: f64) -> Vec<Tree> {
-        self.canvas_trees_for(show, now_ms, self.settings.canvas_sources)
-    }
-
-    /// `getCanvasTrees` for the optimistic source tabs choice the window is showing.
-    pub fn canvas_trees_for(
+    /// `getVisibleTrees` with cards that stay whatever the filter says.
+    pub fn visible_trees_with_pinned(
         &self,
         show: ShowMode,
         now_ms: f64,
-        sources: CanvasSources,
+        pinned: Option<&BTreeSet<String>>,
     ) -> Vec<Tree> {
-        let mut trees = self.visible_trees(show, now_ms);
-        trees.push(self.process_lane());
-        link_processes(&mut trees);
-        filter_trees_by_source(trees, sources)
+        let (_, trees, _) = self.build_trees(show, now_ms, pinned);
+        trees
+    }
+
+    /// `getCanvasTrees` without any mark or folded card.
+    pub fn canvas_trees(&self, show: ShowMode, now_ms: f64) -> Vec<Tree> {
+        self.canvas_trees_with_marks(show, now_ms, &cards::CardMarks::default())
+    }
+
+    /// `getCanvasTrees` with the cards the user pinned or closed in this window.
+    pub fn canvas_trees_with_marks(
+        &self,
+        show: ShowMode,
+        now_ms: f64,
+        marks: &cards::CardMarks,
+    ) -> Vec<Tree> {
+        let visible = self.visible_trees_with_pinned(show, now_ms, Some(&marks.pinned));
+        self.arrange_canvas_trees(&visible, marks, &HashSet::new())
+            .0
+    }
+
+    /// The canvas from the chats and helpers of `snapshot`, each with the program that runs it, plus how many
+    /// cards each collapsed one hides.
+    pub fn arrange_canvas_trees(
+        &self,
+        visible: &[Tree],
+        marks: &cards::CardMarks,
+        collapsed: &HashSet<String>,
+    ) -> (Vec<Tree>, HashMap<String, usize>) {
+        let (mut trees, hidden_counts) =
+            filter_collapsed(&cards::hide_closed_cards(visible, &marks.closed), collapsed);
+        let (by_node, _) = self.place_programs();
+        let apps_with_closed_chats: HashSet<&str> = self
+            .processes
+            .iter()
+            .flat_map(|process| process.chats.iter().map(String::as_str))
+            .collect();
+        for node in trees.iter_mut().flat_map(|tree| &mut tree.nodes) {
+            node.runs_in = runs_in(node, by_node.get(&node.id));
+            if node.status == NodeStatus::Closed
+                && apps_with_closed_chats.contains(node.session_key.as_str())
+            {
+                node.doing = "Chat closed · app still open".to_owned();
+            }
+        }
+        (trees, hidden_counts)
+    }
+
+    /// Gives every program its one place (`placePrograms`): by the id of a card the program that runs it and how many
+    /// others of the same kind that program runs, and the programs without an open chat or a known helper.
+    fn place_programs(
+        &self,
+    ) -> (
+        HashMap<String, (&ProcessRecord, String)>,
+        Vec<&ProcessRecord>,
+    ) {
+        let mut chats_of_calls: HashSet<String> = HashSet::new();
+        let mut busy_chats: HashSet<String> = HashSet::new();
+        for call in &self.calls {
+            let key = self.resolve_session_key(call);
+            if call.end.is_none() {
+                busy_chats.insert(key.clone());
+            }
+            chats_of_calls.insert(key);
+        }
+        let is_open_chat = |key: &String| {
+            busy_chats.contains(key)
+                || match self
+                    .session_index
+                    .get(key)
+                    .and_then(|&index| self.sessions.get(index))
+                {
+                    Some(session) => session.status != SessionStatus::Closed,
+                    None => chats_of_calls.contains(key),
+                }
+        };
+        let mut by_node = HashMap::new();
+        let mut others = Vec::new();
+        for process in &self.processes {
+            let chats: Vec<String> = process
+                .chats
+                .iter()
+                .filter(|key| is_open_chat(key))
+                .map(|key| format!("session:{key}"))
+                .collect();
+            let calls: Vec<&Call> = process
+                .calls
+                .iter()
+                .filter_map(|id| self.call(id))
+                .collect();
+            if chats.is_empty() && calls.is_empty() {
+                others.push(process);
+            }
+            let running: Vec<String> = calls
+                .iter()
+                .filter(|call| call.end.is_none())
+                .map(|call| format!("call:{}", call.id))
+                .collect();
+            for (ids, what) in [(chats, "chat"), (running, "helper")] {
+                let shared = match ids.len() {
+                    0 | 1 => String::new(),
+                    count => format!("+{}", count_text(count - 1, what)),
+                };
+                for id in ids {
+                    by_node
+                        .entry(id)
+                        .or_insert_with(|| (process, shared.clone()));
+                }
+            }
+        }
+        (by_node, others)
+    }
+
+    /// `otherPrograms`: the AI programs without an open chat or a helper, for the list in the sidebar. Before the
+    /// first look at the computer the hub cannot tell what a connected program runs, so those wait until then.
+    pub fn other_programs(&self) -> Vec<OtherProgram> {
+        let is_looking = self.processes_state == ProcessState::Loading;
+        let mut rows: Vec<OtherProgram> = self
+            .place_programs()
+            .1
+            .into_iter()
+            .filter(|process| !(is_looking && process.source == ProcessSource::Mcp))
+            .map(|process| OtherProgram {
+                id: process_node_id(&process.id),
+                name: process_display_name(process),
+                harness: process.harness.clone(),
+                pid: process.pid,
+                source: process.source,
+                note: if process.chats.is_empty() {
+                    ""
+                } else {
+                    "Open, no active chat"
+                },
+                hint: format!(
+                    "{} · {} · {}",
+                    process_source_label(process.source),
+                    process_pid_label(process.pid),
+                    process_description(process)
+                ),
+            })
+            .collect();
+        let place = |source| match source {
+            ProcessSource::Mcp => 0,
+            ProcessSource::Foreign => 1,
+            ProcessSource::Unknown => 2,
+        };
+        rows.sort_by(|a, b| {
+            // By UTF-16 units, as JavaScript compares text.
+            place(a.source)
+                .cmp(&place(b.source))
+                .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
+                .then_with(|| a.pid.unwrap_or(0).cmp(&b.pid.unwrap_or(0)))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        rows
+    }
+
+    /// `syncCardMarks`: keeps the marks in step with the chats and helpers that exist.
+    pub fn sync_card_marks(&self, marks: &mut cards::CardMarks, now_ms: f64) -> bool {
+        if !marks.has_marks() {
+            return false;
+        }
+        let trees = self.visible_trees(ShowMode::All, now_ms);
+        let nodes: Vec<&Node> = trees.iter().flat_map(|tree| tree.nodes.iter()).collect();
+        cards::refresh_card_marks(marks, &nodes)
     }
 
     pub fn chats(&self, now_ms: f64) -> Vec<Chat> {
-        self.snapshot(ShowMode::All, now_ms).0
+        self.snapshot(ShowMode::All, now_ms, None).0
     }
 
     /// Derive sidebar counts from all calls, even when the canvas hides some helpers.
-    pub fn snapshot(&self, show: ShowMode, now_ms: f64) -> (Vec<Chat>, Vec<Tree>) {
-        let (sessions, trees, calls_by_session) = self.build_trees(show, now_ms);
+    pub fn snapshot(
+        &self,
+        show: ShowMode,
+        now_ms: f64,
+        pinned: Option<&BTreeSet<String>>,
+    ) -> (Vec<Chat>, Vec<Tree>) {
+        let (sessions, trees, calls_by_session) = self.build_trees(show, now_ms, pinned);
         let mut chats = Vec::with_capacity(sessions.len());
         for session in &sessions {
             let calls_for_session: Vec<&Call> = calls_by_session
@@ -537,13 +670,7 @@ impl HubState {
         let mut stats = CanvasStats::default();
         let mut panel_groups: HashSet<String> = HashSet::new();
         for tree in trees {
-            if tree.lane.as_deref() == Some(PROCESS_LANE) {
-                continue;
-            }
             for node in &tree.nodes {
-                if node.kind == NodeKind::Process {
-                    continue;
-                }
                 stats.total += 1;
                 if node.running || node.status == NodeStatus::Working {
                     stats.running += 1;
@@ -554,7 +681,7 @@ impl HubState {
                 if node.status == NodeStatus::Failed || node.status == NodeStatus::Timeout {
                     stats.failed += 1;
                 }
-                if node.subtitle == "panel" {
+                if node.is_panel_member() {
                     let group = node
                         .call_id
                         .as_deref()
@@ -769,6 +896,7 @@ impl HubState {
         &self,
         show: ShowMode,
         now_ms: f64,
+        pinned: Option<&BTreeSet<String>>,
     ) -> (Vec<SessionRecord>, Vec<Tree>, HashMap<String, Vec<usize>>) {
         let mut session_list: Vec<SessionRecord> = self.sessions.clone();
         let mut session_keys: HashSet<String> = session_list
@@ -842,7 +970,11 @@ impl HubState {
                 let Some(call) = self.calls.get(call_index) else {
                     continue;
                 };
-                if !is_call_in_filter(call, session, show) {
+                let is_pinned = pinned.is_some_and(|ids| {
+                    let id = format!("call:{}", call.id);
+                    ids.contains(&id)
+                });
+                if !is_call_in_filter(call, session, show) && !is_pinned {
                     continue;
                 }
                 keep_ids.insert(call.id.clone());
@@ -893,18 +1025,13 @@ impl HubState {
                     }
                     _ => root_id.clone(),
                 };
-                nodes.push(build_call_node(call, parent_node_id, &session.key));
+                nodes.push(build_call_node(call, parent_node_id, session));
             }
 
             trees.push(Tree {
                 key: session.key.clone(),
                 root_id: Some(root_id),
                 nodes,
-                lane: None,
-                state: None,
-                refreshing: false,
-                filtered: false,
-                message: String::new(),
             });
         }
         (session_list, trees, calls_by_session)
@@ -1142,10 +1269,7 @@ pub fn filter_collapsed(
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Tree> = Vec::with_capacity(trees.len());
     for tree in trees {
-        if tree.lane.as_deref() == Some(PROCESS_LANE)
-            || collapsed.is_empty()
-            || tree.nodes.is_empty()
-        {
+        if collapsed.is_empty() || tree.nodes.is_empty() {
             out.push(tree.clone());
             continue;
         }
@@ -1200,11 +1324,6 @@ pub fn filter_collapsed(
             key: tree.key.clone(),
             root_id: tree.root_id.clone(),
             nodes: next_nodes,
-            lane: tree.lane.clone(),
-            state: tree.state,
-            refreshing: tree.refreshing,
-            filtered: tree.filtered,
-            message: tree.message.clone(),
         });
     }
     (out, counts)
@@ -1258,14 +1377,9 @@ pub fn format_elapsed(started_at: f64, ended_at: Option<f64>, now_ms: f64) -> St
 pub fn process_display_name(process: &ProcessRecord) -> String {
     let harness = process.harness.trim();
     let name = process.name.trim();
-    match harness {
-        "claude" => return "Claude Code".to_owned(),
-        "codex" => return "OpenAI Codex".to_owned(),
-        "antigravity" => return "Google Antigravity".to_owned(),
-        "deepseek" => return "DeepSeek Harness".to_owned(),
-        _ => {}
-    }
-    if !name.is_empty() {
+    if cards::known_harness(harness).is_some() {
+        harness_label(harness)
+    } else if !name.is_empty() {
         name.to_owned()
     } else if !harness.is_empty() && harness != "unknown" {
         harness.to_owned()
@@ -1318,155 +1432,19 @@ pub fn process_description(process: &ProcessRecord) -> String {
     }
 }
 
-/// Empty-state copy for the AI Processes list. Empty string means the list has rows to show.
-pub fn processes_state_message(state: ProcessState, count: usize) -> &'static str {
+/// What the list of other AI programs says instead of rows, empty when it has some.
+pub fn other_programs_message(state: ProcessState, count: usize) -> &'static str {
     match state {
-        ProcessState::Loading => {
-            if count > 0 {
-                ""
-            } else {
-                "Looking for AI processes…"
-            }
-        }
-        ProcessState::Unavailable => "AI process detection is unavailable right now.",
-        ProcessState::Empty => "No AI processes detected.",
-        ProcessState::Ready => {
-            if count == 0 {
-                "No AI processes detected."
-            } else {
-                ""
-            }
-        }
+        _ if count > 0 => "",
+        ProcessState::Unavailable => "AI programs can't be detected right now.",
+        ProcessState::Loading => "Looking for AI programs…",
+        ProcessState::Empty | ProcessState::Ready => "No other AI programs open.",
     }
 }
 
-/// Counts and note for the compact sidebar summary (`renderAiProcesses` in `page/app.js`).
-pub fn summarize_processes(processes: &[ProcessRecord], state: ProcessState) -> ProcessSummary {
-    let mut mcp = 0usize;
-    let mut foreign = 0usize;
-    let mut unknown = 0usize;
-    for process in processes {
-        match process.source {
-            ProcessSource::Mcp => mcp += 1,
-            ProcessSource::Foreign => foreign += 1,
-            ProcessSource::Unknown => unknown += 1,
-        }
-    }
-    let total = processes.len();
-    let rows_expected = matches!(state, ProcessState::Loading | ProcessState::Ready);
-    let show_count = rows_expected && total > 0;
-    let message = processes_state_message(state, total);
-    let note = if !message.is_empty() {
-        message
-    } else if state == ProcessState::Loading {
-        "Refreshing process list…"
-    } else {
-        ""
-    };
-    ProcessSummary {
-        total,
-        mcp,
-        foreign,
-        unknown,
-        show_count,
-        show_legend: show_count,
-        note,
-    }
-}
-
-/// Stable canvas node id for one normalized AI process record (`processNodeId`).
+/// The id under which the Inspector shows an AI program (`processNodeId`).
 pub fn process_node_id(process_id: &str) -> String {
     format!("process:{process_id}")
-}
-
-/// One flat, read-only canvas node for an AI process record (`buildProcessNode`).
-pub fn build_process_node(process: &ProcessRecord, refreshing: bool) -> Node {
-    let description = process_description(process);
-    let status = match process.status {
-        ProcessStatus::Working => NodeStatus::Working,
-        ProcessStatus::Idle => NodeStatus::Idle,
-        ProcessStatus::Unknown => NodeStatus::Unknown,
-    };
-    Node {
-        id: process_node_id(&process.id),
-        kind: NodeKind::Process,
-        call_id: None,
-        session_key: String::new(),
-        parent_id: None,
-        role: NodeRole::Process,
-        title: process_display_name(process),
-        subtitle: process_pid_label(process.pid),
-        model: String::new(),
-        effort: String::new(),
-        access: String::new(),
-        folder: String::new(),
-        folder_full: String::new(),
-        doing: description.clone(),
-        prompt: String::new(),
-        steps: 0.0,
-        steps_label: String::new(),
-        review_label: None,
-        started_at: 0.0,
-        ended_at: None,
-        status,
-        status_text: process_status_label(process.status).to_owned(),
-        running: process.status == ProcessStatus::Working,
-        order: 0.0,
-        process_id: Some(process.id.clone()),
-        provenance: process_source_label(process.source).to_owned(),
-        source: Some(process.source),
-        harness: process.harness.clone(),
-        process_name: process.name.clone(),
-        description,
-        pid: process.pid,
-        last_seen_at: process.last_seen_at,
-        refreshing,
-        program: String::new(),
-        links: vec![],
-        link_text: String::new(),
-        process: Some(process.clone()),
-    }
-}
-
-/// Synthetic process lane tree (`buildProcessLane`), ordered by stable record id.
-pub fn build_process_lane(processes: &[ProcessRecord], state: ProcessState) -> Tree {
-    let mut lane_state = match state {
-        ProcessState::Loading => ProcessState::Loading,
-        ProcessState::Unavailable => ProcessState::Unavailable,
-        ProcessState::Empty => ProcessState::Empty,
-        ProcessState::Ready => {
-            if processes.is_empty() {
-                ProcessState::Empty
-            } else {
-                ProcessState::Ready
-            }
-        }
-    };
-    let mut list: Vec<ProcessRecord> =
-        if matches!(lane_state, ProcessState::Loading | ProcessState::Ready) {
-            processes.to_vec()
-        } else {
-            Vec::new()
-        };
-    if lane_state == ProcessState::Ready && list.is_empty() {
-        lane_state = ProcessState::Empty;
-    }
-    list.sort_by(|a, b| a.id.cmp(&b.id));
-    let refreshing = lane_state == ProcessState::Loading;
-    let nodes: Vec<Node> = list
-        .iter()
-        .map(|process| build_process_node(process, refreshing))
-        .collect();
-    Tree {
-        key: PROCESS_LANE_KEY.to_owned(),
-        root_id: None,
-        nodes,
-        lane: Some(PROCESS_LANE.to_owned()),
-        state: Some(lane_state),
-        refreshing,
-        filtered: false,
-        message: processes_state_message(lane_state, list.len()).to_owned(),
-    }
 }
 
 /// `processLinkIds`: the canvas nodes that a process record names, whether they are on the canvas or not.
@@ -1476,126 +1454,36 @@ pub fn process_link_ids(process: &ProcessRecord) -> impl Iterator<Item = String>
     chats.chain(calls)
 }
 
-/// `processLinkText`: what a process card says about the chats and helpers it is joined with.
-fn process_link_text(nodes: &[&Node]) -> String {
-    if let Some(helper) = nodes.iter().find(|node| node.kind == NodeKind::Call) {
-        return format!("Runs {}", helper.title);
-    }
-    let open: Vec<&&Node> = nodes
-        .iter()
-        .filter(|node| node.status != NodeStatus::Closed)
-        .collect();
-    match (open.as_slice(), nodes.len()) {
-        ([chat], _) => format!("Runs {}", chat.title),
-        ([_, ..], _) => format!("Runs {} chats", open.len()),
-        ([], 0) => String::new(),
-        ([], 1) => "Ran 1 closed chat".to_owned(),
-        ([], count) => format!("Ran {count} closed chats"),
-    }
+fn count_text(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 
-/// `linkProcesses`: join every process card with the chats and helpers it runs. The card says what it runs, the chat
-/// names the PID of that card, and linked cards come first, in the order of their chats.
-pub fn link_processes(trees: &mut [Tree]) {
-    let is_lane = |tree: &Tree| tree.lane.as_deref() == Some(PROCESS_LANE);
-    let mut shown: HashMap<&str, (usize, &Node)> = HashMap::new();
-    let nodes = trees.iter().filter(|tree| !is_lane(tree));
-    for (place, node) in nodes.flat_map(|tree| &tree.nodes).enumerate() {
-        shown.insert(&node.id, (place, node));
-    }
-    let Some(lane) = trees.iter().find(|tree| is_lane(tree)) else {
-        return;
-    };
-
-    let mut programs: HashMap<String, Option<String>> = HashMap::new();
-    let mut cards: Vec<(usize, Node)> = Vec::with_capacity(lane.nodes.len());
-    for card in &lane.nodes {
-        let mut links = Vec::new();
-        let mut linked = Vec::new();
-        let mut first = usize::MAX;
-        for id in card.process.iter().flat_map(process_link_ids) {
-            let Some(&(place, node)) = shown.get(id.as_str()) else {
-                continue;
-            };
-            first = first.min(place);
-            linked.push(node);
-            programs
-                .entry(id.clone())
-                .or_insert_with(|| card.pid.map(|_| card.subtitle.clone()));
-            links.push(id);
-        }
-        let link_text = process_link_text(&linked);
-        cards.push((
-            first,
-            Node {
-                links,
-                link_text,
-                ..card.clone()
+/// `runsIn`. A chat always names its app, a helper only while it runs.
+fn runs_in(node: &Node, program: Option<&(&ProcessRecord, String)>) -> Option<RunsIn> {
+    if let Some((process, shared)) = program {
+        let name = process_display_name(process);
+        return Some(RunsIn {
+            text: match process.pid {
+                Some(pid) => format!("{name} · {pid}"),
+                None => name,
             },
-        ));
+            hint: format!(
+                "{} · {}",
+                process_source_label(process.source),
+                process_pid_label(process.pid)
+            ),
+            shared: shared.clone(),
+            source: Some(process.source),
+            pid: process.pid,
+        });
     }
-    cards.sort_by_key(|(first, _)| *first);
-
-    for tree in trees {
-        if is_lane(tree) {
-            tree.nodes = cards.drain(..).map(|(_, card)| card).collect();
-            continue;
-        }
-        for node in &mut tree.nodes {
-            let Some(program) = programs
-                .get(&node.id)
-                .filter(|_| node.kind == NodeKind::Session)
-            else {
-                continue;
-            };
-            if node.status == NodeStatus::Closed {
-                node.doing = "Chat closed · app still open".to_owned();
-            } else {
-                node.program = program.clone().unwrap_or_default();
-            }
-        }
-    }
-}
-
-/// `filterTreesBySource`: hide session trees when mcp is off and filter the process lane by
-/// the selected sources, marking it `filtered`.
-pub fn filter_trees_by_source(mut trees: Vec<Tree>, sources: CanvasSources) -> Vec<Tree> {
-    if sources.is_all() {
-        return trees;
-    }
-    let is_lane = |tree: &Tree| tree.lane.as_deref() == Some(PROCESS_LANE);
-    let keep_sessions = sources.contains(ProcessSource::Mcp);
-    trees.retain(|tree| keep_sessions || is_lane(tree));
-    for lane in trees.iter_mut().filter(|tree| is_lane(tree)) {
-        let had_nodes = !lane.nodes.is_empty();
-        lane.nodes
-            .retain(|node| node.source.is_some_and(|source| sources.contains(source)));
-        lane.filtered = true;
-        if had_nodes
-            && lane.nodes.is_empty()
-            && matches!(
-                lane.state,
-                Some(ProcessState::Ready | ProcessState::Loading)
-            )
-        {
-            lane.state = Some(ProcessState::Empty);
-            lane.message = format!("No {} processes detected.", source_labels(sources));
-        }
-    }
-    trees
-}
-
-fn source_labels(sources: CanvasSources) -> String {
-    let labels: Vec<&str> = [
-        ProcessSource::Mcp,
-        ProcessSource::Foreign,
-        ProcessSource::Unknown,
-    ]
-    .into_iter()
-    .filter(|source| sources.contains(*source))
-    .map(process_source_label)
-    .collect();
-    labels.join(" or ")
+    (node.kind == NodeKind::Session).then(|| RunsIn {
+        text: node.app_title.clone(),
+        hint: String::new(),
+        shared: String::new(),
+        source: (node.status != NodeStatus::Closed).then_some(ProcessSource::Mcp),
+        pid: None,
+    })
 }
 
 /// Deterministic UTC rendering of `lastSeenAt` for the read-only process inspector.
@@ -1741,7 +1629,7 @@ pub fn role_label(role: &str) -> &str {
         "auditor" => "Auditor",
         "test-writer" => "Test Writer",
         "debloater" => "Debloater",
-        "process" => "AI Process",
+        "process" => "AI Program",
         other => other,
     }
 }
@@ -1842,6 +1730,41 @@ pub fn review_label(review: Option<Review>) -> String {
     }
 }
 
+/// `\s` of JavaScript, which differs from `char::is_whitespace` in two characters.
+fn is_js_space(letter: char) -> bool {
+    letter == '\u{feff}' || (letter.is_whitespace() && letter != '\u{85}')
+}
+
+/// `chatTitle`: the first line of the chat's last prompt, else its folder, else its app.
+pub fn chat_title(session: &SessionRecord) -> String {
+    let prompt = session.prompt.as_deref().unwrap_or_default();
+    let line: String = prompt
+        .trim_start_matches(is_js_space)
+        .chars()
+        .take_while(|letter| !matches!(letter, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+        .take(401)
+        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .collect();
+    let words: Vec<&str> = line
+        .split(is_js_space)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let title = words.join(" ");
+    if title.chars().count() > CHAT_TITLE_MAX {
+        let start: String = title.chars().take(CHAT_TITLE_MAX - 1).collect();
+        return format!("{}…", start.trim_end_matches(is_js_space));
+    }
+    if !title.is_empty() {
+        return title;
+    }
+    let folder = folder_short(&session.folder);
+    if folder.is_empty() {
+        harness_label(&session.harness)
+    } else {
+        folder
+    }
+}
+
 fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> Node {
     let running_count = calls_for_session
         .iter()
@@ -1864,11 +1787,8 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
             _ => "Waiting for prompt".to_string(),
         }
     };
-    let subtitle = if session.title.is_empty() {
-        harness_label(&session.harness)
-    } else {
-        session.title.clone()
-    };
+    let title = chat_title(session);
+    let folder = folder_short(&session.folder);
     let turn_start = session.turn_at.map(truthy_number).unwrap_or(0.0);
     let started_at = if turn_start != 0.0 {
         turn_start
@@ -1897,13 +1817,18 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
         session_key: session.key.clone(),
         parent_id: None,
         role: NodeRole::Architect,
-        title: "The Architect".to_string(),
-        subtitle,
+        subtitle: if folder == title {
+            String::new()
+        } else {
+            folder.clone()
+        },
+        title,
         model: session.model.clone().unwrap_or_default(),
         effort: session.effort.clone().unwrap_or_default(),
         access: String::new(),
-        folder: folder_short(&session.folder),
+        folder,
         folder_full: session.folder.clone(),
+        own_folder: String::new(),
         doing,
         prompt: session.prompt.clone().unwrap_or_default(),
         steps,
@@ -1919,23 +1844,18 @@ fn build_session_node(session: &SessionRecord, calls_for_session: &[&Call]) -> N
         status_text: status_label(status).to_string(),
         running: status == NodeStatus::Working,
         order: truthy_number(session.started_at),
-        process_id: None,
-        provenance: String::new(),
-        source: None,
-        harness: String::new(),
-        process_name: String::new(),
-        description: String::new(),
-        pid: None,
-        last_seen_at: None,
-        refreshing: false,
-        program: String::new(),
-        links: vec![],
-        link_text: String::new(),
-        process: None,
+        runs_in: None,
+        harness: session.harness.clone(),
+        app_title: if session.title.is_empty() {
+            harness_label(&session.harness)
+        } else {
+            session.title.clone()
+        },
     }
 }
 
-fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> Node {
+fn build_call_node(call: &Call, parent_node_id: String, session: &SessionRecord) -> Node {
+    let folder = folder_short(&call.info.folder);
     let status = call_status(call);
     let role = role_for_call(call);
     let running = call.end.is_none();
@@ -1959,7 +1879,7 @@ fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> No
         id: format!("call:{}", call.id),
         kind: NodeKind::Call,
         call_id: Some(call.id.clone()),
-        session_key: session_key.to_string(),
+        session_key: session.key.clone(),
         parent_id: Some(parent_node_id),
         role,
         title: format_call_title(call),
@@ -1971,7 +1891,12 @@ fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> No
         model: call.info.model.clone().unwrap_or_default(),
         effort: call.info.effort.clone().unwrap_or_default(),
         access: access_label(call.info.read_only),
-        folder: folder_short(&call.info.folder),
+        own_folder: if folder == folder_short(&session.folder) {
+            String::new()
+        } else {
+            folder.clone()
+        },
+        folder,
         folder_full: call.info.folder.clone(),
         doing,
         prompt: call.info.prompt.clone(),
@@ -1988,19 +1913,9 @@ fn build_call_node(call: &Call, parent_node_id: String, session_key: &str) -> No
         status_text: status_label(status).to_string(),
         running,
         order: call.order as f64,
-        process_id: None,
-        provenance: String::new(),
-        source: None,
-        harness: String::new(),
-        process_name: String::new(),
-        description: String::new(),
-        pid: None,
-        last_seen_at: None,
-        refreshing: false,
-        program: String::new(),
-        links: vec![],
-        link_text: String::new(),
-        process: None,
+        runs_in: None,
+        harness: call.info.agent.clone(),
+        app_title: String::new(),
     }
 }
 

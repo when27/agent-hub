@@ -165,7 +165,7 @@ quota.
 | `node bin/hub.js list` | Shows each agent and whether you can call it | No |
 | `node bin/hub.js ask <agent> "<prompt>"` | Asks one agent and prints its answer (`--dry-run [--json]` shows a preview without running) | Yes, one call |
 | `node bin/hub.js panel "<question>"` | Asks several agents at once, read-only | Yes, one call per agent |
-| `node bin/hub.js stats [--since 1h\|24h\|7d\|30d\|all] [--json]` | Tool-call and execution statistics the hub observed from helpers, taken from the call log (any positive `<n>h`/`<n>d` range works) | No |
+| `node bin/hub.js stats [--since 1h\|24h\|7d\|30d\|all] [--computer] [--json]` | Tool-call and execution statistics the hub observed from helpers, taken from the call log (any positive `<n>h`/`<n>d` range works) | No |
 | `node bin/hub.js work\|triggers\|connections\|workspaces\|remotes\|history\|plugins` | [Jobs and events](automation.md), [projects and other computers](projects-and-remotes.md), [history](history.md) and [plugins](plugins.md) | Only `workspaces run`, `remotes ask` and `history replay` |
 | `node bin/hub.js inspect FILE [ENTRY]` | Shows what is [inside a file](file-parsers.md) | No |
 | `node bin/hub.js presets export\|validate FILE\|import FILE --dry-run\|--apply` | Exports, checks, previews or explicitly applies a [portable preset](pipeline.md#portable-presets) | No |
@@ -269,6 +269,7 @@ This table maps paths in the repository to what they hold.
 | `skills/<name>/` | Indexed skills: `description.txt` trigger plus Markdown loaded on demand, and optional single pages in `topics/` |
 | `src/skills.js`, `bin/setup-skills.js` | Skill reader and client instruction installer |
 | `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js`, `dsh/helper-skills.js` | Lifecycle handlers and shared context |
+| `src/lookup-reminder.js` | Counts a chat's searches and reads without the hub, for the reminder after six. Runs after every tool call, so it loads almost nothing |
 | `src/runner.js` | One call: checks (including the approval gate), locks, running the helper, injecting role contracts, observing tool counts, logging |
 | `src/helper-role.js`, `src/handoff.js` | Role inference, role prompt contracts (auditor, test-writer, debloater) and the validated version 1 structured handoff parser |
 | `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `estimate.js`: the token estimate of a dry run |
@@ -295,15 +296,16 @@ This table maps paths in the repository to what they hold.
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`), ready-made presets (`templates.js`), presets from a link (`remote-preset.js`), who would run (`run-preview.js`) and the `presets` command (`cli.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js` | Turning hook events into chat reports |
-| `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`) |
+| `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`), the small files per chat (`chat-file.js`) |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
-| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (session trees plus the AI process lane built by `getCanvasTrees`, `buildProcessLane` and `buildProcessNode`, wrapped by `layoutProcessLane`, joined to their chats by `linkProcesses` and `computeLinks`, with the read-only process Inspector) |
+| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (the chats and helpers built by `getCanvasTrees`, each with the program that runs it; the other AI programs in the sidebar in `programs.js`; the right-click menu in `menu.js` and what it did to cards in `cards.js`) |
 | `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/claude-app.js` | Finding the copy of Claude Code that the Claude app brings along, which often knows newer models than the `claude` command |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
 | `src/sub-helper.js` | Optional `subHelper` setting validation and the helper-only `delegate_search` tool, loaded dynamically only when needed |
 | `src/gemini*.js` | The Gemini reader and its budget |
+| `bin/agent-hub.js`, `bin/check-update.js` | The `agent-hub` command, which passes on to the manager or to `bin/hub.js`; the daily look for a new release |
 | `bin/hub.js` | Terminal CLI (`list`, `models`, `presets`, `stats`, `serve`, `ask` including `--dry-run`, `panel`, `inspect`, and the commands of the folders above) |
 | `bin/smoke.js`, `bin/dashboard.js`, `bin/setup-gemini.js` | Smoke test, dashboard, Gemini setup |
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
@@ -315,7 +317,7 @@ This table maps paths in the repository to what they hold.
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
-| `dev/` | Test tools that are not part of an installation: seeded input for fuzz and property tests (`generated-input.js`) and the mutation test runner (`mutation-testing.js`) |
+| `dev/` | Test tools that are not part of an installation: seeded input for fuzz and property tests (`generated-input.js`), the mutation test runner (`mutation-testing.js`) and the Harness Hub page with made-up data (`demo-page.js`) |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
@@ -366,9 +368,9 @@ that are easy to break.
   `src/harness-hub/process-inventory.test.js`, `src/harness-hub/snapshot.test.js`,
   `src/harness-hub/restart-recovery.test.js`, `src/harness-hub/sessions.test.js`, `src/harness-hub/server.test.js` and
   `src/harness-hub/page/model.test.js` cover AI process inventory and restart recovery.
-  `src/harness-hub/page/layout.test.js` and `src/harness-hub/page/model.test.js` cover process lane layout and
-  card/filter/search behavior. `src/progress.test.js` covers progress and tool counting. After changing
-  `src/harness-hub/page/model.js` or `page/layout.js`, regenerate fixtures with `node rust/fixtures/generate.mjs`.
+  `src/harness-hub/page/layout.test.js` and `src/harness-hub/page/model.test.js` cover the layout and
+  the cards, filters and search. `src/progress.test.js` covers progress and tool counting. After changing
+  `src/harness-hub/page/model.js`, `layout.js`, `cards.js` or `menu.js`, regenerate fixtures with `node rust/fixtures/generate.mjs`.
 - `*.fuzz.test.js` and similar files run with `npm test` for a few seconds, always with the same input.
   `FUZZ_ROUNDS=20000 node --test FILE` runs longer, and a failure prints the `FUZZ_SEED` and `FUZZ_ROUNDS=1` that
   repeat it. `npm run test:mutation -- src/FILE.js [TEST.js...]` breaks the file in small ways, one at a time and only
@@ -425,6 +427,12 @@ Rules for changes:
 
 The [update manager page](update-manager.md#native-bundles) describes how releases ship them.
 
+### Browser page
+
+`node dev/demo-page.js` serves the page with a made-up project and prints a link, so you can try a change without real
+agents. `node dev/demo-page.js --shot docs/images/harness-hub.png` takes the picture in the README again. It needs Edge or
+Chrome. Look at the picture before you commit it.
+
 ### Native window
 
 The window talks to the same `src/harness-hub/server.js` as the page. To try a build without installing it, set
@@ -433,8 +441,8 @@ The window talks to the same `src/harness-hub/server.js` as the page. To try a b
 | Command | What it does |
 | --- | --- |
 | `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute. `--reconnect` also drops the connection once, and `--binary FILE` opens another build. It fails when the window never connects |
-| `node rust/dev/demo-window.mjs --release --bench --seconds 9` | Reports graphics initialization, first UI pass, connection and five seconds of continuous UI callbacks. Use `--uncapped` to request no vsync for this measurement. Neither rate measures displayed frames. |
-| `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `page/layout.js` or `page/model.js`. `npm test` fails while they are out of date |
+| `node rust/dev/demo-window.mjs --release --bench --seconds 9` | Measures how long the window needs to start its graphics, draw for the first time and connect, and how often it can redraw in five seconds. `--uncapped` asks for no vsync. Neither number says how many frames the screen really showed |
+| `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `layout.js`, `model.js`, `cards.js` or `menu.js` in `page/`. `npm test` fails while they are out of date |
 
 The hub opens the browser window instead when the program cannot start, does not connect within 30 seconds, or ends
 with exit code 3. The program uses exit code 3 when it could show nothing, for example without a usable graphics
@@ -466,7 +474,7 @@ below.
 
 In each [global instruction file](#4-install-shared-skill-instructions), remove the block between `<!--
 agent-hub:skills -->` and `<!-- /agent-hub:skills -->`. In the [lifecycle files](skills.md), remove only the
-SessionStart, UserPromptSubmit and Stop handlers pointing at `bin/skill-hook.js` for Codex and Claude, the
+SessionStart, UserPromptSubmit, PostToolUse and Stop handlers pointing at `bin/skill-hook.js` for Codex and Claude, the
 `agent-hub-skills` group for Antigravity, and the marked `# agent-hub:skills` through `# /agent-hub:skills` block in
 each DeepSeek profile. Restore `[]` if a profile has no other patches.
 

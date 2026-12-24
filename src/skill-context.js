@@ -25,6 +25,17 @@ export const delegationGuide = "When you call a hub helper or panel, pass the na
   "ask_panel gives them to every member except the Gemini API reader. If a long ask_* or ask_panel call returns an " +
   "[agent-hub background job] handle, continue waiting with wait_jobs until it completes instead of restarting it.";
 
+/** Why the tools and helpers are worth it, and when they are not. Names alone did not get them used. */
+export const purposeGuide = [
+  "[agent-hub] What the hub is for: everything you read yourself stays in your context and crowds out the task. The hub keeps it small and adds other models' eyes.",
+  "- Search tools return the few lines that matter, with callers and tests. Use them first to learn where something is, how it works or who uses it. " +
+    "Plain grep and reads are right for a place you already know or a file you are about to edit.",
+  "- A reader goes through many files and returns a short answer with locations. Use it when a question spans several files.",
+  "- Workers do parts with their own files at the same time, while you keep the plan and check the results.",
+  "- An auditor is another model and finds mistakes that the author overlooks.",
+  "- A preset is the team the user chose for this work. Skipping it ignores their choice, so follow it without being asked again.",
+].join("\n");
+
 export const findFilesGuide = "Use find_files to locate workspace files by a partial or fuzzy relative path: " +
   'find_files {"query":"..."} (optional limit, refresh). It returns ranked relative source paths, not contents.';
 
@@ -93,7 +104,7 @@ export function workspaceBrief({ management = false, tools } = {}) {
   const names = ALL_LOOKUP_TOOLS
     .filter(name => selected === "all" || selected.includes(name))
     .map(name => name === "hybrid_search" ? "hybrid_search (start here)" : name);
-  const sentence = "[agent-hub workspace tools] Prefer this connection's lookup tools over full-file reads and broad greps: " +
+  const sentence = "[agent-hub workspace tools] Search with this connection's lookup tools before broad greps and full-file reads: " +
     `${names.join(", ")}. `;
   if (management) {
     return sentence +
@@ -173,8 +184,10 @@ export function findFilesAvailable() {
   }
 }
 
+const defaultStateDir = () => process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+
 /** Active operation preset note for main agents, or undefined when unset (no default). */
-export function readOperationPresetGuide(stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, { caller = currentCaller() } = {}) {
+export function readOperationPresetGuide(stateDir = defaultStateDir(), { caller = currentCaller() } = {}) {
   try {
     const saved = readSettings(stateDir);
     if (!saved.preset) return undefined;
@@ -183,6 +196,23 @@ export function readOperationPresetGuide(stateDir = process.env.AGENT_HUB_STATE_
   } catch {
     return undefined;
   }
+}
+
+/** Low and Medium name a helper for every job, so the general job list would only be a second, different answer. */
+export function presetReplacesJobs(stateDir = defaultStateDir()) {
+  try {
+    return ["low", "medium"].includes(readSettings(stateDir).preset);
+  } catch {
+    return false;
+  }
+}
+
+/** Which helper to use for what, for a main agent: the preset, the general job list, or both. */
+export function helperGuides(config, { caller = currentCaller(), stateDir = defaultStateDir(), withPreset = true } = {}) {
+  return [
+    withPreset && presetReplacesJobs(stateDir) ? undefined : readHelperJobsGuide(config, { caller }),
+    withPreset ? readOperationPresetGuide(stateDir, { caller }) : undefined,
+  ].filter(Boolean);
 }
 
 /** Lifecycle context. Hooks may run before MCP connects, so they use the same reader as the tool. */
@@ -198,8 +228,8 @@ export function skillContext(source = "startup", {
     helper
       ? (findFiles ? "Use this hub for skills and the read-only workspace tools only." : "Use this hub for skills only.")
       : delegationGuide,
-    helper ? undefined : readHelperJobsGuide(config, { caller }),
-    helper || !withPreset ? undefined : readOperationPresetGuide(undefined, { caller }),
+    helper ? undefined : purposeGuide,
+    ...(helper ? [] : helperGuides(config, { caller, withPreset })),
     findFiles
       ? workspaceLookupGuide(helper
         ? { management: false, tools: helperTools }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { applyMessage, createState } from "./model.js";
-import { InspectorController } from "./inspector.js";
+import { InspectorController, nodeMarkdown } from "./inspector.js";
 
 /** Just enough of a page for the inspector to build and read back its panel. */
 class FakeElement {
@@ -99,5 +99,75 @@ describe("inspector call programs", () => {
     assert.equal(state.calls.get("c1").rev, rev);
     controller.open("call:c1", state);
     assert.equal(labels().includes("Runs in this program"), false);
+  });
+
+  it("calls onChange as the inspector opens and closes", () => {
+    const state = createState();
+    applyMessage(state, { type: "session", session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", startedAt: 1 } });
+    let changes = 0;
+    const controller = new InspectorController({
+      panelEl: new FakeElement("aside"),
+      roleEl: new FakeElement("span"),
+      titleEl: new FakeElement("h2"),
+      scrollEl: new FakeElement("div"),
+      jumpBtn: new FakeElement("button"),
+      closeBtn: new FakeElement("button"),
+      toolbarEl: new FakeElement("div"),
+      resizeHandleEl: null,
+      onChange: () => { changes++; },
+    });
+    controller.open("session:claude:s1", state);
+    assert.equal(changes, 1);
+    controller.close();
+    assert.equal(changes, 2);
+  });
+
+  it("disables Locate, Reset position and Copy for a program but not for a chat", () => {
+    const state = createState();
+    applyMessage(state, { type: "session", session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", startedAt: 1 } });
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [{
+        id: "pid:4200", pid: 4200, harness: "claude", name: "Claude Code", source: "mcp",
+        status: "working", description: "Working", chats: ["claude:s1"], calls: [],
+      }],
+    });
+    const buttons = ["locate", "reset-pos", "copy-md"].map((action) => {
+      const button = new FakeElement("button");
+      button.dataset.inspectorAction = action;
+      return button;
+    });
+    const toolbarEl = new FakeElement("div");
+    toolbarEl.querySelectorAll = (selector) => (selector === "button[data-inspector-action]" ? buttons : []);
+    const controller = new InspectorController({
+      panelEl: new FakeElement("aside"),
+      roleEl: new FakeElement("span"),
+      titleEl: new FakeElement("h2"),
+      scrollEl: new FakeElement("div"),
+      jumpBtn: new FakeElement("button"),
+      closeBtn: new FakeElement("button"),
+      toolbarEl,
+      resizeHandleEl: null,
+    });
+    const disabled = () => buttons.map((button) => button.disabled);
+    controller.open("session:claude:s1", state);
+    assert.deepEqual(disabled(), [false, false, false]);
+    controller.open("process:pid:4200", state);
+    assert.deepEqual(disabled(), [true, true, true]);
+    controller.open("session:claude:s1", state);
+    assert.deepEqual(disabled(), [false, false, false]);
+  });
+});
+
+describe("inspector markdown", () => {
+  it("titles a chat from its last prompt or its folder, never The Architect", () => {
+    const state = createState();
+    const base = { key: "claude:s1", harness: "claude", title: "Claude Code", status: "idle", folder: "/home/me/app", startedAt: 1 };
+    applyMessage(state, { type: "session", session: base });
+    assert.match(nodeMarkdown(state, "session:claude:s1"), /^# me\/app\n/);
+
+    applyMessage(state, { type: "session", session: { ...state.sessions.get("claude:s1"), prompt: "  Fix the login bug\nsecond line" } });
+    const markdown = nodeMarkdown(state, "session:claude:s1");
+    assert.match(markdown, /^# Fix the login bug\n/);
+    assert.doesNotMatch(markdown, /^# The Architect\n/);
   });
 });

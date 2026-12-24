@@ -1,12 +1,19 @@
-//! The left panel: chats, AI processes, open harnesses and the helper count.
+//! The left panel: chats, other AI programs, open harnesses and the helper count.
 
-use crate::state::{self, Chat};
+use crate::canvas::{menu_popup::menu_key, node::draw_source_dot};
+use crate::state::{self, Chat, OtherProgram};
 use crate::theme::Palette;
 use eframe::egui;
 use eframe::egui::{Align, CornerRadius, Layout, RichText, ScrollArea, Sense, UiBuilder};
-use hub_protocol::{ProcessRecord, ProcessState};
+use hub_protocol::ProcessState;
 
 pub const SIDEBAR_WIDTH: f32 = 236.0;
+const PROGRAM_LIST_MAX_HEIGHT: f32 = 172.0;
+const PROGRAM_ROW_SPACE: f32 = 2.0;
+const PROGRAM_DOT_WIDTH: f32 = 10.0;
+/// Room for the heading of the program list, the footer with an update button, and one chat.
+const AROUND_PROGRAM_LIST: f32 = 200.0;
+const PROGRAM_ROW_GAP: f32 = 4.0;
 pub(super) const FOLD_GLYPH: &str = "«";
 pub(super) const MANAGER_GLYPH: &str = "↗";
 pub(super) const UPDATE_GLYPH: &str = "↑";
@@ -63,11 +70,12 @@ pub struct Navigation<'a> {
     pub mode: Mode,
     pub view: View,
     pub open: Option<&'a [String]>,
-    pub processes: &'a [ProcessRecord],
+    pub programs: &'a [OtherProgram],
     pub processes_state: ProcessState,
     pub update: Option<&'a hub_protocol::UpdateStatus>,
     pub busy: Option<&'a str>,
     pub active_chat: Option<&'a str>,
+    pub active_program: Option<&'a str>,
 }
 
 #[derive(Debug, Default)]
@@ -77,7 +85,8 @@ pub struct SidebarAction {
     pub update: bool,
     pub manager: bool,
     pub center_on: Option<String>,
-    pub focus_processes: bool,
+    pub open_program: Option<String>,
+    pub program_menu: Option<(String, egui::Pos2)>,
 }
 
 pub fn show(
@@ -147,21 +156,41 @@ pub fn show(
     }
     ui.separator();
     let update = nav.update.filter(|status| status.available);
-    let summary = state::summarize_processes(nav.processes, nav.processes_state);
     if icons {
-        compact_icons_processes(ui, palette, &summary);
+        compact_icons_programs(ui, palette, nav.programs.len());
     }
-    // A panel measures the AI Processes block and the footer, so the chat list gets the rest.
+    let list_height = nav
+        .programs
+        .iter()
+        .map(|program| row_height(program) + PROGRAM_ROW_SPACE)
+        .sum::<f32>()
+        .min(PROGRAM_LIST_MAX_HEIGHT);
+    if !icons && ui.available_height() < list_height + AROUND_PROGRAM_LIST {
+        // In a very low window all of it scrolls together, so that nothing is out of reach.
+        ScrollArea::vertical()
+            .id_salt("sidebar_low")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                chat_list(ui, palette, chats, nav.active_chat, &mut action);
+                programs_and_footer(
+                    ui,
+                    palette,
+                    &nav,
+                    update,
+                    version,
+                    helpers_running,
+                    &mut action,
+                );
+            });
+        return action;
+    }
+    // A panel measures the program list and the footer, so the chat list gets the rest.
     let footer_panel = egui::Panel::bottom("sidebar_footer")
         .resizable(false)
         .show_separator_line(false)
         .frame(egui::Frame::new())
         .show(ui, |ui| {
-            if !icons {
-                ui.separator();
-                ai_processes_panel(ui, palette, nav.processes_state, &summary, &mut action);
-            }
-            footer(
+            programs_and_footer(
                 ui,
                 palette,
                 &nav,
@@ -187,28 +216,62 @@ pub fn show(
             .id_salt("sidebar_chats")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if chats.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("No chats yet")
-                                .size(12.0)
-                                .color(palette.fg_faint),
-                        )
-                        .wrap()
-                        .selectable(false),
-                    );
-                }
-                for chat in chats {
-                    let active = nav.active_chat == Some(chat.key.as_str());
-                    if chat_item(ui, palette, chat, active).clicked() {
-                        action.center_on = Some(chat.key.clone());
-                    }
-                    ui.add_space(2.0);
-                }
+                chat_list(ui, palette, chats, nav.active_chat, &mut action);
             });
     }
 
     action
+}
+
+fn chat_list(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    chats: &[Chat],
+    active_chat: Option<&str>,
+    action: &mut SidebarAction,
+) {
+    if chats.is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new("No chats yet")
+                    .size(12.0)
+                    .color(palette.fg_faint),
+            )
+            .wrap()
+            .selectable(false),
+        );
+    }
+    for chat in chats {
+        let active = active_chat == Some(chat.key.as_str());
+        if chat_item(ui, palette, chat, active).clicked() {
+            action.center_on = Some(chat.key.clone());
+        }
+        ui.add_space(2.0);
+    }
+}
+
+fn programs_and_footer(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    nav: &Navigation<'_>,
+    update: Option<&hub_protocol::UpdateStatus>,
+    version: &str,
+    helpers_running: usize,
+    action: &mut SidebarAction,
+) {
+    if nav.mode == Mode::Expanded {
+        ui.separator();
+        other_programs_panel(
+            ui,
+            palette,
+            nav.programs,
+            nav.processes_state,
+            nav.active_program,
+            action,
+        );
+        ui.add_space(8.0);
+    }
+    footer(ui, palette, nav, update, version, helpers_running, action);
 }
 
 /// Helper count, version, open apps and the update button.
@@ -282,19 +345,7 @@ fn glyph_text(glyph: &str) -> RichText {
 fn chat_item(ui: &mut egui::Ui, palette: &Palette, chat: &Chat, active: bool) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
-    if active {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), palette.surface);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(4),
-            egui::Stroke::new(1.0, palette.border),
-            egui::StrokeKind::Inside,
-        );
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), palette.surface_hover);
-    }
+    row_background(ui, rect, &response, active, palette);
 
     let inner = rect.shrink2(egui::vec2(8.0, 5.0));
     let mut child = ui.new_child(
@@ -380,127 +431,209 @@ fn count_badge(ui: &mut egui::Ui, palette: &Palette, count: usize) {
         .selectable(false),
     );
     label.on_hover_text(format!(
-        "{count} AI {} detected",
-        if count == 1 { "process" } else { "processes" }
+        "{count} other AI {}",
+        if count == 1 { "program" } else { "programs" }
     ));
 }
 
-/// Icons-only mode keeps just the compact AI process count.
-fn compact_icons_processes(ui: &mut egui::Ui, palette: &Palette, summary: &state::ProcessSummary) {
-    if !summary.show_count {
+/// Icons-only mode keeps just the other AI program count.
+fn compact_icons_programs(ui: &mut egui::Ui, palette: &Palette, count: usize) {
+    if count == 0 {
         return;
     }
     ui.vertical_centered(|ui| {
-        count_badge(ui, palette, summary.total);
+        count_badge(ui, palette, count);
     });
 }
 
-/// The compact AI Processes legend, state note, and "Show on canvas" action. The full
-/// per-instance inventory lives on the canvas process lane instead of the sidebar.
-fn ai_processes_panel(
+/// The AI programs without a card of a chat or helper they run.
+fn other_programs_panel(
     ui: &mut egui::Ui,
     palette: &Palette,
-    state: ProcessState,
-    summary: &state::ProcessSummary,
+    programs: &[OtherProgram],
+    processes_state: ProcessState,
+    active_program: Option<&str>,
     action: &mut SidebarAction,
 ) {
+    let count = programs.len();
     ui.horizontal(|ui| {
         ui.add(
             egui::Label::new(
-                RichText::new("AI PROCESSES")
+                RichText::new("OTHER AI PROGRAMS")
                     .size(10.5)
                     .strong()
                     .color(palette.fg_faint),
             )
             .selectable(false),
         );
-        if summary.show_count {
+        if count > 0 {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                count_badge(ui, palette, summary.total);
+                count_badge(ui, palette, count);
             });
         }
     });
-    if !summary.note.is_empty() {
-        let color = if state == ProcessState::Loading {
-            palette.fg_muted
-        } else {
-            palette.fg_faint
-        };
+    let message = state::other_programs_message(processes_state, count);
+    if !message.is_empty() {
         ui.add(
-            egui::Label::new(RichText::new(summary.note).size(11.0).color(color))
+            egui::Label::new(RichText::new(message).size(11.0).color(palette.fg_faint))
                 .wrap()
                 .selectable(false),
         );
     }
-    if summary.show_legend {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (source, label, count) in [
-            (hub_protocol::ProcessSource::Mcp, "MCP native", summary.mcp),
-            (
-                hub_protocol::ProcessSource::Foreign,
-                "Foreign AI",
-                summary.foreign,
-            ),
-            (
-                hub_protocol::ProcessSource::Unknown,
-                "Unknown",
-                summary.unknown,
-            ),
-        ] {
-            ui.horizontal(|ui| {
-                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), Sense::hover());
-                let dot_color = match source {
-                    hub_protocol::ProcessSource::Mcp => palette.accent,
-                    hub_protocol::ProcessSource::Foreign => palette.status_warn,
-                    hub_protocol::ProcessSource::Unknown => palette.fg_faint,
-                };
-                if source == hub_protocol::ProcessSource::Unknown {
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.5, palette.surface);
-                    ui.painter().circle_stroke(
-                        dot_rect.center(),
-                        3.5,
-                        egui::Stroke::new(1.0, palette.border_strong),
-                    );
-                } else {
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.5, dot_color);
+    if programs.is_empty() {
+        return;
+    }
+    let list_width = ui.available_width().max(1.0);
+    ScrollArea::vertical()
+        .id_salt("other_programs_list")
+        .max_height(PROGRAM_LIST_MAX_HEIGHT)
+        // The panel around it takes its height from its content, so the list must not wait for the panel to grow.
+        .min_scrolled_height(PROGRAM_LIST_MAX_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.set_max_width(list_width);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, PROGRAM_ROW_SPACE);
+            for program in programs {
+                let active = active_program == Some(program.id.as_str());
+                let response = program_row(ui, palette, program, active);
+                if response.clicked() {
+                    action.open_program = Some(program.id.clone());
                 }
-                let text_color = if count == 0 {
-                    palette.fg_faint
-                } else {
-                    palette.fg_muted
-                };
+                if response.secondary_clicked() {
+                    let pos = response
+                        .interact_pointer_pos()
+                        .unwrap_or_else(|| response.rect.center());
+                    action.program_menu = Some((program.id.clone(), pos));
+                } else if response.has_focus() && ui.input(menu_key) {
+                    let pos = egui::pos2(response.rect.left() + 24.0, response.rect.bottom());
+                    action.program_menu = Some((program.id.clone(), pos));
+                }
+            }
+        });
+}
+
+pub(super) fn program_row_id(program_id: &str) -> egui::Id {
+    egui::Id::unique(("program-row", program_id))
+}
+
+/// The background of a row in the sidebar: the chosen one stands out, the one under the pointer a little.
+fn row_background(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    response: &egui::Response,
+    active: bool,
+    palette: &Palette,
+) {
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), palette.surface);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            egui::Stroke::new(1.0, palette.border),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), palette.surface_hover);
+    }
+}
+
+fn row_height(program: &OtherProgram) -> f32 {
+    if program.note.is_empty() { 23.0 } else { 37.0 }
+}
+
+fn program_row(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    program: &OtherProgram,
+    active: bool,
+) -> egui::Response {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_height(program)), Sense::hover());
+    let response = ui.interact(rect, program_row_id(&program.id), Sense::click());
+    row_background(ui, rect, &response, active, palette);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            egui::Stroke::new(1.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let inner = rect.shrink2(egui::vec2(6.0, 3.0));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.shrink_clip_rect(inner);
+    child.spacing_mut().item_spacing = egui::vec2(PROGRAM_ROW_GAP, 1.0);
+    child.spacing_mut().interact_size = egui::vec2(0.0, 14.0);
+
+    let pid = program.pid.filter(|&pid| pid > 0);
+    let name = RichText::new(&program.name)
+        .size(11.0)
+        .color(if active || response.hovered() {
+            palette.fg
+        } else {
+            palette.fg_muted
+        });
+    child.horizontal(|ui| {
+        let (dot_rect, _) =
+            ui.allocate_exact_size(egui::vec2(PROGRAM_DOT_WIDTH, 14.0), Sense::hover());
+        draw_source_dot(
+            ui.painter(),
+            dot_rect.center(),
+            1.0,
+            Some(program.source),
+            palette,
+        );
+        if let Some(pid) = pid {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(
-                    egui::Label::new(RichText::new(label).size(11.0).color(text_color))
-                        .truncate()
-                        .selectable(false),
+                    egui::Label::new(
+                        RichText::new(pid.to_string())
+                            .monospace()
+                            .size(10.0)
+                            .color(palette.fg_faint),
+                    )
+                    .selectable(false),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(count.to_string())
-                                .monospace()
-                                .size(10.0)
-                                .color(if count == 0 {
-                                    palette.fg_faint
-                                } else {
-                                    palette.fg
-                                })
-                                .background_color(palette.surface),
-                        )
-                        .selectable(false),
-                    );
-                });
+                let name_width = ui.available_width().max(10.0);
+                super::style::truncated_label(ui, name.clone(), name_width, 14.0, false);
             });
+        } else {
+            let name_width = ui.available_width().max(10.0);
+            super::style::truncated_label(ui, name.clone(), name_width, 14.0, false);
         }
+    });
+    if !program.note.is_empty() {
+        child.horizontal(|ui| {
+            ui.add_space(PROGRAM_DOT_WIDTH + PROGRAM_ROW_GAP);
+            let note_width = ui.available_width().max(10.0);
+            super::style::truncated_label(
+                ui,
+                RichText::new(program.note)
+                    .size(10.5)
+                    .color(palette.fg_faint),
+                note_width,
+                13.0,
+                false,
+            );
+        });
     }
-    let locate = egui::Button::new(RichText::new("Show on canvas").size(11.0));
-    if ui
-        .add_sized([ui.available_width().max(1.0), 22.0], locate)
-        .on_hover_text("Fit the AI process lane on the canvas")
-        .clicked()
-    {
-        action.focus_processes = true;
+
+    let mut accessible = program.name.clone();
+    if let Some(pid) = pid {
+        accessible.push_str(&format!(", PID {pid}"));
     }
+    if !program.note.is_empty() {
+        accessible.push_str(", ");
+        accessible.push_str(program.note);
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, accessible.clone()));
+    response.on_hover_text(program.hint.clone())
 }

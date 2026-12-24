@@ -23,6 +23,7 @@ import {
 import { askBlindBillboard, askPanel, formatBlindBillboardStatus, formatPanel, panelMembers } from "./panel.js";
 import { agentStatus, panelStatus, startProgress } from "./progress.js";
 import { helperJobsError, helperJobsGuide } from "./helper-jobs.js";
+import { presetReplacesJobs } from "./skill-context.js";
 import { subHelperError, subHelperNote } from "./sub-helper.js";
 import { ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
 import { readSettings, saveSettings } from "./harness-hub/settings.js";
@@ -274,7 +275,7 @@ export function registerAgentTools(server) {
       const jobsProblem = helperJobsError(settings);
       if (jobsProblem) {
         lines.push("", `[agent-hub helper jobs] Left out: ${jobsProblem}`);
-      } else {
+      } else if (!presetReplacesJobs()) {
         const jobs = helperJobsGuide(settings, {
           caller,
           isInstalled: (agent) => agent?.provider === "gemini" || Boolean(agent?.command && commandExists(agent.command)),

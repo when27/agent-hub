@@ -1,14 +1,12 @@
 // Harness Hub main client: NDJSON stream, sidebar, topbar, shortcuts, theme, and view switching.
 import { CanvasController, createIcon } from "./canvas.js";
-import { InspectorController } from "./inspector.js";
+import { closeCard, createCardMarks } from "./cards.js";
+import { InspectorController, nodeMarkdown } from "./inspector.js";
+import { ContextMenu, canvasMenu, nodeMenu } from "./menu.js";
 import {
-  CANVAS_SOURCES,
-  CANVAS_SOURCE_CHOICES,
   OPERATION_PRESETS,
   applyMessage,
-  canvasSourceSet,
   collectCanvasStats,
-  countProcessSources,
   countRunningHelpers,
   createChoiceSaver,
   createSettingsSaveQueue,
@@ -18,13 +16,14 @@ import {
   listChats,
   matchesNodeFilter,
   mergeSettings,
-  nextCanvasSources,
   normalizeRoleOverride,
   pipelineSettingsUpdates,
   pipelineRunKey,
-  processesStateMessage,
   ROLE_OVERRIDE_SETTINGS,
+  sessionNodeId,
+  syncCardMarks,
 } from "./model.js";
+import { OtherProgramsList } from "./programs.js";
 import { loadChangelogView, renderPresetsView, renderSettingsView, tickLockCountdowns } from "./views.js";
 
 const SIDEBAR_STATES = ["expanded", "icons", "hidden"];
@@ -37,6 +36,8 @@ const VIEW_TITLES = {
 const BOUNDS_INTERVAL_MS = 2000;
 const RETRY_BASE_MS = 1000;
 const RETRY_MAX_MS = 15000;
+const NOTE_MS = 12000;
+const CLOSED_NOTE = "Card closed. Right-click the empty canvas to bring it back.";
 const ROLE_OVERRIDE_ERROR_LABELS = {
   presetWorker: "preferred worker",
   presetReader: "preferred reader",
@@ -54,6 +55,9 @@ const ROLE_OVERRIDE_ERROR_LABELS = {
 
 const state = createState();
 const collapsedIds = new Set();
+const marks = createCardMarks();
+const contextMenu = new ContextMenu();
+let noteTimer = null;
 let activeView = "canvas";
 let activeChatKey = null;
 let sidebarIdx = 0;
@@ -65,13 +69,10 @@ let lastBounds = null;
 let renderQueued = false;
 let syncing = false; // between "hello" and "synced" the page knows only part of the chats
 let drawnChats = "";
-let drawnProcesses = null;
-let drawnProcessesState = "";
 let drawnPresets = "";
 let canvasQuery = "";
 let canvasFilterPill = "all";
 let canvasMatches = [];
-let afterSourceChange = null; // runs once, when the canvas has drawn the newly chosen kinds
 let pipelineFetchInFlight = false;
 let presetTemplates = [];
 let modelsFetchInFlight = false;
@@ -98,16 +99,11 @@ const dom = {
   openManager: document.getElementById("open-manager"),
   sidebarChats: document.getElementById("sidebar-chats"),
   openHarnesses: document.getElementById("open-harnesses"),
-  aiProcesses: document.getElementById("ai-processes"),
-  aiProcessesCount: document.getElementById("ai-processes-count"),
-  aiProcessesNote: document.getElementById("ai-processes-note"),
-  aiProcessesLegend: document.getElementById("ai-processes-legend"),
-  aiProcessesCounts: Array.from(document.querySelectorAll(".ai-processes-legend-count")),
-  aiProcessesLocate: document.getElementById("ai-processes-locate"),
   sidebarVersion: document.getElementById("sidebar-version"),
   sidebarUpdateBtn: document.getElementById("sidebar-update-btn"),
   topbarTitle: document.getElementById("topbar-title"),
   connNote: document.getElementById("conn-note"),
+  actionNote: document.getElementById("action-note"),
   presetSwitcher: document.getElementById("preset-switcher"),
   canvasControls: document.getElementById("canvas-controls"),
   clearBtn: document.getElementById("clear-btn"),
@@ -128,9 +124,6 @@ const dom = {
   canvasSearch: document.getElementById("canvas-search"),
   canvasSearchClear: document.getElementById("canvas-search-clear"),
   canvasRoleFilters: Array.from(document.querySelectorAll(".filter-pill[data-role-filter]")),
-  canvasSourceButtons: Array.from(document.querySelectorAll("#canvas-source-tabs [data-source-tab]")),
-  canvasSourceBoxes: Array.from(document.querySelectorAll("#canvas-source-tabs [data-source-box]")),
-  canvasSourceCounts: Array.from(document.querySelectorAll("#canvas-source-tabs [data-source-count]")),
   canvasMatchCount: document.getElementById("canvas-match-count"),
   hudStats: document.getElementById("hud-stats"),
   hudPreset: document.getElementById("hud-preset"),
@@ -227,9 +220,20 @@ const inspector = new InspectorController({
     canvas.focusNodeElement(nodeId);
   },
   onResetNodePos: (nodeId) => {
+    marks.pinned.delete(nodeId);
     canvas.resetNodePosition(nodeId);
     scheduleRender();
   },
+  onChange: () => programsList.markActive(inspector.nodeId),
+});
+
+const programsList = new OtherProgramsList({
+  countEl: document.getElementById("other-programs-count"),
+  noteEl: document.getElementById("other-programs-note"),
+  listEl: document.getElementById("other-programs-list"),
+  menu: contextMenu,
+  onOpen: openProgram,
+  onMenuChoice: chooseShared,
 });
 
 const canvas = new CanvasController({
@@ -255,15 +259,118 @@ const canvas = new CanvasController({
   onDoubleClickNode: (nodeId) => {
     inspector.open(nodeId, state);
   },
-  onToggleCollapse: (nodeId) => {
-    if (collapsedIds.has(nodeId)) collapsedIds.delete(nodeId);
-    else collapsedIds.add(nodeId);
-    scheduleRender();
-  },
+  onToggleCollapse: toggleCollapsed,
   onFollowChange: (following) => {
     updateFollowButton(following);
   },
+  onOpenMenu: openMenu,
+  marks,
 });
+
+function toggleCollapsed(nodeId) {
+  if (collapsedIds.has(nodeId)) collapsedIds.delete(nodeId);
+  else collapsedIds.add(nodeId);
+  scheduleRender();
+}
+
+/** The menu for a card, or for the empty canvas without a `nodeId`. */
+function openMenu(nodeId, position) {
+  const node = nodeId ? canvas.nodeMap.get(nodeId) : null;
+  if (nodeId && !node) return;
+  const opener = document.activeElement;
+  const groups = node
+    ? nodeMenu(node, {
+        color: marks.colors.get(nodeId) ?? null,
+        isPinned: marks.pinned.has(nodeId),
+        isMoved: canvas.placed.has(nodeId),
+        isCollapsed: collapsedIds.has(nodeId),
+        hasChildren: canvas.childCounts.has(nodeId),
+      })
+    : canvasMenu({ closedCount: marks.closed.size });
+  contextMenu.open(groups, {
+    ...position,
+    label: node ? `${node.title} menu` : "Canvas menu",
+    returnFocus: () => opener,
+    onChoose: (item) => (node ? chooseForCard(node, item) : chooseForCanvas(item)),
+  });
+}
+
+function chooseForCard(node, { id: action, value }) {
+  if (action === "open") {
+    canvas.setSelected(node.id);
+    inspector.open(node.id, state);
+  } else if (action === "collapse") toggleCollapsed(node.id);
+  else if (action === "pin") {
+    if (!marks.pinned.delete(node.id)) { // an unpinned card stays where it is until the next arrange
+      marks.pinned.add(node.id);
+      canvas.holdNode(node.id);
+    }
+  } else if (action === "reset") canvas.resetNodePosition(node.id);
+  else if (action === "highlight") {
+    if (value) marks.colors.set(node.id, value);
+    else marks.colors.delete(node.id);
+  } else if (action === "copy") void copyText(nodeMarkdown(state, node.id));
+  else if (action === "close") {
+    const wasInspected = canvas.nodeMap.has(inspector.nodeId);
+    closeCard(marks, node);
+    flushRender();
+    if (wasInspected && !canvas.nodeMap.has(inspector.nodeId)) inspector.close(); // it may show a helper below this card
+    showNote(CLOSED_NOTE);
+    return; // it is drawn already
+  } else chooseShared({ id: action, value });
+  scheduleRender();
+}
+
+/** The menu items that a card and a program in the sidebar share. */
+function chooseShared({ id: action, value }) {
+  if (action === "copy-text") void copyText(value);
+  else if (action === "update") void updateHarness(value);
+}
+
+function chooseForCanvas({ id: action }) {
+  if (action === "reopen") {
+    marks.closed.clear();
+    hideClosedNote();
+  } else if (action === "arrange") canvas.autoArrange();
+  else if (action === "fit") canvas.fit();
+  else if (action === "clear") void clearFinished();
+  scheduleRender();
+}
+
+/** A line at the bottom of the window about something the user just did. It goes away by itself unless `stays` is set. */
+function showNote(text, { stays = false } = {}) {
+  clearTimeout(noteTimer);
+  dom.actionNote.textContent = text;
+  dom.actionNote.classList.remove("hidden");
+  if (!stays) noteTimer = setTimeout(() => dom.actionNote.classList.add("hidden"), NOTE_MS);
+}
+
+/** The card is back, so its note would be wrong. */
+function hideClosedNote() {
+  if (dom.actionNote.textContent === CLOSED_NOTE) dom.actionNote.classList.add("hidden");
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showNote("Copied.");
+  } catch {
+    showNote("Could not copy to the clipboard.");
+  }
+}
+
+async function updateHarness(id) {
+  showNote(`Updating ${harnessLabel(id)}…`, { stays: true });
+  try {
+    const response = await fetch("/client-update", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
+    });
+    const answer = await response.json().catch(() => ({}));
+    showNote(answer.message || answer.error || `Harness Hub answered HTTP ${response.status}.`);
+  } catch {
+    showNote("Harness Hub did not answer. The update may still be running.");
+  }
+}
 
 function updateFollowButton(following) {
   const active = Boolean(following);
@@ -702,12 +809,12 @@ function renderSidebarChats() {
     btn.appendChild(meta);
     btn.addEventListener("click", () => {
       activeChatKey = chat.key;
-      setView("canvas");
-      if (!canvasSourceSet(state.settings.canvasSources).has("mcp")) {
-        void changeCanvasSources(nextCanvasSources(state.settings.canvasSources, "mcp", true), () => canvas.centerOnTree(chat.key));
-      } else {
-        canvas.centerOnTree(chat.key);
+      if (marks.closed.delete(sessionNodeId(chat.key))) { // choosing a closed chat brings its card back
+        flushRender();
+        hideClosedNote();
       }
+      setView("canvas");
+      canvas.centerOnTree(chat.key);
       renderSidebarChats();
     });
     dom.sidebarChats.appendChild(btn);
@@ -740,51 +847,11 @@ function renderOpenHarnesses() {
   dom.openHarnesses.appendChild(list);
 }
 
-function renderAiProcesses(processCounts = countProcessSources(state.processes)) {
-  if (drawnProcessesState === state.processesState && drawnProcesses === state.processes) return;
-  drawnProcessesState = state.processesState;
-  drawnProcesses = state.processes;
-  dom.aiProcesses.dataset.state = state.processesState;
-  const processes = Array.isArray(state.processes) ? state.processes : [];
-  const counts = processCounts;
-  const total = processes.length;
-  const rowsExpected = state.processesState === "loading" || state.processesState === "ready";
-  const showCount = rowsExpected && total > 0;
-  dom.aiProcessesCount.textContent = showCount ? String(total) : "";
-  dom.aiProcessesCount.classList.toggle("hidden", !showCount);
-  dom.aiProcessesCount.title = showCount
-    ? `${total} AI ${total === 1 ? "process" : "processes"} detected`
-    : "";
-
-  const noteText = processesStateMessage(state.processesState, total)
-    || (state.processesState === "loading" ? "Refreshing process list…" : "");
-  dom.aiProcessesNote.textContent = noteText;
-  dom.aiProcessesNote.classList.toggle("hidden", !noteText);
-  dom.aiProcessesNote.classList.toggle("is-loading", state.processesState === "loading");
-  dom.aiProcessesLegend.classList.toggle("hidden", !showCount);
-  for (const el of dom.aiProcessesCounts) {
-    const value = counts[el.dataset.source] ?? 0;
-    el.textContent = String(value);
-    const item = el.closest(".ai-processes-legend-item");
-    if (item) item.classList.toggle("is-zero", value === 0);
-  }
-}
-
-function renderCanvasSourceTabs(counts) {
-  const active = canvasSourceSet(state.settings.canvasSources);
-  const allOn = active.size === CANVAS_SOURCES.length;
-  for (const btn of dom.canvasSourceButtons) {
-    const source = btn.dataset.sourceTab || "";
-    const on = source === "all" ? allOn : active.has(source);
-    btn.classList.toggle("is-active", on);
-    btn.setAttribute("aria-pressed", on ? "true" : "false");
-  }
-  for (const box of dom.canvasSourceBoxes) {
-    box.checked = active.has(box.dataset.sourceBox || "");
-  }
-  for (const el of dom.canvasSourceCounts) {
-    el.textContent = String(counts[el.dataset.sourceCount] ?? 0);
-  }
+function openProgram(id) {
+  setView("canvas"); // the Inspector is a part of it
+  canvas.setSelected(id);
+  inspector.open(id, state);
+  scheduleRender();
 }
 
 function currentFilterOptions() {
@@ -920,19 +987,14 @@ function flushRender() {
     dom.sidebarVersion.textContent = `v${state.hello.version}`;
   }
 
-  const trees = getCanvasTrees(state, state.settings.show, collapsedIds);
+  syncCardMarks(state, marks);
+  const trees = getCanvasTrees(state, state.settings.show, collapsedIds, marks);
   const filtered = isCanvasFilterActive();
   let total = 0;
   for (const tree of trees) total += tree.nodes.length;
   canvasMatches = collectMatchingNodeIds(trees);
   canvas.update(trees);
   canvas.setFilterMatch(filtered ? new Set(canvasMatches) : null);
-  if (afterSourceChange) {
-    const run = afterSourceChange;
-    afterSourceChange = null;
-    if (inspector.nodeId && !trees.some((tree) => tree.nodes.some((node) => node.id === inspector.nodeId))) inspector.close();
-    run();
-  }
   updateCanvasFilterUi(total, canvasMatches.length);
   dom.hudStats.textContent = formatHudStats(collectCanvasStats(trees));
   updatePresetUi();
@@ -940,10 +1002,8 @@ function flushRender() {
   updateFollowButton(canvas.isFollowing());
   renderSidebarChats();
   renderOpenHarnesses();
-  const processCounts = countProcessSources(state.processes);
-  renderCanvasSourceTabs(processCounts);
-  renderAiProcesses(processCounts);
   inspector.render(state);
+  programsList.render(state, inspector.nodeId);
   if (!inspector.nodeId) canvas.setSelected(null); // what it showed is gone
   if (activeView === "presets") renderPresetsIfNeeded();
 }
@@ -991,16 +1051,10 @@ async function setShowMode(mode) {
   await saveChoice("show", mode);
 }
 
-async function changeCanvasSources(next, afterDraw = () => canvas.fit()) {
-  if (!CANVAS_SOURCE_CHOICES.includes(next)) return;
-  if (state.settings.canvasSources === next) return;
-  afterSourceChange = afterDraw;
-  await saveChoice("canvasSources", next);
-}
-
 async function clearFinished() {
+  const keep = [...marks.pinned].filter((id) => id.startsWith("call:")).map((id) => id.slice("call:".length));
   try {
-    await fetch("/clear", { method: "POST" });
+    await fetch("/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keep }) });
   } catch {
     // Ignore transient network errors; stream reflects authoritative state.
   }
@@ -1154,16 +1208,6 @@ dom.sidebarUpdateBtn.addEventListener("click", () => {
   void runUpdateAndRestart();
 });
 dom.clearBtn.addEventListener("click", clearFinished);
-dom.aiProcessesLocate.addEventListener("click", () => {
-  if (activeView !== "canvas") setView("canvas");
-  const focusLane = () => { if (!canvas.focusProcessLane()) canvas.fit(); };
-  const shown = canvasSourceSet(state.settings.canvasSources);
-  if (state.processes.length > 0 && !state.processes.some((process) => shown.has(process.source))) {
-    void changeCanvasSources("all", focusLane);
-  } else {
-    focusLane();
-  }
-});
 dom.arrangeBtn.addEventListener("click", () => canvas.autoArrange());
 dom.fitBtn.addEventListener("click", () => canvas.fit());
 dom.zoomInBtn.addEventListener("click", () => canvas.zoomBy(1.15));
@@ -1189,7 +1233,7 @@ dom.canvasSearch.addEventListener("input", () => {
 dom.canvasSearch.addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
   e.preventDefault();
-  const trees = getCanvasTrees(state, state.settings.show, collapsedIds);
+  const trees = getCanvasTrees(state, state.settings.show, collapsedIds, marks);
   const matches = collectMatchingNodeIds(trees);
   if (matches.length === 0) return;
   const firstId = matches[0];
@@ -1205,29 +1249,6 @@ for (const pill of dom.canvasRoleFilters) {
     scheduleRender();
   });
 }
-for (const btn of dom.canvasSourceButtons) {
-  btn.addEventListener("click", (e) => {
-    const source = btn.dataset.sourceTab || "";
-    if (source === "all") {
-      void changeCanvasSources("all");
-      return;
-    }
-    const add = e.ctrlKey || e.metaKey || e.shiftKey;
-    void changeCanvasSources(nextCanvasSources(state.settings.canvasSources, source, add));
-  });
-}
-for (const box of dom.canvasSourceBoxes) {
-  box.addEventListener("change", () => {
-    const source = box.dataset.sourceBox || "";
-    const next = nextCanvasSources(state.settings.canvasSources, source, true);
-    if (next === state.settings.canvasSources) {
-      box.checked = canvasSourceSet(state.settings.canvasSources).has(source);
-      return;
-    }
-    void changeCanvasSources(next);
-  });
-}
-
 dom.hudFollowBtn.addEventListener("click", () => {
   if (canvas.isFollowing()) canvas.setFollowing(false);
   else canvas.fit();

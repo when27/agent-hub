@@ -566,6 +566,19 @@ test("clearFinished keeps running calls and the parents of running calls", () =>
   assert.equal(h.store.sessionOfCall("unrelated"), undefined);
 });
 
+test("clearFinished keeps finished calls that the user pinned, with their parents", () => {
+  const h = harness({ alive: [100] });
+  h.store.report(report({ id: "s1", pid: 100, at: 1 }));
+  const origin = { harness: "claude", id: "s1", pid: 100 };
+  for (const [id, parent] of [["parent"], ["pinned", "parent"], ["below", "pinned"], ["other"]]) {
+    h.store.addCall(call({ id, info: { origin, parent, started: 1 } }));
+  }
+  for (const id of ["below", "pinned", "parent", "other"]) h.store.endCall(id, { status: "done", at: 5 });
+  assert.deepEqual([...h.store.clearFinished(["pinned", "unknown"]).dropIds].sort(), ["below", "other"]);
+  assert.equal(h.store.sessionOfCall("pinned"), "claude:s1");
+  assert.deepEqual([...h.store.clearFinished().dropIds].sort(), ["parent", "pinned"]);
+});
+
 test("titles and folder labels are ready for the page; other callers get a readable name", () => {
   const h = harness({ alive: [100] });
   h.store.addCall(call({

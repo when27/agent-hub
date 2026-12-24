@@ -31,6 +31,9 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
 - The review check was tried with the documented hook formats of Codex and Antigravity, not in their apps. It needs
   Git. It does not see edits made through a shell in a project that the chat's folder and calls do not name, and it
   cannot judge how thorough a review was. Chats in DeepSeek Harness get the preset but are not checked.
+- The reminder to use the hub's search tools works in Claude Code and Codex, while a preset is selected. Antigravity's hooks can't add text after a tool
+  call, and DeepSeek Harness has no such hook, so those two only get the preset with each prompt. In the Codex app the
+  reminder was not tried by hand.
 - The edit lock covers hub calls only. It does not cover the agent you chat with editing the same folder.
 - Search leaves out a folder that the system does not let it open, without a note.
 - Sealed notes of a High run wait in `run/pipeline-vault` of the hub's folder. When the project is that same folder, a
@@ -52,8 +55,8 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   Windows it tries Vulkan first, which was measured on one computer only. If it starts slowly on yours, set
   `WGPU_BACKEND=dx12`. Nobody has tried by hand: an update from GitHub with a restart of the window, dragging it
   between monitors, the system clipboard, and closing it right after a change while the hub is slow.
-- Harness Hub draws a line between a program and a chat only when it has seen both. The lines were tried by hand with the
-  Claude app on one Windows computer. For Codex, Antigravity and DeepSeek Harness they are covered by tests only.
+- Which program runs a chat was tried by hand with the Claude app on one Windows computer. For Codex, Antigravity and
+  DeepSeek Harness it is covered by tests only.
 - The hub finds the Claude app's own copy of Claude Code in the folders that the app uses today. On macOS that folder
   has not been checked on a real computer, and on Linux the hub does not look for one. If the copy is not found, you
   see the models of your `claude` command, as before.
@@ -112,22 +115,21 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   and unknown processes show `Running externally · activity unavailable`, and activity descriptions are only as
   accurate as hub reports. External GUI apps collapse their helper processes into windowed instances, or one
   representative when none has a window. The inventory is capped at 64 records, connected records first. Polling
-  runs every few seconds, and the lane reports an explicit unavailable state when process enumeration fails.
-  Detection depends on process names or executable paths matching these known or AI-like patterns. Each instance is a
-  flat, read-only card in the canvas process lane, with no parent-child edges and no termination controls. The
-  sidebar keeps only a count, a legend that explains where each process comes from, and a **Show on canvas** button.
-  The browser page and the native window both do this. See Native window parity below.
+  runs every few seconds, and the sidebar says so when the programs can't be read.
+  Detection depends on process names or executable paths matching these known or AI-like patterns.
+  A program is named on the cards of the chats and helpers it runs, and otherwise listed in the sidebar. The hub knows
+  about a chat only from its first prompt after the window opened, so an app with an older chat is listed as well.
 - `agent-hub stats` summarizes this hub's `logs/calls.jsonl`, the newest 8 MiB by default, and the tool events
   observed on helper output streams. It is not machine-wide tool usage. Gemini API calls produce no helper tool
-  events, legacy log lines have no `toolCounts`, and malformed counts are treated as missing coverage rather than
-  zero. Dedupe is limited per call: 2048 seen ids, 64 pending keys and 256 calls per event. A very long call can
-  overcount after the window rolls. Counts classify names by explicit namespace or a known-tool list, and bare
-  ambiguous names stay `unknown`.
+  events, old log lines have no `toolCounts`, and damaged counts are shown as missing, not as zero. To avoid counting a tool
+  call twice, the hub remembers up to 2048 ids and 64 kinds of unfinished calls, and reads at most 256 calls per event. In a very
+  long call it can still count some twice. A tool counts as the hub's or as another one by its prefix or a list of known
+  names. If neither helps, it stays `unknown`.
 - Portable presets have limits. They are version 1 only and JSON only (no YAML), with a 64 KiB maximum. Labels are
   local: stripped on export and rejected on import. `testWriter` stays `null` to keep inheriting the worker. Preflight
   checks configured routes, commands and option compatibility, but it does not validate credentials. Saved DSH routes
-  only warn. The `--apply` stale-settings check is compare-before-save, not a lock or a compare-and-swap. A concurrent
-  settings writer that slips in after the check can still be overwritten.
+  only warn. `--apply` checks right before it saves whether your settings changed, but it doesn't lock them. If another
+  program saves in that short moment, its change can be lost.
 - Approval gates are a guard rail, not a sandbox. `edit` decides by resolved role who may edit. `delete`, `network`
   and `push` take tools away from an editing helper before it starts. They cannot ask about a single command while it
   works, and a program that is out to get around them can. A Codex call is refused when deleting is switched off.
@@ -146,13 +148,12 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   app that starts while its own update is running can fail to start until the update is done.
 - Text that an agent reads can still mislead it. [Prompt safety](prompt-safety.md) lists what the hub puts into
   prompts and what is left.
-- Status commands use heuristics. Manager GUI liveness is a pid plus heartbeat check: the heartbeat is rewritten
-  every 30 seconds, and 90 seconds is stale. Status never prunes stale or invalid presence files, so crash leftovers
-  remain until removed manually. A reused pid or a delayed heartbeat can be misreported. In-flight slot counts are
-  derived from the `run/*.json` pid and mtime. Harness Hub window state comes from its record and pid, and a
-  `starting` record older than 20 seconds is stale. Neither status command launches the GUI, takes the manager lock
-  or changes state. Dry-run previews are advisory for checks that depend on live runtime state such as slots and
-  locks.
+- The status commands make a good guess, not more. The manager's window counts as open while its process runs and its
+  file under `gui/` was renewed in the last 90 seconds; it does that every 30. If an old process ID now belongs to another
+  program, or the renewal comes late, the answer can be wrong. Running calls are counted from the files in `run/`, and
+  Harness Hub from its own record, which counts as stale when it says `starting` for more than 20 seconds. The status
+  commands never change anything, so files left by a crash stay until you remove them. A `--dry-run` preview can't promise
+  that a slot or a folder is still free when you start the real call.
 - The Harness Hub app is Windows only, and it has been used on one Windows 11 computer. It needs the native bundle.
   Elsewhere the window opens with your first chat and the manager stays a browser page. The program is not signed, so
   Smart App Control may block it. Windows offers no supported way for a program to pin itself, so you pin it by hand.
@@ -165,18 +166,14 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   every version of Claude Code and Codex. A program that you start in the few seconds in which it is being replaced may
   fail to open; start it again. pnpm, Bun and Volta installs are left alone.
 - The Harness Hub restart snapshot is short-lived and limited: 30-minute TTL, at most 30 sessions, 64 processes and
-  256 KiB. It is cleaned both when it's written and when it's read. It stores session metadata and process records
-  only, never prompts, transcripts, steps, command lines or full paths. It is removed on a clean close. It restores
-  the outline after a restart or replacement, but it is not full session replay. Stale or dead records are dropped.
+  256 KiB. It is cleaned both when it's written and when it's read. It stores which chats and programs there were, never
+  prompts, transcripts, steps, command lines or full paths. It is removed on a clean close. So after a restart you get your
+  chats and programs back, but not what was said or done in them. Anything too old or no longer running is left out.
 - **Open terminal** starts an external terminal window in a folder that has been checked and exists. It is not an
   embedded terminal or PTY. It has no arbitrary command input, shell control, history or output capture. Linux needs
   one of the allowlisted terminal programs on an absolute `PATH` entry. Unsupported systems return an error.
-- Native window parity means the browser and native windows both place AI process instances as flat cards in a
-  dedicated, wrapping canvas lane under the session trees. In the sidebar they both have the compact count and a
-  legend of where each process comes from, plus a **Show on canvas** button. With icons-only, the count stays. Both
-  expose the Processes filter, the read-only process inspector, the loading, refreshing, unavailable and empty
-  states, and automatic fit down to 4% for large lanes. Manual zoom stays at 25%. Native parity was verified by
-  regenerated fixtures and the Rust suite. The `rust` variant still falls back per component when native files are
-  unavailable. A live screenshot comparison across every OS and theme was not done.
+- The native window and the browser page show the same cards, texts and list of other programs. Generated examples and the
+  Rust tests check that. The `rust` variant still falls back per component when native files are unavailable. A live
+  screenshot comparison across every OS and theme was not done.
 - `doctor` finds Ollama and LM Studio with their models. Saving one as a DSH provider is done by hand, and API keys in
   the environment are not looked for.

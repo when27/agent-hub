@@ -112,7 +112,7 @@ All tools except `find_files`, `find_symbol` and `inspect_file` need a persisted
 opens or activates. A hub worker can query a database for its exact assigned root without opening a management
 connection. Only full clients can change project settings. A hub helper gets the lookup tools its connection
 lists; the default is `hybrid_search`, `text_search`, `find_files`, `get_symbol_source` and `find_callers`, and
-`helperTools: "all"` gives it all 15. Explicit standalone skills-only registrations and the Gemini API reader keep
+`helperTools: "all"` gives it all 16. Explicit standalone skills-only registrations and the Gemini API reader keep
 their existing tools. Paths are relative to the active project. Limits go up to 50, for `text_search` up to 200
 and for `changed_symbols` up to 100. Tool responses are capped at 16,384 characters, and a cut is announced at the
 end. `kind` takes a kind the index has, and an unknown one is answered with the list. [AST and graph

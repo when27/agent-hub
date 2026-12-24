@@ -18,6 +18,7 @@ helper may do, and what stops a call from going wrong. To install Agent Hub or t
 - [Pipeline and operation presets](pipeline.md)
 - [Conversations and persistent workers](#conversations-and-persistent-workers)
 - [Progress](#progress)
+- [Harness Hub](#harness-hub)
 - [Timeouts and cancelling](#timeouts-and-cancelling)
 - [Loop guards](#loop-guards)
 - [Antigravity permissions](#antigravity-permissions)
@@ -31,13 +32,13 @@ after you upgrade. You don't need a second hub registration.
 | Mode | When used | Tools |
 | --- | --- | --- |
 | `full` | The default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `pipeline`, `list_agents`, `list_models`, eligible `ask_<agent>` tools, `ask_panel`, and `wait_jobs` |
-| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default), plus `delegate_search` only when its agent is enabled, its connection's `AGENT_HUB_CALLER` is that same agent, its `subHelper` setting is valid and the runner turned the feature on |
+| `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default). With [sub-helper searches](#sub-helper-searches) turned on for its agent, it also gets `delegate_search` |
 
 To give a standalone client only skill access, add `"AGENT_HUB_MODE": "skills-only"` to its MCP server environment.
 Unknown modes stop startup. A positive `AGENT_HUB_DEPTH` always selects skills-only, even if the client explicitly
-sets `full`. Skills-only skips agent configuration, worker pools and the Gemini reader. The one exception is that it
-checks the optional `subHelper` setting and enabled state when the runner signalled a matching caller. A helper with
-an assigned workspace root still reads `helperTools`. Skills-only cannot call a helper or panel, except for the
+sets `full`. Skills-only skips agent configuration, worker pools and the Gemini reader. It only looks up two settings:
+`helperTools` for a helper with an assigned workspace root, and `subHelper` when the hub started the helper with
+sub-helper searches. Skills-only cannot call a helper or panel, except for the
 narrow read-only `delegate_search` tool described in [Sub-helper searches](#sub-helper-searches).
 
 Only a hub-started helper at depth above zero, with `AGENT_HUB_WORKSPACE_ROOT` assigned by the hub, gets the
@@ -60,7 +61,7 @@ Each app gets the tools below. DeepSeek shows them as `mcp__agent-hub__<name>`:
 | `semantic_search` | Give it `{"query":"..."}` and it returns ranked paths with line ranges and cosine scores from opt-in local embeddings. You can pass `limit` (default 10, max 50) and `refresh`. It returns no file contents. |
 | `keyword_search`, `hybrid_search` | These run a BM25 keyword lookup and a multi-method ranking, both from `query`. |
 | `find_callers`, `find_references`, `find_dependencies`, `impact_analysis` | These show references and imports, for the file at a path, a symbol or a printed location. They also show the possible effects of a change. |
-| `get_symbol_source`, `file_outline`, `symbol_context` | These read live AST declarations with a size cap (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source, callees and callers. All 16 lookup tools work in read-only mode and for workers. Helpers get only the `helperTools` subset. |
+| `get_symbol_source`, `file_outline`, `symbol_context` | These read live AST declarations with a size cap (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source, callees and callers. All 16 lookup tools also work in read-only mode. Helpers get only the ones listed in `helperTools`. |
 | `inspect_file` | Give it `{"path":"..."}` and it shows what is inside an archive, database, document, program, media or game file. You can pass `entry`, `offset` and `limit`. It needs no index. See [Looking inside other files](file-parsers.md). |
 | `text_search`, `changed_symbols` | These run a live line-by-line search, exact or regex, and list declarations that changed or were removed against a git base. |
 | `lsp_lookup` | This finds JS/TS definitions or references by file and position when `features.lsp` is enabled. |
@@ -127,9 +128,9 @@ and pass both `provider` and `model`, plus `profile` (`desktop` or `headless`) w
 pair. The hub refuses a missing, invalid, ambiguous or unsafe pair, conflicting selectors, and an effort the model
 doesn't declare. It never falls back silently to native DeepSeek.
 
-Saved routes use only safe, literal `llm-pi-ai` settings that match
-[`dsh/alibaba.patch.yml`](../dsh/alibaba.patch.yml): an `apiKeyEnv` reference, `api`, an HTTPS or local HTTP
-`baseURL`, and explicit model IDs. Model names, reasoning levels, input types and token limits are optional. The hub
+A saved route works when its `llm-pi-ai` settings are plain values, as in
+[`dsh/alibaba.patch.yml`](../dsh/alibaba.patch.yml): the name of the variable with the key (`apiKeyEnv`), `api`, an
+HTTPS or local HTTP `baseURL`, and explicit model IDs. Model names, reasoning levels, input types and token limits are optional. The hub
 refuses routes that depend on YAML tags, aliases, custom headers or inline credentials. A request can't supply a URL,
 path or secret. A saved route runs one-shot with generated, hash-named patch layers under `local/dsh/`. It respects
 read-only mode, skills and the folder edit lock, and keeps its conversation separate by endpoint identity. Native
@@ -234,13 +235,12 @@ To see what would run without running it, add `--dry-run` to `ask` (with `--json
 resolved agent and route kind (`api`, `alibaba`, `saved-dsh` or `native`), provider/profile when safe to show, model,
 effort, role, access (`read-only` or `can edit`), selected skills, folder and timeout. It also shows the policy
 decision, the switched-off actions, an estimate of the tokens the call starts with, and the files your task names.
-Along with these come `ready`, `requiresApproval`, `willExecute: false`, and an advisory saying that checks depending
-on live runtime state are advisory.
+It also says `ready`, `requiresApproval` and `willExecute: false`, and reminds you that locks and free slots can change
+before you start the real call.
 
 The preview never contains the prompt, environment, command arguments, endpoint, credentials or role contract text.
 It creates no lock, session, slot, log line, live feed or child process, and no generated patch for a saved route or
-Alibaba model. The real `ask` validates through the same preparation module and reports its refusals as friendly
-errors. The preview exits 1 when the call is not ready, for example with policy `deny` or an invalid policy. A policy
+Alibaba model. The real `ask` makes the same checks first and tells you in plain words why it can't start. The preview exits 1 when the call is not ready, for example with policy `deny` or an invalid policy. A policy
 `confirm` shows `requiresApproval: true` and stays `ready: true`, because an interactive terminal can approve it at
 run time. See [Approval gates](#approval-gates). MCP tools have no dry-run mode.
 
@@ -419,10 +419,9 @@ How it works:
 - For a depth-zero call to an agent with a valid `subHelper`, the runner sets `AGENT_HUB_SUB_HELPER` to that agent's
   name for the helper process. Every other call sets it to an empty value, so a nested process never inherits it. It
   is an internal signal, never a tool input.
-- The helper's skills-only MCP connection registers `delegate_search` only when all of these hold. It is restricted
-  and at depth exactly 1. It has an assigned `AGENT_HUB_WORKSPACE_ROOT` and was signalled by the runner. The
-  connection's `AGENT_HUB_CALLER` is that same agent. The agent is enabled, and its `subHelper` setting is valid when
-  checked again in the config file. The server reads the model and effort from the config file, never from the
+- A helper gets `delegate_search` only when the hub started it directly (depth exactly 1), with that signal and an assigned
+  folder (`AGENT_HUB_WORKSPACE_ROOT`), and when `AGENT_HUB_CALLER` names the same agent. The agent must also be enabled, and
+  its `subHelper` setting must still be valid when it is read again from the config file. The model and effort come from that file too, never from the
   environment.
 - `delegate_search` takes one `question` string of 1 to 4000 characters. A whitespace-only question is refused
   without using one of the five calls. It calls the same agent through the hub with the assigned workspace root as
@@ -526,39 +525,21 @@ that reset their timeout on progress keep long tasks alive. Whether you see the 
 Harness Hub is a window that shows your agents at work. It opens when you prompt Claude Code, Codex, Antigravity or DeepSeek
 Harness, or when one of them calls a helper. All chats on the computer share one window.
 
-The picture is a tree with two kinds of cards:
-
-- **Chats and helpers** are at the top. The agent you talk to is called the architect. Its card shows the app, model, effort
-  and folder, how many helpers are running, and whether it's working or idle. The helpers it asked hang below it, and a
-  helper's own searches hang below that helper. Their cards show the role, model, effort, access, folder, latest step
-  and status.
-- **AI Processes** are at the bottom: one card for every AI program the hub sees running on your computer, such as the
-  Claude app or a Codex terminal.
-
-### Which program runs which chat
-
-A chat and the program it runs in are two different things. One Claude app can hold five chats, and a chat can be closed
-while its app stays open. So the window shows both, and connects them:
-
-- A dotted line runs from a program to each chat and helper it runs. Select a card, and its lines light up.
-- The chat's card shows the program's number, for example `PID 5120`. The program's card says what it runs, for example
-  "Runs The Architect" or "Runs 3 chats".
-- Click a card to open the Inspector. It lists the cards on the other end of the lines, and a click takes you there.
-- When a chat goes quiet, its app may end the part that ran it. The chat then says "Chat closed · app still open", and the
-  line stays. When the app is closed too, it says "Chat closed".
-
-The hub only draws a line when it knows. A program without a line runs no chat that the hub has heard of, for example
-because you haven't sent a prompt there since the window opened.
+The picture is a tree. At the top of each one is a chat with the agent you talk to, called the architect. The helpers it
+asked hang below it, and a helper's own searches hang below that helper.
 
 ### What the cards tell you
 
-- A program's card shows its name, its process number (`PID <n>`) and whether it's `working`, `idle` or `unknown`. When the
-  hub knows a chat but not its program, the card says `Session · no PID`. Command lines and window titles are never
-  shown, and you can't stop a program from here.
-- The label in the corner says how the hub knows a program. `MCP native` means it's connected to the hub or was started by
-  it. `Foreign AI` is a known AI app without a connection. `Unknown` only matches by name. For the last two, the hub
-  can't see what they do, so the card says `Running externally · activity unavailable`.
-- An app with several windows gets a card per window. If it has none, it gets one card.
+- A chat's card is named after your last prompt there, so you can tell five chats apart. Without a prompt it's named after
+  its folder, or after its app when there is no folder. Below that you see the model and effort, how many helpers are running, and whether the chat is working or
+  idle.
+- A helper's card shows its role, job, model, effort, what it may do, its latest step and its status. It names a folder only
+  when the helper works in another one than its chat.
+- The last line says which program runs it, such as `Claude Code · 5204`. The number is its process ID (PID), the one you see
+  in Task Manager. If the same app holds more of your chats, the line ends with `+1 chat` or `+2 chats`. A helper has this
+  line only while it runs, and it ends with `+1 helper` when that program works on another one too.
+- When a chat goes quiet, its app may end the part that ran it. The card then says "Chat closed · app still open". When the
+  app is closed too, it says "Chat closed".
 - Helpers have a role: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`. Pass `role` (CLI `--role`)
   to choose one. Otherwise a helper that can edit is an implementor. A read-only one whose prompt asks for a review or
   audit is an auditor, one that asks for a plan or design is a planner, and any other is a reader. Auditor, Test Writer
@@ -572,24 +553,54 @@ because you haven't sent a prompt there since the window opened.
 | To | Do this |
 | --- | --- |
 | Read a helper's prompt, steps and answer | Click its card, or select it and press Enter. |
-| Show only some kinds of program | Use the **All**, **MCP native**, **Foreign AI** and **Unknown** tabs above the canvas. Click one for only that kind. Tick its box, or Ctrl+click or Shift+click it, to add or remove a kind. |
-| Show the AI programs | Choose **Show on canvas** in the sidebar. |
+| See which AI programs are open | Look at the last line of the cards and at **Other AI programs** in the sidebar. |
 | Choose which helpers you see | **Current task**, **Running** or **All**. |
-| Remove finished helpers | **Clear finished**. The cards of AI programs stay. |
-| Find or filter cards | Use Canvas search, or the role filter (`processes`, `reader`, `planner`, `implementor`, `auditor`, `test-writer`, `debloater`, panel, failed). Search also finds a program by name, PID, kind, status or description. |
-| Move a card | Drag it, or select it and use the arrow keys. The lines follow and lead around other cards. **Auto arrange** or `A` puts everything back. |
+| Remove finished helpers | **Clear finished**. Pinned helpers stay. |
+| Pin, highlight, update or close a card | Right-click it, or select it and press Shift+F10. See [the right-click menu](#the-right-click-menu). |
+| Find or filter cards | Use Canvas search, or the role filter (`reader`, `planner`, `implementor`, `auditor`, `test-writer`, `debloater`, panel, failed). Search also finds the cards that a program runs, by its name or PID. |
+| Move a card | Drag it, or select it and use the arrow keys. The lines follow and lead around other cards. **Auto arrange** or `A` puts everything back, except pinned cards. |
 | Move the canvas | Drag the background or scroll. |
 | Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree. |
 | Give the canvas another shape | Resize the window. Chats and helpers go into the rows that show them largest. They stay where they are until another arrangement is clearly better. |
-| See how many helpers are running, done or failed | Look at the bottom right of the canvas. The sidebar counts the AI programs separately. |
+| See how many helpers are running, done or failed | Look at the bottom right of the canvas. |
 | Work inside a helper | Resize the Inspector, filter its steps, or move between sibling calls. Press `?` for the shortcuts. |
 | Fold or hide the sidebar | The button at its top, or Ctrl+B: full, icons only, hidden. |
 | Choose an operation preset | The **Preset** switcher in the topbar: Low, Medium, High, or unset. See [Operation presets](pipeline.md#operation-presets). |
 | See who does what in a preset, and the active pipeline run | **Presets & Pipeline** in the sidebar. |
 
-A few details about the tabs: chats and their helpers count as **MCP native**, one kind always stays on, and your choice is
-saved. The tabs only change what is drawn, not the totals. If a kind has no program, or the hub is still looking, the
-lane says so. Zooming by hand stops at 25%, but **Fit** may go down to 4% so that a full lane of 64 cards is visible.
+Zooming by hand stops at 25%, but **Fit** may go further out when you have very many chats.
+
+### Other AI programs
+
+The sidebar lists the AI programs that are open on your computer but run no chat or helper the hub knows of, such as Cursor
+or Ollama. So the canvas only shows work, and every program is in one place: on the cards it runs, or in this list.
+
+- Click a program to see its details. Right-click it, or press Shift+F10, to copy its process ID or update it.
+- The dot says how the hub knows a program. Green is **MCP native**: it's connected to the hub or was started by it. Orange is
+  **Foreign AI**: a known AI app without a connection. A hollow dot is **Unknown**: only the name looks like one. For the
+  last two, the hub can't see what they do.
+- "Open, no active chat" means that the app ran a chat of yours earlier. It may also have one that you haven't written in
+  since the window opened, because the hub only hears of a chat when you send a prompt.
+- An app with several windows gets a line per window. If it has none, it gets one line.
+- Command lines and window titles are never read, and you can't stop a program from here.
+
+### The right-click menu
+
+Right-click a card, and you can:
+
+- **Pin here**: the card stays in this place when you arrange, stays visible when you only show the current task or running
+  helpers, and stays when you clear finished helpers. A small pin marks it.
+- **Highlight** it in yellow, green, blue or pink. Choose the same colour again to remove it.
+- **Update** the app behind it: Claude Code, Codex, Antigravity or DeepSeek Harness. This is the same update as in the
+  [manager](update-manager.md#update-the-agent-apps-by-themselves), but right away. If the app is in use, the update
+  waits until you close it, and a note tells you so.
+- **Close card**: takes it off the canvas, together with the helpers below it. Nothing is stopped: the chat goes on, helpers
+  keep running and programs stay open. A closed chat comes back with your next prompt there, or when you click it in the
+  sidebar.
+- Open its details, hide its helpers, put a moved card back, or copy its summary, folder or process ID.
+
+Right-click the empty canvas to show the closed cards again, arrange, fit or clear. Pins, colours and closed cards last until
+you close the window.
 
 ### The terminal
 
@@ -619,7 +630,7 @@ completely, set `"enabled": false` in the [`harnessHub`](configuration.md) setti
 - The [lifecycle hooks](skills.md) tell the window when you send a prompt and when a turn ends. They give up after less than a
   second, never change what your agent sees, and stay quiet inside helpers. Claude Code doesn't name its model in a
   hook, so the window reads it from the end of that chat's transcript. Under the Low and Medium preset, the end of a
-  turn also says whether the [audit and debloat step](pipeline.md#review-check) are done.
+  turn also says whether the [audit and debloat steps](pipeline.md#review-check) are done.
 - The first prompt or call starts `bin/harness-hub.js`, which serves the window on `127.0.0.1`. It starts the
   [native window](development.md#native-window) when that is installed and selected by the
   [runtime variant](configuration.md#runtime-variant) (`auto` by default). The native window receives its one-time code
@@ -630,7 +641,7 @@ completely, set `"enabled": false` in the [`harnessHub`](configuration.md) setti
   again for ten minutes.
 - The window never holds up a call. The hub sends updates in the background with short timeouts. If the window fails, calls
   go on without it.
-- The hub looks for AI programs as soon as the window starts. While it looks again, the cards it already knows stay in place.
+- The hub looks for AI programs as soon as the window starts. While it looks again, the ones it already knows stay.
 
 What it keeps, and who can see it:
 

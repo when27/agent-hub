@@ -1,5 +1,6 @@
 //! The colour tokens of `src/harness-hub/page/app.css`.
 
+use crate::state::cards::CardColor;
 use eframe::egui::Color32;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -45,7 +46,38 @@ pub struct Palette {
     pub status_idle: Color32,
     pub status_idle_bg: Color32,
     pub status_closed: Color32,
+    pub mark_yellow: Color32,
+    pub mark_green: Color32,
+    pub mark_blue: Color32,
+    pub mark_pink: Color32,
     pub code_bg: Color32,
+}
+
+impl Palette {
+    pub fn mark_color(&self, color: CardColor) -> Color32 {
+        match color {
+            CardColor::Yellow => self.mark_yellow,
+            CardColor::Green => self.mark_green,
+            CardColor::Blue => self.mark_blue,
+            CardColor::Pink => self.mark_pink,
+        }
+    }
+
+    /// The card background of a highlighted card: 14% of the mark over the surface.
+    pub fn mark_tint(&self, color: CardColor) -> Color32 {
+        mark_tint(self.mark_color(color), self.surface)
+    }
+}
+
+/// `color-mix(in srgb, mark 14%, surface)`.
+pub fn mark_tint(mark: Color32, surface: Color32) -> Color32 {
+    let mix =
+        |mark: u8, surface: u8| (f32::from(mark) * 0.14 + f32::from(surface) * 0.86).round() as u8;
+    Color32::from_rgb(
+        mix(mark.r(), surface.r()),
+        mix(mark.g(), surface.g()),
+        mix(mark.b(), surface.b()),
+    )
 }
 
 pub const LIGHT: Palette = Palette {
@@ -86,6 +118,10 @@ pub const LIGHT: Palette = Palette {
     status_idle: rgb(0x52, 0x60, 0x59),
     status_idle_bg: rgb(0xed, 0xf0, 0xee),
     status_closed: rgb(0x5c, 0x66, 0x62),
+    mark_yellow: rgb(0xc2, 0x8a, 0x00),
+    mark_green: rgb(0x2f, 0x9e, 0x44),
+    mark_blue: rgb(0x2f, 0x7f, 0xd6),
+    mark_pink: rgb(0xd6, 0x40, 0x8f),
     code_bg: rgb(0xee, 0xf1, 0xef),
 };
 
@@ -127,5 +163,9 @@ pub const DARK: Palette = Palette {
     status_idle: rgb(0x9a, 0xa4, 0x9e),
     status_idle_bg: rgb(0x21, 0x26, 0x23),
     status_closed: rgb(0x8e, 0x98, 0x92),
+    mark_yellow: rgb(0xe0, 0xb3, 0x41),
+    mark_green: rgb(0x57, 0xc2, 0x6b),
+    mark_blue: rgb(0x62, 0xa8, 0xf5),
+    mark_pink: rgb(0xf0, 0x7a, 0xb8),
     code_bg: rgb(0x11, 0x13, 0x12),
 };

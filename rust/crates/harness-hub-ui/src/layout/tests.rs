@@ -17,10 +17,6 @@ struct Fixture {
     views: Vec<ViewCase>,
     covers: Vec<CoverCase>,
     rows: Vec<RowCase>,
-    #[serde(rename = "processLanes", default)]
-    process_lanes: Vec<ProcessLaneCase>,
-    #[serde(rename = "processLayouts", default)]
-    process_layouts: Vec<ProcessLayoutCase>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,56 +105,6 @@ struct RowCase {
     count: usize,
     wanted: usize,
     expected: Vec<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProcessLaneOptions {
-    x: Option<f64>,
-    y: Option<f64>,
-    max_width: Option<f64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProcessLaneCase {
-    nodes: Vec<LayoutNode>,
-    placed: Vec<IdValue<Point>>,
-    sizes: Vec<IdValue<Size>>,
-    options: ProcessLaneOptions,
-    expected: ExpectedProcessLane,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ExpectedProcessLane {
-    positions: Vec<IdValue<Rect>>,
-    rows: Vec<Vec<String>>,
-    row_count: usize,
-    bounds: Bounds,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProcessLayoutCase {
-    tree: LayoutTree,
-    lane: LayoutLane,
-    view: Option<Size>,
-    placed: Vec<IdValue<Point>>,
-    sizes: Vec<IdValue<Size>>,
-    anchors: Vec<IdValue<Anchor>>,
-    expected: ExpectedProcessLayout,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ExpectedProcessLayout {
-    positions: Vec<IdValue<Rect>>,
-    edges: Vec<ExpectedEdge>,
-    bounds: Bounds,
-    anchors: Vec<IdValue<Anchor>>,
-    lanes: HashMap<String, LaneLayout>,
-    session_bounds: Bounds,
 }
 
 fn assert_f64_exact(kind: &str, case: usize, field: &str, actual: f64, expected: f64) {
@@ -298,7 +244,6 @@ fn edge_kind_name(kind: EdgeKind) -> &'static str {
     match kind {
         EdgeKind::Branch => "branch",
         EdgeKind::Free => "free",
-        EdgeKind::Link => "link",
     }
 }
 
@@ -321,8 +266,7 @@ fn fixture_layouts_match() {
             .iter()
             .map(|entry| (entry.id.clone(), entry.value))
             .collect();
-        let actual =
-            compute_layout_with_lane(&case.trees, None, &placed, &sizes, &anchors, case.view);
+        let actual = compute_layout(&case.trees, &placed, &sizes, &anchors, case.view);
 
         let actual_positions: Vec<(&str, Rect)> = actual.positions.iter().collect();
         let expected_positions: Vec<(&str, Rect)> = case
@@ -531,25 +475,21 @@ fn sample_tree() -> Vec<LayoutTree> {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "call:a".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: false,
-                links: vec![],
             },
             LayoutNode {
                 id: "call:b".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "call:c".to_string(),
                 parent_id: Some("call:b".to_string()),
                 running: true,
-                links: vec![],
             },
         ],
     }]
@@ -559,13 +499,13 @@ fn layout_simple(trees: &[LayoutTree]) -> Layout {
     let placed: HashMap<String, Point> = HashMap::new();
     let sizes: HashMap<String, Size> = HashMap::new();
     let anchors: HashMap<String, Anchor> = HashMap::new();
-    compute_layout(trees, &placed, &sizes, &anchors)
+    compute_layout(trees, &placed, &sizes, &anchors, None)
 }
 
 fn layout_with_anchors(trees: &[LayoutTree], anchors: &HashMap<String, Anchor>) -> Layout {
     let placed: HashMap<String, Point> = HashMap::new();
     let sizes: HashMap<String, Size> = HashMap::new();
-    compute_layout(trees, &placed, &sizes, anchors)
+    compute_layout(trees, &placed, &sizes, anchors, None)
 }
 
 fn layout_with_view(
@@ -575,7 +515,7 @@ fn layout_with_view(
 ) -> Layout {
     let placed: HashMap<String, Point> = HashMap::new();
     let sizes: HashMap<String, Size> = HashMap::new();
-    compute_layout_with_lane(trees, None, &placed, &sizes, anchors, view)
+    compute_layout(trees, &placed, &sizes, anchors, view)
 }
 
 fn wide_tree(count: usize, extra: Vec<LayoutNode>) -> LayoutTree {
@@ -584,14 +524,12 @@ fn wide_tree(count: usize, extra: Vec<LayoutNode>) -> LayoutTree {
         id: "root".to_string(),
         parent_id: None,
         running: true,
-        links: vec![],
     });
     for index in 0..count {
         nodes.push(LayoutNode {
             id: format!("h{index}"),
             parent_id: Some("root".to_string()),
             running: true,
-            links: vec![],
         });
     }
     nodes.extend(extra);
@@ -715,13 +653,11 @@ fn uses_a_straight_line_for_a_single_aligned_child() {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "call:only".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
-                links: vec![],
             },
         ],
     }];
@@ -738,7 +674,7 @@ fn preserves_user_placed_nodes_when_the_tree_grows() {
     placed.insert("call:a".to_string(), Point { x: 900.0, y: 400.0 });
     let sizes: HashMap<String, Size> = HashMap::new();
     let anchors: HashMap<String, Anchor> = HashMap::new();
-    let first = compute_layout(&trees, &placed, &sizes, &anchors);
+    let first = compute_layout(&trees, &placed, &sizes, &anchors, None);
     assert_eq!(
         first.positions.get("call:a").map(|rect| rect.x),
         Some(900.0)
@@ -752,9 +688,8 @@ fn preserves_user_placed_nodes_when_the_tree_grows() {
         id: "call:d".to_string(),
         parent_id: Some("session:s1".to_string()),
         running: true,
-        links: vec![],
     });
-    let second = compute_layout(&trees, &placed, &sizes, &anchors);
+    let second = compute_layout(&trees, &placed, &sizes, &anchors, None);
     assert_eq!(
         second.positions.get("call:a").map(|rect| rect.x),
         Some(900.0)
@@ -774,13 +709,11 @@ fn routes_edges_around_both_nodes_when_a_helper_is_dragged_beside_or_above() {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "call:side".to_string(),
                 parent_id: Some("session:s1".to_string()),
                 running: true,
-                links: vec![],
             },
         ],
     }];
@@ -803,7 +736,7 @@ fn routes_edges_around_both_nodes_when_a_helper_is_dragged_beside_or_above() {
             h: NODE_H,
         },
     );
-    let edges = compute_edges(&trees, None, &positions);
+    let edges = compute_edges(&trees, &positions);
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].kind, EdgeKind::Free);
     assert!(edges[0].svg_arrow().starts_with("M "));
@@ -851,19 +784,16 @@ fn wraps_many_helpers_into_rows_that_keep_the_trunk_free() {
                 id: "n1".to_string(),
                 parent_id: Some("h1".to_string()),
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "n2".to_string(),
                 parent_id: Some("h1".to_string()),
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "n3".to_string(),
                 parent_id: Some("h5".to_string()),
                 running: true,
-                links: vec![],
             },
         ];
         let laid = layout_simple(&wide(count, extra));
@@ -887,7 +817,7 @@ fn leads_the_line_to_a_dragged_helper_around_the_nodes_in_between() {
     );
     let sizes: HashMap<String, Size> = HashMap::new();
     let anchors: HashMap<String, Anchor> = HashMap::new();
-    let laid = compute_layout(&trees, &placed, &sizes, &anchors);
+    let laid = compute_layout(&trees, &placed, &sizes, &anchors, None);
     assert_clear(&laid);
     assert_eq!(
         laid.positions.get("h2"),
@@ -904,7 +834,6 @@ fn keeps_the_architects_in_place_while_a_tree_grows() {
             id: "r2".to_string(),
             parent_id: None,
             running: true,
-            links: vec![],
         }],
     };
     let before = layout_simple(&[wide_tree(1, Vec::new()), second.clone()]);
@@ -957,14 +886,12 @@ fn chats(sizes: &[usize]) -> Vec<LayoutTree> {
                 id: root_id.clone(),
                 parent_id: None,
                 running: true,
-                links: vec![],
             }];
             for helper in 0..helpers {
                 nodes.push(LayoutNode {
                     id: format!("t{tree_index}h{helper}"),
                     parent_id: Some(root_id.clone()),
                     running: true,
-                    links: vec![],
                 });
             }
             LayoutTree { root_id, nodes }
@@ -1249,7 +1176,6 @@ fn lays_out_multiple_trees_side_by_side_without_overlap() {
                 id: "session:s1".to_string(),
                 parent_id: None,
                 running: true,
-                links: vec![],
             }],
         },
         LayoutTree {
@@ -1258,7 +1184,6 @@ fn lays_out_multiple_trees_side_by_side_without_overlap() {
                 id: "session:s2".to_string(),
                 parent_id: None,
                 running: false,
-                links: vec![],
             }],
         },
     ];
@@ -1277,13 +1202,11 @@ fn handles_parent_cycles_safely_without_looping_forever() {
                 id: "a".to_string(),
                 parent_id: Some("b".to_string()),
                 running: false,
-                links: vec![],
             },
             LayoutNode {
                 id: "b".to_string(),
                 parent_id: Some("a".to_string()),
                 running: false,
-                links: vec![],
             },
         ],
     }];
@@ -2188,7 +2111,6 @@ fn deep_chain_of_5000_nodes_does_not_overflow_the_stack() {
             id: format!("n{index}"),
             parent_id,
             running: index % 2 == 0,
-            links: vec![],
         });
     }
     let trees = vec![LayoutTree {
@@ -2221,25 +2143,21 @@ fn duplicate_node_ids_do_not_panic_or_loop() {
                 id: "r".to_string(),
                 parent_id: None,
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "a".to_string(),
                 parent_id: Some("r".to_string()),
                 running: false,
-                links: vec![],
             },
             LayoutNode {
                 id: "a".to_string(),
                 parent_id: Some("r".to_string()),
                 running: true,
-                links: vec![],
             },
             LayoutNode {
                 id: "b".to_string(),
                 parent_id: Some("a".to_string()),
                 running: true,
-                links: vec![],
             },
         ],
     }];
@@ -2261,597 +2179,34 @@ fn duplicate_node_ids_do_not_panic_or_loop() {
     }
 }
 
-fn process_nodes(count: usize) -> Vec<LayoutNode> {
-    (0..count)
-        .map(|index| LayoutNode {
-            id: format!("process:p{index:02}"),
-            parent_id: None,
-            running: false,
-            links: vec![],
-        })
-        .collect()
-}
-
-fn lane_tree(count: usize, state: &str, _message: &str) -> LayoutLane {
-    LayoutLane {
-        key: "lane:processes".to_string(),
-        state: state.to_string(),
-        refreshing: state == "loading",
-        nodes: process_nodes(count),
-    }
-}
-
 #[test]
-fn process_lane_constants_and_64_cards_wrap_into_16_rows() {
-    assert_eq!(PROCESS_LANE_DEFAULT_WIDTH, 1088.0);
-    assert_eq!(PROCESS_LANE_MAX_WIDTH, 1648.0);
-    assert_eq!(PROCESS_LANE_STATE_W, 528.0);
-    assert_eq!(PROCESS_LANE_STATE_H, 96.0);
-
-    let nodes = process_nodes(64);
-    let laid = layout_process_lane(
-        &nodes,
-        PADDING,
-        PADDING,
-        PROCESS_LANE_DEFAULT_WIDTH,
-        None,
-        None,
-    );
-    assert_eq!(laid.positions.len(), 64);
-    assert_eq!(laid.row_count, 16);
-    assert_eq!(laid.rows.len(), 16);
-    for row in &laid.rows {
-        assert_eq!(row.len(), 4);
-    }
-    assert_eq!(laid.bounds.w, PROCESS_LANE_DEFAULT_WIDTH);
-    assert_eq!(
-        laid.bounds.h,
-        NODE_H * 16.0 + ROW_GAP * 15.0,
-        "16 rows of 148px cards separated by 64px gaps"
-    );
-    assert_eq!(laid.bounds.x, PADDING);
-    assert_eq!(laid.bounds.y, PADDING);
-    assert_eq!(laid.bounds.max_x, PADDING + laid.bounds.w);
-    assert_eq!(laid.bounds.max_y, PADDING + laid.bounds.h);
-    for (index, node) in nodes.iter().enumerate() {
-        let row = index / 4;
-        let col = index % 4;
-        let rect = laid.positions.get(&node.id).expect("process position");
-        assert_eq!(rect.x, PADDING + col as f64 * (NODE_W + COL_GAP));
-        assert_eq!(rect.y, PADDING + row as f64 * (NODE_H + ROW_GAP));
-        assert_eq!(rect.w, NODE_W);
-        assert_eq!(rect.h, NODE_H);
-        assert!(rect.y + rect.h <= laid.bounds.max_y);
-    }
-}
-
-#[test]
-fn process_lane_max_width_caps_rows_at_six_cards_and_honors_narrow_viewports() {
-    let nodes = process_nodes(64);
-    let wide = layout_process_lane(&nodes, PADDING, PADDING, PROCESS_LANE_MAX_WIDTH, None, None);
-    assert_eq!(wide.row_count, 11, "64 cards at 6 per row -> 11 rows");
-    assert_eq!(wide.rows[0].len(), 6);
-    assert_eq!(wide.rows[10].len(), 4);
-    assert_eq!(wide.bounds.w, PROCESS_LANE_MAX_WIDTH);
-    assert_eq!(wide.bounds.h, NODE_H * 11.0 + ROW_GAP * 10.0);
-
-    let capped = compute_layout_with_lane(
-        &[],
-        Some(&lane_tree(64, "ready", "")),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        Some(Size {
-            w: 5000.0,
-            h: 1400.0,
-        }),
-    );
-    let lane = capped.lanes.get(PROCESS_LANE).expect("process lane");
-    assert_eq!(lane.w, PROCESS_LANE_MAX_WIDTH);
-    assert_eq!(lane.rows, 11);
-    assert_eq!(lane.count, 64);
-
-    // 888 px fits three 248 px cards plus two 32 px gaps (808 px).
-    let three = compute_layout_with_lane(
-        &[],
-        Some(&lane_tree(64, "ready", "")),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        Some(Size { w: 888.0, h: 600.0 }),
-    );
-    let lane = three.lanes.get(PROCESS_LANE).expect("process lane");
-    assert_eq!(lane.w, NODE_W * 3.0 + COL_GAP * 2.0);
-    assert_eq!(lane.rows, 22);
-    assert_eq!(lane.x, PADDING);
-    assert_eq!(lane.y, PADDING);
-}
-
-#[test]
-fn process_lane_wraps_by_measured_card_size_and_skips_duplicates() {
-    let nodes: Vec<LayoutNode> = ["m0", "m1", "m2", "m3", "m4"]
-        .into_iter()
-        .map(|id| LayoutNode {
-            id: format!("process:{id}"),
-            parent_id: None,
-            running: false,
-            links: vec![],
-        })
-        .collect();
-    let mut sizes = HashMap::new();
-    sizes.insert("process:m0".to_string(), Size { w: 300.0, h: 100.0 });
-    sizes.insert("process:m1".to_string(), Size { w: 100.0, h: 80.0 });
-    sizes.insert("process:m2".to_string(), Size { w: 100.0, h: 160.0 });
-    sizes.insert("process:m3".to_string(), Size { w: 100.0, h: 80.0 });
-    sizes.insert("process:m4".to_string(), Size { w: 100.0, h: 80.0 });
-    let laid = layout_process_lane(&nodes, 10.0, 20.0, 464.0, None, Some(&sizes));
-    assert_eq!(
-        laid.rows,
-        vec![
-            vec!["process:m0".to_string(), "process:m1".to_string()],
-            vec![
-                "process:m2".to_string(),
-                "process:m3".to_string(),
-                "process:m4".to_string(),
-            ],
-        ]
-    );
-    assert_eq!(
-        laid.positions.get("process:m0"),
-        Some(Rect {
-            x: 10.0,
-            y: 20.0,
-            w: 300.0,
-            h: 100.0
-        })
-    );
-    assert_eq!(
-        laid.positions.get("process:m1"),
-        Some(Rect {
-            x: 10.0 + 300.0 + COL_GAP,
-            y: 20.0,
-            w: 100.0,
-            h: 80.0
-        })
-    );
-    assert_eq!(
-        laid.positions.get("process:m2"),
-        Some(Rect {
-            x: 10.0,
-            y: 20.0 + 100.0 + ROW_GAP,
-            w: 100.0,
-            h: 160.0
-        })
-    );
-    assert_eq!(
-        laid.positions.get("process:m3"),
-        Some(Rect {
-            x: 10.0 + 100.0 + COL_GAP,
-            y: 20.0 + 100.0 + ROW_GAP,
-            w: 100.0,
-            h: 80.0
-        })
-    );
-    assert_eq!(
-        laid.positions.get("process:m4"),
-        Some(Rect {
-            x: 10.0 + (100.0 + COL_GAP) * 2.0,
-            y: 20.0 + 100.0 + ROW_GAP,
-            w: 100.0,
-            h: 80.0,
-        })
-    );
-    assert_eq!(laid.bounds.w, 432.0, "widest row is 300 + 32 + 100");
-    assert_eq!(laid.bounds.h, 100.0 + ROW_GAP + 160.0);
-
-    let malformed = vec![
-        LayoutNode {
-            id: String::new(),
-            parent_id: None,
-            running: false,
-            links: vec![],
-        },
-        LayoutNode {
-            id: "process:a".to_string(),
-            parent_id: None,
-            running: false,
-            links: vec![],
-        },
-        LayoutNode {
-            id: "process:a".to_string(),
-            parent_id: None,
-            running: false,
-            links: vec![],
-        },
-    ];
-    let deduped = layout_process_lane(
-        &malformed,
-        PADDING,
-        PADDING,
-        PROCESS_LANE_DEFAULT_WIDTH,
-        None,
-        None,
-    );
-    assert_eq!(deduped.rows, vec![vec!["process:a".to_string()]]);
-}
-
-#[test]
-fn empty_process_lane_returns_state_card_dimensions() {
-    let laid = layout_process_lane(
-        &[],
-        PADDING,
-        PADDING,
-        PROCESS_LANE_DEFAULT_WIDTH,
-        None,
-        None,
-    );
-    assert!(laid.positions.is_empty());
-    assert!(laid.rows.is_empty());
-    assert_eq!(laid.row_count, 0);
-    assert_eq!(
-        laid.bounds,
-        Bounds {
-            x: PADDING,
-            y: PADDING,
-            w: PROCESS_LANE_STATE_W,
-            h: PROCESS_LANE_STATE_H,
-            min_x: PADDING,
-            min_y: PADDING,
-            max_x: PADDING + PROCESS_LANE_STATE_W,
-            max_y: PADDING + PROCESS_LANE_STATE_H,
-        }
-    );
-    let narrow = layout_process_lane(&[], 5.0, 6.0, 100.0, None, None);
-    assert_eq!(narrow.bounds.x, 5.0);
-    assert_eq!(narrow.bounds.y, 6.0);
-    assert_eq!(narrow.bounds.w, 100.0);
-    assert_eq!(narrow.bounds.h, PROCESS_LANE_STATE_H);
-}
-
-#[test]
-fn process_lane_sits_below_sessions_without_changing_session_geometry_or_edges() {
-    let session_tree = LayoutTree {
-        root_id: "session:s1".to_string(),
-        nodes: vec![
-            LayoutNode {
-                id: "session:s1".to_string(),
-                parent_id: None,
-                running: false,
-                links: vec![],
-            },
-            LayoutNode {
-                id: "call:a".to_string(),
-                parent_id: Some("session:s1".to_string()),
-                running: false,
-                links: vec![],
-            },
-            LayoutNode {
-                id: "call:b".to_string(),
-                parent_id: Some("session:s1".to_string()),
-                running: true,
-                links: vec![],
-            },
-        ],
-    };
-    let trees = vec![session_tree];
-    let baseline = compute_layout(&trees, &HashMap::new(), &HashMap::new(), &HashMap::new());
-    let lane = lane_tree(64, "ready", "");
-    let mixed = compute_layout_with_lane(
-        &trees,
-        Some(&lane),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        None,
-    );
-    for (id, rect) in baseline.positions.iter() {
-        assert_eq!(mixed.positions.get(id), Some(rect), "session rect {id}");
-    }
-    assert_eq!(mixed.session_bounds, baseline.bounds);
-    assert_eq!(mixed.anchors, baseline.anchors);
-    assert_eq!(mixed.edges.len(), baseline.edges.len());
-    for (index, (left, right)) in mixed.edges.iter().zip(baseline.edges.iter()).enumerate() {
-        assert_eq!(left.parent_id, right.parent_id, "edge {index} parent");
-        assert_eq!(left.child_id, right.child_id, "edge {index} child");
-        assert_eq!(left.points, right.points, "edge {index} points");
-        assert_eq!(left.kind, right.kind, "edge {index} kind");
-        assert_eq!(left.svg_path(), right.svg_path(), "edge {index} path");
-        assert!(!left.parent_id.starts_with("process:"));
-        assert!(!left.child_id.starts_with("process:"));
-    }
-    let meta = mixed
-        .lanes
-        .get(PROCESS_LANE)
-        .expect("process lane metadata");
-    assert_eq!(meta.key, "lane:processes");
-    assert_eq!(meta.lane, PROCESS_LANE);
-    assert_eq!(meta.x, baseline.bounds.min_x);
-    assert_eq!(meta.y, baseline.bounds.max_y + TREE_GAP);
-    assert_eq!(meta.w, PROCESS_LANE_DEFAULT_WIDTH);
-    assert_eq!(meta.rows, 16);
-    assert_eq!(meta.count, 64);
-    assert!(!meta.empty);
-    assert_eq!(meta.state, "ready");
-    let first = mixed.positions.get("process:p00").expect("first process");
-    assert_eq!(first.x, meta.x);
-    assert_eq!(first.y, meta.y);
-    assert_eq!(mixed.bounds.max_y, meta.y + meta.h);
-    assert_eq!(mixed.bounds.min_x, baseline.bounds.min_x);
-    assert_eq!(mixed.bounds.min_y, baseline.bounds.min_y);
-    let node_only_count = baseline.positions.len();
-    assert_eq!(mixed.positions.len(), node_only_count + 64);
-}
-
-#[test]
-fn process_lane_supports_process_only_and_empty_lane_metadata() {
-    let laid = compute_layout_with_lane(
-        &[],
-        Some(&lane_tree(
-            0,
-            "unavailable",
-            "AI process detection is unavailable right now.",
-        )),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        None,
-    );
-    assert!(laid.positions.is_empty());
-    assert_eq!(laid.bounds, Bounds::default());
-    assert_eq!(laid.session_bounds, Bounds::default());
-    assert_eq!(
-        laid.lanes.get(PROCESS_LANE),
-        Some(&LaneLayout {
-            key: "lane:processes".to_string(),
-            lane: PROCESS_LANE.to_string(),
-            state: "unavailable".to_string(),
-            refreshing: false,
-            x: PADDING,
-            y: PADDING,
-            w: PROCESS_LANE_STATE_W,
-            h: PROCESS_LANE_STATE_H,
-            rows: 0,
-            count: 0,
-            empty: true,
-        })
-    );
-    let process_only = compute_layout_with_lane(
-        &[],
-        Some(&lane_tree(2, "ready", "")),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        None,
-    );
-    let meta = process_only.lanes.get(PROCESS_LANE).expect("lane");
-    assert_eq!(meta.x, PADDING);
-    assert_eq!(meta.y, PADDING);
-    assert_eq!(meta.rows, 1);
-    assert_eq!(meta.count, 2);
-    assert_eq!(
-        process_only.positions.get("process:p00").map(|rect| rect.x),
-        Some(PADDING)
-    );
-    assert!(process_only.edges.is_empty());
-}
-
-#[test]
-fn manual_process_placement_stays_pinned_and_counts_toward_bounds() {
-    let mut placed = HashMap::new();
-    placed.insert("process:p02".to_string(), Point { x: 1200.0, y: 40.0 });
-    let trees = vec![LayoutTree {
-        root_id: "session:s1".to_string(),
-        nodes: vec![LayoutNode {
-            id: "session:s1".to_string(),
-            parent_id: None,
-            running: false,
-            links: vec![],
-        }],
-    }];
-    let baseline = compute_layout_with_lane(
-        &trees,
-        Some(&lane_tree(4, "ready", "")),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        None,
-    );
-    let laid = compute_layout_with_lane(
-        &trees,
-        Some(&lane_tree(4, "ready", "")),
-        &placed,
-        &HashMap::new(),
-        &HashMap::new(),
-        None,
-    );
-    assert_eq!(
-        laid.positions.get("process:p02"),
-        Some(Rect {
-            x: 1200.0,
-            y: 40.0,
-            w: NODE_W,
-            h: NODE_H
-        })
-    );
-    assert_eq!(
-        laid.positions.get("process:p00"),
-        baseline.positions.get("process:p00")
-    );
-    assert_eq!(
-        laid.positions.get("process:p03"),
-        baseline.positions.get("process:p03")
-    );
-    let meta = laid.lanes.get(PROCESS_LANE).expect("lane");
-    assert_eq!(meta.count, 4);
-    assert_eq!(meta.rows, 1);
-    assert_eq!(meta.w, NODE_W * 4.0 + COL_GAP * 3.0);
-    assert!(laid.bounds.max_x >= 1200.0 + NODE_W);
-    assert!(laid.bounds.min_y <= 40.0);
-}
-
-#[test]
-fn fixture_process_lanes_match_javascript() {
-    let fixture: Fixture = serde_json::from_str(FIXTURE).expect("layout fixture JSON");
-    assert!(!fixture.process_lanes.is_empty());
-    for (case_index, case) in fixture.process_lanes.iter().enumerate() {
-        let placed: HashMap<String, Point> = case
-            .placed
-            .iter()
-            .map(|entry| (entry.id.clone(), entry.value))
-            .collect();
-        let sizes: HashMap<String, Size> = case
-            .sizes
-            .iter()
-            .map(|entry| (entry.id.clone(), entry.value))
-            .collect();
-        let actual = layout_process_lane(
-            &case.nodes,
-            case.options.x.unwrap_or(f64::NAN),
-            case.options.y.unwrap_or(f64::NAN),
-            case.options.max_width.unwrap_or(f64::NAN),
-            Some(&placed),
-            Some(&sizes),
-        );
-        assert_eq!(
-            actual.rows, case.expected.rows,
-            "process lane case {case_index}: rows"
-        );
-        assert_eq!(
-            actual.row_count, case.expected.row_count,
-            "process lane case {case_index}: rowCount"
-        );
-        assert_bounds_exact(case_index, &actual.bounds, &case.expected.bounds);
-        let actual_positions: Vec<(&str, Rect)> = actual.positions.iter().collect();
-        assert_eq!(
-            actual_positions.len(),
-            case.expected.positions.len(),
-            "process lane case {case_index}: position count"
-        );
-        for (entry, expected) in actual_positions.iter().zip(case.expected.positions.iter()) {
-            assert_eq!(
-                entry.0, expected.id,
-                "process lane case {case_index}: order"
-            );
-            assert_rect_exact(case_index, entry.0, entry.1, expected.value);
-        }
-    }
-}
-
-#[test]
-fn fixture_process_layouts_match_javascript() {
-    let fixture: Fixture = serde_json::from_str(FIXTURE).expect("layout fixture JSON");
-    assert!(!fixture.process_layouts.is_empty());
-    for (case_index, case) in fixture.process_layouts.iter().enumerate() {
-        let placed: HashMap<String, Point> = case
-            .placed
-            .iter()
-            .map(|entry| (entry.id.clone(), entry.value))
-            .collect();
-        let sizes: HashMap<String, Size> = case
-            .sizes
-            .iter()
-            .map(|entry| (entry.id.clone(), entry.value))
-            .collect();
-        let anchors: HashMap<String, Anchor> = case
-            .anchors
-            .iter()
-            .map(|entry| (entry.id.clone(), entry.value))
-            .collect();
-        let actual = compute_layout_with_lane(
-            std::slice::from_ref(&case.tree),
-            Some(&case.lane),
-            &placed,
-            &sizes,
-            &anchors,
-            case.view,
-        );
-        assert_bounds_exact(case_index, &actual.bounds, &case.expected.bounds);
-        assert_bounds_exact(
-            case_index,
-            &actual.session_bounds,
-            &case.expected.session_bounds,
-        );
-        assert_eq!(
-            actual.lanes, case.expected.lanes,
-            "process layout case {case_index}: lanes metadata"
-        );
-        let actual_positions: Vec<(&str, Rect)> = actual.positions.iter().collect();
-        assert_eq!(
-            actual_positions.len(),
-            case.expected.positions.len(),
-            "process layout case {case_index}: position count"
-        );
-        for (entry, expected) in actual_positions.iter().zip(case.expected.positions.iter()) {
-            assert_eq!(
-                entry.0, expected.id,
-                "process layout case {case_index}: order"
-            );
-            assert_rect_exact(case_index, entry.0, entry.1, expected.value);
-        }
-        assert_eq!(
-            actual.edges.len(),
-            case.expected.edges.len(),
-            "process layout case {case_index}: edge count"
-        );
-        for (edge_index, (edge, expected)) in actual
-            .edges
-            .iter()
-            .zip(case.expected.edges.iter())
-            .enumerate()
-        {
-            assert_eq!(edge.parent_id, expected.parent_id);
-            assert_eq!(edge.child_id, expected.child_id);
-            assert_eq!(
-                edge.svg_path(),
-                expected.d,
-                "process layout case {case_index} edge {edge_index}"
-            );
-            assert_eq!(edge.svg_arrow(), expected.arrow);
-            assert_eq!(edge.running, expected.running);
-        }
-        assert_eq!(
-            actual.anchors.len(),
-            case.expected.anchors.len(),
-            "process layout case {case_index}: anchor count"
-        );
-        for entry in &case.expected.anchors {
-            let field = format!("anchors[{}]", entry.id);
-            assert_anchor_exact(
-                case_index,
-                &field,
-                actual.anchors.get(&entry.id),
-                &entry.value,
-            );
-        }
-    }
-}
-
-#[test]
-fn fit_min_scale_projects_the_whole_64_card_lane_on_800x600_while_manual_zoom_keeps_min_scale() {
+fn fit_min_scale_may_go_below_manual_zoom_while_manual_zoom_keeps_min_scale() {
     assert_eq!(FIT_MIN_SCALE, 0.04);
     assert_eq!(MIN_SCALE, 0.25);
-    let nodes = process_nodes(64);
-    let laid = layout_process_lane(
-        &nodes,
-        PADDING,
-        PADDING,
-        PROCESS_LANE_DEFAULT_WIDTH,
-        None,
-        None,
-    );
-    let bounds = laid.bounds;
-    assert_eq!(bounds.w, PROCESS_LANE_DEFAULT_WIDTH);
-    assert_eq!(bounds.h, NODE_H * 16.0 + ROW_GAP * 15.0);
+    let width = NODE_W * 4.0 + COL_GAP * 3.0;
+    let height = NODE_H * 16.0 + ROW_GAP * 15.0;
+    let bounds = Bounds {
+        x: PADDING,
+        y: PADDING,
+        w: width,
+        h: height,
+        min_x: PADDING,
+        min_y: PADDING,
+        max_x: PADDING + width,
+        max_y: PADDING + height,
+    };
+    assert_eq!(bounds.w, 1088.0);
+    assert_eq!(bounds.h, 3328.0);
 
     // Default computeFitTransform keeps its MIN_SCALE=.25 clamp.
     let default_fit = compute_fit_transform(&bounds, 800.0, 600.0);
     assert_eq!(default_fit.scale, MIN_SCALE);
     assert!(
         bounds.h * default_fit.scale > 600.0 - 96.0,
-        "the old .25 clamp clips a 64-card lane on 800x600"
+        "the old .25 clamp clips 16 rows of cards on 800x600"
     );
 
-    // Automatic fit passes minScale=FIT_MIN_SCALE so the whole projected lane fits.
+    // Automatic fit passes minScale=FIT_MIN_SCALE so that many chats can be shown whole.
     let fit = compute_fit_transform_with_min_scale(&bounds, 800.0, 600.0, FIT_MIN_SCALE);
     let expected_scale = (600.0 - 96.0) / bounds.h;
     assert!(approx_f64(fit.scale, expected_scale));
@@ -2868,28 +2223,6 @@ fn fit_min_scale_projects_the_whole_64_card_lane_on_800x600_while_manual_zoom_ke
     );
     assert!(approx_f64(right - left, bounds.w * fit.scale));
     assert!(approx_f64(bottom - top, bounds.h * fit.scale));
-
-    // A narrow process-only canvas (704px lane width -> two cards per row -> 32 rows).
-    let narrow = compute_layout_with_lane(
-        &[],
-        Some(&lane_tree(64, "ready", "")),
-        &HashMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        Some(Size { w: 704.0, h: 600.0 }),
-    );
-    let narrow_lane = narrow.lanes.get(PROCESS_LANE).expect("narrow lane");
-    assert_eq!(narrow_lane.rows, 32);
-    assert_eq!(narrow_lane.w, NODE_W * 2.0 + COL_GAP);
-    let narrow_fit =
-        compute_fit_transform_with_min_scale(&narrow.bounds, 800.0, 600.0, FIT_MIN_SCALE);
-    let expected_narrow = (600.0 - 96.0) / narrow.bounds.h;
-    assert!(approx_f64(narrow_fit.scale, expected_narrow));
-    assert!(narrow_fit.scale < MIN_SCALE);
-    let narrow_top = narrow_fit.y + narrow.bounds.min_y * narrow_fit.scale;
-    let narrow_bottom = narrow_fit.y + narrow.bounds.max_y * narrow_fit.scale;
-    assert!(approx_f64(narrow_top, 48.0));
-    assert!(approx_f64(narrow_bottom, 552.0));
 
     // Manual zoom still clamps to MIN_SCALE=.25; the fit floor is not used by clampScale/zoomAtPoint.
     assert_eq!(clamp_scale(FIT_MIN_SCALE), MIN_SCALE);

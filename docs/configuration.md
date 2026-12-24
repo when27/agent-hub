@@ -221,6 +221,9 @@ allowed but not shown. The caller's own agent is left out. `list_agents` also le
 installed. The guide appears in full connections' MCP instructions, in main-agent lifecycle context and at the end of
 `list_agents`. Helpers never see it. Restart apps after changing `agents.config.json`.
 
+While the Low or Medium [preset](pipeline.md#operation-presets) is selected, agents don't see the table. The preset already
+says who does what, and two different answers only make an agent unsure.
+
 The shipped `implement` and `small-edit` jobs use the Alibaba route. Without a saved Alibaba key, the call fails with
 `MISSING_CREDENTIAL` and a message naming `ALIBABA_DEEPSEEK_API_KEY`. Change those two jobs if you do not use Alibaba.
 
@@ -231,9 +234,6 @@ The [Harness Hub window](agents.md#harness-hub) keeps its page settings in `loca
 It is `null` by default (unset), or `"low"`, `"medium"` or `"high"`. Any other value is ignored. No preset is chosen
 until the user picks one in the window or with `pipeline {"action":"set_preset"}`. This is not thinking effort; each
 model's `effort` setting stays separate. See [Pipeline and operation presets](pipeline.md).
-
-`canvasSources` sets which [canvas tabs](agents.md#harness-hub) are on: `"all"` (default), `"mcp"`, `"foreign"`,
-`"unknown"`, or two of them joined in that order, such as `"mcp+unknown"`.
 
 The same file holds the Preset Role Models: `presetWorker`, `presetReader`, `presetAuditor`, `presetTestWriter`,
 `presetDebloater`, `presetArchitect`, `presetOrchestrator`, `presetCompiler`, `presetBillboardGlm`,
@@ -300,11 +300,11 @@ provider and model appear in both profiles, pass `profile: "desktop"` or `profil
 ambiguous or unsafe profiles and pairs are refused rather than falling back to native DeepSeek. Only the selected
 model's declared `reasoningEfforts` keys are accepted as efforts.
 
-Saved route calls build their own generated patch layers under `local/dsh/` (or under `AGENT_HUB_STATE_DIR` when
-set). Filenames are content hashes only, values are safely serialized, and only the selected safe provider and model
-are copied. Desktop patches are never passed to dsh wholesale. These calls always run one-shot with the headless
-profile, preserve read-only, skills and edit-lock behavior, and include the endpoint identity (profile, provider,
-credential reference, API and base URL) in their conversation key.
+For a saved route the hub writes two small patch files of its own under `local/dsh/` (or under `AGENT_HUB_STATE_DIR` when
+set). They hold only the provider, model and effort you picked, and each is named after a hash of what is in it. Your desktop patch is
+never handed to dsh as a whole. These calls always run one-shot with the headless profile. Read-only mode, skills and the
+edit lock work as usual. A conversation is only continued on the same endpoint: the same profile, provider, key name, API
+and base URL.
 
 Missing patches are normal. If a patch is malformed, unreadable or larger than 4 MiB, that profile is flagged as
 unavailable. The reader skips disabled entries and does not execute YAML expressions, resolve aliases or load

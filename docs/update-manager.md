@@ -50,7 +50,7 @@ The manager can install, update, check and clean up Agent Hub. Here is what each
 | `rollback` | Restores the latest saved transaction. Run with `--dry-run` first. |
 | `uninstall` | Removes managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. If you linked the CLI, run `npm unlink -g agent-hub` separately. |
 | `clients` / `clients install <ids>` | Lists agent CLIs and whether their command was found. Installs the clients you choose with winget or the vendor script. These changes are not recorded in the update journal. |
-| `clients update [ids]` | Updates the installed agent CLIs, or only the ones you name, the way each was installed. Use `--dry-run` to see the commands first. |
+| `clients update [ids]` | Updates the installed agent CLIs, or only the ones you name, the way each was installed. Use `--dry-run` to see the commands first. With `--due`, one that is in use waits until you close it. |
 | `autoupdate on` / `autoupdate off` | [Updates the agent apps when Harness Hub opens](#update-the-agent-apps-by-themselves), or stops doing it. On by default. |
 | `notifications on` / `notifications off` | Opts you in or out of daily checks when a full MCP server starts. Delivery depends on your OS and desktop session. Nothing is installed automatically. |
 | `variant auto\|js\|rust` | Saves the [runtime variant](#runtime-variant) for new hub processes. Use `--dry-run` to preview or `--json` for the event list. |
@@ -163,8 +163,8 @@ Each program is updated the way it was installed:
 
 - From npm: with npm. The hub then starts the new version once. If it doesn't work, the version before it is put back,
   and the hub waits a day before it tries again. A program that is broken already is installed again. npm 12 skips
-  install scripts unless someone allows them, and Claude Code needs its own, so the hub allows that one script and no
-  others.
+  install scripts unless someone allows them. When a program needs its own, as Claude Code does, the hub allows that one
+  script and no others. If you turned scripts off in npm yourself (`ignore-scripts`), such a program is left alone.
 - On Windows otherwise: with winget.
 - On macOS and Linux otherwise: with the vendor's install script, at most once a day, because it downloads the whole
   program each time. A program from Homebrew is left alone, so that you don't end up with a second copy.
@@ -207,8 +207,8 @@ malformed record counts as `invalid` (state `stale`) and adds a warning. `status
 files. Liveness is a guess based on the pid and heartbeat, so a reused pid or a delayed heartbeat can be misreported.
 `running` means a live-looking record with a recent heartbeat. It does not mean the process identity was verified.
 
-Both status commands only read existing state and check processes. They never launch the GUI or a browser, acquire the
-manager lock, take call slots or edit locks, or create or delete directories or state files. In a checkout, run them
+Both status commands only look. They never open a window or a browser, never hold up the manager or a call, and never
+create or delete a file. In a checkout, run them
 as `node bin/updater.js status [--json]` and `node bin/updater.js gui status [--json]`.
 
 ## What gets checked
@@ -224,9 +224,9 @@ The manager checks these parts of your setup:
   the output.
 - Restarts use per-process heartbeats and a fingerprint of the installed code and configuration. Servers launched
   before this feature cannot report themselves. Restart those clients once. No client is forcibly terminated.
-- Indexes under the configured state directory receive migrations that only add metadata. The current migration
-  records a missing large-project approval as off. Source scans, symbol rebuilds and vector regeneration happen on the
-  next project activation. The manager never supplies [large-project consent](project-search.md#large-projects).
+- Your search indexes stay when the hub is updated. The manager only adds what a newer version wants to know about them. At
+  the moment that is one thing: a large project without a recorded approval counts as not approved. If files have to be
+  read again, that happens the next time you open the project. The manager never supplies [large-project consent](project-search.md#large-projects).
 - For local model programs, `doctor` looks for Ollama and LM Studio on this computer (`127.0.0.1`, their usual ports),
   names the models they offer and says how to save them in DeepSeek Harness, so that `ask_deepseek` can use them. It
   also checks whether the port of [`agent-hub serve`](openai-endpoint.md) is free.

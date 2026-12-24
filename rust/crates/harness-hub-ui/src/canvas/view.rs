@@ -245,7 +245,6 @@ pub enum Request {
     ResetZoom,
     CenterOnTree(String),
     CenterOnNode(String),
-    FocusProcessLane,
 }
 
 /// View state that outlives a frame, without any egui type.

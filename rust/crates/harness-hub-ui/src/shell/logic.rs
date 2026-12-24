@@ -2,10 +2,9 @@
 //! selection and cached trees. No egui type lives here so the rules can be tested directly.
 
 use crate::client::{Startup, WindowBounds};
-use crate::state::{
-    Chat, HubState, Tree, filter_collapsed, filter_trees_by_source, link_processes,
-};
-use hub_protocol::{CanvasSources, EndStatus, ItemState, ProcessSource, Role, ShowMode};
+use crate::state::cards::{self, CardColor, CardMarks};
+use crate::state::{Chat, HubState, OtherProgram, Tree};
+use hub_protocol::{EndStatus, ItemState, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read};
@@ -292,12 +291,7 @@ impl SettingsTracker {
     /// The server sent everything again after a lost connection, in which the report of a choice may
     /// have been lost too. Choices with no running save are dropped; a still running save keeps its
     /// choice until the stream reports the matching value, so a late answer cannot flash the old one.
-    pub fn on_synced(
-        &mut self,
-        server_show: ShowMode,
-        server_sources: CanvasSources,
-        server_rev: Option<u64>,
-    ) {
+    pub fn on_synced(&mut self, server_show: ShowMode, server_rev: Option<u64>) {
         self.last_server_rev = server_rev;
         let pending = &self.pending;
         self.overlay.retain(|key, overlay| {
@@ -308,9 +302,6 @@ impl SettingsTracker {
             }
             let matched = match *key {
                 "show" => parse_show(&overlay.value) == Some(server_show),
-                "canvasSources" => {
-                    overlay.value.as_str().and_then(CanvasSources::from_id) == Some(server_sources)
-                }
                 _ => false,
             };
             overlay.confirmed = matched;
@@ -353,14 +344,6 @@ impl SettingsTracker {
         self.overlay
             .get("show")
             .and_then(|overlay| parse_show(&overlay.value))
-            .unwrap_or(server)
-    }
-
-    pub fn canvas_sources(&self, server: CanvasSources) -> CanvasSources {
-        self.overlay
-            .get("canvasSources")
-            .and_then(|overlay| overlay.value.as_str())
-            .and_then(CanvasSources::from_id)
             .unwrap_or(server)
     }
 }
@@ -448,12 +431,16 @@ fn valid_bounds(bounds: &WindowBounds) -> bool {
 pub struct ViewModel {
     selected: Option<String>,
     collapsed: HashSet<String>,
+    marks: CardMarks,
+    marks_revision: u64,
+    marks_synced_state: Option<u64>,
     state_revision: u64,
     collapsed_revision: u64,
-    cache_key: Option<(u64, ShowMode, CanvasSources, u64)>,
+    cache_key: Option<(u64, ShowMode, u64, u64)>,
     trees: Vec<Tree>,
     hidden_counts: HashMap<String, usize>,
     chats: Vec<Chat>,
+    programs: Vec<OtherProgram>,
     pub stats: crate::state::CanvasStats,
     #[cfg(test)]
     rebuilds: u32,
@@ -487,41 +474,106 @@ impl ViewModel {
         self.collapsed_revision = self.collapsed_revision.wrapping_add(1);
     }
 
-    /// Rebuild the chat list and the trees only when the state, the show choice or the collapsed
-    /// set changed. Also drops a selection whose node no longer exists.
-    #[cfg(test)]
-    pub fn start_frame(&mut self, state: &HubState, show: ShowMode, now_ms: f64) {
-        self.start_frame_with_sources(state, show, state.settings.canvas_sources, now_ms);
+    pub fn marks(&self) -> &CardMarks {
+        &self.marks
     }
 
-    /// Like `start_frame`, using the optimistic source tabs choice the window is showing.
-    pub fn start_frame_with_sources(
-        &mut self,
-        state: &HubState,
-        show: ShowMode,
-        sources: CanvasSources,
-        now_ms: f64,
-    ) {
-        let key = (self.state_revision, show, sources, self.collapsed_revision);
-        if self.cache_key != Some(key) {
-            let (chats, mut trees) = state.snapshot(show, now_ms);
-            trees.push(state.process_lane());
-            self.chats = chats;
-            let (mut collapsed, hidden_counts) = if self.collapsed.is_empty() {
-                (trees, HashMap::new())
-            } else {
-                filter_collapsed(&trees, &self.collapsed)
+    /// Toggle a card's pin. Returns true when the card became pinned and must be held in place.
+    pub fn toggle_pin(&mut self, id: &str) -> bool {
+        let pinned = if self.marks.pinned.remove(id) {
+            false
+        } else {
+            self.marks.pinned.insert(id.to_owned());
+            true
+        };
+        self.marks_revision = self.marks_revision.wrapping_add(1);
+        pinned
+    }
+
+    pub fn set_highlight(&mut self, id: &str, color: Option<CardColor>) {
+        let changed = match color {
+            Some(color) => self.marks.colors.insert(id.to_owned(), color) != Some(color),
+            None => self.marks.colors.remove(id).is_some(),
+        };
+        if changed {
+            self.marks_revision = self.marks_revision.wrapping_add(1);
+        }
+    }
+
+    pub fn close_card(&mut self, id: &str) -> bool {
+        let Some(node) = self
+            .trees
+            .iter()
+            .flat_map(|tree| tree.nodes.iter())
+            .find(|node| node.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        cards::close_card(&mut self.marks, &node);
+        self.marks_revision = self.marks_revision.wrapping_add(1);
+        // The inspector may show this card or a helper below it.
+        if let Some(selected) = &self.selected {
+            let has_selected = |trees: &[Tree]| {
+                let mut nodes = trees.iter().flat_map(|tree| tree.nodes.iter());
+                nodes.any(|node| node.id == *selected)
             };
-            // After collapsing, so that a program names only the cards that are there.
-            link_processes(&mut collapsed);
-            let filtered = filter_trees_by_source(collapsed, sources);
+            if has_selected(&self.trees)
+                && !has_selected(&cards::hide_closed_cards(&self.trees, &self.marks.closed))
+            {
+                self.selected = None;
+            }
+        }
+        true
+    }
+
+    pub fn reopen_closed(&mut self) {
+        if !self.marks.closed.is_empty() {
+            self.marks.closed.clear();
+            self.marks_revision = self.marks_revision.wrapping_add(1);
+        }
+    }
+
+    /// Choosing a closed chat in the sidebar brings its card back.
+    pub fn reopen_session(&mut self, session_key: &str) -> bool {
+        let id = format!("session:{session_key}");
+        let removed = self.marks.closed.remove(&id).is_some();
+        if removed {
+            self.marks_revision = self.marks_revision.wrapping_add(1);
+        }
+        removed
+    }
+
+    pub fn pinned_call_ids(&self) -> Vec<String> {
+        self.marks.pinned_call_ids()
+    }
+
+    /// Rebuild the chat list, the other AI programs and the trees only when the state, the show
+    /// choice or the collapsed set changed. Also drops a selection whose node no longer exists.
+    pub fn start_frame(&mut self, state: &HubState, show: ShowMode, now_ms: f64) {
+        if self.marks_synced_state != Some(self.state_revision) {
+            self.marks_synced_state = Some(self.state_revision);
+            if state.sync_card_marks(&mut self.marks, now_ms) {
+                self.marks_revision = self.marks_revision.wrapping_add(1);
+            }
+        }
+        let key = (
+            self.state_revision,
+            show,
+            self.collapsed_revision,
+            self.marks_revision,
+        );
+        if self.cache_key != Some(key) {
+            let (chats, visible) = state.snapshot(show, now_ms, Some(&self.marks.pinned));
+            self.chats = chats;
+            self.programs = state.other_programs();
+            let (filtered, hidden_counts) =
+                state.arrange_canvas_trees(&visible, &self.marks, &self.collapsed);
             if let Some(id) = &self.selected {
                 let exists = if let Some(key) = id.strip_prefix("call:") {
-                    sources.contains(ProcessSource::Mcp) && state.call(key).is_some()
+                    state.call(key).is_some()
                 } else if let Some(process_id) = id.strip_prefix("process:") {
-                    state
-                        .process(process_id)
-                        .is_some_and(|process| sources.contains(process.source))
+                    state.process(process_id).is_some()
                 } else {
                     filtered
                         .iter()
@@ -552,6 +604,10 @@ impl ViewModel {
 
     pub fn chats(&self) -> &[Chat] {
         &self.chats
+    }
+
+    pub fn programs(&self) -> &[OtherProgram] {
+        &self.programs
     }
 
     #[cfg(test)]

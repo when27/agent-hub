@@ -4,6 +4,7 @@ import {
   accessLabel,
   callNodeId,
   callStatus,
+  chatTitle,
   effectiveSessionStatus,
   formatCallTitle,
   formatElapsed,
@@ -108,7 +109,7 @@ function buildSessionMarkdown(state, session) {
   const helpers = getSessionHelpers(state, session.key);
   const status = effectiveSessionStatus(session, helpers);
   const lines = [
-    "# The Architect",
+    `# ${chatTitle(session)}`,
     "",
     `- Harness: ${session.title || harnessLabel(session.harness)}`,
     `- Model: ${session.model || "—"}`,
@@ -125,6 +126,22 @@ function buildSessionMarkdown(state, session) {
     }
   }
   return lines.join("\n");
+}
+
+/** The chat of a "session:" node. Calls without a known chat hang below a node that only the tree knows. */
+function sessionOf(state, nodeId) {
+  const sessionKey = nodeId.slice("session:".length);
+  return state.sessions.get(sessionKey) ?? getVisibleTrees(state, "all").find((tree) => tree.key === sessionKey)?.session;
+}
+
+/** A chat or helper as Markdown, or "" when it is gone. */
+export function nodeMarkdown(state, nodeId) {
+  if (nodeId?.startsWith("session:")) {
+    const session = sessionOf(state, nodeId);
+    return session ? buildSessionMarkdown(state, session) : "";
+  }
+  const call = nodeId?.startsWith("call:") ? state.calls.get(nodeId.slice("call:".length)) : null;
+  return call ? buildCallMarkdown(call) : "";
 }
 
 const programsSig = (programs) => programs.map((proc) => [proc.id, processDisplayName(proc), proc.status].join(":")).join("|");
@@ -149,6 +166,7 @@ export class InspectorController {
     onSelectNode,
     onLocateNode,
     onResetNodePos,
+    onChange,
   }) {
     this.panelEl = panelEl;
     this.roleEl = roleEl;
@@ -160,6 +178,7 @@ export class InspectorController {
     this.resizeHandleEl = resizeHandleEl ?? panelEl.querySelector("#inspector-resize-handle");
     this.onSelectNode = onSelectNode;
     this.onLocateNode = onLocateNode;
+    this.onChange = onChange;
     this.onResetNodePos = onResetNodePos;
 
     this.nodeId = null;
@@ -262,7 +281,7 @@ export class InspectorController {
   }
 
   async copyMarkdown(button) {
-    const markdown = this.buildMarkdown();
+    const markdown = this.state ? nodeMarkdown(this.state, this.nodeId) : "";
     if (!markdown) {
       button.textContent = "Empty";
       setTimeout(() => { if (button.isConnected) button.textContent = "Copy MD"; }, 1200);
@@ -275,23 +294,6 @@ export class InspectorController {
       button.textContent = "Failed";
     }
     setTimeout(() => { if (button.isConnected) button.textContent = "Copy MD"; }, 1200);
-  }
-
-  buildMarkdown() {
-    const state = this.state;
-    const nodeId = this.nodeId;
-    if (!state || !nodeId) return "";
-    if (nodeId.startsWith("session:")) {
-      const sessionKey = nodeId.slice("session:".length);
-      const session = state.sessions.get(sessionKey)
-        ?? getVisibleTrees(state, "all").find((tree) => tree.key === sessionKey)?.session;
-      return session ? buildSessionMarkdown(state, session) : "";
-    }
-    if (nodeId.startsWith("call:")) {
-      const call = state.calls.get(nodeId.slice("call:".length));
-      return call ? buildCallMarkdown(call) : "";
-    }
-    return "";
   }
 
   updateToolbar() {
@@ -330,10 +332,10 @@ export class InspectorController {
     setButton("prev", Boolean(prevId), prevId ? "Previous sibling ([)" : "No previous sibling");
     setButton("next", Boolean(nextId), nextId ? "Next sibling (])" : "No next sibling");
     const hasNode = Boolean(nodeId);
-    const isProcess = Boolean(nodeId?.startsWith("process:"));
-    setButton("locate", hasNode, "Center on node");
-    setButton("reset-pos", hasNode, "Reset node position");
-    setButton("copy-md", hasNode && !isProcess, isProcess ? "Processes are read-only" : "Copy Markdown summary");
+    const hasCard = hasNode && !nodeId.startsWith("process:"); // a program is only in the sidebar or on the cards it runs
+    setButton("locate", hasCard, "Center on node");
+    setButton("reset-pos", hasCard, "Reset node position");
+    setButton("copy-md", hasCard, "Copy Markdown summary");
   }
 
   stepSibling(delta) {
@@ -363,6 +365,7 @@ export class InspectorController {
     }
     this.panelEl.classList.remove("hidden");
     this.render(state);
+    this.onChange?.();
   }
 
   close() {
@@ -372,16 +375,14 @@ export class InspectorController {
     this.call = null;
     this.panelEl.classList.add("hidden");
     this.updateToolbar();
+    this.onChange?.();
   }
 
   render(state) {
     if (!this.nodeId) return;
     this.state = state;
     if (this.nodeId.startsWith("session:")) {
-      const sessionKey = this.nodeId.slice("session:".length);
-      // Calls without a known chat hang below a node that only the tree knows.
-      const session = state.sessions.get(sessionKey)
-        ?? getVisibleTrees(state, "all").find((tree) => tree.key === sessionKey)?.session;
+      const session = sessionOf(state, this.nodeId);
       if (!session) {
         this.close();
         return;
@@ -437,7 +438,7 @@ export class InspectorController {
 
     this.roleEl.dataset.role = "architect";
     this.roleEl.textContent = `«${roleLabel("architect")}»`;
-    this.titleEl.textContent = "The Architect";
+    this.titleEl.textContent = chatTitle(session);
 
     this.scrollEl.textContent = "";
     const grid = el("div", "insp-meta-grid");
@@ -509,7 +510,7 @@ export class InspectorController {
     });
   }
 
-  /** Compact read-only inspector for an AI process card: no prompt, steps, or call controls. */
+  /** An AI program: no prompt, steps, or call controls. */
   renderProcess(state, proc) {
     const links = this.processLinks(state, proc);
     const sig = [

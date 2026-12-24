@@ -7,6 +7,7 @@ import {
   PRESET_ROLE_KEYS,
   PRESET_ROLE_SETTING_MAP,
   formatPresetGuide,
+  formatLookupReminder,
   formatPresetGuideFromSettings,
   formatRoleOverride,
   getPreset,
@@ -162,7 +163,7 @@ test("formatPresetGuide returns concise guidance for valid presets only", () => 
     const guide = formatPresetGuide(id);
     assert.equal(typeof guide, "string");
     assert.ok(guide.length > 0 && guide.length <= 1000, `${id} guide is ${guide.length} chars`);
-    assert.match(guide, new RegExp(`^${PRESETS[id].label} preset: chosen by the user, which is their permission to `));
+    assert.match(guide, new RegExp(`^${PRESETS[id].label} preset: chosen by the user, their permission to `));
   }
   assert.match(formatPresetGuide("high"), /blind billboard|Blind Billboard/i);
   assert.match(formatPresetGuide("high"), /combined\.diff/);
@@ -905,26 +906,26 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   const lowReader = formatPresetGuide("low", {
     reader: { agent: "antigravity", model: "gemini-4-neon-high", effort: "high", label: "Neon Reader" },
   });
-  assert.match(lowReader, /up to 2 workers as needed, .* Look up code with ask_antigravity \{"model":"gemini-4-neon-high","effort":"high","read_only":true\}\. After you changed code, always do this in order: \(1\) ask_codex /);
+  assert.match(lowReader, /up to 2 workers as needed, .* Before reading a third file to understand code, call ask_antigravity \{"model":"gemini-4-neon-high","effort":"high","read_only":true\}\. After changing code, always in this order: \(1\) ask_codex /);
   assert.doesNotMatch(lowReader, /ask_gemini|Neon Reader/);
   assert.ok(lowReader.length <= 1100);
 
   const mediumReader = formatPresetGuide("medium", {
     reader: { agent: "antigravity", model: "gemini-4-neon-high", effort: "high", label: "Neon Reader" },
   });
-  assert.match(mediumReader, /^Medium preset: .* up to 6 workers as needed, .* Look up code with ask_antigravity /);
+  assert.match(mediumReader, /^Medium preset: .* up to 6 workers as needed, .* to understand code, call ask_antigravity /);
   assert.ok(mediumReader.length <= 1100);
 
   const mediumBuiltReader = formatPresetGuide("medium", {
     reader: { agent: "antigravity", alibaba: true, effort: "max" },
   });
-  assert.match(mediumBuiltReader, /Look up code with ask_antigravity \{"alibaba":true,"effort":"max","read_only":true\}\./);
+  assert.match(mediumBuiltReader, /to understand code, call ask_antigravity \{"alibaba":true,"effort":"max","read_only":true\}\./);
   assert.ok(mediumBuiltReader.length <= 1100);
 
   const lowArchitect = formatPresetGuide("low", {
     architect: { agent: "codex", model: "gpt-6.3-astra", effort: "high", label: "Planner Astra" },
   });
-  assert.match(lowArchitect, /^Low preset: .* Let ask_codex \{"model":"gpt-6\.3-astra","effort":"high","role":"planner","read_only":true\} plan it\. Give independent parts /);
+  assert.match(lowArchitect, /^Low preset: .* Let ask_codex \{"model":"gpt-6\.3-astra","effort":"high","role":"planner","read_only":true\} plan it\. Before the first edit, split the work: /);
   assert.doesNotMatch(lowArchitect, /Plan it yourself|Planner Astra/);
   assert.ok(lowArchitect.length <= 1100);
 
@@ -944,6 +945,22 @@ test("formatPresetGuide reflects custom reader and architect overrides cleanly",
   assert.doesNotMatch(highArchitect, /GPT-6\.3 Astra \(temporary\)/);
   assert.match(highArchitect, /Orchestrator locks\/stages\./);
   assert.ok(highArchitect.length <= 650);
+});
+
+test("the reminder names the saved reader and worker, and nobody who is the agent itself", () => {
+  const reader = { agent: "antigravity", model: "gemini-helium-medium" };
+  const text = formatLookupReminder("medium", { reader }, { caller: "claude", count: 6 });
+  assert.match(text, /^\[agent-hub reminder\] 6 plain searches or file reads in a row/);
+  assert.match(text, /call ask_antigravity \{"model":"gemini-helium-medium","read_only":true\}\./);
+  assert.match(text, /can go to ask_deepseek \{"alibaba":true,"effort":"high"\}\./);
+  assert.match(formatLookupReminder("low", {}, { caller: "claude", count: 6 }), /call ask_gemini\./);
+  assert.doesNotMatch(formatLookupReminder("medium", { reader }, { caller: "antigravity", count: 6 }), /ask_antigravity/);
+  assert.doesNotMatch(formatLookupReminder("medium", { reader }, { caller: "deepseek", count: 6 }), /ask_deepseek/);
+  const high = formatLookupReminder("high", { reader }, { caller: "claude", count: 6 });
+  assert.match(high, /hybrid_search first/);
+  assert.doesNotMatch(high, /ask_/, "a High run assigns its helpers itself");
+  assert.equal(formatLookupReminder(null, {}, { count: 6 }), undefined);
+  assert.ok(text.length <= 560, `the reminder is ${text.length} chars`);
 });
 
 test("formatPresetGuide reflects custom orchestrator, compiler and billboard routes on high", () => {
@@ -1069,9 +1086,9 @@ test("formatPresetGuide states dynamic capacity, concrete worker routes and spec
       assert.match(guide, /useful independent non-overlapping/);
       assert.match(guide, /final judge: [^;]+; then debloater \(deepseek alibaba, low\)/);
     } else {
-      assert.match(guide, /Give independent parts with separate files/, id);
+      assert.match(guide, /split the work: parts with separate files go to/, id);
       assert.match(guide, /each ask_deepseek \{"alibaba":true,"effort":"high"\}/, id);
-      const steps = ["always do this in order: (1) ask_codex", "(2) fix its blocking", '"role":"test-writer"', "(3) ask_deepseek", '"role":"debloater"'];
+      const steps = ["always in this order: (1) ask_codex", "(2) fix its blocking", '"role":"test-writer"', "(3) ask_deepseek", '"role":"debloater"'];
       const places = steps.map((step) => guide.indexOf(step));
       assert.ok(places.every((place, index) => place > (places[index - 1] ?? 0)), `${id}: ${places}`);
     }
@@ -1119,8 +1136,8 @@ test("a role saved for the agent that reads the guide is its own work, because t
   assert.match(own, /\(1\) audit the diff yourself in a separate pass with the auditing skill;/);
   assert.match(own, /\(3\) debloat the diff yourself in a separate pass with the debloating skill,/);
   assert.doesNotMatch(own, /The hub adds the diff/);
-  assert.match(formatPresetGuide("medium", { auditor: { agent: "claude" } }, { caller: "claude" }), / The hub adds the diff to \(3\)\. Leave /);
-  assert.match(formatPresetGuide("medium"), / The hub adds the diff to \(1\) and \(3\)\. Leave /);
+  assert.match(formatPresetGuide("medium", { auditor: { agent: "claude" } }, { caller: "claude" }), / The hub adds the diff to \(3\)\. Skip a step /);
+  assert.match(formatPresetGuide("medium"), / The hub adds the diff to \(1\) and \(3\)\. Skip a step /);
   assert.match(formatPresetGuide("medium", overrides, { caller: "codex" }), /\(1\) ask_claude \{"model":"opus","role":"auditor"/);
   assert.deepEqual(reviewSteps(resolvePreset("medium", overrides), { caller: "claude" }).map(({ step, isSelf }) => [step, isSelf]), [["audit", true], ["debloat", true]]);
   assert.deepEqual(reviewSteps(getPreset("high")), [], "a High run tracks its own steps");

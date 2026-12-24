@@ -20,6 +20,10 @@ pub(super) const ROWS: &[(&str, &str)] = &[
     ("Snap node to 20px grid while dragging", "Shift  drag"),
     ("Disable alignment snap while dragging", "Alt  drag"),
     ("Open focused node in inspector", "Enter"),
+    (
+        "Pin, highlight, update or close a node",
+        "right-click  Shift  F10",
+    ),
 ];
 
 /// Open state plus the widget that had focus before the dialog opened.

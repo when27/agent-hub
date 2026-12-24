@@ -10,16 +10,34 @@ use super::toolbar::{self, ToolbarView};
 use crate::canvas::{Canvas, CanvasAction, CanvasInput};
 use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
-use crate::state::{AppliedKind, SyncedState, summarize_processes};
+use crate::state::cards::{CanvasChoice, CardChoice, MenuId, MenuItem};
+use crate::state::{AppliedKind, SyncedState};
 use crate::theme::Palette;
 use eframe::egui;
-use hub_protocol::{CanvasSources, ProcessSource, ShowMode, StreamMessage, Theme as HubTheme};
+use hub_protocol::{ShowMode, StreamMessage, Theme as HubTheme, harness_label};
 use hub_terminal::TerminalPanel;
 use serde_json::{Value, json};
 use std::time::Duration;
 
 /// How long closing the window waits for queued requests to reach the server.
 const EXIT_FLUSH_LIMIT: Duration = Duration::from_secs(5);
+/// How long a note stays before it goes away by itself, like `NOTE_MS` in `page/app.js`.
+const NOTE_MS: f64 = 12_000.0;
+const CLOSED_NOTE: &str = "Card closed. Right-click the empty canvas to bring it back.";
+
+struct ActionNote {
+    text: String,
+    hide_at_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct ProgramMenu {
+    id: String,
+    pos: egui::Pos2,
+    needs_focus: bool,
+    generation: u64,
+    window_size: egui::Vec2,
+}
 
 #[derive(Default)]
 struct PageData {
@@ -104,8 +122,10 @@ pub struct ShellApp {
     data: PageData,
     sidebar_folding: logic::SidebarFolding,
     pending_center_on: Option<String>,
-    pending_focus_processes: bool,
+    program_menu: Option<ProgramMenu>,
+    program_menu_generation: u64,
     status_message: Option<String>,
+    note: Option<ActionNote>,
     active_chat: Option<String>,
     title_running: usize,
     last_normal_bounds: Option<WindowBounds>,
@@ -152,8 +172,10 @@ impl ShellApp {
             data: PageData::default(),
             sidebar_folding: logic::SidebarFolding::default(),
             pending_center_on: None,
-            pending_focus_processes: false,
+            program_menu: None,
+            program_menu_generation: 0,
             status_message: None,
+            note: None,
             active_chat: None,
             title_running: 0,
             last_normal_bounds: None,
@@ -210,10 +232,8 @@ impl ShellApp {
                     AppliedKind::Synced => {
                         let visible = self.state.visible();
                         let server_show = visible.settings.show;
-                        let server_sources = visible.settings.canvas_sources;
                         let server_rev = visible.settings_rev;
-                        self.settings
-                            .on_synced(server_show, server_sources, server_rev);
+                        self.settings.on_synced(server_show, server_rev);
                         if self.data.models.is_none() {
                             self.request(Request::Models(false));
                         }
@@ -269,6 +289,15 @@ impl ShellApp {
         }
     }
 
+    /// A line at the bottom of the window about something the user just did. It goes away by itself
+    /// unless `stays` is set.
+    fn show_note(&mut self, text: impl Into<String>, stays: bool, now_ms: f64) {
+        self.note = Some(ActionNote {
+            text: text.into(),
+            hide_at_ms: (!stays).then_some(now_ms + NOTE_MS),
+        });
+    }
+
     fn clear_page_save_error(&mut self) {
         match self.page {
             View::Settings => self.data.error = None,
@@ -296,9 +325,6 @@ impl ShellApp {
         let settings = &self.state.visible().settings;
         if let Ok(value) = serde_json::to_value(settings.show) {
             self.settings.reconcile("show", value, rev);
-        }
-        if let Ok(value) = serde_json::to_value(settings.canvas_sources) {
-            self.settings.reconcile("canvasSources", value, rev);
         }
     }
 
@@ -329,17 +355,6 @@ impl ShellApp {
         });
     }
 
-    pub(super) fn shown_canvas_sources(&self) -> CanvasSources {
-        self.settings
-            .canvas_sources(self.state.visible().settings.canvas_sources)
-    }
-
-    pub(super) fn choose_canvas_sources(&mut self, sources: CanvasSources) {
-        if sources != self.shown_canvas_sources() {
-            self.choose_setting("canvasSources", serde_json::to_value(sources));
-        }
-    }
-
     fn save_patch(&mut self, patch: Value) {
         if let Some(show) = patch.get("show").and_then(Value::as_str) {
             self.choose_show(match show {
@@ -358,6 +373,9 @@ impl ShellApp {
     }
 
     fn navigate(&mut self, page: View) {
+        if page != View::Canvas {
+            self.canvas.close_menu(false);
+        }
         self.page = page;
         match page {
             View::Presets => {
@@ -386,6 +404,10 @@ impl ShellApp {
     }
 
     fn send_request(&mut self, request: Request) {
+        if matches!(request, Request::ClientUpdate(_)) {
+            self.client.send(ClientCommand::Request(request));
+            return;
+        }
         let data = &mut self.data;
         match request {
             Request::Models(force) => {
@@ -443,6 +465,25 @@ impl ShellApp {
     }
 
     fn response(&mut self, request: Request, result: Result<Value, String>, now_ms: f64) {
+        if let Request::ClientUpdate(_) = request {
+            let text = match result {
+                Ok(value) => value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| {
+                        value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                    })
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "Harness Hub answered HTTP 200.".to_owned()),
+                Err(message) => message,
+            };
+            self.show_note(text, false, now_ms);
+            return;
+        }
         let busy_kind = busy_kind(request);
         let owns_busy = busy_kind.is_some_and(|kind| self.data.busy == Some(kind));
         let data = &mut self.data;
@@ -499,7 +540,7 @@ impl ShellApp {
                         data.busy = Some("restart");
                     }
                 }
-                Request::Manager => {}
+                Request::Manager | Request::ClientUpdate(_) => {}
             },
             Err(message) => {
                 if matches!(request, Request::Models(_)) {
@@ -538,6 +579,168 @@ impl ShellApp {
     #[cfg(test)]
     pub(super) fn status_message(&self) -> Option<&str> {
         self.status_message.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_note(&self) -> Option<&str> {
+        self.note.as_ref().map(|note| note.text.as_str())
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_marks(&self) -> &crate::state::cards::CardMarks {
+        self.view.marks()
+    }
+
+    fn apply_card_choice(
+        &mut self,
+        node_id: &str,
+        choice: CardChoice,
+        ctx: &egui::Context,
+        now_ms: f64,
+    ) {
+        match choice {
+            CardChoice::Open => self.view.select(node_id),
+            CardChoice::Collapse => self.view.toggle_collapse(node_id),
+            CardChoice::Pin => {
+                if self.view.toggle_pin(node_id) {
+                    self.canvas.hold_node(node_id);
+                }
+            }
+            CardChoice::ResetPosition => self.canvas.reset_position(node_id),
+            CardChoice::Highlight(color) => self.view.set_highlight(node_id, color),
+            CardChoice::CopySummary => {
+                let markdown = inspector::node_markdown(self.state.visible(), node_id, now_ms);
+                ctx.copy_text(markdown);
+                self.show_note("Copied.", false, now_ms);
+            }
+            CardChoice::CopyText(value) => {
+                ctx.copy_text(value);
+                self.show_note("Copied.", false, now_ms);
+            }
+            CardChoice::Update(app) => {
+                self.show_note(format!("Updating {}…", harness_label(app)), true, now_ms);
+                self.request(Request::ClientUpdate(app));
+            }
+            CardChoice::Close => {
+                self.view.close_card(node_id);
+                self.show_note(CLOSED_NOTE, false, now_ms);
+            }
+        }
+    }
+
+    fn apply_canvas_choice(&mut self, choice: CanvasChoice) {
+        match choice {
+            CanvasChoice::Reopen => {
+                self.view.reopen_closed();
+                self.hide_closed_note();
+            }
+            CanvasChoice::Arrange => self.canvas.auto_arrange(&self.view.marks().pinned),
+            CanvasChoice::Fit => self.canvas.fit(),
+            CanvasChoice::Clear => self
+                .client
+                .send(ClientCommand::ClearFinished(self.view.pinned_call_ids())),
+        }
+    }
+
+    /// Open the sidebar row's program in the Inspector on the Canvas view.
+    fn open_program(&mut self, id: &str) {
+        self.navigate(View::Canvas);
+        self.view.select(id);
+    }
+
+    fn close_program_menu(&mut self, ctx: &egui::Context, return_focus: bool) {
+        if let Some(menu) = self.program_menu.take()
+            && return_focus
+        {
+            ctx.memory_mut(|memory| {
+                memory.request_focus(sidebar::program_row_id(&menu.id));
+            });
+        }
+    }
+
+    fn apply_program_choice(
+        &mut self,
+        program_id: &str,
+        item: MenuItem,
+        ctx: &egui::Context,
+        now_ms: f64,
+    ) {
+        match item.id {
+            MenuId::Open => self.open_program(program_id),
+            MenuId::CopyText => {
+                ctx.copy_text(item.value.unwrap_or_default());
+                self.show_note("Copied.", false, now_ms);
+            }
+            MenuId::Update => {
+                if let Some(harness) = item
+                    .value
+                    .as_deref()
+                    .and_then(crate::state::cards::known_harness)
+                {
+                    self.show_note(
+                        format!("Updating {}…", harness_label(harness)),
+                        true,
+                        now_ms,
+                    );
+                    self.request(Request::ClientUpdate(harness));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn show_program_menu(&mut self, ui: &egui::Ui, palette: &Palette, now_ms: f64) {
+        let Some(menu) = self.program_menu.clone() else {
+            return;
+        };
+        let has_moved = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel { .. } | egui::Event::WindowFocused(false)
+                )
+            })
+        }) || ui.ctx().content_rect().size() != menu.window_size;
+        if has_moved {
+            // Its row is somewhere else now, or the user went to another window.
+            self.program_menu = None;
+            return;
+        }
+        let Some(program) = self
+            .view
+            .programs()
+            .iter()
+            .find(|program| program.id == menu.id)
+        else {
+            self.program_menu = None;
+            return;
+        };
+        let groups = crate::state::cards::program_menu(program);
+        let label = format!("{} menu", program.name);
+        let popup = crate::canvas::menu_popup::MenuPopup {
+            id: egui::Id::unique(("program-menu", menu.generation)),
+            pos: menu.pos,
+            width: 220.0,
+            label,
+            groups: &groups,
+            needs_focus: menu.needs_focus,
+        };
+        match crate::canvas::menu_popup::show(ui, palette, &popup) {
+            crate::canvas::menu_popup::MenuOutcome::Open => {
+                if let Some(open) = &mut self.program_menu {
+                    open.needs_focus = false;
+                }
+            }
+            crate::canvas::menu_popup::MenuOutcome::Closed => {
+                self.close_program_menu(ui.ctx(), false);
+                ui.ctx().request_repaint();
+            }
+            crate::canvas::menu_popup::MenuOutcome::Picked(item) => {
+                self.close_program_menu(ui.ctx(), true);
+                self.apply_program_choice(&menu.id, item, ui.ctx(), now_ms);
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     fn draw_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
@@ -638,6 +841,60 @@ impl ShellApp {
             });
     }
 
+    /// The card is back, so its note would be wrong.
+    fn hide_closed_note(&mut self) {
+        self.note.take_if(|note| note.text == CLOSED_NOTE);
+    }
+
+    fn hide_old_note(&mut self, now_ms: f64) {
+        self.note
+            .take_if(|note| note.hide_at_ms.is_some_and(|hide_at| now_ms >= hide_at));
+    }
+
+    /// The small toast at the bottom of the window, like `.action-note` in the page.
+    fn draw_note(&mut self, ctx: &egui::Context, palette: &Palette, now_ms: f64) {
+        self.hide_old_note(now_ms);
+        let Some(note) = &self.note else {
+            return;
+        };
+        let max_width = (ctx.content_rect().width() - 32.0).clamp(120.0, 560.0);
+        egui::Area::new(egui::Id::unique("action-note"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border_strong))
+                    .corner_radius(egui::CornerRadius::same(style::RADIUS))
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 20,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(56),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(max_width);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&note.text).size(12.5).color(palette.fg),
+                            )
+                            .wrap()
+                            .selectable(false),
+                        );
+                    });
+            });
+        if let Some(hide_at) = note.hide_at_ms {
+            let remaining = hide_at - now_ms;
+            if remaining.is_finite() && remaining > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(
+                    (remaining / 1000.0).min(3600.0),
+                ));
+            }
+        }
+    }
+
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let setting = self.state.visible().settings.theme;
         if self.applied_preference != Some(setting) {
@@ -692,6 +949,26 @@ impl ShellApp {
             return;
         }
         let terminal_focused = self.terminal_has_focus();
+        let has_canvas_menu =
+            !terminal_focused && self.page == View::Canvas && self.canvas.menu_open();
+        if self.program_menu.is_some() || has_canvas_menu {
+            let leaves = ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    || input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                    || input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
+            });
+            if leaves {
+                if self.program_menu.is_some() {
+                    self.close_program_menu(ctx, true);
+                } else {
+                    self.canvas.close_menu(true);
+                }
+                // Tab has already told egui to move on from the menu item.
+                ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                ctx.request_repaint();
+            }
+            return;
+        }
         let actions = read_keys_for(ctx, terminal_focused);
         if terminal_focused {
             if actions.terminal {
@@ -738,7 +1015,7 @@ impl ShellApp {
             self.canvas.fit();
         }
         if actions.arrange {
-            self.canvas.auto_arrange();
+            self.canvas.auto_arrange(&self.view.marks().pinned);
         }
         if actions.zoom_in {
             self.canvas.zoom_by(toolbar::ZOOM_STEP);
@@ -776,6 +1053,7 @@ impl ShellApp {
         while let Ok(event) = self.client.events.try_recv() {
             self.handle_event(event, wall_ms);
         }
+        self.hide_old_note(wall_ms);
 
         if std::mem::take(&mut self.focus_requested) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -826,7 +1104,10 @@ impl ShellApp {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let terminal_focused = self.terminal_has_focus();
         self.canvas.set_keys_suppressed(
-            self.shortcuts.is_open() || terminal_focused || self.terminal_confirm.is_some(),
+            self.shortcuts.is_open()
+                || terminal_focused
+                || self.terminal_confirm.is_some()
+                || self.program_menu.is_some(),
         );
         if self.sidebar_folding.observe(ui.max_rect().width()) && self.sidebar == Mode::Expanded {
             self.sidebar = Mode::Icons;
@@ -839,11 +1120,8 @@ impl ShellApp {
 
         let now_ms = logic::now_unix_ms();
         let show = self.shown_mode();
-        let sources = self.shown_canvas_sources();
-        self.view
-            .start_frame_with_sources(self.state.visible(), show, sources, now_ms);
+        self.view.start_frame(self.state.visible(), show, now_ms);
         let pending_center_on = self.pending_center_on.take();
-        let pending_focus_processes = std::mem::take(&mut self.pending_focus_processes);
 
         let mut sidebar_action = SidebarAction::default();
         if self.sidebar != Mode::Hidden {
@@ -874,11 +1152,12 @@ impl ShellApp {
                             mode: self.sidebar,
                             view: self.page,
                             open: visible.open_harnesses.as_deref(),
-                            processes: &visible.processes,
+                            programs: self.view.programs(),
                             processes_state: visible.processes_state,
                             update: visible.update.as_ref(),
                             busy: self.data.busy,
                             active_chat: self.active_chat.as_deref(),
+                            active_program: self.view.selected(),
                         },
                     );
                 });
@@ -908,6 +1187,7 @@ impl ShellApp {
             self.sidebar = self.sidebar.next();
         }
         if let Some(view) = sidebar_action.view {
+            self.program_menu = None;
             self.navigate(view);
         }
         if sidebar_action.update {
@@ -917,37 +1197,42 @@ impl ShellApp {
             self.request(Request::Manager);
         }
         if let Some(key) = sidebar_action.center_on {
+            self.program_menu = None;
+            let reopened = self.view.reopen_session(&key);
+            if reopened {
+                self.hide_closed_note();
+            }
             self.navigate(View::Canvas);
             self.active_chat = Some(key.clone());
-            let current = self.shown_canvas_sources();
-            if current.contains(ProcessSource::Mcp) {
+            if !reopened {
                 self.canvas.center_on_tree(&key);
             } else {
-                self.choose_canvas_sources(current.next(Some(ProcessSource::Mcp), true));
+                // The card is on the canvas from the next frame on.
                 self.pending_center_on = Some(key);
+                ui.ctx().request_repaint();
             }
         }
-        if sidebar_action.focus_processes {
-            self.navigate(View::Canvas);
-            let current = self.shown_canvas_sources();
-            let hides_all_processes = {
-                let processes = &self.state.visible().processes;
-                !processes.is_empty()
-                    && !processes
-                        .iter()
-                        .any(|process| current.contains(process.source))
-            };
-            if hides_all_processes {
-                self.choose_canvas_sources(CanvasSources::ALL);
-                self.pending_focus_processes = true;
-            } else if !self.canvas.focus_process_lane() {
-                self.canvas.fit();
-            }
+        if let Some(id) = sidebar_action.open_program {
+            self.program_menu = None;
+            self.open_program(&id);
+            ui.ctx().request_repaint();
+        }
+        if let Some((id, pos)) = sidebar_action.program_menu {
+            self.canvas.close_menu(false);
+            self.program_menu_generation = self.program_menu_generation.wrapping_add(1);
+            self.program_menu = Some(ProgramMenu {
+                id,
+                pos,
+                needs_focus: true,
+                generation: self.program_menu_generation,
+                window_size: ui.ctx().content_rect().size(),
+            });
             ui.ctx().request_repaint();
         }
         if let Some(preset) = toolbar_action.preset {
             self.save_patch(json!({"preset":preset}));
         }
+        self.show_program_menu(ui, palette, now_ms);
         if self.page != View::Canvas {
             if self.page == View::Terminal {
                 egui::CentralPanel::default()
@@ -965,19 +1250,14 @@ impl ShellApp {
         let mut inspector_action = InspectorAction::default();
         let selected = self.view.selected().map(str::to_owned);
         if let Some(id) = selected.as_deref() {
-            // Inspector navigation, unlike the canvas, includes filtered and collapsed helpers.
+            // Inspector navigation, unlike the canvas, includes filtered, collapsed and closed helpers.
             let key = (self.view.revision(), id.to_owned());
             if self.navigation.as_ref() != Some(&key) {
-                if show == ShowMode::All && self.view.hidden_counts().is_empty() {
-                    self.inspector
-                        .set_navigation(self.state.visible(), self.view.trees(), id);
-                } else {
-                    self.inspector.set_navigation(
-                        self.state.visible(),
-                        &self.state.visible().visible_trees(ShowMode::All, now_ms),
-                        id,
-                    );
-                }
+                self.inspector.set_navigation(
+                    self.state.visible(),
+                    &self.state.visible().visible_trees(ShowMode::All, now_ms),
+                    id,
+                );
                 self.navigation = Some(key);
             }
             if let Some(call_id) = id.strip_prefix("call:") {
@@ -1022,10 +1302,6 @@ impl ShellApp {
             None => "",
         };
         self.canvas.set_status(self.view.stats, preset);
-        let process_summary = summarize_processes(
-            &self.state.visible().processes,
-            self.state.visible().processes_state,
-        );
         let canvas_actions = {
             let canvas_input = CanvasInput {
                 trees: self.view.trees(),
@@ -1034,8 +1310,7 @@ impl ShellApp {
                 palette,
                 show_minimap: self.state.visible().settings.minimap,
                 now_ms,
-                canvas_sources: sources,
-                process_summary,
+                marks: self.view.marks(),
             };
             let canvas = &mut self.canvas;
             egui::CentralPanel::default()
@@ -1064,6 +1339,9 @@ impl ShellApp {
                 needs_repaint = true;
             }
             if inspector_action.reset_position {
+                if self.view.marks().pinned.contains(id) {
+                    self.view.toggle_pin(id);
+                }
                 self.canvas.reset_position(id);
                 needs_repaint = true;
             }
@@ -1073,12 +1351,10 @@ impl ShellApp {
                 CanvasAction::Select(id) => self.view.select(id),
                 CanvasAction::ToggleCollapse(id) => self.view.toggle_collapse(&id),
                 CanvasAction::ClearSelection => self.view.clear_selection(),
-                CanvasAction::SetCanvasSources(next) => {
-                    if next != self.shown_canvas_sources() {
-                        self.choose_canvas_sources(next);
-                        self.canvas.fit_after_change();
-                    }
+                CanvasAction::CardMenu { node_id, choice } => {
+                    self.apply_card_choice(&node_id, choice, ui.ctx(), now_ms);
                 }
+                CanvasAction::CanvasMenu(choice) => self.apply_canvas_choice(choice),
             }
             needs_repaint = true;
         }
@@ -1089,10 +1365,11 @@ impl ShellApp {
             needs_repaint = true;
         }
         if toolbar_action.clear_finished {
-            self.client.send(ClientCommand::ClearFinished);
+            self.client
+                .send(ClientCommand::ClearFinished(self.view.pinned_call_ids()));
         }
         if toolbar_action.auto_arrange {
-            self.canvas.auto_arrange();
+            self.canvas.auto_arrange(&self.view.marks().pinned);
             needs_repaint = true;
         }
         if toolbar_action.fit {
@@ -1123,11 +1400,8 @@ impl ShellApp {
             self.canvas.center_on_tree(&key);
             needs_repaint = true;
         }
-        if pending_focus_processes {
-            if !self.canvas.focus_process_lane() {
-                self.canvas.fit();
-            }
-            needs_repaint = true;
+        if self.canvas.menu_open() && self.program_menu.is_some() {
+            self.program_menu = None;
         }
         if needs_repaint {
             ui.ctx().request_repaint();
@@ -1384,6 +1658,7 @@ impl eframe::App for ShellApp {
         }
         let palette = style::palette_for(self.resolved_theme);
         self.show_terminal_confirm(ui.ctx(), palette);
+        self.draw_note(ui.ctx(), palette, logic::now_unix_ms());
     }
 
     fn on_exit(&mut self) {
@@ -1409,6 +1684,7 @@ impl ShellApp {
         }
         let palette = style::palette_for(self.resolved_theme);
         self.show_terminal_confirm(ui.ctx(), palette);
+        self.draw_note(ui.ctx(), palette, logic::now_unix_ms());
     }
 
     pub(super) fn test_select(&mut self, id: &str) {
@@ -1443,16 +1719,16 @@ impl ShellApp {
         self.terminal_confirm.is_some()
     }
 
-    pub(super) fn test_canvas_following(&self) -> bool {
-        self.canvas.is_following()
-    }
-
     pub(super) fn test_settings(&self) -> &hub_protocol::HubSettings {
         &self.state.visible().settings
     }
 
     pub(super) fn test_shortcuts_open(&self) -> bool {
         self.shortcuts.is_open()
+    }
+
+    pub(super) fn test_program_menu_open(&self) -> bool {
+        self.program_menu.is_some()
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use hub_protocol::{
-    CanvasSources, ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, ShowMode,
-    StreamMessage, Theme,
+    ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord, SessionStatus,
+    ShowMode, StreamMessage, Theme,
 };
 use serde_json::{Value, json};
 use std::cmp::Ordering;
@@ -78,8 +78,11 @@ fn snapshot(state: &HubState, now: f64) -> Value {
         .map(|tree| {
             let node = |node: &Node| {
                 json!({
-                    "id": &node.id, "doing": &node.doing, "program": &node.program,
-                    "links": &node.links, "linkText": &node.link_text,
+                    "id": &node.id,
+                    "title": &node.title,
+                    "doing": &node.doing,
+                    "ownFolder": &node.own_folder,
+                    "runsIn": &node.runs_in,
                 })
             };
             json!({ "key": &tree.key, "nodes": tree.nodes.iter().map(node).collect::<Vec<_>>() })
@@ -96,6 +99,8 @@ fn snapshot(state: &HubState, now: f64) -> Value {
             })
         })
         .collect();
+    let other = state.other_programs();
+    let other_message = other_programs_message(state.processes_state, other.len());
     json!({
         "settings": &state.settings,
         "update": &state.update,
@@ -110,6 +115,8 @@ fn snapshot(state: &HubState, now: f64) -> Value {
             "all": &all_trees,
         },
         "canvas": canvas,
+        "otherPrograms": &other,
+        "otherProgramsMessage": other_message,
         "chats": state.chats(now),
         "stats": state.stats(&all_trees),
         "items": items,
@@ -247,6 +254,36 @@ fn fixture_elapsed_matches_javascript() {
             format_elapsed(start, end, now),
             expected,
             "elapsed case {index}"
+        );
+    }
+}
+
+#[test]
+fn fixture_chat_titles_match_javascript() {
+    let fixture: Value = serde_json::from_str(MODEL_FIXTURE).expect("model fixture JSON");
+    let cases = fixture["chatTitles"].as_array().expect("chatTitles array");
+    assert!(!cases.is_empty());
+    for (index, case) in cases.iter().enumerate() {
+        let session = SessionRecord {
+            key: "claude:s1".to_owned(),
+            harness: case["harness"].as_str().expect("harness").to_owned(),
+            title: String::new(),
+            model: None,
+            effort: None,
+            folder: case["folder"].as_str().expect("folder").to_owned(),
+            status: SessionStatus::Idle,
+            turn: 0.0,
+            turn_at: None,
+            prompt: case["prompt"].as_str().map(str::to_owned),
+            started_at: 0.0,
+            updated_at: 0.0,
+            implicit: false,
+            review: None,
+        };
+        assert_eq!(
+            chat_title(&session),
+            case["expected"].as_str().expect("expected title"),
+            "chatTitles case {index}"
         );
     }
 }
@@ -1525,6 +1562,7 @@ fn test_node(id: &str, parent_id: Option<&str>) -> Node {
         access: String::new(),
         folder: String::new(),
         folder_full: String::new(),
+        own_folder: String::new(),
         doing: String::new(),
         prompt: String::new(),
         steps: 0.0,
@@ -1536,19 +1574,9 @@ fn test_node(id: &str, parent_id: Option<&str>) -> Node {
         status_text: "working".to_string(),
         running: true,
         order: 0.0,
-        process_id: None,
-        provenance: String::new(),
-        source: None,
+        runs_in: None,
         harness: String::new(),
-        process_name: String::new(),
-        description: String::new(),
-        pid: None,
-        last_seen_at: None,
-        refreshing: false,
-        program: String::new(),
-        links: vec![],
-        link_text: String::new(),
-        process: None,
+        app_title: String::new(),
     }
 }
 
@@ -1557,11 +1585,6 @@ fn test_tree(nodes: Vec<Node>) -> Tree {
         key: "claude:s1".to_string(),
         root_id: Some("root".to_string()),
         nodes,
-        lane: None,
-        state: None,
-        refreshing: false,
-        filtered: false,
-        message: String::new(),
     }
 }
 
@@ -1741,8 +1764,8 @@ fn processes_state_starts_loading_handles_reconnect_and_hello() {
     assert!(state.processes.is_empty());
     assert_eq!(state.processes_state, ProcessState::Loading);
     assert_eq!(
-        processes_state_message(state.processes_state, 0),
-        "Looking for AI processes…"
+        other_programs_message(state.processes_state, 0),
+        "Looking for AI programs…"
     );
 
     let loading = message(
@@ -1762,8 +1785,8 @@ fn processes_state_starts_loading_handles_reconnect_and_hello() {
     assert_eq!(state.processes.len(), 1);
     assert_eq!(state.processes[0].pid, None);
     assert_eq!(
-        processes_state_message(state.processes_state, state.processes.len()),
-        ""
+        other_programs_message(state.processes_state, state.other_programs().len()),
+        "Looking for AI programs…"
     );
 
     let ready = message(
@@ -1814,8 +1837,8 @@ fn processes_state_starts_loading_handles_reconnect_and_hello() {
     assert_eq!(state.processes_state, ProcessState::Empty);
     assert!(state.processes.is_empty());
     assert_eq!(
-        processes_state_message(ProcessState::Empty, 0),
-        "No AI processes detected."
+        other_programs_message(ProcessState::Empty, 0),
+        "No other AI programs open."
     );
     let empty_again = message(
         json!({"type": "processes", "state": "empty", "processes": []}),
@@ -1834,8 +1857,8 @@ fn processes_state_starts_loading_handles_reconnect_and_hello() {
     assert_eq!(state.processes_state, ProcessState::Unavailable);
     assert!(state.processes.is_empty());
     assert_eq!(
-        processes_state_message(ProcessState::Unavailable, 0),
-        "AI process detection is unavailable right now."
+        other_programs_message(ProcessState::Unavailable, 0),
+        "AI programs can't be detected right now."
     );
 
     // A ready snapshot whose entries were all malformed becomes the empty state.
@@ -1985,15 +2008,23 @@ fn process_labels_descriptions_and_fallbacks_match_javascript() {
     );
 
     assert_eq!(
-        processes_state_message(ProcessState::Loading, 0),
-        "Looking for AI processes…"
+        other_programs_message(ProcessState::Loading, 0),
+        "Looking for AI programs…"
     );
-    assert_eq!(processes_state_message(ProcessState::Loading, 2), "");
+    assert_eq!(other_programs_message(ProcessState::Loading, 2), "");
     assert_eq!(
-        processes_state_message(ProcessState::Ready, 0),
-        "No AI processes detected."
+        other_programs_message(ProcessState::Ready, 0),
+        "No other AI programs open."
     );
-    assert_eq!(processes_state_message(ProcessState::Ready, 2), "");
+    assert_eq!(other_programs_message(ProcessState::Ready, 2), "");
+    assert_eq!(
+        other_programs_message(ProcessState::Unavailable, 0),
+        "AI programs can't be detected right now."
+    );
+    assert_eq!(
+        other_programs_message(ProcessState::Empty, 0),
+        "No other AI programs open."
+    );
 }
 
 fn processes_message(state: &str, records: Value) -> StreamMessage {
@@ -2003,8 +2034,698 @@ fn processes_message(state: &str, records: Value) -> StreamMessage {
     )
 }
 
+fn closed_session_message(key: &str) -> StreamMessage {
+    message(
+        json!({
+            "type": "session",
+            "session": {
+                "key": key,
+                "harness": key.split(':').next().unwrap_or("claude"),
+                "title": "",
+                "folder": "C:\\work\\repo\\agent-hub",
+                "status": "closed",
+                "turn": 1,
+                "turnAt": 5000,
+                "prompt": "Do it",
+                "startedAt": 1000,
+                "updatedAt": 9000,
+            },
+        }),
+        NOW,
+    )
+}
+
+fn find_node<'a>(trees: &'a [Tree], id: &str) -> &'a Node {
+    trees
+        .iter()
+        .flat_map(|tree| tree.nodes.iter())
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("missing canvas node {id}"))
+}
+
+fn other_program_ids(state: &HubState) -> Vec<String> {
+    state
+        .other_programs()
+        .into_iter()
+        .map(|row| row.id)
+        .collect()
+}
+
 #[test]
-fn process_lane_projects_flat_sorted_read_only_nodes_without_changing_sessions() {
+fn process_records_leave_session_trees_unchanged() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(session_message("claude:s1"), NOW);
+    add_call(
+        &mut state,
+        "c1",
+        json!({"caller": "claude", "session": "claude:s1", "title": "Helper", "started": 2000}),
+    );
+    let before_visible = state.visible_trees(ShowMode::All, NOW);
+    let before_canvas = state.canvas_trees(ShowMode::All, NOW);
+    let before_stats = state.stats(&before_visible);
+    state.apply(
+        processes_message(
+            "ready",
+            json!([
+                {"id": "mcp:1", "pid": 1, "harness": "claude", "name": "Claude Code",
+                 "source": "mcp", "status": "working", "description": "MCP work"},
+                {"id": "foreign:2", "pid": 2, "harness": "codex", "name": "codex",
+                 "source": "foreign", "status": "idle", "description": "External"},
+                {"id": "unknown:3", "pid": 3, "harness": "other",
+                 "source": "hacked", "status": "unknown", "description": ""}
+            ]),
+        ),
+        NOW,
+    );
+    let visible = state.visible_trees(ShowMode::All, NOW);
+    assert_eq!(visible, before_visible);
+    assert_eq!(state.canvas_trees(ShowMode::All, NOW), before_canvas);
+    assert_eq!(state.stats(&visible), before_stats);
+}
+
+#[test]
+fn a_program_shows_on_one_chat_and_counts_the_other_open_chats() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    for key in ["claude:s1", "claude:s2", "claude:s3"] {
+        state.apply(session_message(key), NOW);
+    }
+    state.apply(
+        processes_message(
+            "ready",
+            json!([{
+                "id": "p1", "pid": 7, "harness": "claude", "name": "claude",
+                "source": "mcp", "status": "working", "description": "Building",
+                "chats": ["claude:s1"],
+            }]),
+        ),
+        NOW,
+    );
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    let one = find_node(&trees, "session:claude:s1")
+        .runs_in
+        .clone()
+        .expect("runs in");
+    assert_eq!(one.text, "Claude Code · 7");
+    assert_eq!(one.hint, "MCP native · PID 7");
+    assert_eq!(one.shared, "");
+    assert_eq!(one.source, Some(ProcessSource::Mcp));
+    assert_eq!(one.pid, Some(7));
+    assert!(state.other_programs().is_empty());
+
+    state.apply(
+        processes_message(
+            "ready",
+            json!([{
+                "id": "p1", "pid": 7, "harness": "claude", "name": "claude",
+                "source": "mcp", "status": "working", "description": "Building",
+                "chats": ["claude:s1", "claude:s2", "claude:s3"],
+            }]),
+        ),
+        NOW,
+    );
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    for key in ["claude:s1", "claude:s2", "claude:s3"] {
+        let node = find_node(&trees, &format!("session:{key}"));
+        let runs_in = node.runs_in.as_ref().expect("runs in");
+        assert_eq!(runs_in.text, "Claude Code · 7", "{key}");
+        assert_eq!(runs_in.shared, "+2 chats", "{key}");
+        assert_eq!(runs_in.source, Some(ProcessSource::Mcp), "{key}");
+    }
+
+    state.apply(closed_session_message("claude:s3"), NOW);
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    for key in ["claude:s1", "claude:s2"] {
+        let runs_in = find_node(&trees, &format!("session:{key}"))
+            .runs_in
+            .clone()
+            .expect("runs in");
+        assert_eq!(runs_in.shared, "+1 chat", "{key}");
+    }
+    let closed = find_node(&trees, "session:claude:s3");
+    assert_eq!(closed.status, NodeStatus::Closed);
+    assert_eq!(closed.doing, "Chat closed · app still open");
+    let closed_runs_in = closed.runs_in.as_ref().expect("closed runs in");
+    assert_eq!(closed_runs_in.text, "Claude Code");
+    assert_eq!(closed_runs_in.hint, "");
+    assert_eq!(closed_runs_in.shared, "");
+    assert_eq!(closed_runs_in.source, None);
+    assert_eq!(closed_runs_in.pid, None);
+    assert!(state.other_programs().is_empty());
+}
+
+#[test]
+fn a_running_helper_shows_its_program_until_it_ends_and_processes_report_again() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(session_message("claude:s1"), NOW);
+    add_call(
+        &mut state,
+        "h1",
+        json!({"caller": "claude", "session": "claude:s1", "started": 100}),
+    );
+    state.apply(
+        processes_message(
+            "ready",
+            json!([{
+                "id": "p1", "pid": 7, "harness": "codex", "name": "codex",
+                "source": "foreign", "status": "working", "description": "",
+                "calls": ["h1"],
+            }]),
+        ),
+        NOW,
+    );
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    let runs_in = find_node(&trees, "call:h1")
+        .runs_in
+        .as_ref()
+        .expect("running helper program");
+    assert_eq!(runs_in.text, "OpenAI Codex · 7");
+    assert_eq!(runs_in.hint, "Foreign AI · PID 7");
+    assert_eq!(runs_in.source, Some(ProcessSource::Foreign));
+    assert_eq!(runs_in.pid, Some(7));
+    assert!(state.other_programs().is_empty());
+
+    state.apply(
+        change_message("h1", json!({"end": {"status": "done", "at": 200}})),
+        NOW,
+    );
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    assert!(find_node(&trees, "call:h1").runs_in.is_none());
+    assert!(
+        state.other_programs().is_empty(),
+        "the ended helper still links its process until the server reports again"
+    );
+
+    state.apply(
+        processes_message(
+            "ready",
+            json!([{
+                "id": "p1", "pid": 7, "harness": "codex", "name": "codex",
+                "source": "foreign", "status": "idle", "description": "",
+            }]),
+        ),
+        NOW,
+    );
+    let rows = state.other_programs();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "process:p1");
+    assert_eq!(rows[0].name, "OpenAI Codex");
+    assert_eq!(rows[0].pid, Some(7));
+    assert_eq!(rows[0].source, ProcessSource::Foreign);
+    assert_eq!(rows[0].note, "");
+    assert_eq!(
+        rows[0].hint,
+        "Foreign AI · PID 7 · Running externally · activity unavailable"
+    );
+}
+
+#[test]
+fn an_app_with_only_closed_chats_stays_in_other_programs_and_says_the_app_is_open() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(closed_session_message("claude:s1"), NOW);
+    state.apply(
+        processes_message(
+            "ready",
+            json!([{
+                "id": "p1", "pid": 7, "harness": "claude", "name": "claude",
+                "source": "mcp", "status": "idle", "description": "",
+                "chats": ["claude:s1"],
+            }]),
+        ),
+        NOW,
+    );
+    let rows = state.other_programs();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].note, "Open, no active chat");
+    assert_eq!(
+        rows[0].hint,
+        "MCP native · PID 7 · Connected through MCP · activity unavailable"
+    );
+    assert_eq!(
+        other_programs_message(state.processes_state, rows.len()),
+        ""
+    );
+
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    let chat = find_node(&trees, "session:claude:s1");
+    assert_eq!(chat.status, NodeStatus::Closed);
+    assert_eq!(chat.doing, "Chat closed · app still open");
+    let runs_in = chat.runs_in.as_ref().expect("closed chat runs in");
+    assert_eq!(runs_in.source, None);
+    assert_eq!(runs_in.pid, None);
+    assert_eq!(runs_in.text, "Claude Code");
+    assert_eq!(runs_in.hint, "");
+}
+
+#[test]
+fn other_programs_are_sorted_by_source_name_pid_and_id() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(
+        processes_message(
+            "ready",
+            json!([
+                {"id": "u1", "pid": 3, "harness": "other", "name": "Beta", "source": "hacked", "status": "unknown"},
+                {"id": "f2", "pid": 20, "harness": "codex", "name": "codex", "source": "foreign", "status": "idle"},
+                {"id": "f1", "pid": 5, "harness": "codex", "name": "codex", "source": "foreign", "status": "idle"},
+                {"id": "m3", "pid": null, "harness": "codex", "name": "codex", "source": "mcp", "status": "idle"},
+                {"id": "m2", "pid": null, "harness": "codex", "name": "codex", "source": "mcp", "status": "idle"},
+                {"id": "m1", "pid": 7, "harness": "claude", "name": "claude", "source": "mcp", "status": "idle"},
+            ]),
+        ),
+        NOW,
+    );
+    assert_strings(
+        other_program_ids(&state),
+        &[
+            "process:m1",
+            "process:m2",
+            "process:m3",
+            "process:f1",
+            "process:f2",
+            "process:u1",
+        ],
+    );
+}
+
+#[test]
+fn loading_hides_mcp_rows_but_keeps_foreign_and_unknown_programs() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    let records = json!([
+        {"id": "mcp:1", "pid": 1, "harness": "claude", "name": "Claude Code", "source": "mcp", "status": "working"},
+        {"id": "foreign:2", "pid": 2, "harness": "codex", "name": "codex", "source": "foreign", "status": "idle"},
+        {"id": "unknown:3", "pid": 3, "harness": "other", "name": "Other", "source": "unknown", "status": "unknown"},
+    ]);
+    state.apply(processes_message("loading", records.clone()), NOW);
+    assert_strings(
+        other_program_ids(&state),
+        &["process:foreign:2", "process:unknown:3"],
+    );
+    assert_eq!(other_programs_message(state.processes_state, 2), "");
+
+    let mut only_mcp = HubState::default();
+    only_mcp.apply(hello(json!({})), NOW);
+    only_mcp.apply(
+        processes_message(
+            "loading",
+            json!([{
+                "id": "mcp:1", "pid": 1, "harness": "claude", "name": "Claude Code",
+                "source": "mcp", "status": "working",
+            }]),
+        ),
+        NOW,
+    );
+    assert!(only_mcp.other_programs().is_empty());
+    assert_eq!(
+        other_programs_message(only_mcp.processes_state, 0),
+        "Looking for AI programs…"
+    );
+
+    state.apply(processes_message("ready", records), NOW);
+    assert_strings(
+        other_program_ids(&state),
+        &["process:mcp:1", "process:foreign:2", "process:unknown:3"],
+    );
+}
+
+#[test]
+fn a_program_without_a_pid_shows_no_pid_on_a_card_or_row() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(session_message("claude:s1"), NOW);
+    state.apply(
+        processes_message(
+            "ready",
+            json!([
+                {"id": "session-only", "pid": null, "harness": "deepseek", "name": "DeepSeek Harness",
+                 "source": "mcp", "status": "idle", "description": "Idle", "chats": ["claude:s1"]},
+                {"id": "foreign-session", "pid": null, "harness": "codex", "name": "codex",
+                 "source": "foreign", "status": "idle", "description": ""},
+            ]),
+        ),
+        NOW,
+    );
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    let runs_in = find_node(&trees, "session:claude:s1")
+        .runs_in
+        .clone()
+        .expect("runs in");
+    assert_eq!(runs_in.text, "DeepSeek Harness");
+    assert_eq!(runs_in.hint, "MCP native · Session · no PID");
+    assert_eq!(runs_in.shared, "");
+    assert_eq!(runs_in.source, Some(ProcessSource::Mcp));
+    assert_eq!(runs_in.pid, None);
+
+    let rows = state.other_programs();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "process:foreign-session");
+    assert_eq!(rows[0].name, "OpenAI Codex");
+    assert_eq!(rows[0].pid, None);
+    assert_eq!(
+        rows[0].hint,
+        "Foreign AI · Session · no PID · Running externally · activity unavailable"
+    );
+}
+
+#[test]
+fn an_orphan_chat_known_only_from_a_helper_is_open_for_its_program() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    add_call(
+        &mut state,
+        "h1",
+        json!({"caller": "claude", "started": 100}),
+    );
+    state.apply(
+        processes_message(
+            "ready",
+            json!([{
+                "id": "p1", "pid": 5, "harness": "claude", "name": "claude",
+                "source": "mcp", "status": "working", "description": "",
+                "chats": ["orphan:claude"],
+            }]),
+        ),
+        NOW,
+    );
+    let chats = state.chats(NOW);
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].key, "orphan:claude");
+    assert!(chats[0].implicit);
+    let trees = state.canvas_trees(ShowMode::All, NOW);
+    let chat = find_node(&trees, "session:orphan:claude");
+    let runs_in = chat.runs_in.as_ref().expect("orphan chat runs in");
+    assert_eq!(runs_in.text, "Claude Code · 5");
+    assert_eq!(runs_in.source, Some(ProcessSource::Mcp));
+    assert_eq!(runs_in.pid, Some(5));
+    assert!(state.other_programs().is_empty());
+}
+
+#[test]
+fn hidden_cards_do_not_move_their_program_into_other_programs() {
+    let mut state = HubState::default();
+    state.apply(hello(json!({})), NOW);
+    state.apply(session_message("claude:s1"), NOW);
+    add_call(
+        &mut state,
+        "h",
+        json!({"caller": "claude", "session": "claude:s1", "started": 100}),
+    );
+    add_call(
+        &mut state,
+        "h_end",
+        json!({"caller": "claude", "session": "claude:s1", "started": 100}),
+    );
+    state.apply(
+        change_message("h_end", json!({"end": {"status": "done", "at": 200}})),
+        NOW,
+    );
+    state.apply(
+        processes_message(
+            "ready",
+            json!([
+                {"id": "p1", "pid": 1, "harness": "claude", "source": "mcp", "status": "working",
+                 "calls": ["h"]},
+                {"id": "p2", "pid": 2, "harness": "claude", "source": "mcp", "status": "idle",
+                 "calls": ["h_end"]},
+                {"id": "p3", "pid": 3, "harness": "claude", "source": "mcp", "status": "idle",
+                 "chats": ["claude:s1"]},
+            ]),
+        ),
+        NOW,
+    );
+    assert!(state.other_programs().is_empty());
+
+    let before = state.canvas_trees(ShowMode::All, NOW);
+    let mut marks = crate::state::cards::CardMarks::default();
+    crate::state::cards::close_card(&mut marks, find_node(&before, "session:claude:s1"));
+    let after = state.canvas_trees_with_marks(ShowMode::All, NOW, &marks);
+    assert!(
+        after
+            .iter()
+            .flat_map(|tree| &tree.nodes)
+            .all(|node| node.id != "session:claude:s1")
+    );
+    assert!(state.other_programs().is_empty());
+
+    let visible = state.visible_trees(ShowMode::All, NOW);
+    let collapsed: HashSet<String> = ["session:claude:s1".to_owned()].into_iter().collect();
+    let (folded, _) = filter_collapsed(&visible, &collapsed);
+    assert!(
+        folded
+            .iter()
+            .flat_map(|tree| &tree.nodes)
+            .all(|node| node.id != "call:h")
+    );
+    assert!(state.other_programs().is_empty());
+
+    let active = state.visible_trees(ShowMode::Active, NOW);
+    assert!(
+        active
+            .iter()
+            .flat_map(|tree| &tree.nodes)
+            .all(|node| node.id != "call:h_end")
+    );
+    assert!(state.other_programs().is_empty());
+}
+
+struct SeededRng(u64);
+
+impl SeededRng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+}
+
+#[test]
+fn every_program_is_either_listed_or_has_an_open_chat_or_known_helper() {
+    let seed: u64 = 0x5eed_2026_1224;
+    let mut rng = SeededRng(seed);
+    let mut rounds = 0usize;
+    let mut active_seen = 0usize;
+    let mut listed_seen = 0usize;
+    let mut hinted_runs_in_seen = 0usize;
+    for round in 0..300 {
+        let mut state = HubState::default();
+        state.apply(hello(json!({})), NOW);
+        state.apply(session_message("claude:open"), NOW);
+
+        let session_keys = ["claude:open", "claude:a", "codex:b", "claude:c"];
+        let session_count = 1 + rng.below(4);
+        for (index, key) in session_keys
+            .into_iter()
+            .enumerate()
+            .take(session_count)
+            .skip(1)
+        {
+            let status = match rng.below(3) {
+                0 => "working",
+                1 => "idle",
+                _ => "closed",
+            };
+            state.apply(
+                message(
+                    json!({
+                        "type": "session",
+                        "session": {
+                            "key": key,
+                            "harness": key.split(':').next().unwrap_or("claude"),
+                            "title": "",
+                            "folder": "C:\\work\\repo\\agent-hub",
+                            "status": status,
+                            "turn": 1,
+                            "turnAt": 5000,
+                            "prompt": "Do it",
+                            "startedAt": index * 1000,
+                            "updatedAt": 9000,
+                        },
+                    }),
+                    NOW,
+                ),
+                NOW,
+            );
+        }
+
+        let helper_ids = ["h1", "h2", "h3", "h4", "h5"];
+        let call_count = rng.below(5);
+        for (index, &helper_id) in helper_ids.iter().take(call_count).enumerate() {
+            let pick = rng.below(6);
+            let session = if pick < 4 {
+                Some(session_keys[pick])
+            } else if pick == 4 {
+                None
+            } else {
+                Some("gone:1")
+            };
+            let mut info = json!({
+                "caller": "claude",
+                "agent": "deepseek",
+                "started": 1000 + index as u64,
+            });
+            if let Some(key) = session {
+                info["session"] = json!(key);
+            }
+            let mut rest = json!({"info": info});
+            if rng.below(2) == 0 {
+                rest["end"] = json!({"status": "done", "at": 2000});
+            }
+            state.apply(change_message(helper_id, rest), NOW);
+        }
+        if rng.below(3) == 0 {
+            let key = ["claude:a", "codex:b", "claude:c"][rng.below(3)];
+            state.apply(
+                message(json!({"type": "session-gone", "key": key}), NOW),
+                NOW,
+            );
+        }
+
+        let sources = ["mcp", "foreign", "unknown"];
+        let harnesses = ["claude", "codex", "cursor", "unknown", "deepseek"];
+        let statuses = ["working", "idle", "unknown"];
+        let record_count = 1 + rng.below(4);
+        let mut records = Vec::with_capacity(record_count + 2);
+        records.push(json!({
+            "id": "linked", "pid": 1, "harness": "claude", "name": "claude",
+            "source": "mcp", "status": "working", "description": "",
+            "chats": ["claude:open"],
+        }));
+        records.push(json!({
+            "id": "alone", "pid": 2, "harness": "codex", "name": "codex",
+            "source": "foreign", "status": "idle", "description": "",
+        }));
+        for index in 0..record_count {
+            let mut chats: Vec<String> = session_keys
+                .iter()
+                .filter(|_| rng.below(2) == 0)
+                .map(|key| (*key).to_owned())
+                .collect();
+            if rng.below(4) == 0 {
+                chats.push("gone:1".to_owned());
+            }
+            let mut calls: Vec<String> = helper_ids
+                .iter()
+                .filter(|_| rng.below(2) == 0)
+                .map(|id| (*id).to_owned())
+                .collect();
+            if rng.below(4) == 0 {
+                calls.push("gone".to_owned());
+            }
+            let pid = if rng.below(5) == 0 {
+                None
+            } else {
+                Some(100 + index as u64)
+            };
+            let name = if rng.below(2) == 0 { "" } else { "Program" };
+            let description = if rng.below(2) == 0 { "" } else { "Busy" };
+            records.push(json!({
+                "id": format!("p{index}"),
+                "pid": pid,
+                "harness": harnesses[rng.below(harnesses.len())],
+                "name": name,
+                "source": sources[rng.below(sources.len())],
+                "status": statuses[rng.below(statuses.len())],
+                "description": description,
+                "chats": chats,
+                "calls": calls,
+            }));
+        }
+        state.apply(processes_message("ready", Value::Array(records)), NOW);
+
+        let mut chats_of_calls: HashSet<String> = HashSet::new();
+        let mut busy_chats: HashSet<String> = HashSet::new();
+        for call in state.calls() {
+            let key = state.resolve_session_key(call);
+            if call.end.is_none() {
+                busy_chats.insert(key.clone());
+            }
+            chats_of_calls.insert(key);
+        }
+        let others: HashSet<String> = state
+            .other_programs()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        for process in &state.processes {
+            let has_open_chat = process.chats.iter().any(|key| {
+                busy_chats.contains(key)
+                    || match state
+                        .sessions
+                        .iter()
+                        .find(|session| session.key.as_str() == key.as_str())
+                    {
+                        Some(session) => session.status != SessionStatus::Closed,
+                        None => chats_of_calls.contains(key),
+                    }
+            });
+            let has_known_helper = process.calls.iter().any(|id| state.call(id).is_some());
+            let in_others = others.contains(&process_node_id(&process.id));
+            let has_program_place = has_open_chat || has_known_helper;
+            assert_eq!(
+                in_others, !has_program_place,
+                "seed {seed:#x} round {round}: process {} in_others={in_others} has_open_chat={has_open_chat} has_known_helper={has_known_helper}",
+                process.id
+            );
+            if in_others {
+                listed_seen += 1;
+            }
+            if has_program_place {
+                active_seen += 1;
+            }
+        }
+
+        let canvas = state.canvas_trees(ShowMode::All, NOW);
+        for node in canvas.iter().flat_map(|tree| &tree.nodes) {
+            let Some(runs_in) = &node.runs_in else {
+                continue;
+            };
+            if runs_in.hint.is_empty() {
+                continue;
+            }
+            hinted_runs_in_seen += 1;
+            let names_record = state.processes.iter().any(|process| {
+                let name = process_display_name(process);
+                let expected_text = match process.pid {
+                    Some(pid) => format!("{name} · {pid}"),
+                    None => name.clone(),
+                };
+                runs_in.text == expected_text
+                    && runs_in.pid == process.pid
+                    && runs_in.source == Some(process.source)
+            });
+            assert!(
+                names_record,
+                "seed {seed:#x} round {round}: runsIn hint {:?} on {} names no record",
+                runs_in.hint, node.id
+            );
+        }
+        rounds += 1;
+    }
+    assert_eq!(rounds, 300);
+    assert!(listed_seen > 0, "seed {seed:#x}: no record was listed");
+    assert!(
+        active_seen > 0,
+        "seed {seed:#x}: no record had an open chat or helper"
+    );
+    assert!(
+        hinted_runs_in_seen > 0,
+        "seed {seed:#x}: no runsIn hint was checked"
+    );
+}
+
+#[test]
+fn is_panel_member_ignores_a_chat_in_a_panel_folder() {
     let mut state = HubState::default();
     state.apply(hello(json!({})), NOW);
     state.apply(
@@ -2012,635 +2733,32 @@ fn process_lane_projects_flat_sorted_read_only_nodes_without_changing_sessions()
             json!({
                 "type": "session",
                 "session": {
-                    "key": "claude:s1", "harness": "claude", "title": "Claude Code",
-                    "status": "working", "turn": 2, "turnAt": 5000, "startedAt": 1000,
+                    "key": "claude:s1",
+                    "harness": "claude",
+                    "folder": "/panel",
+                    "status": "idle",
+                    "turn": 1,
+                    "prompt": "Fix it",
+                    "startedAt": 1000,
+                    "updatedAt": 9000,
                 },
             }),
             NOW,
         ),
         NOW,
     );
-    state.apply(
-        change_message(
-            "old",
-            json!({"info": {"session": "claude:s1", "title": "Old helper", "started": 2000}, "end": {"status": "done", "at": 3000}}),
-        ),
-        NOW,
-    );
-    state.apply(
-        change_message(
-            "cur",
-            json!({"info": {"session": "claude:s1", "title": "Current helper", "started": 6000}}),
-        ),
-        NOW,
-    );
-    let session_only = state.visible_trees(ShowMode::All, NOW);
-    let records = json!([
-        {
-            "id": "mcp:4200", "pid": 4200, "harness": "claude", "name": "claude.exe", "source": "mcp", "status": "working",
-            "description": "Building the canvas UI", "lastSeenAt": 1_700_000_000_000_i64,
-        },
-        {
-            "id": "foreign:5100", "pid": 5100, "harness": "codex", "name": "codex", "source": "foreign", "status": "idle",
-            "description": "Running externally · activity unavailable",
-        },
-        {
-            "id": "foreign:5101", "pid": 5101, "harness": "codex", "name": "codex", "source": "foreign", "status": "unknown",
-            "description": "Second instance",
-        },
-        {
-            "id": "session:deepseek:s1", "pid": null, "harness": "deepseek", "name": "DeepSeek Harness", "source": "mcp", "status": "idle",
-            "description": "Idle · connected to Hub", "lastSeenAt": 1_700_000_000_100_i64,
-        },
-        {
-            "id": "odd:77", "pid": 77, "harness": "custom-app", "source": "hacked", "status": "sleeping",
-            "description": "  spaced   description\nwith whitespace  ",
-        }
-    ]);
-    let applied = state.apply(processes_message("ready", records), NOW);
-    assert!(applied.changed);
-    assert_eq!(applied.kind, AppliedKind::Processes);
-    assert_eq!(
-        state.visible_trees(ShowMode::All, NOW),
-        session_only,
-        "visible_trees stays session-only"
-    );
-
-    let trees = state.canvas_trees(ShowMode::All, NOW);
-    assert_eq!(trees.len(), session_only.len() + 1);
-    assert_eq!(&trees[..trees.len() - 1], session_only.as_slice());
-    let lane = trees.last().expect("process lane");
-    assert_eq!(lane.key, PROCESS_LANE_KEY);
-    assert_eq!(lane.lane.as_deref(), Some(PROCESS_LANE));
-    assert_eq!(lane.root_id, None);
-    assert_eq!(lane.state, Some(ProcessState::Ready));
-    assert!(!lane.refreshing);
-    assert_eq!(lane.message, "");
-    let ids: Vec<&str> = lane.nodes.iter().map(|node| node.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "process:foreign:5100",
-            "process:foreign:5101",
-            "process:mcp:4200",
-            "process:odd:77",
-            "process:session:deepseek:s1",
-        ]
-    );
-    let by_id = |id: &str| lane.nodes.iter().find(|node| node.id == id).expect("node");
-    let mcp = by_id("process:mcp:4200");
-    assert_eq!(mcp.kind, NodeKind::Process);
-    assert_eq!(mcp.role, NodeRole::Process);
-    assert_eq!(role_label(mcp.role.id()), "AI Process");
-    assert_eq!(mcp.title, "Claude Code");
-    assert_eq!(mcp.subtitle, "PID 4200");
-    assert_eq!(mcp.provenance, "MCP native");
-    assert_eq!(mcp.source, Some(ProcessSource::Mcp));
-    assert_eq!(mcp.status, NodeStatus::Working);
-    assert_eq!(mcp.status_text, "working");
-    assert_eq!(mcp.description, "Building the canvas UI");
-    assert_eq!(mcp.doing, "Building the canvas UI");
-    assert_eq!(mcp.pid, Some(4200));
-    assert_eq!(mcp.last_seen_at, Some(1_700_000_000_000.0));
-    assert_eq!(mcp.harness, "claude");
-    assert_eq!(mcp.process_name, "claude.exe");
-    assert_eq!(mcp.process_id.as_deref(), Some("mcp:4200"));
-    assert_eq!(
-        mcp.process.as_ref().map(|p| p.id.as_str()),
-        Some("mcp:4200")
-    );
-    assert!(mcp.running);
-    assert!(!mcp.refreshing);
-    assert_eq!(mcp.parent_id, None);
-    assert_eq!(mcp.prompt, "");
-    assert_eq!(mcp.steps, 0.0);
-    assert_eq!(mcp.started_at, 0.0);
-    let codex = lane
-        .nodes
-        .iter()
-        .filter(|node| node.title == "OpenAI Codex")
-        .map(|node| node.id.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(codex, vec!["process:foreign:5100", "process:foreign:5101"]);
-    assert_eq!(by_id("process:foreign:5100").status_text, "idle");
-    assert_eq!(by_id("process:foreign:5101").status_text, "unknown");
-    assert_eq!(by_id("process:foreign:5100").provenance, "Foreign AI");
-    assert_eq!(by_id("process:session:deepseek:s1").pid, None);
-    assert_eq!(
-        by_id("process:session:deepseek:s1").subtitle,
-        "Session · no PID"
-    );
-    assert_eq!(
-        by_id("process:session:deepseek:s1").title,
-        "DeepSeek Harness"
-    );
-    assert_eq!(by_id("process:odd:77").provenance, "Unknown");
-    assert_eq!(by_id("process:odd:77").source, Some(ProcessSource::Unknown));
-    assert_eq!(by_id("process:odd:77").status, NodeStatus::Unknown);
-    assert_eq!(by_id("process:odd:77").title, "custom-app");
-    assert_eq!(
-        by_id("process:odd:77").description,
-        "spaced description with whitespace"
-    );
-    for node in &lane.nodes {
-        assert_eq!(
-            node.parent_id, None,
-            "processes are never children of sessions"
-        );
-    }
-
-    // An activity-only refresh, even reordered, must not reshuffle the lane.
-    let refreshed_records = json!([
-        {"id": "session:deepseek:s1", "pid": null, "harness": "deepseek", "name": "DeepSeek Harness", "source": "mcp", "status": "idle", "description": "Idle · connected to Hub", "lastSeenAt": 1_700_000_000_100_i64},
-        {"id": "odd:77", "pid": 77, "harness": "custom-app", "source": "hacked", "status": "sleeping", "description": "  spaced   description\nwith whitespace  "},
-        {"id": "foreign:5101", "pid": 5101, "harness": "codex", "name": "codex", "source": "foreign", "status": "unknown", "description": "Updated activity"},
-        {"id": "foreign:5100", "pid": 5100, "harness": "codex", "name": "codex", "source": "foreign", "status": "idle", "description": "Running externally · activity unavailable"},
-        {"id": "mcp:4200", "pid": 4200, "harness": "claude", "name": "claude.exe", "source": "mcp", "status": "working", "description": "Building the canvas UI", "lastSeenAt": 1_700_000_000_000_i64}
-    ]);
-    let applied = state.apply(processes_message("ready", refreshed_records), NOW);
-    assert!(applied.changed);
-    let refreshed = state
-        .canvas_trees(ShowMode::All, NOW)
-        .pop()
-        .expect("refreshed lane");
-    let refreshed_ids: Vec<&str> = refreshed
-        .nodes
-        .iter()
-        .map(|node| node.id.as_str())
-        .collect();
-    assert_eq!(refreshed_ids, ids);
-    assert_eq!(
-        refreshed
-            .nodes
-            .iter()
-            .find(|node| node.id == "process:foreign:5101")
-            .map(|node| node.description.as_str()),
-        Some("Updated activity")
-    );
-    assert_eq!(state.visible_trees(ShowMode::All, NOW), session_only);
-
-    // History show modes only filter calls; the process lane does not depend on them.
-    for show in [ShowMode::Task, ShowMode::Active, ShowMode::All] {
-        let trees = state.canvas_trees(show, NOW);
-        assert_eq!(
-            trees.last().map(|lane| lane.nodes.len()),
-            Some(5),
-            "{show:?}"
-        );
-    }
-    assert!(
-        state.visible_trees(ShowMode::Active, NOW)[0].nodes.len()
-            < state.visible_trees(ShowMode::All, NOW)[0].nodes.len()
-    );
-
-    // Collapsing a session hides only its descendants, never process cards.
-    let collapsed: HashSet<String> = ["session:claude:s1".to_owned()].into_iter().collect();
-    let (filtered, counts) = filter_collapsed(&state.canvas_trees(ShowMode::All, NOW), &collapsed);
-    assert_eq!(filtered[0].nodes.len(), 1);
-    assert_eq!(counts.get("session:claude:s1"), Some(&2));
-    assert_eq!(filtered.last().map(|lane| lane.nodes.len()), Some(5));
-
-    // HUD stats exclude process nodes.
-    let with_lane = state.canvas_trees(ShowMode::All, NOW);
-    assert_eq!(state.stats(&with_lane), state.stats(&session_only));
-
-    // Clearing finished calls never removes processes from the canvas projection.
-    state.apply(
-        StreamMessage::Drop(vec!["old".to_string(), "cur".to_string()]),
-        NOW,
-    );
-    let after_clear = state.canvas_trees(ShowMode::All, NOW);
-    assert_eq!(
-        after_clear.last().map(|lane| lane
-            .nodes
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect::<Vec<_>>()),
-        Some(ids)
-    );
-}
-
-#[test]
-fn process_lane_handles_loading_empty_unavailable_and_restored_rows() {
-    let mut state = HubState::default();
-    let trees = state.canvas_trees(ShowMode::All, NOW);
-    assert_eq!(trees.len(), 1);
-    let lane = &trees[0];
-    assert_eq!(lane.lane.as_deref(), Some(PROCESS_LANE));
-    assert_eq!(lane.state, Some(ProcessState::Loading));
-    assert!(lane.refreshing);
-    assert_eq!(lane.message, "Looking for AI processes…");
-    assert!(lane.nodes.is_empty());
-
-    // Loading can carry restored rows: cards stay visible with a refreshing flag.
-    state.apply(
-        processes_message(
-            "loading",
-            json!([{
-                "id": "session:claude:s1", "pid": null, "harness": "claude", "name": "Claude Code",
-                "source": "mcp", "status": "idle", "description": "Idle · connected to Hub",
-                "lastSeenAt": 1_700_000_000_000_i64,
-            }]),
-        ),
-        NOW,
-    );
-    let lane = state.canvas_trees(ShowMode::All, NOW).pop().expect("lane");
-    assert_eq!(lane.state, Some(ProcessState::Loading));
-    assert!(lane.refreshing);
-    assert_eq!(lane.message, "");
-    assert_eq!(lane.nodes.len(), 1);
-    assert!(lane.nodes[0].refreshing);
-    assert_eq!(lane.nodes[0].subtitle, "Session · no PID");
-
-    // Once a real session arrives it stays on the canvas in every lane state.
-    state.apply(session_message("codex:s2"), NOW);
-    state.apply(processes_message("unavailable", json!([])), NOW);
-    let trees = state.canvas_trees(ShowMode::All, NOW);
-    assert_eq!(trees.len(), 2);
-    assert_eq!(trees[0].key, "codex:s2");
-    let lane = trees.last().expect("lane");
-    assert_eq!(lane.state, Some(ProcessState::Unavailable));
-    assert!(!lane.refreshing);
-    assert!(lane.nodes.is_empty());
-    assert!(lane.message.contains("unavailable"));
-
-    state.apply(processes_message("empty", json!([])), NOW);
-    let trees = state.canvas_trees(ShowMode::All, NOW);
-    assert_eq!(trees[0].key, "codex:s2");
-    let lane = trees.last().expect("lane");
-    assert_eq!(lane.state, Some(ProcessState::Empty));
-    assert_eq!(lane.message, "No AI processes detected.");
-    assert!(lane.nodes.is_empty());
-
-    // Ready with zero rows normalizes to the confirmed-empty lane.
-    state.apply(
-        processes_message("ready", json!([{"id": "bad", "pid": -1}])),
-        NOW,
-    );
-    let lane = state.canvas_trees(ShowMode::All, NOW).pop().expect("lane");
-    assert_eq!(lane.state, Some(ProcessState::Empty));
-    assert!(lane.nodes.is_empty());
-
-    let good = process_record(
-        "mcp:1",
-        Some(1),
-        "claude",
-        "Claude Code",
-        ProcessSource::Mcp,
-        ProcessStatus::Working,
-        "Planning",
-    );
-    assert!(
-        build_process_lane(std::slice::from_ref(&good), ProcessState::Unavailable)
-            .nodes
-            .is_empty()
-    );
-    assert!(
-        build_process_lane(std::slice::from_ref(&good), ProcessState::Empty)
-            .nodes
-            .is_empty()
-    );
-    let ready = build_process_lane(std::slice::from_ref(&good), ProcessState::Ready);
-    assert_eq!(ready.state, Some(ProcessState::Ready));
-    assert!(!ready.nodes[0].refreshing);
-    assert_eq!(
-        build_process_lane(&[], ProcessState::Loading).message,
-        "Looking for AI processes…"
-    );
-    let restored = build_process_lane(std::slice::from_ref(&good), ProcessState::Loading);
-    assert_eq!(restored.nodes.len(), 1);
-    assert!(restored.nodes[0].refreshing);
-
-    // Hello resets lane projection to loading until a fresh snapshot arrives.
-    state.apply(hello(json!({})), NOW);
-    let lane = state.canvas_trees(ShowMode::All, NOW).pop().expect("lane");
-    assert_eq!(lane.state, Some(ProcessState::Loading));
-    assert!(lane.nodes.is_empty());
-}
-
-#[test]
-fn process_summary_counts_sources_and_messages_like_the_compact_sidebar() {
-    let records = vec![
-        process_record(
-            "a",
-            None,
-            "claude",
-            "",
-            ProcessSource::Mcp,
-            ProcessStatus::Idle,
-            "",
-        ),
-        process_record(
-            "b",
-            None,
-            "codex",
-            "",
-            ProcessSource::Foreign,
-            ProcessStatus::Idle,
-            "",
-        ),
-        process_record(
-            "c",
-            None,
-            "codex",
-            "",
-            ProcessSource::Foreign,
-            ProcessStatus::Unknown,
-            "",
-        ),
-        process_record(
-            "d",
-            None,
-            "other",
-            "",
-            ProcessSource::Unknown,
-            ProcessStatus::Unknown,
-            "",
-        ),
-    ];
-    let summary = summarize_processes(&records, ProcessState::Ready);
-    assert_eq!(summary.total, 4);
-    assert_eq!(summary.mcp, 1);
-    assert_eq!(summary.foreign, 2);
-    assert_eq!(summary.unknown, 1);
-    assert!(summary.show_count);
-    assert!(summary.show_legend);
-    assert_eq!(summary.note, "");
-
-    let loading = summarize_processes(&records, ProcessState::Loading);
-    assert!(loading.show_count);
-    assert_eq!(loading.note, "Refreshing process list…");
-    let loading_empty = summarize_processes(&[], ProcessState::Loading);
-    assert!(!loading_empty.show_count);
-    assert!(!loading_empty.show_legend);
-    assert_eq!(loading_empty.note, "Looking for AI processes…");
-    let unavailable = summarize_processes(&records, ProcessState::Unavailable);
-    assert!(!unavailable.show_count);
-    assert!(!unavailable.show_legend);
-    assert_eq!(
-        unavailable.note,
-        "AI process detection is unavailable right now."
-    );
-    assert_eq!(
-        summarize_processes(&[], ProcessState::Empty).note,
-        "No AI processes detected."
-    );
-    assert_eq!(
-        summarize_processes(&[], ProcessState::Ready).note,
-        "No AI processes detected."
-    );
-}
-
-fn process_state_with_sources() -> HubState {
-    let mut state = HubState::default();
-    state.apply(hello(json!({})), NOW);
-    state.apply(session_message("claude:s1"), NOW);
     add_call(
         &mut state,
-        "c1",
-        json!({"session": "claude:s1", "title": "Helper", "started": 2000}),
+        "p1",
+        json!({"caller": "claude", "session": "claude:s1", "panel": "team", "started": 100}),
     );
-    state.apply(
-        processes_message(
-            "ready",
-            json!([
-                {
-                    "id": "mcp:1", "pid": 1, "harness": "claude", "name": "Claude Code",
-                    "source": "mcp", "status": "working", "description": "MCP work",
-                },
-                {
-                    "id": "foreign:2", "pid": 2, "harness": "codex", "name": "codex",
-                    "source": "foreign", "status": "idle", "description": "External",
-                },
-                {
-                    "id": "unknown:3", "pid": 3, "harness": "other",
-                    "source": "hacked", "status": "unknown", "description": "",
-                }
-            ]),
-        ),
-        NOW,
-    );
-    state
-}
-
-fn source_ids(tree: &Tree) -> Vec<&str> {
-    tree.nodes.iter().map(|node| node.id.as_str()).collect()
-}
-
-#[test]
-fn filter_trees_by_source_hides_session_trees_and_filters_process_lane() {
-    let state = process_state_with_sources();
-    let trees = state.canvas_trees_for(ShowMode::All, NOW, CanvasSources::ALL);
-    assert_eq!(trees.len(), 2);
-    let lane = trees.last().expect("lane");
-    assert_eq!(lane.state, Some(ProcessState::Ready));
-    assert!(!lane.filtered);
-    assert_eq!(lane.message, "");
-    assert_eq!(
-        source_ids(lane),
-        vec!["process:foreign:2", "process:mcp:1", "process:unknown:3"]
-    );
-
-    let only_mcp = CanvasSources::from_id("mcp").unwrap();
-    let mcp_trees = filter_trees_by_source(trees.clone(), only_mcp);
-    assert_eq!(mcp_trees.len(), 2, "session trees count as mcp");
-    assert_eq!(mcp_trees[0].key, "claude:s1");
-    assert!(!mcp_trees[0].filtered);
-    let mcp_lane = mcp_trees.last().expect("lane");
-    assert!(mcp_lane.filtered);
-    assert_eq!(mcp_lane.state, Some(ProcessState::Ready));
-    assert_eq!(mcp_lane.message, "");
-    assert_eq!(source_ids(mcp_lane), vec!["process:mcp:1"]);
-
-    let foreign = CanvasSources::from_id("foreign").unwrap();
-    let foreign_trees = filter_trees_by_source(trees.clone(), foreign);
-    assert_eq!(foreign_trees.len(), 1, "session trees hide when mcp is off");
-    let foreign_lane = &foreign_trees[0];
-    assert_eq!(foreign_lane.lane.as_deref(), Some(PROCESS_LANE));
-    assert!(foreign_lane.filtered);
-    assert_eq!(foreign_lane.state, Some(ProcessState::Ready));
-    assert_eq!(source_ids(foreign_lane), vec!["process:foreign:2"]);
-
-    let foreign_unknown = CanvasSources::from_id("foreign+unknown").unwrap();
-    let both = filter_trees_by_source(trees.clone(), foreign_unknown);
-    assert_eq!(both.len(), 1);
-    assert_eq!(
-        source_ids(&both[0]),
-        vec!["process:foreign:2", "process:unknown:3"]
-    );
-}
-
-#[test]
-fn filter_trees_by_source_sets_empty_state_messages_only_when_nodes_were_hidden() {
-    let mut state = HubState::default();
-    state.apply(hello(json!({})), NOW);
-    state.apply(
-        processes_message(
-            "ready",
-            json!([{
-                "id": "mcp:1", "pid": 1, "harness": "claude", "name": "Claude Code",
-                "source": "mcp", "status": "working", "description": "MCP work",
-            }]),
-        ),
-        NOW,
-    );
-    let all_trees = state.canvas_trees(ShowMode::All, NOW);
-    let foreign = filter_trees_by_source(
-        all_trees.clone(),
-        CanvasSources::from_id("foreign").unwrap(),
-    );
-    let lane = foreign.last().expect("lane");
-    assert_eq!(lane.nodes.len(), 0);
-    assert!(lane.filtered);
-    assert_eq!(lane.state, Some(ProcessState::Empty));
-    assert_eq!(lane.message, "No Foreign AI processes detected.");
-
-    let combined = filter_trees_by_source(
-        all_trees,
-        CanvasSources::from_id("foreign+unknown").unwrap(),
-    );
-    let lane = combined.last().expect("lane");
-    assert_eq!(lane.nodes.len(), 0);
-    assert_eq!(lane.state, Some(ProcessState::Empty));
-    assert_eq!(lane.message, "No Foreign AI or Unknown processes detected.");
-
-    // Loading with restored rows filtered to none becomes confirmed empty too.
-    let loading = build_process_lane(
-        &[process_record(
-            "mcp:1",
-            Some(1),
-            "claude",
-            "Claude Code",
-            ProcessSource::Mcp,
-            ProcessStatus::Working,
-            "Planning",
-        )],
-        ProcessState::Loading,
-    );
-    let loading_filtered =
-        filter_trees_by_source(vec![loading], CanvasSources::from_id("unknown").unwrap());
-    let lane = &loading_filtered[0];
-    assert_eq!(lane.state, Some(ProcessState::Empty));
-    assert_eq!(lane.message, "No Unknown processes detected.");
-    assert_eq!(lane.nodes.len(), 0);
-
-    // Loading without nodes, unavailable and empty keep their state and message.
-    for (state, message) in [
-        (ProcessState::Loading, "Looking for AI processes…"),
-        (
-            ProcessState::Unavailable,
-            "AI process detection is unavailable right now.",
-        ),
-        (ProcessState::Empty, "No AI processes detected."),
-    ] {
-        let original = build_process_lane(&[], state);
-        let filtered =
-            filter_trees_by_source(vec![original], CanvasSources::from_id("foreign").unwrap());
-        let lane = &filtered[0];
-        assert!(lane.filtered);
-        assert_eq!(lane.state, Some(state));
-        assert_eq!(lane.message, message);
-        assert!(lane.nodes.is_empty());
-    }
-}
-
-fn fixture_tree_node(value: &Value) -> Node {
-    let id = value["id"].as_str().expect("node id");
-    let mut node = test_node(id, value["parentId"].as_str());
-    node.source = match value["source"].as_str() {
-        Some("mcp") => Some(ProcessSource::Mcp),
-        Some("foreign") => Some(ProcessSource::Foreign),
-        Some("unknown") => Some(ProcessSource::Unknown),
-        _ => None,
-    };
-    if value["kind"].as_str() == Some("process") || node.source.is_some() {
-        node.kind = NodeKind::Process;
-        node.role = NodeRole::Process;
-    }
-    node
-}
-
-fn fixture_tree(value: &Value) -> Tree {
-    Tree {
-        key: value["key"].as_str().unwrap_or("").to_owned(),
-        root_id: value["rootId"].as_str().map(str::to_owned),
-        nodes: value["nodes"]
-            .as_array()
-            .map(|nodes| nodes.iter().map(fixture_tree_node).collect())
-            .unwrap_or_default(),
-        lane: value["lane"].as_str().map(str::to_owned),
-        state: value["state"].as_str().and_then(ProcessState::parse),
-        refreshing: value["refreshing"].as_bool().unwrap_or(false),
-        filtered: value["filtered"].as_bool().unwrap_or(false),
-        message: value["message"].as_str().unwrap_or("").to_owned(),
-    }
-}
-
-fn assert_fixture_tree(tree: &Tree, expected: &Value) {
-    assert_eq!(tree.key, expected["key"].as_str().unwrap_or(""));
-    assert_eq!(tree.root_id.as_deref(), expected["rootId"].as_str());
-    assert_eq!(tree.lane.as_deref(), expected["lane"].as_str());
-    assert_eq!(tree.state.map(ProcessState::id), expected["state"].as_str());
-    assert_eq!(tree.message, expected["message"].as_str().unwrap_or(""));
-    assert_eq!(
-        tree.filtered,
-        expected["filtered"].as_bool().unwrap_or(false)
-    );
-    assert_eq!(
-        tree.refreshing,
-        expected["refreshing"].as_bool().unwrap_or(false)
-    );
-    let expected_nodes = expected["nodes"].as_array().expect("expected nodes");
-    assert_eq!(tree.nodes.len(), expected_nodes.len());
-    for (node, expected_node) in tree.nodes.iter().zip(expected_nodes) {
-        assert_eq!(node.id, expected_node["id"].as_str().unwrap_or(""));
-        let source = match expected_node["source"].as_str() {
-            Some("mcp") => Some(ProcessSource::Mcp),
-            Some("foreign") => Some(ProcessSource::Foreign),
-            Some("unknown") => Some(ProcessSource::Unknown),
-            _ => None,
-        };
-        assert_eq!(node.source, source);
-    }
-}
-
-#[test]
-fn fixture_filter_trees_by_source_matches_javascript() {
-    let fixture: Value = serde_json::from_str(MODEL_FIXTURE).expect("model fixture JSON");
-    let cases = fixture["filterTrees"]
-        .as_array()
-        .expect("filterTrees array");
-    let mut values = HashSet::new();
-    for case in cases {
-        let name = case["name"].as_str().unwrap_or("<unnamed>");
-        let value = case["value"].as_str().expect("filter value");
-        values.insert(value.to_owned());
-        let sources = CanvasSources::from_id(value).expect("valid filter value");
-        let trees: Vec<Tree> = case["trees"]
-            .as_array()
-            .expect("input trees")
-            .iter()
-            .map(fixture_tree)
-            .collect();
-        let actual = filter_trees_by_source(trees, sources);
-        let expected = case["expected"].as_array().expect("expected trees");
-        assert_eq!(actual.len(), expected.len(), "tree count for {name}");
-        for (index, (tree, expected_tree)) in actual.iter().zip(expected).enumerate() {
-            assert_fixture_tree(tree, expected_tree);
-            let _ = index;
-        }
-    }
-    for value in [
-        "all",
-        "mcp",
-        "foreign",
-        "unknown",
-        "mcp+foreign",
-        "mcp+unknown",
-        "foreign+unknown",
-    ] {
-        assert!(values.contains(value), "missing fixture case for {value}");
-    }
+    let trees = state.visible_trees(ShowMode::All, NOW);
+    let chat = find_node(&trees, "session:claude:s1");
+    assert_eq!(chat.subtitle, "panel");
+    assert!(!chat.is_panel_member());
+    let member = find_node(&trees, "call:p1");
+    assert_eq!(member.subtitle, "panel");
+    assert!(member.is_panel_member());
 }
 
 #[test]

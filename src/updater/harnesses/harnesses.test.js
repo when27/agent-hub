@@ -1242,6 +1242,8 @@ test("recognizes moved hooks from the managed marker without old MCP state", asy
     // The right command under a matcher would not run for every session either.
     hooks.hooks.SessionStart[0].matcher = "restricted";
     hooks.hooks.Stop[0].matcher = "restricted";
+    const toolMatcher = hooks.hooks.PostToolUse[0].matcher;
+    hooks.hooks.PostToolUse[0].matcher = "restricted";
     write(hooksPath, JSON.stringify(hooks, null, 2) + "\n");
     await planHarnesses({
       home: ws.home, env: {}, root: ws.root, nodeCommand: "node",
@@ -1252,6 +1254,8 @@ test("recognizes moved hooks from the managed marker without old MCP state", asy
       assert.equal(repaired[event].length, 1, event);
       assert.equal(Object.hasOwn(repaired[event][0], "matcher"), false, event);
     }
+    assert.equal(repaired.PostToolUse.length, 1);
+    assert.equal(repaired.PostToolUse[0].matcher, toolMatcher);
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
@@ -1811,15 +1815,21 @@ test("registers prompt and stop hooks for Claude and Codex and keeps Antigravity
     const expected = expectedHook(ws.root);
     for (const [dir, file] of [[".codex", "hooks.json"], [".claude", "settings.json"]]) {
       const config = JSON.parse(read(join(ws.home, dir, file)));
-      for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+      for (const event of ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]) {
         const handlers = managedHandlersOf(config, event);
         assert.equal(handlers.length, 1, `${dir} ${event}`);
         assert.equal(handlers[0].command, expected, `${dir} ${event}`);
         assert.equal(handlers[0].timeout, 10, `${dir} ${event}`);
         // A background hook cannot ask the agent to go on, and Claude Code delivers its text one prompt late.
-        const isBackground = dir === ".codex" && event === "UserPromptSubmit";
+        const isBackground = dir === ".codex" && ["UserPromptSubmit", "PostToolUse"].includes(event);
         assert.equal(handlers[0].async, isBackground ? true : undefined, `${dir} ${event}`);
       }
+      // Only searches, reads and hub calls start the reminder hook, by their whole name.
+      const matcher = new RegExp(config.hooks.PostToolUse[0].matcher);
+      for (const tool of ["Read", "Grep", "Glob", "Bash", "PowerShell", "mcp__agent-hub__hybrid_search", "mcp__agent_hub__ask_gemini"]) {
+        assert.match(tool, matcher, `${dir} ${tool}`);
+      }
+      for (const tool of ["Edit", "Write", "NotebookRead", "BashOutput", "mcp__other__Read"]) assert.doesNotMatch(tool, matcher, `${dir} ${tool}`);
     }
     const codex = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
     assert.equal(codex.model, "keep");
@@ -1979,7 +1989,7 @@ test("updates moved hub folders, collapses duplicates and repairs a deleted even
   }
 });
 
-test("uninstall removes all three events and leaves foreign hooks, and broken shapes fail closed", async () => {
+test("uninstall removes every event and leaves foreign hooks, and broken shapes fail closed", async () => {
   const ws = makeWorkspace();
   try {
     fixture(ws);
@@ -1993,6 +2003,7 @@ test("uninstall removes all three events and leaves foreign hooks, and broken sh
     assert.equal(codex.hooks.Stop.length, 1);
     assert.equal(codex.hooks.Stop[0].hooks[0].command, "echo other");
     assert.equal(codex.hooks.UserPromptSubmit, undefined);
+    assert.equal(codex.hooks.PostToolUse, undefined);
     const claude = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
     assert.deepEqual(claude, { theme: "dark" });
     const agy = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
@@ -2001,7 +2012,7 @@ test("uninstall removes all three events and leaves foreign hooks, and broken sh
     rmSync(ws.dir, { recursive: true, force: true });
   }
 
-  for (const event of ["SessionStart", "UserPromptSubmit", "Stop"]) {
+  for (const event of ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]) {
     const ws2 = makeWorkspace();
     try {
       write(join(ws2.home, ".claude", "CLAUDE.md"), "# claude\n");
@@ -2041,7 +2052,7 @@ test("a dry-run preview sees a missing hook event as a planned change and writes
     const installed = JSON.parse(read(settingsPath));
     assert.equal(installed.hooks.SessionStart.length, 1);
     assert.equal(installed.hooks.SessionStart[0].hooks[0].command, oldHook, "the unmarked SessionStart entry stays");
-    for (const event of ["UserPromptSubmit", "Stop"]) {
+    for (const event of ["UserPromptSubmit", "PostToolUse", "Stop"]) {
       assert.equal(managedHandlersOf(installed, event).length, 1, event);
     }
     const after = read(settingsPath);

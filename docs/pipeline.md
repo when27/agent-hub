@@ -52,9 +52,19 @@ chat wins, for example "no helpers this time".
 
 For Low and Medium the instruction gives this order, with the exact call for each role:
 
-1. Give independent parts with separate files to workers, and do small or connected parts itself.
-2. After changing code, run the auditor, fix its blocking and major findings, add missing tests and run the tests.
-3. Run the debloater, apply what is worth it and test again.
+1. Before the first edit, split the work. Parts with separate files go to workers, small or linked parts it does itself.
+2. Before reading a third file to understand code, ask the reader.
+3. After changing code, run the auditor, fix its blocking and major findings, add missing tests and run the tests.
+4. Run the debloater, apply what is worth it and test again.
+
+Agents follow an order better when they know what it is for. So next to the preset they get a short explanation of the
+hub: search tools and a reader keep the chat from filling up with files, workers do parts at the same time, and an
+auditor sees what the author overlooks. The preset and this explanation are the only answer they get to "which helper?":
+the general [helper jobs](configuration.md#helper-jobs) stay out of the way.
+
+An agent can still forget during a long task. When it has searched and read six times in a row without the hub while a
+preset is selected, a hook reminds it of the search tools and the reader, at most three times per prompt. It works in Claude Code and Codex. To turn it
+off, remove the PostToolUse entry of `bin/skill-hook.js` from the app's hooks. Updating or repairing the hub adds it again.
 
 A step may be left out for questions, documentation and an edit of a few lines, or when you say so. The agent has to
 name the step it left out in its answer. A role that you saved for the agent you are chatting with cannot be called
@@ -203,13 +213,14 @@ or an object with `agent` and optionally `model`, `effort`, `alibaba`, `provider
   between preview and save. In that case nothing is written; retry. Passing neither flag or both flags exits 2.
 - When it is applied, only `preset` and the 12 role override keys are written, in one atomic settings update.
   Unrelated preferences in `local/harness-hub.json` are left untouched. A document with no changes still reports
-  success without rewriting. The stale-settings check is a compare-before-save guard, not a lock or a
-  compare-and-swap. A concurrent writer that slips in after the check can still be overwritten.
+  success without rewriting. The check for changed settings is made right before saving, but it
+  doesn't lock them. If another program saves in that short moment, its change can be lost.
 - What is rejected: documents over 64 KiB (`MAX_PORTABLE_PRESET_BYTES`), any version other than 1, unknown top-level
   keys, unknown roles, unknown override keys, `label` (labels stay local and must be set again after an import), wrong
   shapes or types, and model or text values that look like scripts, URLs, environment references or paths.
-  `parsePortablePreset` applies the same rules to JSON text or an object and never throws. It returns
-  `{ok: true, document}` or `{ok: false, error}`. `exportPortablePreset` throws safely on malformed stored settings.
+  You're told what is wrong, and your settings stay as they are. In code, `parsePortablePreset` returns
+  `{ok: true, document}` or `{ok: false, error}` and never throws, and `exportPortablePreset` throws when the saved
+  settings are damaged.
 
 The module also exports `PORTABLE_PRESET_VERSION` (1), `MAX_PORTABLE_PRESET_BYTES` (65536), `PORTABLE_OVERRIDE_KEYS`
 (`agent`, `model`, `effort`, `alibaba`, `provider`, `profile`), `previewPresetImport`, `sameSettings` and
@@ -362,21 +373,12 @@ The Harness Hub window shows the presets and the pipeline run alongside the usua
   `list_models` (`GET /models`, with on-demand refresh). There are per-role **Reset** and **Reset all** actions. The
   same view shows the active pipeline run: stage, worker locks, compiled brief, billboard slots, verdict and patch
   cycle.
-- You can search node text and filter nodes by role (`processes`, `reader`, `planner`, `implementor`, `auditor`,
-  `test-writer`, `debloater`, panel, failed) to find helpers or AI processes in a busy canvas. Search matches a
-  process card by name, harness, PID, source, status or description. When you drag or arrow-nudge a node, positioning
-  guide lines and tick marks appear for edge/center alignment against neighboring nodes. `Alt+drag` bypasses
-  snapping, and `Shift+drag` snaps to the 20 px grid.
-- Every detected AI process instance is a flat, read-only card in a dedicated wrapping lane below the session trees.
-  A card shows the friendly name, `«AI Process»`, `PID <n>` or `Session · no PID`, a badge saying where it came from
-  (`MCP native`, `Foreign AI`, `Unknown`), the status and a description with private details removed. While a refresh
-  loads, it shows a refreshing indicator. The lane's default width fits four cards per row (narrower viewports fit
-  fewer), and it widens to at most six on wider viewports. At the default width, 64 cards lay out as 16 rows. The
-  lane never draws parent-child edges and has no command lines, window titles or termination controls. Loading,
-  unavailable and empty lanes show their own state card. The sidebar keeps only a compact count, a legend of where
-  processes come from and a **Show on canvas** button; icons-only mode keeps the count. **Clear finished** does not
-  remove process cards, the HUD counts calls/helpers only, and clicking a process card opens a read-only Inspector
-  with no prompt or call controls.
+- You can search the cards and filter them by role (`reader`, `planner`, `implementor`, `auditor`, `test-writer`,
+  `debloater`, panel, failed). Search also matches the program that runs a card, by its name or PID. When you drag or
+  arrow-nudge a node, guide lines and tick marks appear for edge/center alignment against neighboring nodes.
+  `Alt+drag` bypasses snapping, and `Shift+drag` snaps to the 20 px grid.
+- The last line of a card names the program that runs it. Programs without a chat or helper are listed in the sidebar
+  under **Other AI programs**. See [Harness Hub](agents.md#other-ai-programs).
 - Restarts and updates are under **App & Updates** in Settings. When there's a newer release, the sidebar offers it
   too. Harness Hub checks GitHub releases on launch (`GET /update`). Settings includes an **App & Updates** section
   with a **Check for updates** action and a **Restart** button (`POST /restart`). When a newer release is available,

@@ -132,7 +132,7 @@ Once the installer finishes, there are a few more things to do:
 - Sign in to each agent you use. Run `claude auth login`, `codex login`, run `agy` once, or save your key on the
   DeepSeek Harness Models page.
 - Restart the agent apps and approve their hook prompts. In Codex, open `/hooks` and trust the
-  SessionStart, UserPromptSubmit and Stop hooks.
+  SessionStart, UserPromptSubmit, PostToolUse and Stop hooks.
 - You can also add a Gemini API key. Run `~/.agent-hub/bin/agent-hub install --component gemini`, then replace
   `GEMINI_API_KEY` in `~/.agent-hub/app/local/.env`. Keys never go in Git.
 - If you want meaning search, choose **Include meaning search** in the manager, or run

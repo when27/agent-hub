@@ -1,22 +1,16 @@
 // Remembers, per chat, since when its work has not been reviewed. The prompt hook writes it, the stop hook settles it.
 // Holds no prompt and no answer. A chat is found by its id, or by its process when the hub cannot see the id.
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isWithinRoot } from "../gemini-files.js";
 import { isPlainObject, writeJsonFile } from "../harness-hub/protocol.js";
+import { chatFile, chatFileDir as workDir } from "./chat-file.js";
 
 const WORK_VERSION = 1;
 const UNREVIEWED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const KEPT_MS = 2 * UNREVIEWED_MAX_AGE_MS;
 
-function workDir(stateDir) {
-  return join(stateDir, "local", "review-work");
-}
-
-function workFile(stateDir, { harness, id }) {
-  return join(workDir(stateDir), `${createHash("sha256").update(`${harness}\n${id}`).digest("hex").slice(0, 32)}.json`);
-}
+const workFile = (stateDir, { harness, id }) => chatFile(stateDir, `${harness}\n${id}`, "json");
 
 function parseWork(file) {
   let work;
@@ -87,7 +81,7 @@ export function workOfCall(stateDir, origin, folder) {
   } catch {
     return undefined; // no hook has written anything yet
   }
-  const works = names.map((name) => parseWork(join(workDir(stateDir), name)))
+  const works = names.filter((name) => name.endsWith(".json")).map((name) => parseWork(join(workDir(stateDir), name)))
     .filter((work) => work?.harness === origin.harness)
     .sort((a, b) => b.promptedAt - a.promptedAt);
   const own = (origin.pid && works.find((work) => work.pid === origin.pid)) || (origin.id && works.find((work) => work.id === origin.id));

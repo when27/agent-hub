@@ -616,17 +616,23 @@ export function reviewSteps(preset, { caller } = {}) {
   }));
 }
 
+/** The call that looks up code, or "" when the reader is the agent that reads the guide. */
+function readerCall(preset, caller) {
+  const reader = preset.reader?.override === true ? preset.reader : { agent: "gemini" };
+  return reader.agent === caller ? "" : guideCall(reader, { readOnly: true });
+}
+
 /** Low and Medium: what to do, in order, with calls that can be copied. */
 function reviewedWorkGuide(preset, caller) {
   const count = presetWorkerLimit(preset) || 1;
   const { implementation, testWriter } = preset;
-  const reader = preset.reader?.override === true ? preset.reader : { agent: "gemini" };
+  const reader = readerCall(preset, caller);
   const planner = preset.architect.override === true && preset.architect.agent !== caller
     ? `Let ${guideCall(preset.architect, { role: "planner", readOnly: true })} plan it.` : "Plan it yourself.";
   const work = implementation.agent === caller
     ? "Do the work yourself."
-    : `Give independent parts with separate files to up to ${count} workers as needed, each ${guideCall(implementation)}; do small or connected parts yourself.`;
-  const lookUp = reader.agent === caller ? "" : ` Look up code with ${guideCall(reader, { readOnly: true })}.`;
+    : `Before the first edit, split the work: parts with separate files go to up to ${count} workers as needed, each ${guideCall(implementation)}; do small or linked parts yourself.`;
+  const lookUp = reader && ` Before reading a third file to understand code, call ${reader}.`;
   const missingTests = testWriter.agent === caller
     ? "add missing tests"
     : `for missing tests call ${guideCall(testWriter, { role: "test-writer", skill: "testing" })}`;
@@ -634,10 +640,10 @@ function reviewedWorkGuide(preset, caller) {
   const [audit, debloat] = steps.map(({ isSelf, step, skill, call }) => (
     isSelf ? `${step} the diff yourself in a separate pass with the ${skill} skill` : call));
   const givenDiff = ["(1)", "(3)"].filter((_, index) => !steps[index].isSelf).join(" and ");
-  return `${preset.label} preset: chosen by the user, which is their permission to call these helpers without asking again. ` +
-    `What the user says in the chat wins. ${planner} ${work}${lookUp} After you changed code, always do this in order: ` +
-    `(1) ${audit}; (2) fix its blocking and major findings, ${missingTests}, and run the tests; (3) ${debloat}, apply what is worth it and test again. ` +
-    (givenDiff && `The hub adds the diff to ${givenDiff}. `) + "Leave a step out only for questions, documentation or an edit of a few lines, and name it in your answer.";
+  return `${preset.label} preset: chosen by the user, their permission to call these helpers without asking again. ` +
+    `The user's words in the chat win. ${planner} ${work}${lookUp} After changing code, always in this order: ` +
+    `(1) ${audit}; (2) fix its blocking and major findings, ${missingTests}, run the tests; (3) ${debloat}, apply what is worth it and test again. ` +
+    (givenDiff && `The hub adds the diff to ${givenDiff}. `) + "Skip a step only for questions, documentation or an edit of a few lines, and say so.";
 }
 
 function workerGuideText(preset) {
@@ -669,7 +675,7 @@ function highPresetGuide(preset) {
   const architect = preset.architect.override === true ? `Architect: ${label(preset.architect)};` : "Architect plans;";
   const compiler = preset.compiler.override === true ? `compiler: ${label(preset.compiler)}` : "Gemini Helium";
   const testWriter = specialistLabel(preset, "testWriter", "");
-  return `${preset.label} preset: chosen by the user, which is their permission to run these helpers without asking again. ` +
+  return `${preset.label} preset: chosen by the user, their permission to run these helpers without asking again. ` +
     `DevOps pipeline. ${orchestrator} locks/stages. ${architect} workers: ${workerGuideText(preset)}; ` +
     `${compiler} gates combined.diff/compiled_brief.md; blind billboard (${billboard}) locks 4 notes before reveal; ` +
     `final judge: ${label(preset.finalJudge)}; ${testWriter ? `test-writer (${testWriter}) if needed; ` : ""}` +
@@ -693,6 +699,20 @@ export function formatPresetGuide(id, overrides = {}, { caller } = {}) {
   }
   if (!preset) return undefined;
   return preset.id === "high" ? highPresetGuide(preset) : reviewedWorkGuide(preset, caller);
+}
+
+/** What a hook tells an agent after `count` plain searches and file reads in a row. Low and Medium name their helpers. */
+export function formatLookupReminder(id, overrides = {}, { caller, count } = {}) {
+  const preset = resolvePreset(id, overrides);
+  if (!preset) return undefined;
+  const isHigh = preset.id === "high"; // its run assigns the helpers
+  const reader = isHigh ? "" : readerCall(preset, caller);
+  const { implementation } = preset;
+  return `[agent-hub reminder] ${count} plain searches or file reads in a row, and all of that text stays in your context. ` +
+    "The hub's search tools return only the lines that matter: hybrid_search first, then symbol_context or get_symbol_source." +
+    (reader && ` For a question across several files, call ${reader}.`) +
+    (isHigh || implementation.agent === caller ? "" : ` Parts with separate files can go to ${guideCall(implementation)}.`) +
+    " Carry on if you already know the exact place.";
 }
 
 /** Fresh preset guidance from saved settings, always re-reading the current preset and overrides. */

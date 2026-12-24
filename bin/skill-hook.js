@@ -54,10 +54,14 @@ async function hubStateDir() {
   return resolve(dirname(fileURLToPath(import.meta.url)), "..");
 }
 
+async function savedSettings() {
+  const { readSettings } = await import("../src/harness-hub/settings.js");
+  return readSettings(await hubStateDir());
+}
+
 /** Asked before the review code is loaded, so that a hook stays as fast as before without a preset. */
 async function isPresetSelected() {
-  const { readSettings } = await import("../src/harness-hub/settings.js");
-  return Boolean(readSettings(await hubStateDir()).preset);
+  return Boolean((await savedSettings()).preset);
 }
 
 /** From this prompt on the chat's changes count as not reviewed. Only needed while a preset is selected. */
@@ -65,8 +69,35 @@ async function noteWork(event) {
   const { chatOfEvent, foldersOfEvent } = await import("../src/harness-report.js");
   const chat = chatOfEvent(event);
   if (!chat || !await isPresetSelected()) return;
-  const { startWork } = await import("../src/review/work.js");
-  startWork(await hubStateDir(), { ...chat, folders: foldersOfEvent(event) });
+  const [{ startWork }, { resetLookups }] = await Promise.all([import("../src/review/work.js"), import("../src/lookup-reminder.js")]);
+  const stateDir = await hubStateDir();
+  startWork(stateDir, { ...chat, folders: foldersOfEvent(event) });
+  resetLookups(stateDir, chat.id);
+}
+
+/** After a search or read: now and then a line about the hub's own tools. Every failure means: nothing to say. */
+async function reminderAfterTool(event) {
+  try {
+    const { lookupKind, noteLookup } = await import("../src/lookup-reminder.js");
+    const kind = event.agent_id ? undefined : lookupKind(event); // an app's own subagent shares the chat's id
+    const count = kind ? noteLookup(await hubStateDir(), event.session_id, kind) : 0;
+    if (!count) return undefined;
+    // The rest is only loaded when there is something to say.
+    const [{ formatLookupReminder, presetOverridesFromSettings }, { chatOfEvent }, saved] = await Promise.all([
+      import("../src/pipeline/presets.js"), import("../src/harness-report.js"), savedSettings(),
+    ]);
+    const chat = chatOfEvent(event);
+    return chat && formatLookupReminder(saved.preset, presetOverridesFromSettings(saved), { caller: chat.harness, count });
+  } catch {
+    return undefined;
+  }
+}
+
+async function toolUsed(event) {
+  hardStop = setTimeout(() => exitNow(0), TOTAL_MS);
+  const additionalContext = await reminderAfterTool(event);
+  await writeOutput(JSON.stringify(additionalContext ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext } } : {}));
+  exitNow(0);
 }
 
 async function promptSubmit(event) {
@@ -188,6 +219,8 @@ if (process.exitCode !== 1) {
   const camelName = typeof event?.hookEventName === "string" ? event.hookEventName : "";
   if (hookName === "UserPromptSubmit") {
     await promptSubmit(event);
+  } else if (hookName === "PostToolUse") {
+    await toolUsed(event);
   } else if (hookName === "Stop" || camelName === "Stop") {
     await stopped(event);
   } else if (camelName === "PreInvocation") {

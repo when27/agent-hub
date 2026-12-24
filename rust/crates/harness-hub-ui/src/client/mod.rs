@@ -172,6 +172,8 @@ pub enum Request {
     Changelog,
     /// `POST /manager`, opens the Agent Hub Manager window.
     Manager,
+    /// `POST /client-update` with `{"id": app}`, updates one agent app.
+    ClientUpdate(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -213,7 +215,8 @@ pub enum ClientCommand {
         id: u64,
         patch: serde_json::Value,
     },
-    ClearFinished,
+    /// `POST /clear` with `{"keep": [...]}`: finished helpers to keep because they are pinned.
+    ClearFinished(Vec<String>),
     ReportBounds(WindowBounds),
     /// One authenticated read or action for a page. The answer arrives as [`ClientEvent::Response`]
     /// with the same [`Request`].
@@ -406,7 +409,7 @@ impl CommandOutcome {
 #[derive(Clone)]
 enum PostRequest {
     SaveSettings { id: u64, patch: serde_json::Value },
-    ClearFinished,
+    ClearFinished(Vec<String>),
     ReportBounds(WindowBounds),
 }
 
@@ -889,7 +892,7 @@ fn handle_command(
             );
         }
         ClientCommand::SaveSettings { id, patch } => PostRequest::SaveSettings { id, patch },
-        ClientCommand::ClearFinished => PostRequest::ClearFinished,
+        ClientCommand::ClearFinished(keep) => PostRequest::ClearFinished(keep),
         ClientCommand::ReportBounds(bounds) => PostRequest::ReportBounds(bounds),
     };
     if post_tx.send(request) {
@@ -1092,15 +1095,18 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
                 }
             }
         }
-        PostRequest::ClearFinished => {
+        PostRequest::ClearFinished(keep) => {
             let url = format!("{}/clear", context.base_url);
+            let Ok(body) = serde_json::to_vec(&serde_json::json!({ "keep": keep })) else {
+                return PostResult::Continue;
+            };
             let outcome = post_json(
                 &context.client,
                 &url,
                 &context.cookie_header,
                 &context.base_url,
                 None,
-                b"{}".to_vec(),
+                body,
                 context.request_timeout,
             )
             .await;
@@ -1181,6 +1187,7 @@ fn request_route(request: Request) -> (&'static str, &'static str) {
         Request::Restart => ("POST", "/restart"),
         Request::Changelog => ("GET", "/changelog"),
         Request::Manager => ("POST", "/manager"),
+        Request::ClientUpdate(_) => ("POST", "/client-update"),
     }
 }
 
@@ -1206,6 +1213,7 @@ impl RequestTimeouts {
     fn for_request(self, request: Request) -> Duration {
         match request {
             Request::Update => self.update,
+            Request::ClientUpdate(_) => self.update,
             Request::Models(_) | Request::CheckUpdate | Request::Restart | Request::Manager => {
                 self.action
             }
@@ -1351,6 +1359,13 @@ fn send_response_event(sink: &EventSink, control: &UnboundedSender<Control>, eve
 async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutcome {
     let (method, path) = request_route(request);
     let url = format!("{}{path}", context.base_url);
+    let body = match request {
+        Request::ClientUpdate(app) => match serde_json::to_vec(&serde_json::json!({ "id": app })) {
+            Ok(body) => body,
+            Err(_) => return RequestOutcome::Error(REQUEST_INVALID_MESSAGE.to_string()),
+        },
+        _ => b"{}".to_vec(),
+    };
     let builder = if method == "POST" {
         context
             .client
@@ -1358,7 +1373,7 @@ async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutc
             .header(reqwest::header::COOKIE, &context.cookie_header)
             .header(reqwest::header::ORIGIN, &context.base_url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body("{}")
+            .body(body)
     } else {
         context
             .client
@@ -1403,10 +1418,14 @@ async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutc
     }
 }
 
-/// `POST /update` and `POST /restart` can answer 200 with `{ "ok": false }`; treat that as an
-/// error like the page does. On success the raw JSON is kept so the page can read `restarting`.
+/// `POST /update`, `POST /restart` and `POST /client-update` can answer 200 with `{ "ok": false }`;
+/// treat that as an error like the page does. On success the raw JSON is kept so the page can read
+/// `restarting` or `message`.
 fn ok_failure(request: Request, value: &serde_json::Value) -> Option<String> {
-    if !matches!(request, Request::Update | Request::Restart) {
+    if !matches!(
+        request,
+        Request::Update | Request::Restart | Request::ClientUpdate(_)
+    ) {
         return None;
     }
     if value.get("ok").and_then(serde_json::Value::as_bool) != Some(false) {
@@ -1414,18 +1433,16 @@ fn ok_failure(request: Request, value: &serde_json::Value) -> Option<String> {
     }
     let message = json_message(value, "error")
         .or_else(|| {
-            if request == Request::Update {
+            if matches!(request, Request::Update | Request::ClientUpdate(_)) {
                 json_message(value, "message")
             } else {
                 None
             }
         })
-        .unwrap_or_else(|| {
-            if request == Request::Update {
-                "Update failed.".to_string()
-            } else {
-                "Could not restart Harness Hub.".to_string()
-            }
+        .unwrap_or_else(|| match request {
+            Request::Update => "Update failed.".to_string(),
+            Request::ClientUpdate(_) => "The update failed.".to_string(),
+            _ => "Could not restart Harness Hub.".to_string(),
         });
     Some(message)
 }
@@ -1435,7 +1452,7 @@ fn request_failure_message(request: Request, status_code: u16, body: &[u8]) -> S
         if let Some(text) = json_message(&value, "error") {
             return text;
         }
-        if request == Request::Update
+        if matches!(request, Request::Update | Request::ClientUpdate(_))
             && let Some(text) = json_message(&value, "message")
         {
             return text;

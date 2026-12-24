@@ -1,9 +1,7 @@
-//! The 21 settings of `src/harness-hub/settings.js` and the checks of `normalizeRoleOverride`.
+//! The 20 settings of `src/harness-hub/settings.js` and the checks of `normalizeRoleOverride`.
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::Value;
-
-use crate::messages::ProcessSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -34,91 +32,6 @@ pub enum ShowMode {
     Task,
     Active,
     All,
-}
-
-/// Which kinds of AI processes the canvas source tabs show. Always at least one kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CanvasSources {
-    bits: u8,
-}
-
-/// Each choice with its setting id: `"all"` or the sources joined with `"+"` in mcp, foreign,
-/// unknown order.
-const CANVAS_SOURCE_IDS: [(u8, &str); 7] = [
-    (0b111, "all"),
-    (0b001, "mcp"),
-    (0b010, "foreign"),
-    (0b100, "unknown"),
-    (0b011, "mcp+foreign"),
-    (0b101, "mcp+unknown"),
-    (0b110, "foreign+unknown"),
-];
-
-impl CanvasSources {
-    pub const ALL: Self = Self { bits: 0b111 };
-
-    pub fn from_id(value: &str) -> Option<Self> {
-        CANVAS_SOURCE_IDS
-            .iter()
-            .find(|(_, id)| *id == value)
-            .map(|&(bits, _)| Self { bits })
-    }
-
-    pub fn id(self) -> &'static str {
-        CANVAS_SOURCE_IDS
-            .iter()
-            .find(|(bits, _)| *bits == self.bits)
-            .map_or("all", |&(_, id)| id)
-    }
-
-    pub fn contains(self, source: ProcessSource) -> bool {
-        self.bits & source_bit(source) != 0
-    }
-
-    pub fn is_all(self) -> bool {
-        self.bits == Self::ALL.bits
-    }
-
-    /// `nextCanvasSources`. `source` is `None` for the All tab.
-    pub fn next(self, source: Option<ProcessSource>, add: bool) -> Self {
-        let Some(source) = source else {
-            return Self::ALL;
-        };
-        let bit = source_bit(source);
-        let only_this = self.bits == bit;
-        let bits = match (add, only_this) {
-            // A plain click on the only chosen tab goes back to All.
-            (false, true) => Self::ALL.bits,
-            (false, false) => bit,
-            // The last chosen tab stays chosen.
-            (true, true) => bit,
-            (true, false) => self.bits ^ bit,
-        };
-        Self { bits }
-    }
-}
-
-impl Default for CanvasSources {
-    fn default() -> Self {
-        Self::ALL
-    }
-}
-
-impl Serialize for CanvasSources {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.id())
-    }
-}
-
-fn source_bit(source: ProcessSource) -> u8 {
-    match source {
-        ProcessSource::Mcp => 0b001,
-        ProcessSource::Foreign => 0b010,
-        ProcessSource::Unknown => 0b100,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -343,7 +256,6 @@ pub struct HubSettings {
     pub reopen: ReopenMode,
     pub theme: Theme,
     pub show: ShowMode,
-    pub canvas_sources: CanvasSources,
     pub close_with_harnesses: bool,
     pub always_on_top: bool,
     pub minimap: bool,
@@ -369,7 +281,6 @@ impl Default for HubSettings {
             reopen: ReopenMode::NewChat,
             theme: Theme::System,
             show: ShowMode::Task,
-            canvas_sources: CanvasSources::ALL,
             close_with_harnesses: true,
             always_on_top: false,
             minimap: true,
@@ -424,13 +335,6 @@ impl HubSettings {
             && self.show != next
         {
             self.show = next;
-            changed = true;
-        }
-        if let Some(value) = incoming.get("canvasSources")
-            && let Some(next) = value.as_str().and_then(CanvasSources::from_id)
-            && self.canvas_sources != next
-        {
-            self.canvas_sources = next;
             changed = true;
         }
         if let Some(value) = incoming.get("closeWithHarnesses")

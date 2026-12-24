@@ -749,7 +749,7 @@ fn close_from_a_410_save_wins_when_more_commands_arrive_together() {
             patch: serde_json::json!({ "theme": "dark" }),
         });
         for _ in 0..5000 {
-            handle.send(ClientCommand::ClearFinished);
+            handle.send(ClientCommand::ClearFinished(Vec::new()));
         }
         assert_eq!(
             wait_event(&handle, EVENT_TIMEOUT),
@@ -1181,7 +1181,10 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
     let port = server.port();
     let handle = start_test_client(port);
     assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
-    handle.send(ClientCommand::ClearFinished);
+    handle.send(ClientCommand::ClearFinished(vec![
+        "a".to_owned(),
+        "b".to_owned(),
+    ]));
     handle.send(ClientCommand::ReportBounds(WindowBounds {
         x: 1.0,
         y: 2.0,
@@ -1200,7 +1203,10 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
         .iter()
         .find(|request| request.path == "/clear")
         .expect("clear request");
-    assert_eq!(clear.body, b"{}".to_vec());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&clear.body).expect("clear JSON"),
+        serde_json::json!({ "keep": ["a", "b"] })
+    );
     let window = requests
         .iter()
         .find(|request| request.path == "/window")
@@ -1410,7 +1416,7 @@ fn closing_merges_the_save_in_flight_under_later_saves() {
         [
             settings_post(5, 2, json!({ "theme": "light" })),
             bounds_post(6, 1.0),
-            queued(7, PostRequest::ClearFinished),
+            queued(7, PostRequest::ClearFinished(Vec::new())),
             bounds_post(8, 2.0),
             settings_post(9, 3, json!({ "minimap": false })),
             settings_post(10, 4, json!("not an object")),
@@ -1419,7 +1425,7 @@ fn closing_merges_the_save_in_flight_under_later_saves() {
     assert_eq!(
         writes,
         [
-            queued(7, PostRequest::ClearFinished),
+            queued(7, PostRequest::ClearFinished(Vec::new())),
             settings_post(10, 4, json!("not an object")),
             settings_post(
                 9,
@@ -1704,7 +1710,7 @@ fn finish_sends_later_writes_when_the_first_answer_is_slow() {
         w: 900.0,
         h: 700.0,
     }));
-    handle.send(ClientCommand::ClearFinished);
+    handle.send(ClientCommand::ClearFinished(Vec::new()));
     let started = Instant::now();
     handle.finish(Duration::from_millis(300));
     let elapsed = started.elapsed();
@@ -1741,7 +1747,7 @@ fn finish_sends_later_writes_when_the_first_answer_is_slow() {
     );
     let clears = for_path("/clear");
     assert_eq!(clears.len(), 1);
-    assert_eq!(clears[0].body, b"{}");
+    assert_eq!(clears[0].body, br#"{"keep":[]}"#.to_vec());
     assert_eq!(clears[0].header("x-hub-write"), None);
 }
 
@@ -1759,7 +1765,7 @@ fn finish_returns_promptly_when_the_server_is_unreachable() {
         w: 800.0,
         h: 600.0,
     }));
-    handle.send(ClientCommand::ClearFinished);
+    handle.send(ClientCommand::ClearFinished(Vec::new()));
     let started = Instant::now();
     handle.finish(Duration::from_secs(2));
     let elapsed = started.elapsed();
@@ -1785,6 +1791,10 @@ fn request_route_maps_every_request_to_the_server_route() {
     assert_eq!(request_route(Request::Restart), ("POST", "/restart"));
     assert_eq!(request_route(Request::Changelog), ("GET", "/changelog"));
     assert_eq!(request_route(Request::Manager), ("POST", "/manager"));
+    assert_eq!(
+        request_route(Request::ClientUpdate("claude")),
+        ("POST", "/client-update")
+    );
 }
 
 #[test]
@@ -1816,6 +1826,10 @@ fn request_timeouts_cover_the_js_server_deadlines() {
     );
     assert_eq!(
         timeouts.for_request(Request::Update),
+        UPDATE_REQUEST_TIMEOUT
+    );
+    assert_eq!(
+        timeouts.for_request(Request::ClientUpdate("claude")),
         UPDATE_REQUEST_TIMEOUT
     );
     assert!(
@@ -1880,6 +1894,27 @@ fn ok_failure_flags_only_false_update_and_restart_answers() {
     assert_eq!(
         ok_failure(Request::Update, &serde_json::json!({ "ok": false })),
         Some("Update failed.".to_string())
+    );
+    assert_eq!(
+        ok_failure(
+            Request::ClientUpdate("claude"),
+            &serde_json::json!({ "ok": true, "message": "Updated Claude Code." })
+        ),
+        None
+    );
+    assert_eq!(
+        ok_failure(
+            Request::ClientUpdate("claude"),
+            &serde_json::json!({ "ok": false, "error": "Update refused" })
+        ),
+        Some("Update refused".to_string())
+    );
+    assert_eq!(
+        ok_failure(
+            Request::ClientUpdate("claude"),
+            &serde_json::json!({ "ok": false })
+        ),
+        Some("The update failed.".to_string())
     );
     assert_eq!(
         ok_failure(Request::Restart, &serde_json::json!({ "ok": false })),
@@ -2137,6 +2172,14 @@ fn page_request_errors_use_server_messages_or_plain_sentences() {
                 )
                 .await;
             }
+            ("POST", "/client-update") => {
+                send_json_response(
+                    &mut stream,
+                    "409 Conflict",
+                    r#"{"ok":false,"error":"Another update is running."}"#,
+                )
+                .await;
+            }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
     });
@@ -2191,6 +2234,14 @@ fn page_request_errors_use_server_messages_or_plain_sentences() {
             result: Err("The manager is not available.".to_string()),
         }
     );
+    handle.send(ClientCommand::Request(Request::ClientUpdate("claude")));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::ClientUpdate("claude"),
+            result: Err("Another update is running.".to_string()),
+        }
+    );
     handle.send(ClientCommand::Request(Request::Models(true)));
     match wait_event(&handle, EVENT_TIMEOUT) {
         ClientEvent::Response { request, result } => {
@@ -2199,6 +2250,91 @@ fn page_request_errors_use_server_messages_or_plain_sentences() {
         }
         other => panic!("expected a Models response, got {other:?}"),
     }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn client_update_sends_the_app_id_and_does_not_block_other_requests() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let server_release = Arc::clone(&release);
+    let server = FakeServer::start(move |request, mut stream| {
+        let release = Arc::clone(&server_release);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                ("POST", "/client-update") => {
+                    release.notified().await;
+                    send_json_response(
+                        &mut stream,
+                        "200 OK",
+                        r#"{"ok":true,"message":"Updated Claude Code."}"#,
+                    )
+                    .await;
+                }
+                ("GET", "/pipeline") => {
+                    send_json_response(&mut stream, "200 OK", r#"{"runs":[]}"#).await;
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let port = server.port();
+    let handle = start_test_client(port);
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    handle.send(ClientCommand::Request(Request::ClientUpdate("claude")));
+    handle.send(ClientCommand::Request(Request::Pipeline));
+    let pipeline = wait_for_event(&handle, EVENT_TIMEOUT, |event| {
+        matches!(
+            event,
+            ClientEvent::Response {
+                request: Request::Pipeline,
+                ..
+            }
+        )
+    });
+    assert_eq!(
+        pipeline,
+        ClientEvent::Response {
+            request: Request::Pipeline,
+            result: Ok(serde_json::json!({ "runs": [] })),
+        }
+    );
+
+    let requests = wait_for_requests(&server, 4, EVENT_TIMEOUT);
+    let update = requests
+        .iter()
+        .find(|request| request.path == "/client-update")
+        .expect("client update request");
+    assert_eq!(update.method, "POST");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&update.body).expect("update JSON"),
+        serde_json::json!({ "id": "claude" })
+    );
+    assert_eq!(
+        update.header("origin"),
+        Some(format!("http://127.0.0.1:{port}").as_str())
+    );
+    assert_eq!(
+        update.header("cookie"),
+        Some(format!("ah_view={TEST_COOKIE}").as_str())
+    );
+    assert_eq!(update.header("content-type"), Some("application/json"));
+
+    release.notify_one();
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::Response {
+            request: Request::ClientUpdate("claude"),
+            result: Ok(serde_json::json!({ "ok": true, "message": "Updated Claude Code." })),
+        }
+    );
     handle.send(ClientCommand::Shutdown {
         limit: Duration::from_secs(1),
     });

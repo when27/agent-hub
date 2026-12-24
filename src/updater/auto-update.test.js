@@ -10,6 +10,7 @@ import { manage } from "./manager.js";
 import { createUpdateStarter, isInUse } from "./app-use.js";
 import {
   autoUpdateOn, describeAutoUpdate, dueAutoUpdate, lastAutoUpdate, saveAutoUpdate, startDueClientUpdate,
+  updateClientNow,
 } from "./auto-update.js";
 
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
@@ -442,4 +443,310 @@ test("the window waits for helpers and recent rounds and does not retry a full r
   recentClock = NOW + 40 * 60_000;
   assert.equal(recentLook(null), false, "nobody waits, and the opening already saw a recent round");
   assert.equal(recentStarts, 0);
+});
+
+function fakeUpdateSpawn({ stdout = "", stderr = "", code = 0, error, hold = false } = {}) {
+  const calls = [];
+  const unrefs = { child: 0, stdout: 0, stderr: 0 };
+  const kills = [];
+  const child = new EventEmitter();
+  const out = new EventEmitter();
+  const err = new EventEmitter();
+  child.stdout = out;
+  child.stderr = err;
+  child.unref = () => { unrefs.child++; };
+  out.unref = () => { unrefs.stdout++; };
+  err.unref = () => { unrefs.stderr++; };
+  child.kill = (...args) => { kills.push(args); };
+  const write = (stream, value) => {
+    for (const chunk of Array.isArray(value) ? value : [value]) {
+      if (typeof chunk !== "string" && !Buffer.isBuffer(chunk)) continue;
+      if (chunk.length) stream.emit("data", Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+  };
+  const spawnImpl = (...args) => {
+    calls.push(args);
+    setImmediate(() => {
+      if (error) {
+        child.emit("error", error);
+        return;
+      }
+      write(out, stdout);
+      write(err, stderr);
+      if (!hold) child.emit("close", code);
+    });
+    return child;
+  };
+  return { spawnImpl, calls, unrefs, kills, child };
+}
+
+test("a named app is updated right away, even after a round, with updates off, or after a costly download", async (t) => {
+  const recent = fixture(t);
+  const earlier = NOW - 5 * 60_000;
+  fs.writeFileSync(recent.file, JSON.stringify({ at: earlier, results: [updated("codex")], waiting: [] }));
+  await recent.run({ clientIds: ["claude"], listClients: async () => [client("claude"), client("codex")] });
+  assert.deepEqual(recent.asked, ["claude"]);
+  const kept = lastAutoUpdate(recent.dir);
+  assert.deepEqual([kept.at, kept.results], [earlier, [updated("codex"), updated("claude")]]);
+
+  const off = fixture(t);
+  saveAutoUpdate(off.dir, false);
+  await off.run({ clientIds: ["claude"], listClients: async () => [client("claude")] });
+  assert.deepEqual(off.asked, ["claude"]);
+  assert.equal(lastAutoUpdate(off.dir).at, NOW);
+  assert.deepEqual(lastAutoUpdate(off.dir).results, [updated("claude")]);
+
+  const costly = fixture(t);
+  fs.writeFileSync(costly.file, JSON.stringify({
+    at: NOW - 2 * HOUR_MS,
+    results: [{ ...updated("claude"), costlyAt: NOW - HOUR_MS }],
+  }));
+  await costly.run({ clientIds: ["claude"], listClients: async () => [client("claude")] });
+  assert.deepEqual(costly.asked, ["claude"]);
+  assert.deepEqual(lastAutoUpdate(costly.dir).results, [updated("claude")]);
+
+  const preview = fixture(t);
+  await preview.run({ clientIds: ["claude"], dryRun: true, listClients: async () => [client("claude")] });
+  assert.deepEqual(preview.asked, []);
+  assert.equal(fs.existsSync(preview.file), false);
+});
+
+test("a named app in use joins waiting once and keeps the other apps", async (t) => {
+  const { dir, asked, run, file } = fixture(t);
+  const earlier = NOW - 5 * 60_000;
+  const otherResult = { id: "deepseek", updated: false, message: "deepseek was left alone." };
+  fs.writeFileSync(file, JSON.stringify({
+    at: earlier,
+    waiting: [{ id: "codex", isApp: false }],
+    results: [updated("codex"), otherResult],
+  }));
+  const claudeOpen = { processes: [CLAUDE_CLI], servers: [] };
+  const listClients = async () => [client("claude"), client("codex"), client("deepseek")];
+  const events = await run({ clientIds: ["claude"], listClients, listRunning: async () => claudeOpen });
+  const waitingMessage = "The claude app is in use and gets its turn when you close it.";
+  assert.deepEqual(asked, []);
+  assert.deepEqual(events.map(({ id, status, message }) => [id, status, message]), [
+    ["claude", "info", waitingMessage],
+  ]);
+  const first = lastAutoUpdate(dir);
+  assert.equal(first.at, earlier);
+  assert.deepEqual(first.waiting, [{ id: "claude", isApp: false }, { id: "codex", isApp: false }]);
+  assert.deepEqual(first.results, [
+    updated("codex"), otherResult, { id: "claude", updated: false, message: waitingMessage },
+  ]);
+
+  await run({ clientIds: ["claude"], listClients, listRunning: async () => claudeOpen });
+  assert.deepEqual(lastAutoUpdate(dir).waiting, [{ id: "claude", isApp: false }, { id: "codex", isApp: false }]);
+  assert.deepEqual(lastAutoUpdate(dir).results, first.results);
+});
+
+test("a named app in use does not join waiting with updates off or disconnected from the hub", async (t) => {
+  const claudeOpen = { processes: [CLAUDE_CLI], servers: [] };
+  const message = "The claude app is in use. Close it and update again.";
+  const cases = [
+    ["off", ({ dir }) => saveAutoUpdate(dir, false)],
+    ["disabled", ({ dir }) => fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ schema: 1, disabled: ["claude"] }))],
+    ["not selected", ({ dir }) => fs.writeFileSync(join(dir, "state.json"), JSON.stringify({ schema: 1, selected: ["codex"], disabled: [] }))],
+  ];
+  for (const [name, prepare] of cases) {
+    const { dir, asked, run } = fixture(t);
+    prepare({ dir });
+    const events = await run({
+      clientIds: ["claude"],
+      listClients: async () => [client("claude")],
+      listRunning: async () => claudeOpen,
+    });
+    assert.deepEqual(asked, [], name);
+    assert.deepEqual(events.map(({ id, status, message: text }) => [id, status, text]), [["claude", "info", message]], name);
+    assert.deepEqual(lastAutoUpdate(dir).waiting, [], name);
+    assert.deepEqual(lastAutoUpdate(dir).results, [{ id: "claude", updated: false, message }], name);
+  }
+});
+
+test("a running helper holds a named app, but leaves it out of waiting when updates are off", async (t) => {
+  const makeHelper = (home) => {
+    fs.mkdirSync(join(home, "hub", "run"), { recursive: true });
+    fs.writeFileSync(join(home, "hub", "run", `${process.pid}-x.json`), "{}");
+  };
+  const on = fixture(t);
+  makeHelper(on.home);
+  const events = await on.run({ clientIds: ["claude"], listClients: async () => [client("claude")] });
+  assert.deepEqual(on.asked, []);
+  assert.deepEqual(events.map(({ id, status, message }) => [id, status, message]), [
+    ["claude", "info", "The claude app gets its turn when the running helpers are done."],
+  ]);
+  assert.deepEqual(lastAutoUpdate(on.dir).waiting, [{ id: "claude", isApp: false }]);
+
+  const off = fixture(t);
+  makeHelper(off.home);
+  saveAutoUpdate(off.dir, false);
+  const offEvents = await off.run({ clientIds: ["claude"], listClients: async () => [client("claude")] });
+  assert.deepEqual(offEvents.map(({ message }) => message), [
+    "The claude app can be updated when the running helpers are done.",
+  ]);
+  assert.deepEqual(lastAutoUpdate(off.dir).waiting, []);
+});
+
+test("a named app is not updated when the running programs cannot be listed", async (t) => {
+  const { dir, asked, run } = fixture(t);
+  const events = await run({
+    clientIds: ["claude"],
+    listClients: async () => [client("claude"), client("codex")],
+    listRunning: async () => { throw new Error("The running programs could not be listed."); },
+  });
+  assert.deepEqual(asked, []);
+  assert.equal(events.at(-1).status, "warning");
+  assert.equal(events.at(-1).message, "The running programs could not be listed. No more agent apps were updated.");
+  const last = lastAutoUpdate(dir);
+  assert.equal(last.results.at(-1).id, "clients");
+  assert.match(last.results.at(-1).message, /could not be listed\. No more agent apps were updated/);
+});
+
+test("a named app that is not installed or cannot be updated is passed to updateClients", async (t) => {
+  const cases = [["not installed", client("claude", { installed: false })], ["no updater", client("claude", { canInstall: false })]];
+  for (const [name, info] of cases) {
+    const { dir, asked, run } = fixture(t);
+    const message = `${info.title} cannot be updated here.`;
+    const events = await run({
+      clientIds: ["claude"],
+      listClients: async () => [info],
+      updateClients: async (ids, ctx) => {
+        asked.push(...ids);
+        ctx.report("claude", message, "warning");
+        return [{ id: "claude", updated: false, message }];
+      },
+    });
+    assert.deepEqual(asked, ["claude"], name);
+    assert.deepEqual(events.map(({ id, message: text, status }) => [id, text, status]), [["claude", message, "warning"]], name);
+    assert.deepEqual(lastAutoUpdate(dir).results, [{ id: "claude", updated: false, message }], name);
+  }
+});
+
+test("a named app update refuses unknown ids the way updateClients does", async (t) => {
+  const { dir, asked, run, file } = fixture(t);
+  await assert.rejects(run({ clientIds: ["nope"] }), /Unknown client selection\./);
+  await assert.rejects(run({ clientIds: ["claude", "claude"] }), /Unknown client selection\./);
+  assert.deepEqual(asked, []);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(dueAutoUpdate(dir, NOW), "all", "nothing was written");
+});
+
+test("a named app round leaves no startedAt behind when it fails", async (t) => {
+  const { dir, run, file } = fixture(t);
+  let during;
+  await assert.rejects(run({
+    clientIds: ["claude"],
+    listClients: async () => [client("claude")],
+    updateClients: async () => {
+      during = lastAutoUpdate(dir);
+      throw new Error("the update failed");
+    },
+  }), /the update failed/);
+  assert.equal(during.startedAt, NOW);
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal("startedAt" in saved, false);
+  assert.equal(saved.at, NOW);
+
+  const listed = fixture(t);
+  const earlier = NOW - HOUR_MS;
+  fs.writeFileSync(listed.file, JSON.stringify({ at: earlier, results: [updated("codex")], waiting: [] }));
+  await assert.rejects(listed.run({
+    clientIds: ["claude"],
+    listClients: async () => { throw new Error("cannot list clients"); },
+  }), /cannot list clients/);
+  const listedSaved = JSON.parse(fs.readFileSync(listed.file, "utf8"));
+  assert.equal("startedAt" in listedSaved, false);
+  assert.deepEqual([listedSaved.at, listedSaved.results], [earlier, [updated("codex")]]);
+});
+
+test("clients update --due without ids keeps the old automatic round", async (t) => {
+  const { dir, asked, run, file, home } = fixture(t);
+  fs.mkdirSync(join(home, "hub", "run"), { recursive: true });
+  fs.writeFileSync(join(home, "hub", "run", `${process.pid}-x.json`), "{}");
+  assert.deepEqual(await run({ clientIds: [] }), []);
+  assert.deepEqual([asked, fs.existsSync(file)], [[], false]);
+  fs.rmSync(join(home, "hub", "run"), { recursive: true, force: true });
+
+  await run({ clientIds: [] });
+  assert.deepEqual(asked, ["claude"]);
+  const last = lastAutoUpdate(dir);
+  assert.deepEqual([last.at, last.results], [NOW, [updated("claude")]]);
+  assert.equal(last.startedAt, undefined);
+});
+
+test("the window updates one named app in its own program and reads its events", async () => {
+  const eventList = [
+    { id: "clients", message: "Client changes are not recorded in the update journal.", status: "info" },
+    { id: "claude", message: "The claude app was updated.", status: "info" },
+  ];
+  const spawn = fakeUpdateSpawn({ stdout: JSON.stringify(eventList) });
+  const result = await updateClientNow("claude", { env: { A: "1" }, spawnImpl: spawn.spawnImpl });
+  assert.deepEqual(result, { ok: true, message: "The claude app was updated." });
+  const [[command, args, options]] = spawn.calls;
+  assert.equal(command, process.execPath);
+  assert.deepEqual(args, [join(root, "bin", "updater.js"), "clients", "update", "claude", "--due", "--json"]);
+  assert.deepEqual(
+    [options.cwd, options.detached, options.windowsHide, options.stdio, options.env],
+    [tmpdir(), true, true, ["ignore", "pipe", "pipe"], { A: "1" }],
+  );
+  assert.deepEqual(spawn.unrefs, { child: 1, stdout: 1, stderr: 1 });
+});
+
+test("an update that reports a warning or an error is not ok and joins its messages", async () => {
+  const events = [
+    { id: "claude", message: "The claude app could not be updated.", status: "warning" },
+    { id: "codex", message: "The codex app is already up to date.", status: "info" },
+  ];
+  const spawn = fakeUpdateSpawn({ stdout: JSON.stringify(events) });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: spawn.spawnImpl }), {
+    ok: false, message: "The claude app could not be updated. The codex app is already up to date.",
+  });
+  const error = fakeUpdateSpawn({ stdout: JSON.stringify([{ id: "claude", message: "Broke.", status: "error" }]) });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: error.spawnImpl }), { ok: false, message: "Broke." });
+});
+
+test("a failed update program shows the last error line, cleaned and short", async () => {
+  const failed = fakeUpdateSpawn({ code: 1, stderr: "first line\n\nError: The updater failed.\n\n" });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: failed.spawnImpl }),
+    { ok: false, message: "The updater failed." });
+  const messy = fakeUpdateSpawn({ code: 1, stderr: "Error: " + "x".repeat(300) + "\u0007" });
+  const short = await updateClientNow("claude", { spawnImpl: messy.spawnImpl });
+  assert.equal(short.ok, false);
+  assert.equal(short.message.length, 200);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(short.message), false);
+  const blank = fakeUpdateSpawn({ code: 1, stderr: " \n\t\n" });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: blank.spawnImpl }),
+    { ok: false, message: "The update could not be started." });
+});
+
+test("an update program that cannot start says so", async () => {
+  const failed = fakeUpdateSpawn({ error: new Error("spawn ENOENT") });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: failed.spawnImpl }),
+    { ok: false, message: "The update could not be started." });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: () => { throw new Error("boom"); } }),
+    { ok: false, message: "The update could not be started." });
+});
+
+test("unclear or too much output does not break the answer", async () => {
+  const garbage = fakeUpdateSpawn({ stdout: "not json" });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: garbage.spawnImpl }),
+    { ok: true, message: "The update finished without a message." });
+  const empty = fakeUpdateSpawn({ stdout: "[]" });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: empty.spawnImpl }),
+    { ok: true, message: "The update finished without a message." });
+  const message = "The claude app was updated.";
+  const big = JSON.stringify([{ id: "claude", message, status: "info" }]) + " ".repeat(70 * 1024);
+  const huge = fakeUpdateSpawn({ stdout: big });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: huge.spawnImpl }), { ok: true, message });
+});
+
+test("an update that runs too long answers without stopping it", async () => {
+  const spawn = fakeUpdateSpawn({ hold: true });
+  assert.deepEqual(await updateClientNow("claude", { spawnImpl: spawn.spawnImpl, timeoutMs: 20 }),
+    { ok: false, message: "The update is still running." });
+  assert.deepEqual(spawn.kills, []);
+});
+
+test("tests never start a real update program for the window", async () => {
+  assert.deepEqual(await updateClientNow("claude"), { ok: false, message: "Tests do not start updates." });
 });

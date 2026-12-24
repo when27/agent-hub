@@ -1,15 +1,16 @@
 //! One UML node box, drawn in screen space with text laid out at the zoomed font size.
 
 use crate::layout::{NODE_W, Size};
+use crate::state::cards::CardColor;
 use crate::state::{Node, NodeKind, NodeRole, NodeStatus};
 use crate::theme::Palette;
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Color32, CornerRadius, FontId, Galley, Painter, Rect, Stroke, StrokeKind, pos2, vec2,
+    Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
 };
-use std::borrow::Cow;
+use hub_protocol::ProcessSource;
 use std::sync::Arc;
 
-pub const NODE_WORLD_H: f32 = 148.0;
 pub const MIN_TEXT_SCALE: f32 = 0.4;
 
 const PAD_X: f32 = 10.0;
@@ -17,20 +18,22 @@ const TOP_BORDER: f32 = 3.0;
 const SIDE_BORDER: f32 = 1.0;
 /// Vertical padding of every `.uml-section` (`7px 10px`).
 const SECTION_PAD_Y: f32 = 7.0;
-const SEPARATOR: f32 = 1.0;
+pub(super) const SEPARATOR: f32 = 1.0;
 const NAME_GAP: f32 = 2.0;
 /// `.uml-name-top` has `min-height: 16px`.
 const TOP_ROW_H: f32 = 16.0;
-/// One line of the title at 13px with the inherited 1.45 line height is about 18.9px.
-const TITLE_H: f32 = 18.0;
+const TITLE_FONT: f32 = 13.0;
+/// `line-height: 1.3`
+const TITLE_LINE_H: f32 = 17.0;
+const TITLE_MAX_LINES: usize = 2;
 const SUBTITLE_H: f32 = 15.0;
 const ATTR_ROW_H: f32 = 15.0;
 const ATTR_ROW_GAP: f32 = 2.0;
-/// `.uml-attrs` has `min-height: 44px` and `gap: 2px`.
-const ATTRS_MIN_H: f32 = 44.0;
 const DOING_H: f32 = 17.0;
 const ACTIVITY_GAP: f32 = 4.0;
 const FOOT_H: f32 = 15.0;
+/// `.uml-runs-in` with its padding of 5px.
+pub(super) const RUNS_IN_H: f32 = 26.0;
 
 /// The collapse button of a node: where it is drawn and the larger area that takes the pointer.
 #[derive(Debug, Clone)]
@@ -54,7 +57,6 @@ pub fn role_color(role: NodeRole, palette: &Palette) -> Color32 {
         NodeRole::Auditor => palette.role_auditor,
         NodeRole::TestWriter => palette.role_test_writer,
         NodeRole::Debloater => palette.role_debloater,
-        NodeRole::Process => palette.role_process,
     }
 }
 
@@ -74,12 +76,8 @@ fn helper_word(count: usize) -> &'static str {
     if count == 1 { "helper" } else { "helpers" }
 }
 
-fn is_panel(node: &Node) -> bool {
-    node.subtitle == "panel"
-}
-
 fn has_subtitle(node: &Node) -> bool {
-    !is_panel(node) && !node.subtitle.trim().is_empty()
+    !node.is_panel_member() && !node.subtitle.trim().is_empty()
 }
 
 fn has_doing(node: &Node) -> bool {
@@ -102,20 +100,15 @@ pub(super) fn accessible_label(node: &Node) -> String {
         label.push_str(", ");
         label.push_str(review_text(node));
     }
+    if let Some(program) = &node.runs_in {
+        label.push_str(", runs in ");
+        label.push_str(&program.text);
+        if !program.shared.is_empty() {
+            label.push_str(", ");
+            label.push_str(&program.shared);
+        }
+    }
     label
-}
-
-pub(super) fn accessible_process_label(node: &Node) -> String {
-    let name = format!("{} {}", role_name(node.role), node.title);
-    let parts = [
-        name.as_str(),
-        &node.provenance,
-        &node.subtitle,
-        &node.link_text,
-        &node.status_text,
-    ];
-    let shown: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-    shown.join(", ")
 }
 
 /// A missing or skipped step is drawn in the warning colour.
@@ -127,67 +120,133 @@ pub(super) fn review_color(review: &str, palette: &Palette) -> Color32 {
     }
 }
 
-/// The rows the node actually shows, skipping empty values like `updateNodeEntry` does.
-fn node_rows(node: &Node) -> Vec<(&'static str, &str)> {
-    [
-        ("model", node.model.as_str()),
-        ("effort", node.effort.as_str()),
-        ("access", node.access.as_str()),
-        ("folder", node.folder.as_str()),
-    ]
-    .into_iter()
-    .filter(|(_, value)| !value.trim().is_empty())
-    .collect()
+/// Where the sections of a card are, in points at 100% zoom from its top. Measuring and drawing share it.
+struct CardLayout {
+    title: Vec<String>,
+    /// Model, effort and access.
+    facts: String,
+    second_row_top: f32,
+    name_bottom: f32,
+    /// The same as `name_bottom` on a card without facts and folder.
+    attrs_bottom: f32,
+    activity_bottom: f32,
+    height: f32,
 }
 
-fn rows_height(rows: usize) -> f32 {
-    if rows == 0 {
-        0.0
-    } else {
-        rows as f32 * ATTR_ROW_H + (rows as f32 - 1.0) * ATTR_ROW_GAP
+/// The title as it breaks at 100% zoom, so that zooming never moves a word to the other line.
+fn title_lines(painter: &Painter, title: &str) -> Vec<String> {
+    let text: String = single_line(title).chars().take(400).collect();
+    let width = NODE_W as f32 - (SIDE_BORDER + PAD_X) * 2.0;
+    let font = FontId::proportional(TITLE_FONT);
+    let mut job = LayoutJob::simple(text, font, Color32::WHITE, width);
+    job.wrap.max_rows = TITLE_MAX_LINES;
+    let galley = painter.layout_job(job);
+    let lines = galley.rows.iter().map(|row| row.text().trim().to_owned());
+    lines.filter(|line| !line.is_empty()).collect()
+}
+
+/// The rows that a card has. Together with its title they decide its height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardRows {
+    second: bool,
+    facts: bool,
+    own_folder: bool,
+    doing: bool,
+    runs_in: bool,
+}
+
+impl CardRows {
+    pub fn of(node: &Node) -> Self {
+        Self {
+            second: has_subtitle(node) || !review_text(node).is_empty(),
+            facts: facts_of(node).next().is_some(),
+            own_folder: !node.own_folder.is_empty(),
+            doing: has_doing(node),
+            runs_in: node.runs_in.is_some(),
+        }
     }
 }
 
-fn attrs_height(rows: usize) -> f32 {
-    (SECTION_PAD_Y * 2.0 + rows_height(rows)).max(ATTRS_MIN_H)
+fn facts_of(node: &Node) -> impl Iterator<Item = &str> {
+    [&node.model, &node.effort, &node.access]
+        .into_iter()
+        .map(|fact| fact.trim())
+        .filter(|fact| !fact.is_empty())
 }
 
-fn name_height(subtitle: bool) -> f32 {
-    SECTION_PAD_Y * 2.0
+fn card_layout(painter: &Painter, node: &Node) -> CardLayout {
+    let title = title_lines(painter, &node.title);
+    let card = CardRows::of(node);
+    let title_bottom = TOP_BORDER
+        + SECTION_PAD_Y
         + TOP_ROW_H
         + NAME_GAP
-        + TITLE_H
-        + if subtitle { NAME_GAP + SUBTITLE_H } else { 0.0 }
-}
-
-fn activity_height(doing: bool) -> f32 {
-    SECTION_PAD_Y * 2.0 + if doing { DOING_H + ACTIVITY_GAP } else { 0.0 } + FOOT_H
-}
-
-/// The measured card height from the visible rows and sections, with the CSS `min-height: 148px`.
-pub fn measure_height(node: &Node) -> f32 {
-    let content = TOP_BORDER
-        + name_height(has_subtitle(node))
-        + SEPARATOR
-        + attrs_height(node_rows(node).len())
-        + SEPARATOR
-        + activity_height(has_doing(node))
-        + SIDE_BORDER;
-    content.max(NODE_WORLD_H)
+        + title.len().max(1) as f32 * TITLE_LINE_H;
+    let second_row = if card.second {
+        NAME_GAP + SUBTITLE_H
+    } else {
+        0.0
+    };
+    let name_bottom = title_bottom + second_row + SECTION_PAD_Y;
+    let attrs = match usize::from(card.facts) + usize::from(card.own_folder) {
+        0 => 0.0,
+        rows => {
+            SEPARATOR
+                + SECTION_PAD_Y * 2.0
+                + rows as f32 * ATTR_ROW_H
+                + (rows as f32 - 1.0) * ATTR_ROW_GAP
+        }
+    };
+    let attrs_bottom = name_bottom + attrs;
+    let doing = if card.doing {
+        DOING_H + ACTIVITY_GAP
+    } else {
+        0.0
+    };
+    let activity_bottom = attrs_bottom + SEPARATOR + SECTION_PAD_Y * 2.0 + doing + FOOT_H;
+    let runs_in = if card.runs_in {
+        SEPARATOR + RUNS_IN_H
+    } else {
+        0.0
+    };
+    CardLayout {
+        title,
+        facts: facts_of(node).collect::<Vec<_>>().join(" · "),
+        second_row_top: title_bottom + NAME_GAP,
+        name_bottom,
+        attrs_bottom,
+        activity_bottom,
+        height: activity_bottom + runs_in + SIDE_BORDER,
+    }
 }
 
 /// The size the layout must reserve for one node, like `offsetWidth`/`offsetHeight` in the page.
-pub fn measure_size(node: &Node) -> Size {
-    if node.kind == NodeKind::Process {
-        return Size {
-            w: NODE_W,
-            h: f64::from(NODE_WORLD_H),
-        };
-    }
+pub fn measure_size(painter: &Painter, node: &Node) -> Size {
     Size {
         w: NODE_W,
-        h: f64::from(measure_height(node)),
+        h: f64::from(card_layout(painter, node).height),
     }
+}
+
+/// How the hub knows a program: filled for connected and known ones, a ring for the rest.
+pub(crate) fn draw_source_dot(
+    painter: &Painter,
+    center: Pos2,
+    scale: f32,
+    source: Option<ProcessSource>,
+    palette: &Palette,
+) {
+    let radius = 3.5 * scale;
+    match source {
+        Some(ProcessSource::Mcp) => painter.circle_filled(center, radius, palette.accent),
+        Some(ProcessSource::Foreign) => painter.circle_filled(center, radius, palette.status_warn),
+        Some(ProcessSource::Unknown) | None => painter.circle(
+            center,
+            radius - 0.5 * scale,
+            palette.surface,
+            Stroke::new((1.0 * scale).max(0.01), palette.border_strong),
+        ),
+    };
 }
 
 /// Visual opacity of a node while a filter is active.
@@ -262,6 +321,28 @@ pub struct NodePaintFlags {
     pub dimmed: bool,
     /// A filter is active and this node matches it.
     pub matched: bool,
+    pub pinned: bool,
+    pub highlight: Option<CardColor>,
+}
+
+/// The pin sign at the left of the stereotype line. Returns the width it takes.
+fn draw_pin(painter: &Painter, left: f32, center_y: f32, scale: f32, color: Color32) -> f32 {
+    let size = 12.0 * scale;
+    if !size.is_finite() || size <= 0.0 {
+        return 0.0;
+    }
+    let origin = pos2(left, center_y - size / 2.0);
+    let unit = size / 16.0;
+    let stroke = Stroke::new((1.5 * unit).max(0.5), color);
+    let p = |x: f32, y: f32| pos2(origin.x + x * unit, origin.y + y * unit);
+    painter.line_segment([p(6.0, 2.5), p(10.0, 2.5)], stroke);
+    painter.line_segment([p(6.8, 2.5), p(6.8, 6.5)], stroke);
+    painter.line_segment([p(6.8, 6.5), p(5.0, 8.8)], stroke);
+    painter.line_segment([p(5.0, 8.8), p(11.0, 8.8)], stroke);
+    painter.line_segment([p(11.0, 8.8), p(9.2, 6.5)], stroke);
+    painter.line_segment([p(9.2, 6.5), p(9.2, 2.5)], stroke);
+    painter.line_segment([p(8.0, 8.8), p(8.0, 13.5)], stroke);
+    size + 6.0 * scale
 }
 
 fn single_line(text: &str) -> String {
@@ -376,354 +457,6 @@ fn status_icon(
     }
 }
 
-fn provenance_colors(
-    source: Option<hub_protocol::ProcessSource>,
-    palette: &Palette,
-) -> (Color32, Color32, Color32) {
-    match source {
-        Some(hub_protocol::ProcessSource::Mcp) => {
-            (palette.accent_soft, palette.accent, palette.accent)
-        }
-        Some(hub_protocol::ProcessSource::Foreign) => (
-            palette.status_warn_bg,
-            palette.status_warn_border,
-            palette.status_warn,
-        ),
-        _ => (
-            palette.surface_subtle,
-            palette.border_strong,
-            palette.fg_muted,
-        ),
-    }
-}
-
-/// Read-only AI process card: `«AI Process»` plus provenance badge, friendly name, PID/session
-/// subtitle, a two-line activity description, a Refreshing indicator while loading with rows, and
-/// the status footer. Matches `.uml-node.is-process` in `page/app.css`.
-#[allow(clippy::too_many_arguments)]
-fn draw_process_node(
-    painter: &Painter,
-    view_rect: Rect,
-    screen: Rect,
-    scale: f32,
-    node: &Node,
-    palette: &Palette,
-    flags: NodePaintFlags,
-) {
-    let base_painter = painter;
-    let opacity = node_opacity(flags);
-    let mut faded_painter = painter.clone();
-    if opacity < 1.0 {
-        faded_painter.multiply_opacity(opacity);
-    }
-    let painter = &faded_painter;
-    let compact = scale < MIN_TEXT_SCALE;
-    let role_color = role_color(node.role, palette);
-    let border_color = if flags.matched || flags.selected {
-        palette.accent
-    } else if flags.hovered {
-        palette.fg_faint
-    } else {
-        palette.border_strong
-    };
-    let top_color = if flags.matched {
-        palette.accent
-    } else {
-        role_color
-    };
-    let x0 = screen.left();
-    let y0 = screen.top();
-    let right = screen.right();
-    let bottom = screen.bottom();
-    let radius_f = 6.0 * scale;
-    let radius = radius_f.round().clamp(0.0, 255.0) as u8;
-
-    if flags.matched {
-        let ring_radius = ((6.0 + 2.0) * scale).round().clamp(0.0, 255.0) as u8;
-        if flags.selected {
-            painter.rect_filled(
-                screen.expand(2.0 * scale),
-                CornerRadius::same(ring_radius),
-                palette.accent,
-            );
-        } else {
-            painter.rect_filled(
-                screen.expand(2.0 * scale),
-                CornerRadius::same(ring_radius),
-                palette.accent_soft,
-            );
-            let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
-            painter.rect_filled(
-                screen.expand(1.0 * scale),
-                CornerRadius::same(ring_radius),
-                palette.accent,
-            );
-        }
-    } else if flags.selected {
-        let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
-        painter.rect_filled(
-            screen.expand(1.0 * scale),
-            CornerRadius::same(ring_radius),
-            palette.accent,
-        );
-    }
-    painter.rect_filled(screen, CornerRadius::same(radius), border_color);
-    let top_h = (TOP_BORDER * scale).min(screen.height());
-    painter.rect_filled(
-        Rect::from_min_max(pos2(x0, y0), pos2(right, y0 + top_h)),
-        CornerRadius {
-            nw: radius,
-            ne: radius,
-            sw: 0,
-            se: 0,
-        },
-        top_color,
-    );
-    let side_border = 1.0 * scale;
-    let inner = Rect::from_min_max(
-        pos2(x0 + side_border, y0 + top_h),
-        pos2(right - side_border, bottom - side_border),
-    );
-    if !inner.is_positive() {
-        return;
-    }
-    let r_top = (radius_f - 3.0 * scale).max(0.0).round().clamp(0.0, 255.0) as u8;
-    let r_bot = (radius_f - 1.0 * scale).max(0.0).round().clamp(0.0, 255.0) as u8;
-    painter.rect_filled(
-        inner,
-        CornerRadius {
-            nw: r_top,
-            ne: r_top,
-            sw: r_bot,
-            se: r_bot,
-        },
-        palette.surface,
-    );
-
-    let name_bottom =
-        TOP_BORDER + SECTION_PAD_Y * 2.0 + TOP_ROW_H + NAME_GAP + TITLE_H + NAME_GAP + SUBTITLE_H;
-    let name_bottom_y = (y0 + name_bottom * scale).min(inner.bottom());
-    if name_bottom_y > inner.top() {
-        painter.rect_filled(
-            Rect::from_min_max(
-                pos2(inner.left(), inner.top()),
-                pos2(inner.right(), name_bottom_y),
-            ),
-            CornerRadius {
-                nw: r_top,
-                ne: r_top,
-                sw: 0,
-                se: 0,
-            },
-            palette.surface_subtle,
-        );
-    }
-    if name_bottom_y > inner.top() && name_bottom_y < inner.bottom() {
-        let dash = (4.0 * scale).max(1.0);
-        let gap = (3.0 * scale).max(1.0);
-        let stroke = Stroke::new((1.0 * scale).max(0.01), palette.border);
-        painter.extend(eframe::egui::Shape::dashed_line(
-            &[
-                pos2(inner.left(), name_bottom_y),
-                pos2(inner.right(), name_bottom_y),
-            ],
-            stroke,
-            dash,
-            gap,
-        ));
-    }
-
-    let content = painter.with_clip_rect(inner.intersect(view_rect));
-    let content_left = inner.left() + PAD_X * scale;
-    let content_right = inner.right() - PAD_X * scale;
-    let content_width = (content_right - content_left).max(0.0);
-    if content_width <= 1.0 {
-        return;
-    }
-    let top_row_top = y0 + (TOP_BORDER + SECTION_PAD_Y) * scale;
-    let top_row_center = top_row_top + (TOP_ROW_H * scale) / 2.0;
-    let title_top = y0 + (TOP_BORDER + SECTION_PAD_Y + TOP_ROW_H + NAME_GAP) * scale;
-    let subtitle_top = title_top + (TITLE_H + NAME_GAP) * scale;
-
-    if !compact {
-        let (fill, stroke_color, text_color) = provenance_colors(node.source, palette);
-        let prov_font = FontId::monospace(9.0 * scale);
-        let prov_galley = text_galley(
-            &content,
-            &node.provenance,
-            prov_font,
-            text_color,
-            (content_width * 0.6).max(0.0),
-        );
-        let badge_w = prov_galley
-            .as_ref()
-            .map_or(0.0, |galley| galley.size().x + 12.0 * scale);
-        let badge_h = (15.0 * scale).max(
-            prov_galley
-                .as_ref()
-                .map_or(0.0, |g| g.size().y + 4.0 * scale),
-        );
-        let badge_h = badge_h.min(TOP_ROW_H * scale + 4.0 * scale);
-        let badge_rect = Rect::from_min_max(
-            pos2(content_right - badge_w, top_row_center - badge_h / 2.0),
-            pos2(content_right, top_row_center + badge_h / 2.0),
-        );
-        let role_text = format!("«{}»", role_name(node.role));
-        let role_font = FontId::monospace(10.5 * scale);
-        let role_max = (content_width - badge_w - 6.0 * scale).max(0.0);
-        if let Some(galley) = text_galley(&content, &role_text, role_font, role_color, role_max) {
-            content.galley(
-                pos2(content_left, top_row_center - galley.size().y / 2.0),
-                galley,
-                role_color,
-            );
-        }
-        if badge_w > 0.0 && badge_rect.is_positive() && prov_galley.is_some() {
-            let badge_radius = (badge_h / 2.0).round().clamp(0.0, 255.0) as u8;
-            content.rect(
-                badge_rect,
-                CornerRadius::same(badge_radius),
-                fill,
-                Stroke::new((1.0 * scale).max(0.01), stroke_color),
-                StrokeKind::Inside,
-            );
-            if let Some(galley) = prov_galley {
-                content.galley(
-                    pos2(
-                        badge_rect.left() + 6.0 * scale,
-                        top_row_center - galley.size().y / 2.0,
-                    ),
-                    galley,
-                    text_color,
-                );
-            }
-        }
-    }
-
-    if let Some(galley) = text_galley(
-        &content,
-        &node.title,
-        FontId::proportional(13.0 * scale),
-        palette.fg,
-        content_width,
-    ) {
-        let ty = title_top + ((TITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
-        content.galley(pos2(content_left, ty), galley, palette.fg);
-    }
-    if let Some(galley) = text_galley(
-        &content,
-        &node.subtitle,
-        FontId::proportional(11.0 * scale),
-        palette.fg_muted,
-        content_width,
-    ) {
-        let ty = subtitle_top + ((SUBTITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
-        content.galley(pos2(content_left, ty), galley, palette.fg_muted);
-    }
-
-    let activity_top = name_bottom + 1.0;
-    let description_top = activity_top + SECTION_PAD_Y;
-    let foot_top = NODE_WORLD_H - 1.0 - SECTION_PAD_Y - FOOT_H;
-    let foot_center = y0 + (foot_top + FOOT_H / 2.0) * scale;
-
-    if !compact && !node.description.is_empty() {
-        let desc_area = Rect::from_min_max(
-            pos2(content_left, y0 + description_top * scale),
-            pos2(content_right, y0 + (foot_top - 4.0) * scale),
-        );
-        if desc_area.is_positive() {
-            let desc_painter = content.with_clip_rect(desc_area.intersect(view_rect));
-            let galley = desc_painter.layout(
-                node.description.clone(),
-                FontId::proportional(11.5 * scale),
-                palette.fg_muted,
-                content_width,
-            );
-            desc_painter.galley(desc_area.left_top(), galley, palette.fg_muted);
-        }
-    }
-
-    let icon_size = 11.0 * scale;
-    let icon_color = status_color(node.status, palette);
-    if compact {
-        status_icon(
-            &content,
-            pos2(content_right - icon_size, foot_center - icon_size / 2.0),
-            icon_size,
-            node.status,
-            icon_color,
-        );
-    } else {
-        let status_galley = text_galley(
-            &content,
-            &node.status_text,
-            FontId::proportional(11.0 * scale),
-            icon_color,
-            (content_width * 0.5).max(0.0),
-        );
-        let status_text_w = status_galley.as_ref().map_or(0.0, |g| g.size().x);
-        let gap = 4.0 * scale;
-        let status_group_w = icon_size
-            + if status_text_w > 0.0 {
-                gap + status_text_w
-            } else {
-                0.0
-            };
-        let status_left = (content_right - status_group_w).max(content_left);
-        let (metric_text, metric_color, metric_left) = if node.refreshing {
-            let dot_r = 3.0 * scale;
-            let dot_center = pos2(content_left + dot_r, foot_center);
-            content.circle_filled(dot_center, dot_r, palette.accent);
-            ("Refreshing…", palette.accent, content_left + 10.0 * scale)
-        } else {
-            (node.link_text.as_str(), palette.fg_faint, content_left)
-        };
-        if let Some(galley) = text_galley(
-            &content,
-            metric_text,
-            FontId::proportional(11.0 * scale),
-            metric_color,
-            (status_left - 8.0 * scale - metric_left).max(0.0),
-        ) {
-            content.galley(
-                pos2(metric_left, foot_center - galley.size().y / 2.0),
-                galley,
-                metric_color,
-            );
-        }
-        status_icon(
-            &content,
-            pos2(status_left, foot_center - icon_size / 2.0),
-            icon_size,
-            node.status,
-            icon_color,
-        );
-        if let Some(galley) = status_galley {
-            content.galley(
-                pos2(
-                    status_left + icon_size + gap,
-                    foot_center - galley.size().y / 2.0,
-                ),
-                galley,
-                icon_color,
-            );
-        }
-    }
-
-    if flags.keyboard_focused {
-        let offset = 2.0 * scale;
-        let width = (2.0 * scale).max(0.01);
-        let outline_rect = screen.expand(offset);
-        let outline_radius = (radius_f + offset).max(0.0).round().clamp(0.0, 255.0) as u8;
-        base_painter.rect_stroke(
-            outline_rect,
-            CornerRadius::same(outline_radius),
-            Stroke::new(width, palette.accent),
-            StrokeKind::Outside,
-        );
-    }
-}
-
 /// Draw a node whose world rect maps to `screen` with the given zoom.
 pub fn draw_node(
     painter: &Painter,
@@ -744,10 +477,6 @@ pub fn draw_node(
     {
         return;
     }
-    if node.kind == NodeKind::Process {
-        draw_process_node(painter, view_rect, screen, scale, node, palette, flags);
-        return;
-    }
     let base_painter = painter;
     let opacity = node_opacity(flags);
     let mut faded_painter = painter.clone();
@@ -760,9 +489,12 @@ pub fn draw_node(
     let failed = node.status == NodeStatus::Failed;
     let timeout = node.status == NodeStatus::Timeout;
     let finished = !node.running && node.kind == NodeKind::Call;
+    let highlight = flags.highlight.map(|color| palette.mark_color(color));
 
     let border_color = if flags.matched || flags.selected {
         palette.accent
+    } else if let Some(mark) = highlight {
+        mark
     } else if failed {
         palette.status_failed_border
     } else if timeout {
@@ -790,7 +522,9 @@ pub fn draw_node(
     } else if timeout {
         palette.status_warn_bg
     } else {
-        palette.surface
+        flags
+            .highlight
+            .map_or(palette.surface, |color| palette.mark_tint(color))
     };
 
     let x0 = screen.left();
@@ -821,12 +555,12 @@ pub fn draw_node(
                 palette.accent,
             );
         }
-    } else if flags.selected {
+    } else if let Some(ring) = flags.selected.then_some(palette.accent).or(highlight) {
         let ring_radius = ((6.0 + 1.0) * scale).round().clamp(0.0, 255.0) as u8;
         painter.rect_filled(
             screen.expand(1.0 * scale),
             CornerRadius::same(ring_radius),
-            palette.accent,
+            ring,
         );
     }
     painter.rect_filled(screen, CornerRadius::same(radius), border_color);
@@ -863,25 +597,18 @@ pub fn draw_node(
         palette.surface,
     );
 
-    let is_panel = is_panel(node);
-    let has_subtitle = has_subtitle(node);
-    let has_doing = has_doing(node);
-    let rows = node_rows(node);
-
+    let is_panel = node.is_panel_member();
+    let card = card_layout(painter, node);
+    let CardLayout {
+        name_bottom,
+        attrs_bottom,
+        activity_bottom,
+        ..
+    } = card;
     let top_row_y = TOP_BORDER + SECTION_PAD_Y;
     let title_y = top_row_y + TOP_ROW_H + NAME_GAP;
-    let subtitle_y = title_y + TITLE_H + NAME_GAP;
-    let name_bottom = TOP_BORDER + name_height(has_subtitle);
-    let attrs_top = name_bottom + SEPARATOR;
-    let rows_y = attrs_top + SECTION_PAD_Y;
-    let attrs_bottom = attrs_top + attrs_height(rows.len());
     let doing_y = attrs_bottom + SEPARATOR + SECTION_PAD_Y;
-    let foot_y = doing_y
-        + if has_doing {
-            DOING_H + ACTIVITY_GAP
-        } else {
-            0.0
-        };
+    let foot_y = activity_bottom - SECTION_PAD_Y - FOOT_H;
 
     let name_bottom_y = (y0 + name_bottom * scale).min(inner.bottom());
     let attrs_bottom_y = (y0 + attrs_bottom * scale).min(inner.bottom());
@@ -921,14 +648,14 @@ pub fn draw_node(
             separator,
         );
     }
-    if attrs_bottom_y > inner.top() && attrs_bottom_y < inner.bottom() {
-        painter.line_segment(
-            [
-                pos2(inner.left(), attrs_bottom_y),
-                pos2(inner.right(), attrs_bottom_y),
-            ],
-            separator,
-        );
+    let mut lines_y = vec![attrs_bottom_y];
+    if node.runs_in.is_some() {
+        lines_y.push(y0 + activity_bottom * scale);
+    }
+    for y in lines_y {
+        if y > name_bottom_y && y < inner.bottom() {
+            painter.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], separator);
+        }
     }
 
     let content = painter.with_clip_rect(inner.intersect(view_rect));
@@ -958,24 +685,35 @@ pub fn draw_node(
         } else {
             0.0
         };
+        let pin_w = if flags.pinned {
+            draw_pin(
+                &content,
+                content_left,
+                top_row_center,
+                scale,
+                palette.fg_muted,
+            )
+        } else {
+            0.0
+        };
 
         if !compact {
             let role_text = format!("«{}»", role_name(node.role));
             let role_font = FontId::monospace(10.5 * scale);
-            let role_max = (content_width - collapse_reserved - badge_reserved).max(0.0);
+            let role_max = (content_width - pin_w - collapse_reserved - badge_reserved).max(0.0);
             let role_galley = text_galley(&content, &role_text, role_font, role_color, role_max);
             let role_w = role_galley.as_ref().map_or(0.0, |galley| galley.size().x);
             if let Some(galley) = role_galley {
                 let role_h = galley.size().y;
                 content.galley(
-                    pos2(content_left, top_row_center - role_h / 2.0),
+                    pos2(content_left + pin_w, top_row_center - role_h / 2.0),
                     galley,
                     role_color,
                 );
             }
             if let Some(badge) = badge_galley {
                 let gap = if role_w > 0.0 { 6.0 * scale } else { 0.0 };
-                let bx = content_left + role_w + gap;
+                let bx = content_left + pin_w + role_w + gap;
                 let bh = (13.0 * scale).min(TOP_ROW_H * scale);
                 let by = top_row_center - bh / 2.0;
                 let brect = Rect::from_min_max(pos2(bx, by), pos2(bx + badge_w, by + bh));
@@ -994,82 +732,109 @@ pub fn draw_node(
             }
         }
 
-        let title_top = y0 + title_y * scale;
-        if let Some(galley) = text_galley(
-            &content,
-            &node.title,
-            FontId::proportional(13.0 * scale),
-            palette.fg,
-            content_width,
-        ) {
-            let ty = title_top + ((TITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
-            content.galley(pos2(content_left, ty), galley, palette.fg);
-        }
-        if has_subtitle {
-            let subtitle_top = y0 + subtitle_y * scale;
-            // The review sits at the right end; the harness name keeps at least 4em.
-            let mut subtitle_width = content_width;
-            let review = review_text(node);
-            if !review.is_empty() {
-                let color = review_color(review, palette);
-                if let Some(galley) = text_galley(
-                    &content,
-                    review,
-                    FontId::proportional(11.0 * scale),
-                    color,
-                    (content_width - 50.0 * scale).max(0.0),
-                ) {
-                    let width = galley.size().x;
-                    let ty = subtitle_top + ((SUBTITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
-                    content.galley(pos2(content_right - width, ty), galley, color);
-                    subtitle_width = (content_width - width - 6.0 * scale).max(0.0);
-                }
-            }
-            let subtitle = if node.program.is_empty() {
-                Cow::Borrowed(node.subtitle.as_str())
-            } else {
-                Cow::Owned(format!("{} · {}", node.subtitle, node.program))
-            };
+        for (index, text) in card.title.iter().enumerate() {
+            let center = y0 + (title_y + (index as f32 + 0.5) * TITLE_LINE_H) * scale;
+            // Text is a little wider at some zooms, and the padding has room for that.
             if let Some(galley) = text_galley(
                 &content,
-                &subtitle,
-                FontId::proportional(11.0 * scale),
-                palette.fg_muted,
-                subtitle_width,
+                text,
+                FontId::proportional(TITLE_FONT * scale),
+                palette.fg,
+                content_width + PAD_X * scale * 0.7,
             ) {
-                let ty = subtitle_top + ((SUBTITLE_H * scale - galley.size().y).max(0.0)) / 2.0;
-                content.galley(pos2(content_left, ty), galley, palette.fg_muted);
+                let top = center - galley.size().y / 2.0;
+                content.galley(pos2(content_left, top), galley, palette.fg);
             }
+        }
+        let second_row_center = y0 + (card.second_row_top + SUBTITLE_H / 2.0) * scale;
+        // The review sits at the right end; the folder keeps at least 4em.
+        let mut subtitle_width = content_width;
+        let review = review_text(node);
+        if !review.is_empty() {
+            let color = review_color(review, palette);
+            if let Some(galley) = text_galley(
+                &content,
+                review,
+                FontId::proportional(11.0 * scale),
+                color,
+                (content_width - 50.0 * scale).max(0.0),
+            ) {
+                let size = galley.size();
+                let left = content_right - size.x;
+                content.galley(pos2(left, second_row_center - size.y / 2.0), galley, color);
+                subtitle_width = (content_width - size.x - 6.0 * scale).max(0.0);
+            }
+        }
+        let line =
+            |text: &str, font: FontId, color: Color32, left: f32, center: f32, width: f32| {
+                if let Some(galley) = text_galley(&content, text, font, color, width) {
+                    let top = center - galley.size().y / 2.0;
+                    content.galley(pos2(left, top), galley, color);
+                }
+            };
+        if has_subtitle(node) {
+            let font = FontId::proportional(11.0 * scale);
+            line(
+                &node.subtitle,
+                font,
+                palette.fg_muted,
+                content_left,
+                second_row_center,
+                subtitle_width,
+            );
         }
 
         if !compact {
-            for (index, (key, value)) in rows.iter().enumerate() {
-                let row_top = y0 + (rows_y + index as f32 * (ATTR_ROW_H + ATTR_ROW_GAP)) * scale;
-                let row_center = row_top + (ATTR_ROW_H * scale) / 2.0;
-                let key_font = FontId::monospace(11.0 * scale);
-                let key_galley =
-                    content.layout_no_wrap(format!("{}:", key), key_font.clone(), palette.fg_faint);
-                let key_w = key_galley.size().x;
-                let key_h = key_galley.size().y;
-                content.galley(
-                    pos2(content_left, row_center - key_h / 2.0),
-                    key_galley,
-                    palette.fg_faint,
+            let rows = [&card.facts, &node.own_folder];
+            let rows = rows.into_iter().filter(|row| !row.is_empty());
+            for (index, row) in rows.enumerate() {
+                let row_y = name_bottom
+                    + SEPARATOR
+                    + SECTION_PAD_Y
+                    + index as f32 * (ATTR_ROW_H + ATTR_ROW_GAP)
+                    + ATTR_ROW_H / 2.0;
+                line(
+                    row,
+                    FontId::monospace(11.0 * scale),
+                    palette.fg,
+                    content_left,
+                    y0 + row_y * scale,
+                    content_width,
                 );
-                let value_x = content_left + key_w + 5.0 * scale;
-                let value_max = (content_right - value_x).max(0.0);
-                if let Some(galley) = text_galley(&content, value, key_font, palette.fg, value_max)
-                {
-                    content.galley(
-                        pos2(value_x, row_center - galley.size().y / 2.0),
-                        galley,
-                        palette.fg,
-                    );
-                }
             }
         }
 
-        if !compact && has_doing {
+        if !compact && let Some(program) = &node.runs_in {
+            let center = y0 + (activity_bottom + SEPARATOR + RUNS_IN_H / 2.0) * scale;
+            let dot = pos2(content_left + 3.5 * scale, center);
+            draw_source_dot(&content, dot, scale, program.source, palette);
+            let mut right = content_right;
+            let font = FontId::proportional(11.0 * scale);
+            if let Some(galley) = text_galley(
+                &content,
+                &program.shared,
+                font.clone(),
+                palette.fg_faint,
+                content_width / 2.0,
+            ) {
+                let size = galley.size();
+                right -= size.x;
+                let at = pos2(right, center - size.y / 2.0);
+                content.galley(at, galley, palette.fg_faint);
+                right -= 7.0 * scale;
+            }
+            let left = content_left + 14.0 * scale;
+            line(
+                &program.text,
+                font,
+                palette.fg_muted,
+                left,
+                center,
+                right - left,
+            );
+        }
+
+        if !compact && has_doing(node) {
             let doing_top = y0 + doing_y * scale;
             if let Some(galley) = text_galley(
                 &content,

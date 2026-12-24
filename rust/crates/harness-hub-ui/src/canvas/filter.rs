@@ -1,7 +1,7 @@
 //! Node filtering for the canvas: a port of `matchesNodeFilter` and the filter UI state in
 //! `page/app.js`. Pure functions without any egui type.
 
-use crate::state::{Node, NodeKind, NodeRole, NodeStatus, Tree};
+use crate::state::{Node, NodeRole, NodeStatus, Tree};
 use std::collections::HashSet;
 
 /// The role and status pills of the floating filter bar, in page order.
@@ -9,7 +9,6 @@ use std::collections::HashSet;
 pub enum FilterPill {
     #[default]
     All,
-    Processes,
     Implementor,
     Reader,
     Planner,
@@ -21,9 +20,8 @@ pub enum FilterPill {
 }
 
 impl FilterPill {
-    pub const ALL: [FilterPill; 10] = [
+    pub const ALL: [FilterPill; 9] = [
         FilterPill::All,
-        FilterPill::Processes,
         FilterPill::Implementor,
         FilterPill::Reader,
         FilterPill::Planner,
@@ -38,7 +36,6 @@ impl FilterPill {
     pub fn id(self) -> &'static str {
         match self {
             FilterPill::All => "all",
-            FilterPill::Processes => "processes",
             FilterPill::Implementor => "implementor",
             FilterPill::Reader => "reader",
             FilterPill::Planner => "planner",
@@ -53,7 +50,6 @@ impl FilterPill {
     pub fn label(self) -> &'static str {
         match self {
             FilterPill::All => "All",
-            FilterPill::Processes => "Processes",
             FilterPill::Implementor => "Implementor",
             FilterPill::Reader => "Reader",
             FilterPill::Planner => "Planner",
@@ -66,18 +62,11 @@ impl FilterPill {
     }
 }
 
-fn is_process(node: &Node) -> bool {
-    node.kind == NodeKind::Process || node.role == NodeRole::Process
-}
-
 fn pill_matches(node: &Node, pill: FilterPill) -> bool {
     match pill {
         FilterPill::All => true,
-        FilterPill::Processes => is_process(node),
-        FilterPill::Panel => !is_process(node) && node.subtitle == "panel",
-        FilterPill::Failed => {
-            !is_process(node) && matches!(node.status, NodeStatus::Failed | NodeStatus::Timeout)
-        }
+        FilterPill::Panel => node.is_panel_member(),
+        FilterPill::Failed => matches!(node.status, NodeStatus::Failed | NodeStatus::Timeout),
         FilterPill::Implementor => node.role == NodeRole::Implementor,
         FilterPill::Reader => node.role == NodeRole::Reader,
         FilterPill::Planner => node.role == NodeRole::Planner,
@@ -91,9 +80,6 @@ fn query_matches(node: &Node, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    let pid_label = node.pid.map(|pid| format!("pid {pid}"));
-    let pid_digits = node.pid.map(|pid| pid.to_string());
-    let source = node.source.map(|source| source.id()).unwrap_or("");
     let status_id = match node.status {
         NodeStatus::Working => "working",
         NodeStatus::Done => "done",
@@ -105,6 +91,7 @@ fn query_matches(node: &Node, needle: &str) -> bool {
         NodeStatus::Closed => "closed",
         NodeStatus::Unknown => "unknown",
     };
+    let runs_in = node.runs_in.as_ref();
     let fields = [
         node.title.as_str(),
         node.subtitle.as_str(),
@@ -116,15 +103,9 @@ fn query_matches(node: &Node, needle: &str) -> bool {
         node.doing.as_str(),
         node.status_text.as_str(),
         node.prompt.as_str(),
-        node.description.as_str(),
-        node.provenance.as_str(),
-        source,
-        node.harness.as_str(),
-        node.process_name.as_str(),
-        node.link_text.as_str(),
+        runs_in.map_or("", |program| program.text.as_str()),
+        runs_in.map_or("", |program| program.hint.as_str()),
         status_id,
-        pid_label.as_deref().unwrap_or(""),
-        pid_digits.as_deref().unwrap_or(""),
     ];
     let mut haystack = String::new();
     for field in fields {
@@ -193,7 +174,7 @@ pub fn evaluate(trees: &[Tree], query: &str, pill: FilterPill) -> FilterResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{NodeKind, NodeStatus};
+    use crate::state::{NodeKind, NodeStatus, RunsIn};
 
     fn node(id: &str, role: NodeRole) -> Node {
         Node {
@@ -210,6 +191,7 @@ mod tests {
             access: String::new(),
             folder: String::new(),
             folder_full: String::new(),
+            own_folder: String::new(),
             doing: String::new(),
             prompt: String::new(),
             steps: 0.0,
@@ -221,19 +203,9 @@ mod tests {
             status_text: "idle".to_string(),
             running: false,
             order: 0.0,
-            process_id: None,
-            provenance: String::new(),
-            source: None,
+            runs_in: None,
             harness: String::new(),
-            process_name: String::new(),
-            description: String::new(),
-            pid: None,
-            last_seen_at: None,
-            refreshing: false,
-            program: String::new(),
-            links: vec![],
-            link_text: String::new(),
-            process: None,
+            app_title: String::new(),
         }
     }
 
@@ -250,6 +222,12 @@ mod tests {
         assert!(matches_node(&panel, "", FilterPill::Panel));
         assert!(matches_node(&panel, "", FilterPill::Reader));
         assert!(!matches_node(&implementor, "", FilterPill::Panel));
+
+        let mut panel_chat = node("session:s1", NodeRole::Architect);
+        panel_chat.kind = NodeKind::Session;
+        panel_chat.subtitle = "panel".to_string();
+        assert!(!panel_chat.is_panel_member());
+        assert!(!matches_node(&panel_chat, "", FilterPill::Panel));
 
         let mut failed = node("c3", NodeRole::Auditor);
         failed.status = NodeStatus::Failed;
@@ -269,16 +247,14 @@ mod tests {
         assert!(matches_node(&writer, "test-writer", FilterPill::All));
         assert!(matches_node(&debloater, "debloater", FilterPill::Debloater));
 
-        assert_eq!(FilterPill::ALL.len(), 10);
+        assert_eq!(FilterPill::ALL.len(), 9);
         assert_eq!(FilterPill::ALL[0].id(), "all");
-        assert_eq!(FilterPill::ALL[1].id(), "processes");
-        assert_eq!(FilterPill::ALL[1].label(), "Processes");
-        assert_eq!(FilterPill::ALL[6].id(), "test-writer");
-        assert_eq!(FilterPill::ALL[6].label(), "Test Writer");
-        assert_eq!(FilterPill::ALL[7].id(), "debloater");
-        assert_eq!(FilterPill::ALL[7].label(), "Debloater");
-        assert_eq!(FilterPill::ALL[8].label(), "Panel");
-        assert_eq!(FilterPill::ALL[9].id(), "failed");
+        assert_eq!(FilterPill::ALL[5].id(), "test-writer");
+        assert_eq!(FilterPill::ALL[5].label(), "Test Writer");
+        assert_eq!(FilterPill::ALL[6].id(), "debloater");
+        assert_eq!(FilterPill::ALL[6].label(), "Debloater");
+        assert_eq!(FilterPill::ALL[7].label(), "Panel");
+        assert_eq!(FilterPill::ALL[8].id(), "failed");
     }
 
     #[test]
@@ -293,6 +269,13 @@ mod tests {
         call.status_text = "working".to_string();
         call.prompt = "Please repair the node heights".to_string();
         call.status = NodeStatus::Working;
+        call.runs_in = Some(RunsIn {
+            text: "Claude Code · 5204".to_string(),
+            hint: "MCP native · PID 5204".to_string(),
+            shared: String::new(),
+            source: Some(hub_protocol::ProcessSource::Mcp),
+            pid: Some(5204),
+        });
 
         for query in [
             "  FIX ",
@@ -304,6 +287,9 @@ mod tests {
             "reading",
             "working",
             "node heights",
+            "claude code",
+            "pid 5204",
+            "mcp native",
         ] {
             assert!(
                 matches_node(&call, query, FilterPill::All),
@@ -324,11 +310,6 @@ mod tests {
             key: "s1".to_string(),
             root_id: Some("session:s1".to_string()),
             nodes: vec![first, second],
-            lane: None,
-            state: None,
-            refreshing: false,
-            filtered: false,
-            message: String::new(),
         };
         let all = evaluate(std::slice::from_ref(&tree), "", FilterPill::All);
         assert!(!all.active);
@@ -359,206 +340,30 @@ mod tests {
         assert!(is_active("", FilterPill::Failed));
     }
 
-    fn process_node(
-        id: &str,
-        pid: Option<u64>,
-        harness: &str,
-        name: &str,
-        source: hub_protocol::ProcessSource,
-        status: hub_protocol::ProcessStatus,
-        description: &str,
-    ) -> Node {
-        let record = hub_protocol::ProcessRecord {
-            id: id.to_string(),
-            pid,
-            harness: harness.to_string(),
-            name: name.to_string(),
-            source,
-            status,
-            description: description.to_string(),
-            last_seen_at: Some(1_700_000_000_000.0),
-            chats: vec![],
-            calls: vec![],
-        };
-        crate::state::build_process_node(&record, false)
-    }
-
     #[test]
-    fn processes_pill_and_helper_filters_dim_process_nodes_appropriately() {
-        use hub_protocol::{ProcessSource, ProcessStatus};
-        let proc = process_node(
-            "mcp:4200",
-            Some(4200),
-            "claude",
-            "claude.exe",
-            ProcessSource::Mcp,
-            ProcessStatus::Working,
-            "Building the canvas UI",
-        );
-        let foreign = process_node(
-            "foreign:5100",
-            Some(5100),
-            "codex",
-            "codex",
-            ProcessSource::Foreign,
-            ProcessStatus::Idle,
-            "Running externally · activity unavailable",
-        );
-        let no_pid = process_node(
-            "session:deepseek:s1",
-            None,
-            "deepseek",
-            "DeepSeek Harness",
-            ProcessSource::Mcp,
-            ProcessStatus::Idle,
-            "Idle · connected to Hub",
-        );
-        let session = node("session:s1", NodeRole::Architect);
-        assert!(matches_node(&proc, "", FilterPill::All));
-        assert!(matches_node(&proc, "", FilterPill::Processes));
-        assert!(!matches_node(&session, "", FilterPill::Processes));
-        for query in [
-            "Claude Code",
-            "claude",
-            "4200",
-            "PID 4200",
-            "pid 4200",
-            "mcp",
-            "MCP native",
-            "working",
-            "Building the canvas UI",
-            "AI Process",
-            "process",
-        ] {
-            assert!(
-                matches_node(&proc, query, FilterPill::All),
-                "expected process query {query:?} to match"
-            );
-        }
-        assert!(!matches_node(&proc, "missing activity", FilterPill::All));
-        assert!(!matches_node(&proc, "codex", FilterPill::All));
-        for query in [
-            "OpenAI Codex",
-            "Foreign AI",
-            "foreign",
-            "idle",
-            "activity unavailable",
-        ] {
-            assert!(
-                matches_node(&foreign, query, FilterPill::All),
-                "expected foreign query {query:?} to match"
-            );
-        }
-        for query in ["Session · no PID", "deepseek", "DeepSeek Harness"] {
-            assert!(
-                matches_node(&no_pid, query, FilterPill::All),
-                "expected no-pid query {query:?} to match"
-            );
-        }
-        assert!(matches_node(&proc, "canvas", FilterPill::Processes));
-        assert!(!matches_node(&proc, "login", FilterPill::Processes));
-        for role_filter in [
-            FilterPill::Implementor,
-            FilterPill::Reader,
-            FilterPill::Planner,
-            FilterPill::Auditor,
-            FilterPill::TestWriter,
-            FilterPill::Debloater,
-            FilterPill::Panel,
-            FilterPill::Failed,
-        ] {
-            assert!(
-                !matches_node(&proc, "", role_filter),
-                "process must be dimmed by {:?}",
-                role_filter
-            );
-            assert!(!matches_node(&foreign, "", role_filter));
-        }
-    }
-
-    #[test]
-    fn evaluate_counts_process_nodes_and_hud_stats_exclude_them() {
-        use hub_protocol::{ProcessSource, ProcessStatus};
-        let mut session = node("session:s1", NodeRole::Architect);
-        session.kind = NodeKind::Session;
-        session.subtitle = "Claude Code".to_string();
-        let process = process_node(
-            "mcp:4200",
-            Some(4200),
-            "claude",
-            "claude.exe",
-            ProcessSource::Mcp,
-            ProcessStatus::Working,
-            "Building the canvas UI",
-        );
+    fn evaluate_finds_cards_by_program_name_pid_and_source() {
+        let mut call = node("call:c1", NodeRole::Implementor);
+        call.runs_in = Some(RunsIn {
+            text: "Claude Code · 5204".to_string(),
+            hint: "MCP native · PID 5204".to_string(),
+            shared: String::new(),
+            source: Some(hub_protocol::ProcessSource::Mcp),
+            pid: Some(5204),
+        });
         let tree = Tree {
             key: "s1".to_string(),
             root_id: Some("session:s1".to_string()),
-            nodes: vec![session, process.clone()],
-            lane: None,
-            state: None,
-            refreshing: false,
-            filtered: false,
-            message: String::new(),
+            nodes: vec![call],
         };
-        let lane = Tree {
-            key: crate::state::PROCESS_LANE_KEY.to_string(),
-            root_id: None,
-            nodes: vec![process],
-            lane: Some(crate::state::PROCESS_LANE.to_string()),
-            state: Some(hub_protocol::ProcessState::Ready),
-            refreshing: false,
-            filtered: false,
-            message: String::new(),
-        };
-        let all = evaluate(&[tree.clone(), lane.clone()], "", FilterPill::All);
-        // The same process node appears in both trees here; count it as evaluated.
-        assert_eq!(all.total, 3);
-        let processes = evaluate(&[tree, lane], "", FilterPill::Processes);
-        assert_eq!(processes.total, 3);
-        assert_eq!(processes.ids.len(), 2);
-        assert!(processes.matches.contains("process:mcp:4200"));
-        assert!(!processes.matches.contains("session:s1"));
-
-        let stats = crate::canvas::overlays::collect_canvas_stats(&[
-            Tree {
-                key: "s1".to_string(),
-                root_id: Some("session:s1".to_string()),
-                nodes: vec![node("session:s1", NodeRole::Architect)],
-                lane: None,
-                state: None,
-                refreshing: false,
-                filtered: false,
-                message: String::new(),
-            },
-            Tree {
-                key: crate::state::PROCESS_LANE_KEY.to_string(),
-                root_id: None,
-                nodes: vec![process_node(
-                    "mcp:1",
-                    Some(1),
-                    "claude",
-                    "",
-                    ProcessSource::Mcp,
-                    ProcessStatus::Working,
-                    "Busy",
-                )],
-                lane: Some(crate::state::PROCESS_LANE.to_string()),
-                state: Some(hub_protocol::ProcessState::Ready),
-                refreshing: false,
-                filtered: false,
-                message: String::new(),
-            },
-        ]);
-        assert_eq!(
-            stats,
-            crate::state::CanvasStats {
-                total: 1,
-                running: 0,
-                done: 0,
-                failed: 0,
-                panels: 0,
-            }
-        );
+        for query in ["claude code", "pid 5204", "mcp native"] {
+            let result = evaluate(std::slice::from_ref(&tree), query, FilterPill::All);
+            assert!(result.active);
+            assert_eq!(result.total, 1);
+            assert_eq!(result.ids, vec!["call:c1"], "query {query:?}");
+            assert!(result.matches.contains("call:c1"));
+        }
+        let none = evaluate(&[tree], "no such text", FilterPill::All);
+        assert!(none.ids.is_empty());
+        assert_eq!(none.total, 1);
     }
 }

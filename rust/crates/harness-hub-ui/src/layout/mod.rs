@@ -14,27 +14,17 @@ pub const ROW_GAP: f64 = 64.0;
 pub const TREE_GAP: f64 = 84.0;
 pub const PADDING: f64 = 48.0;
 pub const MIN_SCALE: f64 = 0.25;
-/// Lower bound used by automatic fit/focus so a large wrapped process lane can be shown whole.
+/// Lower bound used by automatic fit/focus, below the manual zoom limit, so that many chats can be shown whole.
 pub const FIT_MIN_SCALE: f64 = 0.04;
 pub const MAX_SCALE: f64 = 2.0;
-pub const PROCESS_LANE: &str = "processes";
-pub const PROCESS_LANE_DEFAULT_WIDTH: f64 = NODE_W * 4.0 + COL_GAP * 3.0;
-pub const PROCESS_LANE_MAX_WIDTH: f64 = NODE_W * 6.0 + COL_GAP * 5.0;
-pub const PROCESS_LANE_STATE_W: f64 = NODE_W * 2.0 + COL_GAP;
-pub const PROCESS_LANE_STATE_H: f64 = 96.0;
 
 const CORNER_R: f64 = 8.0;
 const BAR_OFFSET: f64 = 28.0;
 const BAR_DROP: f64 = ROW_GAP - BAR_OFFSET;
 const ROUTE_CLEAR: f64 = COL_GAP / 2.0;
-/// A process line leaves and enters near the left corner, clear of the lines between helpers.
-const LINK_INSET: f64 = 24.0;
-const LINK_BAR: f64 = 14.0;
-/// Between the bars of process lines side by side.
-const LINK_STEP: f64 = 8.0;
 /// The view to arrange chats and helpers for while the real one is unknown.
 const DEFAULT_VIEW: Size = Size {
-    w: PROCESS_LANE_MAX_WIDTH,
+    w: NODE_W * 6.0 + COL_GAP * 5.0,
     h: 960.0,
 };
 /// An arrangement stays until another one shows everything this much larger, so growing chats do not jump around.
@@ -82,9 +72,6 @@ pub struct LayoutNode {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub running: bool,
-    /// On a process card: the chats and helpers it runs.
-    #[serde(default)]
-    pub links: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -92,46 +79,6 @@ pub struct LayoutNode {
 pub struct LayoutTree {
     pub root_id: String,
     pub nodes: Vec<LayoutNode>,
-}
-
-/// Layout input for the flat AI process lane (`lane: "processes"`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LayoutLane {
-    #[serde(default)]
-    pub key: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub refreshing: bool,
-    #[serde(default)]
-    pub nodes: Vec<LayoutNode>,
-}
-
-/// Metadata of the laid-out process lane (`lanes.processes` in `page/layout.js`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LaneLayout {
-    pub key: String,
-    pub lane: String,
-    pub state: String,
-    pub refreshing: bool,
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-    pub rows: usize,
-    pub count: usize,
-    pub empty: bool,
-}
-
-/// Result of `layoutProcessLane`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcessLaneLayout {
-    pub positions: Positions,
-    pub rows: Vec<Vec<String>>,
-    pub row_count: usize,
-    pub bounds: Bounds,
 }
 
 /// Node boxes by id. `order` is the order the JavaScript `Map` has: obstacles are tried in that order.
@@ -174,8 +121,6 @@ impl Positions {
 pub enum EdgeKind {
     Branch,
     Free,
-    /// From a chat or helper to the process that runs it.
-    Link,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,10 +141,7 @@ impl Edge {
 
     /// The `arrow` attribute of the JavaScript edge.
     pub fn svg_arrow(&self) -> String {
-        match self.kind {
-            EdgeKind::Link => String::new(),
-            EdgeKind::Branch | EdgeKind::Free => arrow_svg(&self.points),
-        }
+        arrow_svg(&self.points)
     }
 }
 
@@ -337,10 +279,6 @@ pub struct Layout {
     pub bounds: Bounds,
     /// Node id to its saved rows, and for a root its centre x and shelf; pass it to the next call.
     pub anchors: HashMap<String, Anchor>,
-    /// Laid-out synthetic lanes keyed by lane id (`processes`).
-    pub lanes: HashMap<String, LaneLayout>,
-    /// Bounds of the session nodes only, before the process lane is placed.
-    pub session_bounds: Bounds,
 }
 
 pub fn segment_intersects_rect(p1: Point, p2: Point, rect: Rect, margin: f64) -> bool {
@@ -366,45 +304,7 @@ pub fn segment_intersects_rect(p1: Point, p2: Point, rect: Rect, margin: f64) ->
     max_x > left && min_x < right && max_y > top && min_y < bottom
 }
 
-/// The lines from chats and helpers to the processes that run them.
-fn compute_links(
-    processes: &[LayoutNode],
-    positions: &Positions,
-    obstacles: &[(&str, Rect)],
-) -> Vec<Edge> {
-    let mut links: Vec<Edge> = Vec::new();
-    for process in processes {
-        let Some(process_rect) = positions.get(&process.id) else {
-            continue;
-        };
-        for node_id in &process.links {
-            let Some(node_rect) = positions.get(node_id) else {
-                continue;
-            };
-            links.push(Edge {
-                parent_id: node_id.clone(),
-                child_id: process.id.clone(),
-                points: route_link(
-                    node_rect,
-                    process_rect,
-                    links.len(),
-                    obstacles,
-                    node_id,
-                    &process.id,
-                ),
-                running: false,
-                kind: EdgeKind::Link,
-            });
-        }
-    }
-    links
-}
-
-pub fn compute_edges(
-    trees: &[LayoutTree],
-    lane: Option<&LayoutLane>,
-    positions: &Positions,
-) -> Vec<Edge> {
+pub fn compute_edges(trees: &[LayoutTree], positions: &Positions) -> Vec<Edge> {
     let mut edges = Vec::new();
     let obstacles: Vec<(&str, Rect)> = positions.iter().collect();
     for tree in trees {
@@ -443,9 +343,6 @@ pub fn compute_edges(
                 });
             }
         }
-    }
-    if let Some(lane) = lane {
-        edges.extend(compute_links(&lane.nodes, positions, &obstacles));
     }
     edges
 }
@@ -504,146 +401,12 @@ pub fn split_rows(count: usize, wanted: usize) -> Vec<usize> {
     rows
 }
 
-/// `layoutProcessLane`: wrap flat process cards into rows under the session trees.
-/// Manually placed cards stay pinned at their position; an empty lane returns the state-card rect.
-pub fn layout_process_lane(
-    nodes: &[LayoutNode],
-    x: f64,
-    y: f64,
-    max_width: f64,
-    placed: Option<&HashMap<String, Point>>,
-    sizes: Option<&HashMap<String, Size>>,
-) -> ProcessLaneLayout {
-    let base_x = if x.is_finite() { x } else { PADDING };
-    let base_y = if y.is_finite() { y } else { PADDING };
-    let limit = if max_width.is_finite() && max_width > 0.0 {
-        max_width
-    } else {
-        PROCESS_LANE_DEFAULT_WIDTH
-    };
-    let mut positions = Positions::default();
-    let mut valid: Vec<&str> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    for node in nodes {
-        let id = node.id.as_str();
-        if id.is_empty() || !seen.insert(id) {
-            continue;
-        }
-        valid.push(id);
-    }
-    if valid.is_empty() {
-        let w = js_min(limit, PROCESS_LANE_STATE_W);
-        let h = PROCESS_LANE_STATE_H;
-        return ProcessLaneLayout {
-            positions,
-            rows: Vec::new(),
-            row_count: 0,
-            bounds: Bounds {
-                x: base_x,
-                y: base_y,
-                w,
-                h,
-                min_x: base_x,
-                min_y: base_y,
-                max_x: base_x + w,
-                max_y: base_y + h,
-            },
-        };
-    }
-
-    let mut wrapped: Vec<Vec<(String, Size)>> = Vec::new();
-    let mut current: Vec<(String, Size)> = Vec::new();
-    let mut current_width = 0.0f64;
-    for id in valid {
-        let own = sizes.map_or(
-            Size {
-                w: NODE_W,
-                h: NODE_H,
-            },
-            |map| get_size(map, id),
-        );
-        if !current.is_empty() && current_width + COL_GAP + own.w > limit {
-            wrapped.push(std::mem::take(&mut current));
-            current_width = 0.0;
-        }
-        current.push((id.to_owned(), own));
-        current_width += if current.len() > 1 { COL_GAP } else { 0.0 } + own.w;
-    }
-    if !current.is_empty() {
-        wrapped.push(current);
-    }
-
-    let mut rows: Vec<Vec<String>> = Vec::with_capacity(wrapped.len());
-    let mut row_top = base_y;
-    let mut max_right = base_x;
-    for items in &wrapped {
-        let mut col_x = base_x;
-        let mut row_height = 0.0f64;
-        let mut row_ids: Vec<String> = Vec::with_capacity(items.len());
-        for (id, own) in items {
-            let user_pos = placed.and_then(|map| map.get(id)).copied();
-            let is_placed =
-                user_pos.is_some_and(|point| point.x.is_finite() && point.y.is_finite());
-            let (px, py) = match user_pos {
-                Some(point) if is_placed => (point.x, point.y),
-                _ => (js_round(col_x), js_round(row_top)),
-            };
-            positions.insert(
-                id.clone(),
-                Rect {
-                    x: px,
-                    y: py,
-                    w: own.w,
-                    h: own.h,
-                },
-            );
-            row_ids.push(id.clone());
-            col_x += own.w + COL_GAP;
-            if own.h > row_height {
-                row_height = own.h;
-            }
-        }
-        max_right = js_max(max_right, col_x - COL_GAP);
-        rows.push(row_ids);
-        row_top += row_height + ROW_GAP;
-    }
-    let w = js_max(0.0, max_right - base_x);
-    let h = js_max(0.0, row_top - ROW_GAP - base_y);
-    ProcessLaneLayout {
-        positions,
-        rows,
-        row_count: wrapped.len(),
-        bounds: Bounds {
-            x: base_x,
-            y: base_y,
-            w,
-            h,
-            min_x: base_x,
-            min_y: base_y,
-            max_x: base_x + w,
-            max_y: base_y + h,
-        },
-    }
-}
-
 /// Layout multiple trees on shelves that suit `view`, keeping user-placed nodes where the user put them.
 /// `anchors` comes from the last layout and keeps the picture calm: a node with helpers keeps its number of
 /// rows, and a root its shelf and the x of its centre while its tree grows. A tree only moves right when its
-/// neighbour needs the room.
+/// neighbour needs the room. `None` means `DEFAULT_VIEW`.
 pub fn compute_layout(
     trees: &[LayoutTree],
-    placed: &HashMap<String, Point>,
-    sizes: &HashMap<String, Size>,
-    anchors: &HashMap<String, Anchor>,
-) -> Layout {
-    compute_layout_with_lane(trees, None, placed, sizes, anchors, None)
-}
-
-/// `computeLayout` with the optional dedicated process lane and view. Session-tree geometry, edges and
-/// anchors are computed exactly as without a lane; the lane starts below the session bounds.
-pub fn compute_layout_with_lane(
-    trees: &[LayoutTree],
-    lane: Option<&LayoutLane>,
     placed: &HashMap<String, Point>,
     sizes: &HashMap<String, Size>,
     anchors: &HashMap<String, Anchor>,
@@ -769,79 +532,13 @@ pub fn compute_layout_with_lane(
         }
     }
 
-    let session_bounds = compute_bounds(&positions);
-    let has_session_nodes = !positions.is_empty();
-    let mut lanes: HashMap<String, LaneLayout> = HashMap::new();
-    if let Some(lane) = lane {
-        let lane_top = if has_session_nodes {
-            session_bounds.max_y + TREE_GAP
-        } else {
-            PADDING
-        };
-        let lane_left = if has_session_nodes {
-            session_bounds.min_x
-        } else {
-            PADDING
-        };
-        let lane_max_width = js_min(
-            if has_view {
-                view.w
-            } else {
-                PROCESS_LANE_DEFAULT_WIDTH
-            },
-            PROCESS_LANE_MAX_WIDTH,
-        );
-        let laid = layout_process_lane(
-            &lane.nodes,
-            lane_left,
-            lane_top,
-            lane_max_width,
-            Some(placed),
-            Some(sizes),
-        );
-        for (id, rect) in laid.positions.iter() {
-            positions.insert(id.to_owned(), rect);
-        }
-        let empty = laid.positions.is_empty();
-        let state = if !lane.state.is_empty() {
-            lane.state.clone()
-        } else if empty {
-            "empty".to_owned()
-        } else {
-            "ready".to_owned()
-        };
-        let key = if !lane.key.is_empty() {
-            lane.key.clone()
-        } else {
-            "lane:processes".to_owned()
-        };
-        lanes.insert(
-            PROCESS_LANE.to_owned(),
-            LaneLayout {
-                key,
-                lane: PROCESS_LANE.to_owned(),
-                state,
-                refreshing: lane.refreshing,
-                x: laid.bounds.x,
-                y: laid.bounds.y,
-                w: laid.bounds.w,
-                h: laid.bounds.h,
-                rows: laid.row_count,
-                count: laid.positions.len(),
-                empty,
-            },
-        );
-    }
-
-    let edges = compute_edges(trees, lane, &positions);
+    let edges = compute_edges(trees, &positions);
     let bounds = compute_bounds(&positions);
     Layout {
         positions,
         edges,
         bounds,
         anchors: next_anchors,
-        lanes,
-        session_bounds,
     }
 }
 
@@ -1899,37 +1596,6 @@ fn route_down(
         obstacles,
         parent_id,
         child_id,
-    )
-}
-
-/// Routes from a chat or helper to the process that runs it. `index` keeps the bars of several lines apart.
-fn route_link(
-    node_rect: Rect,
-    process_rect: Rect,
-    index: usize,
-    obstacles: &[(&str, Rect)],
-    node_id: &str,
-    process_id: &str,
-) -> Vec<Point> {
-    if process_rect.y < node_rect.y + node_rect.h + 16.0 {
-        return route_free_edge(node_rect, process_rect, obstacles, node_id, process_id);
-    }
-    let start = Point {
-        x: node_rect.x + LINK_INSET,
-        y: node_rect.y + node_rect.h,
-    };
-    let end = Point {
-        x: process_rect.x + LINK_INSET,
-        y: process_rect.y,
-    };
-    let low_bar = LINK_BAR + (index % 5) as f64 * LINK_STEP;
-    route_between(
-        start,
-        end,
-        (LINK_BAR, low_bar),
-        obstacles,
-        node_id,
-        process_id,
     )
 }
 

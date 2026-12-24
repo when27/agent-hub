@@ -162,6 +162,7 @@ export function createWindowServer({
   checkUpdateOnLaunch = false,
   onRestart,
   onUpdate,
+  onClientUpdate,
   onManager,
   snapshotDebounceMs = 750,
   snapshotTtlMs = SNAPSHOT_TTL_MS,
@@ -232,6 +233,7 @@ export function createWindowServer({
   let updateCheckSeq = 0;
   let updateStatusSeq = 0;
   let updateInFlight = false;
+  let clientUpdateInFlight = false;
   let restarting = false;
 
   function defaultUpdateStatus(overrides = {}) {
@@ -1281,23 +1283,53 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readRequestBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, SESSION_LIMIT).then(({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
+      let keep = []; // finished calls that the user pinned
       if (text.trim()) {
         try {
           const body = JSON.parse(text);
           if (!isPlainObject(body)) return reply(res, 400);
+          keep = body.keep ?? [];
         } catch {
           return reply(res, 400);
         }
       }
+      if (!Array.isArray(keep) || !keep.every((id) => typeof id === "string")) return reply(res, 400);
       const outbox = [];
-      appendResult(store.clearFinished(), outbox);
+      appendResult(store.clearFinished(keep), outbox);
       publishProcesses(outbox);
       if (outbox.length) scheduleSnapshot();
       broadcastAll(outbox);
       return json(res, 200, { ok: true });
+    });
+  }
+
+  /** Updates one agent app. The answer comes when the updater is done, which can take minutes. */
+  function clientUpdateRoute(res, req) {
+    if (req.method !== "POST") return reply(res, 403);
+    if (!cookieOk(req)) return reply(res, 403);
+    const port = server.address()?.port;
+    if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
+    return readRequestBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
+      if (error) return reply(res, 400);
+      if (tooLarge) return reply(res, 413);
+      let id;
+      try { id = JSON.parse(text)?.id; } catch { return reply(res, 400); }
+      if (typeof id !== "string" || !Object.hasOwn(HARNESSES, id)) return json(res, 400, { ok: false, error: "Unknown agent app." });
+      if (exiting) return json(res, 410, { exiting: true });
+      if (typeof onClientUpdate !== "function") return json(res, 501, { ok: false, error: "Updates are not available." });
+      if (clientUpdateInFlight) return json(res, 409, { ok: false, error: "Another update is running." });
+      clientUpdateInFlight = true;
+      try {
+        const { ok, message } = await onClientUpdate(id);
+        return json(res, 200, ok ? { ok, message } : { ok: false, error: message });
+      } catch (err) {
+        return json(res, 500, { ok: false, error: err?.message || "The update failed." });
+      } finally {
+        clientUpdateInFlight = false;
+      }
     });
   }
 
@@ -1418,6 +1450,7 @@ export function createWindowServer({
       else if (pathname === "/window") pending = windowRoute(res, req);
       else if (pathname === "/settings") pending = settingsRoute(res, req);
       else if (pathname === "/clear") pending = clearRoute(res, req);
+      else if (pathname === "/client-update") pending = clientUpdateRoute(res, req);
       else if (pathname === "/changelog") pending = changelogRoute(res, req);
       else if (pathname === "/pipeline") pending = pipelineRoute(res, req);
       else if (pathname === "/models") pending = modelsRoute(res, req, url);

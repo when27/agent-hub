@@ -197,7 +197,8 @@ async function runManager(options) {
       if (options.due) {
         const { runDueClientUpdates } = await import("./auto-update.js");
         // A helper that is running keeps its app in use. The open window starts this again when it is done.
-        if (!ctx.preview && !isHelperRunning(ctx.stateBase)) await runDueClientUpdates(ctx);
+        const canRun = options.clientIds?.length > 0 || !isHelperRunning(ctx.stateBase);
+        if (!ctx.preview && canRun) await runDueClientUpdates(ctx, options.clientIds);
         return events;
       }
       const { installClients, listClients, updateClients } = await import("./clients.js");

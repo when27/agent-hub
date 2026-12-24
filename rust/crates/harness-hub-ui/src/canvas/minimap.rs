@@ -167,7 +167,6 @@ pub fn draw_minimap(
     view_h: f64,
     palette: &Palette,
     running_ids: &HashSet<String>,
-    process_ids: &HashSet<String>,
 ) {
     if !rect.is_positive() || !finite_egui_rect(rect) {
         return;
@@ -191,21 +190,12 @@ pub fn draw_minimap(
                 continue;
             }
             let running = running_ids.contains(id);
-            let is_process = process_ids.contains(id);
-            let fill = if is_process && running {
-                palette.status_working.gamma_multiply(0.9)
-            } else if is_process {
-                palette.role_process.gamma_multiply(0.65)
-            } else if running {
+            let fill = if running {
                 palette.accent_soft
             } else {
                 palette.surface_active
             };
-            let stroke_color = if is_process && running {
-                palette.status_working
-            } else if is_process {
-                palette.role_process
-            } else if running {
+            let stroke_color = if running {
                 palette.accent
             } else {
                 palette.border_strong

@@ -9,21 +9,13 @@ export const TREE_GAP = 84;
 export const PADDING = 48;
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 2.0;
-/** Automatic fit may zoom out further than manual zoom for large process lanes. */
+/** An automatic fit may zoom out further than the user can, to show many chats whole. */
 export const FIT_MIN_SCALE = 0.04;
-export const PROCESS_LANE = "processes";
-export const PROCESS_LANE_DEFAULT_WIDTH = NODE_W * 4 + COL_GAP * 3;
-export const PROCESS_LANE_MAX_WIDTH = NODE_W * 6 + COL_GAP * 5;
-export const PROCESS_LANE_STATE_W = NODE_W * 2 + COL_GAP;
-export const PROCESS_LANE_STATE_H = 96;
 
 const CORNER_R = 8;
 const BAR_OFFSET = 28;
 const BAR_DROP = ROW_GAP - BAR_OFFSET; // from the bar above a helper down to the helper
 const ROUTE_CLEAR = COL_GAP / 2; // the middle of the gap between two nodes
-const LINK_INSET = 24; // a process line leaves and enters near the left corner, clear of the lines between helpers
-const LINK_BAR = 14;
-const LINK_STEP = 8; // between the bars of process lines side by side
 /** The view to arrange chats and helpers for while the real one is unknown. */
 const DEFAULT_VIEW = Object.freeze({ w: NODE_W * 6 + COL_GAP * 5, h: 960 });
 /** An arrangement stays until another one shows everything this much larger, so growing chats do not jump around. */
@@ -158,14 +150,6 @@ function routeDown(parentRect, childRect, obstacles) {
   return routeBetween(start, end, BAR_OFFSET, BAR_DROP, obstacles);
 }
 
-/** Route the line from a chat or helper to the process that runs it. `index` keeps the bars of several lines apart. */
-function routeLink(nodeRect, processRect, index, obstacles) {
-  if (processRect.y < nodeRect.y + nodeRect.h + 16) return routeFreeEdge(nodeRect, processRect, obstacles);
-  const start = { x: nodeRect.x + LINK_INSET, y: nodeRect.y + nodeRect.h };
-  const end = { x: processRect.x + LINK_INSET, y: processRect.y };
-  return routeBetween(start, end, LINK_BAR, LINK_BAR + (index % 5) * LINK_STEP, obstacles);
-}
-
 /**
  * Down from the start, along a bar, down to the end. When another node is in the way, go down through a
  * free gap beside one of the nodes instead.
@@ -298,38 +282,10 @@ function arrowFromPoints(points) {
   return `M ${r(bx + px)} ${r(by + py)} L ${r(end.x)} ${r(end.y)} L ${r(bx - px)} ${r(by - py)}`;
 }
 
-/** The lines from chats and helpers to the processes that run them. */
-function computeLinks(processes, positions) {
-  const links = [];
-  for (const { id: processId, links: nodeIds } of processes) {
-    const processRect = positions.get(processId);
-    for (const nodeId of processRect && Array.isArray(nodeIds) ? nodeIds : []) {
-      const nodeRect = positions.get(nodeId);
-      if (!nodeRect) continue;
-      const obstacles = [];
-      for (const [id, rect] of positions) if (id !== nodeId && id !== processId) obstacles.push(rect);
-      links.push({
-        key: `${nodeId}~>${processId}`,
-        parentId: nodeId,
-        childId: processId,
-        d: roundedOrthPath(routeLink(nodeRect, processRect, links.length, obstacles), CORNER_R),
-        arrow: "",
-        running: false,
-        kind: "link",
-      });
-    }
-  }
-  return links;
-}
-
 /** Compute edges for all visible trees using current node positions. */
 export function computeEdges(trees, positions) {
   const edges = [];
   for (const tree of trees) {
-    if (tree?.lane === PROCESS_LANE) {
-      edges.push(...computeLinks(tree.nodes ?? [], positions));
-      continue;
-    }
     const { byId, children } = buildChildrenMap(tree.nodes);
     for (const [parentId, childIds] of children.entries()) {
       const parentRect = positions.get(parentId);
@@ -510,89 +466,6 @@ function arrangeShelves(blocks, view, currentShelves, savedX) {
 }
 
 /**
- * Lay out the flat AI process lane below the session trees. Cards wrap into rows using their
- * measured sizes (defaulting to NODE_W/NODE_H in pure Node tests). Manually placed cards keep
- * their pinned position. An empty lane returns the placeholder rectangle for its state card.
- */
-export function layoutProcessLane(nodes, {
-  x = PADDING,
-  y = PADDING,
-  maxWidth = PROCESS_LANE_DEFAULT_WIDTH,
-  placed = null,
-  sizes = null,
-} = {}) {
-  const baseX = Number.isFinite(x) ? x : PADDING;
-  const baseY = Number.isFinite(y) ? y : PADDING;
-  const limit = Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : PROCESS_LANE_DEFAULT_WIDTH;
-  const positions = new Map();
-  const valid = [];
-  const seen = new Set();
-  for (const node of Array.isArray(nodes) ? nodes : []) {
-    if (!node || typeof node.id !== "string" || !node.id || seen.has(node.id)) continue;
-    seen.add(node.id);
-    valid.push(node.id);
-  }
-  if (valid.length === 0) {
-    const w = Math.min(limit, PROCESS_LANE_STATE_W);
-    const h = PROCESS_LANE_STATE_H;
-    return {
-      positions,
-      rows: [],
-      rowCount: 0,
-      bounds: { x: baseX, y: baseY, w, h, minX: baseX, minY: baseY, maxX: baseX + w, maxY: baseY + h },
-    };
-  }
-
-  const wrapped = [];
-  let current = [];
-  let currentWidth = 0;
-  for (const id of valid) {
-    const own = getSize(sizes, id);
-    if (current.length > 0 && currentWidth + COL_GAP + own.w > limit) {
-      wrapped.push(current);
-      current = [];
-      currentWidth = 0;
-    }
-    current.push({ id, w: own.w, h: own.h });
-    currentWidth += (current.length > 1 ? COL_GAP : 0) + own.w;
-  }
-  if (current.length > 0) wrapped.push(current);
-
-  const rows = [];
-  let rowTop = baseY;
-  let maxRight = baseX;
-  for (const items of wrapped) {
-    let colX = baseX;
-    let rowHeight = 0;
-    const rowIds = [];
-    for (const item of items) {
-      const userPos = lookup(placed, item.id);
-      const isPlaced = Number.isFinite(userPos?.x) && Number.isFinite(userPos?.y);
-      positions.set(item.id, {
-        x: isPlaced ? userPos.x : Math.round(colX),
-        y: isPlaced ? userPos.y : Math.round(rowTop),
-        w: item.w,
-        h: item.h,
-      });
-      rowIds.push(item.id);
-      colX += item.w + COL_GAP;
-      if (item.h > rowHeight) rowHeight = item.h;
-    }
-    maxRight = Math.max(maxRight, colX - COL_GAP);
-    rows.push(rowIds);
-    rowTop += rowHeight + ROW_GAP;
-  }
-  const w = Math.max(0, maxRight - baseX);
-  const h = Math.max(0, rowTop - ROW_GAP - baseY);
-  return {
-    positions,
-    rows,
-    rowCount: rows.length,
-    bounds: { x: baseX, y: baseY, w, h, minX: baseX, minY: baseY, maxX: baseX + w, maxY: baseY + h },
-  };
-}
-
-/**
  * Lay out the chats on shelves that suit `options.view` ({ w, h } of the canvas at normal size), keeping
  * user-placed nodes where the user put them. `anchors` comes from the last layout and keeps the picture calm: a
  * node with helpers keeps its number of rows, and a root its shelf and the x of its centre while its tree grows.
@@ -604,16 +477,9 @@ export function computeLayout(trees, placed = null, sizes = null, anchors = null
   const givenView = options?.view;
   const hasView = givenView?.w > 0 && givenView?.h > 0 && Number.isFinite(givenView.w) && Number.isFinite(givenView.h);
   const view = hasView ? givenView : DEFAULT_VIEW;
-  const sourceTrees = Array.isArray(trees) ? trees : [];
-  const sessionTrees = [];
-  const laneTrees = [];
-  for (const tree of sourceTrees) {
-    if (tree?.lane === PROCESS_LANE) laneTrees.push(tree);
-    else sessionTrees.push(tree);
-  }
 
   const blocks = [];
-  for (const tree of sessionTrees) {
+  for (const tree of trees) {
     const nodes = Array.isArray(tree.nodes) ? tree.nodes : [];
     if (nodes.length === 0) continue;
     const { byId, children } = buildChildrenMap(nodes);
@@ -691,44 +557,7 @@ export function computeLayout(trees, placed = null, sizes = null, anchors = null
     });
   });
 
-  const sessionBounds = computeBounds(positions);
-  const hasSessionNodes = positions.size > 0;
-  const lanes = {};
-  let laneTop = hasSessionNodes ? sessionBounds.maxY + TREE_GAP : PADDING;
-  const laneLeft = hasSessionNodes ? sessionBounds.minX : PADDING;
-  const laneMaxWidth = Math.min(hasView ? view.w : PROCESS_LANE_DEFAULT_WIDTH, PROCESS_LANE_MAX_WIDTH);
-  for (const tree of laneTrees) {
-    const laneNodes = Array.isArray(tree.nodes) ? tree.nodes : [];
-    const laidLane = layoutProcessLane(laneNodes, {
-      x: laneLeft,
-      y: laneTop,
-      maxWidth: laneMaxWidth,
-      placed,
-      sizes,
-    });
-    for (const [id, rect] of laidLane.positions) positions.set(id, rect);
-    const empty = laidLane.positions.size === 0;
-    lanes[PROCESS_LANE] = {
-      key: typeof tree.key === "string" ? tree.key : "lane:processes",
-      lane: PROCESS_LANE,
-      state: typeof tree.state === "string" && tree.state ? tree.state : (empty ? "empty" : "ready"),
-      refreshing: Boolean(tree.refreshing),
-      x: laidLane.bounds.x,
-      y: laidLane.bounds.y,
-      w: laidLane.bounds.w,
-      h: laidLane.bounds.h,
-      rows: laidLane.rowCount,
-      count: laidLane.positions.size,
-      empty,
-    };
-    laneTop = laidLane.bounds.maxY + TREE_GAP;
-  }
-
-  const edges = computeEdges(sourceTrees, positions);
-  // Bounds stay node-only so an empty lane state card never shifts session-tree geometry.
-  // The canvas unions the empty-lane state rect into its fit/minimap display bounds.
-  const bounds = computeBounds(positions);
-  return { positions, edges, bounds, anchors: nextAnchors, lanes, sessionBounds };
+  return { positions, edges: computeEdges(trees, positions), bounds: computeBounds(positions), anchors: nextAnchors };
 }
 
 export function clampScale(scale) {

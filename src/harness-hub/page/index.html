@@ -43,31 +43,14 @@
         </button>
       </nav>
 
-      <section id="ai-processes" class="ai-processes" aria-labelledby="ai-processes-title">
-        <div class="ai-processes-head">
-          <h2 id="ai-processes-title" class="ai-processes-title sidebar-text">AI Processes</h2>
-          <span id="ai-processes-count" class="ai-processes-count hidden" title="Detected AI processes"></span>
+      <section class="other-programs" aria-labelledby="other-programs-title">
+        <div class="other-programs-head">
+          <h2 id="other-programs-title" class="other-programs-title sidebar-text">Other AI programs</h2>
+          <span id="other-programs-count" class="other-programs-count hidden"></span>
         </div>
-        <div id="ai-processes-list" class="ai-processes-summary sidebar-text">
-          <div id="ai-processes-note" class="ai-processes-note is-loading" role="status">Looking for AI processes…</div>
-          <ul id="ai-processes-legend" class="ai-processes-legend hidden" aria-label="Detected AI processes by source">
-            <li class="ai-processes-legend-item" data-source="mcp">
-              <span class="ai-process-source-dot is-mcp" aria-hidden="true"></span>
-              <span class="ai-processes-legend-label">MCP native</span>
-              <span class="ai-processes-legend-count" data-source="mcp">0</span>
-            </li>
-            <li class="ai-processes-legend-item" data-source="foreign">
-              <span class="ai-process-source-dot is-foreign" aria-hidden="true"></span>
-              <span class="ai-processes-legend-label">Foreign AI</span>
-              <span class="ai-processes-legend-count" data-source="foreign">0</span>
-            </li>
-            <li class="ai-processes-legend-item" data-source="unknown">
-              <span class="ai-process-source-dot is-unknown" aria-hidden="true"></span>
-              <span class="ai-processes-legend-label">Unknown</span>
-              <span class="ai-processes-legend-count" data-source="unknown">0</span>
-            </li>
-          </ul>
-          <button id="ai-processes-locate" class="ai-processes-locate" type="button" title="Fit the AI process lane on the canvas">Show on canvas</button>
+        <div class="sidebar-text">
+          <div id="other-programs-note" class="other-programs-note" role="status">Looking for AI programs…</div>
+          <ul id="other-programs-list" class="other-programs-list hidden"></ul>
         </div>
       </section>
 
@@ -84,6 +67,7 @@
         <div class="topbar-title-group">
           <h1 id="topbar-title" class="topbar-title">Canvas</h1>
           <span id="conn-note" class="conn-note hidden" role="status" aria-live="polite">Connection lost — reconnecting…</span>
+
         </div>
 
         <div class="topbar-spacer"></div>
@@ -126,37 +110,12 @@
             </div>
 
             <div id="canvas-filter-bar" class="canvas-filter-bar canvas-overlay" role="search" aria-label="Filter nodes">
-              <div id="canvas-source-tabs" class="source-tabs" role="group" aria-label="Kinds of AI processes to show">
-                <button type="button" class="filter-pill source-tab" data-source-tab="all" aria-pressed="true" title="Show every kind">All</button>
-                <div class="source-tab-group">
-                  <input type="checkbox" class="source-tab-box" data-source-box="mcp" aria-label="Include MCP native" />
-                  <button type="button" class="filter-pill source-tab" data-source-tab="mcp" aria-pressed="true" title="Show only MCP native. Ctrl+click or use the box to combine kinds.">
-                    <span class="source-tab-label">MCP native</span>
-                    <span class="source-tab-count" data-source-count="mcp">0</span>
-                  </button>
-                </div>
-                <div class="source-tab-group">
-                  <input type="checkbox" class="source-tab-box" data-source-box="foreign" aria-label="Include Foreign AI" />
-                  <button type="button" class="filter-pill source-tab" data-source-tab="foreign" aria-pressed="true" title="Show only Foreign AI. Ctrl+click or use the box to combine kinds.">
-                    <span class="source-tab-label">Foreign AI</span>
-                    <span class="source-tab-count" data-source-count="foreign">0</span>
-                  </button>
-                </div>
-                <div class="source-tab-group">
-                  <input type="checkbox" class="source-tab-box" data-source-box="unknown" aria-label="Include Unknown" />
-                  <button type="button" class="filter-pill source-tab" data-source-tab="unknown" aria-pressed="true" title="Show only Unknown. Ctrl+click or use the box to combine kinds.">
-                    <span class="source-tab-label">Unknown</span>
-                    <span class="source-tab-count" data-source-count="unknown">0</span>
-                  </button>
-                </div>
-              </div>
               <div class="canvas-search-wrap">
                 <input id="canvas-search" class="canvas-search" type="search" placeholder="Filter nodes… (/)" aria-label="Filter nodes" autocomplete="off" spellcheck="false" />
                 <button id="canvas-search-clear" class="icon-btn canvas-search-clear hidden" type="button" title="Clear search" aria-label="Clear search"></button>
               </div>
               <div class="filter-pills" role="group" aria-label="Filter by role or status">
                 <button type="button" class="filter-pill is-active" data-role-filter="all" aria-pressed="true">All</button>
-                <button type="button" class="filter-pill" data-role-filter="processes" aria-pressed="false">Processes</button>
                 <button type="button" class="filter-pill" data-role-filter="implementor" aria-pressed="false">Implementor</button>
                 <button type="button" class="filter-pill" data-role-filter="reader" aria-pressed="false">Reader</button>
                 <button type="button" class="filter-pill" data-role-filter="planner" aria-pressed="false">Planner</button>
@@ -252,10 +211,12 @@
           <div class="shortcut-row"><span>Snap node to 20px grid while dragging</span><span class="shortcut-keys"><kbd>Shift</kbd><kbd>drag</kbd></span></div>
           <div class="shortcut-row"><span>Disable alignment snap while dragging</span><span class="shortcut-keys"><kbd>Alt</kbd><kbd>drag</kbd></span></div>
           <div class="shortcut-row"><span>Open focused node in inspector</span><span class="shortcut-keys"><kbd>Enter</kbd></span></div>
+          <div class="shortcut-row"><span>Pin, highlight, update or close a node</span><span class="shortcut-keys"><kbd>right-click</kbd><kbd>Shift</kbd><kbd>F10</kbd></span></div>
         </div>
       </div>
     </div>
 
+    <div id="action-note" class="action-note hidden" role="status" aria-live="polite"></div>
     <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
 

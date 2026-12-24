@@ -7,6 +7,11 @@ with can ask the others for help. When Claude wants a second opinion from Codex,
 hands it the question and brings back the answer. It's what you'd do by copying and pasting between apps, without the
 copying and pasting, and with a few safety rails.
 
+![Harness Hub: one Claude Code chat with a reader, two implementors and an auditor working for it, and the programs that run them](docs/images/harness-hub.png)
+
+*Harness Hub shows it live. Here Claude Code is building a checkout page: a reader has found the right code, two helpers
+write their parts at the same time, and an auditor checks the result. (The project is made up.)*
+
 ```
 Claude Code ──┐                        ┌── claude -p                (Claude Code)
 Antigravity ──┼── MCP ── agent-hub ────┼── agy (stream-json)        (Antigravity)
@@ -45,10 +50,12 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
 **See what is going on**
 
 - The [Harness Hub](docs/agents.md#harness-hub) window opens when you prompt an agent. It draws your chats and their helpers
-  as a tree, with what each one is doing and what it answered. Below the tree you see the AI programs running on your
-  computer, with a line to the chats they run.
+  as a tree, with what each one is doing and what it answered. The cards name the program that runs each one, and
+  the sidebar lists the other AI programs on your computer.
 - Its native window also has a **Terminal** page, so you can keep your shell next to your agents.
 - `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing.
+- Your agents' command-line programs [stay up to date](docs/update-manager.md#update-the-agent-apps-by-themselves). The hub
+  looks for new versions when Harness Hub opens and leaves the ones you're using alone. You can turn that off.
 
 **Find things faster**
 
@@ -100,7 +107,8 @@ A setup page opens in your browser. Pick your agents and your projects folder an
 
 1. Sign in to each agent.
 2. Restart the agent apps.
-3. Approve their hook prompts. In Codex, open `/hooks` and trust the SessionStart hook.
+3. Approve their hook prompts. In Codex, open `/hooks` and trust the SessionStart, UserPromptSubmit, PostToolUse and Stop
+   hooks.
 
 The app isn't signed, so you may get a security warning. On Windows, click **More info**, then **Run anyway**. If Smart App
 Control blocks it, use the PowerShell command instead. The [install guide](docs/install.md) covers the other warnings,
@@ -132,6 +140,7 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub gui` | Open the setup page again |
 | `agent-hub app install` | Add **Harness Hub** to the Windows Start menu, ready to pin to the taskbar |
 | `agent-hub clients update` | Update the installed agent command-line tools |
+| `agent-hub autoupdate on\|off` | Update them by themselves when Harness Hub opens (on by default) |
 | `agent-hub autolaunch on\|off` | Open the manager when an agent app starts (off by default) |
 | `agent-hub doctor` | Check that everything is set up correctly |
 | `agent-hub list` | Show which agents you can ask |

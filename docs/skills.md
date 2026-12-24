@@ -47,7 +47,7 @@ way, agents check changed symbols, callers and affected tests instead of scannin
 
 `agent-hub-use` also covers specialist role dispatch and handoffs, dynamic presets and preflight, portable presets,
 long runs, dry-run previews, approval gates, status and statistics commands, the runtime variant, the terminal action
-and the canvas AI process lane. `agent-hub-development` lists the matching maintenance rules and test files.
+and what Harness Hub shows. `agent-hub-development` lists the matching maintenance rules and test files.
 
 `optional_only` is still accepted and ignored, so older callers keep working. `core` is never loaded by name because it
 is already in every context. This local tool makes no model calls, and it does not grant permission to delegate.
@@ -74,7 +74,7 @@ rules go to every recipient, including the paid Gemini reader, so keep them suit
 
 | Client | Lifecycle registration | When it reads |
 | --- | --- | --- |
-| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart: startup, resume and `compact` each get their own header. UserPromptSubmit adds the selected [preset](pipeline.md#what-the-agent-is-told), and Stop runs the [review check](pipeline.md#review-check). Both report to the [Harness Hub](agents.md#harness-hub). |
+| [Codex](https://developers.openai.com/codex/hooks/) | `~/.codex/hooks.json` | SessionStart: startup, resume and `compact` each get their own header. UserPromptSubmit adds the selected [preset](pipeline.md#what-the-agent-is-told), and Stop runs the [review check](pipeline.md#review-check). Both report to the [Harness Hub](agents.md#harness-hub). PostToolUse [reminds the agent of the hub's search tools](pipeline.md#what-the-agent-is-told) after six searches or reads without them. |
 | [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | The same as Codex |
 | [Antigravity](https://antigravity.google/docs/hooks/) | `~/.gemini/config/hooks.json` | SessionStart, and PreInvocation after a detected checkpoint (treated as compaction). PreInvocation also adds the selected preset to each prompt, and Stop runs the review check. Both report to the [Harness Hub](agents.md#harness-hub). |
 | DeepSeek Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` | Required runtime context, refreshed at prompt assembly and request admission |
@@ -89,11 +89,11 @@ carries the index. The hub knows it is a helper when `AGENT_HUB_DEPTH` is above 
 still gets the compaction notice. When `includeSharedSkills` is off via `AGENT_HUB_SHARED_SKILLS=0`, it still gets the
 workspace tools compaction guide if an assigned workspace root is present.
 
-Antigravity exposes no dedicated compaction event. The hook scans the last 256 KiB of the local transcript for a
-completed CHECKPOINT and writes an empty deduplication marker under `local/skill-checkpoints/`. Missing transcripts or
-format changes can prevent detection. No transcript text is saved or returned. The global instructions provide a
-fallback for missed events. Automatic reads do not appear as MCP calls. To check the hook locally without a model call,
-run this in PowerShell:
+Antigravity doesn't say when it compacts a chat. So the hook looks for a finished CHECKPOINT in the last 256 KiB of the
+local transcript, and puts an empty file under `local/skill-checkpoints/` so that it reacts only once. If the transcript is
+missing or its format changes, the hook can miss it, and then the global instructions still tell the agent to load its
+skills again. No transcript text is saved or returned. What a hook adds doesn't show up as an MCP call. To check the hook
+on your computer without a model call, run this in PowerShell:
 
 ```powershell
 '{"hook_event_name":"SessionStart","source":"compact"}' | node bin/skill-hook.js

@@ -7,7 +7,9 @@ import {
 } from "./utils.js";
 
 export const HOOK_MARKER = "--agent-hub-managed";
-const MANAGED_EVENTS = Object.freeze(["SessionStart", "UserPromptSubmit", "Stop"]);
+// Searches, reads and hub calls, which the reminder counts (src/lookup-reminder.js). Other tools start no hook.
+const LOOKUP_TOOLS = "^(Read|Grep|Glob|Bash|PowerShell|mcp__agent[-_]hub__.*)$";
+const MANAGED_EVENTS = Object.freeze(["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]);
 
 function rootList(knownRoots) {
   if (knownRoots instanceof Set) return [...knownRoots];
@@ -278,7 +280,8 @@ function normalizeHooks(config, context) {
   return copy;
 }
 
-function groupsWithHandler(groups, handler, uninstall, context) {
+function groupsWithHandler(groups, handler, uninstall, context, matcher) {
+  const own = { ...(matcher ? { matcher } : {}), hooks: [deepClone(handler)] };
   const output = [];
   let inserted = false;
   for (const group of groups) {
@@ -298,22 +301,22 @@ function groupsWithHandler(groups, handler, uninstall, context) {
     if (!inserted) {
       if (foreign.length === 0) {
         const { matcher: _matcher, ...unrestricted } = rest;
-        output.push({ ...unrestricted, hooks: [deepClone(handler)] });
+        output.push({ ...unrestricted, ...own });
       } else {
-        output.push({ hooks: [deepClone(handler)] });
+        output.push(own);
       }
       inserted = true;
     }
   }
-  if (!uninstall && !inserted) output.push({ hooks: [deepClone(handler)] });
+  if (!uninstall && !inserted) output.push(own);
   return output;
 }
 
-function updateEvent(config, event, handler, uninstall, context) {
+function updateEvent(config, event, handler, uninstall, context, matcher) {
   const groups = config.hooks?.[event] ?? [];
   if (uninstall && managedCountForEvent(config, event, context) === 0) return;
-  if (!uninstall && isDeepStrictEqual(groups, groupsWithHandler(groups, legacyHandler(handler), false, context))) return;
-  const output = groupsWithHandler(groups, handler, uninstall, context);
+  if (!uninstall && isDeepStrictEqual(groups, groupsWithHandler(groups, legacyHandler(handler), false, context, matcher))) return;
+  const output = groupsWithHandler(groups, handler, uninstall, context, matcher);
   if (output.length === 0) {
     if (config.hooks !== undefined) delete config.hooks[event];
   } else {
@@ -362,6 +365,7 @@ export function createJsonHooksTransform({
     const parsed = deepClone(before);
     updateEvent(parsed, "SessionStart", sessionHandler, uninstall, context);
     updateEvent(parsed, "UserPromptSubmit", promptHandler, uninstall, context);
+    updateEvent(parsed, "PostToolUse", promptHandler, uninstall, context, LOOKUP_TOOLS);
     updateEvent(parsed, "Stop", stopHandler, uninstall, context);
     if (isPlainObject(parsed.hooks) && Object.keys(parsed.hooks).length === 0) delete parsed.hooks;
     if (isDeepStrictEqual(before, parsed)) return text;

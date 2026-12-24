@@ -545,7 +545,7 @@ test("the injected operation preset guide reflects saved reader and other role o
     hookOutput({ hookEventName: "PreInvocation", conversationId: "agy-chat", invocationNum: 0 }));
   const antigravityContext = antigravity.injectSteps?.[0]?.systemMessage?.systemMessage || "";
 
-  assert.match(antigravityContext, /Look up code with ask_claude \{"model":"opus","effort":"xhigh","read_only":true\}/);
+  assert.match(antigravityContext, /to understand code, call ask_claude \{"model":"opus","effort":"xhigh","read_only":true\}/);
   for (const text of [promptContext, antigravityContext]) {
     assert.match(text, /\[agent-hub operation preset\] Medium preset/);
     assert.match(text, /workers as needed, each ask_deepseek \{"alibaba":true,"effort":"max"\}/);

@@ -69,8 +69,9 @@
 
 ## Harness Hub window
 
-- Shows chats and their helpers as a tree, plus one read-only card per detected AI program: `MCP native` (live hub evidence only), `Foreign AI` (known external app or harness) or `Unknown` (name match). It never shows command lines or window titles and cannot end programs.
-- Canvas tabs (All, MCP native, Foreign AI, Unknown; tick boxes to combine) choose what is drawn; chats count as MCP native. Search and the `Processes` pill match program cards too. Clear finished leaves them.
+- Shows chats and their helpers as a tree. A chat's card is named after its last prompt. The last line of a card names the program that runs it, with its PID and `+N chats` when that program runs more. Search finds cards by that line too.
+- AI programs without a chat or helper are in the sidebar under **Other AI programs**: `MCP native` (live hub evidence only), `Foreign AI` (known external app or harness) or `Unknown` (name match). It never shows command lines or window titles and cannot end programs.
+- A right-click on a card (or Shift+F10) offers pin, highlight, copy, update its app and close; on a program in the sidebar, copy its PID and update. Closing only hides the card: it ends no chat, helper or program.
 - Chats and helpers are arranged for the size of the window. **Manage Agent Hub** in the sidebar opens the manager.
 - The native window has a **Terminal** page with the user's own shell. Agents cannot reach it, the browser page does not have it, and it ends with the window.
 - The Presets & Pipeline page also offers the ready-made templates.

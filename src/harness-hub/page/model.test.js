@@ -1,24 +1,21 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { forRounds } from "../../../dev/generated-input.js";
+import { closeCard, createCardMarks } from "./cards.js";
 import {
-  CANVAS_SOURCE_CHOICES,
-  CANVAS_SOURCES,
   DEFAULT_SETTINGS,
   OPERATION_PRESETS,
   applyMessage,
+  buildCallNode,
   buildSessionNode,
-  buildProcessLane,
-  buildProcessNode,
-  canvasSourceSet,
   callStatus,
+  chatTitle,
   collectCanvasStats,
-  countProcessSources,
   countRunningForSession,
   countRunningHelpers,
   createChoiceSaver,
   createSettingsSaveQueue,
   createState,
-  filterTreesBySource,
   filterTreesWithCollapse,
   folderShort,
   formatElapsed,
@@ -26,29 +23,27 @@ import {
   getCanvasTrees,
   getSiblingCallIds,
   getVisibleTrees,
-  linkProcesses,
+  isPanelMember,
   listChats,
   matchesNodeFilter,
   MAX_PROCESSES,
   mergeSettings,
-  nextCanvasSources,
   isTemplateInUse,
   normalizeRoleOverride,
+  otherPrograms,
+  otherProgramsMessage,
   reviewLabel,
   pipelineSettingsUpdates,
   pipelineRunKey,
   presetDefaultRoleLabel,
-  PROCESS_LANE,
-  PROCESS_LANE_KEY,
-  PROCESS_ROLE,
   processDescription,
   processDisplayName,
+  processLinkIds,
   processNodeId,
   processPidLabel,
   processSourceLabel,
   processStatusLabel,
   processesOfNode,
-  processesStateMessage,
   ROLE_LABELS,
   roleLabel,
   ROLES,
@@ -976,6 +971,8 @@ describe("model", () => {
     assert.equal(roleLabel("implementor"), "Implementor");
     assert.equal(roleLabel("auditor"), "Auditor");
     assert.equal(roleLabel("architect"), "Architect");
+    assert.equal(roleLabel("process"), "AI Program");
+    assert.equal(ROLE_LABELS.process, "AI Program");
     assert.equal(roleLabel("custom-role"), "custom-role");
 
     const state = createState();
@@ -1024,7 +1021,7 @@ describe("model", () => {
     const state = createState();
     assert.deepEqual(state.processes, []);
     assert.equal(state.processesState, "loading");
-    assert.equal(processesStateMessage(state.processesState, state.processes.length), "Looking for AI processes…");
+    assert.equal(otherProgramsMessage(state.processesState, state.processes.length), "Looking for AI programs…");
 
     // While discovery is still loading, the server may already send restored records.
     const loadingResult = applyMessage(state, {
@@ -1045,7 +1042,7 @@ describe("model", () => {
     assert.equal(state.processesState, "loading");
     assert.equal(state.processes.length, 1);
     assert.equal(state.processes[0].pid, null);
-    assert.equal(processesStateMessage(state.processesState, state.processes.length), "");
+    assert.equal(otherProgramsMessage(state.processesState, state.processes.length), "");
 
     const result = applyMessage(state, {
       type: "processes",
@@ -1169,7 +1166,7 @@ describe("model", () => {
     assert.deepEqual(applyMessage(state, { type: "processes", state: "empty", processes: [] }), { changed: true, kind: "processes" });
     assert.equal(state.processesState, "empty");
     assert.deepEqual(state.processes, []);
-    assert.equal(processesStateMessage(state.processesState, 0), "No AI processes detected.");
+    assert.equal(otherProgramsMessage(state.processesState, 0), "No other AI programs open.");
     assert.deepEqual(applyMessage(state, { type: "processes", state: "empty", processes: [] }), { changed: false, kind: "processes" });
 
     applyMessage(state, {
@@ -1180,7 +1177,7 @@ describe("model", () => {
     assert.deepEqual(applyMessage(state, { type: "processes", state: "unavailable", processes: [] }), { changed: true, kind: "processes" });
     assert.equal(state.processesState, "unavailable");
     assert.deepEqual(state.processes, []);
-    assert.match(processesStateMessage(state.processesState, 0), /unavailable/i);
+    assert.equal(otherProgramsMessage(state.processesState, 0), "AI programs can't be detected right now.");
 
     // A ready snapshot whose entries were all malformed becomes the empty state.
     applyMessage(state, { type: "processes", state: "ready", processes: [{ id: "bad", pid: -1 }] });
@@ -1260,503 +1257,11 @@ describe("model", () => {
     assert.equal(processDescription({ source: "mcp", status: "idle", description: "" }), "Connected through MCP · activity unavailable");
     assert.equal(processDescription({ source: "foreign", description: "A".repeat(500) }).length, 400);
 
-    assert.equal(processesStateMessage("loading", 0), "Looking for AI processes…");
-    assert.match(processesStateMessage("unavailable", 0), /unavailable/i);
-    assert.equal(processesStateMessage("empty", 0), "No AI processes detected.");
-    assert.equal(processesStateMessage("ready", 0), "No AI processes detected.");
-    assert.equal(processesStateMessage("ready", 2), "");
-  });
-
-  it("projects processes onto a dedicated canvas lane without changing session trees", () => {
-    const state = createState();
-    applyMessage(state, {
-      type: "session",
-      session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", turn: 2, turnAt: 5000, startedAt: 1000 },
-    });
-    applyMessage(state, {
-      type: "change",
-      change: { id: "old", info: { session: "claude:s1", title: "Old helper", started: 2000 }, end: { status: "done", at: 3000 } },
-    });
-    applyMessage(state, {
-      type: "change",
-      change: { id: "cur", info: { session: "claude:s1", title: "Current helper", started: 6000 } },
-    });
-    const records = [
-      {
-        id: "mcp:4200", pid: 4200, harness: "claude", name: "claude.exe", source: "mcp", status: "working",
-        description: "Building the canvas UI", lastSeenAt: 1700000000000,
-      },
-      {
-        id: "foreign:5100", pid: 5100, harness: "codex", name: "codex", source: "foreign", status: "idle",
-        description: "Running externally · activity unavailable",
-      },
-      {
-        id: "foreign:5101", pid: 5101, harness: "codex", name: "codex", source: "foreign", status: "unknown",
-        description: "Second instance",
-      },
-      {
-        id: "session:deepseek:s1", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle",
-        description: "Idle · connected to Hub", lastSeenAt: 1700000000100,
-      },
-      {
-        id: "odd:77", pid: 77, harness: "custom-app", source: "hacked", status: "sleeping",
-        description: "  spaced   description\nwith whitespace  ",
-      },
-    ];
-    const sessionOnly = getVisibleTrees(state, "all");
-    applyMessage(state, { type: "processes", state: "ready", processes: records });
-    assert.deepEqual(getVisibleTrees(state, "all"), sessionOnly, "getVisibleTrees stays session-only");
-
-    const trees = getCanvasTrees(state, "all");
-    assert.equal(trees.length, sessionOnly.length + 1);
-    assert.deepEqual(trees.slice(0, -1), sessionOnly);
-    const lane = trees.at(-1);
-    assert.equal(lane.key, PROCESS_LANE_KEY);
-    assert.equal(lane.lane, PROCESS_LANE);
-    assert.equal(lane.rootId, null);
-    assert.equal(lane.state, "ready");
-    assert.equal(lane.refreshing, false);
-    assert.equal(lane.message, "");
-    assert.deepEqual(lane.nodes.map((node) => node.id), [
-      "process:foreign:5100",
-      "process:foreign:5101",
-      "process:mcp:4200",
-      "process:odd:77",
-      "process:session:deepseek:s1",
-    ]);
-    const byId = new Map(lane.nodes.map((node) => [node.id, node]));
-    assert.equal(byId.get("process:mcp:4200").title, "Claude Code");
-    assert.equal(byId.get("process:mcp:4200").subtitle, "PID 4200");
-    assert.equal(byId.get("process:mcp:4200").provenance, "MCP native");
-    assert.equal(byId.get("process:mcp:4200").source, "mcp");
-    assert.equal(byId.get("process:mcp:4200").status, "working");
-    assert.equal(byId.get("process:mcp:4200").description, "Building the canvas UI");
-    assert.equal(byId.get("process:mcp:4200").lastSeenAt, 1700000000000);
-    assert.equal(byId.get("process:mcp:4200").pid, 4200);
-    assert.equal(byId.get("process:mcp:4200").harness, "claude");
-    assert.equal(byId.get("process:mcp:4200").kind, "process");
-    assert.equal(byId.get("process:mcp:4200").role, PROCESS_ROLE);
-    assert.equal(roleLabel(byId.get("process:mcp:4200").role), "AI Process");
-    assert.equal(byId.get("process:mcp:4200").parentId, null);
-    assert.equal(byId.get("process:mcp:4200").process.id, "mcp:4200");
-    for (const node of lane.nodes) {
-      assert.equal(node.parentId, null, "processes never become children of sessions");
-      assert.equal("prompt" in node, false);
-      assert.equal("steps" in node, false);
-      assert.equal("startedAt" in node, false);
-    }
-
-    // Two instances with the same friendly name keep distinct stable ids.
-    const codex = lane.nodes.filter((node) => node.title === "OpenAI Codex");
-    assert.deepEqual(codex.map((node) => node.id), ["process:foreign:5100", "process:foreign:5101"]);
-    assert.equal(byId.get("process:foreign:5100").statusText, "idle");
-    assert.equal(byId.get("process:foreign:5101").statusText, "unknown");
-    assert.equal(byId.get("process:foreign:5100").provenance, "Foreign AI");
-    assert.equal(byId.get("process:session:deepseek:s1").pid, null);
-    assert.equal(byId.get("process:session:deepseek:s1").subtitle, "Session · no PID");
-    assert.equal(byId.get("process:session:deepseek:s1").title, "DeepSeek Harness");
-    assert.equal(byId.get("process:odd:77").provenance, "Unknown");
-    assert.equal(byId.get("process:odd:77").source, "unknown");
-    assert.equal(byId.get("process:odd:77").status, "unknown");
-    assert.equal(byId.get("process:odd:77").title, "custom-app");
-    assert.equal(byId.get("process:odd:77").description, "spaced description with whitespace");
-
-    // An activity-only refresh (even reordered) must not reshuffle the lane.
-    applyMessage(state, {
-      type: "processes",
-      state: "ready",
-      processes: records.slice().reverse().map((record) => (
-        record.id === "foreign:5101" ? { ...record, description: "Updated activity" } : record
-      )),
-    });
-    const refreshed = getCanvasTrees(state, "all").at(-1);
-    assert.deepEqual(refreshed.nodes.map((node) => node.id), lane.nodes.map((node) => node.id));
-    assert.equal(refreshed.nodes.find((node) => node.id === "process:foreign:5101").description, "Updated activity");
-    assert.deepEqual(getVisibleTrees(state, "all"), sessionOnly);
-
-    // History show modes only filter calls; the process lane does not depend on them.
-    for (const showMode of ["task", "active", "all"]) {
-      assert.equal(getCanvasTrees(state, showMode).at(-1).nodes.length, 5, showMode);
-    }
-    assert.ok(getVisibleTrees(state, "active")[0].nodes.length < getVisibleTrees(state, "all")[0].nodes.length);
-
-    // Collapsing a session hides only its descendants, never process cards.
-    const collapsed = filterTreesWithCollapse(getCanvasTrees(state, "all"), new Set(["session:claude:s1"]));
-    assert.equal(collapsed[0].nodes.length, 1);
-    assert.equal(collapsed.at(-1).nodes.length, 5);
-  });
-
-  it("joins process cards with the chats and helpers they run", () => {
-    const state = createState();
-    const chat = (key, startedAt, status = "working") => applyMessage(state, {
-      type: "session", session: { key, harness: "claude", title: "Claude Code", status, turn: 1, turnAt: 5000, startedAt },
-    });
-    chat("claude:s1", 1000);
-    chat("claude:s2", 2000);
-    chat("claude:s3", 3000, "closed");
-    applyMessage(state, { type: "change", change: { id: "c1", info: { session: "claude:s1", title: "Look it up", started: 6000 } } });
-    const record = (pid, extra) => ({
-      id: `pid:${pid}`, pid, harness: "claude", name: "Claude Code", source: "mcp", status: "working", description: "x", ...extra,
-    });
-    applyMessage(state, {
-      type: "processes", state: "ready", processes: [
-        record(1), record(2, { chats: ["claude:s3"] }), record(3, { chats: ["claude:s2", "claude:gone"] }),
-        record(4, { calls: ["c1", "c1", 7, ""] }), record(5, { chats: ["claude:s1"] }),
-      ],
-    });
-    const trees = getCanvasTrees(state, "all");
-    const cards = trees.at(-1).nodes;
-    assert.deepEqual(cards.map((node) => [node.pid, node.links, node.linkText]), [
-      [5, ["session:claude:s1"], "Runs The Architect"],
-      [4, ["call:c1"], "Runs Look it up"],
-      [3, ["session:claude:s2"], "Runs The Architect"],
-      [2, ["session:claude:s3"], "Ran 1 closed chat"],
-      [1, [], ""],
-    ], "linked cards come first, in the order of their chats");
-    const nodes = new Map(trees.flatMap((tree) => tree.nodes).map((node) => [node.id, node]));
-    assert.equal(nodes.get("session:claude:s1").program, "PID 5");
-    assert.equal(nodes.get("session:claude:s2").program, "PID 3");
-    assert.equal(nodes.get("session:claude:s3").program, undefined);
-    assert.equal(nodes.get("session:claude:s3").doing, "Chat closed · app still open");
-    assert.equal(getVisibleTrees(state, "all").at(-1).nodes[0].doing, "Chat closed", "only the canvas knows the process cards");
-    assert.deepEqual(processesOfNode(state, "session:claude:s2").map((proc) => proc.pid), [3]);
-    assert.deepEqual(processesOfNode(state, "call:c1").map((proc) => proc.pid), [4]);
-    assert.deepEqual(processesOfNode(null, "call:c1"), []);
-
-    applyMessage(state, { type: "processes", state: "ready", processes: [record(9, { chats: ["claude:s1", "claude:s2", "claude:s3"] })] });
-    assert.equal(getCanvasTrees(state, "all").at(-1).nodes[0].linkText, "Runs 2 chats");
-    applyMessage(state, { type: "processes", state: "ready", processes: [record(9, { chats: "claude:s1", calls: { 0: "c1" } })] });
-    assert.deepEqual(getCanvasTrees(state, "all").at(-1).nodes[0].links, [], "a malformed list links nothing");
-    const withoutLane = getVisibleTrees(state, "all");
-    assert.equal(linkProcesses(withoutLane), withoutLane);
-  });
-
-  it("shows the session of a chat without a pid as its process, without a made-up PID", () => {
-    const state = createState();
-    applyMessage(state, { type: "session", session: { key: "codex:s1", harness: "codex", title: "Codex", status: "idle", startedAt: 1 } });
-    applyMessage(state, {
-      type: "processes", state: "ready",
-      processes: [{ id: "session:codex:s1", pid: null, harness: "codex", source: "mcp", status: "idle", description: "x", chats: ["codex:s1"] }],
-    });
-    const [chat, lane] = getCanvasTrees(state, "all");
-    assert.equal(chat.nodes[0].program, undefined);
-    assert.deepEqual(lane.nodes[0].links, ["session:codex:s1"]);
-  });
-
-  it("handles process-only, restored-loading, unavailable, and empty lane projections", () => {
-    const state = createState();
-    let trees = getCanvasTrees(state, "all");
-    assert.equal(trees.length, 1);
-    assert.equal(trees[0].lane, PROCESS_LANE);
-    assert.equal(trees[0].state, "loading");
-    assert.equal(trees[0].refreshing, true);
-    assert.equal(trees[0].message, "Looking for AI processes…");
-    assert.deepEqual(trees[0].nodes, []);
-
-    // Loading can carry restored rows: cards stay visible with a refreshing flag.
-    applyMessage(state, {
-      type: "processes",
-      state: "loading",
-      processes: [{
-        id: "session:claude:s1", pid: null, harness: "claude", name: "Claude Code", source: "mcp", status: "idle",
-        description: "Idle · connected to Hub", lastSeenAt: 1700000000000,
-      }],
-    });
-    let lane = getCanvasTrees(state, "all")[0];
-    assert.equal(lane.state, "loading");
-    assert.equal(lane.refreshing, true);
-    assert.equal(lane.message, "");
-    assert.equal(lane.nodes.length, 1);
-    assert.equal(lane.nodes[0].refreshing, true);
-    assert.equal(lane.nodes[0].subtitle, "Session · no PID");
-
-    // Once a real session arrives it stays on the canvas in every lane state.
-    applyMessage(state, {
-      type: "session",
-      session: { key: "codex:s2", harness: "codex", title: "Codex chat", status: "idle", turn: 0, startedAt: 1000 },
-    });
-    applyMessage(state, { type: "processes", state: "unavailable", processes: [] });
-    trees = getCanvasTrees(state, "all");
-    assert.equal(trees.length, 2);
-    assert.equal(trees[0].key, "codex:s2");
-    lane = trees.at(-1);
-    assert.equal(lane.state, "unavailable");
-    assert.equal(lane.refreshing, false);
-    assert.equal(lane.nodes.length, 0);
-    assert.match(lane.message, /unavailable/i);
-
-    applyMessage(state, { type: "processes", state: "empty", processes: [] });
-    trees = getCanvasTrees(state, "all");
-    assert.equal(trees[0].key, "codex:s2");
-    lane = trees.at(-1);
-    assert.equal(lane.state, "empty");
-    assert.equal(lane.message, "No AI processes detected.");
-    assert.deepEqual(lane.nodes, []);
-
-    // Ready with zero rows normalizes to the confirmed-empty lane.
-    applyMessage(state, { type: "processes", state: "ready", processes: [] });
-    lane = getCanvasTrees(state, "all").at(-1);
-    assert.equal(lane.state, "empty");
-    assert.equal(lane.nodes.length, 0);
-
-    // Pure projection helpers reject malformed records and ignore stale rows in terminal states.
-    assert.equal(buildProcessNode(null), null);
-    assert.equal(buildProcessNode({ id: "", pid: 1 }), null);
-    assert.equal(processNodeId("mcp:4200"), "process:mcp:4200");
-    const good = { id: "mcp:1", pid: 1, harness: "claude", name: "Claude Code", source: "mcp", status: "working", description: "Planning" };
-    assert.equal(buildProcessLane([good], "unavailable").nodes.length, 0);
-    assert.equal(buildProcessLane([good], "empty").nodes.length, 0);
-    const ready = buildProcessLane([good], "ready");
-    assert.equal(ready.state, "ready");
-    assert.equal(ready.nodes[0].refreshing, false);
-    assert.equal(buildProcessLane([good]).state, "ready");
-    assert.equal(buildProcessLane([], "loading").message, "Looking for AI processes…");
-  });
-
-  it("searches and filters processes separately from helper HUD statistics", () => {
-    const state = createState();
-    applyMessage(state, {
-      type: "session",
-      session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", turn: 1, turnAt: 1000, startedAt: 500 },
-    });
-    applyMessage(state, {
-      type: "change",
-      change: { id: "call:one", info: { session: "claude:s1", title: "Implement login", started: 6000, role: "implementor", readOnly: false } },
-    });
-    applyMessage(state, {
-      type: "processes",
-      state: "ready",
-      processes: [
-        {
-          id: "mcp:4200", pid: 4200, harness: "claude", name: "claude.exe", source: "mcp", status: "working",
-          description: "Building the canvas UI",
-        },
-        {
-          id: "foreign:5100", pid: 5100, harness: "codex", name: "codex", source: "foreign", status: "idle",
-          description: "Running externally · activity unavailable",
-        },
-        {
-          id: "session:deepseek:s1", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle",
-          description: "Idle · connected to Hub",
-        },
-      ],
-    });
-    const trees = getCanvasTrees(state, "all");
-    const lane = trees.at(-1);
-    const proc = lane.nodes.find((node) => node.id === "process:mcp:4200");
-    const foreign = lane.nodes.find((node) => node.id === "process:foreign:5100");
-    const noPid = lane.nodes.find((node) => node.id === "process:session:deepseek:s1");
-    const session = trees[0].nodes[0];
-
-    for (const query of [
-      "Claude Code", "claude", "4200", "PID 4200", "mcp", "MCP native", "working", "Building the canvas UI", "AI Process",
-    ]) {
-      assert.equal(matchesNodeFilter(proc, { query }), true, query);
-    }
-    assert.equal(matchesNodeFilter(proc, { query: "missing activity" }), false);
-    assert.equal(matchesNodeFilter(proc, { query: "codex" }), false);
-    assert.equal(matchesNodeFilter(foreign, { query: "OpenAI Codex" }), true);
-    assert.equal(matchesNodeFilter(foreign, { query: "Foreign AI" }), true);
-    assert.equal(matchesNodeFilter(foreign, { query: "foreign" }), true);
-    assert.equal(matchesNodeFilter(foreign, { query: "idle" }), true);
-    assert.equal(matchesNodeFilter(foreign, { query: "activity unavailable" }), true);
-    assert.equal(matchesNodeFilter(noPid, { query: "Session · no PID" }), true);
-    assert.equal(matchesNodeFilter(noPid, { query: "deepseek" }), true);
-
-    assert.equal(matchesNodeFilter(proc, { roleFilter: "all" }), true);
-    assert.equal(matchesNodeFilter(proc, { roleFilter: "processes" }), true);
-    assert.equal(matchesNodeFilter(proc, { roleFilter: "process" }), true);
-    assert.equal(matchesNodeFilter(proc, { roleFilter: "processes", query: "canvas" }), true);
-    assert.equal(matchesNodeFilter(proc, { roleFilter: "processes", query: "login" }), false);
-    assert.equal(matchesNodeFilter(session, { roleFilter: "processes" }), false);
-    assert.equal(session.kind, "session");
-    for (const roleFilter of ["reader", "planner", "implementor", "auditor", "test-writer", "debloater", "panel"]) {
-      assert.equal(matchesNodeFilter(proc, { roleFilter }), false, roleFilter);
-    }
-    assert.equal(matchesNodeFilter(proc, { statusFilter: "failed" }), false);
-    assert.equal(matchesNodeFilter(foreign, { statusFilter: "failed" }), false);
-    assert.equal(matchesNodeFilter(proc, { statusFilter: "done" }), false);
-
-    // HUD stats count chats/calls only, unchanged by the process lane.
-    assert.deepEqual(collectCanvasStats(trees), collectCanvasStats(trees.slice(0, -1)));
-    assert.deepEqual(collectCanvasStats(trees), { total: 2, running: 2, done: 0, failed: 0, panels: 0 });
-    assert.equal(listChats(state).length, 1);
-    assert.deepEqual(getSiblingCallIds(state, "process:mcp:4200"), []);
-
-    // Clearing finished calls never removes processes from the canvas projection.
-    state.calls.clear();
-    const afterClear = getCanvasTrees(state, "all").at(-1);
-    assert.deepEqual(afterClear.nodes.map((node) => node.id), lane.nodes.map((node) => node.id));
-  });
-
-  it("parses canvas source settings and computes the next tab selection", () => {
-    assert.deepEqual(CANVAS_SOURCES, ["mcp", "foreign", "unknown"]);
-    assert.deepEqual(CANVAS_SOURCE_CHOICES, [
-      "all", "mcp", "foreign", "unknown", "mcp+foreign", "mcp+unknown", "foreign+unknown",
-    ]);
-    assert.equal(DEFAULT_SETTINGS.canvasSources, "all");
-    const state = createState();
-    assert.equal(state.settings.canvasSources, "all");
-
-    assert.deepEqual([...canvasSourceSet("all")], ["mcp", "foreign", "unknown"]);
-    assert.deepEqual([...canvasSourceSet("mcp+foreign")], ["mcp", "foreign"]);
-    assert.deepEqual([...canvasSourceSet("foreign+unknown")], ["foreign", "unknown"]);
-    for (const invalid of ["", "mcp+foreign+unknown", "foreign+mcp", "MCP", 42, null, undefined]) {
-      assert.deepEqual([...canvasSourceSet(invalid)], ["mcp", "foreign", "unknown"], String(invalid));
-    }
-
-    assert.equal(nextCanvasSources("mcp", "all"), "all");
-    assert.equal(nextCanvasSources("foreign+unknown", "all", true), "all");
-    assert.equal(nextCanvasSources("all", "mcp"), "mcp");
-    assert.equal(nextCanvasSources("mcp+foreign", "unknown"), "unknown");
-    assert.equal(nextCanvasSources("mcp", "mcp"), "all");
-    assert.equal(nextCanvasSources("mcp+foreign", "foreign"), "foreign");
-    assert.equal(nextCanvasSources("all", "mcp", true), "foreign+unknown");
-    assert.equal(nextCanvasSources("all", "foreign", true), "mcp+unknown");
-    assert.equal(nextCanvasSources("all", "unknown", true), "mcp+foreign");
-    assert.equal(nextCanvasSources("mcp+foreign", "mcp", true), "foreign");
-    assert.equal(nextCanvasSources("mcp+foreign", "unknown", true), "all");
-    assert.equal(nextCanvasSources("foreign+unknown", "unknown", true), "foreign");
-    assert.equal(nextCanvasSources("mcp", "mcp", true), "mcp", "the last source cannot be switched off");
-    assert.equal(nextCanvasSources("unknown", "mcp", true), "mcp+unknown");
-    assert.equal(nextCanvasSources("unknown", "foreign", true), "foreign+unknown");
-    assert.equal(nextCanvasSources("bogus", "mcp"), "mcp");
-    assert.equal(nextCanvasSources("bogus", "mcp", true), "foreign+unknown");
-    assert.equal(nextCanvasSources("mcp", "bogus"), "mcp");
-    assert.equal(nextCanvasSources("bogus", "bogus", true), "all");
-
-    state.settings.canvasSources = "mcp";
-    for (const choice of CANVAS_SOURCE_CHOICES) {
-      const before = state.settings.canvasSources;
-      if (choice === before) continue;
-      assert.equal(mergeSettings(state.settings, { canvasSources: choice }), true, choice);
-      assert.equal(state.settings.canvasSources, choice);
-    }
-    const kept = state.settings.canvasSources;
-    for (const invalid of ["mcp+foreign+unknown", "foreign+mcp", "", null, 3, true]) {
-      assert.equal(mergeSettings(state.settings, { canvasSources: invalid }), false, String(invalid));
-      assert.equal(state.settings.canvasSources, kept);
-    }
-  });
-
-  it("counts process sources and filters session trees and the process lane", () => {
-    assert.deepEqual(countProcessSources(null), { mcp: 0, foreign: 0, unknown: 0 });
-    assert.deepEqual(countProcessSources([]), { mcp: 0, foreign: 0, unknown: 0 });
-    assert.deepEqual(countProcessSources([
-      { id: "1", source: "mcp" },
-      { id: "2", source: "mcp" },
-      { id: "3", source: "foreign" },
-      { id: "4", source: "unknown" },
-      null,
-    ]), { mcp: 2, foreign: 1, unknown: 1 });
-
-    const sessionTree = {
-      key: "claude:s1",
-      rootId: "session:claude:s1",
-      nodes: [{ id: "session:claude:s1", kind: "session" }],
-    };
-    const records = [
-      { id: "mcp:1", pid: 1, harness: "claude", source: "mcp", status: "working" },
-      { id: "foreign:2", pid: 2, harness: "codex", source: "foreign", status: "idle" },
-      { id: "odd:3", pid: 3, harness: "unknown-app", source: "hacked", status: "unknown" },
-    ];
-    const lane = buildProcessLane(records, "ready");
-    const trees = [sessionTree, lane];
-
-    assert.equal(filterTreesBySource(trees, "all"), trees);
-    assert.equal(filterTreesBySource(trees, "not-a-choice"), trees);
-    assert.deepEqual(filterTreesBySource(null, "mcp"), []);
-
-    const mcpOnly = filterTreesBySource(trees, "mcp");
-    assert.equal(mcpOnly.length, 2);
-    assert.equal(mcpOnly[0], sessionTree);
-    assert.equal(mcpOnly[1].filtered, true);
-    assert.deepEqual(mcpOnly[1].nodes.map((node) => node.source), ["mcp"]);
-    assert.equal(lane.filtered, undefined, "input lane is not mutated");
-    assert.equal(lane.nodes.length, 3);
-
-    const foreignOnly = filterTreesBySource(trees, "foreign");
-    assert.equal(foreignOnly.length, 1);
-    assert.equal(foreignOnly[0].lane, PROCESS_LANE);
-    assert.equal(foreignOnly[0].filtered, true);
-    assert.deepEqual(foreignOnly[0].nodes.map((node) => node.id), ["process:foreign:2"]);
-    assert.equal(foreignOnly[0].state, "ready");
-    assert.equal(foreignOnly[0].message, "");
-
-    const foreignUnknown = filterTreesBySource(trees, "foreign+unknown");
-    assert.deepEqual(foreignUnknown[0].nodes.map((node) => node.source), ["foreign", "unknown"]);
-
-    const mcpLane = buildProcessLane([records[0]], "ready");
-    const noForeign = filterTreesBySource([mcpLane], "foreign");
-    assert.deepEqual(noForeign[0].nodes, []);
-    assert.equal(noForeign[0].filtered, true);
-    assert.equal(noForeign[0].state, "empty");
-    assert.equal(noForeign[0].message, "No Foreign AI processes detected.");
-
-    const noForeignOrUnknown = filterTreesBySource([mcpLane], "foreign+unknown");
-    assert.equal(noForeignOrUnknown[0].state, "empty");
-    assert.equal(noForeignOrUnknown[0].message, "No Foreign AI or Unknown processes detected.");
-    const noUnknown = filterTreesBySource([mcpLane], "unknown");
-    assert.equal(noUnknown[0].message, "No Unknown processes detected.");
-
-    const loadingLane = buildProcessLane([], "loading");
-    const filteredLoading = filterTreesBySource([loadingLane], "mcp");
-    assert.equal(filteredLoading[0].filtered, true);
-    assert.equal(filteredLoading[0].state, "loading");
-    assert.equal(filteredLoading[0].message, "Looking for AI processes…");
-    const loadingWithRows = buildProcessLane([records[0]], "loading");
-    const hiddenLoading = filterTreesBySource([loadingWithRows], "foreign");
-    assert.equal(hiddenLoading[0].state, "empty");
-    assert.equal(hiddenLoading[0].message, "No Foreign AI processes detected.");
-    const unavailable = filterTreesBySource([buildProcessLane([], "unavailable")], "mcp");
-    assert.equal(unavailable[0].state, "unavailable");
-    assert.match(unavailable[0].message, /unavailable/i);
-    const empty = filterTreesBySource([buildProcessLane([], "empty")], "mcp");
-    assert.equal(empty[0].state, "empty");
-    assert.equal(empty[0].message, "No AI processes detected.");
-  });
-
-  it("applies the canvasSources setting only to the canvas projection", () => {
-    const state = createState();
-    applyMessage(state, {
-      type: "session",
-      session: { key: "claude:s1", harness: "claude", title: "Claude Code", status: "working", startedAt: 1000 },
-    });
-    applyMessage(state, {
-      type: "change",
-      change: { id: "c1", info: { session: "claude:s1", title: "Helper", started: 2000 } },
-    });
-    applyMessage(state, {
-      type: "processes",
-      state: "ready",
-      processes: [
-        { id: "mcp:1", pid: 1, harness: "claude", source: "mcp", status: "working" },
-        { id: "foreign:2", pid: 2, harness: "codex", source: "foreign", status: "idle" },
-      ],
-    });
-    assert.equal(getCanvasTrees(state, "all").length, 2, "default all keeps sessions and the lane");
-
-    state.settings.canvasSources = "foreign";
-    const trees = getCanvasTrees(state, "all");
-    assert.equal(trees.length, 1);
-    assert.equal(trees[0].lane, PROCESS_LANE);
-    assert.equal(trees[0].filtered, true);
-    assert.deepEqual(trees[0].nodes.map((node) => node.id), ["process:foreign:2"]);
-    assert.equal(getVisibleTrees(state, "all").length, 1, "sidebar trees stay unfiltered");
-    assert.equal(listChats(state).length, 1, "sidebar chats stay unfiltered");
-
-    state.settings.canvasSources = "mcp";
-    const mcpTrees = getCanvasTrees(state, "all");
-    assert.equal(mcpTrees.length, 2);
-    assert.equal(mcpTrees[0].key, "claude:s1");
-    assert.equal(mcpTrees[1].filtered, true);
-    assert.deepEqual(mcpTrees[1].nodes.map((node) => node.id), ["process:mcp:1"]);
-
-    state.settings.canvasSources = "all";
-    const allTrees = getCanvasTrees(state, "all");
-    assert.equal(allTrees.length, 2);
-    assert.equal(allTrees[1].filtered, undefined);
-    assert.equal(allTrees[1].nodes.length, 2);
+    assert.equal(otherProgramsMessage("loading", 0), "Looking for AI programs…");
+    assert.equal(otherProgramsMessage("unavailable", 0), "AI programs can't be detected right now.");
+    assert.equal(otherProgramsMessage("empty", 0), "No other AI programs open.");
+    assert.equal(otherProgramsMessage("ready", 0), "No other AI programs open.");
+    assert.equal(otherProgramsMessage("ready", 2), "");
   });
 
   it("serializes settings saves and ignores stale responses from older local revisions", async () => {
@@ -2043,5 +1548,461 @@ describe("chat review state", () => {
   it("puts the label on the chat node", () => {
     assert.equal(buildSessionNode(stored({ audit: "skipped" }), []).reviewLabel, "Audit skipped");
     assert.equal(buildSessionNode(stored(), []).reviewLabel, "");
+  });
+});
+
+describe("chat title", () => {
+  const titled = (parts) => chatTitle({ key: "k", harness: "claude", prompt: null, folder: "", ...parts });
+
+  it("uses the first line of the last prompt, else the short folder, else the app", () => {
+    assert.equal(titled({ prompt: "  Fix the login bug\nsecond line" }), "Fix the login bug");
+    assert.equal(titled({ prompt: "\n\n  Fix the login bug\nsecond" }), "Fix the login bug");
+    assert.equal(titled({ prompt: "", folder: "/home/me/agent-hub" }), "me/agent-hub");
+    assert.equal(titled({ prompt: "   \n\t ", folder: "C:\\work\\app" }), "work/app");
+    assert.equal(titled({ prompt: "", folder: "" }), "Claude Code");
+    assert.equal(titled({ prompt: null, folder: null, harness: "codex" }), "OpenAI Codex");
+  });
+
+  it("cleans control characters and counts letters, never splitting an emoji", () => {
+    assert.equal(titled({ prompt: "Fix\u0000the\u001b bug\nmore" }), "Fix the bug");
+    assert.equal(titled({ prompt: "Fix\u0007bug" }), "Fix bug");
+    const eighty = "a".repeat(80);
+    assert.equal(titled({ prompt: eighty }), eighty);
+    const eightyOne = "a".repeat(81);
+    assert.equal(titled({ prompt: eightyOne }), `${"a".repeat(79)}…`);
+    assert.equal(Array.from(titled({ prompt: eightyOne })).length, 80);
+    const withEmoji = `${"a".repeat(78)}😀zz`;
+    const cut = titled({ prompt: withEmoji });
+    assert.equal(cut, `${"a".repeat(78)}😀…`);
+    assert.equal(cut.isWellFormed(), true);
+    const eightyWithEmoji = `${"a".repeat(79)}😀`;
+    assert.equal(Array.from(eightyWithEmoji).length, 80);
+    assert.equal(titled({ prompt: eightyWithEmoji }), eightyWithEmoji);
+    assert.equal(titled({ prompt: `${"a".repeat(60)} ${"b".repeat(30)}` }), `${"a".repeat(60)} ${"b".repeat(18)}…`);
+  });
+
+  it("builds a chat card from its title and folder, never from The Architect", () => {
+    const session = {
+      key: "claude:s1", harness: "claude", title: "Claude Code", model: null, effort: null, folder: "/home/me/project",
+      status: "idle", turn: 1, turnAt: 1000, prompt: "Fix the login bug", startedAt: 1000, updatedAt: 2000, review: null,
+    };
+    const node = buildSessionNode(session, []);
+    assert.equal(node.title, "Fix the login bug");
+    assert.notEqual(node.title, "The Architect");
+    assert.equal(node.subtitle, "me/project");
+    assert.equal(roleLabel(node.role), "Architect");
+    assert.equal(node.runsIn, null);
+
+    const folderOnly = buildSessionNode({ ...session, prompt: "", folder: "/home/me/project" }, []);
+    assert.equal(folderOnly.title, "me/project");
+    assert.equal(folderOnly.subtitle, "", "the folder is not repeated as a subtitle when it is the title");
+  });
+
+  it("sets a helper's ownFolder only when it differs from its chat's folder", () => {
+    const helper = (folder) => buildCallNode({
+      id: "c1", info: { folder, title: "Look it up", agent: "codex", started: 1000 }, items: [], doing: "", end: null, order: 1,
+    }, "session:claude:s1", { key: "claude:s1", folder: "/work/chat" });
+    assert.equal(helper("/work/chat").ownFolder, "");
+    assert.equal(helper("/other/place").ownFolder, "other/place");
+    assert.equal(helper("").ownFolder, "");
+  });
+});
+
+describe("AI programs", () => {
+  const chat = (state, key, parts = {}) => applyMessage(state, {
+    type: "session",
+    session: { key, harness: "claude", title: "Claude Code", status: "working", turn: 1, turnAt: 5000, startedAt: 1000, ...parts },
+  });
+  const processRecord = (id, parts = {}) => ({
+    id, pid: 5204, harness: "codex", name: "codex", source: "mcp", status: "working", description: "Building the canvas UI", ...parts,
+  });
+  const nodesOf = (state, showMode = "all", collapsed = null, marks = null) =>
+    getCanvasTrees(state, showMode, collapsed, marks).flatMap((tree) => tree.nodes);
+  const cardOf = (state, id, showMode = "all", collapsed = null, marks = null) =>
+    nodesOf(state, showMode, collapsed, marks).find((node) => node.id === id);
+
+  it("puts a running app on the one chat card it runs, not on the canvas or in the sidebar", () => {
+    const state = createState();
+    chat(state, "claude:s1");
+    const sessionOnly = getVisibleTrees(state, "all");
+    applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: ["claude:s1"] })] });
+    assert.deepEqual(getVisibleTrees(state, "all"), sessionOnly, "getVisibleTrees stays session-only");
+    assert.deepEqual(cardOf(state, "session:claude:s1").runsIn, {
+      text: "OpenAI Codex · 5204",
+      hint: "MCP native · PID 5204",
+      shared: "",
+      source: "mcp",
+      pid: 5204,
+    });
+    assert.equal(nodesOf(state).every((node) => node.kind !== "process"), true, "programs are not canvas nodes");
+    assert.deepEqual(otherPrograms(state), []);
+    assert.equal(otherProgramsMessage(state.processesState, otherPrograms(state).length), "No other AI programs open.");
+  });
+
+  it("counts the other open chats of one app on every card, and marks a closed one", () => {
+    const state = createState();
+    chat(state, "claude:s1", { startedAt: 1000 });
+    chat(state, "claude:s2", { startedAt: 2000 });
+    chat(state, "claude:s3", { startedAt: 3000 });
+    applyMessage(state, {
+      type: "processes", state: "ready",
+      processes: [processRecord("mcp:5204", { chats: ["claude:s1", "claude:s2", "claude:s3"] })],
+    });
+    for (const id of ["session:claude:s1", "session:claude:s2", "session:claude:s3"]) {
+      assert.equal(cardOf(state, id).runsIn.shared, "+2 chats", id);
+      assert.equal(cardOf(state, id).runsIn.text, "OpenAI Codex · 5204", id);
+    }
+    assert.deepEqual(otherPrograms(state), []);
+
+    const oneClosed = createState();
+    chat(oneClosed, "claude:s1", { startedAt: 1000 });
+    chat(oneClosed, "claude:s2", { startedAt: 2000 });
+    chat(oneClosed, "claude:s3", { startedAt: 3000, status: "closed" });
+    applyMessage(oneClosed, {
+      type: "processes", state: "ready",
+      processes: [processRecord("mcp:5204", { chats: ["claude:s1", "claude:s2", "claude:s3"] })],
+    });
+    assert.equal(cardOf(oneClosed, "session:claude:s1").runsIn.shared, "+1 chat");
+    assert.equal(cardOf(oneClosed, "session:claude:s2").runsIn.shared, "+1 chat");
+    const closed = cardOf(oneClosed, "session:claude:s3");
+    assert.equal(closed.status, "closed");
+    assert.equal(closed.doing, "Chat closed · app still open");
+    assert.deepEqual(closed.runsIn, { text: "Claude Code", hint: "", shared: "", source: null, pid: null });
+    assert.deepEqual(otherPrograms(oneClosed), []);
+    const visibleClosed = getVisibleTrees(oneClosed, "all")
+      .flatMap((tree) => tree.nodes)
+      .find((node) => node.id === "session:claude:s3");
+    assert.equal(visibleClosed.doing, "Chat closed", "only the canvas lays the app info over the closed card");
+  });
+
+  it("puts a running helper's app on its card, and takes it off when the helper ends", () => {
+    const state = createState();
+    chat(state, "claude:s1");
+    applyMessage(state, { type: "change", change: { id: "c1", info: { session: "claude:s1", title: "Look it up", started: 6000 } } });
+    applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: [], calls: ["c1"] })] });
+    assert.equal(cardOf(state, "call:c1").runsIn.text, "OpenAI Codex · 5204");
+    assert.deepEqual(otherPrograms(state), []);
+
+    applyMessage(state, { type: "change", change: { id: "c1", end: { status: "done", at: 7000 } } });
+    assert.equal(cardOf(state, "call:c1").runsIn, null, "a finished helper names no app");
+    assert.deepEqual(otherPrograms(state), [], "its app is in neither place until the next process message");
+
+    applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: [], calls: [] })] });
+    assert.deepEqual(otherPrograms(state).map((row) => row.id), ["process:mcp:5204"]);
+  });
+
+  it("shows +1 helper on both cards when one app runs two helpers", () => {
+    const state = createState();
+    chat(state, "claude:s1");
+    applyMessage(state, { type: "change", change: { id: "c1", info: { session: "claude:s1", title: "First helper", started: 6000 } } });
+    applyMessage(state, { type: "change", change: { id: "c2", info: { session: "claude:s1", title: "Second helper", started: 6100 } } });
+    applyMessage(state, {
+      type: "processes", state: "ready",
+      processes: [processRecord("mcp:5204", { chats: [], calls: ["c1", "c2"] })],
+    });
+    for (const id of ["call:c1", "call:c2"]) {
+      assert.equal(cardOf(state, id).runsIn.shared, "+1 helper", id);
+    }
+  });
+
+  it("lists an app whose chats are all closed in the sidebar and marks its closed card", () => {
+    const state = createState();
+    chat(state, "claude:s1", { status: "closed", folder: "/work/app" });
+    applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: ["claude:s1"] })] });
+    assert.deepEqual(otherPrograms(state), [{
+      id: "process:mcp:5204",
+      name: "OpenAI Codex",
+      harness: "codex",
+      pid: 5204,
+      source: "mcp",
+      note: "Open, no active chat",
+      hint: "MCP native · PID 5204 · Building the canvas UI",
+    }]);
+    const closed = cardOf(state, "session:claude:s1");
+    assert.equal(closed.doing, "Chat closed · app still open");
+    assert.equal(closed.runsIn.source, null);
+    assert.equal(closed.runsIn.pid, null);
+    assert.equal(closed.runsIn.text, "Claude Code");
+
+    const bare = createState();
+    chat(bare, "claude:s2", { status: "closed" });
+    const bareCard = cardOf(bare, "session:claude:s2");
+    assert.equal(bareCard.doing, "Chat closed", "no app record means no app is still open");
+    assert.equal(bareCard.runsIn.source, null);
+  });
+
+  it("sorts the sidebar by source, then name, then pid", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        processRecord("unknown:1", { pid: 5, harness: "unknown", name: "beta", source: "unknown", description: "u" }),
+        processRecord("foreign:2", { pid: 9, harness: "unknown", name: "zeta", source: "foreign", description: "f1" }),
+        processRecord("foreign:3", { pid: 20, harness: "unknown", name: "alpha", source: "foreign", description: "f2" }),
+        processRecord("foreign:4", { pid: 10, harness: "unknown", name: "alpha", source: "foreign", description: "f3" }),
+        processRecord("mcp:5", { pid: 30, harness: "unknown", name: "zzz", source: "mcp", description: "m1" }),
+        processRecord("mcp:6", { pid: 40, harness: "unknown", name: "aaa", source: "mcp", description: "m2" }),
+        processRecord("unknown:7", { pid: 1, harness: "unknown", name: "beta", source: "unknown", description: "u2" }),
+      ],
+    });
+    const rows = otherPrograms(state);
+    assert.deepEqual(rows.map((row) => row.id), [
+      "process:mcp:6", "process:mcp:5", "process:foreign:4", "process:foreign:3", "process:foreign:2",
+      "process:unknown:7", "process:unknown:1",
+    ]);
+    assert.equal(rows[2].hint, "Foreign AI · PID 10 · f3");
+    assert.equal(rows[0].name, "aaa");
+  });
+
+  it("orders rows with the same source, name and pid by id", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        processRecord("foreign:9", { pid: 7, harness: "unknown", name: "same", source: "foreign", description: "a" }),
+        processRecord("foreign:10", { pid: 7, harness: "unknown", name: "same", source: "foreign", description: "b" }),
+        processRecord("foreign:2", { pid: 7, harness: "unknown", name: "same", source: "foreign", description: "c" }),
+      ],
+    });
+    assert.deepEqual(otherPrograms(state).map((row) => row.id), [
+      "process:foreign:10", "process:foreign:2", "process:foreign:9",
+    ]);
+  });
+
+  it("shows restored foreign programs while loading and hides restored MCP records", () => {
+    const state = createState();
+    applyMessage(state, {
+      type: "processes", state: "loading", processes: [
+        processRecord("mcp:1", { pid: 11 }),
+        processRecord("foreign:2", { pid: 12, harness: "unknown", name: "foreign app", source: "foreign", description: "external" }),
+      ],
+    });
+    assert.equal(state.processesState, "loading");
+    assert.equal(state.processes.length, 2, "restored records are kept while loading");
+    assert.deepEqual(otherPrograms(state).map((row) => row.id), ["process:foreign:2"]);
+    assert.equal(otherProgramsMessage(state.processesState, otherPrograms(state).length), "");
+
+    const onlyMcp = createState();
+    applyMessage(onlyMcp, { type: "processes", state: "loading", processes: [processRecord("mcp:1")] });
+    assert.deepEqual(otherPrograms(onlyMcp), []);
+    assert.equal(otherProgramsMessage(onlyMcp.processesState, 0), "Looking for AI programs…");
+  });
+
+  it("keeps a record without a pid and names it without a made-up number", () => {
+    const state = createState();
+    chat(state, "codex:s1", { harness: "codex", title: "OpenAI Codex" });
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        {
+          id: "session:codex:s1", pid: null, harness: "codex", name: "Codex", source: "mcp", status: "idle",
+          description: "Idle · connected to Hub", chats: ["codex:s1"],
+        },
+      ],
+    });
+    assert.deepEqual(cardOf(state, "session:codex:s1").runsIn, {
+      text: "OpenAI Codex",
+      hint: "MCP native · Session · no PID",
+      shared: "",
+      source: "mcp",
+      pid: null,
+    });
+
+    const side = createState();
+    applyMessage(side, {
+      type: "processes", state: "ready", processes: [
+        {
+          id: "session:1", pid: null, harness: "deepseek", name: "DeepSeek Harness", source: "mcp", status: "idle",
+          description: "Idle · connected to Hub",
+        },
+      ],
+    });
+    assert.deepEqual(otherPrograms(side), [{
+      id: "process:session:1",
+      name: "DeepSeek Harness",
+      harness: "deepseek",
+      pid: null,
+      source: "mcp",
+      note: "",
+      hint: "MCP native · Session · no PID · Idle · connected to Hub",
+    }]);
+  });
+
+  it("puts the app of an orphan chat on the card made for its helpers", () => {
+    const state = createState();
+    applyMessage(state, { type: "change", change: { id: "c1", info: { caller: "claude", title: "Orphan helper", started: 1000 } } });
+    const [tree] = getVisibleTrees(state, "all");
+    assert.equal(tree.key, "orphan:claude");
+    applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: ["orphan:claude"] })] });
+    const node = cardOf(state, "session:orphan:claude");
+    assert.equal(node.runsIn.text, "OpenAI Codex · 5204");
+    assert.equal(node.runsIn.source, "mcp");
+    assert.deepEqual(otherPrograms(state), []);
+  });
+
+  it("keeps an app off the sidebar while the card that runs it is hidden, folded or closed", () => {
+    const state = createState();
+    chat(state, "claude:s1", { turnAt: 5000 });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "old", info: { session: "claude:s1", title: "Old helper", started: 1000 }, end: { status: "done", at: 2000 } },
+    });
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        processRecord("mcp:5204", { chats: [], calls: ["old"] }),
+        processRecord("mcp:5205", { pid: 5205, chats: ["claude:s1"], calls: [] }),
+      ],
+    });
+    assert.deepEqual(nodesOf(state, "task").map((node) => node.id), ["session:claude:s1"], "the old helper is hidden by the task filter");
+    assert.deepEqual(otherPrograms(state), [], "a hidden helper still keeps its app off the sidebar");
+    assert.deepEqual(
+      nodesOf(state, "all", new Set(["session:claude:s1"])).map((node) => node.id),
+      ["session:claude:s1"],
+      "the helper is folded under its chat"
+    );
+    assert.deepEqual(otherPrograms(state), [], "a folded helper still keeps its app off the sidebar");
+    const marks = createCardMarks();
+    closeCard(marks, cardOf(state, "session:claude:s1"));
+    assert.deepEqual(nodesOf(state, "all", null, marks), []);
+    assert.deepEqual(otherPrograms(state), [], "a closed card still keeps its app off the sidebar");
+  });
+
+  it("finds a card by app name, by pid 5204 and by MCP native", () => {
+    const state = createState();
+    chat(state, "claude:s1", { prompt: "Fix the login bug" });
+    applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: ["claude:s1"] })] });
+    const node = cardOf(state, "session:claude:s1");
+    for (const query of ["OpenAI Codex", "pid 5204", "mcp native", "5204"]) {
+      assert.equal(matchesNodeFilter(node, { query }), true, query);
+    }
+    assert.equal(matchesNodeFilter(node, { query: "4200" }), false);
+    assert.equal(matchesNodeFilter(node, { roleFilter: "process" }), false, "a chat is not an AI program card");
+
+    const bare = createState();
+    chat(bare, "claude:s2");
+    const bareNode = cardOf(bare, "session:claude:s2");
+    assert.equal(matchesNodeFilter(bareNode, { query: "claude code" }), true);
+    assert.equal(matchesNodeFilter(bareNode, { query: "mcp native" }), false);
+  });
+
+  it("does not count or filter a chat in a folder called panel as a panel member", () => {
+    const state = createState();
+    chat(state, "claude:s1", { prompt: "Fix the layout", folder: "panel", startedAt: 1000, turnAt: 1000 });
+    applyMessage(state, {
+      type: "change",
+      change: { id: "p1", info: { session: "claude:s1", title: "Panel member", started: 2000, panel: "group-1" } },
+    });
+    const trees = getCanvasTrees(state, "all");
+    const nodes = trees.flatMap((tree) => tree.nodes);
+    const chatNode = nodes.find((node) => node.id === "session:claude:s1");
+    const panelNode = nodes.find((node) => node.id === "call:p1");
+    assert.equal(chatNode.subtitle, "panel", "the folder is called panel");
+    assert.equal(chatNode.kind, "session");
+    assert.equal(isPanelMember(chatNode), false);
+    assert.equal(isPanelMember(panelNode), true);
+    assert.equal(matchesNodeFilter(chatNode, { roleFilter: "panel" }), false);
+    assert.equal(matchesNodeFilter(panelNode, { roleFilter: "panel" }), true);
+    assert.equal(collectCanvasStats(trees).panels, 1);
+  });
+
+  it("normalizes process links and keeps processesOfNode for the Inspector", () => {
+    const state = createState();
+    chat(state, "claude:s1");
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        processRecord("mcp:5204", { chats: "claude:s1", calls: { 0: "c1" } }),
+      ],
+    });
+    assert.deepEqual(state.processes[0].chats, []);
+    assert.deepEqual(state.processes[0].calls, []);
+    assert.deepEqual(processLinkIds(state.processes[0]), []);
+    assert.deepEqual(processesOfNode(state, "session:claude:s1"), []);
+    assert.equal(processNodeId("mcp:5204"), "process:mcp:5204");
+    assert.deepEqual(processesOfNode(null, "call:c1"), []);
+    assert.deepEqual(getSiblingCallIds(state, "process:mcp:5204"), []);
+
+    applyMessage(state, {
+      type: "processes", state: "ready", processes: [
+        processRecord("mcp:5204", { chats: ["claude:s1", "claude:s1", 7, ""], calls: ["c1", "c1"] }),
+      ],
+    });
+    assert.deepEqual(state.processes[0].chats, ["claude:s1"]);
+    assert.deepEqual(state.processes[0].calls, ["c1"]);
+    assert.deepEqual(processLinkIds(state.processes[0]), ["session:claude:s1", "call:c1"]);
+    assert.deepEqual(processesOfNode(state, "session:claude:s1").map((proc) => proc.id), ["mcp:5204"]);
+  });
+
+  it("accepts no canvasSources setting any more", () => {
+    const state = createState();
+    assert.equal(DEFAULT_SETTINGS.canvasSources, undefined);
+    assert.equal(state.settings.canvasSources, undefined);
+    assert.equal(mergeSettings(state.settings, { canvasSources: "foreign" }), false);
+    assert.equal(state.settings.canvasSources, undefined);
+  });
+
+  it("puts every program record in exactly one place in generated states", async () => {
+    let sidebarRounds = 0;
+    let placedRounds = 0;
+    await forRounds(150, (random, round) => {
+      const state = createState();
+      const sessionKeys = [];
+      const sessionTotal = 1 + random.int(6);
+      for (let index = 0; index < sessionTotal; index += 1) {
+        const key = `claude:s${index}`;
+        sessionKeys.push(key);
+        applyMessage(state, {
+          type: "session",
+          session: {
+            key, harness: random.pick(["claude", "codex", "deepseek"]), title: "Claude Code",
+            status: random.pick(["working", "idle", "closed"]), turn: random.int(4), turnAt: 5000,
+            startedAt: 1000 + index, prompt: random.chance(0.5) ? `Task ${index}` : "",
+          },
+        });
+      }
+      const callIds = [];
+      const callTotal = random.int(6);
+      for (let index = 0; index < callTotal; index += 1) {
+        const id = `c${index}`;
+        callIds.push(id);
+        const session = random.chance(0.8) ? random.pick(sessionKeys) : null;
+        const change = {
+          id,
+          info: { title: `Helper ${index}`, caller: random.pick(["claude", "codex"]), started: 2000 + index, ...(session ? { session } : {}) },
+          ...(random.chance(0.5) ? { end: { status: "done", at: 9000 } } : {}),
+        };
+        applyMessage(state, { type: "change", change });
+      }
+      const openKeys = new Set(
+        nodesOf(state).filter((node) => node.kind === "session" && node.status !== "closed").map((node) => node.sessionKey)
+      );
+      const processes = [];
+      const processTotal = 1 + random.int(7);
+      for (let index = 0; index < processTotal; index += 1) {
+        const chats = [];
+        for (let n = 0; n < random.int(4); n += 1) chats.push(random.chance(0.8) ? random.pick(sessionKeys) : `missing:${n}`);
+        const calls = [];
+        for (let n = 0; n < random.int(4); n += 1) {
+          calls.push(callIds.length > 0 && random.chance(0.8) ? random.pick(callIds) : `missing-call:${n}`);
+        }
+        processes.push({
+          id: `p${index}`, pid: random.chance(0.3) ? null : 100 + index,
+          harness: "unknown", name: `program-${index}`, source: random.pick(["mcp", "foreign", "unknown"]),
+          status: random.pick(["working", "idle", "unknown"]), description: `Program ${index}`, chats, calls,
+        });
+      }
+      applyMessage(state, { type: "processes", state: "ready", processes });
+      const rows = otherPrograms(state);
+      const rowIds = new Set(rows.map((row) => row.id));
+      assert.equal(rowIds.size, rows.length, `round ${round}: sidebar lists a program twice`);
+      for (const proc of state.processes) {
+        const inSidebar = rowIds.has(processNodeId(proc.id));
+        const onOpenChat = proc.chats.some((key) => openKeys.has(key));
+        const onKnownHelper = proc.calls.some((id) => state.calls.has(id));
+        const placed = onOpenChat || onKnownHelper;
+        assert.notEqual(inSidebar, placed, `round ${round}: ${proc.id} inSidebar=${inSidebar} placed=${placed}`);
+      }
+      if (rows.length > 0) sidebarRounds += 1;
+      if (state.processes.some((proc) => !rowIds.has(processNodeId(proc.id)))) placedRounds += 1;
+    });
+    if (!process.env.FUZZ_ROUNDS) {
+      assert.ok(sidebarRounds > 0 && placedRounds > 0, `sidebar ${sidebarRounds}, on cards ${placedRounds}`);
+    }
   });
 });

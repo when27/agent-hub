@@ -1785,8 +1785,7 @@ fn role_override_settings_cover_twelve_keys_in_page_order() {
     );
     let defaults = serde_json::to_value(HubSettings::default()).expect("serialize defaults");
     let object = defaults.as_object().expect("settings object");
-    assert_eq!(object.len(), 21);
-    assert_eq!(object.get("canvasSources"), Some(&json!("all")));
+    assert_eq!(object.len(), 20);
     for name in &names {
         assert_eq!(object.get(*name), Some(&Value::Null), "default for {name}");
     }
@@ -1813,134 +1812,13 @@ fn role_override_settings_cover_twelve_keys_in_page_order() {
 }
 
 #[test]
-fn canvas_sources_ids_parse_serialize_and_default_to_all() {
-    assert_eq!(CanvasSources::default(), CanvasSources::ALL);
-    assert!(CanvasSources::ALL.is_all());
-    for value in [
-        "all",
-        "mcp",
-        "foreign",
-        "unknown",
-        "mcp+foreign",
-        "mcp+unknown",
-        "foreign+unknown",
-    ] {
-        let parsed = CanvasSources::from_id(value).expect("valid canvas sources id");
-        assert_eq!(parsed.id(), value);
-        assert_eq!(
-            serde_json::to_value(parsed).expect("serialize canvas sources"),
-            json!(value)
-        );
-        assert_eq!(parsed.is_all(), value == "all");
-        assert!(
-            [
-                ProcessSource::Mcp,
-                ProcessSource::Foreign,
-                ProcessSource::Unknown,
-            ]
-            .into_iter()
-            .any(|source| parsed.contains(source)),
-            "{value} must not be empty"
-        );
-    }
-    for invalid in [
-        "",
-        "ALL",
-        "mcp+foreign+unknown",
-        "foreign+mcp",
-        "mcp+mcp",
-        "other",
-    ] {
-        assert_eq!(CanvasSources::from_id(invalid), None, "{invalid}");
-    }
-    let mcp_foreign = CanvasSources::from_id("mcp+foreign").unwrap();
-    assert!(mcp_foreign.contains(ProcessSource::Mcp));
-    assert!(mcp_foreign.contains(ProcessSource::Foreign));
-    assert!(!mcp_foreign.contains(ProcessSource::Unknown));
-}
-
-#[test]
-fn canvas_sources_next_keeps_at_least_one_kind() {
-    use ProcessSource::{Foreign, Mcp, Unknown};
-    let all = CanvasSources::ALL;
-    for add in [false, true] {
-        assert_eq!(all.next(None, add), all);
-    }
-    for source in [Mcp, Foreign, Unknown] {
-        assert_eq!(all.next(Some(source), false).id(), source.id());
-        let only = CanvasSources::from_id(source.id()).unwrap();
-        assert_eq!(only.next(Some(source), false), all);
-        assert_eq!(
-            only.next(Some(source), true),
-            only,
-            "the last source cannot be switched off"
-        );
-    }
-    assert_eq!(all.next(Some(Mcp), true).id(), "foreign+unknown");
-    assert_eq!(all.next(Some(Foreign), true).id(), "mcp+unknown");
-    assert_eq!(all.next(Some(Unknown), true).id(), "mcp+foreign");
-    let mcp = CanvasSources::from_id("mcp").unwrap();
-    assert_eq!(mcp.next(Some(Foreign), true).id(), "mcp+foreign");
-    let mcp_foreign = CanvasSources::from_id("mcp+foreign").unwrap();
-    assert_eq!(mcp_foreign.next(Some(Mcp), true).id(), "foreign");
-    assert_eq!(mcp_foreign.next(Some(Unknown), true), all);
-    assert_eq!(mcp_foreign.next(Some(Mcp), false).id(), "mcp");
-    let mcp_unknown = CanvasSources::from_id("mcp+unknown").unwrap();
-    assert_eq!(mcp_unknown.next(Some(Unknown), true).id(), "mcp");
-    let foreign_unknown = CanvasSources::from_id("foreign+unknown").unwrap();
-    assert_eq!(foreign_unknown.next(Some(Foreign), true).id(), "unknown");
-    assert_eq!(foreign_unknown.next(Some(Mcp), true), all);
-}
-
-#[test]
-fn settings_merge_validates_canvas_sources_like_show() {
+fn settings_saved_by_an_older_version_still_merge() {
     let mut settings = HubSettings::default();
-    assert_eq!(settings.canvas_sources, CanvasSources::ALL);
-    assert!(!settings.merge(&json!({"canvasSources": "everything"})));
-    assert!(!settings.merge(&json!({"canvasSources": 7})));
-    assert!(!settings.merge(&json!({"canvasSources": "ALL"})));
-    assert_eq!(settings.canvas_sources, CanvasSources::ALL);
-
-    assert!(settings.merge(&json!({"canvasSources": "foreign+unknown"})));
-    assert_eq!(settings.canvas_sources.id(), "foreign+unknown");
-    assert!(!settings.merge(&json!({"canvasSources": "foreign+unknown"})));
-    assert!(!settings.merge(&json!({"canvasSources": "bogus"})));
-    assert_eq!(settings.canvas_sources.id(), "foreign+unknown");
-    assert!(settings.merge(&json!({"canvasSources": "mcp"})));
-    assert_eq!(settings.canvas_sources.id(), "mcp");
-    assert!(settings.merge(&json!({"canvasSources": "all"})));
-    assert_eq!(settings.canvas_sources, CanvasSources::ALL);
+    assert!(!settings.merge(&json!({"canvasSources": "mcp+foreign"})));
+    assert!(settings.merge(&json!({"canvasSources": "mcp", "show": "all"})));
+    assert_eq!(settings.show, ShowMode::All);
     let serialized = serde_json::to_value(&settings).expect("serialize settings");
-    assert_eq!(serialized["canvasSources"], json!("all"));
-}
-
-#[test]
-fn fixture_next_canvas_sources_matches_javascript() {
-    let fixture = fixture();
-    let entries = fixture["nextCanvasSources"]
-        .as_array()
-        .expect("nextCanvasSources array");
-    assert_eq!(entries.len(), 56);
-    for entry in entries {
-        let current = CanvasSources::from_id(entry["current"].as_str().expect("current"))
-            .expect("valid current");
-        let source_name = entry["source"].as_str().expect("source");
-        let source = match source_name {
-            "all" => None,
-            "mcp" => Some(ProcessSource::Mcp),
-            "foreign" => Some(ProcessSource::Foreign),
-            "unknown" => Some(ProcessSource::Unknown),
-            other => panic!("unknown source in fixture: {other}"),
-        };
-        let add = entry["add"].as_bool().expect("add");
-        let expected = entry["expected"].as_str().expect("expected");
-        assert_eq!(
-            current.next(source, add).id(),
-            expected,
-            "next({}, {source_name}, {add})",
-            entry["current"]
-        );
-    }
+    assert_eq!(serialized.get("canvasSources"), None);
 }
 
 #[test]
