@@ -501,13 +501,52 @@ export function cardsFixture() {
   const programMenu = [{ harness: "codex", pid: 42 }, { harness: "codex", pid: null }, { harness: "cursor", pid: 7 }, { harness: "constructor", pid: null }]
     .map((program) => ({ program, expected: menu.programMenu(program) }));
   const canvasMenu = [
-    { closedCount: 0 },
+    {},
     { closedCount: 1 },
     { closedCount: 3 },
-  ].map((options) => ({
-    options,
-    expected: menu.canvasMenu(options),
-  }));
+    { finishedRoles: ["debloater", "test-writer", "auditor", "implementor", "planner", "reader"], canCloseAll: true },
+    { closedCount: 2, hasClosedChats: true, canCloseAll: true },
+  ].map((parts) => {
+    const options = { closedCount: 0, finishedRoles: [], hasClosedChats: false, canCloseAll: false, ...parts };
+    return { options, expected: menu.canvasMenu(options) };
+  });
+
+
+  const chat = (id, status) => ({ ...sessionNode(id), callId: null, role: "architect", status, running: status === "working" });
+  const helper = (id, parentId, role, status = "done") => ({ ...callNode(id, parentId), callId: id, role, status, running: status === "working" });
+  const manyTrees = [
+    hideTree(
+      "a",
+      chat("a", "working"),
+      helper("deep", "call:worker", "reader"),
+      helper("worker", "session:a", "implementor"),
+      helper("above", "session:a", "implementor", "failed"),
+      helper("runs", "call:above", "reader", "working"),
+      helper("audit", "session:a", "auditor", "timeout"),
+    ),
+    hideTree("b", chat("b", "closed"), helper("x", "session:b", "reader"), helper("y", "session:b", "debloater", "stopped")),
+    hideTree("c", chat("c", "idle")),
+    hideTree("d", chat("d", "closed"), helper("p", "call:q", "reader"), helper("q", "call:p", "reader")),
+  ];
+  const manyCards = [
+    { name: "nothing marked" },
+    { name: "pinned helpers keep the cards above them", pinned: ["call:deep", "call:y"] },
+    { name: "pinned chats", pinned: ["session:a", "session:b"] },
+    { name: "closed cards are not closed again", pinned: ["call:audit"], closed: [["session:b", 0], ["call:worker", 0], ["session:d", 0]] },
+    { name: "everything is closed", closed: [["session:a", 0], ["session:b", 0], ["session:c", 0], ["session:d", 0]] },
+  ].map(({ name, pinned = [], closed = [] }) => {
+    const marks = marksFrom({ pinned, closed });
+    const closable = cards.closableCards(manyTrees, marks);
+    return {
+      name,
+      pinned,
+      closed,
+      closable: closable.map((node) => node.id),
+      closedChats: closable.filter(cards.isClosedChat).map((node) => node.id),
+      options: cards.canvasMenuOptions(manyTrees, marks),
+      clear: Object.fromEntries(model.ROLES.map((role) => [role, cards.helpersToClear(manyTrees, marks.pinned, role)])),
+    };
+  });
 
   return {
     colors: cards.CARD_COLORS,
@@ -516,6 +555,13 @@ export function cardsFixture() {
     nodeMenu,
     programMenu,
     canvasMenu,
+    closedCardsText: cards.CLOSED_CARDS_TEXT,
+    manyTrees: manyTrees.map(({ key, rootId, nodes }) => ({
+      key,
+      rootId,
+      nodes: nodes.map(({ id, kind, parentId, callId, role, status, running }) => ({ id, kind, parentId, callId, role, status, running })),
+    })),
+    manyCards,
   };
 }
 

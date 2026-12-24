@@ -1,7 +1,7 @@
 //! What the user did to single cards with the right-click menu, and the menu's content.
 //! A port of `page/cards.js` and the menu functions of `page/menu.js`; no egui type lives here.
 
-use super::{Node, NodeKind, OtherProgram, Tree};
+use super::{Node, NodeKind, NodeRole, NodeStatus, OtherProgram, Tree};
 use hub_protocol::harness_label;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -93,6 +93,40 @@ pub fn refresh_card_marks(marks: &mut CardMarks, nodes: &[&Node]) -> bool {
     before != (marks.pinned.len(), marks.colors.len(), marks.closed.len())
 }
 
+fn parents_of(nodes: &[Node]) -> HashMap<&str, &str> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let parent = node.parent_id.as_deref().filter(|id| !id.is_empty())?;
+            Some((node.id.as_str(), parent))
+        })
+        .collect()
+}
+
+/// The ids of a card and of the ones above it, nearest first.
+fn ids_upwards<'a>(id: &'a str, parents: &HashMap<&'a str, &'a str>) -> Vec<&'a str> {
+    let mut ids = vec![id];
+    let mut at = id;
+    while let Some(&parent) = parents.get(at) {
+        if ids.contains(&parent) {
+            break;
+        }
+        ids.push(parent);
+        at = parent;
+    }
+    ids
+}
+
+/// The ids of the cards that `is_needed` names, and of all cards above them.
+fn with_cards_above(nodes: &[Node], is_needed: impl Fn(&Node) -> bool) -> HashSet<&str> {
+    let parents = parents_of(nodes);
+    nodes
+        .iter()
+        .filter(|node| is_needed(node))
+        .flat_map(|node| ids_upwards(&node.id, &parents))
+        .collect()
+}
+
 /// The trees without closed cards and what is below them.
 pub fn hide_closed_cards(trees: &[Tree], closed: &BTreeMap<String, f64>) -> Vec<Tree> {
     if closed.is_empty() {
@@ -107,34 +141,16 @@ pub fn hide_closed_cards(trees: &[Tree], closed: &BTreeMap<String, f64>) -> Vec<
         {
             continue;
         }
-        let mut parents: HashMap<&str, &str> = HashMap::with_capacity(tree.nodes.len());
-        for node in &tree.nodes {
-            if let Some(parent) = node
-                .parent_id
-                .as_deref()
-                .filter(|parent| !parent.is_empty())
-            {
-                parents.insert(node.id.as_str(), parent);
-            }
-        }
-        let is_closed = |id: &str| {
-            let mut seen: HashSet<&str> = HashSet::new();
-            let mut at = Some(id);
-            while let Some(current) = at {
-                if !seen.insert(current) {
-                    break;
-                }
-                if closed.contains_key(current) {
-                    return true;
-                }
-                at = parents.get(current).copied();
-            }
-            false
+        let parents = parents_of(&tree.nodes);
+        let is_closed = |node: &Node| {
+            ids_upwards(&node.id, &parents)
+                .iter()
+                .any(|id| closed.contains_key(*id))
         };
         let nodes: Vec<Node> = tree
             .nodes
             .iter()
-            .filter(|node| !is_closed(node.id.as_str()))
+            .filter(|node| !is_closed(node))
             .cloned()
             .collect();
         shown.push(Tree {
@@ -144,6 +160,107 @@ pub fn hide_closed_cards(trees: &[Tree], closed: &BTreeMap<String, f64>) -> Vec<
         });
     }
     shown
+}
+
+/// The cards that "Close all" closes: whole chats, or single helpers where a pinned card keeps the
+/// chat on the canvas.
+pub fn closable_cards(trees: &[Tree], marks: &CardMarks) -> Vec<Node> {
+    let mut closable = Vec::new();
+    for tree in hide_closed_cards(trees, &marks.closed) {
+        let needed = with_cards_above(&tree.nodes, |node| marks.pinned.contains(&node.id));
+        let is_top = |node: &Node| match node.parent_id.as_deref() {
+            None | Some("") => true,
+            Some(parent) => needed.contains(parent),
+        };
+        closable.extend(
+            tree.nodes
+                .iter()
+                .filter(|node| !needed.contains(node.id.as_str()) && is_top(node))
+                .cloned(),
+        );
+    }
+    closable
+}
+
+pub fn is_closed_chat(node: &Node) -> bool {
+    node.kind == NodeKind::Session && node.status == NodeStatus::Closed
+}
+
+/// The finished helpers of a tree that can go: nothing below them is running or pinned.
+fn finished_helpers<'a>(nodes: &'a [Node], pinned: &BTreeSet<String>) -> Vec<&'a Node> {
+    let needed = with_cards_above(nodes, |node| node.running || pinned.contains(&node.id));
+    nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Call && !needed.contains(node.id.as_str()))
+        .collect()
+}
+
+/// The finished helpers of one role and the ones below them, by the ids that the server knows.
+pub fn helpers_to_clear(trees: &[Tree], pinned: &BTreeSet<String>, role: NodeRole) -> Vec<String> {
+    let mut clear = Vec::new();
+    for tree in trees {
+        let parents = parents_of(&tree.nodes);
+        let going: HashSet<&str> = finished_helpers(&tree.nodes, pinned)
+            .into_iter()
+            .filter(|node| node.role == role)
+            .map(|node| node.id.as_str())
+            .collect();
+        for node in &tree.nodes {
+            let above = ids_upwards(&node.id, &parents);
+            if above.iter().any(|id| going.contains(id)) {
+                clear.extend(node.call_id.clone());
+            }
+        }
+    }
+    clear
+}
+
+/// What the menu of the empty canvas can offer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CanvasMenuOptions {
+    pub closed_count: usize,
+    pub finished_roles: Vec<NodeRole>,
+    pub has_closed_chats: bool,
+    pub can_close_all: bool,
+}
+
+/// `trees` are all cards there are, shown or not.
+pub fn canvas_menu_options(trees: &[Tree], marks: &CardMarks) -> CanvasMenuOptions {
+    let closable = closable_cards(trees, marks);
+    let mut finished_roles = Vec::new();
+    for tree in trees {
+        for node in finished_helpers(&tree.nodes, &marks.pinned) {
+            if !finished_roles.contains(&node.role) {
+                finished_roles.push(node.role);
+            }
+        }
+    }
+    CanvasMenuOptions {
+        closed_count: marks.closed.len(),
+        finished_roles,
+        has_closed_chats: closable.iter().any(is_closed_chat),
+        can_close_all: !closable.is_empty(),
+    }
+}
+
+/// Title and text of an empty canvas while the user has closed cards.
+pub const CLOSED_CARDS_TEXT: (&str, &str) = (
+    "Nothing to show here",
+    "You closed some cards. Right-click the canvas to bring them back.",
+);
+
+/// The roles a helper can have, in the order of `ROLES` in `page/model.js`.
+const HELPER_ROLES: [NodeRole; 6] = [
+    NodeRole::Reader,
+    NodeRole::Planner,
+    NodeRole::Implementor,
+    NodeRole::Auditor,
+    NodeRole::TestWriter,
+    NodeRole::Debloater,
+];
+
+pub fn helper_role(id: &str) -> Option<NodeRole> {
+    HELPER_ROLES.into_iter().find(|role| role.id() == id)
 }
 
 /// One of the four apps the hub can update, by its id.
@@ -182,6 +299,9 @@ pub enum MenuId {
     Arrange,
     Fit,
     Clear,
+    ClearRole,
+    ClearChats,
+    CloseAll,
 }
 
 /// One menu entry. Its JSON shape matches the item objects built by `page/menu.js`.
@@ -285,7 +405,8 @@ pub fn program_menu(program: &OtherProgram) -> Vec<Vec<MenuItem>> {
 }
 
 /// The menu for the empty canvas.
-pub fn canvas_menu(closed_count: usize) -> Vec<Vec<MenuItem>> {
+pub fn canvas_menu(options: &CanvasMenuOptions) -> Vec<Vec<MenuItem>> {
+    let closed_count = options.closed_count;
     let mut groups = Vec::new();
     if closed_count > 0 {
         let label = if closed_count == 1 {
@@ -299,7 +420,26 @@ pub fn canvas_menu(closed_count: usize) -> Vec<Vec<MenuItem>> {
         item(MenuId::Arrange, "Auto-arrange"),
         item(MenuId::Fit, "Fit to view"),
     ]);
-    groups.push(vec![item(MenuId::Clear, "Clear finished helpers")]);
+    let mut clear = vec![item(MenuId::Clear, "Clear finished helpers")];
+    for role in HELPER_ROLES {
+        if options.finished_roles.contains(&role) {
+            let label = format!("Clear finished {}s", role.label().to_lowercase());
+            let mut entry = item(MenuId::ClearRole, label);
+            entry.value = Some(role.id().to_owned());
+            clear.push(entry);
+        }
+    }
+    if options.has_closed_chats {
+        let mut entry = item(MenuId::ClearChats, "Clear closed chats");
+        entry.hint = Some("They return with their next prompt.".to_owned());
+        clear.push(entry);
+    }
+    groups.push(clear);
+    if options.can_close_all {
+        let mut entry = item(MenuId::CloseAll, "Close all cards");
+        entry.hint = Some("Pinned cards stay. Chats and helpers keep running.".to_owned());
+        groups.push(vec![entry]);
+    }
     groups
 }
 
@@ -322,6 +462,9 @@ pub enum CanvasChoice {
     Arrange,
     Fit,
     Clear,
+    ClearRole(NodeRole),
+    ClearChats,
+    CloseAll,
 }
 
 #[cfg(test)]

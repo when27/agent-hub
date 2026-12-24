@@ -3,7 +3,7 @@ use crate::layout::{
     Bounds, FIT_MIN_SCALE, MIN_SCALE, Point, Positions, Rect, Size, Transform,
     compute_fit_transform_with_min_scale, fit_around_covers,
 };
-use crate::state::cards::{CanvasChoice, CardChoice, CardColor, CardMarks};
+use crate::state::cards::{CLOSED_CARDS_TEXT, CanvasChoice, CardChoice, CardColor, CardMarks};
 use crate::state::{Node, NodeKind, NodeRole, NodeStatus, RunsIn, Tree};
 use crate::theme::{LIGHT, Palette};
 use eframe::egui;
@@ -135,6 +135,7 @@ fn run_frame(
         show_minimap,
         now_ms,
         marks: &marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(trees, &marks),
     };
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
@@ -192,6 +193,7 @@ fn run_with_inspector(
         show_minimap: true,
         now_ms,
         marks: &marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(trees, &marks),
     };
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
@@ -1430,6 +1432,7 @@ fn focused_node_moves_with_arrows_and_selects_with_space() {
         show_minimap: true,
         now_ms: 100.0,
         marks: &marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(&trees, &marks),
     };
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
@@ -1492,6 +1495,7 @@ fn tab_visits_offscreen_node_and_reveals_it() {
         show_minimap: true,
         now_ms: 100.0,
         marks: &marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(&trees, &marks),
     };
     let mut actions = Vec::new();
     let mut focused_second = None;
@@ -1847,6 +1851,7 @@ fn tab_revealed_node_stays_visible_at_minimum_zoom() {
             show_minimap: true,
             now_ms,
             marks: &marks,
+            canvas_menu_options: &|| crate::state::cards::canvas_menu_options(&trees, &marks),
         };
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
@@ -2028,6 +2033,7 @@ fn panel_badge_is_lowercase_measured_and_painted() {
         show_minimap: true,
         now_ms: 16.0,
         marks: &marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(&trees, &marks),
     };
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
@@ -2088,6 +2094,7 @@ fn painted_texts(
         show_minimap: false,
         now_ms: 16.0,
         marks: &marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(trees, &marks),
     };
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
@@ -2470,6 +2477,7 @@ fn menu_raw(
         show_minimap: true,
         now_ms,
         marks,
+        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(trees, marks),
     };
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
@@ -2863,6 +2871,292 @@ fn right_click_opens_card_and_canvas_menus_and_closes_them() {
         egui::pos2(30.0, 300.0),
     );
     assert!(!canvas.menu_open());
+}
+
+#[test]
+fn closed_empty_canvas_shows_the_closed_cards_text_without_preset_pills() {
+    let ctx = egui::Context::default();
+    let trees: Vec<Tree> = Vec::new();
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let mut marks = CardMarks::default();
+    marks.closed.insert("session:s1".to_owned(), 0.0);
+    let mut canvas = Canvas::default();
+    let mut time = 0.0;
+    let (_, texts) = menu_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        time,
+        VIEW,
+        Vec::new(),
+        &marks,
+    );
+    time += 16.0;
+    let (title, body) = CLOSED_CARDS_TEXT;
+    assert!(
+        texts.iter().any(|(text, _)| text == title),
+        "missing closed-cards title; rendered: {:?}",
+        texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        texts.iter().any(|(text, _)| text == body),
+        "missing closed-cards body; rendered: {:?}",
+        texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|(text, _)| text == "Waiting for a harness")
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|(text, _)| text == "Low (up to 2 workers)")
+    );
+
+    let marks = CardMarks::default();
+    // egui measures the new layer of the pills in its first frame and shows it from the second.
+    menu_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        time,
+        VIEW,
+        Vec::new(),
+        &marks,
+    );
+    time += 16.0;
+    let (_, texts) = menu_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        time,
+        VIEW,
+        Vec::new(),
+        &marks,
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text == "Waiting for a harness"),
+        "missing waiting title; rendered: {:?}",
+        texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text == "Low (up to 2 workers)"),
+        "missing low preset pill; rendered: {:?}",
+        texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_empty_canvas_text_is_drawn_on_top_of_the_background() {
+    for (closed, title) in [
+        (false, "Waiting for a harness"),
+        (true, CLOSED_CARDS_TEXT.0),
+    ] {
+        let ctx = egui::Context::default();
+        let hidden = HashMap::new();
+        let mut marks = CardMarks::default();
+        if closed {
+            marks.closed.insert("session:s1".to_owned(), 0.0);
+        }
+        let mut canvas = Canvas::default();
+        let events = Vec::new();
+        let (_, output) = menu_raw(
+            &ctx,
+            &mut canvas,
+            &[],
+            &hidden,
+            None,
+            &LIGHT,
+            0.0,
+            VIEW,
+            events,
+            &marks,
+        );
+        let background = output.shapes.iter().rposition(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.fill == LIGHT.bg_canvas)
+        });
+        let text = output.shapes.iter().position(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == title)
+        });
+        output.drop_without_applying_deltas();
+        assert!(
+            background.is_some() && text > background,
+            "{title}: {background:?}, {text:?}"
+        );
+    }
+}
+
+#[test]
+fn right_click_on_the_empty_canvas_text_opens_the_canvas_menu() {
+    for (closed, text, first_row) in [
+        (true, CLOSED_CARDS_TEXT.1, "Show the closed card"),
+        (false, "Waiting for a harness", "Auto-arrange"),
+    ] {
+        let ctx = egui::Context::default();
+        let hidden = HashMap::new();
+        let mut marks = CardMarks::default();
+        if closed {
+            marks.closed.insert("session:s1".to_owned(), 0.0);
+        }
+        let mut canvas = Canvas::default();
+        let mut time = 0.0;
+        let frame = |canvas: &mut Canvas, time: f64| {
+            let events = Vec::new();
+            menu_frame(
+                &ctx,
+                canvas,
+                &[],
+                &hidden,
+                None,
+                &LIGHT,
+                time,
+                VIEW,
+                events,
+                &marks,
+            )
+            .1
+        };
+        // The pills are a new layer: egui measures it in one frame and shows it in the next.
+        frame(&mut canvas, time);
+        time += 16.0;
+        let position = menu_text_center(&frame(&mut canvas, time), text);
+        time += 16.0;
+        right_click_canvas(
+            &ctx,
+            &mut canvas,
+            &[],
+            &hidden,
+            None,
+            &LIGHT,
+            &mut time,
+            &marks,
+            position,
+        );
+        let texts = frame(&mut canvas, time);
+        for needle in [first_row, "Fit to view", "Clear finished helpers"] {
+            assert!(
+                texts.iter().any(|(text, _)| text == needle),
+                "missing {needle:?} in {texts:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn canvas_menu_role_chat_and_close_all_items_return_their_choices() {
+    let ctx = egui::Context::default();
+    let mut session = make_node(
+        "session:s1",
+        None,
+        NodeKind::Session,
+        NodeRole::Architect,
+        false,
+    );
+    session.status = NodeStatus::Closed;
+    let reader = make_node(
+        "call:reader",
+        Some("session:s1"),
+        NodeKind::Call,
+        NodeRole::Reader,
+        false,
+    );
+    let trees = vec![Tree {
+        key: "s1".to_owned(),
+        root_id: Some("session:s1".to_owned()),
+        nodes: vec![session, reader],
+    }];
+    let hidden = HashMap::new();
+    let palette = &LIGHT;
+    let marks = CardMarks::default();
+    let mut canvas = Canvas::default();
+    let mut time = 0.0;
+    settle_marks(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        palette,
+        &mut time,
+        &marks,
+    );
+
+    for (label, choice) in [
+        (
+            "Clear finished readers",
+            CanvasChoice::ClearRole(NodeRole::Reader),
+        ),
+        ("Clear closed chats", CanvasChoice::ClearChats),
+        ("Close all cards", CanvasChoice::CloseAll),
+    ] {
+        right_click_canvas(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            &mut time,
+            &marks,
+            egui::pos2(30.0, 300.0),
+        );
+        let (_, texts) = menu_frame(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            time,
+            VIEW,
+            Vec::new(),
+            &marks,
+        );
+        time += 16.0;
+        let item_pos = menu_text_center(&texts, label);
+        let actions = click_menu_at(
+            &ctx,
+            &mut canvas,
+            &trees,
+            &hidden,
+            None,
+            palette,
+            &mut time,
+            &marks,
+            item_pos,
+        );
+        assert_eq!(
+            actions,
+            vec![CanvasAction::CanvasMenu(choice)],
+            "clicking {label}"
+        );
+    }
 }
 
 #[test]

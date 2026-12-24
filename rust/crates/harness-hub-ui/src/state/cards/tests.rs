@@ -297,11 +297,17 @@ fn update_items_follow_known_harnesses_of_cards_and_programs() {
 #[test]
 fn the_empty_canvas_offers_closed_cards_only_when_there_are_some() {
     assert_eq!(
-        items_of(&canvas_menu(0)),
+        items_of(&canvas_menu(&CanvasMenuOptions::default())),
         vec![MenuId::Arrange, MenuId::Fit, MenuId::Clear]
     );
-    assert_eq!(canvas_menu(1)[0][0].label, "Show the closed card");
-    assert_eq!(canvas_menu(3)[0][0].label, "Show 3 closed cards");
+    let with_closed = |closed_count| {
+        canvas_menu(&CanvasMenuOptions {
+            closed_count,
+            ..Default::default()
+        })
+    };
+    assert_eq!(with_closed(1)[0][0].label, "Show the closed card");
+    assert_eq!(with_closed(3)[0][0].label, "Show 3 closed cards");
 }
 
 #[test]
@@ -420,6 +426,13 @@ fn fixture_tree(value: &Value) -> Tree {
                     };
                     let mut built = base_node(id, kind);
                     built.parent_id = node["parentId"].as_str().map(str::to_owned);
+                    built.running = node["running"].as_bool().unwrap_or(false);
+                    if let Some(role) = node["role"].as_str().and_then(helper_role) {
+                        built.role = role;
+                    }
+                    if node["status"] == "closed" {
+                        built.status = NodeStatus::Closed;
+                    }
                     built
                 })
                 .collect()
@@ -564,12 +577,70 @@ fn fixture_program_menu_matches_javascript() {
 fn fixture_canvas_menu_matches_javascript() {
     let fixture: Value = serde_json::from_str(FIXTURE).expect("cards fixture JSON");
     let cases = fixture["canvasMenu"].as_array().expect("canvasMenu array");
-    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.len(), 5);
     for case in cases {
-        let count = case["options"]["closedCount"].as_u64().unwrap_or(0) as usize;
-        let actual = serde_json::to_value(canvas_menu(count)).expect("menu serializes");
-        assert_eq!(actual, case["expected"], "canvasMenu with {count} closed");
+        let options = fixture_menu_options(&case["options"]);
+        let actual = serde_json::to_value(canvas_menu(&options)).expect("menu serializes");
+        assert_eq!(actual, case["expected"], "canvasMenu with {options:?}");
     }
+}
+
+fn fixture_menu_options(value: &Value) -> CanvasMenuOptions {
+    let roles = value["finishedRoles"].as_array().expect("finished roles");
+    CanvasMenuOptions {
+        closed_count: value["closedCount"].as_u64().expect("closed count") as usize,
+        finished_roles: roles
+            .iter()
+            .map(|role| helper_role(role.as_str().expect("role id")).expect("known role"))
+            .collect(),
+        has_closed_chats: value["hasClosedChats"].as_bool().expect("closed chats"),
+        can_close_all: value["canCloseAll"].as_bool().expect("can close all"),
+    }
+}
+
+#[test]
+fn fixture_closing_and_clearing_many_cards_match_javascript() {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("cards fixture JSON");
+    let trees: Vec<Tree> = fixture["manyTrees"]
+        .as_array()
+        .expect("manyTrees array")
+        .iter()
+        .map(fixture_tree)
+        .collect();
+    let cases = fixture["manyCards"].as_array().expect("manyCards array");
+    assert_eq!(cases.len(), 5);
+    for case in cases {
+        let name = &case["name"];
+        let marks = fixture_marks(case);
+        let mut closable = closable_cards(&trees, &marks);
+        let ids = |nodes: &[Node]| json!(nodes.iter().map(|node| &node.id).collect::<Vec<_>>());
+        assert_eq!(ids(&closable), case["closable"], "closableCards: {name}");
+        closable.retain(is_closed_chat);
+        assert_eq!(ids(&closable), case["closedChats"], "closed chats: {name}");
+        assert_eq!(
+            canvas_menu_options(&trees, &marks),
+            fixture_menu_options(&case["options"]),
+            "canvasMenuOptions: {name}"
+        );
+        for role in HELPER_ROLES {
+            assert_eq!(
+                json!(helpers_to_clear(&trees, &marks.pinned, role)),
+                case["clear"][role.id()],
+                "helpersToClear {}: {name}",
+                role.id()
+            );
+        }
+    }
+}
+
+#[test]
+fn fixture_closed_cards_text_matches_javascript() {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("cards fixture JSON");
+    let (title, body) = CLOSED_CARDS_TEXT;
+    assert_eq!(
+        json!({ "title": title, "body": body }),
+        fixture["closedCardsText"]
+    );
 }
 
 #[test]

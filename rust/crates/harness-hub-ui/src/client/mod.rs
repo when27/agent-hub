@@ -217,6 +217,8 @@ pub enum ClientCommand {
     },
     /// `POST /clear` with `{"keep": [...]}`: finished helpers to keep because they are pinned.
     ClearFinished(Vec<String>),
+    /// `POST /clear` with `{"only": [...]}`: just these helpers, as far as they are finished.
+    ClearHelpers(Vec<String>),
     ReportBounds(WindowBounds),
     /// One authenticated read or action for a page. The answer arrives as [`ClientEvent::Response`]
     /// with the same [`Request`].
@@ -409,7 +411,7 @@ impl CommandOutcome {
 #[derive(Clone)]
 enum PostRequest {
     SaveSettings { id: u64, patch: serde_json::Value },
-    ClearFinished(Vec<String>),
+    Clear(serde_json::Value),
     ReportBounds(WindowBounds),
 }
 
@@ -892,7 +894,12 @@ fn handle_command(
             );
         }
         ClientCommand::SaveSettings { id, patch } => PostRequest::SaveSettings { id, patch },
-        ClientCommand::ClearFinished(keep) => PostRequest::ClearFinished(keep),
+        ClientCommand::ClearFinished(keep) => {
+            PostRequest::Clear(serde_json::json!({ "keep": keep }))
+        }
+        ClientCommand::ClearHelpers(only) => {
+            PostRequest::Clear(serde_json::json!({ "only": only }))
+        }
         ClientCommand::ReportBounds(bounds) => PostRequest::ReportBounds(bounds),
     };
     if post_tx.send(request) {
@@ -1095,9 +1102,9 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
                 }
             }
         }
-        PostRequest::ClearFinished(keep) => {
+        PostRequest::Clear(which) => {
             let url = format!("{}/clear", context.base_url);
-            let Ok(body) = serde_json::to_vec(&serde_json::json!({ "keep": keep })) else {
+            let Ok(body) = serde_json::to_vec(&which) else {
                 return PostResult::Continue;
             };
             let outcome = post_json(

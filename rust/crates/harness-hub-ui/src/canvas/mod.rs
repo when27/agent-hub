@@ -17,7 +17,7 @@ use crate::layout::{
     fit_around_covers, zoom_at_point,
 };
 use crate::state::cards::{
-    self, CanvasChoice, CardChoice, CardMarks, CardMenuState, MenuId, MenuItem,
+    self, CanvasChoice, CanvasMenuOptions, CardChoice, CardMarks, CardMenuState, MenuId, MenuItem,
 };
 use crate::state::{CanvasStats, Node, Tree};
 use crate::theme::Palette;
@@ -38,6 +38,8 @@ pub struct CanvasInput<'a> {
     pub show_minimap: bool,
     pub now_ms: f64,
     pub marks: &'a CardMarks,
+    /// Asked only while the menu of the empty canvas is open.
+    pub canvas_menu_options: &'a dyn Fn() -> CanvasMenuOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,11 @@ fn action_for_item(item: &MenuItem, card_id: Option<String>) -> Option<CanvasAct
             MenuId::Arrange => CanvasChoice::Arrange,
             MenuId::Fit => CanvasChoice::Fit,
             MenuId::Clear => CanvasChoice::Clear,
+            MenuId::ClearRole => {
+                CanvasChoice::ClearRole(item.value.as_deref().and_then(cards::helper_role)?)
+            }
+            MenuId::ClearChats => CanvasChoice::ClearChats,
+            MenuId::CloseAll => CanvasChoice::CloseAll,
             _ => return None,
         }));
     };
@@ -70,7 +77,13 @@ fn action_for_item(item: &MenuItem, card_id: Option<String>) -> Option<CanvasAct
         MenuId::CopyText => CardChoice::CopyText(item.value.clone().unwrap_or_default()),
         MenuId::Update => CardChoice::Update(item.value.as_deref().and_then(cards::known_harness)?),
         MenuId::Close => CardChoice::Close,
-        MenuId::Reopen | MenuId::Arrange | MenuId::Fit | MenuId::Clear => return None,
+        MenuId::Reopen
+        | MenuId::Arrange
+        | MenuId::Fit
+        | MenuId::Clear
+        | MenuId::ClearRole
+        | MenuId::ClearChats
+        | MenuId::CloseAll => return None,
     };
     Some(CanvasAction::CardMenu { node_id, choice })
 }
@@ -644,10 +657,12 @@ impl Canvas {
             let stats = self
                 .canvas_stats
                 .unwrap_or_else(|| overlays::collect_canvas_stats(input.trees));
-            let empty = self.positions.is_empty();
-            if empty {
-                self.show_empty(ui.ctx(), view_rect, input.palette);
-            }
+            let empty_text = if self.positions.is_empty() {
+                let has_closed_cards = !input.marks.closed.is_empty();
+                self.show_empty(ui.ctx(), view_rect, input.palette, has_closed_cards)
+            } else {
+                None
+            };
             let escape_clear_selection =
                 self.show_filter_bar(ui.ctx(), view_rect, input.palette, input.trees);
             if escape_clear_selection {
@@ -821,6 +836,9 @@ impl Canvas {
                 self.view.transform,
                 input.palette,
             );
+            if let Some(text) = empty_text {
+                text.draw(&painter, input.palette);
+            }
 
             let draw_infos = self.build_visible_infos(
                 input.trees,
@@ -1096,15 +1114,16 @@ impl Canvas {
                 )
             }
             MenuTarget::Canvas => (
-                cards::canvas_menu(input.marks.closed.len()),
+                cards::canvas_menu(&(input.canvas_menu_options)()),
                 "Canvas menu".to_owned(),
                 None,
             ),
         };
+        let has_hint = groups.iter().flatten().any(|item| item.hint.is_some());
         let popup = MenuPopup {
             id: egui::Id::unique(("canvas-context-menu", open_menu.generation)),
             pos: open_menu.pos,
-            width: if card_id.is_some() { 272.0 } else { 196.0 },
+            width: if has_hint { 272.0 } else { 196.0 },
             label: accessible,
             groups: &groups,
             needs_focus: open_menu.needs_focus,

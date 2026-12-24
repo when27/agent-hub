@@ -4904,17 +4904,24 @@ fn menu_app() -> (
     app::ShellApp,
     tokio::sync::mpsc::UnboundedReceiver<ClientCommand>,
 ) {
+    cards_app(vec![
+        session_message("s1", "claude", "Claude Code", Some("Fix the bug"), 2.0),
+        change_with_items("c1", "Running helper", 1000.0, vec![], None),
+    ])
+}
+
+fn cards_app(
+    messages: Vec<StreamMessage>,
+) -> (
+    app::ShellApp,
+    tokio::sync::mpsc::UnboundedReceiver<ClientCommand>,
+) {
     let (handle, commands) = crate::client::test_handle();
     let mut app = app::ShellApp::new(handle, None, None, false);
     send_message(&mut app, hello_message());
-    send_message(
-        &mut app,
-        session_message("s1", "claude", "Claude Code", Some("Fix the bug"), 2.0),
-    );
-    send_message(
-        &mut app,
-        change_with_items("c1", "Running helper", 1000.0, vec![], None),
-    );
+    for message in messages {
+        send_message(&mut app, message);
+    }
     send_message(
         &mut app,
         StreamMessage::parse_line(
@@ -4925,6 +4932,40 @@ fn menu_app() -> (
     );
     send_message(&mut app, StreamMessage::Synced);
     (app, commands)
+}
+
+fn role_change(
+    id: &str,
+    session: &str,
+    title: &str,
+    role: Role,
+    started: f64,
+    finished: bool,
+) -> StreamMessage {
+    let mut info = info_patch(title, role, Some(false), started);
+    info.session = Some(Some(session.to_owned()));
+    let end = finished.then(|| EndRecord {
+        status: EndStatus::Done,
+        at: started + 500.0,
+        answer: "Finished.".to_owned(),
+        error: String::new(),
+    });
+    StreamMessage::Change(Box::new(CallChange {
+        id: id.to_owned(),
+        reset: false,
+        info: Some(info),
+        doing: None,
+        items: Vec::new(),
+        end,
+    }))
+}
+
+fn session_with_status(key: &str, prompt: &str, status: SessionStatus) -> StreamMessage {
+    let mut message = session_message(key, "claude", "Claude Code", Some(prompt), 2.0);
+    if let StreamMessage::Session(record) = &mut message {
+        record.status = status;
+    }
+    message
 }
 
 #[test]
@@ -5090,6 +5131,147 @@ fn canvas_menu_shows_closed_cards_and_clears_keeping_pinned_helpers() {
     assert_eq!(app.test_note(), None);
     let texts = menu_texts(&mut app, &ctx, &mut time);
     assert_has(&texts, "Old helper");
+}
+
+#[test]
+fn close_all_keeps_pinned_helpers_and_reopens_all_cards() {
+    let (mut app, _commands) = cards_app(vec![
+        session_message("s1", "claude", "Claude Code", Some("First chat"), 2.0),
+        session_message("s2", "claude", "Claude Code", Some("Second chat"), 2.0),
+        role_change(
+            "c_pin",
+            "s1",
+            "Pinned helper",
+            Role::Implementor,
+            1000.0,
+            true,
+        ),
+        role_change(
+            "c_other",
+            "s1",
+            "Another helper",
+            Role::Reader,
+            1100.0,
+            true,
+        ),
+        role_change("d1", "s2", "Second helper", Role::Reader, 1200.0, true),
+    ]);
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "Pinned helper");
+    click_text(&mut app, &ctx, &mut time, "Pin here");
+    assert!(app.test_marks().pinned.contains("call:c_pin"));
+
+    right_click_at(&mut app, &ctx, &mut time, egui::pos2(276.0, 300.0));
+    app.test_select("call:d1");
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Close all cards");
+    click_text(&mut app, &ctx, &mut time, "Close all cards");
+    assert_eq!(
+        app.test_note(),
+        Some("Cards closed. Right-click the empty canvas to bring them back.")
+    );
+    assert_eq!(app.test_selected(), None);
+    assert_eq!(
+        app.test_marks().closed.keys().cloned().collect::<Vec<_>>(),
+        vec!["call:c_other".to_owned(), "session:s2".to_owned()]
+    );
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    for id in ["session:s1", "call:c_pin"] {
+        assert!(app.test_node_rect(id).is_some(), "card {id} must stay");
+    }
+    for id in ["call:c_other", "session:s2", "call:d1"] {
+        assert!(app.test_node_rect(id).is_none(), "card {id} must close");
+    }
+
+    right_click_at(&mut app, &ctx, &mut time, egui::pos2(276.0, 300.0));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Show 2 closed cards");
+    click_text(&mut app, &ctx, &mut time, "Show 2 closed cards");
+    assert!(app.test_marks().closed.is_empty());
+    assert_eq!(app.test_note(), None);
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    for id in [
+        "session:s1",
+        "call:c_pin",
+        "call:c_other",
+        "session:s2",
+        "call:d1",
+    ] {
+        assert!(app.test_node_rect(id).is_some(), "card {id} must return");
+    }
+}
+
+#[test]
+fn clear_closed_chats_hides_only_the_closed_chat() {
+    let (mut app, _commands) = cards_app(vec![
+        session_with_status("closed", "Closed chat", SessionStatus::Closed),
+        session_with_status("idle", "Idle chat", SessionStatus::Idle),
+        session_with_status("working", "Working chat", SessionStatus::Working),
+    ]);
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_at(&mut app, &ctx, &mut time, egui::pos2(276.0, 300.0));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Clear closed chats");
+    click_text(&mut app, &ctx, &mut time, "Clear closed chats");
+    assert_eq!(
+        app.test_marks().closed.keys().cloned().collect::<Vec<_>>(),
+        vec!["session:closed".to_owned()]
+    );
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    assert!(app.test_node_rect("session:closed").is_none());
+    assert!(app.test_node_rect("session:idle").is_some());
+    assert!(app.test_node_rect("session:working").is_some());
+}
+
+#[test]
+fn clear_finished_role_sends_only_that_roles_finished_helpers() {
+    let (mut app, mut commands) = cards_app(vec![
+        session_message("s1", "claude", "Claude Code", Some("Role chat"), 2.0),
+        role_change("r1", "s1", "Finished reader", Role::Reader, 1000.0, true),
+        role_change("r2", "s1", "Running reader", Role::Reader, 1100.0, false),
+        role_change("r3", "s1", "Pinned reader", Role::Reader, 1200.0, true),
+        role_change(
+            "i1",
+            "s1",
+            "Finished writer",
+            Role::Implementor,
+            1300.0,
+            true,
+        ),
+    ]);
+    let ctx = app_context();
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    right_click_text(&mut app, &ctx, &mut time, "Pinned reader");
+    click_text(&mut app, &ctx, &mut time, "Pin here");
+    assert!(app.test_marks().pinned.contains("call:r3"));
+
+    right_click_at(&mut app, &ctx, &mut time, egui::pos2(276.0, 300.0));
+    let texts = menu_texts(&mut app, &ctx, &mut time);
+    assert_has(&texts, "Clear finished readers");
+    click_text(&mut app, &ctx, &mut time, "Clear finished readers");
+    let mut cleared = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let ClientCommand::ClearHelpers(ids) = command {
+            cleared.push(ids);
+        }
+    }
+    assert_eq!(cleared, vec![vec!["r1".to_owned()]]);
+    assert!(app.test_marks().closed.is_empty());
+    next_frame(&mut app, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    for id in ["session:s1", "call:r1", "call:r2", "call:r3", "call:i1"] {
+        assert!(app.test_node_rect(id).is_some(), "card {id} must stay");
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 // Harness Hub main client: NDJSON stream, sidebar, topbar, shortcuts, theme, and view switching.
 import { CanvasController, createIcon } from "./canvas.js";
-import { closeCard, createCardMarks } from "./cards.js";
+import { canvasMenuOptions, closableCards, closeCard, createCardMarks, helpersToClear, isClosedChat } from "./cards.js";
 import { InspectorController, nodeMarkdown } from "./inspector.js";
 import { ContextMenu, canvasMenu, nodeMenu } from "./menu.js";
 import {
@@ -12,6 +12,7 @@ import {
   createSettingsSaveQueue,
   createState,
   getCanvasTrees,
+  getVisibleTrees,
   harnessLabel,
   listChats,
   matchesNodeFilter,
@@ -38,6 +39,7 @@ const RETRY_BASE_MS = 1000;
 const RETRY_MAX_MS = 15000;
 const NOTE_MS = 12000;
 const CLOSED_NOTE = "Card closed. Right-click the empty canvas to bring it back.";
+const ALL_CLOSED_NOTE = "Cards closed. Right-click the empty canvas to bring them back.";
 const ROLE_OVERRIDE_ERROR_LABELS = {
   presetWorker: "preferred worker",
   presetReader: "preferred reader",
@@ -286,7 +288,7 @@ function openMenu(nodeId, position, byKeyboard = false) {
         isCollapsed: collapsedIds.has(nodeId),
         hasChildren: canvas.childCounts.has(nodeId),
       })
-    : canvasMenu({ closedCount: marks.closed.size });
+    : canvasMenu(canvasMenuOptions(getVisibleTrees(state, "all"), marks));
   contextMenu.open(groups, {
     ...position,
     label: node ? `${node.title} menu` : "Canvas menu",
@@ -312,14 +314,19 @@ function chooseForCard(node, { id: action, value }) {
     else marks.colors.delete(node.id);
   } else if (action === "copy") void copyText(nodeMarkdown(state, node.id));
   else if (action === "close") {
-    const wasInspected = canvas.nodeMap.has(inspector.nodeId);
-    closeCard(marks, node);
-    flushRender();
-    if (wasInspected && !canvas.nodeMap.has(inspector.nodeId)) inspector.close(); // it may show a helper below this card
-    showNote(CLOSED_NOTE);
+    closeCards([node], CLOSED_NOTE);
     return; // it is drawn already
   } else chooseShared({ id: action, value });
   scheduleRender();
+}
+
+function closeCards(nodes, note) {
+  if (nodes.length === 0) return; // the chat came back while the menu was open
+  const wasInspected = canvas.nodeMap.has(inspector.nodeId);
+  for (const node of nodes) closeCard(marks, node);
+  flushRender();
+  if (wasInspected && !canvas.nodeMap.has(inspector.nodeId)) inspector.close(); // it may show a helper below a closed card
+  showNote(note);
 }
 
 /** The menu items that a card and a program in the sidebar share. */
@@ -328,13 +335,19 @@ function chooseShared({ id: action, value }) {
   else if (action === "update") void updateHarness(value);
 }
 
-function chooseForCanvas({ id: action }) {
+function chooseForCanvas({ id: action, value }) {
   if (action === "reopen") {
     marks.closed.clear();
     hideClosedNote();
   } else if (action === "arrange") canvas.autoArrange();
   else if (action === "fit") canvas.fit();
   else if (action === "clear") void clearFinished();
+  else if (action === "clear-role") void clearFinished({ only: helpersToClear(getVisibleTrees(state, "all"), marks.pinned, value) });
+  else if (action === "clear-chats" || action === "close-all") {
+    const closable = closableCards(getVisibleTrees(state, "all"), marks);
+    closeCards(action === "clear-chats" ? closable.filter(isClosedChat) : closable, ALL_CLOSED_NOTE);
+    return; // they are drawn already
+  }
   scheduleRender();
 }
 
@@ -348,7 +361,7 @@ function showNote(text, { stays = false } = {}) {
 
 /** The card is back, so its note would be wrong. */
 function hideClosedNote() {
-  if (dom.actionNote.textContent === CLOSED_NOTE) dom.actionNote.classList.add("hidden");
+  if ([CLOSED_NOTE, ALL_CLOSED_NOTE].includes(dom.actionNote.textContent)) dom.actionNote.classList.add("hidden");
 }
 
 async function copyText(text) {
@@ -1052,10 +1065,12 @@ async function setShowMode(mode) {
   await saveChoice("show", mode);
 }
 
-async function clearFinished() {
-  const keep = [...marks.pinned].filter((id) => id.startsWith("call:")).map((id) => id.slice("call:".length));
+const pinnedHelpers = () => [...marks.pinned].filter((id) => id.startsWith("call:")).map((id) => id.slice("call:".length));
+
+/** Removes all finished helpers but the pinned ones, or `only` the ones named, so that none goes that this page has not seen. */
+async function clearFinished(which = { keep: pinnedHelpers() }) {
   try {
-    await fetch("/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keep }) });
+    await fetch("/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(which) });
   } catch {
     // Ignore transient network errors; stream reflects authoritative state.
   }
@@ -1208,7 +1223,7 @@ dom.openManager.addEventListener("click", openManager);
 dom.sidebarUpdateBtn.addEventListener("click", () => {
   void runUpdateAndRestart();
 });
-dom.clearBtn.addEventListener("click", clearFinished);
+dom.clearBtn.addEventListener("click", () => clearFinished());
 dom.arrangeBtn.addEventListener("click", () => canvas.autoArrange());
 dom.fitBtn.addEventListener("click", () => canvas.fit());
 dom.zoomInBtn.addEventListener("click", () => canvas.zoomBy(1.15));

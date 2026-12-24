@@ -579,6 +579,20 @@ test("clearFinished keeps finished calls that the user pinned, with their parent
   assert.deepEqual([...h.store.clearFinished().dropIds].sort(), ["parent", "pinned"]);
 });
 
+test("clearFinished with a list removes only finished calls from it, and none that another call belongs to", () => {
+  const h = harness({ alive: [100] });
+  h.store.report(report({ id: "s1", pid: 100, at: 1 }));
+  const origin = { harness: "claude", id: "s1", pid: 100 };
+  for (const [id, parent] of [["reader"], ["above-unknown"], ["unknown", "above-unknown"], ["above-running"], ["running", "above-running"], ["pinned"], ["other"]]) {
+    h.store.addCall(call({ id, info: { origin, parent, started: 1 } }));
+  }
+  for (const id of ["reader", "above-unknown", "unknown", "above-running", "pinned", "other"]) h.store.endCall(id, { status: "done", at: 5 });
+  assert.deepEqual(h.store.clearFinished([], []).dropIds, [], "an empty list removes nothing");
+  const asked = ["reader", "above-unknown", "above-running", "running", "pinned", "gone"];
+  assert.deepEqual(h.store.clearFinished(["pinned"], asked).dropIds, ["reader"]);
+  assert.deepEqual([...h.store.clearFinished().dropIds].sort(), ["above-unknown", "other", "pinned", "unknown"], "all others were still there");
+});
+
 test("titles and folder labels are ready for the page; other callers get a readable name", () => {
   const h = harness({ alive: [100] });
   h.store.addCall(call({

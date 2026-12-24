@@ -1287,18 +1287,21 @@ export function createWindowServer({
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       let keep = []; // finished calls that the user pinned
+      let only = null; // the only finished calls to remove, or all
       if (text.trim()) {
         try {
           const body = JSON.parse(text);
           if (!isPlainObject(body)) return reply(res, 400);
           keep = body.keep ?? [];
+          only = body.only ?? null;
         } catch {
           return reply(res, 400);
         }
       }
-      if (!Array.isArray(keep) || !keep.every((id) => typeof id === "string")) return reply(res, 400);
+      const isIdList = (ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string");
+      if (!isIdList(keep) || !(only === null || isIdList(only))) return reply(res, 400);
       const outbox = [];
-      appendResult(store.clearFinished(keep), outbox);
+      appendResult(store.clearFinished(keep, only), outbox);
       publishProcesses(outbox);
       if (outbox.length) scheduleSnapshot();
       broadcastAll(outbox);

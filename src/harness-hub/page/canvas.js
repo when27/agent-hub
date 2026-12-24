@@ -13,7 +13,7 @@ import {
   revealTransform,
   zoomAtPoint,
 } from "./layout.js";
-import { createCardMarks } from "./cards.js";
+import { CLOSED_CARDS_TEXT, createCardMarks } from "./cards.js";
 import { formatElapsed, isPanelMember, roleLabel } from "./model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -156,6 +156,9 @@ export class CanvasController {
     this.edgesSvg = edgesSvg;
     this.nodesEl = nodesEl;
     this.emptyEl = emptyEl;
+    this.emptyTitleEl = emptyEl.querySelector(".empty-title");
+    this.emptyBodyEl = emptyEl.querySelector(".empty-body");
+    this.emptyText = { title: this.emptyTitleEl.textContent, body: this.emptyBodyEl.textContent };
     this.filterBar = filterBar;
     this.minimapEl = minimapEl;
     this.minimapSvg = minimapSvg;
@@ -609,6 +612,11 @@ export class CanvasController {
   updateEmptyVisibility() {
     const hasNodes = this.nodeMap.size > 0;
     this.emptyEl.classList.toggle("hidden", hasNodes);
+    const hasClosedCards = this.marks.closed.size > 0;
+    const { title, body } = hasClosedCards ? CLOSED_CARDS_TEXT : this.emptyText;
+    this.emptyTitleEl.textContent = title;
+    this.emptyBodyEl.textContent = body;
+    this.emptyEl.querySelector("#empty-presets").classList.toggle("hidden", hasClosedCards);
     this.minimapEl.classList.toggle("hidden", !this.showMinimap || !hasNodes);
   }
 

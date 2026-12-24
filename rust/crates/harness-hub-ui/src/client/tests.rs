@@ -1185,27 +1185,32 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
         "a".to_owned(),
         "b".to_owned(),
     ]));
+    handle.send(ClientCommand::ClearHelpers(vec!["c".to_owned()]));
     handle.send(ClientCommand::ReportBounds(WindowBounds {
         x: 1.0,
         y: 2.0,
         w: 800.0,
         h: 600.0,
     }));
-    let requests = wait_for_requests(&server, 4, EVENT_TIMEOUT);
+    let requests = wait_for_requests(&server, 5, EVENT_TIMEOUT);
     let post_paths: Vec<&str> = requests
         .iter()
         .filter(|request| request.path != "/open" && request.path != "/stream")
         .map(|request| request.path.as_str())
         .collect();
-    assert_eq!(post_paths, vec!["/clear", "/window"]);
+    assert_eq!(post_paths, vec!["/clear", "/clear", "/window"]);
 
-    let clear = requests
+    let clears: Vec<_> = requests
         .iter()
-        .find(|request| request.path == "/clear")
-        .expect("clear request");
+        .filter(|request| request.path == "/clear")
+        .collect();
+    let bodies: Vec<serde_json::Value> = clears
+        .iter()
+        .map(|clear| serde_json::from_slice(&clear.body).expect("clear JSON"))
+        .collect();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&clear.body).expect("clear JSON"),
-        serde_json::json!({ "keep": ["a", "b"] })
+        serde_json::json!(bodies),
+        serde_json::json!([{ "keep": ["a", "b"] }, { "only": ["c"] }])
     );
     let window = requests
         .iter()
@@ -1218,7 +1223,7 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
     );
     let origin = format!("http://127.0.0.1:{port}");
     let cookie = format!("ah_view={TEST_COOKIE}");
-    for request in [clear, window] {
+    for request in clears.into_iter().chain([window]) {
         assert_eq!(request.header("origin"), Some(origin.as_str()));
         assert_eq!(request.header("cookie"), Some(cookie.as_str()));
         assert_eq!(request.header("content-type"), Some("application/json"));
@@ -1416,7 +1421,7 @@ fn closing_merges_the_save_in_flight_under_later_saves() {
         [
             settings_post(5, 2, json!({ "theme": "light" })),
             bounds_post(6, 1.0),
-            queued(7, PostRequest::ClearFinished(Vec::new())),
+            queued(7, PostRequest::Clear(serde_json::json!({ "keep": [] }))),
             bounds_post(8, 2.0),
             settings_post(9, 3, json!({ "minimap": false })),
             settings_post(10, 4, json!("not an object")),
@@ -1425,7 +1430,7 @@ fn closing_merges_the_save_in_flight_under_later_saves() {
     assert_eq!(
         writes,
         [
-            queued(7, PostRequest::ClearFinished(Vec::new())),
+            queued(7, PostRequest::Clear(serde_json::json!({ "keep": [] }))),
             settings_post(10, 4, json!("not an object")),
             settings_post(
                 9,

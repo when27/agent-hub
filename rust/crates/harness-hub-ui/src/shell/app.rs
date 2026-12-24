@@ -10,7 +10,7 @@ use super::toolbar::{self, ToolbarView};
 use crate::canvas::{Canvas, CanvasAction, CanvasInput};
 use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
-use crate::state::cards::{CanvasChoice, CardChoice, MenuId, MenuItem};
+use crate::state::cards::{self, CanvasChoice, CardChoice, MenuId, MenuItem};
 use crate::state::{AppliedKind, SyncedState};
 use crate::theme::Palette;
 use eframe::egui;
@@ -24,6 +24,7 @@ const EXIT_FLUSH_LIMIT: Duration = Duration::from_secs(5);
 /// How long a note stays before it goes away by itself, like `NOTE_MS` in `page/app.js`.
 const NOTE_MS: f64 = 12_000.0;
 const CLOSED_NOTE: &str = "Card closed. Right-click the empty canvas to bring it back.";
+const ALL_CLOSED_NOTE: &str = "Cards closed. Right-click the empty canvas to bring them back.";
 
 struct ActionNote {
     text: String,
@@ -628,7 +629,8 @@ impl ShellApp {
         }
     }
 
-    fn apply_canvas_choice(&mut self, choice: CanvasChoice) {
+    fn apply_canvas_choice(&mut self, choice: CanvasChoice, now_ms: f64) {
+        let all_trees = || self.state.visible().visible_trees(ShowMode::All, now_ms);
         match choice {
             CanvasChoice::Reopen => {
                 self.view.reopen_closed();
@@ -639,6 +641,22 @@ impl ShellApp {
             CanvasChoice::Clear => self
                 .client
                 .send(ClientCommand::ClearFinished(self.view.pinned_call_ids())),
+            CanvasChoice::ClearRole(role) => {
+                let pinned = &self.view.marks().pinned;
+                let only = cards::helpers_to_clear(&all_trees(), pinned, role);
+                self.client.send(ClientCommand::ClearHelpers(only));
+            }
+            CanvasChoice::ClearChats | CanvasChoice::CloseAll => {
+                let mut closable = cards::closable_cards(&all_trees(), self.view.marks());
+                if choice == CanvasChoice::ClearChats {
+                    closable.retain(cards::is_closed_chat);
+                }
+                // A chat may have come back while the menu was open.
+                if !closable.is_empty() {
+                    self.view.close_cards(&closable);
+                    self.show_note(ALL_CLOSED_NOTE, false, now_ms);
+                }
+            }
         }
     }
 
@@ -843,7 +861,8 @@ impl ShellApp {
 
     /// The card is back, so its note would be wrong.
     fn hide_closed_note(&mut self) {
-        self.note.take_if(|note| note.text == CLOSED_NOTE);
+        self.note
+            .take_if(|note| [CLOSED_NOTE, ALL_CLOSED_NOTE].contains(&note.text.as_str()));
     }
 
     fn hide_old_note(&mut self, now_ms: f64) {
@@ -1310,14 +1329,18 @@ impl ShellApp {
         };
         self.canvas.set_status(self.view.stats, preset);
         let canvas_actions = {
+            let (state, marks) = (self.state.visible(), self.view.marks());
+            let canvas_menu_options =
+                || cards::canvas_menu_options(&state.visible_trees(ShowMode::All, now_ms), marks);
             let canvas_input = CanvasInput {
                 trees: self.view.trees(),
                 hidden_counts: self.view.hidden_counts(),
                 selected: selected.as_deref(),
                 palette,
-                show_minimap: self.state.visible().settings.minimap,
+                show_minimap: state.settings.minimap,
                 now_ms,
-                marks: self.view.marks(),
+                marks,
+                canvas_menu_options: &canvas_menu_options,
             };
             let canvas = &mut self.canvas;
             egui::CentralPanel::default()
@@ -1361,7 +1384,7 @@ impl ShellApp {
                 CanvasAction::CardMenu { node_id, choice } => {
                     self.apply_card_choice(&node_id, choice, ui.ctx(), now_ms);
                 }
-                CanvasAction::CanvasMenu(choice) => self.apply_canvas_choice(choice),
+                CanvasAction::CanvasMenu(choice) => self.apply_canvas_choice(choice, now_ms),
             }
             needs_repaint = true;
         }

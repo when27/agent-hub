@@ -644,9 +644,9 @@ test("clear keeps finished calls named in keep with their parents, and refuses b
   ]);
 
   const clear = (body) => fetch(`${ctx.base}/clear`, { method: "POST", headers: pageHeaders(ctx), body });
-  for (const keep of ["pinned", [1], {}]) {
-    const response = await clear(JSON.stringify({ keep }));
-    assert.equal(response.status, 400, JSON.stringify(keep));
+  for (const ids of ["pinned", [1], {}]) {
+    assert.equal((await clear(JSON.stringify({ keep: ids }))).status, 400, JSON.stringify(ids));
+    assert.equal((await clear(JSON.stringify({ only: ids }))).status, 400, JSON.stringify(ids));
   }
   // SESSION_LIMIT is 64 KiB; the JSON wrapper around this string is already over it.
   const oversized = await clear(JSON.stringify({ keep: ["x".repeat(64 * 1024)] }));
@@ -669,6 +669,11 @@ test("clear keeps finished calls named in keep with their parents, and refuses b
     after.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(),
     ["parent", "pinned", "root"],
   );
+  assert.equal((await clear(JSON.stringify({ only: ["pinned", "root"] }))).status, 200);
+  await stream.waitFor((line) => line.type === "drop" && line.ids.includes("pinned"));
+  const last = openStream(t, ctx.port, ctx.viewToken);
+  await last.waitFor((line) => line.type === "synced");
+  assert.deepEqual(last.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(), ["parent", "root"]);
 });
 
 test("numbered window writes skip one older than the newest applied; the page's unnumbered writes always apply", async (t) => {

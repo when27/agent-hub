@@ -1,9 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { closeCard, createCardMarks, hideClosedCards, refreshCardMarks } from "./cards.js";
+import {
+  canvasMenuOptions, closableCards, closeCard, createCardMarks, helpersToClear, hideClosedCards, isClosedChat, refreshCardMarks,
+} from "./cards.js";
 import { nodeMarkdown } from "./inspector.js";
 import { canvasMenu, nodeMenu, programMenu } from "./menu.js";
-import { applyMessage, createState, getCanvasTrees, otherPrograms, syncCardMarks } from "./model.js";
+import { applyMessage, createState, getCanvasTrees, getVisibleTrees, otherPrograms, syncCardMarks } from "./model.js";
 
 const session = (id, parts = {}) => ({ id: `session:${id}`, kind: "session", parentId: null, session: { harness: "claude", turn: 1, ...parts } });
 const call = (id, parentId, agent = "deepseek") => ({ id: `call:${id}`, kind: "call", parentId, call: { info: { agent } } });
@@ -47,6 +49,75 @@ describe("closed cards", () => {
     refreshCardMarks(marks, [session("a", { turn: 2 }), call("b", "session:a")]);
     assert.deepEqual([marks.closed.size, marks.pinned.size, marks.colors.size], [0, 0, 1]);
     assert.deepEqual([...marks.colors], [["call:b", "green"]]);
+  });
+});
+
+describe("closing and clearing many cards", () => {
+  const chat = (id, status = "idle") => ({ ...session(id), status, running: status === "working" });
+  const helper = (id, parentId, role, running = false) => ({ ...call(id, parentId), callId: id, role, running });
+  const marksWith = ({ pinned = [], closed = [] } = {}) => {
+    const marks = createCardMarks();
+    for (const id of pinned) marks.pinned.add(id);
+    for (const id of closed) marks.closed.set(id, 0);
+    return marks;
+  };
+  const idsOf = (nodes) => nodes.map(({ id }) => id);
+
+  it("closing all takes whole chats, and only the cards beside a pinned one", () => {
+    const trees = [
+      tree(chat("a"), helper("top", "session:a", "implementor"), helper("deep", "call:top", "reader"), helper("beside", "call:top", "auditor"), helper("other", "session:a", "reader")),
+      tree(chat("b", "working"), helper("x", "session:b", "reader", true)),
+    ];
+    const marks = marksWith({ pinned: ["call:deep"] });
+    const closable = closableCards(trees, marks);
+    assert.deepEqual(idsOf(closable), ["call:beside", "call:other", "session:b"]);
+    for (const node of closable) closeCard(marks, node);
+    assert.deepEqual(shownIds(hideClosedCards(trees, marks.closed)), ["session:a", "call:top", "call:deep"]);
+    assert.deepEqual([...marks.pinned], ["call:deep"], "the pin stays");
+    assert.deepEqual(closableCards(trees, marks), [], "nothing is left to close");
+    assert.deepEqual(idsOf(closableCards(trees, marksWith())), ["session:a", "session:b"]);
+  });
+
+  it("clearing a role spares running and pinned helpers, the cards above them and the other roles", () => {
+    const trees = [
+      tree(
+        chat("a"),
+        helper("done", "session:a", "reader"),
+        helper("running", "session:a", "reader", true),
+        helper("pinned", "session:a", "reader"),
+        helper("above-running", "session:a", "reader"),
+        helper("child-running", "call:above-running", "implementor", true),
+        helper("above-pinned", "session:a", "reader"),
+        helper("child-pinned", "call:above-pinned", "implementor"),
+        helper("auditor", "session:a", "auditor"),
+      ),
+      tree(chat("b"), helper("other-chat", "session:b", "reader")),
+    ];
+    const pinned = new Set(["call:pinned", "call:child-pinned"]);
+    assert.deepEqual(helpersToClear(trees, pinned, "reader"), ["done", "other-chat"]);
+    assert.deepEqual(helpersToClear(trees, pinned, "auditor"), ["auditor"]);
+    assert.deepEqual(helpersToClear(trees, pinned, "implementor"), [], "one is running, the other pinned");
+  });
+
+  it("clearing a role takes the finished helpers below it along", () => {
+    const trees = [tree(chat("a"), helper("worker", "session:a", "implementor"), helper("search", "call:worker", "reader"), helper("own", "session:a", "reader"))];
+    assert.deepEqual(helpersToClear(trees, new Set(), "implementor"), ["worker", "search"]);
+    assert.deepEqual(helpersToClear(trees, new Set(), "reader"), ["search", "own"]);
+  });
+
+  it("offers only what there is to clear or close", () => {
+    const trees = [
+      tree(chat("a", "closed"), helper("r", "session:a", "reader"), helper("r2", "session:a", "reader"), helper("i", "session:a", "implementor", true)),
+      tree(chat("b"), helper("d", "session:b", "debloater")),
+    ];
+    assert.deepEqual(canvasMenuOptions(trees, marksWith()), {
+      closedCount: 0, finishedRoles: ["reader", "debloater"], hasClosedChats: true, canCloseAll: true,
+    });
+    assert.deepEqual(canvasMenuOptions(trees, marksWith({ closed: ["session:a", "session:b"], pinned: ["call:d"] })), {
+      closedCount: 2, finishedRoles: ["reader"], hasClosedChats: false, canCloseAll: false,
+    });
+    assert.deepEqual(canvasMenuOptions(trees, marksWith({ pinned: ["session:a"] })).hasClosedChats, false, "a pinned chat stays");
+    assert.deepEqual(canvasMenuOptions([], marksWith()), { closedCount: 0, finishedRoles: [], hasClosedChats: false, canCloseAll: false });
   });
 });
 
@@ -110,6 +181,16 @@ describe("the menu", () => {
     assert.equal(canvasMenu({ closedCount: 1 })[0][0].label, "Show the closed card");
     assert.equal(canvasMenu({ closedCount: 3 })[0][0].label, "Show 3 closed cards");
   });
+
+  it("the empty canvas has a row for each role to clear, closed chats and closing all", () => {
+    const groups = canvasMenu({ finishedRoles: ["test-writer", "unknown", "reader"], hasClosedChats: true, canCloseAll: true });
+    assert.deepEqual(labelsOf(groups), [
+      "Auto-arrange", "Fit to view", "Clear finished helpers", "Clear finished readers", "Clear finished test writers",
+      "Clear closed chats", "Close all cards",
+    ]);
+    assert.deepEqual(groups.flat().filter(({ id }) => id === "clear-role").map(({ value }) => value), ["reader", "test-writer"]);
+    assert.match(groups.at(-1)[0].hint, /Pinned cards stay\. .* keep running/);
+  });
 });
 
 describe("marks on the real state", () => {
@@ -144,6 +225,17 @@ describe("marks on the real state", () => {
     applyMessage(state, { type: "session", session: { ...state.sessions.get("s"), turn: 2 } });
     syncCardMarks(state, marks);
     assert.deepEqual(shownIds(getCanvasTrees(state, "all", null, marks)), ["session:s", "call:old"]);
+  });
+
+  it("only chats that ended count as closed, and clearing uses the ids that the server knows", () => {
+    const state = stateWith();
+    applyMessage(state, { type: "session", session: { key: "ended", harness: "codex", status: "closed", turn: 3, startedAt: 2, updatedAt: 3 } });
+    const marks = createCardMarks();
+    const closable = closableCards(getVisibleTrees(state, "all"), marks);
+    assert.deepEqual(closable.map(({ id }) => id), ["session:s", "session:ended"]);
+    assert.deepEqual(closable.filter(isClosedChat).map(({ id }) => id), ["session:ended"]);
+    assert.deepEqual(helpersToClear(getVisibleTrees(state, "all"), marks.pinned, "auditor"), []);
+    assert.deepEqual(helpersToClear(getVisibleTrees(state, "all"), marks.pinned, "reader"), ["old"]);
   });
 
   it("a chat still names the open app that runs it, and old program marks are forgotten", () => {

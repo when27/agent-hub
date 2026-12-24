@@ -3,7 +3,7 @@
 
 use crate::client::{Startup, WindowBounds};
 use crate::state::cards::{self, CardColor, CardMarks};
-use crate::state::{Chat, HubState, OtherProgram, Tree};
+use crate::state::{Chat, HubState, Node, OtherProgram, Tree};
 use hub_protocol::{EndStatus, ItemState, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -510,9 +510,16 @@ impl ViewModel {
         else {
             return false;
         };
-        cards::close_card(&mut self.marks, &node);
+        self.close_cards(&[node]);
+        true
+    }
+
+    pub fn close_cards(&mut self, nodes: &[Node]) {
+        for node in nodes {
+            cards::close_card(&mut self.marks, node);
+        }
         self.marks_revision = self.marks_revision.wrapping_add(1);
-        // The inspector may show this card or a helper below it.
+        // The inspector may show one of these cards or a helper below it.
         if let Some(selected) = &self.selected {
             let has_selected = |trees: &[Tree]| {
                 let mut nodes = trees.iter().flat_map(|tree| tree.nodes.iter());
@@ -524,7 +531,6 @@ impl ViewModel {
                 self.selected = None;
             }
         }
-        true
     }
 
     pub fn reopen_closed(&mut self) {

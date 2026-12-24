@@ -5,6 +5,7 @@
 use super::filter::{self, FilterPill};
 use super::node;
 use super::{Canvas, CanvasInput};
+use crate::state::cards::CLOSED_CARDS_TEXT;
 use crate::state::{CanvasStats, NodeStatus, Tree};
 use crate::theme::Palette;
 use eframe::egui::{
@@ -12,6 +13,7 @@ use eframe::egui::{
     Response, Sense, Shadow, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub const NARROW_WIDTH: f32 = 820.0;
 const FILTER_MAX_W: f32 = 880.0;
@@ -1053,22 +1055,32 @@ impl Canvas {
         self.overlay_hits.hud_shortcuts = Some(help);
     }
 
-    /// The empty canvas: icon, title, body and the quick preset pills.
-    pub(super) fn show_empty(&mut self, ctx: &Context, view_rect: Rect, palette: &Palette) {
+    /// The empty canvas: icon, title, body and the quick preset pills, or how to get closed cards back.
+    /// Only the pills are a layer of their own, so that a right-click on the text reaches the canvas.
+    /// The caller draws the returned text once the background is painted.
+    pub(super) fn show_empty(
+        &mut self,
+        ctx: &Context,
+        view_rect: Rect,
+        palette: &Palette,
+        has_closed_cards: bool,
+    ) -> Option<EmptyText> {
         if !view_rect.is_positive() {
-            return;
+            return None;
         }
+        let ((title, body), presets) = if has_closed_cards {
+            (CLOSED_CARDS_TEXT, &[][..])
+        } else {
+            ((EMPTY_TITLE, EMPTY_BODY), &EMPTY_PRESETS[..])
+        };
+        let presets_gap = if presets.is_empty() { 0.0 } else { 16.0 };
         let body_w = (view_rect.width() - 48.0).clamp(1.0, 360.0);
         let title_galley = ctx.fonts_mut(|fonts| {
-            fonts.layout_no_wrap(
-                EMPTY_TITLE.to_string(),
-                FontId::proportional(15.0),
-                palette.fg,
-            )
+            fonts.layout_no_wrap(title.to_string(), FontId::proportional(15.0), palette.fg)
         });
         let body_galley = ctx.fonts_mut(|fonts| {
             fonts.layout(
-                EMPTY_BODY.to_string(),
+                body.to_string(),
                 FontId::proportional(12.5),
                 palette.fg_muted,
                 body_w,
@@ -1076,7 +1088,7 @@ impl Canvas {
         });
         let button_font = FontId::proportional(11.5);
         let mut sizes = Vec::new();
-        for (_, label) in EMPTY_PRESETS {
+        for (_, label) in presets {
             sizes.push((
                 text_width(ctx, label, button_font.clone()) + 22.0,
                 EMPTY_PRESET_H,
@@ -1094,12 +1106,9 @@ impl Canvas {
         };
         let title_size = title_galley.size();
         let body_size = body_galley.size();
-        let content_w = presets_w
-            .max(title_size.x)
-            .max(body_size.x)
-            .max(EMPTY_ICON)
-            .max(1.0);
-        let total_h = EMPTY_ICON + 10.0 + title_size.y + 6.0 + body_size.y + 16.0 + flow.height;
+
+        let total_h =
+            EMPTY_ICON + 10.0 + title_size.y + 6.0 + body_size.y + presets_gap + flow.height;
         let center_x = view_rect.center().x;
         let top = view_rect.center().y - total_h / 2.0;
         let icon_rect = Rect::from_min_size(
@@ -1111,25 +1120,21 @@ impl Canvas {
             center_x - body_size.x / 2.0,
             top + EMPTY_ICON + 10.0 + title_size.y + 6.0,
         );
-        let presets_top = top + EMPTY_ICON + 10.0 + title_size.y + 6.0 + body_size.y + 16.0;
+        let presets_top = body_pos.y + body_size.y + presets_gap;
         let presets_rect = Rect::from_min_size(
             pos2(center_x - presets_w / 2.0, presets_top),
             vec2(presets_w, flow.height),
         );
-        let block_left = center_x - content_w / 2.0;
-        let block = Rect::from_min_size(
-            pos2(
-                block_left
-                    .min(icon_rect.left())
-                    .min(title_pos.x)
-                    .min(body_pos.x)
-                    .min(presets_rect.left()),
-                top,
-            ),
-            vec2(content_w.max(EMPTY_ICON), total_h),
-        );
+        let text = EmptyText {
+            icon_rect,
+            title: (title_pos, title_galley),
+            body: (body_pos, body_galley),
+        };
+        if presets.is_empty() {
+            return Some(text);
+        }
         let mut button_rects = Vec::new();
-        for (index, (id, _)) in EMPTY_PRESETS.iter().enumerate() {
+        for (index, (id, _)) in presets.iter().enumerate() {
             let Some(item) = flow.items.get(index).copied() else {
                 continue;
             };
@@ -1151,16 +1156,12 @@ impl Canvas {
         let mut chosen: Option<String> = None;
         let _ = egui::Area::new(Id::unique("canvas-empty-presets"))
             .order(Order::Middle)
-            .fixed_pos(finite_pos(block.min))
+            .fixed_pos(finite_pos(presets_rect.min))
             .constrain(false)
             .fade_in(false)
             .show(ctx, |ui| {
-                ui.set_min_size(block.size());
-                let painter = ui.painter();
-                crate::canvas::paint::draw_empty_icon(painter, icon_rect, palette.fg_faint);
-                painter.galley(title_pos, title_galley.clone(), palette.fg);
-                painter.galley(body_pos, body_galley.clone(), palette.fg_muted);
-                for (index, (id, label)) in EMPTY_PRESETS.iter().enumerate() {
+                ui.set_min_size(presets_rect.size());
+                for (index, (id, label)) in presets.iter().enumerate() {
                     let Some(rect) = button_rects.get(index).map(|(_, rect)| *rect) else {
                         continue;
                     };
@@ -1184,6 +1185,22 @@ impl Canvas {
         }
         self.overlay_hits.empty_presets = Some(presets_rect);
         self.overlay_hits.empty_preset_buttons = button_rects;
+        Some(text)
+    }
+}
+
+/// Icon and text of the empty canvas, ready to draw.
+pub(super) struct EmptyText {
+    icon_rect: Rect,
+    title: (Pos2, Arc<egui::Galley>),
+    body: (Pos2, Arc<egui::Galley>),
+}
+
+impl EmptyText {
+    pub(super) fn draw(self, painter: &Painter, palette: &Palette) {
+        crate::canvas::paint::draw_empty_icon(painter, self.icon_rect, palette.fg_faint);
+        painter.galley(self.title.0, self.title.1, palette.fg);
+        painter.galley(self.body.0, self.body.1, palette.fg_muted);
     }
 }
 

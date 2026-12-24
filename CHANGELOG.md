@@ -4,8 +4,21 @@ What's new in each version of Agent Hub, newest first.
 
 ## Unreleased
 
+This version makes it quicker to tidy up the canvas in Harness Hub.
+
+### New
+
+- Right-click the empty canvas to close all cards at once, or to clear only the finished helpers of one role, such as the
+  readers. You can also clear chats that are closed. Pinned cards stay, and nothing that's running is stopped. See
+  [the right-click menu](docs/agents.md#the-right-click-menu).
+
+### Changed
+
+- When you've closed every card, the empty canvas tells you how to bring them back instead of "Waiting for a harness".
+
 ### Fixed
 
+- In the Harness Hub window, a right-click on the text in the middle of an empty canvas did nothing. It opens the menu now.
 - Right-clicking in Harness Hub no longer highlights the first item of the menu until you point at it or use the arrow keys.
 
 ## 0.10.0 (2026-12-23)

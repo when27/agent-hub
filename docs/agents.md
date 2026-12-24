@@ -599,8 +599,18 @@ Right-click a card, and you can:
   sidebar.
 - Open its details, hide its helpers, put a moved card back, or copy its summary, folder or process ID.
 
-Right-click the empty canvas to show the closed cards again, arrange, fit or clear. Pins, colours and closed cards last until
-you close the window.
+Right-click the empty canvas to tidy up everything at once:
+
+- **Close all cards** empties the canvas. Pinned cards stay, and so do the cards above them. Like **Close card**, it stops
+  nothing.
+- **Clear finished helpers** removes the helpers that are done, failed or stopped. Below it is a row for each role that has
+  some, such as **Clear finished readers**, to remove just those, together with the finished helpers they called. Pinned
+  helpers stay, and so does a helper with a pinned or running one below it. Cleared helpers are gone for good.
+- **Clear closed chats** takes the chats off the canvas whose card says "Chat closed". One comes back with its next prompt.
+- **Show the closed card**, or **Show 3 closed cards**, brings back everything you closed. A chat and its helpers count as one.
+  You can also arrange the cards or fit them to the window here.
+
+Pins, colours and closed cards last until you close the window.
 
 ### The terminal
 

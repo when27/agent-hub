@@ -29,22 +29,71 @@ export function refreshCardMarks(marks, nodes) {
   for (const [id, count] of [...marks.closed]) if (prompts.get(id) > count) marks.closed.delete(id);
 }
 
+const parentsOf = (nodes) => new Map(nodes.map((node) => [node.id, node.parentId]));
+
+/** The ids of a card and of the ones above it, nearest first. */
+function idsUpwards(id, parents) {
+  const ids = new Set();
+  for (let at = id; at && !ids.has(at); at = parents.get(at)) ids.add(at);
+  return [...ids];
+}
+
+/** The ids of the cards that `isNeeded` names, and of all cards above them. */
+function withCardsAbove(nodes, isNeeded) {
+  const parents = parentsOf(nodes);
+  return new Set(nodes.filter(isNeeded).flatMap((node) => idsUpwards(node.id, parents)));
+}
+
 /** The trees without closed cards and what is below them. */
 export function hideClosedCards(trees, closed) {
   if (!closed?.size) return trees;
   const shown = [];
   for (const tree of trees) {
     if (closed.has(tree.rootId)) continue;
-    const parents = new Map(tree.nodes.map((node) => [node.id, node.parentId]));
-    const isClosed = (id) => {
-      const seen = new Set();
-      for (let at = id; at && !seen.has(at); at = parents.get(at)) {
-        if (closed.has(at)) return true;
-        seen.add(at);
-      }
-      return false;
-    };
-    shown.push({ ...tree, nodes: tree.nodes.filter((node) => !isClosed(node.id)) });
+    const parents = parentsOf(tree.nodes);
+    shown.push({ ...tree, nodes: tree.nodes.filter((node) => !idsUpwards(node.id, parents).some((id) => closed.has(id))) });
   }
   return shown;
 }
+
+/** The cards that "Close all" closes: whole chats, or single helpers where a pinned card keeps the chat on the canvas. */
+export function closableCards(trees, marks) {
+  return hideClosedCards(trees, marks.closed).flatMap(({ nodes }) => {
+    const needed = withCardsAbove(nodes, (node) => marks.pinned.has(node.id));
+    return nodes.filter((node) => !needed.has(node.id) && (!node.parentId || needed.has(node.parentId)));
+  });
+}
+
+export const isClosedChat = (node) => node.kind === "session" && node.status === "closed";
+
+/** The finished helpers of a tree that can go: nothing below them is running or pinned. */
+function finishedHelpers(nodes, pinned) {
+  const needed = withCardsAbove(nodes, (node) => node.running || pinned.has(node.id));
+  return nodes.filter((node) => node.kind === "call" && !needed.has(node.id));
+}
+
+/** The finished helpers of one role and the ones below them, by the ids that the server knows. */
+export function helpersToClear(trees, pinned, role) {
+  return trees.flatMap(({ nodes }) => {
+    const parents = parentsOf(nodes);
+    const going = new Set(finishedHelpers(nodes, pinned).filter((node) => node.role === role).map((node) => node.id));
+    return nodes.filter((node) => idsUpwards(node.id, parents).some((id) => going.has(id))).map((node) => node.callId);
+  });
+}
+
+/** What the menu of the empty canvas can offer. `trees` are all cards there are, shown or not. */
+export function canvasMenuOptions(trees, marks) {
+  const closable = closableCards(trees, marks);
+  return {
+    closedCount: marks.closed.size,
+    finishedRoles: [...new Set(trees.flatMap(({ nodes }) => finishedHelpers(nodes, marks.pinned)).map((node) => node.role))],
+    hasClosedChats: closable.some(isClosedChat),
+    canCloseAll: closable.length > 0,
+  };
+}
+
+/** What an empty canvas says while the user has closed cards. */
+export const CLOSED_CARDS_TEXT = Object.freeze({
+  title: "Nothing to show here",
+  body: "You closed some cards. Right-click the canvas to bring them back.",
+});

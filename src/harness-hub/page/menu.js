@@ -1,6 +1,6 @@
 // The right-click menu: what it offers for a card, a program in the sidebar and the empty canvas, and the menu itself.
 import { CARD_COLORS } from "./cards.js";
-import { HARNESS_LABELS, harnessLabel } from "./model.js";
+import { HARNESS_LABELS, ROLES, harnessLabel, roleLabel } from "./model.js";
 
 const EDGE_GAP_PX = 8;
 
@@ -43,13 +43,19 @@ export function programMenu({ pid, harness }) {
   return [[{ id: "open", label: "Open details" }], pidItems(pid), updateItems(harness)].filter((group) => group.length > 0);
 }
 
-/** The menu for the empty canvas. */
-export function canvasMenu({ closedCount = 0 } = {}) {
+/** The menu for the empty canvas, from `canvasMenuOptions`. */
+export function canvasMenu({ closedCount = 0, finishedRoles = [], hasClosedChats = false, canCloseAll = false } = {}) {
   return [
-    closedCount > 0 ? [{ id: "reopen", label: closedCount === 1 ? "Show the closed card" : `Show ${closedCount} closed cards` }] : [],
+    [closedCount > 0 && { id: "reopen", label: closedCount === 1 ? "Show the closed card" : `Show ${closedCount} closed cards` }],
     [{ id: "arrange", label: "Auto-arrange" }, { id: "fit", label: "Fit to view" }],
-    [{ id: "clear", label: "Clear finished helpers" }],
-  ].filter((group) => group.length > 0);
+    [
+      { id: "clear", label: "Clear finished helpers" },
+      ...ROLES.filter((role) => finishedRoles.includes(role))
+        .map((role) => ({ id: "clear-role", label: `Clear finished ${roleLabel(role).toLowerCase()}s`, value: role })),
+      hasClosedChats && { id: "clear-chats", label: "Clear closed chats", hint: "They return with their next prompt." },
+    ],
+    [canCloseAll && { id: "close-all", label: "Close all cards", hint: "Pinned cards stay. Chats and helpers keep running." }],
+  ].map((group) => group.filter(Boolean)).filter((group) => group.length > 0);
 }
 
 function menuButton(role, className, choose) {
