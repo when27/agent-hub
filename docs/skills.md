@@ -24,13 +24,15 @@ Agent Hub comes with these skills:
 | `agent-hub-use` | Before you list models, delegate or use workspace search |
 | `agent-hub-development` | Before you change, test or release Agent Hub itself |
 | `language-notes` | Before you write code in one language. It gives you a short page for that language only |
+| `skill-writing` | Before you write or change a skill. It says where a skill goes and what belongs in it |
 
 A skill can also have a `topics/` folder with one Markdown file per topic. Loading the skill lists them.
 `get_skills {"names":["language-notes/rust"]}` loads only that one, so an agent never pays for the others.
 `language-notes` has pages for Bash, C++, C#, GDScript, Go, Java, JavaScript, Lua, PowerShell, Python, Rust, shaders,
 SQL and TypeScript. Each page covers traps, what changed between versions, and commands to check the code.
 
-If you enable a [plugin](plugins.md), it adds its own skills to the index, named after the plugin.
+If you enable a [plugin](plugins.md), it adds its own skills to the index, named after the plugin. That's the place for
+notes about one of your own projects: plugins stay on your computer, while `skills/` is part of the public repository.
 
 Every time you add a feature or change behavior, update the relevant shared skills and documentation together. For
 example, `agent-hub-use` explains how to call a saved DSH provider/model pair through `ask_deepseek` from [model

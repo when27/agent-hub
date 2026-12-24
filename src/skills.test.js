@@ -120,7 +120,7 @@ test("an oversized description is ignored and a long one is cut to the index lim
 
 test("the installed core rules stay short and every shipped skill is indexed with a trigger", () => {
   assert.ok(Buffer.byteLength(coreRules()) <= CORE_LIMIT, "skills/core is over the inline limit");
-  for (const name of ["programming-principles", "testing", "auditing", "debloating", "agent-hub-use", "agent-hub-development", "language-notes"]) {
+  for (const name of ["programming-principles", "testing", "auditing", "debloating", "agent-hub-use", "agent-hub-development", "language-notes", "skill-writing"]) {
     assert.match(getSkills(), new RegExp("^- " + name + ": Use before \\S+", "m"));
     const { length } = rawDescription(join(HUB_ROOT, "skills"), name);
     assert.ok(length <= DESCRIPTION_LIMIT, name + " has a description the index would cut: " + length);

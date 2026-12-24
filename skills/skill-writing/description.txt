@@ -1,0 +1,1 @@
+Use before writing or changing a skill or lasting instructions for agents. Skills always go into Agent Hub, never into a project's or one app's own skill folder.

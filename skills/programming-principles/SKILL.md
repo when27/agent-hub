@@ -7,6 +7,7 @@ These are defaults, not laws. Project instructions and existing conventions win 
 - Read the project instructions, the code you will change, its callers and its tests. Write down for yourself what must change and what must keep working.
 - Reproduce a bug before fixing it. Fix the cause, not the symptom: ask which other callers or inputs hit the same cause.
 - Look for an existing helper, pattern or library in the project before writing a new one.
+- Lasting notes for agents are skills, and skills always go into Agent Hub, not into the project or one app. Load `skill-writing` before you write one.
 - Check facts instead of guessing: function signatures, file formats, option names, versions. Say so when something could not be checked.
 - Prefer the smallest focused change that solves the whole problem. Leave unrelated code, formatting and other people's unsaved or uncommitted work alone; mention unrelated problems instead of fixing them.
 

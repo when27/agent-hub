@@ -11,6 +11,8 @@ This version makes it quicker to tidy up the canvas in Harness Hub.
 - Right-click the empty canvas to close all cards at once, or to clear only the finished helpers of one role, such as the
   readers. You can also clear chats that are closed. Pinned cards stay, and nothing that's running is stopped. See
   [the right-click menu](docs/agents.md#the-right-click-menu).
+- A new shared skill, `skill-writing`, tells your agents how to write a good skill and to always put it in Agent Hub, so
+  every agent gets it and not just one. Notes about a single project go into a [plugin](docs/plugins.md).
 
 ### Changed
 
