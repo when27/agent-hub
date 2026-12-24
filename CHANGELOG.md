@@ -71,11 +71,10 @@ stick to the preset you picked.
 
 - Update with the manager, or run `npm run setup:skills` in a checkout, so that the hooks are registered again. Then
   restart your apps and the Harness Hub window.
-- In Codex, open `/hooks` once more and trust the SessionStart, UserPromptSubmit, PostToolUse and Stop hooks. Codex skips a
-  new or changed hook until you do.
+- In Codex, open `/hooks` once more and trust the SessionStart, UserPromptSubmit, PostToolUse and Stop hooks. Until you
+  do, the review check and the reminder stay off there.
 - Don't want automatic updates of your agent apps? Clear **Update the agent apps when Harness Hub opens** in the manager, or
   run `agent-hub autoupdate off`. If you had turned them off before, they stay off.
-- Codex asks you to trust the changed hooks: open `/hooks`. Until you do, the review check and the reminder stay off there.
 
 ## 0.9.1 (2026-12-22)
 
