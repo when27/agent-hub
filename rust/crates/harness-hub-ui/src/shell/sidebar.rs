@@ -87,6 +87,7 @@ pub struct SidebarAction {
     pub center_on: Option<String>,
     pub open_program: Option<String>,
     pub program_menu: Option<(String, egui::Pos2)>,
+    pub program_menu_from_keyboard: bool,
 }
 
 pub fn show(
@@ -507,6 +508,7 @@ fn other_programs_panel(
                 } else if response.has_focus() && ui.input(menu_key) {
                     let pos = egui::pos2(response.rect.left() + 24.0, response.rect.bottom());
                     action.program_menu = Some((program.id.clone(), pos));
+                    action.program_menu_from_keyboard = true;
                 }
             }
         });

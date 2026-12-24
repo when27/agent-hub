@@ -2,6 +2,12 @@
 
 What's new in each version of Agent Hub, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Right-clicking in Harness Hub no longer highlights the first item of the menu until you point at it or use the arrow keys.
+
 ## 0.10.0 (2026-12-23)
 
 This version is about seeing what is going on, and about not having to look after things yourself. The canvas in Harness Hub

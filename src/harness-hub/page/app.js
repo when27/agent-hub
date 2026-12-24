@@ -274,7 +274,7 @@ function toggleCollapsed(nodeId) {
 }
 
 /** The menu for a card, or for the empty canvas without a `nodeId`. */
-function openMenu(nodeId, position) {
+function openMenu(nodeId, position, byKeyboard = false) {
   const node = nodeId ? canvas.nodeMap.get(nodeId) : null;
   if (nodeId && !node) return;
   const opener = document.activeElement;
@@ -292,6 +292,7 @@ function openMenu(nodeId, position) {
     label: node ? `${node.title} menu` : "Canvas menu",
     returnFocus: () => opener,
     onChoose: (item) => (node ? chooseForCard(node, item) : chooseForCanvas(item)),
+    byKeyboard,
   });
 }
 

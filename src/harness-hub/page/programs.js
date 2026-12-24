@@ -77,22 +77,23 @@ export class OtherProgramsList {
     button.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       const isByKey = event.button !== 2 && !event.ctrlKey;
-      this.showMenu(program, isByKey ? besideButton() : { x: event.clientX, y: event.clientY });
+      this.showMenu(program, isByKey ? besideButton() : { x: event.clientX, y: event.clientY }, isByKey);
     });
     button.addEventListener("keydown", (event) => { // not every browser turns it into a contextmenu event
       if (event.key !== "F10" || !event.shiftKey) return;
       event.preventDefault();
-      this.showMenu(program, besideButton());
+      this.showMenu(program, besideButton(), true);
     });
     return item;
   }
 
-  showMenu(program, position) {
+  showMenu(program, position, byKeyboard) {
     const el = this.menu.open(programMenu(program), {
       ...position,
       label: `${program.name} menu`,
       returnFocus: () => this.button(program.id), // the row may have been drawn again since
       onChoose: (item) => (item.id === "open" ? this.onOpen(program.id) : this.onMenuChoice(item)),
+      byKeyboard,
     });
     this.openMenu = { el, id: program.id };
   }

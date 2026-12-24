@@ -73,7 +73,7 @@ export class ContextMenu {
    * Returns the menu's element. `onChoose(item)` gets the chosen item; for a color, `value` is the color or null to
    * remove it. `returnFocus()` names the element that gets the keyboard back.
    */
-  open(groups, { x, y, label, onChoose, returnFocus }) {
+  open(groups, { x, y, label, onChoose, returnFocus, byKeyboard = false }) {
     this.close();
     const el = document.createElement("div");
     el.className = "card-menu";
@@ -115,7 +115,12 @@ export class ContextMenu {
         this.moveFocus(event);
       }
     });
-    el.querySelector("button")?.focus({ preventScroll: true });
+    if (byKeyboard) {
+      el.querySelector("button")?.focus({ preventScroll: true });
+    } else {
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
     return el;
   }
 
@@ -152,12 +157,18 @@ export class ContextMenu {
   moveFocus(event) {
     const buttons = [...this.el.querySelectorAll("button")];
     const at = buttons.indexOf(document.activeElement);
+    const count = buttons.length;
     const next = {
-      ArrowDown: at + 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowLeft: at - 1, Home: 0, End: buttons.length - 1,
+      ArrowDown: at < 0 ? 0 : at + 1,
+      ArrowRight: at < 0 ? 0 : at + 1,
+      ArrowUp: at < 0 ? count - 1 : at - 1,
+      ArrowLeft: at < 0 ? count - 1 : at - 1,
+      Home: 0,
+      End: count - 1,
     }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    buttons.at(next % buttons.length).focus();
+    buttons.at(next % count).focus();
   }
 
   close() {

@@ -341,7 +341,7 @@ export class CanvasController {
       this.dragState = null; // on a Mac, Ctrl and a click open the menu and also press the card
       this.panState = null;
       if (e.button !== 2 && !e.ctrlKey) this.openMenuBeside(e.target); // the menu key, wherever the pointer is
-      else this.onOpenMenu(e.target.closest(".uml-node")?.dataset.nodeId ?? null, { x: e.clientX, y: e.clientY });
+      else this.onOpenMenu(e.target.closest(".uml-node")?.dataset.nodeId ?? null, { x: e.clientX, y: e.clientY }, false);
     });
     this.viewport.addEventListener("keydown", (e) => {
       if (e.key !== "F10" || !e.shiftKey || !this.onOpenMenu || e.target.closest(OVERLAYS)) return;
@@ -420,7 +420,7 @@ export class CanvasController {
   openMenuBeside(target) {
     const el = target.closest(".uml-node");
     const rect = (el ?? this.viewport).getBoundingClientRect();
-    this.onOpenMenu(el?.dataset.nodeId ?? null, { x: rect.left + 24, y: rect.top + 24 });
+    this.onOpenMenu(el?.dataset.nodeId ?? null, { x: rect.left + 24, y: rect.top + 24 }, true);
   }
 
   clearGuides() {

@@ -1219,11 +1219,18 @@ impl ShellApp {
         }
         if let Some((id, pos)) = sidebar_action.program_menu {
             self.canvas.close_menu(false);
+            if !sidebar_action.program_menu_from_keyboard {
+                ui.ctx().memory_mut(|memory| {
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
+            }
             self.program_menu_generation = self.program_menu_generation.wrapping_add(1);
             self.program_menu = Some(ProgramMenu {
                 id,
                 pos,
-                needs_focus: true,
+                needs_focus: sidebar_action.program_menu_from_keyboard,
                 generation: self.program_menu_generation,
                 window_size: ui.ctx().content_rect().size(),
             });

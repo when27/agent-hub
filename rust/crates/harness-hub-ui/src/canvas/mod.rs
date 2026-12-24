@@ -764,9 +764,15 @@ impl Canvas {
                             })
                             .unwrap_or(pos);
                         let target = MenuTarget::Card(node.info.node.id.clone());
-                        self.open_menu(target, click_pos, focused_card.clone());
+                        self.open_menu(ui.ctx(), target, click_pos, focused_card.clone(), false);
                     } else if background_response.secondary_clicked() {
-                        self.open_menu(MenuTarget::Canvas, pos, focused_card.clone());
+                        self.open_menu(
+                            ui.ctx(),
+                            MenuTarget::Canvas,
+                            pos,
+                            focused_card.clone(),
+                            false,
+                        );
                     }
                 }
                 // The search box, the filter buttons and the panels beside the canvas keep their keys.
@@ -794,12 +800,14 @@ impl Canvas {
                                 })
                             })
                             .unwrap_or(view_rect.left_top() + egui::vec2(24.0, 24.0));
-                        self.open_menu(MenuTarget::Card(id.clone()), pos, Some(id));
+                        self.open_menu(ui.ctx(), MenuTarget::Card(id.clone()), pos, Some(id), true);
                     } else {
                         self.open_menu(
+                            ui.ctx(),
                             MenuTarget::Canvas,
                             view_rect.left_top() + egui::vec2(24.0, 24.0),
                             None,
+                            true,
                         );
                     }
                 }
@@ -1029,13 +1037,27 @@ impl Canvas {
         }
     }
 
-    fn open_menu(&mut self, target: MenuTarget, pos: egui::Pos2, return_focus: Option<String>) {
+    fn open_menu(
+        &mut self,
+        ctx: &egui::Context,
+        target: MenuTarget,
+        pos: egui::Pos2,
+        return_focus: Option<String>,
+        by_keyboard: bool,
+    ) {
+        if !by_keyboard {
+            ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        }
         self.menu_generation = self.menu_generation.wrapping_add(1);
         self.menu = Some(OpenMenu {
             target,
             pos,
             generation: self.menu_generation,
-            needs_focus: true,
+            needs_focus: by_keyboard,
             return_focus,
         });
     }

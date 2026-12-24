@@ -2218,6 +2218,10 @@ input:focus-visible,
   font-size: 12.5px;
 }
 
+.card-menu:focus {
+  outline: none;
+}
+
 .card-menu-group + .card-menu-group {
   margin-top: 4px;
   padding-top: 4px;

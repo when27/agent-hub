@@ -191,7 +191,7 @@ pub struct MenuPopup<'a> {
     pub width: f32,
     pub label: String,
     pub groups: &'a [Vec<MenuItem>],
-    /// Only in the first frame: the keyboard starts at the first item.
+    /// Only in the first frame: a menu opened by the keyboard focuses the first item.
     pub needs_focus: bool,
 }
 

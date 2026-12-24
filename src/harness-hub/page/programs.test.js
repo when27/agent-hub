@@ -536,6 +536,7 @@ describe("ContextMenu", () => {
       label: "Test menu",
       returnFocus: () => target,
       onChoose: (item) => chosen.push({ item, active: pageDocument.activeElement }),
+      byKeyboard: true,
       ...options,
     });
     return { el, target, chosen };
@@ -634,7 +635,7 @@ describe("ContextMenu", () => {
     const secondTarget = pageDocument.createElement("button");
     pageDocument.body.appendChild(secondTarget);
     const secondEl = menu.open([[{ id: "three", label: "Three" }]], {
-      x: 10, y: 10, label: "Second", onChoose() {}, returnFocus: () => secondTarget,
+      x: 10, y: 10, label: "Second", onChoose() {}, returnFocus: () => secondTarget, byKeyboard: true,
     });
     assert.equal(menu.el, secondEl);
     assert.equal(first.el.parent, null);
