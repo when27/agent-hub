@@ -7,22 +7,27 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { updateClients } from "./clients.js";
 import { findNpm } from "./platform.js";
 
 const NAME = "@anthropic-ai/claude-code";
 const npm = findNpm();
+let lastErrors = "";
 const run = (command, args, options) => new Promise((resolve) => {
-  execFile(command, args, { ...options, encoding: "utf8" }, (error, stdout, stderr) =>
-    resolve({ status: error ? error.code ?? 1 : 0, stdout, stderr }));
+  execFile(command, args, { ...options, encoding: "utf8" }, (error, stdout, stderr) => {
+    if (error && stderr) lastErrors = stderr;
+    resolve({ status: error ? error.code ?? 1 : 0, stdout, stderr });
+  });
 });
 
 test("real npm updates a command, runs its install script and repairs one that lacks it", { skip: !npm && "npm is not installed" }, async (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-npm-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  const isWindows = process.platform === "win32";
   const env = {
-    PATH: dirname(process.execPath), SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, HOME: home, USERPROFILE: home,
+    // Outside Windows, npm starts install scripts with `sh` from the PATH.
+    PATH: [dirname(process.execPath), ...(isWindows ? [] : ["/usr/bin", "/bin"])].join(delimiter), SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, HOME: home, USERPROFILE: home,
     TEMP: home, TMP: home, TMPDIR: home, npm_config_cache: join(home, "cache"), npm_config_userconfig: join(home, "npmrc"),
     npm_config_globalconfig: join(home, "global-npmrc"), npm_config_update_notifier: "false",
   };
@@ -59,7 +64,6 @@ test("real npm updates a command, runs its install script and repairs one that l
     };
   };
 
-  const isWindows = process.platform === "win32";
   const prefix = join(home, "prefix");
   const folder = join(prefix, ...(isWindows ? [] : ["lib"]), "node_modules", ...NAME.split("/"));
   const update = async () => (await updateClients(["claude"], {
@@ -72,7 +76,7 @@ test("real npm updates a command, runs its install script and repairs one that l
   const first = await run(process.execPath, [npm, "install", "--global", "--prefix", prefix, "--ignore-scripts", `${NAME}@1.0.0`], { env, cwd: home });
   assert.equal(first.status, 0, first.stderr);
   assert.equal(fs.existsSync(join(folder, "ready")), false, "the install script was skipped");
-  assert.equal((await update()).message, "Claude Code was updated to 1.0.0.", "repaired");
+  assert.equal((await update()).message, "Claude Code was updated to 1.0.0.", `repaired\n${lastErrors}`);
   assert.equal(fs.existsSync(join(folder, "ready")), true);
 
   assert.equal((await update()).message, "Claude Code is already up to date.");
