@@ -2,16 +2,23 @@
 
 What's new in each version of Agent Hub, newest first.
 
-## Unreleased
+## 0.10.0 (2026-12-23)
 
-This version is about seeing what is going on, and about not having to look after things yourself. Harness Hub shows which
-program each chat belongs to and keeps your agents' programs up to date, and your agents stick to the preset you picked.
+This version is about seeing what is going on, and about not having to look after things yourself. The canvas in Harness Hub
+now shows only your work, with chats you can tell apart. The hub keeps your agents' programs up to date, and your agents
+stick to the preset you picked.
 
 ### New
 
-- Harness Hub now connects the cards that belong together. A dotted line runs from each AI program at the bottom to the
-  chats and helpers it runs, the chat's card shows the program's number (`PID`), and the program's card names its chats.
-  Click a card to see what it belongs to and jump there. See [Harness Hub](docs/agents.md#harness-hub).
+- Right-click a card in Harness Hub to pin it, highlight it in a colour, update its app, copy its details or close it.
+  A pinned card stays where you put it, even when you arrange or clear. Closing only takes the card away: your chats,
+  helpers and programs keep running. See [the right-click menu](docs/agents.md#the-right-click-menu).
+- Your agents now learn what the hub is for, not just which tools it has: when a search tool beats reading whole files, and
+  when a reader, a worker or an auditor pays off. While you have a preset selected, Claude Code and Codex remind an agent
+  that searched and read six times in a row without the hub.
+- The [README](README.md) now starts with a picture, so you can see at a glance what the hub does.
+- The cards of your chats and running helpers now say which program runs them, such as `Claude Code · 5204`, and whether
+  that app holds more of your chats. See [What the cards tell you](docs/agents.md#what-the-cards-tell-you).
 - Your agent apps stay up to date by themselves. When Harness Hub opens, it updates the command-line programs of the agents
   you connected. One that you're using gets its turn when you close it. **Settings** shows what the last check did. See
   [Update the agent apps by themselves](docs/update-manager.md#update-the-agent-apps-by-themselves).
@@ -28,11 +35,20 @@ program each chat belongs to and keeps your agents' programs up to date, and you
 
 ### Changed
 
+- AI programs no longer have cards of their own on the canvas. With a few apps open, they took more room than your chats. A
+  program is now named on the cards it runs, and the rest, such as Cursor or Ollama, are a short list in the sidebar:
+  [Other AI programs](docs/agents.md#other-ai-programs). The tabs above the canvas, the **Processes** filter and **Show on
+  canvas** are gone, because there is nothing left for them to do.
+- A chat's card is named after your last prompt instead of "The Architect", so you can tell your chats apart.
+- Cards are smaller. Model, effort and access share one line, and a helper names its folder only when it differs from the
+  chat's. More cards fit in the window at a readable size.
 - Updating the agent apps by themselves used to be off until you turned it on, and ran once a day. It's now on until you
   turn it off, and runs each time Harness Hub opens, at most once an hour.
+- Agents used to get two answers to "which helper should I ask?": the preset you picked and a general table. Under Low and
+  Medium they now only see the preset, and it says more clearly when to split work and when to ask the reader.
+- `agent-hub clients update claude --due` updates that app now, or as soon as you close it.
 - A quiet chat no longer says "Process closed" while its app is still open. It now says "Chat closed · app still open",
-  or "Chat closed" when the app is gone too. The app's own card says that its chats are closed, instead of claiming that
-  it never saw a prompt.
+  or "Chat closed" when the app is gone too.
 - The presets say "Opus" instead of "Opus 5.5", because they use whatever Opus your Claude Code has.
 - The guides, the README and this change log are rewritten in plainer words. The facts are the same.
 - The call log also notes the role, preset and chat of a call, and how many changed files a reviewer was given.
@@ -55,9 +71,11 @@ program each chat belongs to and keeps your agents' programs up to date, and you
 
 - Update with the manager, or run `npm run setup:skills` in a checkout, so that the hooks are registered again. Then
   restart your apps and the Harness Hub window.
+- In Codex, open `/hooks` once more and trust the SessionStart, UserPromptSubmit, PostToolUse and Stop hooks. Codex skips a
+  new or changed hook until you do.
 - Don't want automatic updates of your agent apps? Clear **Update the agent apps when Harness Hub opens** in the manager, or
   run `agent-hub autoupdate off`. If you had turned them off before, they stay off.
-- Codex asks you to trust the changed Stop hook: open `/hooks`. Until you do, the review check stays off there.
+- Codex asks you to trust the changed hooks: open `/hooks`. Until you do, the review check and the reminder stay off there.
 
 ## 0.9.1 (2026-12-22)
 
