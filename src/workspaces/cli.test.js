@@ -356,6 +356,117 @@ test("list and show report broken files and stale settings", async () => {
   assert.equal(result.code, 1);
 });
 
+test("prepareCommand and testCommand are saved exactly as they are typed or piped, and show lists them", async () => {
+  const state = stateDir();
+  assert.equal((await runCli(["add", "w", tempDir()], { stateDir: state })).code, 0);
+
+  let result = await runCli(["set", "w", "testCommand", "npm test"], { stateDir: state, isInteractive: true });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /^Set testCommand on workspace "w"\./m);
+  assert.match(result.stdout, /The hub runs this command in copies of the project when several workers build parts of it \(the worker chain\), with your account's permissions, on code that helpers wrote, and without asking each time\./);
+  assert.equal(readWorkspaces(state).workspaces.w.settings.testCommand, "npm test");
+
+  for (const [typed, isNoted] of [['"./my tests/run.sh"', true], ['"C:\\tools\\run me.cmd"', true], ['"./my tests/run.sh" "a b"', false], ["npm ci", false]]) {
+    result = await runCli(["set", "w", "prepareCommand", typed], { stateDir: state, isInteractive: true });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(readWorkspaces(state).workspaces.w.settings.prepareCommand, typed);
+    assert.equal(/looks for one program/.test(result.stdout), isNoted, typed);
+  }
+
+  result = await runCli(["set", "w", "testCommand", "-"], {
+    stateDir: state, isInteractive: true, stdin: Readable.from(["npm run build"]),
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readWorkspaces(state).workspaces.w.settings.testCommand, "npm run build");
+
+  result = await runCli(["set", "w", "prepareCommand", "-"], {
+    stateDir: state, isInteractive: true, stdin: Readable.from(["npm run prep\n"]),
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readWorkspaces(state).workspaces.w.settings.prepareCommand, "npm run prep");
+
+  result = await runCli(["show", "w"], { stateDir: state });
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /^  prepareCommand: "npm run prep"$/m);
+  assert.match(result.stdout, /^  testCommand: "npm run build"$/m);
+  assert.doesNotMatch(result.stdout, /(prepareCommand|testCommand): .*\(hub:/);
+
+  result = await runCli(["unset", "w", "testCommand"], { stateDir: state, isInteractive: true });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(Object.hasOwn(readWorkspaces(state).workspaces.w.settings, "testCommand"), false);
+  assert.equal(readWorkspaces(state).workspaces.w.settings.prepareCommand, "npm run prep");
+});
+
+test("a workspace with commands is replaced or removed only by a person at the terminal", async () => {
+  const state = stateDir(), folder = tempDir();
+  const run = (args, isInteractive) => runCli(args, { stateDir: state, isInteractive });
+  assert.equal((await run(["add", "w", folder], false)).code, 0);
+  assert.equal((await run(["add", "w", folder], false)).code, 0, "without commands nothing is lost");
+  assert.equal((await run(["set", "w", "testCommand", "npm test"], true)).code, 0);
+  for (const args of [["add", "w", folder], ["remove", "w"]]) {
+    const refused = await run(args, false);
+    assert.equal(refused.code, 1, args[0]);
+    assert.match(refused.stderr, new RegExp(`own terminal: agent-hub workspaces ${args[0]} w`));
+    assert.equal(readWorkspaces(state).workspaces.w.settings.testCommand, "npm test");
+  }
+  assert.equal((await run(["remove", "w"], true)).code, 0);
+  assert.deepEqual(readWorkspaces(state).workspaces, {});
+});
+
+test("command values are validated with exact limits", async () => {
+  const state = stateDir();
+  assert.equal((await runCli(["add", "w", tempDir()], { stateDir: state })).code, 0);
+  const before = readFileSync(workspacesPath(state), "utf8");
+  for (const [key, value] of [
+    ["testCommand", "x".repeat(501)],
+    ["testCommand", "   "],
+    ["testCommand", "two\nlines"],
+    ["prepareCommand", ""],
+  ]) {
+    const result = await runCli(["set", "w", key, value], { stateDir: state, isInteractive: true });
+    assert.equal(result.code, 1, `${key} ${JSON.stringify(value)}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(key));
+  }
+  assert.equal(readFileSync(workspacesPath(state), "utf8"), before);
+  const ok = await runCli(["set", "w", "testCommand", "x".repeat(500)], { stateDir: state, isInteractive: true });
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(readWorkspaces(state).workspaces.w.settings.testCommand, "x".repeat(500));
+});
+
+test("command keys need a person at the terminal and dotted keys remain errors", async () => {
+  const state = stateDir();
+  assert.equal((await runCli(["add", "w", tempDir()], { stateDir: state })).code, 0);
+  const before = readFileSync(workspacesPath(state), "utf8");
+
+  for (const [args, pattern] of [
+    [["set", "w", "testCommand", "npm test"], /agent-hub workspaces set w testCommand "npm test"/],
+    [["set", "w", "prepareCommand", "npm ci"], /agent-hub workspaces set w prepareCommand "npm ci"/],
+    [["unset", "w", "testCommand"], /agent-hub workspaces unset w testCommand/],
+    [["unset", "w", "prepareCommand"], /agent-hub workspaces unset w prepareCommand/],
+  ]) {
+    const result = await runCli(args, { stateDir: state, isInteractive: false });
+    assert.equal(result.code, 1, `${args.join(" ")}: ${result.stderr}`);
+    assert.match(result.stderr, /own terminal/);
+    assert.match(result.stderr, pattern);
+    assert.equal(readFileSync(workspacesPath(state), "utf8"), before);
+  }
+
+  for (const [args, expected] of [
+    [["set", "w", "testCommand.x", '"npm test"'], 1],
+    [["set", "w", "prepareCommand.x", "npm test"], 2],
+    [["unset", "w", "testCommand.x"], 1],
+  ]) {
+    for (const isInteractive of [true, false]) {
+      const result = await runCli(args, { stateDir: state, isInteractive });
+      assert.equal(result.code, expected, `${args.join(" ")} (${isInteractive}): ${result.stderr}`);
+      assert.equal(readFileSync(workspacesPath(state), "utf8"), before);
+    }
+  }
+
+  const other = await runCli(["set", "w", "helperTools", '["find_files"]'], { stateDir: state, isInteractive: false });
+  assert.equal(other.code, 0, other.stderr);
+});
+
 test("settings changed at the same time are all kept", async () => {
   const state = stateDir();
   assert.equal((await runCli(["add", "game", tempDir()], { stateDir: state })).code, 0);

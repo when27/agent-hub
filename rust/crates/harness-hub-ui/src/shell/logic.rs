@@ -651,6 +651,7 @@ pub fn call_role(call: &crate::state::Call) -> &'static str {
         Some(Role::Implementor) => "implementor",
         Some(Role::Auditor) => "auditor",
         Some(Role::TestWriter) => "test-writer",
+        Some(Role::Merger) => "merger",
         Some(Role::Debloater) => "debloater",
         None if call.info.read_only == Some(false) => "implementor",
         None => "reader",

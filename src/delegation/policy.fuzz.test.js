@@ -16,6 +16,15 @@ const RANK = Object.freeze({ allow: 0, confirm: 1, deny: 2 });
 const REASON_CODE = Object.freeze({ allow: "policy_allow", confirm: "approval_required", deny: "policy_denied" });
 
 function expectedEditDecision(edit, role) {
+  // A merger has to keep the rules for workers as well as its own.
+  if (role === "merger") {
+    const [own, worker] = [expectedRoleDecision(edit, "merger"), expectedRoleDecision(edit, "implementor")];
+    return RANK[own] > RANK[worker] ? own : worker;
+  }
+  return expectedRoleDecision(edit, role);
+}
+
+function expectedRoleDecision(edit, role) {
   const defaultDecision = edit?.default ?? "allow";
   const roleDecision = edit !== undefined && ROLES.includes(role) && edit.roles && typeof edit.roles === "object"
     && !Array.isArray(edit.roles) && Object.hasOwn(edit.roles, role) && edit.roles[role] !== undefined

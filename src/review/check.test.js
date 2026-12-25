@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -7,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { saveSettings } from "../harness-hub/settings.js";
 import { reviewAtStop } from "./check.js";
+import { rememberLanding } from "./landed.js";
 import { readWork, startWork } from "./work.js";
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hub-check-")));
@@ -133,6 +135,20 @@ test("the agent is asked once per prompt, with both calls, and again after a new
   assert.deepEqual((await again.stop()).review, MISSING);
 });
 
+test("a review of a worker's copy is no review of the project, and work in a copy counts for the project", async () => {
+  const state = setup();
+  both(state, { cwd: state.project, project: state.project });
+  assert.deepEqual((await state.stop()).review, MISSING);
+
+  // The chat runs elsewhere, and its workers only ever saw copies, which are gone by now.
+  const away = setup();
+  both(away, { cwd: path.join(away.base, "a copy that is gone"), project: away.project });
+  startWork(away.stateDir, { ...chat, folders: [away.base] }, away.since);
+  const answer = await reviewAtStop(chat, { stateDir: away.stateDir, folders: [away.base] });
+  assert.deepEqual(answer.review, MISSING);
+  assert.ok(answer.reason.includes(`${away.project} (30 lines`));
+});
+
 test("a continuation is never asked", async () => {
   const state = setup();
   assert.deepEqual(await state.stop({ isContinuation: true }), { review: { audit: "skipped", debloat: "skipped" } });
@@ -146,6 +162,19 @@ test("both logged reviews settle the work", async () => {
   const noId = setup();
   both(noId, { chat: undefined, changedFiles: null });
   assert.deepEqual(await noId.stop(), { review: DONE }, "a call without a chat id or a diff still counts");
+});
+
+test("what a run of parts landed was reviewed there, until somebody changes it again", async () => {
+  const text = lines(30);
+  const hash = createHash("sha1").update(`blob ${text.length}\0${text}`).digest("hex");
+  for (const later of [undefined, lines(31)]) {
+    const state = setup();
+    const project = fs.realpathSync.native(state.project);
+    const from = execFileSync("git", ["rev-parse", "HEAD"], { cwd: project, encoding: "utf8" }).trim();
+    rememberLanding(state.stateDir, project, [{ path: "a.js", hash }], { commit: from, changed: {} });
+    if (later) write(state.project, "a.js", later);
+    assert.equal(Boolean((await state.stop())?.reason), Boolean(later));
+  }
 });
 
 test("calls that did not review this work do not count", async () => {

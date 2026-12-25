@@ -313,7 +313,8 @@ function withExclusiveLock(dir, lockPath, fn) {
   }
 }
 
-function validateUsageMetadata(usageMetadata) {
+/** { inputTokens, outputTokens } as BigInt, or null when the numbers are missing or contradict each other. */
+export function validateUsageMetadata(usageMetadata) {
   if (usageMetadata === null || typeof usageMetadata !== 'object' || Array.isArray(usageMetadata)) {
     return null;
   }

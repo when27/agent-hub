@@ -53,7 +53,8 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
   as a tree, with what each one is doing and what it answered. The cards name the program that runs each one, and
   the sidebar lists the other AI programs on your computer.
 - Its native window also has a **Terminal** page, so you can keep your shell next to your agents.
-- `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing.
+- `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing
+  and how many tokens they used.
 - Your agents' command-line programs [stay up to date](docs/update-manager.md#update-the-agent-apps-by-themselves). The hub
   looks for new versions when Harness Hub opens and leaves the ones you're using alone. You can turn that off.
 
@@ -147,7 +148,7 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub ask codex "Review src/locks.js" --read-only` | Ask one agent; uses your quota (`--dry-run [--json]` previews without running) |
 | `agent-hub panel "Is this retry logic safe?"` | Ask several agents; uses quota for each one |
 | `agent-hub presets export\|validate FILE\|import FILE --dry-run\|--apply` | Save your preset as a file, check one, see what it would change, or load it |
-| `agent-hub stats [--since 7d] [--json]` | What your helpers have been doing, from this hub's own call log |
+| `agent-hub stats [--since 7d] [--json]` | What your helpers have been doing and the tokens they used, from this hub's own call log |
 | `agent-hub status [--json]` | What is running right now: the hub, your agents, the windows and the helpers at work |
 | `agent-hub gui status [--json]` | Whether the manager is open |
 | `agent-hub serve` | Offer your agents to other programs on this computer, and run the work queue and triggers |

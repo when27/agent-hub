@@ -1,0 +1,271 @@
+diff --git a/src/metrics/report.js b/src/metrics/report.js
+index a557010..2a539f4 100644
+--- a/src/metrics/report.js
++++ b/src/metrics/report.js
+@@ -118,9 +118,8 @@ function validToolCounts(value) {
+ function addEntry(accumulator, entry, outcome, counts) {
+   accumulator.calls += 1;
+   accumulator[outcome] += 1;
+-  if (typeof entry.ms === "number" && Number.isFinite(entry.ms) && entry.ms >= 0) {
+-    accumulator.totalDurationMs += entry.ms;
+-  }
++  const duration = usableDuration(entry);
++  if (duration !== undefined) accumulator.totalDurationMs += duration;
+   if (typeof entry.outputChars === "number" && Number.isFinite(entry.outputChars) && entry.outputChars >= 0) {
+     accumulator.outputChars += entry.outputChars;
+   }
+@@ -135,6 +134,34 @@ function addEntry(accumulator, entry, outcome, counts) {
+   }
+ }
+ 
++function usableDuration(entry) {
++  return typeof entry.ms === "number" && Number.isFinite(entry.ms) && entry.ms >= 0 ? entry.ms : undefined;
++}
++
++function summarizeDurations(samples) {
++  const count = samples.length;
++  if (count === 0) return { count: 0, medianMs: null, p95Ms: null };
++  const sorted = samples.slice().sort((left, right) => left - right);
++  const middle = Math.floor(count / 2);
++  const medianMs = count % 2 === 1
++    ? sorted[middle]
++    : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
++  const rank = Math.ceil((count * 95) / 100);
++  return { count, medianMs, p95Ms: sorted[Math.max(0, rank - 1)] };
++}
++
++function localDay(ms) {
++  const date = new Date(ms);
++  const two = (value) => String(value).padStart(2, "0");
++  return `${String(date.getFullYear()).padStart(4, "0")}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
++}
++
++function summarizeByDay(days) {
++  return [...days.values()]
++    .sort((left, right) => (left.day < right.day ? -1 : left.day > right.day ? 1 : 0))
++    .slice(-31);
++}
++
+ function finishAccumulator(accumulator) {
+   return {
+     calls: accumulator.calls,
+@@ -260,6 +287,8 @@ export function readCallMetrics(options = {}) {
+   const tail = readLogTail(logPath, maxBytes);
+   const total = createAccumulator();
+   const agents = new Map();
++  const durationSamples = [];
++  const days = new Map();
+ 
+   const accumulatorFor = (name) => {
+     let accumulator = agents.get(name);
+@@ -294,6 +323,17 @@ export function readCallMetrics(options = {}) {
+     const counts = validToolCounts(entry.toolCounts);
+     addEntry(total, entry, outcome, counts);
+     addEntry(accumulatorFor(agent), entry, outcome, counts);
++    const duration = usableDuration(entry);
++    if (duration !== undefined) durationSamples.push(duration);
++    const day = localDay(at);
++    let bucket = days.get(day);
++    if (!bucket) {
++      bucket = { day, calls: 0, notCompleted: 0, totalDurationMs: 0 };
++      days.set(day, bucket);
++    }
++    bucket.calls += 1;
++    if (outcome !== "completed") bucket.notCompleted += 1;
++    if (duration !== undefined) bucket.totalDurationMs += duration;
+   });
+ 
+   const base = finishAccumulator(total);
+@@ -310,7 +350,9 @@ export function readCallMetrics(options = {}) {
+     v: REPORT_VERSION,
+     range,
+     cutoff,
++    durations: summarizeDurations(durationSamples),
+     ...base,
++    byDay: summarizeByDay(days),
+     coverage: {
+       ...base.coverage,
+       logTruncated: tail.truncated,
+@@ -334,6 +376,30 @@ function coverageText(coverage, calls) {
+   return `${withCounts} of ${calls} calls have tool counts; 0 missing (complete for the included calls)`;
+ }
+ 
++function formatDurations(durations) {
++  if (!durations || typeof durations !== "object" || Array.isArray(durations)) return undefined;
++  const count = number(durations.count);
++  const median = typeof durations.medianMs === "number" && Number.isFinite(durations.medianMs)
++    ? `${durations.medianMs} ms` : "none";
++  const p95 = typeof durations.p95Ms === "number" && Number.isFinite(durations.p95Ms)
++    ? `${durations.p95Ms} ms` : "none";
++  return `Durations: ${count} calls with ms | median ${median} | p95 (95th percentile) ${p95}`;
++}
++
++function formatByDay(byDay) {
++  if (!Array.isArray(byDay)) return [];
++  if (byDay.length === 0) return ["By day: none"];
++  const lines = ["By day:"];
++  for (const entry of byDay) {
++    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
++    const day = typeof entry.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.day) ? entry.day : "(invalid)";
++    lines.push(
++      `  ${day}: calls ${number(entry.calls)} | notCompleted ${number(entry.notCompleted)} | ${number(entry.totalDurationMs)} ms`,
++    );
++  }
++  return lines;
++}
++
+ /** Render a deterministic, human-readable report from a readCallMetrics summary. */
+ export function formatStatsReport(summary) {
+   if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
+@@ -360,13 +426,19 @@ export function formatStatsReport(summary) {
+     `Tools (observed): hub ${number(tools.hub)} | other ${number(tools.other)} | unknown ${number(tools.unknown)}`,
+     `Calls: ${calls} total | completed ${number(summary.completed)} | failed ${number(summary.failed)} | timedOut ${number(summary.timedOut)} | cancelled ${number(summary.cancelled)} | refused ${number(summary.refused)}`,
+     `Duration: ${number(summary.totalDurationMs)} ms total | ${number(summary.averageDurationMs)} ms average`,
++  );
++  const durationsLine = formatDurations(summary.durations);
++  if (durationsLine) lines.push(durationsLine);
++  lines.push(
+     `Output: ${number(summary.outputChars)} chars | worker reuse: ${number(summary.workerReused)}`,
+   );
++  const dayLines = formatByDay(summary.byDay);
+   const entries = Object.entries(
+     summary.byAgent && typeof summary.byAgent === "object" && !Array.isArray(summary.byAgent) ? summary.byAgent : {},
+   ).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+   if (!entries.length) {
+     lines.push("By agent: none");
++    lines.push(...dayLines);
+     return lines.join("\n");
+   }
+   lines.push("By agent:");
+@@ -388,5 +460,6 @@ export function formatStatsReport(summary) {
+       `tool coverage ${coverageText(agentCoverage, agentCalls)}.`,
+     );
+   }
++  lines.push(...dayLines);
+   return lines.join("\n");
+ }
+diff --git a/src/metrics/report.test.js b/src/metrics/report.test.js
+index 802593e..a52255e 100644
+--- a/src/metrics/report.test.js
++++ b/src/metrics/report.test.js
+@@ -18,6 +18,15 @@ const iso = (offsetMs) => new Date(NOW - offsetMs).toISOString();
+ const HOUR = 60 * 60 * 1000;
+ const DAY = 24 * HOUR;
+ 
++function withTimeZone(t, zone) {
++  const previous = process.env.TZ;
++  process.env.TZ = zone;
++  t.after(() => {
++    if (previous === undefined) delete process.env.TZ;
++    else process.env.TZ = previous;
++  });
++}
++
+ function makeState(t, lines = []) {
+   const dir = mkdtempSync(join(tmpdir(), "agent-hub-metrics-"));
+   t.after(() => rmSync(dir, { recursive: true, force: true }));
+@@ -449,3 +458,104 @@ test("invalid logged agent names use a fixed safe bucket and signal-terminated c
+   assert.equal(text.includes("example.invalid"), false);
+   assert.match(text, /\(invalid\): calls 1/);
+ });
++
++test("durations use usable ms and byDay groups calls by local day, oldest first", (t) => {
++  withTimeZone(t, "UTC");
++  const { dir } = makeState(t, aggregateRecords());
++  const summary = readCallMetrics({ stateDir: dir, since: "24h", now: NOW });
++  assert.deepEqual(summary.durations, { count: 6, medianMs: 400, p95Ms: 2000 });
++  assert.deepEqual(summary.byDay, [
++    { day: "2026-12-21", calls: 6, notCompleted: 5, totalDurationMs: 3900 },
++  ]);
++  const all = readCallMetrics({ stateDir: dir, since: "all", now: NOW });
++  assert.deepEqual(all.durations, { count: 7, medianMs: 500, p95Ms: 9999 });
++  assert.deepEqual(all.byDay, [
++    { day: "2026-12-18", calls: 1, notCompleted: 0, totalDurationMs: 9999 },
++    { day: "2026-12-21", calls: 6, notCompleted: 5, totalDurationMs: 3900 },
++  ]);
++});
++
++test("durations ignore unusable ms, round the even median and use nearest-rank p95", (t) => {
++  withTimeZone(t, "UTC");
++  const at = (offsetMs) => new Date(NOW - offsetMs).toISOString();
++  const { dir } = makeState(t, [
++    { at: at(1000), agent: "a", ms: 1, exitCode: 0 },
++    { at: at(2000), agent: "a", ms: 2, exitCode: 0 },
++    { at: at(3000), agent: "a", ms: null, exitCode: 0 },
++    { at: at(4000), agent: "a", ms: -1, exitCode: 0 },
++    { at: at(5000), agent: "a", ms: "10", exitCode: 0 },
++    { at: at(6000), agent: "a", ms: 100, failed: true },
++  ]);
++  const summary = readCallMetrics({ stateDir: dir, since: "all", now: NOW });
++  assert.deepEqual(summary.durations, { count: 3, medianMs: 2, p95Ms: 100 });
++  assert.equal(summary.totalDurationMs, 103);
++  assert.deepEqual(summary.byDay, [
++    { day: "2026-12-21", calls: 6, notCompleted: 1, totalDurationMs: 103 },
++  ]);
++  const even = makeState(t, [
++    { at: at(1000), agent: "a", ms: 1, exitCode: 0 },
++    { at: at(2000), agent: "a", ms: 2, exitCode: 0 },
++  ]);
++  const evenSummary = readCallMetrics({ stateDir: even.dir, now: NOW });
++  assert.deepEqual(evenSummary.durations, { count: 2, medianMs: 2, p95Ms: 2 });
++  const zero = makeState(t, [{ at: at(1000), agent: "a", ms: 0, exitCode: 0 }]);
++  assert.deepEqual(readCallMetrics({ stateDir: zero.dir, now: NOW }).durations, { count: 1, medianMs: 0, p95Ms: 0 });
++});
++
++test("byDay keeps only the 31 newest days", (t) => {
++  withTimeZone(t, "UTC");
++  const lines = [];
++  for (let day = 1; day <= 35; day += 1) {
++    lines.push({ at: new Date(Date.UTC(2026, 0, day, 12)).toISOString(), agent: "a", ms: day, exitCode: 0 });
++  }
++  const { dir } = makeState(t, lines);
++  const summary = readCallMetrics({ stateDir: dir, now: Date.UTC(2026, 2, 1), since: "all" });
++  assert.equal(summary.byDay.length, 31);
++  assert.equal(summary.byDay[0].day, "2026-01-05");
++  assert.equal(summary.byDay[30].day, "2026-02-04");
++  assert.equal(summary.byDay[0].totalDurationMs, 5);
++});
++
++test("byDay uses the local calendar day, not the UTC day", (t) => {
++  withTimeZone(t, "America/New_York");
++  const local = makeState(t, [
++    { at: "2026-12-21T02:00:00.000Z", agent: "a", ms: 1, exitCode: 0 },
++    { at: "2026-12-21T06:00:00.000Z", agent: "a", ms: 2, exitCode: 0 },
++  ]);
++  const localSummary = readCallMetrics({ stateDir: local.dir, since: "all", now: NOW });
++  assert.deepEqual(localSummary.byDay, [
++    { day: "2026-12-20", calls: 1, notCompleted: 0, totalDurationMs: 1 },
++    { day: "2026-12-21", calls: 1, notCompleted: 0, totalDurationMs: 2 },
++  ]);
++});
++
++test("formatStatsReport shows durations and days, and still prints summaries without them", (t) => {
++  withTimeZone(t, "UTC");
++  const { dir } = makeState(t, aggregateRecords());
++  const summary = readCallMetrics({ stateDir: dir, since: "24h", now: NOW });
++  const text = formatStatsReport(summary);
++  assert.ok(text.includes("Durations: 6 calls with ms | median 400 ms | p95 (95th percentile) 2000 ms"));
++  assert.ok(text.includes("Duration: 3900 ms total | 650 ms average"));
++  assert.ok(text.includes("By day:"));
++  assert.ok(text.includes("  2026-12-21: calls 6 | notCompleted 5 | 3900 ms"));
++  assert.ok(text.includes("By agent:"));
++
++  const old = { ...summary };
++  delete old.durations;
++  delete old.byDay;
++  const oldText = formatStatsReport(old);
++  assert.ok(oldText.includes("Agent Hub observed statistics (range: 24h)"));
++  assert.ok(oldText.includes("By agent:"));
++  assert.equal(oldText.includes("Durations:"), false);
++  assert.equal(oldText.includes("By day:"), false);
++  assert.equal(oldText.includes("undefined"), false);
++
++  const emptyDir = mkdtempSync(join(tmpdir(), "agent-hub-metrics-"));
++  t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
++  const empty = readCallMetrics({ stateDir: emptyDir, since: "1h", now: NOW });
++  assert.deepEqual(empty.durations, { count: 0, medianMs: null, p95Ms: null });
++  assert.deepEqual(empty.byDay, []);
++  const emptyText = formatStatsReport(empty);
++  assert.ok(emptyText.includes("Durations: 0 calls with ms | median none | p95 (95th percentile) none"));
++  assert.ok(emptyText.includes("By day: none"));
++});

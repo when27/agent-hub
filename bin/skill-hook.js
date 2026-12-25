@@ -106,15 +106,18 @@ async function promptSubmit(event) {
   try {
     const depth = Number.parseInt(process.env.AGENT_HUB_DEPTH || "0", 10) || 0;
     if (depth === 0 && process.env.AGENT_HUB_MODE !== "skills-only") {
-      const [stateDir, { readSettings }, { formatPresetGuide, presetOverridesFromSettings }, { harnessOf, isSubagent }] = await Promise.all([
+      const [stateDir, { readSettings }, { formatPresetGuide, presetOverridesFromSettings }, { harnessOf, isSubagent }, { hasWorkerChain }] = await Promise.all([
         hubStateDir(),
         import("../src/harness-hub/settings.js"),
         import("../src/pipeline/presets.js"),
         import("../src/harness-report.js"),
+        import("../src/config.js"),
       ]);
       const saved = readSettings(stateDir);
       if (saved.preset && !isSubagent(event)) {
-        const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), { caller: harnessOf(event, process.env) });
+        const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), {
+          caller: harnessOf(event, process.env), hasChain: hasWorkerChain(),
+        });
         if (guide) {
           output = JSON.stringify({
             hookSpecificOutput: {

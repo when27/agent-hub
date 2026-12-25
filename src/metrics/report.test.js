@@ -80,9 +80,9 @@ function aggregateRecords() {
   return [
     { id: "1", at: iso(30 * 60 * 1000), caller: "claude", agent: "claude", depth: 0, cwd: "C:\\secret\\cwd", prompt: "TOP SECRET PROMPT", readOnly: true, ms: 1000, exitCode: 0, timedOut: false, outputChars: 100 },
     { id: "2", at: iso(45 * 60 * 1000), agent: "claude", ms: 500, exitCode: null, timedOut: true, outputChars: 20, prompt: "SECOND SECRET" },
-    { id: "3", at: iso(30 * 60 * 1000), agent: "codex", ms: 2000, exitCode: null, failed: true, error: "SECRET ERROR TEXT", worker: 1234, reused: true, outputChars: 300, toolCounts: { v: 1, hub: 1, other: 2, unknown: 1 }, prompt: "THIRD SECRET" },
+    { id: "3", at: iso(30 * 60 * 1000), agent: "codex", ms: 2000, exitCode: null, failed: true, error: "SECRET ERROR TEXT", worker: 1234, reused: true, outputChars: 300, toolCounts: { v: 1, hub: 1, other: 2, unknown: 1 }, tokens: { v: 1, newInput: 1200, cached: 50, generated: 7 }, prompt: "THIRD SECRET" },
     { id: "4", at: iso(10 * 60 * 1000), agent: "claude", ms: 100, exitCode: null, cancelled: true, failed: true, timedOut: true, outputChars: 0, toolCounts: { v: 1, hub: 1, other: 1, unknown: 0 } },
-    { id: "5", at: iso(5 * 60 * 1000), agent: "codex", ms: 300, exitCode: 1, timedOut: false, outputChars: 10, toolCounts: { v: 1, hub: 2, other: 0, unknown: 0 }, error: "EXIT SECRET" },
+    { id: "5", at: iso(5 * 60 * 1000), agent: "codex", ms: 300, exitCode: 1, timedOut: false, outputChars: 10, toolCounts: { v: 1, hub: 2, other: 0, unknown: 0 }, tokens: { v: 1, newInput: 34, cached: 2, generated: 1 }, error: "EXIT SECRET" },
     { id: "6", at: iso(1 * 60 * 1000), agent: "claude", ms: 0, exitCode: null, refused: "SECRET REFUSAL", outputChars: 0, prompt: "SIXTH SECRET" },
     { id: "old", at: iso(3 * DAY), agent: "claude", ms: 9999, exitCode: 0, outputChars: 999, prompt: "OLD SECRET", toolCounts: { v: 1, hub: 9, other: 9, unknown: 9 } },
   ];
@@ -128,7 +128,9 @@ test("aggregates legacy and new records with since filtering, outcomes, per-agen
     outputChars: 120,
     workerReused: 0,
     toolCounts: { hub: 1, other: 1, unknown: 0 },
-    coverage: { callsWithToolCounts: 1, callsWithoutToolCounts: 3, complete: false },
+    tokens: { newInput: 0, cached: 0, generated: 0 },
+    // The refused call never ran, so its tokens are not missing.
+    coverage: { callsWithToolCounts: 1, callsWithoutToolCounts: 3, complete: false, callsWithTokens: 0, callsWithoutTokens: 3 },
   });
   const codex = summary.byAgent.codex;
   assert.deepEqual(codex, {
@@ -143,7 +145,8 @@ test("aggregates legacy and new records with since filtering, outcomes, per-agen
     outputChars: 310,
     workerReused: 1,
     toolCounts: { hub: 3, other: 2, unknown: 1 },
-    coverage: { callsWithToolCounts: 2, callsWithoutToolCounts: 0, complete: true },
+    tokens: { newInput: 1234, cached: 52, generated: 8 },
+    coverage: { callsWithToolCounts: 2, callsWithoutToolCounts: 0, complete: true, callsWithTokens: 2, callsWithoutTokens: 0 },
   });
 
   const all = readCallMetrics({ stateDir: dir, since: "all", now: NOW });
@@ -426,10 +429,32 @@ test("tool counter snapshots merge into versioned log records and round-trip thr
     callsWithToolCounts: 1,
     callsWithoutToolCounts: 0,
     complete: true,
+    callsWithTokens: 0,
+    callsWithoutTokens: 1,
     logTruncated: false,
     note: COVERAGE_NOTE,
   });
   assert.deepEqual(summary.byAgent.claude.toolCounts, { hub: 1, other: 1, unknown: 1 });
+});
+
+test("the report adds up tokens, says how many calls reported them and ignores malformed ones", (t) => {
+  const call = (agent, tokens, more) => ({ at: iso(1000), agent, ms: 1, exitCode: 0, ...(tokens ? { tokens } : {}), ...more });
+  const { dir } = makeState(t, [
+    call("codex", { v: 1, newInput: 1_200_000, cached: 34_000_000, generated: 56_000 }),
+    call("codex", { v: 1, newInput: 34_567, cached: 1, generated: 2 }, { timedOut: true }),
+    call("codex", { v: 2, newInput: 9, cached: 9, generated: 9 }),
+    call("codex", { v: 1, newInput: 9, cached: -1, generated: 9 }),
+    call("codex", { v: 1, newInput: 9, generated: 9 }),
+    call("deepseek"),
+    call("deepseek", undefined, { refused: "busy" }),
+  ]);
+  const summary = readCallMetrics({ stateDir: dir, since: "24h", now: NOW });
+  assert.deepEqual(summary.tokens, { newInput: 1_234_567, cached: 34_000_001, generated: 56_002 });
+  assert.deepEqual([summary.coverage.callsWithTokens, summary.coverage.callsWithoutTokens], [2, 4]);
+  const text = formatStatsReport(summary);
+  assert.match(text, /^Tokens: new input 1,234,567, from cache 34,000,001, output 56,002 \(reported by 2 of 6 calls\)$/m);
+  assert.match(text, /^  codex: .* tokens new input 1,234,567, .* \(reported by 2 of 5 calls\) \|/m);
+  assert.match(text, /^  deepseek: .* tokens not reported \(0 of 1 calls\) \|/m);
 });
 
 test("invalid logged agent names use a fixed safe bucket and signal-terminated calls count as failed", (t) => {
@@ -448,4 +473,21 @@ test("invalid logged agent names use a fixed safe bucket and signal-terminated c
   const text = formatStatsReport(summary);
   assert.equal(text.includes("example.invalid"), false);
   assert.match(text, /\(invalid\): calls 1/);
+});
+
+test("a refused log line with valid tokens adds no tokens and does not affect token coverage", (t) => {
+  const { dir } = makeState(t, [
+    { at: iso(2000), agent: "codex", ms: 0, refused: "busy", tokens: { v: 1, newInput: 50, cached: 10, generated: 5 } },
+    { at: iso(1000), agent: "codex", ms: 10, exitCode: 0, tokens: { v: 1, newInput: 20, cached: 4, generated: 2 } },
+  ]);
+  const summary = readCallMetrics({ stateDir: dir, since: "24h", now: NOW });
+  assert.equal(summary.calls, 2);
+  assert.equal(summary.refused, 1);
+  assert.deepEqual(summary.tokens, { newInput: 20, cached: 4, generated: 2 });
+  assert.deepEqual([summary.coverage.callsWithTokens, summary.coverage.callsWithoutTokens], [1, 0]);
+  assert.deepEqual(summary.byAgent.codex.tokens, { newInput: 20, cached: 4, generated: 2 });
+  assert.deepEqual(
+    [summary.byAgent.codex.coverage.callsWithTokens, summary.byAgent.codex.coverage.callsWithoutTokens],
+    [1, 0],
+  );
 });

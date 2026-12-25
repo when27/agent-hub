@@ -37,6 +37,7 @@
   --role-implementor: #0e7490;
   --role-auditor: #6d40a6;
   --role-test-writer: #a23b72;
+  --role-merger: #b4491f;
   --role-debloater: #5b6b1f;
   --role-process: #5b5fc7;
 
@@ -90,6 +91,7 @@
     --role-implementor: #4dc0d4;
     --role-auditor: #b392f0;
     --role-test-writer: #f08cbc;
+    --role-merger: #ff9e73;
     --role-debloater: #b8cc5a;
     --role-process: #a5b4fc;
 
@@ -142,6 +144,7 @@
   --role-implementor: #4dc0d4;
   --role-auditor: #b392f0;
   --role-test-writer: #f08cbc;
+  --role-merger: #ff9e73;
   --role-debloater: #b8cc5a;
   --role-process: #a5b4fc;
 
@@ -1048,6 +1051,7 @@ input:focus-visible,
 .uml-node[data-role="implementor"] { --role-color: var(--role-implementor); }
 .uml-node[data-role="auditor"] { --role-color: var(--role-auditor); }
 .uml-node[data-role="test-writer"] { --role-color: var(--role-test-writer); }
+.uml-node[data-role="merger"] { --role-color: var(--role-merger); }
 .uml-node[data-role="debloater"] { --role-color: var(--role-debloater); }
 
 .uml-section {
@@ -1333,6 +1337,7 @@ input:focus-visible,
 .inspector-role[data-role="implementor"] { color: var(--role-implementor); }
 .inspector-role[data-role="auditor"] { color: var(--role-auditor); }
 .inspector-role[data-role="test-writer"] { color: var(--role-test-writer); }
+.inspector-role[data-role="merger"] { color: var(--role-merger); }
 .inspector-role[data-role="debloater"] { color: var(--role-debloater); }
 .inspector-role[data-role="process"] { color: var(--role-process); }
 

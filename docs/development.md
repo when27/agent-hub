@@ -208,8 +208,8 @@ show only their last two parts. It makes no agent calls.
 
 `agent-hub stats` (`src/metrics/report.js`) reads only the newest 8 MiB of `logs/calls.jsonl` by default, and older
 lines are reported as truncated. It skips unparseable lines and reports aggregates: calls, completed, failed,
-cancelled, timedOut, refused, total and average duration, output characters, worker reuse, tool counts and coverage,
-in total and per agent. Outcomes are exclusive, in the order cancelled, timedOut, refused, failed, completed.
+cancelled, timedOut, refused, total and average duration, output characters, worker reuse, tokens, tool counts and
+coverage, in total and per agent. Outcomes are exclusive, in the order cancelled, timedOut, refused, failed, completed.
 `--since` accepts `all`, a positive `<n>h` or `<n>d` range (for example `1h`, `24h`, `7d`, `30d`), or an
 epoch-millisecond cutoff from code. The report never returns prompts, commands, folders, errors or raw lines.
 
@@ -222,6 +222,23 @@ inside a limited window. The counter keeps only three integers. It stores no too
 or output. Gemini API calls, legacy log lines and malformed `toolCounts` values have no counts and are reported as
 missing coverage. These counts come from observed helper event streams and this execution log only, never
 machine-wide tool usage.
+
+New calls also log `tokens: { "v": 1, "newInput": n, "cached": n, "generated": n }` when the agent says what it used, also
+when the call failed, was cancelled or ran out of time. `src/metrics/token-counter.js` reads the same events. The three
+numbers never overlap: `newInput` wasn't read from a cache (what was written to one is included), `cached` was, and
+`generated` is the output with its reasoning. When the agent gave no usable number, the field is left out and never guessed.
+`agent-hub stats` shows the totals and how many calls reported them. The names avoid `input` and `output`, because a
+report may never have keys that could hold text.
+
+| Agent | Where the numbers come from |
+| --- | --- |
+| Claude | The `usage` of the turn's final result. Claude leaves its own subagents out. |
+| Codex, worker | `thread/tokenUsage/updated`: the `last` request of every update, for turns that started during the call. Its input includes the cached part, which is taken out. |
+| Codex, single run | `token_count` events. Without them the total in `turn.completed`, but only for a new conversation, because a resumed one may bring older tokens with it. |
+| Antigravity | The `usage` of every finished step. Its input never includes the cached part. The total in the result is used only without steps, and only for a new conversation. |
+| DeepSeek, Qwen, GLM, single run | The `usage` of every `step_end`. |
+| DeepSeek, worker | Nothing. It only tells how full the conversation is. |
+| Gemini API | The `usageMetadata` of every request. |
 
 ## Smoke test
 
@@ -271,13 +288,15 @@ This table maps paths in the repository to what they hold.
 | `bin/skill-hook.js`, `src/skill-hooks.js`, `src/skill-context.js`, `dsh/skills.js`, `dsh/helper-skills.js` | Lifecycle handlers and shared context |
 | `src/lookup-reminder.js` | Counts a chat's searches and reads without the hub, for the reminder after six. Runs after every tool call, so it loads almost nothing |
 | `src/runner.js` | One call: checks (including the approval gate), locks, running the helper, injecting role contracts, observing tool counts, logging |
-| `src/helper-role.js`, `src/handoff.js` | Role inference, role prompt contracts (auditor, test-writer, debloater) and the validated version 1 structured handoff parser |
+| `src/helper-role.js`, `src/handoff.js` | Role inference, role prompt contracts (auditor, test-writer, merger, debloater) and the validated version 1 structured handoff parser |
 | `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `estimate.js`: the token estimate of a dry run |
-| `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer` |
+| `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `token-counter.js`: `createTokenCounter`, the tokens of one call from the same events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer` |
 | `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
 | `src/protocols.js` | Each agent's worker protocol |
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
+| `src/safe-files.js` | Looking at and replacing files in a user's folder without following a link. Shared by undo and landing |
+| `src/parts/` | [Runs of parts](pipeline.md#runs-of-parts): several workers in their own copies of a project, merged one at a time. The run's private repository (`repository.js`), its saved state and which step may follow which (`store.js`), the steps (`actions.js`), writing the result into the project (`land.js`), and which project a copy belongs to (`origin.js`). On top of that the chain: what comes next, without files or agents (`next-steps.js`), doing it (`run.js`), what each helper is told and how its answer is read (`prompts.js`), the project's own test command (`checks.js`), and the `parts_*` actions (`tools.js`). `src/updater/cleanup.js` lists old runs |
 | `src/executable-lookup.js`, `src/hub-path.js` | Finding an agent's program without starting anything; `programFile` gives the full path to start, because Windows looks for a bare name in the project folder first |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/fallback.js` | Optional `readOnlyFallback` and `editFallback`: asking another agent when one is unavailable |
@@ -296,7 +315,7 @@ This table maps paths in the repository to what they hold.
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`), ready-made presets (`templates.js`), presets from a link (`remote-preset.js`), who would run (`run-preview.js`) and the `presets` command (`cli.js`) |
 | `src/live-feed.js`, `src/live-transcript.js` | Harness Hub, hub side: sending calls to the window; turning each CLI's events into entries |
 | `src/harness-report.js` | Turning hook events into chat reports |
-| `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`), the small files per chat (`chat-file.js`) |
+| `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`), what a run of parts already reviewed (`landed.js`), the small files per chat (`chat-file.js`) |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
 | `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (the chats and helpers built by `getCanvasTrees`, each with the program that runs it; the other AI programs in the sidebar in `programs.js`; the right-click menu in `menu.js` and what it did to cards in `cards.js`) |
 | `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
@@ -317,7 +336,7 @@ This table maps paths in the repository to what they hold.
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
-| `dev/` | Test tools that are not part of an installation: seeded input for fuzz and property tests (`generated-input.js`), the mutation test runner (`mutation-testing.js`) and the Harness Hub page with made-up data (`demo-page.js`) |
+| `dev/` | Test tools that are not part of an installation: seeded input for fuzz and property tests (`generated-input.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), and the comparison of whole teams with real agents (`team-benchmark/`) |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
@@ -339,7 +358,7 @@ This table maps paths in the repository to what they hold.
 This section covers roles and handoffs, the shared skills, the tests that go with them, and a few rules for modules
 that are easy to break.
 
-- The prompt contracts for `auditor`, `test-writer` and `debloater`, and the shared handoff instruction, live in
+- The prompt contracts for `auditor`, `test-writer`, `merger` and `debloater`, and the shared handoff instruction, live in
   `src/helper-role.js`. `src/runner.js` injects the chosen contract for CLI helpers, but not for the Gemini API reader.
   `read_only`, folder locks and the regular runner guards remain the only permission authority. `src/handoff.js`
   validates version 1 handoffs. A handoff has only `version`, `requestedRole` (`none`, `test-writer` or `debloater`)
@@ -360,7 +379,8 @@ that are easy to break.
   presets, preflight, dynamic capacity and MCP schemas. `src/pipeline/portable.test.js` covers portable presets.
   `src/updater/status.test.js` covers status commands and presence. `src/delegation/prepare.test.js`,
   `src/delegation/policy.test.js` and `src/delegation/cli.test.js` cover delegation dry-run, policy and CLI.
-  `src/metrics/tool-counter.test.js` and `src/metrics/report.test.js` cover observed tool statistics.
+  `src/metrics/tool-counter.test.js`, `src/metrics/token-counter.test.js` and `src/metrics/report.test.js` cover observed
+  tool and token statistics.
   `src/updater/runtime-mode.test.js`, `src/updater/terminal.test.js` and `src/updater/gui-runtime.test.js` cover the
   runtime variant, terminal and manager GUI. `src/updater/app.test.js` covers the Harness Hub app and opening the
   manager with an agent app. `src/fallback.test.js` covers fallback agents. `src/prompt-safety.test.js` covers hostile
@@ -426,6 +446,24 @@ Rules for changes:
   JavaScript fallback (`analyzeBatchLocked`, `extractSymbols`, `passageTokensBatch`).
 
 The [update manager page](update-manager.md#native-bundles) describes how releases ship them.
+
+### Runs of parts
+
+`node dev/parts.js` tries a run of parts by hand, without agents and with copies in the temp folder. Its first lines list
+the steps. `PARTS_CRASH_POINTS=0 node --test src/parts/crash.test.js` lets the hub die at every single point instead of a
+sample; run it after changing `src/parts`. `src/parts/run-stops.test.js` does the same for the chain and takes the same
+variable. `FUZZ_ROUNDS=3000 node --test src/parts/next-steps.test.js` tries more random orders of events.
+
+### Comparing two ways of working
+
+`dev/team-benchmark/run.js` gives the same task to a real Claude Code chat twice, once with `workerChain` and once without,
+and measures time, tokens and whether the result is right. Its first lines list the commands. `prepare`, `check`, `judge`
+and `report` are free. `start` and `series` run real agents for hours and use your plans, so they need `--yes` and the
+user's approval. A series waits when much of the Claude plan is used, but it doesn't watch the limits of the other agents: in
+the first one, Antigravity's ran out halfway.
+
+The tests that judge a task lie in `tasks/` and must stay out of the agents' reach. After changing a task or its tests, run
+`check`: it builds the sample solutions part by part and shows that the tests fail for exactly the missing parts.
 
 ### Browser page
 

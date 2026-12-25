@@ -19,6 +19,14 @@ const { writeFileSync } = require("node:fs");
 let input = "";
 process.stdin.on("data", d => (input += d));
 process.stdin.on("end", () => {
+  if (input.includes("STEPS")) {
+    const step = (usage) => console.log(JSON.stringify({ type: "status", phase: "step_end", usage }));
+    step({ inputTokens: 100, cacheReadTokens: 50, outputTokens: 10 });
+    if (input.includes("STEPS-FAIL")) return process.exitCode = 1;
+    if (input.includes("STEPS-WAIT")) return setInterval(() => {}, 1000);
+    step({ inputTokens: 20, cacheReadTokens: 140, outputTokens: 5 });
+    return console.log(JSON.stringify({ type: "final", sessionId: "d1", text: "done" }));
+  }
   if (input.includes("HANG")) {
     const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     writeFileSync(process.env.HUBFAKE_PIDS, JSON.stringify([process.pid, grandchild.pid]));
@@ -1234,6 +1242,25 @@ test("observed helper tool calls are recorded as versioned counts on the call lo
   await askAgent(config(fake({ responseFormat: "claude" })), "fake", { prompt: "EVENTS", cwd: work });
   const entry = lastLog();
   assert.deepEqual(entry.toolCounts, { v: 1, hub: 0, other: 1, unknown: 0 });
+});
+
+test("the call log says how many tokens a call used, also when it failed or ran out of time", async () => {
+  const agent = fake({ responseFormat: "dsh" });
+  const activity = {}; // shared, as a fallback does it
+  const tokensOf = async (prompt, options, fakeAgent = agent) => {
+    await ask(prompt, { activity, ...options }, fakeAgent).catch(() => {});
+    const entry = lastLog();
+    assert.ok(entry.prompt.startsWith(prompt), "the line of this call");
+    return entry;
+  };
+  assert.deepEqual((await tokensOf("STEPS")).tokens, { v: 1, newInput: 120, cached: 190, generated: 15 });
+  const failed = await tokensOf("STEPS-FAIL");
+  assert.equal(failed.failed, true);
+  assert.deepEqual(failed.tokens, { v: 1, newInput: 100, cached: 50, generated: 10 }, "without the tokens of the call before it");
+  const late = await tokensOf("STEPS-WAIT", { timeoutSec: 3 });
+  assert.equal(late.timedOut, true);
+  assert.deepEqual(late.tokens, { v: 1, newInput: 100, cached: 50, generated: 10 });
+  assert.equal(Object.hasOwn(await tokensOf("EVENTS", {}, fake({ responseFormat: "claude" })), "tokens"), false, "nothing reported, nothing claimed");
 });
 
 test("a reviewer's prompt gets the diff only for a role that was asked for, and the log says what was reviewed", async t => {

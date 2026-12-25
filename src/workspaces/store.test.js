@@ -199,6 +199,33 @@ test("every settings key accepts its valid form and refuses bad values", () => {
   expectInvalid("w", ws({ agents: { dynamic: { effort: "max" } } }), /allows: low, high/);
 });
 
+test("prepareCommand and testCommand take 1 to 500 trimmed characters without control characters", () => {
+  const dir = tempDir();
+  const ws = (settings) => workspaceAt(dir, settings);
+  for (const key of ["prepareCommand", "testCommand"]) {
+    expectValid("w", ws({ [key]: "x" }));
+    expectValid("w", ws({ [key]: "npm test" }));
+    expectValid("w", ws({ [key]: "x".repeat(500) }));
+    expectInvalid("w", ws({ [key]: "x".repeat(501) }), new RegExp(key));
+    for (const bad of ["", "   ", "\t", "two\nlines", "x\u007fy", 5, null, true, [], {}]) {
+      expectInvalid("w", ws({ [key]: bad }), new RegExp(key));
+    }
+  }
+});
+
+test("old workspace files without command keys stay valid", () => {
+  const dir = tempDir();
+  const state = stateDir();
+  mkdirSync(join(state, "local"), { recursive: true });
+  writeFileSync(workspacesPath(state), JSON.stringify({
+    version: WORKSPACES_VERSION,
+    workspaces: { old: { path: dir, settings: { helperTools: "all" } } },
+  }));
+  const read = readWorkspaces(state);
+  assert.deepEqual(read.problems, []);
+  assert.deepEqual(read.workspaces.old.settings, { helperTools: "all" });
+});
+
 test("duplicate folders are refused, nested folders and the workspace limit are handled", () => {
   const parent = tempDir("parent");
   const child = join(parent, "child");

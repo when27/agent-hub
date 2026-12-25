@@ -159,6 +159,7 @@ pub fn role_color(palette: &Palette, role: &str) -> Color32 {
         "implementor" => palette.role_implementor,
         "auditor" => palette.role_auditor,
         "test-writer" => palette.role_test_writer,
+        "merger" => palette.role_merger,
         "debloater" => palette.role_debloater,
         "process" => palette.role_process,
         _ => palette.fg_muted,

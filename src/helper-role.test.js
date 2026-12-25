@@ -10,7 +10,7 @@ test("a valid role wins and edit calls are implementors", () => {
   assert.equal(helperRole({ prompt: "Review this plan" }), "implementor");
   assert.equal(helperRole({ prompt: "fix the lock", readOnly: false }), "implementor");
   assert.equal(helperRole({ role: "unknown", prompt: "audit this", readOnly: true }), "auditor");
-  for (const role of ["test-writer", "debloater"]) {
+  for (const role of ["test-writer", "merger", "debloater"]) {
     assert.equal(helperRole({ role, prompt: "do the task", readOnly: false }), role);
     assert.equal(helperRole({ role, prompt: "do the task", readOnly: true }), role);
   }
@@ -38,10 +38,12 @@ test("only the first 2000 characters of the prompt are read", () => {
 });
 
 test("specialist role contracts require evidence and a structured handoff", () => {
-  for (const role of ["auditor", "test-writer", "debloater"]) {
+  const titles = { auditor: "Auditor", "test-writer": "Test Writer", merger: "Merger", debloater: "Debloater" };
+  for (const [role, title] of Object.entries(titles)) {
     const text = roleContract(role);
     assert.ok(text, role);
-    assert.match(text, new RegExp(`Role contract — ${role === "auditor" ? "Auditor" : role === "test-writer" ? "Test Writer" : "Debloater"}`));
+    assert.ok(text.startsWith(`Role contract — ${title}: `), role);
+    if (role === "merger") continue; // the chain in src/parts/ asks it for a result block of its own
     assert.match(text, /```json/);
     assert.match(text, /"version":1/);
     assert.match(text, /"location":"relative\/path:line"/);
@@ -52,6 +54,8 @@ test("specialist role contracts require evidence and a structured handoff", () =
   assert.match(roleContract("auditor"), /test-writer or\s+debloater/);
   assert.match(roleContract("test-writer"), /never weaken or delete checks/i);
   assert.match(roleContract("debloater"), /preserving behavior/i);
+  assert.match(roleContract("merger"), /never drop work or weaken a test[^]*every command with its exit code/);
+  assert.doesNotMatch(roleContract("merger"), /json/i, "two blocks would contradict each other");
   assert.equal(roleContract("reader"), undefined);
   assert.equal(roleContract("constructor"), undefined);
 });

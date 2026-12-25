@@ -567,7 +567,7 @@ async function runFresh(options) {
     for (const key of ["provider", "model", "profile", "alibaba", "effort"]) {
       assert.ok(fields[key], "missing ask_deepseek field " + key);
     }
-    for (const role of ["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]) {
+    for (const role of ["reader", "planner", "implementor", "auditor", "test-writer", "merger", "debloater"]) {
       assert.ok(fields.role?.enum?.includes(role), "missing ask role " + role);
     }
     assert.equal(fields.timeout_sec?.maximum, 5400, "ask timeout_sec maximum");

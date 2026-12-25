@@ -1,0 +1,289 @@
+diff --git a/bin/hub.js b/bin/hub.js
+index 1d48c10..62904b3 100644
+--- a/bin/hub.js
++++ b/bin/hub.js
+@@ -333,9 +333,9 @@ if (Object.hasOwn(OWN_COMMANDS, command)) {
+   node bin/hub.js serve [--port 8791] [--cwd <dir>]
+                                                offer the agents to other programs as a local, read-only
+                                                OpenAI-compatible endpoint until you press Ctrl+C
+-  node bin/hub.js work <list|show|add|take|finish|release|cancel|clear>
++  node bin/hub.js work <list|summary|show|add|take|finish|release|cancel|clear>
+                                                the queue of jobs that other programs and triggers hand in
+-  node bin/hub.js triggers <list|add|enable|disable|remove|test>
++  node bin/hub.js triggers <list|add|enable|disable|remove|rename|test>
+                                                start jobs at set times, after file or Git changes, or by web hook
+   node bin/hub.js connections <list|add|remove|test|call>
+                                                programs the hub may call or send notifications to
+diff --git a/src/history/cli.js b/src/history/cli.js
+index 77506fe..cd8fce3 100644
+--- a/src/history/cli.js
++++ b/src/history/cli.js
+@@ -9,12 +9,13 @@ import {
+ } from "./settings.js";
+ import { createHistory } from "./store.js";
+ import { takeEditLock } from "../locks.js";
++import { parseSince } from "../metrics/report.js";
+ 
+ const BLOCK_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g;
+ 
+ const USAGE = Object.freeze([
+   "Usage: agent-hub history <command> [options]",
+-  "Commands: on [--no-checkpoints], off, status, list [--agent A] [--here] [--tree] [--json]",
++  "Commands: on [--no-checkpoints], off, status, list [--agent A] [--here] [--tree] [--status S] [--since RANGE] [--json]",
+   "  show ID [--json], compare ID ID [--json]",
+   "  replay ID [--agent A] [--model M] [--effort E] [--read-only] [--edit]",
+   "  undo ID --dry-run|--apply [--force], remove ID|--all [--yes]",
+@@ -23,7 +24,7 @@ const USAGE = Object.freeze([
+ const USAGE_ON = "Usage: agent-hub history on [--no-checkpoints]";
+ const USAGE_OFF = "Usage: agent-hub history off";
+ const USAGE_STATUS = "Usage: agent-hub history status";
+-const USAGE_LIST = "Usage: agent-hub history list [--agent A] [--here] [--tree] [--json]";
++const USAGE_LIST = "Usage: agent-hub history list [--agent A] [--here] [--tree] [--status S] [--since RANGE] [--json]";
+ const USAGE_SHOW = "Usage: agent-hub history show ID [--json]";
+ const USAGE_COMPARE = "Usage: agent-hub history compare ID ID [--json]";
+ const USAGE_REPLAY = "Usage: agent-hub history replay ID [--agent A] [--model M] [--effort E] [--read-only] [--edit]";
+@@ -54,7 +55,15 @@ function parseOptions(args, valueFlags, booleanFlags) {
+   const positionals = [];
+   for (let i = 0; i < args.length; i += 1) {
+     const arg = args[i];
+-    if (booleanFlags.includes(arg)) {
++    if (typeof arg === "string" && arg.startsWith("--") && arg.includes("=")) {
++      const equals = arg.indexOf("=");
++      const flag = arg.slice(0, equals);
++      const value = arg.slice(equals + 1);
++      if (booleanFlags.includes(flag)) return { error: `${flag} does not take a value.` };
++      if (!valueFlags.includes(flag)) return { error: `Unknown option ${arg}.` };
++      if (value === "") return { error: `${flag} needs a value.` };
++      values[flag] = value;
++    } else if (booleanFlags.includes(arg)) {
+       booleans[arg] = true;
+     } else if (valueFlags.includes(arg)) {
+       const value = args[i + 1];
+@@ -141,14 +150,24 @@ async function runStatus(args, { stateDir, stdout, stderr }) {
+   return 0;
+ }
+ 
+-function runList(args, { stateDir, cwd, stdout, stderr }) {
+-  const parsed = parseOptions(args, ["--agent"], ["--here", "--tree", "--json"]);
++function runList(args, { stateDir, cwd, stdout, stderr, now }) {
++  const parsed = parseOptions(args, ["--agent", "--status", "--since"], ["--here", "--tree", "--json"]);
+   if (parsed.error || parsed.positionals.length > 0) {
+     return usageFail(stderr, parsed.error, USAGE_LIST);
+   }
++  let sinceMs;
++  if (parsed.values["--since"] !== undefined) {
++    try {
++      sinceMs = parseSince(parsed.values["--since"], { now: now() });
++    } catch (error) {
++      return usageFail(stderr, errorMessage(error), USAGE_LIST);
++    }
++  }
+   const history = createHistory({ stateDir });
+   const runs = history.listRuns({
+     agent: parsed.values["--agent"],
++    status: parsed.values["--status"],
++    sinceMs,
+     folder: parsed.booleans["--here"] ? cwd : undefined,
+   });
+   if (parsed.booleans["--json"]) {
+@@ -384,7 +403,7 @@ async function runRemove(args, { stateDir, stdout, stderr, askYesNo }) {
+ export async function historyCommand(args, context = {}) {
+   const {
+     config, stateDir, cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr,
+-    ask, askYesNo,
++    ask, askYesNo, now = Date.now,
+   } = context;
+   const words = Array.isArray(args) ? args : [];
+   const [command, ...rest] = words;
+@@ -397,7 +416,7 @@ export async function historyCommand(args, context = {}) {
+       case "on": return await runOn(rest, { stateDir, stdout, stderr });
+       case "off": return runOff(rest, { stateDir, stdout, stderr });
+       case "status": return await runStatus(rest, { stateDir, stdout, stderr });
+-      case "list": return runList(rest, { stateDir, cwd, stdout, stderr });
++      case "list": return runList(rest, { stateDir, cwd, stdout, stderr, now });
+       case "show": return runShow(rest, { stateDir, stdout, stderr });
+       case "compare": return runCompare(rest, { stateDir, stdout, stderr });
+       case "replay": return await runReplay(rest, { config, stateDir, stdout, stderr, ask });
+diff --git a/src/history/cli.test.js b/src/history/cli.test.js
+index 9d049fc..cca6b17 100644
+--- a/src/history/cli.test.js
++++ b/src/history/cli.test.js
+@@ -312,6 +312,108 @@ test("show prints the whole prompt and answer without control characters", async
+   assert.match(stdout, /Prompt:\nline one\nline two\n\nAnswer:\nfirst\[2J\nsecond\n$/);
+ });
+ 
++test("list filters by status and since, combines them with other filters and validates the range", async (t) => {
++  const { stateDir, folder } = await setup(t);
++  const history = createHistory({ stateDir });
++  const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
++  const other = join(folder, "other");
++  const make = (name, overrides = {}) => makeRun(folder, {
++    prompt: name,
++    at: new Date(NOW - 3600 * 1000).toISOString(),
++    ...overrides,
++  });
++  const recentDone = make("recent done");
++  const recentFailed = make("recent failed", {
++    at: new Date(NOW - 2 * 3600 * 1000).toISOString(), status: "failed", agent: "claude",
++  });
++  const oldDone = make("old done", { at: new Date(NOW - 3 * 24 * 3600 * 1000).toISOString() });
++  const badTime = make("no time", { at: "not a time" });
++  const elsewhere = make("elsewhere", {
++    at: new Date(NOW - 30 * 60 * 1000).toISOString(), folder: other,
++  });
++  for (const run of [recentDone, recentFailed, oldDone, badTime, elsewhere]) await history.saveRun(run);
++  const at = () => NOW;
++  const list = async (args, extra = {}) => run(stateDir, ["list", ...args], { now: at, ...extra });
++
++  const done = await list(["--status", "done"]);
++  assert.equal(done.code, 0);
++  assert.equal(done.stdout.trim().split("\n").length, 4);
++  for (const run of [recentDone, oldDone, badTime, elsewhere]) assert.ok(done.stdout.includes(run.id));
++  assert.equal(done.stdout.includes(recentFailed.id), false);
++
++  const missing = await list(["--status", "no-such-status"]);
++  assert.equal(missing.code, 0);
++  assert.equal(missing.stdout, "No recorded runs.\n");
++
++  const day = await list(["--since", "24h"]);
++  assert.equal(day.code, 0);
++  assert.equal(day.stdout.trim().split("\n").length, 3);
++  for (const run of [recentDone, recentFailed, elsewhere]) assert.ok(day.stdout.includes(run.id));
++  assert.equal(day.stdout.includes(oldDone.id), false);
++  assert.equal(day.stdout.includes(badTime.id), false);
++
++  const week = await list(["--since", "7d"]);
++  assert.equal(week.stdout.trim().split("\n").length, 4);
++  assert.ok(week.stdout.includes(oldDone.id));
++  assert.equal(week.stdout.includes(badTime.id), false);
++
++  const all = await list(["--since", "all"]);
++  assert.equal(all.stdout.trim().split("\n").length, 5);
++  assert.ok(all.stdout.includes(badTime.id));
++  assert.equal((await list([])).stdout.trim().split("\n").length, 5);
++
++  const combined = await list(["--since", "24h", "--status", "failed"]);
++  assert.equal(combined.stdout.trim().split("\n").length, 1);
++  assert.ok(combined.stdout.includes(recentFailed.id));
++
++  const here = await list(["--since", "24h", "--status", "done", "--agent", "codex", "--here"], { cwd: folder });
++  assert.equal(here.stdout.trim().split("\n").length, 1);
++  assert.ok(here.stdout.includes(recentDone.id));
++
++  const tree = await list(["--status", "failed", "--tree"]);
++  assert.equal(tree.stdout.trim().split("\n").length, 1);
++  assert.ok(tree.stdout.includes(recentFailed.id));
++  const json = await list(["--status", "failed", "--since", "24h", "--json"]);
++  assert.deepEqual(JSON.parse(json.stdout).map((run) => run.id), [recentFailed.id]);
++
++  const invalid = await list(["--since", "yesterday"]);
++  assert.equal(invalid.code, 2);
++  assert.match(invalid.stderr, /Invalid since range "yesterday"/);
++  assert.ok(invalid.stderr.includes("Usage: agent-hub history list"));
++  assert.match(invalid.stderr, /--since/);
++  const noValue = await list(["--since"]);
++  assert.equal(noValue.code, 2);
++  assert.match(noValue.stderr, /--since needs a value/);
++  assert.ok(noValue.stderr.includes("Usage: agent-hub history list"));
++  const noStatus = await list(["--status"]);
++  assert.equal(noStatus.code, 2);
++  assert.match(noStatus.stderr, /--status needs a value/);
++  assert.equal((await list(["--since="])).code, 2);
++  assert.equal((await list(["--status="])).code, 2);
++});
++
++test("list cuts to 50 newest runs only after applying its filters", async (t) => {
++  const { stateDir, folder } = await setup(t);
++  const history = createHistory({ stateDir });
++  const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
++  for (let i = 0; i < 55; i += 1) {
++    await history.saveRun(makeRun(folder, {
++      at: new Date(NOW - i * 1000).toISOString(), status: "failed", prompt: `failed ${i}`,
++    }));
++  }
++  const matching = makeRun(folder, {
++    at: new Date(NOW - 3600 * 1000).toISOString(), status: "done", prompt: "kept after filtering",
++  });
++  await history.saveRun(matching);
++  const at = () => NOW;
++  const all = await run(stateDir, ["list", "--json"], { now: at });
++  assert.equal(JSON.parse(all.stdout).length, 50);
++  const filtered = await run(stateDir, ["list", "--status", "done", "--since", "24h"], { now: at });
++  assert.equal(filtered.code, 0);
++  assert.equal(filtered.stdout.trim().split("\n").length, 1);
++  assert.ok(filtered.stdout.includes(matching.id));
++});
++
+ test("undo waits for its turn while a helper edits the folder", async (t) => {
+   const { stateDir, folder } = setup(t);
+   writeFileSync(join(folder, "a.txt"), "before");
+diff --git a/src/history/store.js b/src/history/store.js
+index e5aa00e..151f20d 100644
+--- a/src/history/store.js
++++ b/src/history/store.js
+@@ -111,9 +111,13 @@ export function createHistory({ stateDir, now = Date.now } = {}) {
+     return readRunFile(file);
+   }
+ 
+-  function listRuns({ limit = 50, agent, folder, status } = {}) {
++  function listRuns({ limit = 50, agent, folder, status, sinceMs } = {}) {
+     const max = Number.isInteger(limit) && limit >= 0 ? limit : 50;
+     if (max === 0) return [];
++    if (sinceMs !== undefined && sinceMs !== null && (typeof sinceMs !== "number" || !Number.isFinite(sinceMs))) {
++      throw new Error('"sinceMs" must be a finite epoch time in milliseconds.');
++    }
++    const hasCutoff = typeof sinceMs === "number";
+     const folderKey = typeof folder === "string" ? normalizeForCompare(folder) : undefined;
+     const runs = [];
+     for (const name of listRunFiles(paths.runs)) {
+@@ -121,6 +125,10 @@ export function createHistory({ stateDir, now = Date.now } = {}) {
+       if (!run) continue;
+       if (agent !== undefined && run.agent !== agent) continue;
+       if (status !== undefined && run.status !== status) continue;
++      if (hasCutoff) {
++        const at = Date.parse(run.at);
++        if (!Number.isFinite(at) || at < sinceMs) continue;
++      }
+       if (folderKey !== undefined) {
+         if (typeof run.folder !== "string" || normalizeForCompare(run.folder) !== folderKey) continue;
+       }
+diff --git a/src/history/store.test.js b/src/history/store.test.js
+index f831906..50ddf37 100644
+--- a/src/history/store.test.js
++++ b/src/history/store.test.js
+@@ -69,6 +69,35 @@ test("saveRun, readRun by id or unique prefix, listRuns filters and sorts", asyn
+   assert.equal(await history.removeRun(newer.id), false);
+ });
+ 
++test("listRuns filters by status and sinceMs before cutting to the limit", async (t) => {
++  const stateDir = tempState(t);
++  const history = createHistory({ stateDir });
++  const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
++  const recentDone = makeRun({ at: new Date(NOW - 2 * 3600 * 1000).toISOString(), status: "done" });
++  const recentFailed = makeRun({ at: new Date(NOW - 3 * 3600 * 1000).toISOString(), status: "failed" });
++  const oldDone = makeRun({ at: new Date(NOW - 2 * 24 * 3600 * 1000).toISOString(), status: "done" });
++  const badTime = makeRun({ at: "not a time", status: "done" });
++  const newerFailed = [];
++  for (let i = 0; i < 3; i += 1) {
++    newerFailed.push(makeRun({ at: new Date(NOW - i * 1000).toISOString(), status: "failed" }));
++  }
++  for (const run of [recentDone, recentFailed, oldDone, badTime, ...newerFailed]) await history.saveRun(run);
++
++  const lastDay = NOW - 24 * 3600 * 1000;
++  assert.deepEqual(history.listRuns({ sinceMs: lastDay }).map((run) => run.id), [
++    ...newerFailed.map((run) => run.id),
++    recentDone.id,
++    recentFailed.id,
++  ]);
++  assert.deepEqual(history.listRuns({ sinceMs: lastDay, status: "done" }).map((run) => run.id), [recentDone.id]);
++  assert.deepEqual(history.listRuns({ sinceMs: lastDay, status: "done", limit: 1 }).map((run) => run.id), [recentDone.id]);
++  assert.equal(history.listRuns({ status: "done" }).length, 3, "without sinceMs a run without a readable time is listed");
++  assert.equal(history.listRuns({ sinceMs: null }).length, 7, "all also keeps runs without a readable time");
++  assert.equal(history.listRuns().length, 7);
++  assert.throws(() => history.listRuns({ sinceMs: "24h" }), /sinceMs/);
++  assert.throws(() => history.listRuns({ sinceMs: Number.NaN }), /sinceMs/);
++});
++
+ test("an ambiguous prefix and an invalid id are rejected without touching files", async (t) => {
+   const stateDir = tempState(t);
+   const history = createHistory({ stateDir });

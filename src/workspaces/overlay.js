@@ -3,6 +3,7 @@ import { isPlainObject } from "../harness-hub/protocol.js";
 import { isWithinRoot, normalizeForCompare } from "../gemini-files.js";
 import { canonical } from "../locks.js";
 import { approvalGateError } from "../delegation/policy.js";
+import { findCopy } from "../parts/origin.js";
 import { ACTION_GATES } from "../delegation/action-gates.js";
 import {
   effortProblem,
@@ -35,6 +36,12 @@ function safeCanonical(folder) {
   }
 }
 
+/** The real path of a folder, or of the folder it stands for when a run of parts made it as a copy of a project. */
+function inProject(folder) {
+  const real = safeCanonical(folder);
+  return real === undefined ? undefined : safeCanonical(findCopy(real)?.folder ?? real);
+}
+
 /** The deepest workspace whose folder contains `folder`, using real paths and ignoring case on Windows. */
 export function findWorkspace(workspaces, folder) {
   if (!isPlainObject(workspaces)) return undefined;
@@ -49,6 +56,15 @@ export function findWorkspace(workspaces, folder) {
     if (!best || depth > best.depth) best = { name, workspace, depth };
   }
   return best ? { name: best.name, workspace: best.workspace } : undefined;
+}
+
+/** The commands the user saved for the project that `folder` belongs to: { path, prepare, test }, or undefined without a test command. */
+export function projectCommands(stateDir, folder) {
+  const { workspaces } = readWorkspacesDetailed(stateDir, { cache: true });
+  const { workspace } = findWorkspace(workspaces, inProject(folder)) ?? {};
+  const { prepareCommand, testCommand } = workspace?.settings ?? {};
+  if (!testCommand) return undefined;
+  return { path: canonical(workspace.path), prepare: prepareCommand?.trim(), test: testCommand.trim() };
 }
 
 function stricter(left, right) {
@@ -143,12 +159,13 @@ export function workspaceConfig(config, workspaces, folder) {
 /**
  * The config for one folder, or a problem when the workspaces file or the entry for this folder is broken.
  * Broken entries for other folders are ignored; an entry whose path cannot be read makes every folder unsafe.
+ * A copy that a run of parts made has the rules of its project. Throws when nobody can tell which project that is.
  */
-export function resolveWorkspace(stateDir, config, folder) {
+export function resolveWorkspace(stateDir, config, askedFolder) {
   const state = readWorkspacesDetailed(stateDir, { cache: true });
   if (state.fileProblem) return { config, name: undefined, problem: state.fileProblem };
   if (state.missing) return { config, name: undefined, problem: undefined };
-  const folderCanonical = safeCanonical(folder);
+  const folderCanonical = inProject(askedFolder);
   for (const entry of state.broken) {
     if (!entry.pathKey || !entry.pathCanonical) {
       return { config, name: undefined, problem: entry.reason };
@@ -164,5 +181,5 @@ export function resolveWorkspace(stateDir, config, folder) {
     const problem = workspaceFitError(name, workspace, { config, others: state.workspaces });
     if (problem) return { config, name: undefined, problem };
   }
-  return { ...workspaceConfig(config, state.workspaces, folder), problem: undefined };
+  return { ...workspaceConfig(config, state.workspaces, folderCanonical), problem: undefined };
 }

@@ -56,6 +56,57 @@ async function connectHub(t, { mode = "full", depth = 0, readOnly = false, state
   return client;
 }
 
+test("runs of parts are offered only where the user switched them on, and a read-only chat can only look", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "hub-parts-state-"));
+  const savedConfig = process.env.AGENT_HUB_CONFIG;
+  t.after(() => {
+    if (savedConfig === undefined) delete process.env.AGENT_HUB_CONFIG;
+    else process.env.AGENT_HUB_CONFIG = savedConfig;
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const project = join(folder, "project");
+  mkdirSync(project);
+  initGitRepo(project);
+  mkdirSync(join(folder, "local"));
+  writeFileSync(join(folder, "local", "harness-hub.json"), JSON.stringify({ preset: "medium" }));
+  process.env.AGENT_HUB_CONFIG = join(folder, "config.json");
+  const connect = async (workerChain, options) => {
+    writeFileSync(process.env.AGENT_HUB_CONFIG, JSON.stringify({ workerChain, agents: { codex: { enabled: true, command: "no-such-agent", args: [] } } }));
+    const client = await connectHub(t, { stateDir: folder, ...options });
+    const tool = (await client.listTools()).tools.find(({ name }) => name === "pipeline");
+    const actions = (tool?.inputSchema.properties.action.enum ?? []).filter((name) => name.startsWith("parts_"));
+    const call = async (args) => {
+      const { isError = false, content: [{ text }] } = await client.callTool({ name: "pipeline", arguments: args });
+      return { isError, text };
+    };
+    return { client, tool, actions, call };
+  };
+  for (const workerChain of [undefined, { enabled: false }, { enabled: "true" }, true]) {
+    const { tool, actions, client } = await connect(workerChain);
+    assert.deepEqual([actions, tool.inputSchema.properties.parts], [[], undefined], JSON.stringify(workerChain));
+    assert.doesNotMatch(tool.description + client.getInstructions(), /parts_/);
+  }
+  assert.equal((await connect({ enabled: true }, { depth: 1 })).tool, undefined, "a helper cannot start more helpers this way");
+  const { actions, tool, client, call } = await connect({ enabled: true });
+  assert.deepEqual(actions, ["parts_start", "parts_run", "parts_land", "parts_status", "parts_end"]);
+  assert.match(tool.description, /parts_start makes the copies/);
+  assert.match(client.getInstructions(), /"action":"parts_start"/);
+  assert.match((await call({ action: "preset_info" })).text, /parts_start/);
+  const listed = await call({ action: "parts_status", cwd: project });
+  assert.deepEqual([listed.isError, JSON.parse(listed.text).runs], [false, []]);
+  const parts = [{ name: "api", task: "Build it" }];
+  const refused = await call({ action: "parts_start", cwd: project, parts });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /The run cannot start/);
+  assert.equal((await call({ action: "parts_start", cwd: project, parts: [{ ...parts[0], owner: "x" }] })).isError, true);
+  const reader = await connect({ enabled: true }, { readOnly: true });
+  assert.equal((await reader.call({ action: "parts_status", cwd: project })).isError, false);
+  for (const action of ["parts_start", "parts_run", "parts_land", "parts_end"]) {
+    const { isError, text } = await reader.call({ action, cwd: project, run_id: "x", parts });
+    assert.ok(isError && /read-only/i.test(text), `${action}: ${text}`);
+  }
+});
+
 test("pipeline tool is registered in full mode depth 0 only (skills-only and depth>=1 tested separately) and ask_panel exposes blind_billboard", async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "hub-pipe-state-"));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));

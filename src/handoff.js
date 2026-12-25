@@ -92,16 +92,21 @@ function fencedBlocks(text) {
   return blocks;
 }
 
-/** Extract the last fenced JSON block, or parse the whole text as JSON. */
-export function parseHandoff(text) {
-  if (typeof text !== "string" || !text.trim()) return { ok: false, error: "Handoff text is empty." };
-  if (text.length > HANDOFF_MAX_BYTES * 2) return { ok: false, error: "Handoff text is too large." };
+/** The value of the last fenced JSON block, or of the whole text when it has no blocks. Undefined when that is no JSON. */
+export function lastJsonBlock(text) {
   const blocks = fencedBlocks(text);
   const explicitJson = blocks.filter((block) => block.language === "json");
   const candidates = explicitJson.length ? explicitJson : blocks.filter((block) => block.language === "");
   const raw = candidates.length ? candidates[candidates.length - 1].content.trim() : (blocks.length ? "" : text.trim());
-  let value;
-  try { value = JSON.parse(raw); } catch { return { ok: false, error: "Handoff is not valid JSON." }; }
+  try { return JSON.parse(raw); } catch { return undefined; }
+}
+
+/** Extract the last fenced JSON block, or parse the whole text as JSON. */
+export function parseHandoff(text) {
+  if (typeof text !== "string" || !text.trim()) return { ok: false, error: "Handoff text is empty." };
+  if (text.length > HANDOFF_MAX_BYTES * 2) return { ok: false, error: "Handoff text is too large." };
+  const value = lastJsonBlock(text);
+  if (value === undefined) return { ok: false, error: "Handoff is not valid JSON." };
   const error = handoffError(value);
   return error ? { ok: false, error } : { ok: true, value };
 }

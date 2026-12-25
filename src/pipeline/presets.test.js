@@ -164,6 +164,11 @@ test("formatPresetGuide returns concise guidance for valid presets only", () => 
     assert.equal(typeof guide, "string");
     assert.ok(guide.length > 0 && guide.length <= 1000, `${id} guide is ${guide.length} chars`);
     assert.match(guide, new RegExp(`^${PRESETS[id].label} preset: chosen by the user, their permission to `));
+    assert.doesNotMatch(guide, /parts_start/, "a chain that is switched off is not mentioned");
+    const withChain = formatPresetGuide(id, {}, { hasChain: true });
+    if (id === "high") assert.equal(withChain, guide);
+    else assert.match(withChain.slice(guide.length), /^ When two or more parts .*"action":"parts_start".*land the result\.$/);
+    assert.ok(withChain.length - guide.length <= 320, `${withChain.length - guide.length} more characters`);
   }
   assert.match(formatPresetGuide("high"), /blind billboard|Blind Billboard/i);
   assert.match(formatPresetGuide("high"), /combined\.diff/);

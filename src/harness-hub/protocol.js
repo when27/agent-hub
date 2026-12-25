@@ -16,7 +16,7 @@ export const HARNESSES = Object.freeze({
 });
 
 /** What a helper does for the main agent. The main agent itself is always the architect. */
-export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]);
+export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor", "test-writer", "merger", "debloater"]);
 
 export const SESSION_EVENTS = Object.freeze(["prompt", "active", "stop"]);
 

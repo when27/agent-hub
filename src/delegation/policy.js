@@ -12,6 +12,8 @@ const GATE_KEYS = Object.freeze(["edit", ...ACTION_GATES]);
 const EDIT_KEYS = Object.freeze(["default", "roles"]);
 const RESTRICTION_RANK = Object.freeze({ allow: 0, confirm: 1, deny: 2 });
 const ROLE_SET = new Set(ROLES);
+/** A merger does the work of a worker, so every rule for workers holds for it as well. */
+const ALSO_RULED_AS = Object.freeze({ merger: "implementor" });
 
 const REASONS = Object.freeze({
   allow: "Editing calls are allowed by the delegation policy.",
@@ -90,8 +92,8 @@ export function approvalGateError(config) {
  * Policy decision for one delegation attempt.
  * `readOnly` true means read-only/API (never gated). Any other value is treated as an editing
  * call so a missing flag fails closed. `role` is a caller-controlled label: an unknown label is
- * ignored, and a known label's entry is combined with the default by keeping the most restrictive
- * decision (allow < confirm < deny).
+ * ignored, and the entries of a known label are combined with the default by keeping the most
+ * restrictive decision (allow < confirm < deny).
  */
 export function evaluateDelegationPolicy(config, input = {}) {
   const { role, readOnly } = input && typeof input === "object" ? input : {};
@@ -110,14 +112,11 @@ export function evaluateDelegationPolicy(config, input = {}) {
   if (edit === undefined) {
     return { decision: "allow", reasonCode: "policy_allow", reason: REASONS.allow };
   }
-  const defaultDecision = edit.default ?? "allow";
-  const roleDecision = ROLE_SET.has(role) && isPlainObject(edit.roles) && Object.hasOwn(edit.roles, role)
-    && edit.roles[role] !== undefined
-    ? edit.roles[role]
-    : undefined;
-  const effective = roleDecision === undefined
-    ? defaultDecision
-    : RESTRICTION_RANK[roleDecision] > RESTRICTION_RANK[defaultDecision] ? roleDecision : defaultDecision;
+  const names = ROLE_SET.has(role) ? [role, ALSO_RULED_AS[role]] : [];
+  const roles = edit.roles ?? {};
+  const rules = names.filter((name) => Object.hasOwn(roles, name)).map((name) => roles[name]);
+  const effective = [edit.default, ...rules].filter((rule) => rule !== undefined)
+    .reduce((strictest, rule) => (RESTRICTION_RANK[rule] > RESTRICTION_RANK[strictest] ? rule : strictest), "allow");
   if (effective === "confirm") {
     return { decision: "confirm", reasonCode: "approval_required", reason: REASONS.confirm };
   }

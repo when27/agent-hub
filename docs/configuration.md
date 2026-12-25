@@ -41,6 +41,7 @@ Top level:
 | `jobs` | `find`, `implement`, `small-edit`, `second-opinion` in this checkout | Helper choices by job for when the user names no helper. They appear in main-agent instructions, hooks and `list_agents`. Without the setting, no table is shown. A helper the user names wins, and the table is advice only. See [Helper jobs](#helper-jobs). |
 | `readOnlyFallback`, `editFallback` | absent (off) | Other agents to ask when one is unavailable, for read-only calls and for editing calls. See [Fallback agents](#fallback-agents). |
 | `workQueue` | `{"enabled":false}` in this checkout | `true` gives chats the `work` tool for the [work queue](automation.md#work-queue). `agent-hub work` and `agent-hub serve` work without it. |
+| `workerChain` | `{"enabled":false}` in this checkout | `true` lets chats start [runs of parts](pipeline.md#runs-of-parts), in which the hub passes the work of several workers through audit, merge and tests by itself. Needs the Low or Medium preset. |
 | `maxDepth` | 2 | How many hops a call may take before it is refused. Nested MCP connections are skills-only, so this limits CLI chains. |
 | `maxInFlight` | 3 | How many calls can run at once on the machine. The shipped `agents.config.json` sets `6` to make room for 6 parallel workers; `3` is the fallback when the setting is omitted. |
 | `defaultTimeoutSec` | 600 | The timeout for each call when a call leaves out `timeout_sec`. MCP `ask_*` and `ask_panel` accept a `timeout_sec` up to 5400 seconds. |
@@ -107,8 +108,9 @@ which roles may edit, and whether editing helpers may delete files, use the netw
   never gated, even when the policy is invalid. When `approvalGates` is absent, editing calls run as before.
 - `default` and each `roles` entry accept only `allow`, `confirm` or `deny`. If `default` is missing, it means
   `allow`. If `roles` is missing, there are no role-specific entries. Role keys must be canonical roles: `reader`,
-  `planner`, `implementor`, `auditor`, `test-writer` or `debloater`.
-- The effective decision is the stricter of the default and the matching role entry (`allow` < `confirm` < `deny`). A
+  `planner`, `implementor`, `auditor`, `test-writer`, `merger` or `debloater`.
+- The effective decision is the stricter of the default and the matching role entry (`allow` < `confirm` < `deny`). An
+  entry for `implementor` also counts for the `merger`, which does the work of a worker. A
   role entry can tighten the default but never loosen it. If the caller supplies a role value that is not a canonical
   role, the hub ignores it and infers the role as usual.
 - Any unknown key anywhere in `approvalGates`, an unknown role, a wrong shape or a value outside the three decisions

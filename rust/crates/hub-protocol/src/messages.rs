@@ -22,6 +22,7 @@ pub enum Role {
     Auditor,
     #[serde(rename = "test-writer")]
     TestWriter,
+    Merger,
     Debloater,
 }
 
@@ -33,6 +34,7 @@ impl Role {
             "implementor" => Some(Self::Implementor),
             "auditor" => Some(Self::Auditor),
             "test-writer" => Some(Self::TestWriter),
+            "merger" => Some(Self::Merger),
             "debloater" => Some(Self::Debloater),
             _ => None,
         }

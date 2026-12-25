@@ -75,6 +75,7 @@ pub enum NodeRole {
     Auditor,
     #[serde(rename = "test-writer")]
     TestWriter,
+    Merger,
     Debloater,
 }
 
@@ -88,6 +89,7 @@ impl NodeRole {
             Self::Implementor => "implementor",
             Self::Auditor => "auditor",
             Self::TestWriter => "test-writer",
+            Self::Merger => "merger",
             Self::Debloater => "debloater",
         }
     }
@@ -1609,6 +1611,7 @@ fn role_for_call(call: &Call) -> NodeRole {
             Role::Implementor => NodeRole::Implementor,
             Role::Auditor => NodeRole::Auditor,
             Role::TestWriter => NodeRole::TestWriter,
+            Role::Merger => NodeRole::Merger,
             Role::Debloater => NodeRole::Debloater,
         };
     }
@@ -1628,6 +1631,7 @@ pub fn role_label(role: &str) -> &str {
         "implementor" => "Implementor",
         "auditor" => "Auditor",
         "test-writer" => "Test Writer",
+        "merger" => "Merger",
         "debloater" => "Debloater",
         "process" => "AI Program",
         other => other,

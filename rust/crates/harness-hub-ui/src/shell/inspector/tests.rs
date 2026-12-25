@@ -1171,6 +1171,7 @@ fn chat_helper_links_select_the_helper() {
 fn specialist_roles_render_in_inspector_and_markdown() {
     for (role, label) in [
         (Role::TestWriter, "Test Writer"),
+        (Role::Merger, "Merger"),
         (Role::Debloater, "Debloater"),
     ] {
         let call = Call {

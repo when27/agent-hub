@@ -4,15 +4,31 @@ What's new in each version of Agent Hub, newest first.
 
 ## Unreleased
 
-This version makes it quicker to tidy up the canvas in Harness Hub.
+This version can take the walking off your agent: it splits a task once, and the hub passes every part through audit, merge
+and tests by itself. It also makes it quicker to tidy up the canvas in Harness Hub, and shows what your helpers cost you in
+tokens.
 
 ### New
 
+- [Runs of parts](docs/pipeline.md#runs-of-parts): several workers build at the same time, each in its own copy of your
+  project. Whatever is finished goes through the auditor, its fixes and the merge on its own, one part at a time, and the
+  debloater looks at the whole at the end. Your agent answers questions, checks the result and brings it into your project
+  as uncommitted changes. It's switched off: set `"workerChain": { "enabled": true }` in `agents.config.json` to try it. For small parts your agent
+  is quicker without it, see [our comparison](docs/pipeline.md#is-it-worth-switching-on).
+- You can save how a project is tested, with `agent-hub workspaces set NAME testCommand "npm test"`. The hub then runs the
+  tests of such a run itself. Only you can save a command, in a terminal. See
+  [Test commands](docs/projects-and-remotes.md#test-commands).
 - Right-click the empty canvas to close all cards at once, or to clear only the finished helpers of one role, such as the
   readers. You can also clear chats that are closed. Pinned cards stay, and nothing that's running is stopped. See
   [the right-click menu](docs/agents.md#the-right-click-menu).
 - A new shared skill, `skill-writing`, tells your agents how to write a good skill and to always put it in Agent Hub, so
   every agent gets it and not just one. Notes about a single project go into a [plugin](docs/plugins.md).
+- `agent-hub stats` now shows how many tokens your helpers used, in total and per agent: new input, input from a cache, and
+  output. It counts from now on, so older calls have no numbers, and says how many calls reported theirs.
+  DeepSeek reports none while it runs as a worker. See [the limits](docs/known-gaps.md).
+- Helpers can have the role `merger` now, for putting the finished work of several workers together: it solves conflicts, runs
+  the tests and never drops work to get a pass. A rule that stops workers from editing also stops the merger. See
+  [the roles](docs/agents.md#roles-and-handoffs).
 
 ### Changed
 

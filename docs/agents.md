@@ -94,7 +94,7 @@ Options for `ask_<agent>`:
 | `timeout_sec` | Gives up after this many seconds. The default is 600, and the most is 5400 on `ask_*` and `ask_panel`. Long DeepSeek runs may go past one hour. |
 | `background` | If `true`, starts the helper in the background and returns a `job_id` right away for `wait_jobs`. |
 | `yield_after_sec` | Optional, at most 3600. If the helper is still running after this many seconds, the call returns a background `job_id` instead of blocking. That way hosts with short MCP RPC timeouts don't cancel the job, for example Antigravity's 3-minute cap, which defaults to 150 s via `AGENT_HUB_YIELD_AFTER_SEC`. Continue with `wait_jobs`. |
-| `role` | What the helper does: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`, or a role of an enabled [plugin](plugins.md) such as `my-game:map-reviewer`. See [Roles and handoffs](#roles-and-handoffs). CLI: `--role`. |
+| `role` | What the helper does: `reader`, `planner`, `implementor`, `auditor`, `test-writer`, `merger` or `debloater`, or a role of an enabled [plugin](plugins.md) such as `my-game:map-reviewer`. See [Roles and handoffs](#roles-and-handoffs). CLI: `--role`. |
 
 `ask_panel` takes `prompt`, `agents` (who to ask), `skills`, `cwd`, `fresh`, `timeout_sec` (up to 5400), `background`,
 `yield_after_sec` (up to 3600) and `role` (the same values). Members always run read-only. For the High preset
@@ -185,7 +185,8 @@ pass `fresh`. For a saved route it also uses the DSH endpoint identity. It puts 
 preloaded skills and the agent's mode note before the prompt. Then it runs the helper: a warm worker for calls from
 the MCP server, or a one-shot process from the terminal CLI.
 
-The answer comes back to the caller, and the call is logged to `logs/calls.jsonl`. `npm run dashboard` renders that
+The answer comes back to the caller, and the call is logged to `logs/calls.jsonl`, with the tokens it used when the agent
+reports them. `npm run dashboard` renders that
 log. Routing stays manual: you choose the helper, route and effort. The optional `jobs` table in `agents.config.json`
 only suggests a helper when the user names none. A named helper always wins. The table is advice, not permission to
 call one.
@@ -332,9 +333,10 @@ boundary, add an optional `approvalGates.edit` object to `agents.config.json`:
   after you answer `y` or `yes` at an interactive local terminal running `agent-hub ask` (or
   `node bin/hub.js ask`). Any other answer refuses the call.
 - Entries are keyed only by the canonical role the hub resolved: `reader`, `planner`, `implementor`, `auditor`,
-  `test-writer` or `debloater`. A role entry can only make the global `default` stricter (`allow` < `confirm` <
-  `deny`); it can never loosen it. A missing `default` means `allow`. An unrecognized role value from a caller is
-  ignored, and the hub infers the role as usual, so it can't loosen the policy either.
+  `test-writer`, `merger` or `debloater`. A role entry can only make the global `default` stricter (`allow` < `confirm` <
+  `deny`); it can never loosen it. An entry for `implementor` holds for the `merger` too, because it does a worker's
+  job. A missing `default` means `allow`. An unrecognized role value from a caller is ignored, and the hub infers the
+  role as usual, so it can't loosen the policy either.
 - If the policy is invalid, the hub refuses editing calls rather than allowing them. Any unknown key, unknown role,
   wrong shape or value other than `allow`, `confirm` or `deny` invalidates the whole `approvalGates` setting. Editing
   calls are then denied with `invalid_policy` until you fix it. Read-only calls still work.
@@ -355,15 +357,19 @@ setting shape.
 
 ## Roles and handoffs
 
-`role` names the helper's job: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`. Without
-it, the hub infers reader, planner, implementor or auditor as described under [Harness Hub](#harness-hub). Test Writer
-and Debloater are assigned only explicitly.
+`role` names the helper's job: `reader`, `planner`, `implementor`, `auditor`, `test-writer`, `merger` or
+`debloater`. Without it, the hub infers reader, planner, implementor or auditor as described under
+[Harness Hub](#harness-hub). Test Writer, Merger and Debloater are assigned only explicitly.
 
 - Auditor works read-only. Its contract scopes the review to the diff against `HEAD` (or the named base), changed
   symbols, callers and affected tests. It asks for findings backed by evidence only. Pass `read_only: true`.
 - Test Writer (`test-writer`) adds or updates focused regression tests for the changed behavior. It starts from the
   diff rather than scanning the whole repository, and it never weakens checks to get green. It edits test files only
   when the call is not read-only; with `read_only: true` it returns a concrete test plan.
+- Merger (`merger`) puts the finished work of several workers together. It solves conflicts, runs the tests and fixes what
+  only breaks because the parts came together. It adds no features and never drops work or weakens a test to get a pass.
+  When a part itself is wrong, it says so instead of repairing it. It is an editing call.
+  In a [run of parts](pipeline.md#runs-of-parts) the hub calls it by itself.
 - Debloater (`debloater`) finds dead code, duplication and unnecessary complexity while preserving behavior. It
   defaults to read-only, so pass `read_only: true` unless you explicitly want an editing call. In the
   [presets](pipeline.md#operation-presets) it runs after the auditor.
@@ -540,10 +546,10 @@ asked hang below it, and a helper's own searches hang below that helper.
   line only while it runs, and it ends with `+1 helper` when that program works on another one too.
 - When a chat goes quiet, its app may end the part that ran it. The card then says "Chat closed · app still open". When the
   app is closed too, it says "Chat closed".
-- Helpers have a role: `reader`, `planner`, `implementor`, `auditor`, `test-writer` or `debloater`. Pass `role` (CLI `--role`)
+- Helpers have a role: `reader`, `planner`, `implementor`, `auditor`, `test-writer`, `merger` or `debloater`. Pass `role` (CLI `--role`)
   to choose one. Otherwise a helper that can edit is an implementor. A read-only one whose prompt asks for a review or
-  audit is an auditor, one that asks for a plan or design is a planner, and any other is a reader. Auditor, Test Writer
-  and Debloater also receive [role contracts and a handoff format](#roles-and-handoffs). A role never changes what a
+  audit is an auditor, one that asks for a plan or design is a planner, and any other is a reader. Auditor, Test Writer,
+  Merger and Debloater also receive [role contracts and a handoff format](#roles-and-handoffs). A role never changes what a
   helper may do.
 - Under the Low and Medium preset, a chat's card also shows the [review](pipeline.md#review-check) of its code changes, for
   example "Audit done · debloat missing".
@@ -557,7 +563,7 @@ asked hang below it, and a helper's own searches hang below that helper.
 | Choose which helpers you see | **Current task**, **Running** or **All**. |
 | Remove finished helpers | **Clear finished**. Pinned helpers stay. |
 | Pin, highlight, update or close a card | Right-click it, or select it and press Shift+F10. See [the right-click menu](#the-right-click-menu). |
-| Find or filter cards | Use Canvas search, or the role filter (`reader`, `planner`, `implementor`, `auditor`, `test-writer`, `debloater`, panel, failed). Search also finds the cards that a program runs, by its name or PID. |
+| Find or filter cards | Use Canvas search, or the role filter (`reader`, `planner`, `implementor`, `auditor`, `test-writer`, `merger`, `debloater`, panel, failed). Search also finds the cards that a program runs, by its name or PID. |
 | Move a card | Drag it, or select it and use the arrow keys. The lines follow and lead around other cards. **Auto arrange** or `A` puts everything back, except pinned cards. |
 | Move the canvas | Drag the background or scroll. |
 | Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree. |

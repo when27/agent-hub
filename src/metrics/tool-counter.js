@@ -129,7 +129,8 @@ const KIND = new Map([
   ["deepseek", "deepseek"],
 ]);
 
-function normalizeKind(kind) {
+/** The agent behind a response format or worker kind: both "agy" and "antigravity" are antigravity. */
+export function normalizeKind(kind) {
   return typeof kind === "string" ? KIND.get(kind.trim().toLowerCase()) : undefined;
 }
 

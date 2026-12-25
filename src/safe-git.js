@@ -48,7 +48,8 @@ function describeGitError(err, base = "") {
   return new Error(`git failed: ${stderr.trim().split(/\r?\n/)[0] || "unknown error"}`);
 }
 
-function gitOptions(extraEnv) {
+/** How the hub starts git: no prompts, no network, no settings from GIT_ variables. */
+export function gitOptions(extraEnv) {
   const inherited = Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_"));
   return {
     cwd: path.dirname(process.execPath), // never the project: Windows looks for git.exe in the current folder first
@@ -127,7 +128,8 @@ function checkOwnership(location, workTree) {
   }
 }
 
-async function locateRepository(rootReal) {
+/** Where the repository of a project lies and the settings that matter. Refuses a .git that belongs to another project. */
+export async function locateRepository(rootReal) {
   const workTree = findWorkTree(rootReal);
   const [location, config] = await Promise.all([
     runGit(rootReal, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel", "--show-object-format"]),
@@ -382,6 +384,14 @@ export async function openRepository(rootReal) {
         changed.push({ path: name, lines: isCounted ? lineCount(path.join(rootReal, name)) : 0 });
       }
       return changed;
+    },
+
+    /** Files under the project that differ between two commits. Both are full names. */
+    async changedPaths(from, to) {
+      for (const hash of [from, to]) if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error("Expected a full commit name.");
+      const text = await runGit(rootReal, ["diff", "--name-only", "-z", "--no-renames", "--relative", "--ignore-submodules=all",
+        "--no-ext-diff", "--no-textconv", from, to, "--"], { env: privateEnv() });
+      return text.split("\0").filter(Boolean);
     },
 
     /** First lines of the newest commits that `to` has and `from` has not. Both are full commit names. */

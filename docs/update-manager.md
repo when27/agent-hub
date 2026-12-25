@@ -246,7 +246,9 @@ changes before you confirm, preview it again.
 
 Cleanup covers older private Node runtimes, leftover staging folders, temporary update files, duplicate model backups,
 and folders in the system's temporary folder that DSH or the hub's own tools left behind and nothing has touched for
-three days. The manager finds those by their exact name with its random ending. One that looks like a word or a number
+three days. It also covers copies of a project that several workers used, once nothing in them has changed for two
+weeks. The list then says which project they are from and which work never got into it, so look at that before you say
+yes. The manager finds temporary folders by their exact name with its random ending. One that looks like a word or a number
 is kept. The manager keeps runtimes that are still referenced, rollback and recovery data, edited files saved in
 `local/replaced` and pending `.new` files. Cleanup itself cannot be undone.
 

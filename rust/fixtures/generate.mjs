@@ -504,7 +504,7 @@ export function cardsFixture() {
     {},
     { closedCount: 1 },
     { closedCount: 3 },
-    { finishedRoles: ["debloater", "test-writer", "auditor", "implementor", "planner", "reader"], canCloseAll: true },
+    { finishedRoles: ["debloater", "merger", "test-writer", "auditor", "implementor", "planner", "reader"], canCloseAll: true },
     { closedCount: 2, hasClosedChats: true, canCloseAll: true },
   ].map((parts) => {
     const options = { closedCount: 0, finishedRoles: [], hasClosedChats: false, canCloseAll: false, ...parts };

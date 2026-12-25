@@ -960,12 +960,13 @@ describe("model", () => {
     assert.deepEqual(getSiblingCallIds(state, "missing"), []);
   });
 
-  it("supports test-writer and debloater roles in calls, labels, and canvas filters", () => {
-    assert.deepEqual([...ROLES], ["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]);
+  it("supports test-writer, merger and debloater roles in calls, labels, and canvas filters", () => {
+    assert.deepEqual([...ROLES], ["reader", "planner", "implementor", "auditor", "test-writer", "merger", "debloater"]);
     assert.equal(ROLE_LABELS["test-writer"], "Test Writer");
     assert.equal(ROLE_LABELS.debloater, "Debloater");
     assert.equal(roleLabel("test-writer"), "Test Writer");
     assert.equal(roleLabel("debloater"), "Debloater");
+    assert.equal(roleLabel("merger"), "Merger");
     assert.equal(roleLabel("reader"), "Reader");
     assert.equal(roleLabel("planner"), "Planner");
     assert.equal(roleLabel("implementor"), "Implementor");
@@ -992,6 +993,10 @@ describe("model", () => {
     });
     applyMessage(state, {
       type: "change",
+      change: { id: "merge", info: { session: "claude:s1", title: "Merge login", role: "merger", readOnly: false, started: 1200 } },
+    });
+    applyMessage(state, {
+      type: "change",
       change: { id: "bad-role", info: { session: "claude:s1", title: "Fallback", role: "wizard", readOnly: true } },
     });
     assert.equal(state.calls.get("tests").info.role, "test-writer");
@@ -999,12 +1004,16 @@ describe("model", () => {
     assert.equal(state.calls.get("bad-role").info.role, null);
     assert.equal(roleForCall(state.calls.get("tests")), "test-writer");
     assert.equal(roleForCall(state.calls.get("cleanup")), "debloater");
+    assert.equal(roleForCall(state.calls.get("merge")), "merger");
     assert.equal(roleForCall(state.calls.get("bad-role")), "reader");
 
     const trees = getVisibleTrees(state, "all");
     const nodes = trees.find((tree) => tree.key === "claude:s1").nodes;
     const writerNode = nodes.find((node) => node.callId === "tests");
     const debloaterNode = nodes.find((node) => node.callId === "cleanup");
+    const mergerNode = nodes.find((node) => node.callId === "merge");
+    assert.equal(matchesNodeFilter(mergerNode, { roleFilter: "merger" }), true);
+    assert.equal(matchesNodeFilter(mergerNode, { roleFilter: "implementor" }), false);
     assert.equal(writerNode.role, "test-writer");
     assert.equal(debloaterNode.role, "debloater");
     assert.equal(matchesNodeFilter(writerNode, { roleFilter: "test-writer" }), true);

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { managerHome, realHome, root as defaultRoot } from "./platform.js";
 import { Transaction } from "./transaction.js";
 
@@ -15,6 +15,11 @@ const ATOMIC_TEMP = /^(?:state\.json|pending|notifications|last-check)\.([0-9a-f
 // have typed, such as a word, a number or a word with a number, is left alone. So are about 3% of the random ones.
 const HELPER_TEMP = /^(?:dsh-(?:subprocess-|spill-|acl-skill-)?|agent-hub-(?:git|client|build|build-native|fresh|smoke|benchmark-tasks)-)(?!(?:[A-Za-z]?[a-z]*|[A-Z]*)\d*$)[A-Za-z0-9]{6}$/;
 const HELPER_TEMP_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+// Copies of a project for several workers, <project>-<hash>/<run>, as src/parts/store.js names them. That module is not
+// imported, because the manager also starts from a copy of the hub that has only its own files.
+const RUN_PROJECT = /^[a-z0-9-]{1,24}-[0-9a-f]{8}$/;
+const RUN_NAME = /^\d{4}-[0-9a-f]{6}$/;
+const RUN_MIN_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const MODEL_DIR = ["local", "models", "minilm-751bff37"];
 const KIND_ORDER = {
   runtime: 0,
@@ -23,6 +28,7 @@ const KIND_ORDER = {
   "model-backup": 3,
   "manager-temp": 4,
   "helper-temp": 5,
+  "part-run": 6,
 };
 const KIND_LABEL = {
   runtime: "Old private Node runtime",
@@ -31,6 +37,7 @@ const KIND_LABEL = {
   "model-backup": "Orphaned model backup",
   "manager-temp": "Leftover update temporary file",
   "helper-temp": "Old temporary helper folder",
+  "part-run": "Old copies of a project",
 };
 
 function resolveNow(value) {
@@ -300,6 +307,8 @@ function managedState(options = {}) {
   const modelSafe = isSafeDirectory(root, modelDir);
   const managerSafe = isSafeDirectory(home, dir);
   const rollback = protectedTransactionIds({ base, dir });
+  const partsRoot = join(base, "parts");
+  const partsSafe = isSafeDirectory(home, partsRoot);
   const runtimeProtected = runtimeSafe ? protectedRuntimeNames(options, { home, base, root, runtimeRoot }) : new Set();
   return {
     home,
@@ -318,6 +327,9 @@ function managedState(options = {}) {
     rollback,
     helperTempRoot,
     helperTempCutoff: now - HELPER_TEMP_MIN_AGE_MS,
+    partsRoot,
+    partsSafe,
+    runCutoff: now - RUN_MIN_AGE_MS,
   };
 }
 
@@ -346,6 +358,43 @@ function duplicateModelBackup(path, current) {
   return fs.readFileSync(path).equals(fs.readFileSync(current));
 }
 
+/** The folders that can hold old runs, one per project. */
+function runFolders(state) {
+  if (!state.partsSafe) return [];
+  return fs.readdirSync(state.partsRoot).map((name) => join(state.partsRoot, name)).filter((path) => isRunFolder(state, path));
+}
+
+function isRunFolder(state, path) {
+  return state.partsSafe && dirname(path) === state.partsRoot && RUN_PROJECT.test(relative(state.partsRoot, path))
+    && isSafeDirectory(state.partsRoot, path);
+}
+
+/** Whether nothing below a folder of this kind changed for long enough. Other kinds have no age. */
+function isOldEnough(state, kind, newestMtimeMs) {
+  const cutoff = { "helper-temp": state.helperTempCutoff, "part-run": state.runCutoff }[kind];
+  return cutoff === undefined || newestMtimeMs < cutoff;
+}
+
+/** What a person has to know before old copies are deleted: from which project, and what in them never got there. */
+function describeOldRun(path) {
+  let run;
+  try {
+    run = JSON.parse(readRegularText(join(path, "state", "run.json")));
+  } catch { /* described below */ }
+  if (typeof run?.project !== "string" || typeof run.parts !== "object" || !run.parts) {
+    return "Their notes are missing or damaged, so look into them first if you worked with several workers.";
+  }
+  const shown = (text) => String(text).replace(/\p{Cc}/gu, " ").slice(0, 400);
+  const from = `From ${shown(run.project)}.`;
+  const result = {
+    landed: " The merged work is in that folder.",
+    landing: " Bringing the merged work into that folder stopped halfway, so some of it may be missing there.",
+  }[run.state];
+  const missing = Object.entries(run.parts).filter(([, part]) => !result || part?.state !== "merged")
+    .map(([name, part]) => `${name} (${part?.state})`);
+  return from + (result ?? "") + (missing.length ? ` This work never got there: ${shown(missing.join(", "))}.` : "");
+}
+
 function classify(state, boundary, name, path, stat) {
   if (boundary === state.runtimeRoot && state.runtimeSafe && stat.isDirectory() && !state.runtimeActive) {
     if (RUNTIME_TEMP.test(name)) return "runtime-staging";
@@ -356,8 +405,14 @@ function classify(state, boundary, name, path, stat) {
     if (match && TRANSACTION_ID.test(match[1])) return "manager-temp";
   }
   if (state.helperTempRoot && boundary === state.helperTempRoot && stat.isDirectory() &&
-      HELPER_TEMP.test(name) && stat.mtimeMs < state.helperTempCutoff) {
+      HELPER_TEMP.test(name) && isOldEnough(state, "helper-temp", stat.mtimeMs)) {
     return "helper-temp";
+  }
+  if (stat.isDirectory() && RUN_NAME.test(name) && isRunFolder(state, boundary)) {
+    // Looked at first, because walking through all the files of a run in use would take a while.
+    const folder = join(path, "state");
+    const notes = (isSafeDirectory(path, folder) && lstatOrNull(join(folder, "run.json"))) || stat;
+    if (isOldEnough(state, "part-run", notes.mtimeMs)) return "part-run";
   }
   if (!state.rollback.safe) return;
   if (boundary === state.stageRoot && state.stageSafe && stat.isDirectory() && TRANSACTION_ID.test(name) &&
@@ -379,7 +434,7 @@ export function planCleanup(options = {}) {
   const found = [];
   for (const boundary of [
     state.runtimeSafe && state.runtimeRoot, state.stageSafe && state.stageRoot,
-    state.modelSafe && state.modelDir, state.managerSafe && state.dir, state.helperTempRoot,
+    state.modelSafe && state.modelDir, state.managerSafe && state.dir, state.helperTempRoot, ...runFolders(state),
   ]) {
     if (!boundary) continue;
     for (const name of fs.readdirSync(boundary)) {
@@ -389,9 +444,8 @@ export function planCleanup(options = {}) {
       const kind = classify(state, boundary, name, path, stat);
       if (!kind) continue;
       const inspected = inspectTree(path, boundary);
-      if (!inspected) continue;
-      if (kind === "helper-temp" && !(inspected.newestMtimeMs < state.helperTempCutoff)) continue;
-      found.push({ kind, path, ...inspected });
+      if (!inspected || !isOldEnough(state, kind, inspected.newestMtimeMs)) continue;
+      found.push({ kind, path, ...inspected, ...(kind === "part-run" ? { note: describeOldRun(path) } : {}) });
     }
   }
   return found.sort((a, b) =>
@@ -412,15 +466,20 @@ export function formatBytes(bytes) {
 }
 
 export function cleanupMessage(item) {
-  return `${KIND_LABEL[item.kind]}: ${item.path} (${formatBytes(item.bytes)})`;
+  return `${KIND_LABEL[item.kind]}: ${item.path} (${formatBytes(item.bytes)})${item.note ? `. ${item.note}` : ""}`;
 }
 
-function boundaryFor(state, kind) {
+function boundaryFor(state, { kind, path }) {
   if (kind.startsWith("runtime")) return state.runtimeRoot;
   if (kind === "dependency-staging") return state.stageRoot;
   if (kind === "model-backup") return state.modelDir;
   if (kind === "helper-temp") return state.helperTempRoot;
+  if (kind === "part-run") return dirname(path);
   return state.dir;
+}
+
+function removeIfEmpty(folder) {
+  try { fs.rmdirSync(folder); } catch { /* it holds other runs */ }
 }
 
 export function applyCleanup(options = {}) {
@@ -431,7 +490,7 @@ export function applyCleanup(options = {}) {
   const failed = [];
   for (const item of candidates) {
     const state = managedState(options);
-    const boundary = boundaryFor(state, item.kind);
+    const boundary = boundaryFor(state, item);
     if (!boundary) {
       failed.push({ candidate: item, message: "No longer safe to remove." });
       continue;
@@ -443,14 +502,14 @@ export function applyCleanup(options = {}) {
       continue;
     }
     const inspected = inspectTree(item.path, boundary);
-    if (!inspected || inspected.identity !== item.identity ||
-        (item.kind === "helper-temp" && !(inspected.newestMtimeMs < state.helperTempCutoff))) {
+    if (!inspected || inspected.identity !== item.identity || !isOldEnough(state, item.kind, inspected.newestMtimeMs)) {
       failed.push({ candidate: item, message: "Files changed after review. Preview again." });
       continue;
     }
     try {
       fs.rmSync(item.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       removed.push(item);
+      if (item.kind === "part-run") removeIfEmpty(boundary);
     } catch (error) {
       failed.push({
         candidate: item,

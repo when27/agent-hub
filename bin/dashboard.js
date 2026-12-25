@@ -53,7 +53,7 @@ export function toRows(text, { prompts = false } = {}) {
       worker: e.worker != null,
       reused: e.reused === true,
       chars: Number.isFinite(e.outputChars) ? e.outputChars : null,
-      folder: shortFolder(e.cwd),
+      folder: shortFolder(e.project ?? e.cwd),
       why: String(e.refused ?? e.error ?? "").slice(0, 300),
       ...(prompts && typeof e.prompt === "string" ? { prompt: e.prompt.slice(0, 500) } : {}),
     });

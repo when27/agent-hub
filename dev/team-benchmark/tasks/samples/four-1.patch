@@ -1,0 +1,269 @@
+diff --git a/src/triggers/cli.js b/src/triggers/cli.js
+index fe75365..74840eb 100644
+--- a/src/triggers/cli.js
++++ b/src/triggers/cli.js
+@@ -1,4 +1,4 @@
+-// The `triggers` CLI command: list, add, remove, enable, disable and test. `agent-hub serve` runs them.
++// The `triggers` CLI command: list, add, remove, rename, enable, disable and test. `agent-hub serve` runs them.
+ // Returns the exit code (0 ok, 1 failed, 2 wrong usage) and never calls process.exit.
+ import { readStdinText } from "../stdin-text.js";
+ import { createWorkQueue } from "../work-queue/store.js";
+@@ -7,20 +7,22 @@ import { nextRun, parseSchedule } from "./schedule.js";
+ import {
+   readTriggers,
+   readTriggerStates,
++  renameTrigger,
+   removeTrigger,
+   saveTrigger,
+   setTriggerEnabled,
+   triggerError,
+ } from "./store.js";
+ 
+-const ROOT_USAGE = "Usage: agent-hub triggers <list|add|remove|enable|disable|test> ...";
++const ROOT_USAGE = "Usage: agent-hub triggers <list|add|remove|rename|enable|disable|test> ...";
+ const LIST_USAGE = "Usage: agent-hub triggers list [--json]";
+ const ADD_USAGE = "Usage: agent-hub triggers add NAME --task TEXT|- (--schedule S | --files P... --folder DIR [--settle S] | --branch B --folder DIR | --webhook ENV_VAR [--events a,b]) [--agent A] [--model M] [--effort E] [--role R] [--timeout S]";
+ const REMOVE_USAGE = "Usage: agent-hub triggers remove NAME";
++const RENAME_USAGE = "Usage: agent-hub triggers rename OLD NEW";
+ const ENABLE_USAGE = "Usage: agent-hub triggers enable NAME";
+ const DISABLE_USAGE = "Usage: agent-hub triggers disable NAME";
+ const TEST_USAGE = "Usage: agent-hub triggers test NAME";
+-const ALL_USAGE = [ROOT_USAGE, LIST_USAGE, ADD_USAGE, REMOVE_USAGE, ENABLE_USAGE, DISABLE_USAGE, TEST_USAGE];
++const ALL_USAGE = [ROOT_USAGE, LIST_USAGE, ADD_USAGE, REMOVE_USAGE, RENAME_USAGE, ENABLE_USAGE, DISABLE_USAGE, TEST_USAGE];
+ 
+ class UsageError extends Error {
+   constructor(detail, usage) {
+@@ -311,6 +313,20 @@ export async function triggersCommand(args, {
+         writeLine(stdout, `Removed trigger "${name}".`);
+         return 0;
+       }
++      case "rename": {
++        if (extra.length !== 2 || extra.some((name) => typeof name !== "string" || name.startsWith("-"))) {
++          throw new UsageError("rename needs an old and a new trigger name.", RENAME_USAGE);
++        }
++        const [oldName, newName] = extra;
++        try {
++          await renameTrigger(stateDir, oldName, newName);
++        } catch (error) {
++          writeLine(stderr, cleanLine(error?.message ?? error, 500));
++          return 1;
++        }
++        writeLine(stdout, `Renamed trigger "${oldName}" to "${newName}".`);
++        return 0;
++      }
+       case "enable":
+       case "disable": {
+         const name = runNameOnly(extra, command === "enable" ? ENABLE_USAGE : DISABLE_USAGE);
+diff --git a/src/triggers/cli.test.js b/src/triggers/cli.test.js
+index 1d6d88f..39ebbde 100644
+--- a/src/triggers/cli.test.js
++++ b/src/triggers/cli.test.js
+@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { Readable } from "node:stream";
+ import { triggersCommand } from "./cli.js";
+-import { readTriggers, settingsFile } from "./store.js";
++import { readTriggerStates, readTriggers, settingsFile, updateTriggerState } from "./store.js";
+ import { createWorkQueue } from "../work-queue/store.js";
+ 
+ const NOW = Date.UTC(2026, 0, 1, 0, 0, 0);
+@@ -65,6 +65,9 @@ test("usage errors return 2 and every usage line names agent-hub triggers", asyn
+     [["add", "x", "--task", "t", "--schedule", "every 5m", "--settle", "5"], "add"],
+     [["add", "x", "--task", "t", "--events", "push", "--schedule", "every 5m"], "add"],
+     [["remove"], "remove"],
++    [["rename"], "rename"],
++    [["rename", "old"], "rename"],
++    [["rename", "old", "new", "extra"], "rename"],
+     [["enable", "a", "b"], "enable"],
+     [["disable"], "disable"],
+     [["test"], "test"],
+@@ -154,6 +157,35 @@ test("enable, disable, remove and test work and report missing names", async (t)
+   assert.equal(readTriggers(ctx.stateDir).triggers.tick, undefined);
+ });
+ 
++test("rename prints the new name, moves state and reports problems with exit 1", async (t) => {
++  const ctx = makeCtx(t);
++  assert.equal((await run(ctx, ["add", "old", "--task", "Do it", "--schedule", "every 1m"])).code, 0);
++  assert.equal((await run(ctx, ["add", "taken", "--task", "Other", "--schedule", "every 2m"])).code, 0);
++  await updateTriggerState(ctx.stateDir, "old", { lastKey: "abc", lastFiredAt: 12 });
++
++  const renamed = await run(ctx, ["rename", "old", "renamed"]);
++  assert.equal(renamed.code, 0);
++  assert.equal(renamed.stdout, 'Renamed trigger "old" to "renamed".\n');
++  assert.equal(readTriggers(ctx.stateDir).triggers.old, undefined);
++  assert.equal(readTriggers(ctx.stateDir).triggers.renamed.task, "Do it");
++  assert.deepEqual(readTriggerStates(ctx.stateDir).states, { renamed: { lastKey: "abc", lastFiredAt: 12 } });
++
++  const before = readFileSync(settingsFile(ctx.stateDir), "utf8");
++  const missing = await run(ctx, ["rename", "missing", "other"]);
++  assert.equal(missing.code, 1);
++  assert.match(missing.stderr, /not found/i);
++  const taken = await run(ctx, ["rename", "renamed", "taken"]);
++  assert.equal(taken.code, 1);
++  assert.match(taken.stderr, /already exists/i);
++  const invalid = await run(ctx, ["rename", "renamed", "Bad_Name"]);
++  assert.equal(invalid.code, 1);
++  assert.match(invalid.stderr, /Trigger name/);
++  const same = await run(ctx, ["rename", "renamed", "renamed"]);
++  assert.equal(same.code, 1);
++  assert.equal(readFileSync(settingsFile(ctx.stateDir), "utf8"), before);
++  assert.equal(readTriggerStates(ctx.stateDir).states.renamed.lastKey, "abc");
++});
++
+ test("a broken settings file makes changes fail without overwriting it", async (t) => {
+   const ctx = makeCtx(t);
+   mkdirSync(join(ctx.stateDir, "local"), { recursive: true });
+@@ -162,6 +194,7 @@ test("a broken settings file makes changes fail without overwriting it", async (
+   writeFileSync(file, broken);
+   assert.equal((await run(ctx, ["add", "x", "--task", "t", "--schedule", "every 1m"])).code, 1);
+   assert.equal((await run(ctx, ["remove", "x"])).code, 1);
++  assert.equal((await run(ctx, ["rename", "x", "y"])).code, 1);
+   assert.equal((await run(ctx, ["enable", "x"])).code, 1);
+   assert.equal(readFileSync(file, "utf8"), broken);
+   const listed = await run(ctx, ["list", "--json"]);
+diff --git a/src/triggers/store.js b/src/triggers/store.js
+index 4ad8f32..8e6bc25 100644
+--- a/src/triggers/store.js
++++ b/src/triggers/store.js
+@@ -210,6 +210,32 @@ export async function removeTrigger(stateDir, name) {
+   });
+ }
+ 
++/** Gives a trigger a new name, keeping it as it is and moving what it remembered to the new name. */
++export async function renameTrigger(stateDir, oldName, newName) {
++  if (!validTriggerName(newName)) throw new Error(NAME_RULE);
++  if (oldName === newName) throw new Error(`Trigger "${cleanName(oldName)}" already has that name.`);
++  return settings.update(stateDir, "renamed", (triggers) => {
++    if (!Object.hasOwn(triggers, oldName)) throw new Error(`Trigger "${cleanName(oldName)}" was not found.`);
++    if (Object.hasOwn(triggers, newName)) throw new Error(`Trigger "${newName}" already exists.`);
++    const { states, problems, isLocked } = readTriggerStates(stateDir);
++    // Moving the state must not drop what the file knows about the other triggers or overwrite a broken file.
++    if (isLocked || problems.length > 0) throw new Error(problems[0] ?? "Trigger state file is not usable.");
++    const hadOld = Object.hasOwn(states, oldName);
++    const hadNew = Object.hasOwn(states, newName);
++    if (hadOld || hadNew) {
++      const moved = hadOld ? states[oldName] : undefined;
++      delete states[oldName];
++      delete states[newName];
++      if (hadOld) states[newName] = moved;
++      writeJsonFile(triggerStateFile(stateDir), { version: 1, triggers: states });
++    }
++    const trigger = triggers[oldName];
++    delete triggers[oldName];
++    triggers[newName] = trigger;
++    return trigger;
++  });
++}
++
+ /** Switches one trigger on or off and returns it. */
+ export async function setTriggerEnabled(stateDir, name, enabled) {
+   if (!validTriggerName(name)) throw new Error(NAME_RULE);
+diff --git a/src/triggers/store.test.js b/src/triggers/store.test.js
+index f0e25df..09a28d4 100644
+--- a/src/triggers/store.test.js
++++ b/src/triggers/store.test.js
+@@ -9,10 +9,12 @@ import {
+   MAX_TRIGGERS,
+   readTriggerStates,
+   readTriggers,
++  renameTrigger,
+   removeTrigger,
+   saveTrigger,
+   setTriggerEnabled,
+   settingsFile,
++  triggerStateFile,
+   triggerError,
+   updateTriggerState,
+ } from "./store.js";
+@@ -116,6 +118,7 @@ test("a broken settings file is never overwritten by save, remove or enable", as
+   assert.equal(readTriggers(dir).problems.length, 1);
+   await assert.rejects(saveTrigger(dir, "x", { enabled: true, when: { schedule: "every 5m" }, task: "x" }), /broken/i);
+   await assert.rejects(removeTrigger(dir, "x"), /broken/i);
++  await assert.rejects(renameTrigger(dir, "x", "y"), /broken/i);
+   await assert.rejects(setTriggerEnabled(dir, "x", false), /broken/i);
+   assert.equal(readFileSync(file, "utf8"), brokenText);
+ });
+@@ -174,6 +177,83 @@ test("a trigger whose folder is gone can still be switched off, but not on", asy
+   await assert.rejects(setTriggerEnabled(dir, "watch", true), /folder/i);
+ });
+ 
++test("renaming keeps the trigger and moves its remembered state, replacing what the new name had", async (t) => {
++  const { dir } = makeState(t);
++  const trigger = {
++    enabled: false,
++    when: { schedule: "every 5m" },
++    task: "keep me",
++    agent: "codex",
++    model: "m",
++    effort: "high",
++    role: "auditor",
++    timeoutSec: 30,
++  };
++  await saveTrigger(dir, "old", trigger);
++  await saveTrigger(dir, "taken", { enabled: true, when: { schedule: "every 1m" }, task: "other" });
++  await updateTriggerState(dir, "old", { lastFiredAt: 5, lastKey: "old-key", lastJobId: "work_0123456789abcdef" });
++  await updateTriggerState(dir, "taken", { lastFiredAt: 9, lastKey: "new-key", lastError: "old failure" });
++
++  const renamed = await renameTrigger(dir, "old", "renamed");
++  assert.deepEqual(renamed, trigger);
++  const { triggers } = readTriggers(dir);
++  assert.equal(triggers.old, undefined);
++  assert.deepEqual(triggers.renamed, trigger);
++  assert.deepEqual(triggers.taken, { enabled: true, when: { schedule: "every 1m" }, task: "other" });
++  assert.deepEqual(readTriggerStates(dir).states, {
++    renamed: { lastFiredAt: 5, lastKey: "old-key", lastJobId: "work_0123456789abcdef" },
++    taken: { lastFiredAt: 9, lastKey: "new-key", lastError: "old failure" },
++  });
++
++  // The state under the new name is replaced, never mixed with what the old trigger remembered.
++  await updateTriggerState(dir, "fresh", { lastFiredAt: 3, lastKey: "stale", lastError: "old failure" });
++  await renameTrigger(dir, "renamed", "fresh");
++  assert.deepEqual(readTriggerStates(dir).states, {
++    fresh: { lastFiredAt: 5, lastKey: "old-key", lastJobId: "work_0123456789abcdef" },
++    taken: { lastFiredAt: 9, lastKey: "new-key", lastError: "old failure" },
++  });
++});
++
++test("renaming drops state under the new name when the old trigger has none", async (t) => {
++  const { dir } = makeState(t);
++  const trigger = { enabled: true, when: { schedule: "every 5m" }, task: "fresh" };
++  await saveTrigger(dir, "old", trigger);
++  await updateTriggerState(dir, "new", { lastFiredAt: 7, lastKey: "stale" });
++  await renameTrigger(dir, "old", "new");
++  assert.deepEqual(readTriggerStates(dir).states, {});
++  assert.deepEqual(readTriggers(dir).triggers.new, trigger);
++  assert.equal(JSON.parse(readFileSync(triggerStateFile(dir), "utf8")).triggers.new, undefined);
++});
++
++test("renaming refuses missing, taken, invalid and equal names and changes nothing", async (t) => {
++  const { dir } = makeState(t);
++  const trigger = { enabled: true, when: { schedule: "every 5m" }, task: "one" };
++  await saveTrigger(dir, "one", trigger);
++  await saveTrigger(dir, "two", { enabled: true, when: { schedule: "every 5m" }, task: "two" });
++  await updateTriggerState(dir, "one", { lastKey: "one-key" });
++  await updateTriggerState(dir, "two", { lastKey: "two-key" });
++  const before = readFileSync(settingsFile(dir), "utf8");
++  await assert.rejects(renameTrigger(dir, "missing", "other"), /not found/i);
++  await assert.rejects(renameTrigger(dir, "one", "two"), /already exists/i);
++  await assert.rejects(renameTrigger(dir, "one", "Bad Name"), /Trigger name/);
++  await assert.rejects(renameTrigger(dir, "one", "one"), /already has that name/i);
++  assert.equal(readFileSync(settingsFile(dir), "utf8"), before);
++  assert.deepEqual(readTriggerStates(dir).states, { one: { lastKey: "one-key" }, two: { lastKey: "two-key" } });
++});
++
++test("a trigger whose folder is gone can still be renamed", async (t) => {
++  const { dir } = makeState(t);
++  const folder = join(dir, "gone");
++  mkdirSync(folder);
++  const trigger = { enabled: true, when: { files: ["*.txt"] }, task: "look", folder };
++  await saveTrigger(dir, "watch", trigger);
++  rmSync(folder, { recursive: true });
++  assert.deepEqual(await renameTrigger(dir, "watch", "watcher"), trigger);
++  const saved = JSON.parse(readFileSync(settingsFile(dir), "utf8")).triggers;
++  assert.equal(saved.watch, undefined);
++  assert.deepEqual(saved.watcher, trigger);
++});
++
+ test("a state file that cannot be read for a moment is not written over", async (t) => {
+   const { dir } = makeState(t);
+   await updateTriggerState(dir, "first", { lastKey: "abc" });

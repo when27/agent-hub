@@ -14,19 +14,21 @@ pub enum FilterPill {
     Planner,
     Auditor,
     TestWriter,
+    Merger,
     Debloater,
     Panel,
     Failed,
 }
 
 impl FilterPill {
-    pub const ALL: [FilterPill; 9] = [
+    pub const ALL: [FilterPill; 10] = [
         FilterPill::All,
         FilterPill::Implementor,
         FilterPill::Reader,
         FilterPill::Planner,
         FilterPill::Auditor,
         FilterPill::TestWriter,
+        FilterPill::Merger,
         FilterPill::Debloater,
         FilterPill::Panel,
         FilterPill::Failed,
@@ -41,6 +43,7 @@ impl FilterPill {
             FilterPill::Planner => "planner",
             FilterPill::Auditor => "auditor",
             FilterPill::TestWriter => "test-writer",
+            FilterPill::Merger => "merger",
             FilterPill::Debloater => "debloater",
             FilterPill::Panel => "panel",
             FilterPill::Failed => "failed",
@@ -55,6 +58,7 @@ impl FilterPill {
             FilterPill::Planner => "Planner",
             FilterPill::Auditor => "Auditor",
             FilterPill::TestWriter => "Test Writer",
+            FilterPill::Merger => "Merger",
             FilterPill::Debloater => "Debloater",
             FilterPill::Panel => "Panel",
             FilterPill::Failed => "Failed",
@@ -72,6 +76,7 @@ fn pill_matches(node: &Node, pill: FilterPill) -> bool {
         FilterPill::Planner => node.role == NodeRole::Planner,
         FilterPill::Auditor => node.role == NodeRole::Auditor,
         FilterPill::TestWriter => node.role == NodeRole::TestWriter,
+        FilterPill::Merger => node.role == NodeRole::Merger,
         FilterPill::Debloater => node.role == NodeRole::Debloater,
     }
 }
@@ -240,21 +245,28 @@ mod tests {
         assert!(matches_node(&writer, "", FilterPill::TestWriter));
         assert!(!matches_node(&writer, "", FilterPill::Debloater));
         assert!(!matches_node(&writer, "", FilterPill::Auditor));
+        let merger = node("c7", NodeRole::Merger);
+        assert!(matches_node(&merger, "", FilterPill::Merger));
+        assert!(!matches_node(&merger, "", FilterPill::TestWriter));
+        assert!(!matches_node(&merger, "", FilterPill::Debloater));
         let debloater = node("c6", NodeRole::Debloater);
         assert!(matches_node(&debloater, "", FilterPill::Debloater));
         assert!(!matches_node(&debloater, "", FilterPill::TestWriter));
         assert!(matches_node(&writer, "Test Writer", FilterPill::All));
         assert!(matches_node(&writer, "test-writer", FilterPill::All));
+        assert!(matches_node(&merger, "merger", FilterPill::Merger));
         assert!(matches_node(&debloater, "debloater", FilterPill::Debloater));
 
-        assert_eq!(FilterPill::ALL.len(), 9);
+        assert_eq!(FilterPill::ALL.len(), 10);
         assert_eq!(FilterPill::ALL[0].id(), "all");
         assert_eq!(FilterPill::ALL[5].id(), "test-writer");
         assert_eq!(FilterPill::ALL[5].label(), "Test Writer");
-        assert_eq!(FilterPill::ALL[6].id(), "debloater");
-        assert_eq!(FilterPill::ALL[6].label(), "Debloater");
-        assert_eq!(FilterPill::ALL[7].label(), "Panel");
-        assert_eq!(FilterPill::ALL[8].id(), "failed");
+        assert_eq!(FilterPill::ALL[6].id(), "merger");
+        assert_eq!(FilterPill::ALL[6].label(), "Merger");
+        assert_eq!(FilterPill::ALL[7].id(), "debloater");
+        assert_eq!(FilterPill::ALL[7].label(), "Debloater");
+        assert_eq!(FilterPill::ALL[8].label(), "Panel");
+        assert_eq!(FilterPill::ALL[9].id(), "failed");
     }
 
     #[test]

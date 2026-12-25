@@ -4648,7 +4648,7 @@ fn filter_bar_lays_out_the_role_pills_without_a_processes_pill() {
         let bar = canvas.overlay_hits.filter_bar.expect("filter bar");
         let search = canvas.overlay_hits.search.expect("search box");
         let pills = &canvas.overlay_hits.filter_pills;
-        assert_eq!(pills.len(), 9, "at width {width}");
+        assert_eq!(pills.len(), 10, "at width {width}");
         assert_eq!(pills.first().map(|(pill, _)| *pill), Some(FilterPill::All));
         assert_eq!(
             pills.last().map(|(pill, _)| *pill),

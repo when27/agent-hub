@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { applyCleanup, cleanupPlanId, cleanupMessage, planCleanup } from "./cleanup.js";
 import { manage } from "./manager.js";
 import { launch } from "./gui.js";
+import { applyEvent, newRun, newRunFolder, partsRoot, runPaths, writeRun } from "../parts/store.js";
 import { managerHome } from "./platform.js";
 import { Transaction, lock, read } from "./transaction.js";
 import { spawnSync } from "node:child_process";
@@ -535,6 +536,94 @@ test("helper temp cleanup finds old matching folders and refuses recent, deep re
     const viaLink = planCleanup({ home, root, dir, tempDir: linkRoot, now });
     assert.deepEqual(viaLink.map((item) => item.path), candidates.map((item) => item.path));
   }
+});
+
+/** A run as src/parts writes it, last touched `days` ago. */
+function makeOldRun(home, { days, project = join(home, "my project"), events = [], state, now }) {
+  const runDir = newRunFolder(partsRoot({ home }), project);
+  const paths = runPaths(runDir);
+  write(join(paths.part("login"), "a.txt"), "12345");
+  fs.mkdirSync(paths.state, { recursive: true });
+  let run = newRun({ id: "x", owner: "me", project, subfolder: "", branch: "main", hasFileModes: false, parts: ["login", "api"], createdAt: "" });
+  for (const event of events) run = applyEvent(run, event);
+  writeRun(runDir, { ...run, ...state });
+  ageTree(runDir, new Date(now - days * HELPER_TEMP_DAY_MS));
+  return runDir;
+}
+
+test("copies of old runs are offered with what never reached the project, and removed only after a yes", (t) => {
+  const { base, home, root, dir, tempDir } = fixture(t);
+  const now = Date.now();
+  const options = { home, root, dir, tempDir, now };
+  const project = join(home, "my project");
+  const started = [{ type: "started", version: { commit: "c", tree: "t" } }];
+  const notes = new Map([
+    [makeOldRun(home, { days: 15, events: [...started, { type: "dropped", part: "api", reason: "not needed" }], now }),
+      `From ${project}. This work never got there: login (working), api (dropped).`],
+    [makeOldRun(home, { days: 15, state: { state: "landed", parts: { login: { state: "merged" }, api: { state: "merged" } } }, now }),
+      `From ${project}. The merged work is in that folder.`],
+    [makeOldRun(home, { days: 15, state: { state: "landed", parts: { login: { state: "merged" }, api: { state: "dropped" } } }, now }),
+      `From ${project}. The merged work is in that folder. This work never got there: api (dropped).`],
+    [makeOldRun(home, { days: 15, state: { state: "landing", parts: { login: { state: "merged" }, api: { state: "dropped" } } }, now }),
+      /From .* stopped halfway.* This work never got there: api \(dropped\)\.$/],
+  ]);
+  const damaged = makeOldRun(home, { days: 15, project: join(home, "other"), now });
+  const withoutNotes = makeOldRun(home, { days: 15, project: join(home, "other"), now });
+  fs.writeFileSync(join(damaged, "state", "run.json"), "{ damaged");
+  fs.rmSync(join(withoutNotes, "state", "run.json"));
+  const withoutState = makeOldRun(home, { days: 15, project: join(home, "other"), now });
+  fs.rmSync(join(withoutState, "state"), { recursive: true });
+  fs.writeFileSync(join(withoutState, "state"), "a file");
+  for (const run of [damaged, withoutNotes, withoutState]) {
+    ageTree(run, new Date(now - 15 * HELPER_TEMP_DAY_MS));
+    notes.set(run, /notes are missing or damaged/);
+  }
+
+  const recent = makeOldRun(home, { days: 13, now });
+  const inUse = makeOldRun(home, { days: 15, now });
+  fs.utimesSync(join(inUse, "parts", "login", "a.txt"), new Date(now), new Date(now));
+  const elsewhere = join(home, ".agent-hub", "parts", "my own folder", "1224-abcdef");
+  const otherName = join(damaged, "..", "backup");
+  for (const folder of [elsewhere, otherName]) {
+    write(join(folder, "keep.txt"), "keep");
+    ageTree(folder, new Date(now - 99 * HELPER_TEMP_DAY_MS));
+  }
+  const outside = join(base, "outside");
+  write(join(outside, "1224-abcdef", "keep.txt"), "keep");
+  ageTree(outside, new Date(now - 99 * HELPER_TEMP_DAY_MS));
+  linkDirectory(outside, join(home, ".agent-hub", "parts", "linked-01234567"));
+  write(join(home, ".agent-hub", "parts", "a-file-01234567"), "not a folder");
+  linkDirectory(outside, join(damaged, "..", "1224-fedcba"));
+
+  const candidates = planCleanup(options);
+  assert.deepEqual(candidates.map((item) => item.path), [...notes.keys()].sort());
+  for (const item of candidates) {
+    assert.equal(item.kind, "part-run");
+    const note = notes.get(item.path);
+    if (typeof note === "string") assert.equal(item.note, note);
+    else assert.match(item.note, note);
+    assert.ok(cleanupMessage(item).startsWith(`Old copies of a project: ${item.path} (`) && cleanupMessage(item).endsWith(item.note));
+  }
+  assert.ok(candidates.every((item) => item.bytes >= 5));
+
+  assert.deepEqual(applyCleanup({ ...options, planId: cleanupPlanId(candidates) }).removed, [], "nothing goes without a yes");
+  write(join(candidates[0].path, "parts", "login", "a.txt"), "still in use");
+  assert.equal(applyCleanup({ ...options, confirmed: true, planId: cleanupPlanId(candidates) }).changed, true, "the list is another one now");
+  const rest = planCleanup(options);
+  const result = applyCleanup({ ...options, confirmed: true, planId: cleanupPlanId(rest) });
+  assert.deepEqual([result.removed.length, result.failed], [candidates.length - 1, []]);
+  for (const path of [candidates[0].path, recent, inUse, elsewhere, otherName, join(outside, "1224-abcdef", "keep.txt")]) assert.ok(fs.existsSync(path), path);
+  for (const item of rest) assert.equal(fs.existsSync(item.path), false, item.path);
+});
+
+test("the folder of a project goes with its last old run", (t) => {
+  const { home, root, dir, tempDir } = fixture(t);
+  const now = Date.now();
+  const run = makeOldRun(home, { days: 15, now });
+  const options = { home, root, dir, tempDir, now, confirmed: true };
+  assert.equal(applyCleanup({ ...options, planId: cleanupPlanId(planCleanup(options)) }).removed.length, 1);
+  assert.equal(fs.existsSync(join(run, "..")), false);
+  assert.deepEqual(planCleanup(options), []);
 });
 
 test("helper temp cleanup removes old folders and refuses a plan whose deep folder changed", (t) => {

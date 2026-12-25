@@ -22,6 +22,7 @@ agent-hub workspaces run game,tools gemini "Which licenses do the dependencies h
 | `approvalGates` | Joined with the hub's settings. The stricter value counts, so a workspace can only add limits |
 | `helperSkills`, `helperTools`, `defaultTimeoutSec`, `readOnlyFallback`, `editFallback` | Replace the hub's value |
 | `jobs` | Joined with the hub's [helper jobs](configuration.md#helper-jobs). `null` removes a job |
+| `prepareCommand`, `testCommand` | How the hub installs and tests this project itself. See [Test commands](#test-commands) |
 
 - When one folder lies inside another, the innermost workspace counts.
 - `workspaces run` asks one agent the same question in several projects and prints the answers side by side. It is
@@ -30,6 +31,28 @@ agent-hub workspaces run game,tools gemini "Which licenses do the dependencies h
 - `local/workspaces.json` can hold limits, so **calls are refused while the file cannot be read**. `workspaces list`
   says what is wrong.
 - The preset and its roles are the same for all folders. `pipeline preflight` checks them with the hub's settings.
+
+### Test commands
+
+Two more settings tell the hub how to test a project in a [run of parts](pipeline.md#runs-of-parts):
+
+```powershell
+agent-hub workspaces set game prepareCommand "npm ci"
+agent-hub workspaces set game testCommand "npm test"
+```
+
+- **They run code that your workers wrote, with your account's permissions**, and nobody confirms each run. It's the same
+  as when your agent runs `npm test` today, but you should know it before you save one.
+- Only you can save or remove them, in a terminal. Chats, helpers, project files and presets can't. That includes removing
+  or replacing a workspace that has them.
+- The hub keeps a command exactly as you typed it. Put quotes around a program whose path has spaces, but not around the
+  whole command.
+- They run in the hub's copy of the project, never in your folder. What they change there is put back.
+- They get a short list of ordinary environment variables, such as `PATH`, and none of your keys or hub settings. If your
+  tests need one, let them read it from a file.
+- After 30 minutes a command is stopped, together with what it started.
+- If `approvalGates` keeps helpers from deleting files, using the network or contacting Git servers, the hub doesn't run
+  the commands either, because it couldn't hold them to that.
 
 ## Remotes
 

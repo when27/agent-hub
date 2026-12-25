@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ALLOWED_MODELS } from "../gemini.js";
@@ -11,10 +11,11 @@ import { ACTION_GATES } from "../delegation/action-gates.js";
 import { ROLES } from "../harness-hub/protocol.js";
 import { helperSkillNames } from "../runner.js";
 import { forRounds, damageJson, randomJson } from "../../dev/generated-input.js";
-import { saveWorkspace, workspaceError, workspacesPath } from "./store.js";
+import { readWorkspaces, saveWorkspace, workspaceError, workspacesPath } from "./store.js";
 import {
   findWorkspace,
   mergeApprovalGates,
+  projectCommands,
   resolveWorkspace,
   workspaceConfig,
 } from "./overlay.js";
@@ -174,6 +175,54 @@ test("a removed folder still matches without throwing", async () => {
   assert.equal(resolved.problem, undefined);
   assert.equal(resolved.name, "gone");
   assert.deepEqual(resolved.config.helperTools, ["find_files"]);
+});
+
+test("projectCommands returns the deepest workspace's commands and never changes the config", async () => {
+  const outer = tempDir("outer");
+  const child = join(outer, "child");
+  const deep = join(child, "deep");
+  mkdirSync(deep, { recursive: true });
+  const outside = tempDir("outside");
+  const state = stateDir();
+  const config = makeConfig();
+
+  assert.equal(projectCommands(state, outer), undefined, "without a file");
+
+  await saveWorkspace(state, "outer", workspaceAt(outer, {
+    helperTools: ["find_files"],
+    prepareCommand: "npm ci",
+    testCommand: "npm test",
+  }), { config });
+
+  assert.equal(projectCommands(state, outside), undefined, "without a matching workspace");
+  assert.deepEqual(projectCommands(state, join(outer, "sub")), {
+    path: realpathSync.native(outer), prepare: "npm ci", test: "npm test",
+  });
+
+  await saveWorkspace(state, "child", workspaceAt(child, {
+    helperTools: ["text_search"],
+    prepareCommand: "npm run prepare",
+  }), { config });
+  assert.equal(projectCommands(state, child), undefined, "only prepareCommand is saved");
+  assert.equal(projectCommands(state, deep), undefined, "a deeper workspace without a test command hides the outer one");
+
+  await saveWorkspace(state, "deep", workspaceAt(deep, {
+    prepareCommand: "npm run deep-prepare",
+    testCommand: "npm run deep-test",
+  }), { config });
+  assert.deepEqual(projectCommands(state, join(deep, "src", "missing")), {
+    path: realpathSync.native(deep), prepare: "npm run deep-prepare", test: "npm run deep-test",
+  });
+  assert.equal(projectCommands(state, child), undefined);
+
+  const workspaces = readWorkspaces(state).workspaces;
+  const applied = workspaceConfig(config, workspaces, deep);
+  assert.equal(applied.name, "deep");
+  assert.deepEqual(applied.config.helperTools, ["hybrid_search"]);
+  assert.equal(Object.hasOwn(applied.config, "prepareCommand"), false);
+  assert.equal(Object.hasOwn(applied.config, "testCommand"), false);
+  assert.equal(Object.hasOwn(config, "prepareCommand"), false);
+  assert.equal(Object.hasOwn(config, "testCommand"), false);
 });
 
 test("inputs are never changed: deep-frozen config and workspaces work", async () => {

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { coreRules, readSkills, skillIndex } from "./skills.js";
-import { HUB_ROOT, currentCaller, currentDepth, readHelperSettings } from "./config.js";
+import { HUB_ROOT, currentCaller, currentDepth, hasWorkerChain, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { readHelperJobsGuide } from "./helper-jobs.js";
 import { indexDatabasePath } from "./project-index.js";
@@ -187,11 +187,11 @@ export function findFilesAvailable() {
 const defaultStateDir = () => process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
 
 /** Active operation preset note for main agents, or undefined when unset (no default). */
-export function readOperationPresetGuide(stateDir = defaultStateDir(), { caller = currentCaller() } = {}) {
+export function readOperationPresetGuide(stateDir = defaultStateDir(), { caller = currentCaller(), hasChain = hasWorkerChain() } = {}) {
   try {
     const saved = readSettings(stateDir);
     if (!saved.preset) return undefined;
-    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), { caller });
+    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), { caller, hasChain });
     return guide ? `[agent-hub operation preset] ${guide}` : undefined;
   } catch {
     return undefined;
@@ -211,7 +211,7 @@ export function presetReplacesJobs(stateDir = defaultStateDir()) {
 export function helperGuides(config, { caller = currentCaller(), stateDir = defaultStateDir(), withPreset = true } = {}) {
   return [
     withPreset && presetReplacesJobs(stateDir) ? undefined : readHelperJobsGuide(config, { caller }),
-    withPreset ? readOperationPresetGuide(stateDir, { caller }) : undefined,
+    withPreset ? readOperationPresetGuide(stateDir, { caller, hasChain: config ? hasWorkerChain(() => config) : hasWorkerChain() }) : undefined,
   ].filter(Boolean);
 }
 

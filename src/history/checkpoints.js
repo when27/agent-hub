@@ -1,13 +1,17 @@
 // Checkpoints for undo: scan a project folder, copy readable files into a content-addressed blob
 // store, then compare the second scan with the first. Nothing here may throw into a call, so every
 // failure becomes a state with a reason instead.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createIgnoreChecker, isIgnored, readGitignore } from "../file-index.js";
-import { isSensitiveFileName, isWithinRoot, normalizeForCompare } from "../gemini-files.js";
+import { isSensitiveFileName, normalizeForCompare } from "../gemini-files.js";
 import { isPlainObject, writeJsonFile } from "../harness-hub/protocol.js";
 import { canonical } from "../locks.js";
+import {
+  BUSY_CODES, cleanRelPath, ensureParents, errorText, foldName, fsWith, inspectDisk, readBytes, realFolder, renameReplacing,
+  sha256,
+} from "../safe-files.js";
 import { historyPaths } from "./settings.js";
 
 export const CHECKPOINT_LIMITS = Object.freeze({
@@ -16,95 +20,17 @@ export const CHECKPOINT_LIMITS = Object.freeze({
   maxHashBytes: 5 * 1024 * 1024,
 });
 
-const CHUNK = 64 * 1024;
 const CACHE_TRUST_MS = 2000;
-const READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-const BUSY = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
 // What the hub itself writes when its state folder is the project, or a folder above it, as in a checkout.
 const STATE_FOLDERS = ["local", "locks", "logs", "run", "temporary"];
-
-function fsWith(override) {
-  return override ? { ...fs, ...override } : fs;
-}
-
-function errorText(error) {
-  return String(error?.message ?? error);
-}
-
-function sha256(data) {
-  return createHash("sha256").update(data).digest("hex");
-}
 
 export function blobPath(blobsDir, hash) {
   return join(blobsDir, hash.slice(0, 2), hash);
 }
 
-function cleanRelPath(relPath) {
-  if (typeof relPath !== "string" || relPath.length === 0 || relPath.length > 4096) return undefined;
-  if (relPath.startsWith("/")) return undefined;
-  // Elsewhere both are ordinary characters of a file name.
-  if (process.platform === "win32" && (relPath.includes("\\") || /^[a-zA-Z]:/.test(relPath))) return undefined;
-  const segments = relPath.split("/");
-  if (segments.some((segment) => !segment || segment === "." || segment === "..")) return undefined;
-  return segments;
-}
-
-function realFolder(fsx, folder) {
-  const absolute = resolve(folder);
-  try {
-    const real = fsx.realpathSync.native ? fsx.realpathSync.native(absolute) : fsx.realpathSync(absolute);
-    if (fsx.statSync(real).isDirectory()) return { ok: true, path: real };
-  } catch {
-    // fall through to the short reason below
-  }
-  return { ok: false, reason: `Folder is not an accessible folder: ${folder}` };
-}
-
 function insidePath(rootAbs, candidate) {
   const rel = relative(normalizeForCompare(rootAbs), normalizeForCompare(candidate));
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
-/** One key for all spellings that Windows and macOS take for the same name. */
-function foldName(relPath) {
-  return relPath.normalize("NFC").toLowerCase();
-}
-
-/**
- * Whether the real path of something that is no link itself is still this path. Its case may differ: Windows and macOS
- * find a file under any, and tell the one on disk.
- */
-function isSamePath(real, path) {
-  return foldName(real) === foldName(path);
-}
-
-// Read a regular file without following links, up to maxBytes, hashing what was read.
-function readBytes(fsx, fullPath, maxBytes) {
-  let fd;
-  try {
-    fd = fsx.openSync(fullPath, READ_FLAGS);
-    const stat = fsx.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: "not a regular file" };
-    if (stat.size > maxBytes) return { ok: false, reason: "file is too large", tooLarge: true };
-    const chunks = [];
-    const buf = Buffer.allocUnsafe(CHUNK);
-    let offset = 0;
-    for (;;) {
-      const n = fsx.readSync(fd, buf, 0, CHUNK, offset);
-      if (n <= 0) break;
-      offset += n;
-      if (offset > maxBytes) return { ok: false, reason: "file is too large", tooLarge: true };
-      chunks.push(Buffer.from(buf.subarray(0, n)));
-    }
-    const data = Buffer.concat(chunks, offset);
-    return { ok: true, data, hash: sha256(data), size: offset };
-  } catch (error) {
-    return { ok: false, reason: error?.code === "ELOOP" ? "link" : `could not read (${error?.code ?? errorText(error)})` };
-  } finally {
-    if (fd !== undefined) {
-      try { fsx.closeSync(fd); } catch { /* the read result or error already matters more */ }
-    }
-  }
 }
 
 function hashFile(fsx, fullPath, maxBytes) {
@@ -373,7 +299,7 @@ function storeBlobData(fsx, blobsDir, hash, data, maxHashBytes) {
     try {
       fsx.renameSync(temp, target);
     } catch (error) {
-      if (BUSY.has(error?.code) && hasBlob(fsx, target)) return { ok: true };
+      if (BUSY_CODES.has(error?.code) && hasBlob(fsx, target)) return { ok: true };
       throw error;
     }
     return { ok: true };
@@ -484,7 +410,7 @@ export function finishCheckpoint(token, options = {}) {
         continue;
       }
       if (before && !after && wasSkipped(skippedNow, relPath)) {
-        const disk = inspectDisk(fsx, token.folder, segments);
+        const disk = inspectDisk(fsx, token.folder, segments, { maxBytes: CHECKPOINT_LIMITS.maxHashBytes });
         if (disk.state !== "missing") {
           if (disk.state !== "file" || !disk.hash || !before.hash) {
             notCovered.push(relPath);
@@ -563,58 +489,6 @@ export function finishCheckpoint(token, options = {}) {
   }
 }
 
-function inspectDisk(fsx, folderReal, segments) {
-  let current = folderReal;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    current = join(current, segments[i]);
-    let stat;
-    try {
-      stat = fsx.lstatSync(current);
-    } catch (error) {
-      if (error?.code === "ENOENT") return { state: "missing" };
-      return { state: "error", reason: `Could not inspect ${segments.slice(0, i + 1).join("/")}` };
-    }
-    if (stat.isSymbolicLink()) return { state: "error", reason: "A parent folder is a link" };
-    if (!stat.isDirectory()) return { state: "error", reason: "A parent path is not a folder" };
-    try {
-      const real = fsx.realpathSync.native ? fsx.realpathSync.native(current) : fsx.realpathSync(current);
-      if (!isWithinRoot(folderReal, real) || !isSamePath(real, current)) {
-        return { state: "error", reason: "A parent folder is a link or leaves the folder" };
-      }
-    } catch {
-      return { state: "error", reason: "Could not resolve a parent folder" };
-    }
-  }
-  const target = join(current, segments[segments.length - 1]);
-  let stat;
-  try {
-    stat = fsx.lstatSync(target);
-  } catch (error) {
-    if (error?.code === "ENOENT") return { state: "missing", target };
-    return { state: "error", target, reason: "Could not inspect file" };
-  }
-  if (stat.isSymbolicLink()) return { state: "error", target, reason: "Path is now a link" };
-  if (stat.isDirectory()) return { state: "directory", target, reason: "Path is now a folder" };
-  if (!stat.isFile()) return { state: "error", target, reason: "Path is not a regular file" };
-  try {
-    const real = fsx.realpathSync.native ? fsx.realpathSync.native(target) : fsx.realpathSync(target);
-    if (!isWithinRoot(folderReal, real) || !isSamePath(real, target)) {
-      return { state: "error", target, reason: "Path is a link or leaves the folder" };
-    }
-  } catch {
-    return { state: "error", target, reason: "Could not resolve the file" };
-  }
-  const hashed = hashFile(fsx, target, CHECKPOINT_LIMITS.maxHashBytes);
-  return {
-    state: "file",
-    target,
-    hash: hashed.ok ? hashed.hash : null,
-    size: stat.size,
-    mode: stat.mode & 0o777,
-    reason: hashed.ok ? undefined : "File could not be read or is too large",
-  };
-}
-
 /** Whether every part of the path is written on disk exactly like this. */
 function hasExactName(fsx, folderReal, segments) {
   try {
@@ -634,7 +508,7 @@ function planItem(fsx, folderReal, change) {
   const segments = cleanRelPath(change?.path);
   const oldName = nameToRestore(change);
   if (!segments || (change?.from !== undefined && !oldName)) return { ...change, action: "conflict", reason: "Path is not a safe relative path" };
-  const disk = inspectDisk(fsx, folderReal, segments);
+  const disk = inspectDisk(fsx, folderReal, segments, { maxBytes: CHECKPOINT_LIMITS.maxHashBytes });
   const conflict = (reason) => ({ ...change, action: "conflict", reason });
   if (disk.state === "error") return conflict(disk.reason);
   if (disk.state === "directory") return conflict("Path is now a folder");
@@ -681,43 +555,6 @@ export function planUndo(run, { folder } = {}) {
   const folderReal = root.ok ? root.path : resolve(folderPath);
   const items = checkpoint.files.map((change) => planItem(fsx, folderReal, change));
   return { ok: true, folder: folderPath, folderReal, items };
-}
-
-function renameReplacing(fsx, temp, target) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      fsx.renameSync(temp, target);
-      return;
-    } catch (error) {
-      if (!BUSY.has(error?.code) || attempt >= 10) throw error;
-      // Windows reports a file another program holds open as EPERM/EBUSY for a moment.
-      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); } catch { /* best effort */ }
-    }
-  }
-}
-
-function ensureParents(fsx, folderReal, segments) {
-  let current = folderReal;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    current = join(current, segments[i]);
-    let stat;
-    try {
-      stat = fsx.lstatSync(current);
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-      try {
-        fsx.mkdirSync(current, { mode: 0o700 });
-      } catch (mkdirError) {
-        if (mkdirError?.code !== "EEXIST") throw mkdirError;
-      }
-      stat = fsx.lstatSync(current);
-    }
-    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("A parent path is not a plain folder");
-    const real = fsx.realpathSync.native ? fsx.realpathSync.native(current) : fsx.realpathSync(current);
-    if (!isWithinRoot(folderReal, real) || !isSamePath(real, current)) {
-      throw new Error("Path leaves the folder");
-    }
-  }
 }
 
 function readBlob(fsx, blobsDir, hash) {
@@ -848,7 +685,7 @@ export function applyUndo(run, plan, { stateDir, force = false, fs: fsOverride }
         results.push({ path: relPath, action, status: "skipped", reason: why });
         left.push(relPath);
       };
-      const disk = inspectDisk(fsx, folderReal, segments);
+      const disk = inspectDisk(fsx, folderReal, segments, { maxBytes: CHECKPOINT_LIMITS.maxHashBytes });
       if (disk.state === "directory" || disk.state === "error") {
         results.push({ path: relPath, action, status: "failed", reason: disk.reason ?? "Path cannot be replaced safely" });
         left.push(relPath);

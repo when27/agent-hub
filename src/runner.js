@@ -7,6 +7,7 @@ import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
 import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
 import { workerSupportsReadOnly } from "./protocols.js";
+import { createTokenCounter } from "./metrics/token-counter.js";
 import { noteEvent, toolPhrase } from "./progress.js";
 import { openLiveCall } from "./live-feed.js";
 import { helperRole } from "./helper-role.js";
@@ -14,8 +15,9 @@ import { blockActions } from "./delegation/action-gates.js";
 import { evaluateActionGates, evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
 import { readSettings } from "./harness-hub/settings.js";
 import { startRecording } from "./history/recorder.js";
+import { copyForCall } from "./parts/origin.js";
 import { resolveRole } from "./plugins/extensions.js";
-import { changesForReviewer } from "./review/changes.js";
+import { changesForReviewer, changesOfCopy } from "./review/changes.js";
 import { workOfCall } from "./review/work.js";
 import { resolveWorkspace } from "./workspaces/overlay.js";
 import { spawn } from "cross-spawn";
@@ -60,8 +62,9 @@ const REVIEW_ROLES = new Set(["auditor", "debloater"]);
 const WORKER_TOKEN_SECRET = randomUUID();
 
 /**
- * A guard said no before anything ran. `code` is "busy" when only the in-flight cap stood in the way, and
- * "disabled", "not_installed" or "self_call" when this agent cannot be called at all.
+ * A guard said no before anything ran. `code` is "busy" when only the in-flight cap stood in the way, "folder_busy"
+ * when another helper edits this folder, and "disabled", "not_installed" or "self_call" when this agent cannot be
+ * called at all.
  */
 export class HubRefusal extends Error {
   constructor(message, code) {
@@ -93,19 +96,24 @@ export function inheritedReadOnly() {
  * workspaces file refuses the call, because its rules may forbid what the call is about to do.
  */
 export function folderSettings(config, folder) {
-  const { config: settings, name, problem } = resolveWorkspace(STATE_DIR, config, folder || process.cwd());
+  const { config: settings, name, problem } = orRefuse(() => resolveWorkspace(STATE_DIR, config, folder || process.cwd()));
   if (problem) throw new HubRefusal(`${problem} Fix it with: agent-hub workspaces list`, "workspace");
   return { config: settings, workspace: name };
+}
+
+/** What `action` gives; its error becomes a refusal, because nothing has run yet. */
+function orRefuse(action) {
+  try {
+    return action();
+  } catch (error) {
+    throw new HubRefusal(error.message);
+  }
 }
 
 /** The base role and the instructions of a role that a plugin adds ("plugin:role"). Any other role stays as it is. */
 export function pluginRole(role) {
   if (typeof role !== "string" || !role.includes(":")) return { role };
-  try {
-    return resolveRole(STATE_DIR, role);
-  } catch (error) {
-    throw new HubRefusal(error.message);
-  }
+  return orRefuse(() => resolveRole(STATE_DIR, role));
 }
 
 /**
@@ -333,6 +341,8 @@ export async function askAgent(hubConfig, agentName, {
   if (!statSync(folder).isDirectory()) {
     throw new HubRefusal(`The folder ${cwd || process.cwd()} is not a directory. Pass an existing folder as cwd.`);
   }
+  // Files are read, edited and locked in the copy itself. Everything about whose work it is goes by the project.
+  const copy = orRefuse(() => copyForCall(folder, { isEditing: !readOnlyCall }));
   let chosenModel, chosenEffort, routeEndpoint;
   if (dynamicRoute) {
     chosenModel = dynamicRoute.model.id;
@@ -370,6 +380,8 @@ export async function askAgent(hubConfig, agentName, {
   const callId = randomUUID();
   const started = Date.now();
   activity.deadline = started + timeoutMs;
+  // A fallback gets the activity of the agent before it, but not its tokens.
+  const tokenCounter = activity.tokenCounter = createTokenCounter();
 
   // Guard 2: in-flight cap across every hub process on this machine. A call loop is a chain of
   // calls that are all running at once, so this bounds it even when the env depth gets lost.
@@ -391,7 +403,7 @@ export async function askAgent(hubConfig, agentName, {
   try {
     // A role that was only guessed from the prompt gets no diff: "review this plan" is not about the code.
     if (isReview && agent.promptVia !== "arg") {
-      changes = await changesForReviewer(folder, { since: work?.since });
+      changes = await (copy?.name ? changesOfCopy(copy) : changesForReviewer(folder, { since: work?.since }));
       if (changes) fullPrompt += `\n\n${changes.text}`;
     }
     session = openSession({
@@ -422,6 +434,7 @@ export async function askAgent(hubConfig, agentName, {
           `Refused: ${h.agent} (asked by ${h.caller}) has been editing ${h.folder} since ${h.since}. ` +
           "Two agents editing the same files would overwrite each other's work. Wait for that call to finish, " +
           "pass read_only for questions and reviews, or give a different cwd.",
+          "folder_busy",
         );
       }
     }
@@ -463,7 +476,7 @@ export async function askAgent(hubConfig, agentName, {
       model: chosenModel ?? null,
       effort: chosenEffort ?? null,
       readOnly: readOnlyCall,
-      folder,
+      folder: copy?.folder ?? folder,
       parent: process.env.AGENT_HUB_PARENT_CALL || null,
       panel: panel ?? null,
       started,
@@ -527,7 +540,7 @@ export async function askAgent(hubConfig, agentName, {
         reply = await (reader ?? new GeminiReader()).run({
           cwd: folder, prompt: fullPrompt, model: chosenModel, session,
           monthlyUsd: agent.monthlyUsd, timeoutMs, idleMinutes: config.sessions?.idleMinutes ?? 20, signal,
-          onStep: onGeminiStep,
+          onStep: onGeminiStep, onUsage: (usage) => tokenCounter.observe("gemini", usage),
         });
       } else if (pooled) {
         try {
@@ -603,6 +616,7 @@ export async function askAgent(hubConfig, agentName, {
     editLock?.release?.();
     slot.release();
     const observedToolCounts = activity?.toolCounter?.snapshot?.();
+    const tokens = tokenCounter.snapshot({ isResumed: Boolean(session?.id) });
     const abnormalExit = Boolean(result && (result.signal || (typeof result.exitCode === "number" && result.exitCode !== 0)));
     logCall({
       id: callId,
@@ -611,6 +625,7 @@ export async function askAgent(hubConfig, agentName, {
       agent: agentName,
       depth,
       cwd: folder,
+      ...(copy ? { project: copy.run.project } : {}),
       readOnly: readOnlyCall,
       role: callRole,
       ...(depth === 0 ? { preset: readSettings(STATE_DIR).preset } : {}),
@@ -631,6 +646,7 @@ export async function askAgent(hubConfig, agentName, {
       ...(failure ? { failed: true, error: String(failure?.message ?? failure).slice(0, 300) } : {}),
       ...(abnormalExit ? { failed: true, ...(result.signal ? { signal: String(result.signal).slice(0, 32) } : {}) } : {}),
       ...(observedToolCounts ? { toolCounts: { v: 1, ...observedToolCounts } } : {}),
+      ...(tokens ? { tokens: { v: 1, ...tokens } } : {}),
     });
   }
 

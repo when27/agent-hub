@@ -1679,6 +1679,16 @@ fn specialist_roles_flow_through_calls_nodes_and_labels() {
     );
     state.apply(
         change_message(
+            "merge",
+            json!({"info": {
+                "caller": "claude", "session": "claude:s1", "title": "Branch merge",
+                "role": "merger", "readOnly": false, "started": 1050
+            }}),
+        ),
+        NOW,
+    );
+    state.apply(
+        change_message(
             "cleanup",
             json!({"info": {
                 "caller": "claude", "session": "claude:s1", "title": "Dead code cleanup",
@@ -1699,6 +1709,10 @@ fn specialist_roles_flow_through_calls_nodes_and_labels() {
         Some(Role::TestWriter)
     );
     assert_eq!(
+        state.call("merge").and_then(|call| call.info.role),
+        Some(Role::Merger)
+    );
+    assert_eq!(
         state.call("cleanup").and_then(|call| call.info.role),
         Some(Role::Debloater)
     );
@@ -1708,15 +1722,24 @@ fn specialist_roles_flow_through_calls_nodes_and_labels() {
         .iter()
         .find(|node| node.title == "Regression tests")
         .expect("test writer node");
+    let merger = nodes
+        .iter()
+        .find(|node| node.title == "Branch merge")
+        .expect("merger node");
     let debloater = nodes
         .iter()
         .find(|node| node.title == "Dead code cleanup")
         .expect("debloater node");
     assert_eq!(writer.role, NodeRole::TestWriter);
+    assert_eq!(merger.role, NodeRole::Merger);
     assert_eq!(debloater.role, NodeRole::Debloater);
     assert_eq!(
         serde_json::to_value(writer.role).expect("serialize role"),
         json!("test-writer")
+    );
+    assert_eq!(
+        serde_json::to_value(merger.role).expect("serialize role"),
+        json!("merger")
     );
     assert_eq!(
         serde_json::to_value(debloater.role).expect("serialize role"),
@@ -1730,6 +1753,7 @@ fn specialist_roles_flow_through_calls_nodes_and_labels() {
         Some("Test Writer")
     );
     assert_eq!(role_label("test-writer"), "Test Writer");
+    assert_eq!(role_label("merger"), "Merger");
     assert_eq!(role_label("debloater"), "Debloater");
     assert_eq!(role_label("architect"), "Architect");
     assert_eq!(role_label("custom"), "custom");

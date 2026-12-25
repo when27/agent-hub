@@ -22,6 +22,11 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   variables that connections and web hooks name.
 - Triggers and jobs that name an agent run only while `agent-hub serve` is open. It does not start with the computer.
   Cron times that pass while it is closed are not made up for.
+- [Runs of parts](pipeline.md#runs-of-parts) need a Git project with a commit. They don't work with submodules, with another
+  repository inside the project, or with a sparse checkout. They stop when the chat closes and don't go on without it. A test command gets no proxy settings, so packages behind a
+  company proxy need their own setting, such as `npm config set proxy`. On Windows, a program that a test command leaves
+  running on purpose can't be found and stopped; the run tells you that something was left. So far they were tried on
+  Windows only, in eight runs with real agents: DeepSeek as worker and merger, Antigravity as auditor.
 - Undo covers the files that history copied before an editing call. It cannot tell a helper's changes from yours made
   at the same time. See [History](history.md#what-undo-can-and-cannot-do).
 - Unreal, Unity and other proprietary files show headers, tables and names, not the objects in them. Encrypted
@@ -127,6 +132,11 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   call twice, the hub remembers up to 2048 ids and 64 kinds of unfinished calls, and reads at most 256 calls per event. In a very
   long call it can still count some twice. A tool counts as the hub's or as another one by its prefix or a list of known
   names. If neither helps, it stays `unknown`.
+- Token numbers in `agent-hub stats` are only as complete as what each agent reports. DeepSeek reports none when it
+  runs as a worker, and Claude leaves out the subagents it starts itself. When a helper is stopped halfway, the request it
+  was working on is missing, and for Claude the whole turn. A single run of Claude whose answer is longer than about
+  260,000 characters has no numbers either. Calls from before this feature have none, and the report says how many calls
+  reported theirs. Tokens are not a price: new input, cached input and output cost different amounts.
 - Portable presets have limits. They are version 1 only and JSON only (no YAML), with a 64 KiB maximum. Labels are
   local: stripped on export and rejected on import. `testWriter` stays `null` to keep inheriting the worker. Preflight
   checks configured routes, commands and option compatibility, but it does not validate credentials. Saved DSH routes

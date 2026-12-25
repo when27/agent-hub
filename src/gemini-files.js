@@ -215,13 +215,18 @@ const CODE_EXTENSIONS = new Set([
   ".py", ".go", ".rs", ".java", ".kt", ".cs", ".rb", ".php", ".swift", ".dart",
 ]);
 
+/** Whether the name ends like source code, which can have "password" or "env" in its name without holding one. */
+export function isSourceCodeName(name) {
+  return CODE_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
+
 /**
  * The rule for local search only: also allows code such as PasswordInput.tsx. Every other sensitive
  * pattern still applies to the name. The paid Gemini reader sends files out, so it keeps isAllowedFileName.
  */
 export function isLocalSearchFileName(name) {
   if (isAllowedFileName(name)) return true;
-  if (isBlockedSegment(name) || !CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return false;
+  if (isBlockedSegment(name) || !isSourceCodeName(name)) return false;
   return /password/i.test(name) && !isSensitiveFileName(name.replace(/password/gi, ""));
 }
 

@@ -1,0 +1,369 @@
+diff --git a/src/triggers/cli.js b/src/triggers/cli.js
+index fe75365..b8a416e 100644
+--- a/src/triggers/cli.js
++++ b/src/triggers/cli.js
+@@ -3,7 +3,7 @@
+ import { readStdinText } from "../stdin-text.js";
+ import { createWorkQueue } from "../work-queue/store.js";
+ import { createTriggerEngine, kindOf } from "./engine.js";
+-import { nextRun, parseSchedule } from "./schedule.js";
++import { nextRun, nextRuns, parseSchedule } from "./schedule.js";
+ import {
+   readTriggers,
+   readTriggerStates,
+@@ -13,14 +13,15 @@ import {
+   triggerError,
+ } from "./store.js";
+ 
+-const ROOT_USAGE = "Usage: agent-hub triggers <list|add|remove|enable|disable|test> ...";
++const ROOT_USAGE = "Usage: agent-hub triggers <list|add|remove|enable|disable|test|next> ...";
+ const LIST_USAGE = "Usage: agent-hub triggers list [--json]";
+ const ADD_USAGE = "Usage: agent-hub triggers add NAME --task TEXT|- (--schedule S | --files P... --folder DIR [--settle S] | --branch B --folder DIR | --webhook ENV_VAR [--events a,b]) [--agent A] [--model M] [--effort E] [--role R] [--timeout S]";
+ const REMOVE_USAGE = "Usage: agent-hub triggers remove NAME";
+ const ENABLE_USAGE = "Usage: agent-hub triggers enable NAME";
+ const DISABLE_USAGE = "Usage: agent-hub triggers disable NAME";
+ const TEST_USAGE = "Usage: agent-hub triggers test NAME";
+-const ALL_USAGE = [ROOT_USAGE, LIST_USAGE, ADD_USAGE, REMOVE_USAGE, ENABLE_USAGE, DISABLE_USAGE, TEST_USAGE];
++const NEXT_USAGE = "Usage: agent-hub triggers next NAME [--count N] [--json]";
++const ALL_USAGE = [ROOT_USAGE, LIST_USAGE, ADD_USAGE, REMOVE_USAGE, ENABLE_USAGE, DISABLE_USAGE, TEST_USAGE, NEXT_USAGE];
+ 
+ class UsageError extends Error {
+   constructor(detail, usage) {
+@@ -277,6 +278,83 @@ async function runTest(name, context) {
+   return 1;
+ }
+ 
++function parseNextTokens(tokens, usage) {
++  let count = 5;
++  let json = false;
++  const positionals = [];
++  for (let index = 0; index < tokens.length; index += 1) {
++    const raw = tokens[index];
++    if (typeof raw !== "string") throw new UsageError("Arguments must be text.", usage);
++    if (raw === "--json") {
++      json = true;
++      continue;
++    }
++    if (raw === "--count" || raw.startsWith("--count=")) {
++      let value;
++      if (raw === "--count") {
++        index += 1;
++        if (index >= tokens.length) throw new UsageError("--count needs a value.", usage);
++        value = tokens[index];
++      } else {
++        value = raw.slice("--count=".length);
++      }
++      if (typeof value !== "string" || !/^\d+$/.test(value)) {
++        throw new UsageError("--count must be a whole number from 1 to 50.", usage);
++      }
++      const parsed = Number(value);
++      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 50) {
++        throw new UsageError("--count must be a whole number from 1 to 50.", usage);
++      }
++      count = parsed;
++      continue;
++    }
++    if (raw.startsWith("-")) throw new UsageError(`Unknown next option ${JSON.stringify(cleanLine(raw, 60))}.`, usage);
++    positionals.push(raw);
++  }
++  if (positionals.length !== 1) throw new UsageError("next needs one trigger name.", usage);
++  return { name: positionals[0], count, json };
++}
++
++function runNext(tokens, { stateDir, stdout, stderr, nowMs }) {
++  const { name, count, json } = parseNextTokens(tokens, NEXT_USAGE);
++  const { triggers, problems } = readTriggers(stateDir);
++  for (const problem of problems) writeLine(stderr, problem);
++  if (!Object.hasOwn(triggers, name)) {
++    writeLine(stderr, `Trigger "${cleanLine(name, 60)}" was not found.`);
++    return 1;
++  }
++  const trigger = triggers[name];
++  if (kindOf(trigger) !== "schedule" || typeof trigger.when?.schedule !== "string") {
++    writeLine(stderr, `Trigger "${cleanLine(name, 60)}" has no schedule.`);
++    return 1;
++  }
++  const schedule = trigger.when.schedule;
++  const parsed = parseSchedule(schedule);
++  if (parsed instanceof Error) {
++    writeLine(stderr, cleanLine(parsed.message, 500));
++    return 1;
++  }
++  let times;
++  try {
++    times = nextRuns(parsed, nowMs, count);
++  } catch (error) {
++    writeLine(stderr, cleanLine(error?.message ?? error, 500));
++    return 1;
++  }
++  const enabled = trigger.enabled === true;
++  const runs = times.map((at) => ({ at, local: formatTime(at) }));
++  if (json) {
++    stdout.write(`${JSON.stringify({ name, schedule, enabled, runs }, null, 2)}\n`);
++    return problems.length > 0 ? 1 : 0;
++  }
++  if (runs.length === 0) {
++    writeLine(stdout, enabled ? "No run in the next five years." : "No run in the next five years. (disabled)");
++  } else {
++    for (const run of runs) writeLine(stdout, enabled ? run.local : `${run.local} (disabled)`);
++  }
++  return problems.length > 0 ? 1 : 0;
++}
++
+ /** Run the `triggers` command. `args` are the words after it; resolves to the exit code. */
+ export async function triggersCommand(args, {
+   stateDir,
+@@ -327,6 +405,8 @@ export async function triggersCommand(args, {
+         const name = runNameOnly(extra, TEST_USAGE);
+         return await runTest(name, { stateDir, stdout, stderr, now, env });
+       }
++      case "next":
++        return runNext(extra, { stateDir, stdout, stderr, nowMs: clock() });
+       case undefined:
+       case "help":
+       case "--help":
+diff --git a/src/triggers/cli.test.js b/src/triggers/cli.test.js
+index 1d6d88f..8f387d0 100644
+--- a/src/triggers/cli.test.js
++++ b/src/triggers/cli.test.js
+@@ -169,3 +169,89 @@ test("a broken settings file makes changes fail without overwriting it", async (
+   const parsed = JSON.parse(listed.stdout);
+   assert.equal(parsed.problems.length, 1);
+ });
++
++test("next prints the upcoming times, honors count and json, and handles disabled and impossible schedules", async (t) => {
++  const previous = process.env.TZ;
++  process.env.TZ = "UTC";
++  t.after(() => {
++    if (previous === undefined) delete process.env.TZ;
++    else process.env.TZ = previous;
++  });
++  const ctx = makeCtx(t);
++  assert.equal((await run(ctx, ["add", "morning", "--task", "x", "--schedule", "0 9 * * *"])).code, 0);
++
++  const plain = await run(ctx, ["next", "morning"]);
++  assert.equal(plain.code, 0);
++  assert.deepEqual(plain.stdout.trim().split("\n"), [
++    "2026-01-01 09:00:00",
++    "2026-01-02 09:00:00",
++    "2026-01-03 09:00:00",
++    "2026-01-04 09:00:00",
++    "2026-01-05 09:00:00",
++  ]);
++  const two = await run(ctx, ["next", "morning", "--count", "2"]);
++  assert.equal(two.code, 0);
++  assert.deepEqual(two.stdout.trim().split("\n"), ["2026-01-01 09:00:00", "2026-01-02 09:00:00"]);
++  const equalsForm = await run(ctx, ["next", "morning", "--count=3"]);
++  assert.equal(equalsForm.stdout.trim().split("\n").length, 3);
++
++  const json = await run(ctx, ["next", "morning", "--count", "2", "--json"]);
++  assert.equal(json.code, 0);
++  assert.deepEqual(JSON.parse(json.stdout), {
++    name: "morning",
++    schedule: "0 9 * * *",
++    enabled: true,
++    runs: [
++      { at: Date.UTC(2026, 0, 1, 9), local: "2026-01-01 09:00:00" },
++      { at: Date.UTC(2026, 0, 2, 9), local: "2026-01-02 09:00:00" },
++    ],
++  });
++
++  assert.equal((await run(ctx, ["add", "hourly", "--task", "x", "--schedule", "@HOURLY"])).code, 0);
++  const hourly = await run(ctx, ["next", "hourly", "--count", "2", "--json"]);
++  assert.equal(hourly.code, 0);
++  const hourlyJson = JSON.parse(hourly.stdout);
++  assert.equal(hourlyJson.schedule, "@HOURLY");
++  assert.deepEqual(hourlyJson.runs.map((item) => item.local), ["2026-01-01 01:00:00", "2026-01-01 02:00:00"]);
++
++  assert.equal((await run(ctx, ["disable", "morning"])).code, 0);
++  const disabled = await run(ctx, ["next", "morning", "--count", "1"]);
++  assert.equal(disabled.code, 0);
++  assert.match(disabled.stdout, /2026-01-01 09:00:00/);
++  assert.match(disabled.stdout, /\bdisabled\b/);
++  const disabledJson = await run(ctx, ["next", "morning", "--count", "1", "--json"]);
++  assert.equal(JSON.parse(disabledJson.stdout).enabled, false);
++  assert.equal(JSON.parse(disabledJson.stdout).runs.length, 1);
++
++  assert.equal((await run(ctx, ["add", "odd", "--task", "x", "--schedule", "0 0 30 2 *"])).code, 0);
++  const never = await run(ctx, ["next", "odd"]);
++  assert.equal(never.code, 0);
++  assert.equal(never.stdout, "No run in the next five years.\n");
++  const neverJson = await run(ctx, ["next", "odd", "--json"]);
++  assert.equal(neverJson.code, 0);
++  assert.deepEqual(JSON.parse(neverJson.stdout).runs, []);
++
++  const missing = await run(ctx, ["next", "missing"]);
++  assert.equal(missing.code, 1);
++  assert.match(missing.stderr, /missing/);
++  assert.equal((await run(ctx, ["add", "watcher", "--task", "x", "--files", "*.js", "--folder", ctx.project])).code, 0);
++  const noSchedule = await run(ctx, ["next", "watcher"]);
++  assert.equal(noSchedule.code, 1);
++  assert.match(noSchedule.stderr, /no schedule/i);
++
++  for (const args of [
++    ["next"],
++    ["next", "morning", "--count"],
++    ["next", "morning", "--count", "0"],
++    ["next", "morning", "--count", "51"],
++    ["next", "morning", "--count", "abc"],
++    ["next", "morning", "--count", "1.5"],
++    ["next", "morning", "--count", "-1"],
++    ["next", "morning", "--bogus"],
++    ["next", "morning", "extra"],
++  ]) {
++    const result = await run(ctx, args);
++    assert.equal(result.code, 2, args.join(" "));
++    assert.ok(result.stderr.includes("Usage: agent-hub triggers next"), args.join(" "));
++  }
++});
+diff --git a/src/triggers/schedule.js b/src/triggers/schedule.js
+index 6b27480..4c61043 100644
+--- a/src/triggers/schedule.js
++++ b/src/triggers/schedule.js
+@@ -14,6 +14,13 @@ const MONTHS = Object.freeze({
+ const WEEKDAYS = Object.freeze({
+   sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
+ });
++const SHORTCUTS = Object.freeze({
++  "@hourly": "0 * * * *",
++  "@daily": "0 0 * * *",
++  "@weekly": "0 0 * * 0",
++  "@monthly": "0 0 1 * *",
++  "@yearly": "0 0 1 1 *",
++});
+ 
+ const FIELDS = [
+   { name: "minute", min: 0, max: 59 },
+@@ -111,7 +118,19 @@ export function parseSchedule(text) {
+   const trimmed = text.trim();
+   if (!trimmed) return new Error("schedule: must not be empty.");
+   if (/^every\b/i.test(trimmed)) return parseEvery(trimmed);
+-  const words = trimmed.split(/\s+/);
++  let cronText = trimmed;
++  if (trimmed.startsWith("@")) {
++    const shortcutWords = trimmed.split(/\s+/);
++    const shortcut = shortcutWords[0].toLowerCase();
++    if (!Object.hasOwn(SHORTCUTS, shortcut)) {
++      return new Error(`schedule: unknown shortcut "${shortcutWords[0]}".`);
++    }
++    if (shortcutWords.length !== 1) {
++      return new Error(`schedule: shortcut "${shortcutWords[0]}" must be used alone.`);
++    }
++    cronText = SHORTCUTS[shortcut];
++  }
++  const words = cronText.split(/\s+/);
+   if (words.length !== 5) {
+     return new Error("schedule: needs five cron fields: minute hour day-of-month month day-of-week.");
+   }
+@@ -274,6 +293,29 @@ export function nextRun(schedule, afterMs) {
+   return undefined;
+ }
+ 
++/**
++ * Up to `count` run times strictly after afterMs, each later than the one before.
++ * The list is shorter when nextRun finds no further time.
++ */
++export function nextRuns(schedule, afterMs, count) {
++  if (!Number.isFinite(afterMs)) throw new TypeError("afterMs must be a finite number.");
++  if (!Number.isInteger(count) || count < 0) throw new TypeError("count must be a whole number from 0 up.");
++  let parsed = schedule;
++  if (typeof schedule === "string") {
++    parsed = parseSchedule(schedule);
++    if (parsed instanceof Error) throw new TypeError(parsed.message);
++  }
++  const runs = [];
++  let cursor = afterMs;
++  for (let index = 0; index < count; index += 1) {
++    const next = nextRun(parsed, cursor);
++    if (next === undefined) break;
++    runs.push(next);
++    cursor = next;
++  }
++  return runs;
++}
++
+ /** Exposed for status text and tests: whether one instant's local wall fields match a cron schedule. */
+ export function cronMatches(schedule, ms) {
+   if (!schedule || schedule.kind !== "cron") return false;
+diff --git a/src/triggers/schedule.test.js b/src/triggers/schedule.test.js
+index a419228..4563c61 100644
+--- a/src/triggers/schedule.test.js
++++ b/src/triggers/schedule.test.js
+@@ -2,7 +2,7 @@ import test from "node:test";
+ import assert from "node:assert/strict";
+ import { performance } from "node:perf_hooks";
+ import { forRounds } from "../../dev/generated-input.js";
+-import { cronMatches, nextRun, parseSchedule } from "./schedule.js";
++import { cronMatches, nextRun, nextRuns, parseSchedule } from "./schedule.js";
+ 
+ const MINUTE_MS = 60 * 1000;
+ 
+@@ -84,6 +84,68 @@ test("every schedules are relative intervals", (t) => {
+   assert.equal(parseSchedule("every 1m").intervalMs, MINUTE_MS);
+ });
+ 
++test("shortcut schedules parse in any case and keep what was written in text", () => {
++  const shortcuts = [
++    ["@hourly", "0 * * * *"],
++    ["@daily", "0 0 * * *"],
++    ["@weekly", "0 0 * * 0"],
++    ["@monthly", "0 0 1 * *"],
++    ["@yearly", "0 0 1 1 *"],
++  ];
++  for (const [shortcut, expanded] of shortcuts) {
++    const reference = parseSchedule(expanded);
++    for (const written of [shortcut, shortcut.toUpperCase(), `  ${shortcut}  `]) {
++      const parsed = parseSchedule(written);
++      assert.ok(!(parsed instanceof Error), `${written}: ${parsed}`);
++      assert.deepEqual({ ...parsed, text: reference.text }, reference, written);
++      assert.equal(parsed.text, written.trim(), written);
++    }
++  }
++  const unknown = parseSchedule("@sometimes");
++  assert.ok(unknown instanceof Error);
++  assert.match(unknown.message, /@sometimes/);
++  const bare = parseSchedule("@");
++  assert.ok(bare instanceof Error);
++  assert.match(bare.message, /@/);
++  const extra = parseSchedule("@daily 1");
++  assert.ok(extra instanceof Error);
++  assert.match(extra.message, /@daily/);
++  const field = parseSchedule("0 0 * * @nope");
++  assert.ok(field instanceof Error);
++  assert.match(field.message, /@nope/);
++});
++
++test("nextRuns returns consecutive times, stops when none remain and accepts strings", (t) => {
++  withTimeZone(t, "UTC");
++  const after = Date.parse("2026-01-01T00:00:00Z");
++  const schedule = parseSchedule("0 12 * * *");
++  assert.deepEqual(nextRuns(schedule, after, 3).map(iso), [
++    "2026-01-01T12:00:00.000Z",
++    "2026-01-02T12:00:00.000Z",
++    "2026-01-03T12:00:00.000Z",
++  ]);
++  const chained = [];
++  let cursor = after;
++  for (let index = 0; index < 3; index += 1) {
++    cursor = nextRun(schedule, cursor);
++    chained.push(cursor);
++  }
++  assert.deepEqual(nextRuns(schedule, after, 3), chained);
++  assert.deepEqual(nextRuns("0 12 * * *", after, 1), [chained[0]]);
++
++  const every = parseSchedule("every 30m");
++  assert.deepEqual(nextRuns(every, 1000, 3), [
++    1000 + 30 * MINUTE_MS,
++    1000 + 60 * MINUTE_MS,
++    1000 + 90 * MINUTE_MS,
++  ]);
++  assert.deepEqual(nextRuns(parseSchedule("0 0 30 2 *"), after, 5), []);
++  assert.deepEqual(nextRuns(schedule, after, 0), []);
++  assert.throws(() => nextRuns(schedule, after, -1), /count/);
++  assert.throws(() => nextRuns(schedule, after, 1.5), /count/);
++  assert.throws(() => nextRuns(schedule, NaN, 1), /afterMs/);
++});
++
+ test("invalid fields name the field and are rejected", () => {
+   const cases = [
+     ["60 * * * *", /minute/],

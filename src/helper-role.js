@@ -32,6 +32,12 @@ const CONTRACTS = Object.freeze({
     "assertions and never weaken or delete checks merely to get green. Include a meaningful failure case, run the " +
     "targeted checks before broader ones, and report commands with exit codes. Edit test files only when this call is " +
     "not read-only; in a read-only call return a concrete test plan instead. " + HANDOFF_INSTRUCTION,
+  merger:
+    "Role contract — Merger: this folder holds the finished parts of several workers, merged so far, and git has just " +
+    "merged one more. Solve its conflicts, run the tests, and fix what only breaks because the parts came together. Keep " +
+    "what both sides meant. Add no features, and never drop work or weaken a test to get a pass. When a part itself is " +
+    "wrong, do not repair it here: say so, with the evidence its worker needs. Report every command with its exit code and " +
+    "every file you changed.",
   debloater:
     "Role contract — Debloater: find dead code, duplication, redundant branches, unused exports, and unnecessary " +
     "complexity while preserving behavior and public contracts. Prefer small, behavior-equivalent simplifications " +

@@ -1,0 +1,473 @@
+diff --git a/src/history/cli.js b/src/history/cli.js
+index 77506fe..1153108 100644
+--- a/src/history/cli.js
++++ b/src/history/cli.js
+@@ -4,6 +4,7 @@ import { applyUndo, blobPath, planUndo } from "./checkpoints.js";
+ import {
+   clean, compareRuns, formatComparison, formatRun, formatRuns, formatTree, shortLine,
+ } from "./compare.js";
++import { findInRuns } from "./find.js";
+ import {
+   historyPaths, readHistorySettings, saveHistorySettings,
+ } from "./settings.js";
+@@ -16,6 +17,7 @@ const USAGE = Object.freeze([
+   "Usage: agent-hub history <command> [options]",
+   "Commands: on [--no-checkpoints], off, status, list [--agent A] [--here] [--tree] [--json]",
+   "  show ID [--json], compare ID ID [--json]",
++  "  find TEXT [--agent A] [--here] [--limit N] [--json]",
+   "  replay ID [--agent A] [--model M] [--effort E] [--read-only] [--edit]",
+   "  undo ID --dry-run|--apply [--force], remove ID|--all [--yes]",
+ ]);
+@@ -26,6 +28,7 @@ const USAGE_STATUS = "Usage: agent-hub history status";
+ const USAGE_LIST = "Usage: agent-hub history list [--agent A] [--here] [--tree] [--json]";
+ const USAGE_SHOW = "Usage: agent-hub history show ID [--json]";
+ const USAGE_COMPARE = "Usage: agent-hub history compare ID ID [--json]";
++const USAGE_FIND = "Usage: agent-hub history find TEXT [--agent A] [--here] [--limit N] [--json]";
+ const USAGE_REPLAY = "Usage: agent-hub history replay ID [--agent A] [--model M] [--effort E] [--read-only] [--edit]";
+ const USAGE_UNDO = "Usage: agent-hub history undo ID --dry-run|--apply [--force]";
+ const USAGE_REMOVE = "Usage: agent-hub history remove ID|--all [--yes]";
+@@ -207,6 +210,56 @@ function runCompare(args, { stateDir, stdout, stderr }) {
+   return 0;
+ }
+ 
++function runFind(args, { stateDir, cwd, stdout, stderr }) {
++  const parsed = parseOptions(args, ["--agent", "--limit"], ["--here", "--json"]);
++  if (parsed.error || parsed.positionals.length !== 1) {
++    return usageFail(stderr, parsed.error, USAGE_FIND);
++  }
++  const text = parsed.positionals[0];
++  if (typeof text !== "string" || !text.trim()) {
++    return usageFail(stderr, "The search text must not be empty.", USAGE_FIND);
++  }
++  if (text.length > 200) {
++    return usageFail(stderr, "The search text must be at most 200 characters.", USAGE_FIND);
++  }
++  let limit = 20;
++  if (parsed.values["--limit"] !== undefined) {
++    const raw = parsed.values["--limit"];
++    if (!/^\d+$/.test(raw)) {
++      return usageFail(stderr, "--limit must be a whole number from 1 to 200.", USAGE_FIND);
++    }
++    limit = Number(raw);
++    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
++      return usageFail(stderr, "--limit must be a whole number from 1 to 200.", USAGE_FIND);
++    }
++  }
++  const history = createHistory({ stateDir });
++  const runs = history.listRuns({
++    agent: parsed.values["--agent"],
++    folder: parsed.booleans["--here"] ? cwd : undefined,
++    limit: Number.MAX_SAFE_INTEGER,
++  });
++  const found = findInRuns(runs, text, { limit });
++  if (parsed.booleans["--json"]) {
++    writeJson(stdout, found);
++    return 0;
++  }
++  if (found.length === 0) {
++    writeLine(stdout, "No recorded run contains that text.");
++    return 0;
++  }
++  const byId = new Map(runs.map((run) => [run.id, run]));
++  const lines = [];
++  for (const match of found) {
++    lines.push(formatRuns([byId.get(match.id) ?? match]));
++    for (const item of match.matches) {
++      lines.push(`  ${item.field} (${item.count}): ${item.snippet}`);
++    }
++  }
++  writeLine(stdout, lines.join("\n"));
++  return 0;
++}
++
+ async function runReplay(args, { config, stateDir, stdout, stderr, ask }) {
+   const parsed = parseOptions(args, ["--agent", "--model", "--effort"], ["--read-only", "--edit"]);
+   if (parsed.error || parsed.positionals.length !== 1) {
+@@ -400,6 +453,7 @@ export async function historyCommand(args, context = {}) {
+       case "list": return runList(rest, { stateDir, cwd, stdout, stderr });
+       case "show": return runShow(rest, { stateDir, stdout, stderr });
+       case "compare": return runCompare(rest, { stateDir, stdout, stderr });
++      case "find": return runFind(rest, { stateDir, cwd, stdout, stderr });
+       case "replay": return await runReplay(rest, { config, stateDir, stdout, stderr, ask });
+       case "undo": return await runUndo(rest, { config, stateDir, stdout, stderr });
+       case "remove": return await runRemove(rest, { stateDir, stdout, stderr, askYesNo });
+diff --git a/src/history/cli.test.js b/src/history/cli.test.js
+index 9d049fc..7b9db9e 100644
+--- a/src/history/cli.test.js
++++ b/src/history/cli.test.js
+@@ -275,7 +275,7 @@ test("unknown commands and wrong usage return 2 with usage lines", async (t) =>
+   const unknown = await run(stateDir, ["frobnicate"]);
+   assert.equal(unknown.code, 2);
+   assert.match(unknown.stderr, /^Unknown history command/);
+-  for (const command of ["on", "off", "status", "list", "show", "compare", "replay", "undo", "remove"]) {
++  for (const command of ["on", "off", "status", "list", "show", "compare", "find", "replay", "undo", "remove"]) {
+     const result = await run(stateDir, [command, "--definitely-unknown"]);
+     assert.equal(result.code, 2, `${command} should reject an unknown option`);
+     assert.match(result.stderr, /Usage: agent-hub history /, `${command} should print a usage line`);
+@@ -331,3 +331,99 @@ test("undo waits for its turn while a helper edits the folder", async (t) => {
+   assert.ok(next.release, "undo gives its lock back");
+   next.release();
+ });
++
++test("find searches all fields, filters, limits, prints text or json and reports empty results", async (t) => {
++  const { stateDir, folder } = await setup(t);
++  const history = createHistory({ stateDir });
++  const other = join(folder, "other");
++  const newest = makeRun(folder, {
++    at: "2026-12-23T12:00:00.000Z", agent: "codex", prompt: "Hello   WORLD\nfrom here",
++    answer: "The answer has needle", error: null,
++  });
++  const middle = makeRun(folder, {
++    at: "2026-12-23T11:00:00.000Z", agent: "claude", prompt: "nothing needle here",
++    status: "failed", error: "boom NEEDLE error",
++    handoff: { requestedRole: "none", findings: [{ issue: "needle issue", location: "src/needle.js" }] },
++  });
++  const oldest = makeRun(other, { at: "2026-12-23T10:00:00.000Z", agent: "codex", prompt: "needle elsewhere" });
++  for (const item of [oldest, newest, middle]) await history.saveRun(item);
++
++  const plain = await run(stateDir, ["find", "needle"]);
++  assert.equal(plain.code, 0);
++  const lines = plain.stdout.trim().split("\n");
++  assert.equal(lines.length, 8);
++  assert.ok(lines[0].startsWith(newest.id));
++  assert.equal(lines[1], "  answer (1): The answer has needle");
++  const middleLine = lines.findIndex((line) => line.startsWith(middle.id));
++  assert.ok(middleLine > 0);
++  assert.equal(lines[middleLine + 1], "  prompt (1): nothing needle here");
++  assert.equal(lines[middleLine + 2], "  error (1): boom NEEDLE error");
++  assert.equal(lines[middleLine + 3], "  finding (2): needle issue");
++  assert.ok(plain.stdout.indexOf(newest.id) < plain.stdout.indexOf(middle.id));
++  assert.ok(plain.stdout.indexOf(middle.id) < plain.stdout.indexOf(oldest.id));
++
++  const spaced = await run(stateDir, ["find", "  HELLO   \n WORLD "]);
++  assert.equal(spaced.code, 0);
++  assert.equal(spaced.stdout.trim().split("\n").length, 2);
++  assert.match(spaced.stdout, /^  prompt \(1\): Hello WORLD from here$/m);
++
++  const json = await run(stateDir, ["find", "needle", "--json"]);
++  const list = JSON.parse(json.stdout);
++  assert.equal(list.length, 3);
++  assert.deepEqual(Object.keys(list[0]), ["id", "at", "agent", "status", "matches"]);
++  assert.equal(list[0].id, newest.id);
++  assert.deepEqual(list[1].matches.map((item) => item.field), ["prompt", "error", "finding"]);
++  assert.equal(list[1].matches[2].count, 2);
++  assert.equal((await run(stateDir, ["find", "needle", "--limit", "1", "--json"])).stdout.trim().split("\n").length > 0, true);
++  assert.equal(JSON.parse((await run(stateDir, ["find", "needle", "--limit", "1", "--json"])).stdout).length, 1);
++
++  const byAgent = await run(stateDir, ["find", "needle", "--agent", "claude", "--json"]);
++  assert.deepEqual(JSON.parse(byAgent.stdout).map((item) => item.id), [middle.id]);
++  const here = await run(stateDir, ["find", "needle", "--here", "--json"], { cwd: folder });
++  assert.equal(JSON.parse(here.stdout).length, 2);
++  const hereAgent = await run(stateDir, ["find", "needle", "--here", "--agent", "codex", "--json"], { cwd: folder });
++  assert.deepEqual(JSON.parse(hereAgent.stdout).map((item) => item.id), [newest.id]);
++
++  const none = await run(stateDir, ["find", "zzzz"]);
++  assert.equal(none.code, 0);
++  assert.equal(none.stdout, "No recorded run contains that text.\n");
++  const noneJson = await run(stateDir, ["find", "zzzz", "--json"]);
++  assert.equal(noneJson.code, 0);
++  assert.deepEqual(JSON.parse(noneJson.stdout), []);
++  assert.equal((await run(stateDir, ["find", "x".repeat(200)])).code, 0);
++
++  for (const args of [
++    ["find"],
++    ["find", ""],
++    ["find", "   "],
++    ["find", "x".repeat(201)],
++    ["find", "x", "--limit", "0"],
++    ["find", "x", "--limit", "201"],
++    ["find", "x", "--limit", "abc"],
++    ["find", "x", "--limit", "1.5"],
++    ["find", "x", "--limit"],
++    ["find", "x", "--bogus"],
++    ["find", "x", "extra"],
++  ]) {
++    const result = await run(stateDir, args);
++    assert.equal(result.code, 2, args.join(" "));
++    assert.ok(result.stderr.includes("Usage: agent-hub history find"), args.join(" "));
++  }
++  assert.match((await run(stateDir, [])).stderr, /find TEXT/);
++});
++
++test("find searches every recorded run, not only the newest fifty", async (t) => {
++  const { stateDir, folder } = await setup(t);
++  const history = createHistory({ stateDir });
++  for (let index = 0; index < 55; index += 1) {
++    await history.saveRun(makeRun(folder, {
++      at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
++      prompt: index === 0 ? "ancient marker" : "filler",
++    }));
++  }
++  const result = await run(stateDir, ["find", "ancient marker", "--json"]);
++  assert.equal(result.code, 0);
++  const list = JSON.parse(result.stdout);
++  assert.equal(list.length, 1);
++  assert.deepEqual(list[0].matches, [{ field: "prompt", count: 1, snippet: "ancient marker" }]);
++});
+diff --git a/src/history/find.js b/src/history/find.js
+new file mode 100644
+index 0000000..a5b152d
+--- /dev/null
++++ b/src/history/find.js
+@@ -0,0 +1,138 @@
++// Plain-text search over recorded runs. Case does not matter, pattern characters are literal,
++// and any run of spaces or line breaks counts as one space in both the text and the runs.
++
++const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
++const SNIPPET_CONTEXT = 40;
++const DEFAULT_LIMIT = 20;
++
++/**
++ * Lowercased, whitespace-collapsed view of a text, with each character mapped back to the
++ * original UTF-16 range it came from, so a match can be shown as it is written in the run.
++ */
++function buildView(source) {
++  const original = String(source);
++  const characters = [];
++  const starts = [];
++  const ends = [];
++  let pendingStart = -1;
++  let pendingEnd = -1;
++  for (let index = 0; index < original.length;) {
++    const codePoint = original.codePointAt(index);
++    const character = String.fromCodePoint(codePoint);
++    const width = character.length;
++    if (/\s/u.test(character)) {
++      if (pendingStart === -1) pendingStart = index;
++      pendingEnd = index + width;
++      index += width;
++      continue;
++    }
++    if (pendingStart !== -1) {
++      if (characters.length > 0) {
++        characters.push(" ");
++        starts.push(pendingStart);
++        ends.push(pendingEnd);
++      }
++      pendingStart = -1;
++      pendingEnd = -1;
++    }
++    const lower = character.toLowerCase();
++    for (let offset = 0; offset < lower.length; offset += 1) {
++      characters.push(lower[offset]);
++      starts.push(index);
++      ends.push(index + width);
++    }
++    index += width;
++  }
++  return { text: characters.join(""), starts, ends };
++}
++
++function oneLine(value) {
++  return String(value).replace(/\s+/gu, " ").replace(CONTROL, "");
++}
++
++function snippetAround(original, start, end) {
++  const before = Array.from(oneLine(original.slice(0, start)));
++  const after = Array.from(oneLine(original.slice(end)));
++  const cutBefore = before.length > SNIPPET_CONTEXT;
++  const cutAfter = after.length > SNIPPET_CONTEXT;
++  const shownBefore = (cutBefore ? before.slice(-SNIPPET_CONTEXT) : before).join("");
++  const shownAfter = (cutAfter ? after.slice(0, SNIPPET_CONTEXT) : after).join("");
++  const core = oneLine(original.slice(start, end));
++  return `${cutBefore ? "…" : ""}${shownBefore}${core}${shownAfter}${cutAfter ? "…" : ""}`;
++}
++
++function searchSource(source, needle) {
++  const view = buildView(source);
++  let count = 0;
++  let first = -1;
++  let position = 0;
++  while (position <= view.text.length - needle.length) {
++    const found = view.text.indexOf(needle, position);
++    if (found === -1) break;
++    if (first === -1) first = found;
++    count += 1;
++    position = found + needle.length;
++  }
++  if (count === 0) return undefined;
++  const original = String(source);
++  const start = view.starts[first];
++  const end = view.ends[first + needle.length - 1];
++  return { count, snippet: snippetAround(original, start, end) };
++}
++
++function runTime(run) {
++  const parsed = typeof run.at === "number" ? run.at : Date.parse(run.at);
++  return Number.isFinite(parsed) ? parsed : 0;
++}
++
++/**
++ * Find the runs that contain `text`, newest first.
++ *
++ * Looks at prompt, answer, error, and the issue and location of every handoff finding.
++ * Returns at most `limit` matching runs, each with its matches in that field order.
++ */
++export function findInRuns(runs, text, options = {}) {
++  if (!Array.isArray(runs)) return [];
++  const needle = typeof text === "string" ? buildView(text).text : "";
++  if (!needle) return [];
++  const requested = options && typeof options === "object" ? options.limit : undefined;
++  const limit = Number.isInteger(requested) && requested >= 0 ? requested : DEFAULT_LIMIT;
++  if (limit === 0) return [];
++  const ordered = runs
++    .filter((run) => run && typeof run === "object")
++    .sort((left, right) => runTime(right) - runTime(left)
++      || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
++  const results = [];
++  for (const run of ordered) {
++    const matches = [];
++    for (const field of ["prompt", "answer", "error"]) {
++      if (typeof run[field] !== "string") continue;
++      const found = searchSource(run[field], needle);
++      if (found) matches.push({ field, count: found.count, snippet: found.snippet });
++    }
++    let findingCount = 0;
++    let findingSnippet;
++    const findings = Array.isArray(run.handoff?.findings) ? run.handoff.findings : [];
++    for (const finding of findings) {
++      if (!finding || typeof finding !== "object") continue;
++      for (const value of [finding.issue, finding.location]) {
++        if (typeof value !== "string") continue;
++        const found = searchSource(value, needle);
++        if (!found) continue;
++        findingCount += found.count;
++        if (findingSnippet === undefined) findingSnippet = found.snippet;
++      }
++    }
++    if (findingCount > 0) matches.push({ field: "finding", count: findingCount, snippet: findingSnippet });
++    if (matches.length === 0) continue;
++    results.push({
++      id: run.id ?? null,
++      at: run.at ?? null,
++      agent: run.agent ?? null,
++      status: run.status ?? null,
++      matches,
++    });
++    if (results.length >= limit) break;
++  }
++  return results;
++}
+diff --git a/src/history/find.test.js b/src/history/find.test.js
+new file mode 100644
+index 0000000..5dfa52f
+--- /dev/null
++++ b/src/history/find.test.js
+@@ -0,0 +1,117 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { findInRuns } from "./find.js";
++
++function makeRun(overrides = {}) {
++  return {
++    id: "run",
++    at: "2026-12-23T10:00:00.000Z",
++    agent: "codex",
++    status: "done",
++    prompt: "",
++    answer: "",
++    error: null,
++    handoff: null,
++    ...overrides,
++  };
++}
++
++test("findInRuns checks prompt, answer, error and findings in field order", () => {
++  const target = makeRun({
++    id: "a",
++    prompt: "The WORLD appears",
++    answer: "world answer world",
++    error: "world failed",
++    handoff: {
++      findings: [
++        { issue: "Fix world", location: "src/world.js" },
++        { issue: "Another WORLD here", location: "no-match" },
++      ],
++    },
++  });
++  const found = findInRuns([target], "world", { limit: 10 });
++  assert.equal(found.length, 1);
++  assert.deepEqual(Object.keys(found[0]), ["id", "at", "agent", "status", "matches"]);
++  assert.deepEqual(found[0].matches, [
++    { field: "prompt", count: 1, snippet: "The WORLD appears" },
++    { field: "answer", count: 2, snippet: "world answer world" },
++    { field: "error", count: 1, snippet: "world failed" },
++    { field: "finding", count: 3, snippet: "Fix world" },
++  ]);
++});
++
++test("findInRuns returns newest first, honors limit, treats text plainly and collapses whitespace", () => {
++  const runs = [
++    makeRun({ id: "old", at: "2026-12-22T10:00:00.000Z", prompt: "hello world hello world" }),
++    makeRun({ id: "no", at: "2025-01-01T00:00:00.000Z", prompt: "hello" }),
++    makeRun({ id: "new", at: "2026-12-24T10:00:00.000Z", prompt: "say Hello   World\nnow" }),
++    makeRun({ id: "mid", at: "2026-12-23T10:00:00.000Z", prompt: "hello\tworld" }),
++  ];
++  const found = findInRuns(runs, "  HELLO   \n WORLD ");
++  assert.deepEqual(found.map((run) => run.id), ["new", "mid", "old"]);
++  assert.deepEqual(found[0].matches[0], { field: "prompt", count: 1, snippet: "say Hello World now" });
++  assert.deepEqual(found[1].matches[0], { field: "prompt", count: 1, snippet: "hello world" });
++  assert.deepEqual(found[2].matches[0], { field: "prompt", count: 2, snippet: "hello world hello world" });
++  assert.deepEqual(findInRuns(runs, "hello world", { limit: 2 }).map((run) => run.id), ["new", "mid"]);
++  assert.deepEqual(findInRuns(runs, "hello world", { limit: 0 }), []);
++
++  const literal = makeRun({ id: "regex", prompt: "a+b (x) [y] .*" });
++  assert.equal(findInRuns([literal], ".*")[0].matches[0].count, 1);
++  assert.equal(findInRuns([literal], "(x)")[0].matches[0].count, 1);
++  assert.equal(findInRuns([literal], "a?b")?.length ?? 0, 0);
++});
++
++test("findInRuns snippets keep the written match, cut at 40 characters and remove control characters", () => {
++  const long = makeRun({ prompt: `${"a".repeat(50)}Needle${"b".repeat(50)}` });
++  assert.equal(
++    findInRuns([long], "needle")[0].matches[0].snippet,
++    `…${"a".repeat(40)}Needle${"b".repeat(40)}…`,
++  );
++  const exact = makeRun({ prompt: `${"a".repeat(40)}Needle${"b".repeat(40)}` });
++  assert.equal(
++    findInRuns([exact], "needle")[0].matches[0].snippet,
++    `${"a".repeat(40)}Needle${"b".repeat(40)}`,
++  );
++  const over = makeRun({ prompt: `${"a".repeat(41)}Needle${"b".repeat(41)}` });
++  assert.equal(
++    findInRuns([over], "needle")[0].matches[0].snippet,
++    `…${"a".repeat(40)}Needle${"b".repeat(40)}…`,
++  );
++  const dirty = makeRun({ prompt: "x\u0000y\u001b[31m needle\nline \u007fz" });
++  const dirtySnippet = findInRuns([dirty], "needle")[0].matches[0].snippet;
++  assert.equal(dirtySnippet, "xy[31m needle line z");
++  assert.doesNotMatch(dirtySnippet, /[\u0000-\u001f\u007f-\u009f]/);
++  const multiLine = makeRun({ prompt: "alpha\n\tbeta" });
++  const multiSnippet = findInRuns([multiLine], "alpha beta")[0].matches[0].snippet;
++  assert.match(multiSnippet, /alpha/);
++  assert.match(multiSnippet, /beta/);
++  assert.doesNotMatch(multiSnippet, /[\r\n\t]/);
++});
++
++test("findInRuns counts without overlaps, bounds its default limit and tolerates odd fields", () => {
++  assert.equal(findInRuns([makeRun({ prompt: "aaaaa" })], "aa")[0].matches[0].count, 2);
++  assert.deepEqual(findInRuns([makeRun({ prompt: "abc" })], "   \n "), []);
++  assert.deepEqual(findInRuns([makeRun({ prompt: "abc" })], 42), []);
++  assert.deepEqual(findInRuns(null, "abc"), []);
++
++  const many = Array.from({ length: 25 }, (_, index) => makeRun({
++    id: `id${String(index).padStart(2, "0")}`,
++    at: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
++    prompt: "needle",
++  }));
++  const byDefault = findInRuns(many, "needle");
++  assert.equal(byDefault.length, 20);
++  assert.equal(byDefault[0].id, "id24");
++  assert.equal(findInRuns(many, "needle", { limit: 200 }).length, 25);
++
++  const onlyLocation = makeRun({
++    id: "odd",
++    prompt: null,
++    answer: 5,
++    error: { text: "needle" },
++    handoff: { findings: [null, { issue: 42, location: "lib/Needle.js" }] },
++  });
++  assert.deepEqual(findInRuns([onlyLocation], "needle")[0].matches, [
++    { field: "finding", count: 1, snippet: "lib/Needle.js" },
++  ]);
++});

@@ -512,6 +512,14 @@ test("mid-chat UserPromptSubmit and Antigravity PreInvocation inject the active 
   assert.equal(agy1.status, 0, agy1.stderr);
   assert.deepEqual(JSON.parse(agy1.stdout), {});
 
+  // Both name the runs of parts once the user switched them on
+  assert.doesNotMatch(prompt.stdout + agy0.stdout, /parts_start/);
+  writeFileSync(fixture.env.AGENT_HUB_CONFIG, JSON.stringify({ workerChain: { enabled: true } }));
+  for (const event of [
+    { hook_event_name: "UserPromptSubmit", session_id: "claude-chat", cwd: "C:\\work\\repo", prompt: "next task" },
+    { hookEventName: "PreInvocation", conversationId: "agy-chat", cwd: "/work/repo", lastUserInput: "next task", invocationNum: 0 },
+  ]) assert.match((await runHookEvent(event, fixture.env)).stdout, /parts_start/, event.hook_event_name ?? event.hookEventName);
+
   // Helpers (depth 1) never receive the main-agent preset guide
   const helperPrompt = await runHookEvent({
     hook_event_name: "UserPromptSubmit",

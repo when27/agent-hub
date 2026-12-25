@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GeminiReader } from "./gemini-client.js";
+import { askGemini } from "./gemini.js";
 import { loadConfig } from "./config.js";
 
 test("the API reader preserves context by slot, starts fresh on rotation and never falls back", async t => {
@@ -33,8 +34,10 @@ test("the API reader preserves context by slot, starts fresh on rotation and nev
   t.after(() => { reader.close(); rmSync(cwd, { recursive: true, force: true }); });
   const agent = loadConfig().agents.gemini;
   const base = { cwd, prompt: "Inspect demo.js", model: agent.model, idleMinutes: 20, timeoutMs: 5000, monthlyUsd: 10 };
-  const first = await reader.run({ ...base, session: { slot: "A" } });
+  const usage = [];
+  const first = await reader.run({ ...base, session: { slot: "A" }, onUsage: (u) => usage.push(u.totalTokenCount) });
   assert.equal(first.text, "demo.js:1");
+  assert.deepEqual(usage, [250, 250], "every request of the call reports its use");
   assert.equal(requests[1].at(-1).parts[0].functionResponse.response.content, "export const answer = 42;");
   const next = await reader.run({ ...base, session: { slot: "A", id: first.id } });
   assert.equal(next.id, first.id);
@@ -80,4 +83,45 @@ test("the API reader reports timeouts in seconds with timedOut and keeps caller 
     assert.notEqual(err.timedOut, true);
     return true;
   });
+});
+
+test("askGemini ignores a throwing onUsage and still reports usage when budget settle throws", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "gemini-usage-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const model = loadConfig().agents.gemini.model;
+  const usageMetadata = { promptTokenCount: 20, totalTokenCount: 25, candidatesTokenCount: 5 };
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({
+      candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+      usageMetadata,
+    }),
+  });
+
+  const ok = await askGemini({
+    cwd,
+    prompt: "Check",
+    model,
+    apiKey: "fixture-only",
+    budget: { reserve: () => () => {} },
+    fetchImpl,
+    onUsage: () => { throw new Error("usage boom"); },
+  });
+  assert.equal(ok.text, "ok");
+
+  const reported = [];
+  const settleError = new Error("ledger write failed");
+  await assert.rejects(
+    askGemini({
+      cwd,
+      prompt: "Check",
+      model,
+      apiKey: "fixture-only",
+      budget: { reserve: () => () => { throw settleError; } },
+      fetchImpl,
+      onUsage: (u) => reported.push(u),
+    }),
+    (err) => err === settleError,
+  );
+  assert.deepEqual(reported, [usageMetadata]);
 });

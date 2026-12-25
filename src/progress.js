@@ -94,6 +94,7 @@ export function noteEvent(activity, kind, event) {
   try {
     if (!activity.toolCounter) activity.toolCounter = createToolCounter();
     activity.toolCounter.observe(kind, event);
+    activity.tokenCounter?.observe(kind, event);
   } catch { /* statistics must never break a call */ }
   if (activity.live && typeof activity.live.event === "function") {
     try { activity.live.event(kind, event); } catch { /* the live view must never break a call */ }

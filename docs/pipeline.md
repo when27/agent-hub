@@ -11,6 +11,7 @@ A preset doesn't change how hard a model thinks; that's still `effort`. The numb
 - [Operation presets](#operation-presets)
 - [What the agent is told](#what-the-agent-is-told)
 - [Review check](#review-check)
+- [Runs of parts](#runs-of-parts)
 - [Dynamic capacity and specialists](#dynamic-capacity-and-specialists)
 - [Preflight](#preflight)
 - [Portable presets](#portable-presets)
@@ -98,6 +99,106 @@ step out.
 It works in Claude Code, Codex and Antigravity. Set `"reviewCheck": false` in `agents.config.json` to turn it off, or
 select no preset. Each chat has a small file in `local/review-work/` with the time, folder and state of its work. It
 never holds a prompt or answer, and it is removed after two days.
+
+## Runs of parts
+
+When a task splits into parts, your agent usually does the walking: it starts the workers, waits, calls the auditor,
+collects the fixes, merges and tests. In a run of parts the hub does that. Your agent, the architect, splits the work
+once, answers questions and looks at the result.
+
+It's switched off until you want it. Set this in `agents.config.json` and restart your agent apps:
+
+```json
+"workerChain": { "enabled": true }
+```
+
+You also need the Low or Medium preset, because its roles are the helpers of the run. The project has to be a Git
+repository with at least one commit.
+
+### What happens to a part
+
+1. A worker builds it in its own copy of your project, so workers can't get in each other's way.
+2. The auditor reads what changed. Blocking and major findings go back to the worker, and missing tests go to the test
+   writer. After a blocking finding, the auditor looks a second time.
+3. The hub merges the part with the others, one at a time, and the project's tests run. If there's a conflict or a test
+   fails, the merger works on it. That's the same model as your workers, with the job of putting parts together. If the
+   part itself is wrong, it goes back to its worker.
+
+Nobody waits for the slowest part: whatever is finished moves on. When all parts are in, one more audit checks whether they
+fit together, and the debloater looks at the whole. A run with a single part skips that second audit when nothing has
+changed since the first one. Your agent then sees the result, picks the simplifications worth
+taking and brings the changes into your project. They arrive as uncommitted changes, and it still asks you before it
+commits or pushes.
+
+If you edit files in your project meanwhile, that's fine. Your changes are merged on top and tested again before
+anything lands, and a file that changes in the last moment is never overwritten.
+
+### Let the hub run the tests
+
+Without a saved command, the merger runs your project's tests after every merge. It's quicker and safer when the hub does
+it, because then it sees the exit code itself. You save the commands once per project, in a terminal:
+
+```powershell
+agent-hub workspaces add game C:\code\game
+agent-hub workspaces set game prepareCommand "npm ci"
+agent-hub workspaces set game testCommand "npm test"
+```
+
+`prepareCommand` is optional. It installs what a fresh copy needs, and runs again when a merge changes the list of packages.
+See [Test commands](projects-and-remotes.md#test-commands) for what the hub does and doesn't do with them.
+
+DeepSeek, Qwen and GLM can't start programs on Windows, so with such a worker you need a saved command. Without one, the
+run says so before it starts, and your agent can only go on if it says on purpose that nobody will test.
+
+### When your agent is asked
+
+- A helper is stuck or has a question.
+- Two rounds of fixes didn't solve a finding, or a part came back from the merge twice.
+- The tests already fail before anything is merged.
+- The run has used up its helper calls: 8 per part, plus 10 that are kept for the last steps.
+
+Each question has a number and says which answers it understands. The other parts go on in the meantime.
+
+A run stops when the chat closes, and nothing is lost: `parts_run` picks it up again, also from another chat once the
+first one is gone. The copies lie in `.agent-hub/parts` in your home folder until `parts_end` deletes them. Old ones show up in
+the [cleanup](update-manager.md).
+
+The [review check](#review-check) knows what a run has audited and debloated, and doesn't ask for it again. As soon as
+somebody changes one of those files, it counts as new work. The same goes for a file that already held other changes
+when the run started, or that you edited meanwhile: the run's auditor didn't look at those, so `parts_land` names them.
+
+### Is it worth switching on?
+
+For small parts, not yet. We gave the same two tasks to both ways, three times each, on this project. A task had three or
+four small features, and Claude Opus 5.6 was the architect with the Medium preset. All 12 results passed the project's
+tests and a set of hidden tests. These are the medians of six runs each:
+
+| | Without the switch | Run of parts |
+| --- | --- | --- |
+| Time | 18 min | 31 min |
+| What the architect read and wrote (weighted tokens) | 346,000 | 378,000 |
+| What everybody read and wrote (weighted tokens) | 1.8 million | 3.3 million |
+| Helper calls | 3.5 | 11.5 |
+
+Two things explain most of it. Your agent already starts workers side by side when every part has its own subfolder, as it
+did here, or builds small parts by itself in a few minutes. So there was little waiting to save. And a run audits every part,
+then all of them together, which takes time even when nothing is found.
+
+We haven't tested large parts that keep a worker busy for a long time, or parts that share a folder, where workers without
+copies have to take turns. That's where a run has the best chance to pay off. How we measured is under
+[Comparing two ways of working](development.md#comparing-two-ways-of-working).
+
+### The actions
+
+These are actions of the [`pipeline` tool](#the-pipeline-tool). They only exist while the switch is on.
+
+| Action | Does |
+| --- | --- |
+| `parts_start` | Takes `parts`, each with a `name`, a `task` and, if you like, `files` and `skills`. Checks every role first, then makes the copies. Returns `run_id` |
+| `parts_run` | Works until there's a question or a result. Takes `answers` by question number, and `apply` with the numbers of the simplifications to take. A long wait becomes a job for `wait_jobs`. Cancelling it pauses the run |
+| `parts_land` | Brings a finished run into the project |
+| `parts_status` | Shows where every part is, or lists the project's runs without a `run_id` |
+| `parts_end` | Gives up one `part`, or deletes the copies of the whole run. Work that never landed is only deleted with `discard: true` |
 
 ## Dynamic capacity and specialists
 
@@ -344,6 +445,7 @@ Four rules are built into the pipeline server. They do not depend on a prompt be
 | `submit_verdict` | Records the Final Judge's verdict and list of blocking patches. With `approve_push`, the run moves on to `debloat` |
 | `submit_debloat` | Records the debloat step (`summary`, and `files_touched` with passing `commands` when files changed), then clears the push |
 | `start_patch_cycle` | Starts a patch cycle. Once the 2-cycle cap is reached, it is refused |
+| `parts_start`, `parts_run`, `parts_land`, `parts_status`, `parts_end` | A [run of parts](#runs-of-parts). Only while `workerChain` is switched on |
 
 ## Blind billboard panels
 
@@ -374,7 +476,7 @@ The Harness Hub window shows the presets and the pipeline run alongside the usua
   same view shows the active pipeline run: stage, worker locks, compiled brief, billboard slots, verdict and patch
   cycle.
 - You can search the cards and filter them by role (`reader`, `planner`, `implementor`, `auditor`, `test-writer`,
-  `debloater`, panel, failed). Search also matches the program that runs a card, by its name or PID. When you drag or
+  `merger`, `debloater`, panel, failed). Search also matches the program that runs a card, by its name or PID. When you drag or
   arrow-nudge a node, guide lines and tick marks appear for edge/center alignment against neighboring nodes.
   `Alt+drag` bypasses snapping, and `Shift+drag` snaps to the 20 px grid.
 - The last line of a card names the program that runs it. Programs without a chat or helper are listed in the sidebar

@@ -6,9 +6,11 @@ import { loadConfig } from "../config.js";
 import { isWithinRoot } from "../gemini-files.js";
 import { readSettings } from "../harness-hub/settings.js";
 import { outcomeOf, readLogTail } from "../metrics/report.js";
+import { findCopy } from "../parts/origin.js";
 import { presetOverridesFromSettings, resolvePreset, reviewSteps } from "../pipeline/presets.js";
 import { findWorkTree } from "../safe-git.js";
 import { codeChangedSince } from "./changes.js";
+import { landedContents } from "./landed.js";
 import { readWork, updateWork } from "./work.js";
 
 /** An edit within both limits is small enough to go without a review. */
@@ -59,19 +61,22 @@ function editedFolders(transcript, since) {
   return [...folders];
 }
 
+/** Work in a copy that a run of parts made is work on the project of that run. */
 function projectOf(folder) {
   try {
-    return findWorkTree(realpathSync.native(folder));
+    const real = realpathSync.native(folder);
+    return findCopy(real)?.run.project ?? findWorkTree(real);
   } catch {
     return undefined; // deleted since, or not in a Git project
   }
 }
 
-async function changedProjects(folders, since) {
+/** Projects with more than a small edit since a moment. What a run of parts landed was reviewed there already. */
+async function changedProjects(stateDir, folders, since) {
   const roots = [...new Set(folders.filter(Boolean).map(projectOf).filter(Boolean))].slice(0, PROJECTS_CHECKED);
   const projects = await Promise.all(roots.map(async (root) => {
     try {
-      return { root, ...await codeChangedSince(root, since) };
+      return { root, ...await codeChangedSince(root, since, landedContents(stateDir, root)) };
     } catch {
       return { root, files: 0, lines: 0 }; // Git cannot read this one, so nothing can be said about it
     }
@@ -81,11 +86,12 @@ async function changedProjects(folders, since) {
 
 /**
  * Whether every changed project had a successful review. `changedFiles` is missing when the hub only guessed the role from
- * the prompt, 0 when nothing had changed yet, and null when the hub could not add the diff itself.
+ * the prompt, 0 when nothing had changed yet, and null when the hub could not add the diff itself. A review of a copy
+ * (`project`) saw only a part, or the parts before they landed.
  */
 function isReviewed(role, calls, projects) {
   const reviews = calls.filter((call) => call.role === role && outcomeOf(call) === "completed"
-    && call.changedFiles !== undefined && call.changedFiles !== 0);
+    && call.changedFiles !== undefined && call.changedFiles !== 0 && !call.project);
   return projects.every(({ root }) => reviews.some((call) => isWithinRoot(root, call.cwd) || isWithinRoot(call.cwd, root)));
 }
 
@@ -127,7 +133,7 @@ export async function reviewAtStop(chat, { stateDir, folders = [], transcript, i
   // A call that names no chat can be from any chat of this app. It may count as a review, but not as a place of this work.
   const ownCalls = calls.filter((call) => call.chat);
   const projects = await changedProjects(
-    [...folders, ...work.folders, ...ownCalls.map((call) => call.cwd), ...editedFolders(transcript, work.since)], work.since);
+    stateDir, [...folders, ...work.folders, ...ownCalls.map((call) => call.project ?? call.cwd), ...editedFolders(transcript, work.since)], work.since);
   // Git took a while. A new prompt has its own note by now, which must stay as it is.
   if (Date.now() > endsAt || readWork(stateDir, chat)?.promptedAt !== work.promptedAt) return undefined;
   if (!projects.length) {

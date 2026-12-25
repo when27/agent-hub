@@ -248,6 +248,15 @@ export function loadConfig(path = process.env.AGENT_HUB_CONFIG || join(HUB_ROOT,
   return config;
 }
 
+/** Whether chats may start runs of parts (src/parts). `load` reads the settings, and without readable ones it is off. */
+export function hasWorkerChain(load = loadConfig) {
+  try {
+    return load().workerChain?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Which agent is running this hub process (set in each agent's MCP config), so it never calls itself. */
 export function currentCaller() {
   return (process.env.AGENT_HUB_CALLER || "unknown").toLowerCase();

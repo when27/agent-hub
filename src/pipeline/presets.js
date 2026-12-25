@@ -622,8 +622,11 @@ function readerCall(preset, caller) {
   return reader.agent === caller ? "" : guideCall(reader, { readOnly: true });
 }
 
+const CHAIN_GUIDE = ' When two or more parts can be built side by side, call pipeline {"action":"parts_start"} if your pipeline tool offers it: '
+  + "the hub then runs the workers and steps (1) to (3) by itself, and you answer its questions and land the result.";
+
 /** Low and Medium: what to do, in order, with calls that can be copied. */
-function reviewedWorkGuide(preset, caller) {
+function reviewedWorkGuide(preset, { caller, hasChain }) {
   const count = presetWorkerLimit(preset) || 1;
   const { implementation, testWriter } = preset;
   const reader = readerCall(preset, caller);
@@ -643,7 +646,8 @@ function reviewedWorkGuide(preset, caller) {
   return `${preset.label} preset: chosen by the user, their permission to call these helpers without asking again. ` +
     `The user's words in the chat win. ${planner} ${work}${lookUp} After changing code, always in this order: ` +
     `(1) ${audit}; (2) fix its blocking and major findings, ${missingTests}, run the tests; (3) ${debloat}, apply what is worth it and test again. ` +
-    (givenDiff && `The hub adds the diff to ${givenDiff}. `) + "Skip a step only for questions, documentation or an edit of a few lines, and say so.";
+    (givenDiff && `The hub adds the diff to ${givenDiff}. `) + "Skip a step only for questions, documentation or an edit of a few lines, and say so." +
+    (hasChain ? CHAIN_GUIDE : "");
 }
 
 function workerGuideText(preset) {
@@ -682,8 +686,11 @@ function highPresetGuide(preset) {
     `then debloater (${specialistLabel(preset, "debloater", "deepseek alibaba, low")}) pre-push; max ${preset.maxPatchCycles} cycles.`;
 }
 
-/** `caller` is the agent that will read the guide: a role saved for that agent is described as its own work. */
-export function formatPresetGuide(id, overrides = {}, { caller } = {}) {
+/**
+ * `caller` is the agent that will read the guide: a role saved for that agent is described as its own work. `hasChain`
+ * says that the hub can pass parts of the work along by itself.
+ */
+export function formatPresetGuide(id, overrides = {}, { caller, hasChain = false } = {}) {
   const key = typeof id === "string" ? id : (id && typeof id === "object" ? id.id : undefined);
   const stored = getPreset(key);
   if (!stored) return undefined;
@@ -698,7 +705,7 @@ export function formatPresetGuide(id, overrides = {}, { caller } = {}) {
     preset = stored;
   }
   if (!preset) return undefined;
-  return preset.id === "high" ? highPresetGuide(preset) : reviewedWorkGuide(preset, caller);
+  return preset.id === "high" ? highPresetGuide(preset) : reviewedWorkGuide(preset, { caller, hasChain });
 }
 
 /** What a hook tells an agent after `count` plain searches and file reads in a row. Low and Medium name their helpers. */

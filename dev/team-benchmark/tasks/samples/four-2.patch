@@ -1,0 +1,240 @@
+diff --git a/src/triggers/cli.js b/src/triggers/cli.js
+index 74840eb..7efdef8 100644
+--- a/src/triggers/cli.js
++++ b/src/triggers/cli.js
+@@ -11,11 +11,12 @@ import {
+   removeTrigger,
+   saveTrigger,
+   setTriggerEnabled,
++  TRIGGER_KINDS,
+   triggerError,
+ } from "./store.js";
+ 
+ const ROOT_USAGE = "Usage: agent-hub triggers <list|add|remove|rename|enable|disable|test> ...";
+-const LIST_USAGE = "Usage: agent-hub triggers list [--json]";
++const LIST_USAGE = "Usage: agent-hub triggers list [--kind schedule|files|git|webhook] [--enabled|--disabled] [--json]";
+ const ADD_USAGE = "Usage: agent-hub triggers add NAME --task TEXT|- (--schedule S | --files P... --folder DIR [--settle S] | --branch B --folder DIR | --webhook ENV_VAR [--events a,b]) [--agent A] [--model M] [--effort E] [--role R] [--timeout S]";
+ const REMOVE_USAGE = "Usage: agent-hub triggers remove NAME";
+ const RENAME_USAGE = "Usage: agent-hub triggers rename OLD NEW";
+@@ -74,10 +75,16 @@ function nextRunFor(trigger, nowMs) {
+   }
+ }
+ 
+-function formatList({ triggers, problems }, { json, stateDir, nowMs, stdout }) {
++function formatList({ triggers, problems }, { json, stateDir, nowMs, stdout, kind, enabled }) {
+   const { states, problems: stateProblems } = readTriggerStates(stateDir);
+   const allProblems = [...problems, ...stateProblems];
+-  const names = Object.keys(triggers).sort();
++  const saved = Object.keys(triggers).sort();
++  const names = saved.filter((name) => {
++    const trigger = triggers[name];
++    if (kind !== undefined && kindOf(trigger) !== kind) return false;
++    if (enabled !== undefined && trigger.enabled !== enabled) return false;
++    return true;
++  });
+   const records = {};
+   for (const name of names) {
+     const trigger = triggers[name];
+@@ -99,7 +106,7 @@ function formatList({ triggers, problems }, { json, stateDir, nowMs, stdout }) {
+     return allProblems;
+   }
+   if (names.length === 0) {
+-    writeLine(stdout, "No triggers configured.");
++    writeLine(stdout, saved.length === 0 ? "No triggers configured." : "No trigger matches.");
+     return allProblems;
+   }
+   const lines = [];
+@@ -238,14 +245,50 @@ async function runAdd(tokens, { stateDir, stdout, stderr, stdin }) {
+ }
+ 
+ async function runList(tokens, { stateDir, stdout, stderr, nowMs }) {
+-  let json = false;
+-  for (const token of tokens) {
+-    if (token === "--json") json = true;
+-    else throw new UsageError(`Unknown list option ${JSON.stringify(cleanLine(token, 60))}.`, LIST_USAGE);
++  const options = { json: false, kind: undefined, enabled: undefined };
++  let kindSeen = false;
++  for (let index = 0; index < tokens.length; index += 1) {
++    const raw = tokens[index];
++    if (typeof raw !== "string") throw new UsageError("Arguments must be text.", LIST_USAGE);
++    if (raw === "--json") {
++      options.json = true;
++      continue;
++    }
++    if (raw === "--enabled" || raw === "--disabled") {
++      const enabled = raw === "--enabled";
++      if (options.enabled !== undefined && options.enabled !== enabled) {
++        throw new UsageError("Choose either --enabled or --disabled.", LIST_USAGE);
++      }
++      options.enabled = enabled;
++      continue;
++    }
++    if (raw === "--kind" || raw.startsWith("--kind=")) {
++      if (kindSeen) throw new UsageError("--kind can only be given once.", LIST_USAGE);
++      kindSeen = true;
++      let value;
++      if (raw === "--kind") {
++        index += 1;
++        value = tokens[index];
++        if (typeof value !== "string" || value === "" || value.startsWith("--")) {
++          throw new UsageError("--kind needs a value.", LIST_USAGE);
++        }
++      } else {
++        value = raw.slice("--kind=".length);
++        if (!value) throw new UsageError("--kind needs a value.", LIST_USAGE);
++      }
++      if (!TRIGGER_KINDS.includes(value)) {
++        throw new UsageError(`Unknown kind ${JSON.stringify(cleanLine(value, 60))}.`, LIST_USAGE);
++      }
++      options.kind = value;
++      continue;
++    }
++    throw new UsageError(`Unknown list option ${JSON.stringify(cleanLine(raw, 60))}.`, LIST_USAGE);
+   }
+   const result = readTriggers(stateDir);
+-  const problems = formatList(result, { json, stateDir, nowMs, stdout });
+-  if (!json) {
++  const problems = formatList(result, {
++    json: options.json, stateDir, nowMs, stdout, kind: options.kind, enabled: options.enabled,
++  });
++  if (!options.json) {
+     for (const problem of problems) writeLine(stderr, problem);
+   }
+   return problems.length > 0 ? 1 : 0;
+diff --git a/src/triggers/cli.test.js b/src/triggers/cli.test.js
+index 39ebbde..8841f8b 100644
+--- a/src/triggers/cli.test.js
++++ b/src/triggers/cli.test.js
+@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
+ import { triggersCommand } from "./cli.js";
+ import { readTriggerStates, readTriggers, settingsFile, updateTriggerState } from "./store.js";
+ import { createWorkQueue } from "../work-queue/store.js";
++import { writeJsonFile } from "../harness-hub/protocol.js";
+ 
+ const NOW = Date.UTC(2026, 0, 1, 0, 0, 0);
+ 
+@@ -57,6 +58,12 @@ test("usage errors return 2 and every usage line names agent-hub triggers", asyn
+   assert.match(unknown.stderr, /Unknown command/);
+   const cases = [
+     [["list", "--bogus"], "list"],
++    [["list", "--kind"], "list"],
++    [["list", "--kind="], "list"],
++    [["list", "--kind", "--enabled"], "list"],
++    [["list", "--kind", "bogus"], "list"],
++    [["list", "--kind", "schedule", "--kind", "files"], "list"],
++    [["list", "--enabled", "--disabled"], "list"],
+     [["add"], "add"],
+     [["add", "x", "--task", "t"], "add"],
+     [["add", "x", "--task", "t", "--schedule", "every 5m", "--files", "*.js"], "add"],
+@@ -130,6 +137,59 @@ test("add saves all trigger kinds, reads stdin, lists next/last runs and problem
+   assert.deepEqual(parsed.problems, []);
+ });
+ 
++test("list filters by kind and enabled state, alone and combined, in text and JSON", async (t) => {
++  const ctx = makeCtx(t);
++  const empty = await run(ctx, ["list", "--kind", "schedule"]);
++  assert.equal(empty.code, 0);
++  assert.equal(empty.stdout, "No triggers configured.\n");
++
++  assert.equal((await run(ctx, ["add", "sched", "--task", "S", "--schedule", "every 1m"])).code, 0);
++  assert.equal((await run(ctx, ["add", "files1", "--task", "F", "--files", "*.js", "--folder", ctx.project])).code, 0);
++  assert.equal((await run(ctx, ["add", "branch", "--task", "G", "--branch", "main", "--folder", ctx.project])).code, 0);
++  assert.equal((await run(ctx, ["add", "hook", "--task", "H", "--webhook", "HOOK_SECRET"])).code, 0);
++  assert.equal((await run(ctx, ["disable", "files1"])).code, 0);
++  assert.equal((await run(ctx, ["disable", "hook"])).code, 0);
++
++  const byKind = await run(ctx, ["list", "--kind", "files"]);
++  assert.equal(byKind.code, 0);
++  assert.match(byKind.stdout, /^files1 \[disabled\]/m);
++  assert.doesNotMatch(byKind.stdout, /sched|branch|hook/);
++
++  const enabled = await run(ctx, ["list", "--enabled"]);
++  assert.match(enabled.stdout, /sched \[enabled\]/);
++  assert.match(enabled.stdout, /branch \[enabled\]/);
++  assert.doesNotMatch(enabled.stdout, /files1|hook/);
++
++  const disabled = await run(ctx, ["list", "--disabled"]);
++  assert.match(disabled.stdout, /files1 \[disabled\]/);
++  assert.match(disabled.stdout, /hook \[disabled\]/);
++  assert.doesNotMatch(disabled.stdout, /sched|branch/);
++
++  const combined = await run(ctx, ["list", "--kind", "files", "--disabled"]);
++  assert.equal(combined.code, 0);
++  assert.match(combined.stdout, /^files1 \[disabled\]/m);
++  assert.doesNotMatch(combined.stdout, /hook|sched|branch/);
++
++  const none = await run(ctx, ["list", "--kind", "files", "--enabled"]);
++  assert.equal(none.code, 0);
++  assert.equal(none.stdout, "No trigger matches.\n");
++
++  const json = await run(ctx, ["list", "--kind", "schedule", "--json"]);
++  assert.equal(json.code, 0);
++  const parsed = JSON.parse(json.stdout);
++  assert.deepEqual(Object.keys(parsed.triggers), ["sched"]);
++  assert.deepEqual(parsed.problems, []);
++
++  const noneJson = await run(ctx, ["list", "--kind", "webhook", "--enabled", "--json"]);
++  assert.equal(noneJson.code, 0);
++  assert.deepEqual(JSON.parse(noneJson.stdout), { triggers: {}, problems: [] });
++
++  const equals = await run(ctx, ["list", "--kind=git"]);
++  assert.equal(equals.code, 0);
++  assert.match(equals.stdout, /^branch \[enabled\]/m);
++  assert.doesNotMatch(equals.stdout, /sched|files1|hook/);
++});
++
+ test("enable, disable, remove and test work and report missing names", async (t) => {
+   const ctx = makeCtx(t);
+   assert.equal((await run(ctx, ["add", "tick", "--task", "Do it", "--schedule", "every 1m"])).code, 0);
+@@ -201,4 +261,29 @@ test("a broken settings file makes changes fail without overwriting it", async (
+   assert.equal(listed.code, 1);
+   const parsed = JSON.parse(listed.stdout);
+   assert.equal(parsed.problems.length, 1);
++  const filtered = await run(ctx, ["list", "--kind", "schedule"]);
++  assert.equal(filtered.code, 1);
++  assert.equal(filtered.stdout, "No triggers configured.\n");
++  assert.match(filtered.stderr, /not valid JSON/);
++  const filteredJson = JSON.parse((await run(ctx, ["list", "--kind", "schedule", "--json"])).stdout);
++  assert.equal(filteredJson.problems.length, 1);
++});
++
++test("a broken trigger is still reported whatever the list filter", async (t) => {
++  const ctx = makeCtx(t);
++  writeJsonFile(settingsFile(ctx.stateDir), {
++    version: 1,
++    triggers: {
++      good: { enabled: true, when: { schedule: "every 5m" }, task: "ok" },
++      bad: { enabled: true, when: { files: ["../x"] }, task: "bad", folder: ctx.project },
++    },
++  });
++  const listed = await run(ctx, ["list", "--kind", "schedule"]);
++  assert.equal(listed.code, 1);
++  assert.match(listed.stdout, /^good \[enabled\]/m);
++  assert.match(listed.stderr, /"bad"/);
++  const none = await run(ctx, ["list", "--kind", "webhook"]);
++  assert.equal(none.code, 1);
++  assert.equal(none.stdout, "No trigger matches.\n");
++  assert.match(none.stderr, /"bad"/);
+ });
+diff --git a/src/triggers/store.js b/src/triggers/store.js
+index 8e6bc25..52b7143 100644
+--- a/src/triggers/store.js
++++ b/src/triggers/store.js
+@@ -26,7 +26,7 @@ const RESERVED_AGENT_NAMES = new Set(["__proto__", "prototype", "constructor"]);
+ const TRIGGER_KEYS = new Set([
+   "enabled", "when", "task", "agent", "model", "effort", "role", "alibaba", "timeoutSec", "folder",
+ ]);
+-const WHEN_KINDS = ["schedule", "files", "git", "webhook"];
++export const TRIGGER_KINDS = Object.freeze(["schedule", "files", "git", "webhook"]);
+ const STATE_KEYS = new Set(["lastFiredAt", "lastKey", "watched", "lastJobId", "lastError"]);
+ const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+ 
+@@ -66,7 +66,7 @@ function folderProblem(folder) {
+ 
+ function checkWhen(when, trigger) {
+   if (!isPlainObject(when)) return '"when" must be a JSON object.';
+-  const kinds = WHEN_KINDS.filter((kind) => Object.hasOwn(when, kind));
++  const kinds = TRIGGER_KINDS.filter((kind) => Object.hasOwn(when, kind));
+   if (kinds.length !== 1) return '"when" needs exactly one of schedule, files, git or webhook.';
+   const kind = kinds[0];
+   const allowed = kind === "files"

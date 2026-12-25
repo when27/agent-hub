@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setMaxListeners } from "node:events";
 import { z } from "zod";
-import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, fallbackError } from "./config.js";
+import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, fallbackError, hasWorkerChain } from "./config.js";
 import { askWithFallback } from "./fallback.js";
 import { HubRefusal, folderSettings, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
@@ -64,6 +64,7 @@ import { appRequestTool } from "./connections/mcp.js";
 import { createNotifier } from "./connections/notify.js";
 import { pluginRoles } from "./plugins/extensions.js";
 import { skillNames } from "./skill-server.js";
+import { PARTS_ACTIONS, PARTS_DESCRIPTION, READ_ONLY_PARTS_ACTIONS, createPartsActions, partsFields } from "./parts/tools.js";
 import { announcedQueue } from "./work-queue/announce.js";
 import { workTool } from "./work-queue/mcp.js";
 import { createWorkQueue } from "./work-queue/store.js";
@@ -128,8 +129,8 @@ export function refusalText(err, prefix = "") {
 export function roleSchema(roles = []) {
   const added = roles.map(({ id, title, base }) => `${id} (${title}, works as ${base})`).join("; ");
   return z.enum([...ROLES, ...roles.map(({ id }) => id)]).optional().describe(
-    "Role contract for the helper: reader, planner, implementor, auditor, test-writer, or debloater. " +
-    "Auditor, test-writer, and debloater get focused instructions and a structured JSON handoff; read_only and the normal guards still control permissions." +
+    "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. " +
+    "Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions." +
     (added ? ` From plugins: ${added.length > 400 ? `${added.slice(0, 399)}…` : added}.` : ""),
   );
 }
@@ -198,8 +199,12 @@ export function registerAgentTools(server) {
   const defaultYieldSec = defaultYieldAfterSec(caller);
   const waitSecDefault = defaultWaitSec(caller);
   const maxRpcSec = caller === "antigravity" ? MAX_ANTIGRAVITY_RPC_SEC : null;
+  const hasChain = currentDepth() === 0 && hasWorkerChain(() => config);
+  const chain = hasChain ? createPartsActions({ config, stateDir, caller, reader, jobRegistry }) : undefined;
+  const guideOptions = { caller, hasChain };
   const shutdown = onShutdown(() => {
     stopping.abort();
+    chain?.close();
     jobRegistry.close();
     reader.close();
     pool?.close(); // stdin EOF now, forced tree kill after a grace period
@@ -261,7 +266,7 @@ export function registerAgentTools(server) {
       lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${settings.maxDepth}.`);
       const savedSettings = readSettings(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
       if (savedSettings.preset) {
-        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings), { caller });
+        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings), guideOptions);
         if (presetGuide) lines.push("", `[agent-hub operation preset] ${presetGuide}`);
       }
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
@@ -632,7 +637,7 @@ export function registerAgentTools(server) {
         label: z.string().optional(),
       }).strict(),
     ]);
-    const READ_ONLY_PIPELINE_ACTIONS = new Set(["preset_info", "preflight", "status", "list", "lock_list", "billboard_context", "read_billboard"]);
+    const READ_ONLY_PIPELINE_ACTIONS = new Set(["preset_info", "preflight", "status", "list", "lock_list", "billboard_context", "read_billboard", ...READ_ONLY_PARTS_ACTIONS]);
     server.registerTool(
       "pipeline",
       {
@@ -641,13 +646,13 @@ export function registerAgentTools(server) {
           "Manage operation presets (low/medium/high, unset by default) and the High single-branch DevOps pipeline under temporary/: " +
           "non-overlapping folder locks with TTL/heartbeat, worker reports, safe-git combined.diff gate, 4-family blind billboard " +
           "(blocked until all 4 lock), Opus verdict reconciliation, a debloat step before push, and hard 2-cycle patch cap. Worker counts are capacity (up to N); " +
-          "preflight checks configured routes before starting agents.",
+          "preflight checks configured routes before starting agents." + (hasChain ? PARTS_DESCRIPTION : ""),
         inputSchema: {
           action: z.enum([
             "preset_info", "set_preset", "preflight", "init", "status", "list",
             "lock_acquire", "lock_heartbeat", "lock_release", "lock_list",
             "submit_report", "compile", "billboard_context", "submit_note",
-            "read_billboard", "submit_verdict", "submit_debloat", "start_patch_cycle",
+            "read_billboard", "submit_verdict", "submit_debloat", "start_patch_cycle", ...(hasChain ? PARTS_ACTIONS : []),
           ]).describe("Pipeline or preset action to run."),
           cwd: z.string().optional().describe("Absolute project root folder. Defaults to the hub's working folder."),
           preset: z.enum([...PRESET_IDS, "none"]).optional().describe("Preset name for preset_info, set_preset, preflight, or init."),
@@ -689,9 +694,10 @@ export function registerAgentTools(server) {
           approve_push: z.boolean().optional().describe("Approve in submit_verdict (refused if accepted blockers remain); submit_debloat then clears the push."),
           reason: z.string().optional().describe("Reason for start_patch_cycle."),
           blockers: z.array(z.string()).optional().describe("Remaining blocking issues for start_patch_cycle / escalation."),
+          ...(hasChain ? partsFields : {}),
         },
       },
-      async (args) => {
+      async (args, extra) => {
         const stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
         const root = args.cwd || process.cwd();
         const needRunDir = () => {
@@ -702,6 +708,8 @@ export function registerAgentTools(server) {
           if (inheritedReadOnly() && !READ_ONLY_PIPELINE_ACTIONS.has(args.action)) {
             throw new HubRefusal(`pipeline action "${args.action}" writes state and cannot run in a read-only connection.`);
           }
+          const answer = await chain?.handle(args, { origin: callOrigin(caller, extra), signal: extra?.signal });
+          if (answer) return { ...(answer.isError && { isError: true }), content: [{ type: "text", text: answer.text }] };
           let payload;
           switch (args.action) {
             case "preset_info": {
@@ -714,14 +722,14 @@ export function registerAgentTools(server) {
                   active,
                   ...roleSettings,
                   preset: resolvePreset(args.preset, overrides),
-                  guide: formatPresetGuide(args.preset, overrides, { caller }),
+                  guide: formatPresetGuide(args.preset, overrides, guideOptions),
                 };
               } else {
                 payload = {
                   active,
                   ...roleSettings,
                   resolvedPreset: active ? resolvePreset(active, overrides) : null,
-                  guide: active ? formatPresetGuide(active, overrides, { caller }) : null,
+                  guide: active ? formatPresetGuide(active, overrides, guideOptions) : null,
                   presets: PRESETS,
                 };
               }
@@ -751,7 +759,7 @@ export function registerAgentTools(server) {
                 preset: saved.preset,
                 ...presetRoleSettings(saved),
                 resolvedPreset: saved.preset ? resolvePreset(saved.preset, overrides) : null,
-                guide: saved.preset ? formatPresetGuide(saved.preset, overrides, { caller }) : null,
+                guide: saved.preset ? formatPresetGuide(saved.preset, overrides, guideOptions) : null,
               };
               break;
             }

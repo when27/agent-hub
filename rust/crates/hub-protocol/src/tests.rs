@@ -712,6 +712,7 @@ fn info_patch_skips_invalid_fields() {
         ("implementor", Role::Implementor),
         ("auditor", Role::Auditor),
         ("test-writer", Role::TestWriter),
+        ("merger", Role::Merger),
         ("debloater", Role::Debloater),
     ] {
         let change = change_from(

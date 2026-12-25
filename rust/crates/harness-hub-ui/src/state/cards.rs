@@ -250,12 +250,13 @@ pub const CLOSED_CARDS_TEXT: (&str, &str) = (
 );
 
 /// The roles a helper can have, in the order of `ROLES` in `page/model.js`.
-const HELPER_ROLES: [NodeRole; 6] = [
+const HELPER_ROLES: [NodeRole; 7] = [
     NodeRole::Reader,
     NodeRole::Planner,
     NodeRole::Implementor,
     NodeRole::Auditor,
     NodeRole::TestWriter,
+    NodeRole::Merger,
     NodeRole::Debloater,
 ];
 

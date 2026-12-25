@@ -5,6 +5,7 @@ import { ROLES, isPlainObject } from "../harness-hub/protocol.js";
 import { MAX_TIMEOUT_SEC } from "../delegation/prepare.js";
 import { readStdinText } from "../stdin-text.js";
 import {
+  COMMAND_KEYS,
   changeWorkspaceSettings,
   WORKSPACE_NAME_PATTERN,
   readWorkspacesDetailed,
@@ -18,11 +19,12 @@ import { askWorkspaces, formatWorkspaceAnswers } from "./run.js";
 
 const RESERVED_KEY_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
+const COMMAND_WARNING = "The hub runs this command in copies of the project when several workers build parts of it (the worker chain), with your account's permissions, on code that helpers wrote, and without asking each time.";
 const USAGE_BASE = "Usage: agent-hub workspaces <list|show|add|set|unset|remove|which|run> ...";
 const USAGE_LIST = "Usage: agent-hub workspaces list [--json]";
 const USAGE_SHOW = "Usage: agent-hub workspaces show NAME";
 const USAGE_ADD = "Usage: agent-hub workspaces add NAME [DIR] [--description T]";
-const USAGE_SET = "Usage: agent-hub workspaces set NAME KEY JSON|-";
+const USAGE_SET = "Usage: agent-hub workspaces set NAME KEY JSON|- (prepareCommand and testCommand take plain text)";
 const USAGE_UNSET = "Usage: agent-hub workspaces unset NAME KEY";
 const USAGE_REMOVE = "Usage: agent-hub workspaces remove NAME";
 const USAGE_WHICH = "Usage: agent-hub workspaces which [DIR]";
@@ -94,6 +96,21 @@ function valueText(value) {
   return value === undefined ? "not set" : JSON.stringify(value);
 }
 
+function isCommandKey(segments) {
+  return segments.length === 1 && COMMAND_KEYS.includes(segments[0]);
+}
+
+function commandRefusal(...command) {
+  return new Error("This changes a command that runs without asking, so a person has to do it in their own terminal: "
+    + `agent-hub workspaces ${command.join(" ")}`);
+}
+
+/** Replacing or removing a workspace takes its commands away too, so that needs a person as well. */
+function refuseToLoseCommands({ stateDir, isInteractive }, name, ...command) {
+  const settings = readWorkspacesDetailed(stateDir).workspaces[name]?.settings ?? {};
+  if (!isInteractive && COMMAND_KEYS.some((key) => Object.hasOwn(settings, key))) throw commandRefusal(...command);
+}
+
 function diffLines(config, workspace) {
   const lines = [];
   const settings = isPlainObject(workspace.settings) ? workspace.settings : {};
@@ -104,6 +121,9 @@ function diffLines(config, workspace) {
   };
   for (const key of ["helperSkills", "helperTools", "defaultTimeoutSec", "readOnlyFallback", "editFallback"]) {
     if (Object.hasOwn(settings, key)) show(key, settings[key], hub[key]);
+  }
+  for (const key of COMMAND_KEYS) {
+    if (Object.hasOwn(settings, key)) lines.push(`${key}: ${JSON.stringify(settings[key])}`);
   }
   if (Object.hasOwn(settings, "jobs") && isPlainObject(settings.jobs)) {
     const baseJobs = isPlainObject(hub.jobs) ? hub.jobs : {};
@@ -210,43 +230,45 @@ async function cmdAdd(args, context) {
   const dir = resolve(rawDir ?? process.cwd());
   const workspace = { path: dir, settings: {} };
   if (description !== undefined) workspace.description = description;
+  refuseToLoseCommands(context, name, "add", name, dir);
   const saved = await saveWorkspace(stateDir, name, workspace, { config });
   writeLine(stdout, `Saved workspace ${JSON.stringify(name)} at ${saved.path}.`);
   return 0;
 }
 
 async function cmdSet(args, context) {
-  const { config, stateDir, stdout, stdin } = context;
+  const { config, stateDir, stdout, stdin, isInteractive } = context;
   if (args.length !== 3) throw new UsageError(USAGE_SET);
   const [name, key, rawValue] = args;
   checkName(name);
   const segments = parseSettingKey(key, USAGE_SET);
+  const isCommand = isCommandKey(segments);
+  const text = rawValue === "-" ? await readStdinText(stdin, { maxBytes: 1024 * 1024 }) : rawValue;
   let value;
-  if (rawValue === "-") {
-    const text = await readStdinText(stdin, { maxBytes: 1024 * 1024 });
+  if (isCommand) {
+    value = text.trim(); // exactly as it is typed: quotes in it belong to the command
+    if (!isInteractive) throw commandRefusal("set", name, key, JSON.stringify(value));
+  } else {
     try {
       value = JSON.parse(text);
     } catch (error) {
-      throw new UsageError(`${USAGE_SET}\nInvalid JSON on stdin: ${error?.message ?? "parse error"}.`);
-    }
-  } else {
-    try {
-      value = JSON.parse(rawValue);
-    } catch (error) {
-      throw new UsageError(`${USAGE_SET}\nInvalid JSON value: ${error?.message ?? "parse error"}.`);
+      throw new UsageError(`${USAGE_SET}\nInvalid JSON ${rawValue === "-" ? "on stdin" : "value"}: ${error?.message ?? "parse error"}.`);
     }
   }
   await changeWorkspaceSettings(stateDir, name, (settings) => setPath(settings, segments, value), { config });
   writeLine(stdout, `Set ${key} on workspace ${JSON.stringify(name)}.`);
+  if (isCommand && /^"[^"]*"$/.test(value)) writeLine(stdout, `The quotes around it were saved too, so the shell looks for one program with the name ${value}.`);
+  if (isCommand) writeLine(stdout, COMMAND_WARNING);
   return 0;
 }
 
 async function cmdUnset(args, context) {
-  const { config, stateDir, stdout } = context;
+  const { config, stateDir, stdout, isInteractive } = context;
   if (args.length !== 2) throw new UsageError(USAGE_UNSET);
   const [name, key] = args;
   checkName(name);
   const segments = parseSettingKey(key, USAGE_UNSET);
+  if (isCommandKey(segments) && !isInteractive) throw commandRefusal("unset", name, key);
   await changeWorkspaceSettings(stateDir, name, (settings) => deletePath(settings, segments, key), { config });
   writeLine(stdout, `Unset ${key} on workspace ${JSON.stringify(name)}.`);
   return 0;
@@ -257,6 +279,7 @@ async function cmdRemove(args, context) {
   if (args.length !== 1) throw new UsageError(USAGE_REMOVE);
   const [name] = args;
   checkName(name);
+  refuseToLoseCommands(context, name, "remove", name);
   await removeWorkspace(stateDir, name);
   writeLine(stdout, `Removed workspace ${JSON.stringify(name)}. No project files were touched.`);
   return 0;
@@ -368,10 +391,11 @@ async function cmdRun(args, context) {
 export async function workspacesCommand(args, {
   config, stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT,
   stdout = process.stdout, stderr = process.stderr, stdin = process.stdin, ask, signal,
+  isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
 } = {}) {
   try {
     const cfg = config ?? loadConfig();
-    const context = { config: cfg, stateDir, stdout, stderr, stdin, ask, signal };
+    const context = { config: cfg, stateDir, stdout, stderr, stdin, ask, signal, isInteractive };
     const [command, ...rest] = Array.isArray(args) ? args : [];
     if (command === "list") return await cmdList(rest, context);
     if (command === "show") return await cmdShow(rest, context);

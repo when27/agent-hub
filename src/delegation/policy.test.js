@@ -74,6 +74,17 @@ test("role entries tighten the default; missing roles use the default", () => {
   }
 });
 
+test("a rule for workers holds for the merger too, and an own rule can only be stricter", () => {
+  const decide = (roles, role = "merger") => evaluateEdit({ edit: { roles } }, role).decision;
+  assert.equal(decide({ implementor: "deny" }), "deny");
+  assert.equal(decide({ implementor: "deny", merger: "allow" }), "deny");
+  assert.equal(decide({ implementor: "confirm", merger: "deny" }), "deny");
+  assert.equal(decide({ implementor: "allow", merger: "confirm" }), "confirm");
+  assert.equal(decide({ auditor: "deny" }), "allow");
+  assert.equal(decide({ merger: "deny" }, "implementor"), "allow", "not the other way round");
+  assert.equal(evaluateEdit({ edit: { default: "deny", roles: { implementor: "allow" } } }, "merger").decision, "deny");
+});
+
 test("role entries can never loosen a global confirm or deny", () => {
   for (const role of ROLES) {
     const globalConfirm = evaluateEdit({ edit: { default: "confirm", roles: { [role]: "allow" } } }, role);

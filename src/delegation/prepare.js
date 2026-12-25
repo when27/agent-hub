@@ -16,6 +16,7 @@ import { ALLOWED_MODELS } from "../gemini.js";
 import { resolveDshRoute as defaultResolveDshRoute } from "../dsh-route.js";
 import { helperNotes } from "../helper-prompt.js";
 import { helperRole, roleContract } from "../helper-role.js";
+import { copyForCall } from "../parts/origin.js";
 import { helperSkillsNote } from "../skill-context.js";
 import { checkSkillName, coreRules, indexedSkills } from "../skills.js";
 import { subHelperSettings } from "../sub-helper.js";
@@ -283,6 +284,11 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     isDirectory = false;
   }
   if (!isDirectory) throw new DelegationRefusal(`The folder ${requestedCwd} is not a directory. Pass an existing folder as cwd.`);
+  try {
+    copyForCall(folder, { isEditing: !readOnlyCall });
+  } catch (error) {
+    throw new DelegationRefusal(error.message);
+  }
 
   let chosenModel, chosenEffort;
   if (dynamicRoute) {

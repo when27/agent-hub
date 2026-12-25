@@ -129,6 +129,7 @@ export async function askGemini({
   budget,
   fetchImpl = fetch,
   onStep,
+  onUsage,
 }) {
   if (typeof cwd !== "string" || cwd.trim().length === 0) {
     throw new Error("Invalid cwd: expected a non-empty string");
@@ -243,6 +244,8 @@ export async function askGemini({
       throw new Error("Gemini API returned invalid payload");
     }
 
+    // Before the budget, which can fail: the tokens are used either way.
+    try { onUsage?.(data.usageMetadata); } catch { /* statistics must never break a call */ }
     if (typeof settle === "function") {
       settle(data.usageMetadata);
     }

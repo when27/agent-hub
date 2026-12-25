@@ -15,6 +15,7 @@
     "second-opinion": { "use": "Review a plan, or audit a finished change", "agent": "antigravity", "model": "gemini-4-neon-high", "effort": "high", "readOnly": true }
   },
   "workQueue": { "enabled": false },
+  "workerChain": { "enabled": false },
   "maxDepth": 2,
   "maxInFlight": 6,
   "editLocks": true,

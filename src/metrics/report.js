@@ -1,7 +1,7 @@
 // Observed tool-call and execution statistics from the hub call log.
 //
 // This reads <stateDir>/logs/calls.jsonl observationally. It never returns prompts, commands,
-// working directories, errors, tool arguments or raw records: only versioned counters, agent
+// working directories, errors, tool arguments or raw records: only versioned counters, token use, agent
 // names and explicit coverage metadata. These statistics describe observed helper event streams
 // and this execution log, never machine-wide tool usage.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -17,6 +17,8 @@ const OVERFLOW_AGENT = "(other)";
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const RANGE_PATTERN = /^(\d+)([hd])$/;
+const TOOL_NAMES = ["hub", "other", "unknown"];
+const TOKEN_NAMES = ["newInput", "cached", "generated"];
 
 export const COVERAGE_NOTE =
   "Observed helper event streams and execution log only, not machine-wide tool usage. " +
@@ -92,6 +94,9 @@ function createAccumulator() {
     unknown: 0,
     callsWithToolCounts: 0,
     callsWithoutToolCounts: 0,
+    tokens: { newInput: 0, cached: 0, generated: 0 },
+    callsWithTokens: 0,
+    callsWithoutTokens: 0,
   };
 }
 
@@ -106,16 +111,14 @@ export function outcomeOf(entry) {
   return "completed";
 }
 
-function validToolCounts(value) {
+/** The named counts of a version 1 record, or null when it is missing or malformed. */
+function validCounts(value, names) {
   if (!value || typeof value !== "object" || Array.isArray(value) || value.v !== 1) return null;
-  const { hub, other, unknown } = value;
-  for (const count of [hub, other, unknown]) {
-    if (!Number.isSafeInteger(count) || count < 0) return null;
-  }
-  return { hub, other, unknown };
+  if (!names.every((name) => Number.isSafeInteger(value[name]) && value[name] >= 0)) return null;
+  return Object.fromEntries(names.map((name) => [name, value[name]]));
 }
 
-function addEntry(accumulator, entry, outcome, counts) {
+function addEntry(accumulator, entry, outcome, counts, tokens) {
   accumulator.calls += 1;
   accumulator[outcome] += 1;
   if (typeof entry.ms === "number" && Number.isFinite(entry.ms) && entry.ms >= 0) {
@@ -126,12 +129,17 @@ function addEntry(accumulator, entry, outcome, counts) {
   }
   if (entry.reused === true) accumulator.workerReused += 1;
   if (counts) {
-    accumulator.hub += counts.hub;
-    accumulator.other += counts.other;
-    accumulator.unknown += counts.unknown;
+    for (const name of TOOL_NAMES) accumulator[name] += counts[name];
     accumulator.callsWithToolCounts += 1;
   } else {
     accumulator.callsWithoutToolCounts += 1;
+  }
+  if (outcome === "refused") return; // it never ran, so it used no tokens and none are missing
+  if (tokens) {
+    for (const name of TOKEN_NAMES) accumulator.tokens[name] += tokens[name];
+    accumulator.callsWithTokens += 1;
+  } else {
+    accumulator.callsWithoutTokens += 1;
   }
 }
 
@@ -152,10 +160,13 @@ function finishAccumulator(accumulator) {
       other: accumulator.other,
       unknown: accumulator.unknown,
     },
+    tokens: { ...accumulator.tokens },
     coverage: {
       callsWithToolCounts: accumulator.callsWithToolCounts,
       callsWithoutToolCounts: accumulator.callsWithoutToolCounts,
       complete: accumulator.calls > 0 && accumulator.callsWithoutToolCounts === 0,
+      callsWithTokens: accumulator.callsWithTokens,
+      callsWithoutTokens: accumulator.callsWithoutTokens,
     },
   };
 }
@@ -291,9 +302,10 @@ export function readCallMetrics(options = {}) {
     if (at === null) return;
     if (cutoff !== null && at < cutoff) return;
     const outcome = outcomeOf(entry);
-    const counts = validToolCounts(entry.toolCounts);
-    addEntry(total, entry, outcome, counts);
-    addEntry(accumulatorFor(agent), entry, outcome, counts);
+    const counts = validCounts(entry.toolCounts, TOOL_NAMES);
+    const tokens = validCounts(entry.tokens, TOKEN_NAMES);
+    addEntry(total, entry, outcome, counts, tokens);
+    addEntry(accumulatorFor(agent), entry, outcome, counts, tokens);
   });
 
   const base = finishAccumulator(total);
@@ -334,6 +346,14 @@ function coverageText(coverage, calls) {
   return `${withCounts} of ${calls} calls have tool counts; 0 missing (complete for the included calls)`;
 }
 
+function tokensText({ tokens, coverage } = {}) {
+  const reported = number(coverage?.callsWithTokens);
+  const ran = reported + number(coverage?.callsWithoutTokens);
+  if (!reported) return `not reported (0 of ${ran} calls)`;
+  const [newInput, cached, generated] = TOKEN_NAMES.map((name) => number(tokens?.[name]).toLocaleString("en-US"));
+  return `new input ${newInput}, from cache ${cached}, output ${generated} (reported by ${reported} of ${ran} calls)`;
+}
+
 /** Render a deterministic, human-readable report from a readCallMetrics summary. */
 export function formatStatsReport(summary) {
   if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
@@ -361,6 +381,7 @@ export function formatStatsReport(summary) {
     `Calls: ${calls} total | completed ${number(summary.completed)} | failed ${number(summary.failed)} | timedOut ${number(summary.timedOut)} | cancelled ${number(summary.cancelled)} | refused ${number(summary.refused)}`,
     `Duration: ${number(summary.totalDurationMs)} ms total | ${number(summary.averageDurationMs)} ms average`,
     `Output: ${number(summary.outputChars)} chars | worker reuse: ${number(summary.workerReused)}`,
+    `Tokens: ${tokensText(summary)}`,
   );
   const entries = Object.entries(
     summary.byAgent && typeof summary.byAgent === "object" && !Array.isArray(summary.byAgent) ? summary.byAgent : {},
@@ -384,6 +405,7 @@ export function formatStatsReport(summary) {
       `timedOut ${number(agent.timedOut)} | cancelled ${number(agent.cancelled)} | refused ${number(agent.refused)} | ` +
       `duration ${number(agent.totalDurationMs)} ms (${number(agent.averageDurationMs)} ms avg) | ` +
       `output ${number(agent.outputChars)} chars | worker reuse ${number(agent.workerReused)} | ` +
+      `tokens ${tokensText(agent)} | ` +
       `tools hub ${number(agentTools.hub)}, other ${number(agentTools.other)}, unknown ${number(agentTools.unknown)} | ` +
       `tool coverage ${coverageText(agentCoverage, agentCalls)}.`,
     );

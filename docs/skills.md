@@ -155,7 +155,7 @@ send this to `ask_deepseek` or `ask_panel`:
 
 ### Specialist roles and skill selection
 
-You can also give a helper a specialist role. The roles `test-writer` and `debloater` join `reader`, `planner`,
+You can also give a helper a specialist role. The roles `test-writer`, `merger` and `debloater` join `reader`, `planner`,
 `implementor` and `auditor`. A role adds a focused prompt contract and the handoff instruction below. `read_only`,
 folder locks and the normal hub guards still decide what the helper may do. Pass the matching skills with the role:
 
@@ -163,6 +163,7 @@ folder locks and the normal hub guards still decide what the helper may do. Pass
 | --- | --- | --- |
 | `auditor` | `["auditing", "programming-principles"]` | Pass `read_only: true`. It starts from the diff, reports findings only when there is evidence and makes no edits. |
 | `test-writer` | `["testing", "programming-principles"]` | This is an editing call for focused regression tests. Leave out `read_only`. With `read_only: true` it returns a concrete test plan instead of edits. |
+| `merger` | `["programming-principles", "testing"]` | This is an editing call for a folder in which the work of several workers was merged. It solves conflicts and runs the tests. |
 | `debloater` | `["debloating", "programming-principles"]` | Finds dead code, duplication and unnecessary complexity without changing behavior. It is read-only unless the call explicitly grants editing. |
 
 ```json

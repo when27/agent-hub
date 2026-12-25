@@ -43,12 +43,12 @@ Here is a small example of the file:
 | Part | Files | How it appears |
 | --- | --- | --- |
 | `skills` | `skills/NAME/SKILL.md` and `description.txt` (up to 180 characters) | In the skill index as `my-game-map-notes` |
-| `roles` | in `plugin.json` (up to 2,000 characters of instructions) | As `role: "my-game:map-reviewer"` for `ask_*` tools and `ask --role`. The rules of the `base` role apply: reader, planner, implementor, auditor, test-writer or debloater |
+| `roles` | in `plugin.json` (up to 2,000 characters of instructions) | As `role: "my-game:map-reviewer"` for `ask_*` tools and `ask --role`. The rules of the `base` role apply: reader, planner, implementor, auditor, test-writer, merger or debloater |
 | `parsers` | `parsers/NAME.json` | In `inspect_file` and `agent-hub inspect` |
 | `presets` | `presets/NAME.json`, a [portable preset](pipeline.md) | As `template:my-game:cheap` for `presets import`, and on the Presets & Pipeline page |
 
 A plugin cannot replace anything of the hub, give an agent more access, or change settings. Limits: 200 files, 2 MB,
-folders four deep, no links, 20 entries per part. Panels, the work queue, triggers and remotes take the six built-in
+folders four deep, no links, 20 entries per part. Panels, the work queue, triggers and remotes take the built-in
 roles only.
 
 ## A file format as data

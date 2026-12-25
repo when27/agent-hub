@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SUB_HELPER_ENV, WORKSPACE_ROOT_ENV, loadConfig } from "./config.js";
+import { createTokenCounter } from "./metrics/token-counter.js";
 import { WorkerPool, liveChildCount } from "./workers.js";
 
 function fixture(t, options = {}) {
@@ -21,7 +22,8 @@ input.on("line", line => {
   if (prompt === "garble") console.log('{"type":"assist');
   // Ignores stdin EOF, so the pool has to wait out the grace period and kill it.
   if (prompt === "linger") setInterval(() => {}, 1000);
-  console.log(JSON.stringify({ type: "result", subtype: "success", session_id: id, result: prompt }));
+  const usage = { input_tokens: prompt.length, cache_read_input_tokens: 100, output_tokens: 1 };
+  console.log(JSON.stringify({ type: "result", subtype: "success", session_id: id, result: prompt, usage }));
 });
 `, { mode: 0o755 });
   const command = process.platform === "win32" ? join(cwd, "fake.cmd") : script;
@@ -55,6 +57,15 @@ test("reuse requires a matching chat and resets after an idle eviction", async t
   assert.equal(resumed.reused, false);
   const separate = await run("four", { scope: "other" });
   assert.notEqual(separate.pid, resumed.pid);
+});
+
+test("a reused worker reports the tokens of each turn to the call that asked for it", async t => {
+  const { run } = fixture(t);
+  const first = { tokenCounter: createTokenCounter() }, second = { tokenCounter: createTokenCounter() };
+  const { id } = await run("one", { activity: first });
+  assert.equal((await run("three", { sessionId: id, activity: second })).reused, true);
+  assert.deepEqual(first.tokenCounter.snapshot(), { newInput: 3, cached: 100, generated: 1 });
+  assert.deepEqual(second.tokenCounter.snapshot(), { newInput: 5, cached: 100, generated: 1 });
 });
 
 test("a line that cannot be read is remembered for the call", async t => {
@@ -198,4 +209,42 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
   assert.equal(reply.text, "the new answer");
   assert.deepEqual(seen.filter(Boolean), ["the new answer"]);
+});
+
+test("a persistent Antigravity worker delivers its step usage to activity.tokenCounter", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "hub-worker-agy-"));
+  const script = join(cwd, "fake.cjs");
+  writeFileSync(script, `#!/usr/bin/env node
+const id = "conv-" + process.pid;
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const prompt = JSON.parse(line).message.content;
+  console.log(JSON.stringify({
+    event: "step_update",
+    conversation_id: id,
+    step_update: { step_index: 1, step_type: "agent_response", state: "DONE", usage: { input_tokens: prompt.length, cache_read_tokens: 10, output_tokens: 2 } },
+  }));
+  console.log(JSON.stringify({
+    event: "result",
+    conversation_id: id,
+    result: { status: "SUCCESS", response: prompt, usage: { input_tokens: 999, cache_read_tokens: 999, output_tokens: 999 } },
+  }));
+});
+`, { mode: 0o755 });
+  const command = process.platform === "win32" ? join(cwd, "fake.cmd") : script;
+  if (command !== script) writeFileSync(command, '@echo off\r\nnode "%~dp0fake.cjs"\r\n');
+  const pool = new WorkerPool({ idleMs: 5000, maxWorkers: 1 });
+  t.after(async () => {
+    pool.close();
+    const deadline = Date.now() + 15000;
+    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
+    assert.equal(liveChildCount(), 0, "a worker outlived its grace period and forced kill");
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  });
+  const activity = { tokenCounter: createTokenCounter() };
+  const reply = await pool.run({
+    agent: { ...loadConfig().agents.antigravity, command }, prompt: "hello", scope: "client", cwd,
+    env: process.env, timeoutMs: 10000, activity,
+  });
+  assert.equal(reply.text, "hello");
+  assert.deepEqual(activity.tokenCounter.snapshot(), { newInput: 5, cached: 10, generated: 2 });
 });

@@ -56,6 +56,7 @@ pub fn role_color(role: NodeRole, palette: &Palette) -> Color32 {
         NodeRole::Implementor => palette.role_implementor,
         NodeRole::Auditor => palette.role_auditor,
         NodeRole::TestWriter => palette.role_test_writer,
+        NodeRole::Merger => palette.role_merger,
         NodeRole::Debloater => palette.role_debloater,
     }
 }

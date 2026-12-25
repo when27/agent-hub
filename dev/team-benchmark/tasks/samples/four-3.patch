@@ -1,0 +1,445 @@
+diff --git a/src/work-queue/cli.js b/src/work-queue/cli.js
+index 4edbf36..29a33a2 100644
+--- a/src/work-queue/cli.js
++++ b/src/work-queue/cli.js
+@@ -4,10 +4,12 @@ import { readStdinText } from "../stdin-text.js";
+ import { FINISHED_STATES, WORK_STATES, WorkError, createWorkQueue } from "./store.js";
+ import { announcedQueue } from "./announce.js";
+ import { formatJob, formatJobs, stripControls, workPrompt } from "./present.js";
++import { summarizeWork } from "./summary.js";
+ 
+ const USAGE = Object.freeze({
+   root: "Usage: agent-hub work <command> [options]",
+   list: "Usage: agent-hub work list [--state S] [--json]",
++  summary: "Usage: agent-hub work summary [--json]",
+   show: "Usage: agent-hub work show ID [--json]",
+   add: 'Usage: agent-hub work add "<task>" [--agent A] [--model M] [--effort E] [--title T] [--source S]',
+   take: "Usage: agent-hub work take [ID] [--by NAME]",
+@@ -69,6 +71,41 @@ function withoutOwner(job) {
+   return rest;
+ }
+ 
++function formatDuration(ms) {
++  const totalSeconds = Math.max(0, Math.round(ms / 1000));
++  const days = Math.floor(totalSeconds / 86400);
++  const hours = Math.floor((totalSeconds % 86400) / 3600);
++  const minutes = Math.floor((totalSeconds % 3600) / 60);
++  const seconds = totalSeconds % 60;
++  if (days > 0) return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
++  if (hours > 0) return minutes > 0 ? `${hours} h ${minutes} min` : `${hours} h`;
++  if (minutes > 0) return seconds > 0 ? `${minutes} min ${seconds} s` : `${minutes} min`;
++  return `${seconds} s`;
++}
++
++function formatWorkSummary(summary) {
++  if (summary.total === 0) return "No work jobs.";
++  const lines = [`Total: ${summary.total}`];
++  for (const state of WORK_STATES) {
++    if (summary.states[state] > 0) lines.push(`${state}: ${summary.states[state]}`);
++  }
++  if (summary.oldestWaiting) {
++    const waiting = summary.oldestWaiting;
++    lines.push(
++      `Oldest waiting: ${stripControls(waiting.id)} [${stripControls(waiting.state)}] ${stripControls(waiting.title)}`
++      + ` (waiting ${formatDuration(waiting.waitingMs)})`,
++    );
++  }
++  if (summary.medianRunMs !== null) {
++    lines.push(`Median run time: ${formatDuration(summary.medianRunMs)}`);
++  }
++  if (summary.sources.length > 0) {
++    lines.push("Sources:");
++    for (const item of summary.sources) lines.push(`  ${stripControls(item.source)}: ${item.count}`);
++  }
++  return lines.join("\n");
++}
++
+ async function runList(queue, tokens, { stdout }) {
+   const usage = USAGE.list;
+   const { options, positionals } = splitOptions(tokens, { valueFlags: ["state"], booleanFlags: ["json"] }, usage);
+@@ -83,6 +120,16 @@ async function runList(queue, tokens, { stdout }) {
+   return 0;
+ }
+ 
++async function runSummary(queue, tokens, { stdout, nowMs }) {
++  const usage = USAGE.summary;
++  const { options, positionals } = splitOptions(tokens, { booleanFlags: ["json"] }, usage);
++  if (positionals.length) throw new UsageError(`Unexpected argument ${JSON.stringify(stripControls(positionals[0]))}.`, usage);
++  const summary = summarizeWork(queue.allJobs(), nowMs);
++  if (options.json) stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
++  else writeLine(stdout, formatWorkSummary(summary));
++  return 0;
++}
++
+ async function runShow(queue, tokens, { stdout, stderr }) {
+   const usage = USAGE.show;
+   const { options, positionals } = splitOptions(tokens, { booleanFlags: ["json"] }, usage);
+@@ -208,6 +255,8 @@ export async function workCommand(args, {
+     switch (command) {
+       case "list":
+         return await runList(queue, rest, { stdout, stderr });
++      case "summary":
++        return await runSummary(queue, rest, { stdout, nowMs: now() });
+       case "show":
+         return await runShow(queue, rest, { stdout, stderr });
+       case "add":
+@@ -245,4 +294,4 @@ export async function workCommand(args, {
+     writeLine(stderr, stripControls(err?.message ?? String(err)));
+     return 1;
+   }
+-}
+\ No newline at end of file
++}
+diff --git a/src/work-queue/cli.test.js b/src/work-queue/cli.test.js
+index 091e684..46dc474 100644
+--- a/src/work-queue/cli.test.js
++++ b/src/work-queue/cli.test.js
+@@ -1,11 +1,12 @@
+ import test from "node:test";
+ import assert from "node:assert/strict";
+-import { existsSync, mkdtempSync, rmSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { Readable } from "node:stream";
+ import { createWorkQueue } from "./store.js";
+ import { workCommand } from "./cli.js";
++import { writeJsonFile } from "../harness-hub/protocol.js";
+ 
+ function capture() {
+   const chunks = [];
+@@ -66,6 +67,9 @@ test("usage errors return 2 and every usage line starts with agent-hub work", as
+ 
+   const cases = [
+     [["list", "--bogus"], "list"],
++    [["summary", "--bogus"], "summary"],
++    [["summary", "extra"], "summary"],
++    [["summary", "--json=1"], "summary"],
+     [["show"], "show"],
+     [["show", "a", "b"], "show"],
+     [["add"], "add"],
+@@ -163,6 +167,106 @@ test("list shows newest first, filters by state and supports --json", async (t)
+   assert.equal(badJsonValue.code, 2);
+ });
+ 
++const FIXED_NOW = 1_800_000_000_000;
++
++function rawId(number) {
++  return `work_${number.toString(16).padStart(16, "0")}`;
++}
++
++function writeRawJobs(dir, jobs) {
++  mkdirSync(join(dir, "local", "work"), { recursive: true });
++  for (const job of jobs) writeJsonFile(join(dir, "local", "work", `${job.id}.json`), job);
++}
++
++function rawJob(id, overrides = {}) {
++  return {
++    v: 1, id, state: "open", title: "Job", task: "task", source: "cli", createdAt: FIXED_NOW - 1000, ...overrides,
++  };
++}
++
++test("summary prints an empty queue and counts the whole queue with JSON", async (t) => {
++  const ctx = await makeCtx(t);
++  const empty = await run(ctx, ["summary"]);
++  assert.equal(empty.code, 0);
++  assert.equal(empty.stdout, "No work jobs.\n");
++  const emptyJson = await run(ctx, ["summary", "--json"]);
++  assert.equal(emptyJson.code, 0);
++  assert.deepEqual(JSON.parse(emptyJson.stdout), {
++    total: 0,
++    states: { open: 0, taken: 0, queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 },
++    oldestWaiting: null,
++    medianRunMs: null,
++    sources: [],
++  });
++
++  const twoHoursFive = 2 * 60 * 60 * 1000 + 5 * 60 * 1000;
++  writeRawJobs(ctx.dir, [
++    rawJob(rawId(1), { state: "open", title: "Oldest open", createdAt: FIXED_NOW - twoHoursFive, source: "cli" }),
++    rawJob(rawId(2), { state: "queued", title: "Queued", createdAt: FIXED_NOW - 1800000, source: "trigger:tick" }),
++    rawJob(rawId(3), { state: "taken", title: "Taken", createdAt: FIXED_NOW - 10800000, source: "cli" }),
++    rawJob(rawId(4), { state: "done", startedAt: FIXED_NOW - 100000, finishedAt: FIXED_NOW - 55000, source: "cli" }),
++    rawJob(rawId(5), { state: "failed", startedAt: FIXED_NOW - 200000, finishedAt: FIXED_NOW - 155000, source: "mcp" }),
++    rawJob(rawId(6), { state: "done", startedAt: FIXED_NOW - 300000, finishedAt: FIXED_NOW - 210000, source: "trigger:tick" }),
++    rawJob(rawId(7), { state: "cancelled", startedAt: FIXED_NOW - 400000, finishedAt: FIXED_NOW - 100000, source: "mcp" }),
++  ]);
++  ctx.now = () => FIXED_NOW;
++
++  const plain = await run(ctx, ["summary"]);
++  assert.equal(plain.code, 0);
++  const lines = plain.stdout.trim().split("\n");
++  assert.equal(lines[0], "Total: 7");
++  for (const line of ["open: 1", "queued: 1", "taken: 1", "done: 2", "failed: 1", "cancelled: 1"]) {
++    assert.ok(lines.includes(line), `missing state line ${line}`);
++  }
++  assert.equal(lines.includes("running: 0"), false, "states without jobs have no line");
++  assert.ok(plain.stdout.includes("Oldest open"));
++  assert.ok(plain.stdout.includes(rawId(1)));
++  assert.match(plain.stdout, /Oldest waiting: work_0000000000000001 \[open\] Oldest open \(waiting 2 h 5 min\)/);
++  assert.match(plain.stdout, /Median run time: 45 s/);
++  const cliAt = plain.stdout.indexOf("cli: 3");
++  const mcpAt = plain.stdout.indexOf("mcp: 2");
++  const triggerAt = plain.stdout.indexOf("trigger:tick: 2");
++  assert.ok(cliAt >= 0 && mcpAt > cliAt && triggerAt > mcpAt, "sources are ordered by count, then name");
++
++  const asJson = await run(ctx, ["summary", "--json"]);
++  assert.equal(asJson.code, 0);
++  assert.deepEqual(JSON.parse(asJson.stdout), {
++    total: 7,
++    states: { open: 1, taken: 1, queued: 1, running: 0, done: 2, failed: 1, cancelled: 1 },
++    oldestWaiting: { id: rawId(1), title: "Oldest open", state: "open", waitingMs: twoHoursFive },
++    medianRunMs: 45000,
++    sources: [
++      { source: "cli", count: 3 },
++      { source: "mcp", count: 2 },
++      { source: "trigger:tick", count: 2 },
++    ],
++  });
++});
++
++test("summary counts every job, also when there are more than work list shows", async (t) => {
++  const ctx = await makeCtx(t);
++  const jobs = [];
++  for (let number = 1; number <= 505; number += 1) {
++    jobs.push(rawJob(rawId(number), {
++      state: "done", source: "bulk", startedAt: FIXED_NOW - 1000, finishedAt: FIXED_NOW - 500,
++    }));
++  }
++  writeRawJobs(ctx.dir, jobs);
++  ctx.now = () => FIXED_NOW;
++
++  const listed = await run(ctx, ["list", "--json"]);
++  assert.equal(listed.code, 0);
++  assert.equal(JSON.parse(listed.stdout).length, 500);
++  const summary = await run(ctx, ["summary", "--json"]);
++  assert.equal(summary.code, 0);
++  const parsed = JSON.parse(summary.stdout);
++  assert.equal(parsed.total, 505);
++  assert.equal(parsed.states.done, 505);
++  assert.deepEqual(parsed.sources, [{ source: "bulk", count: 505 }]);
++  const plain = await run(ctx, ["summary"]);
++  assert.equal(plain.stdout.split("\n")[0], "Total: 505");
++});
++
+ test("show prints a job, supports --json, strips owner and refuses bad ids", async (t) => {
+   const ctx = await makeCtx(t);
+   const added = await run(ctx, ["add", "visible task", "--agent", "codex"]);
+@@ -295,4 +399,4 @@ test("clear removes only finished jobs", async (t) => {
+   const again = await run(ctx, ["clear"]);
+   assert.equal(again.code, 0);
+   assert.match(again.stdout, /Cleared 0 finished jobs/);
+-});
+\ No newline at end of file
++});
+diff --git a/src/work-queue/store.js b/src/work-queue/store.js
+index f5e5eb9..cf92bf9 100644
+--- a/src/work-queue/store.js
++++ b/src/work-queue/store.js
+@@ -373,6 +373,11 @@ export function createWorkQueue({ stateDir, now = Date.now, limits: limitOverrid
+       .map((job) => ({ ...job }));
+   }
+ 
++  /** Every readable job without its task and answer, newest first. */
++  function allJobs() {
++    return listAll().sort(compareNewest).map((job) => ({ ...job }));
++  }
++
+   async function take(options = {}) {
+     checkObject(options, "take options");
+     checkKeys(options, TAKE_FIELDS, "take options");
+@@ -619,6 +624,7 @@ export function createWorkQueue({ stateDir, now = Date.now, limits: limitOverrid
+     submit,
+     get,
+     list,
++    allJobs,
+     take,
+     finish,
+     release,
+diff --git a/src/work-queue/summary.js b/src/work-queue/summary.js
+new file mode 100644
+index 0000000..5877ff0
+--- /dev/null
++++ b/src/work-queue/summary.js
+@@ -0,0 +1,77 @@
++// Overview counts over work job records. Pure: the caller supplies the jobs and the current time.
++import { WORK_STATES } from "./store.js";
++
++const WAITING_STATES = new Set(["open", "queued"]);
++const RUN_STATES = new Set(["done", "failed"]);
++const SOURCE_LIMIT = 5;
++
++function createdTime(job) {
++  return typeof job.createdAt === "number" && Number.isFinite(job.createdAt) ? job.createdAt : 0;
++}
++
++function compareOldest(a, b) {
++  const at = createdTime(a);
++  const bt = createdTime(b);
++  if (at !== bt) return at - bt;
++  const aid = String(a.id ?? "");
++  const bid = String(b.id ?? "");
++  return aid < bid ? -1 : aid > bid ? 1 : 0;
++}
++
++/** Counts jobs by state, oldest waiting job, median run time and top sources. */
++export function summarizeWork(jobs, nowMs) {
++  if (!Array.isArray(jobs)) throw new TypeError("jobs must be an array.");
++  if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
++    throw new TypeError("nowMs must be a finite number.");
++  }
++  const states = {};
++  for (const state of WORK_STATES) states[state] = 0;
++  const sourceCounts = new Map();
++  const durations = [];
++  let oldest;
++
++  for (const job of jobs) {
++    if (!job || typeof job !== "object") continue;
++    if (Object.hasOwn(states, job.state)) states[job.state] += 1;
++    if (typeof job.source === "string") {
++      sourceCounts.set(job.source, (sourceCounts.get(job.source) ?? 0) + 1);
++    }
++    if (WAITING_STATES.has(job.state) && (!oldest || compareOldest(job, oldest) < 0)) oldest = job;
++    if (
++      RUN_STATES.has(job.state)
++      && typeof job.startedAt === "number" && Number.isFinite(job.startedAt)
++      && typeof job.finishedAt === "number" && Number.isFinite(job.finishedAt)
++    ) {
++      durations.push(job.finishedAt - job.startedAt);
++    }
++  }
++
++  let medianRunMs = null;
++  if (durations.length > 0) {
++    durations.sort((a, b) => a - b);
++    const middle = Math.floor(durations.length / 2);
++    medianRunMs = durations.length % 2 === 1
++      ? durations[middle]
++      : Math.round((durations[middle - 1] + durations[middle]) / 2);
++  }
++
++  const sources = [...sourceCounts.entries()]
++    .map(([source, count]) => ({ source, count }))
++    .sort((a, b) => b.count - a.count || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0))
++    .slice(0, SOURCE_LIMIT);
++
++  return {
++    total: jobs.length,
++    states,
++    oldestWaiting: oldest
++      ? {
++        id: oldest.id,
++        title: oldest.title,
++        state: oldest.state,
++        waitingMs: Math.max(0, nowMs - createdTime(oldest)),
++      }
++      : null,
++    medianRunMs,
++    sources,
++  };
++}
+diff --git a/src/work-queue/summary.test.js b/src/work-queue/summary.test.js
+new file mode 100644
+index 0000000..efb3f26
+--- /dev/null
++++ b/src/work-queue/summary.test.js
+@@ -0,0 +1,98 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { WORK_STATES } from "./store.js";
++import { summarizeWork } from "./summary.js";
++
++const NOW = 1_800_000_000_000;
++
++function job(overrides = {}) {
++  return {
++    id: "work_0000000000000001",
++    title: "Task",
++    state: "open",
++    source: "cli",
++    createdAt: NOW - 1000,
++    ...overrides,
++  };
++}
++
++test("summarizeWork reports an empty queue with every state at zero", () => {
++  const summary = summarizeWork([], NOW);
++  assert.equal(summary.total, 0);
++  assert.deepEqual(summary.states, Object.fromEntries(WORK_STATES.map((state) => [state, 0])));
++  assert.equal(summary.oldestWaiting, null);
++  assert.equal(summary.medianRunMs, null);
++  assert.deepEqual(summary.sources, []);
++});
++
++test("summarizeWork counts every state and picks the oldest waiting job", () => {
++  const jobs = [
++    job({ id: "work_0000000000000001", state: "taken", createdAt: NOW - 9000 }),
++    job({ id: "work_0000000000000002", state: "running", createdAt: NOW - 8000 }),
++    job({ id: "work_0000000000000003", state: "done", createdAt: NOW - 7000 }),
++    job({ id: "work_0000000000000004", state: "queued", createdAt: NOW - 5000, title: "Queued first" }),
++    job({ id: "work_0000000000000005", state: "open", createdAt: NOW - 3000, title: "Open later" }),
++    job({ id: "work_0000000000000006", state: "failed", createdAt: NOW - 2000 }),
++    job({ id: "work_0000000000000007", state: "cancelled", createdAt: NOW - 1000 }),
++    job({ id: "work_0000000000000008", state: "open", createdAt: NOW + 5000, title: "Future open" }),
++  ];
++  const summary = summarizeWork(jobs, NOW);
++  assert.equal(summary.total, 8);
++  assert.deepEqual(summary.states, {
++    open: 2, taken: 1, queued: 1, running: 1, done: 1, failed: 1, cancelled: 1,
++  });
++  assert.deepEqual(summary.oldestWaiting, {
++    id: "work_0000000000000004",
++    title: "Queued first",
++    state: "queued",
++    waitingMs: 5000,
++  });
++
++  const future = summarizeWork([job({ state: "open", createdAt: NOW + 9000 })], NOW);
++  assert.equal(future.oldestWaiting.waitingMs, 0, "waiting time is never negative");
++});
++
++test("summarizeWork uses the median of done and failed runs that have both times", () => {
++  const run = (id, state, startedAt, finishedAt) => job({ id, state, startedAt, finishedAt });
++  const jobs = [
++    run("work_0000000000000011", "done", 1000, 55000), // 54000
++    run("work_0000000000000012", "failed", 1000, 55000), // 54000
++    run("work_0000000000000013", "done", 2000, 92000), // 90000
++    run("work_0000000000000014", "cancelled", 0, 999999), // ignored state
++    run("work_0000000000000015", "done", 0, undefined), // no finishedAt
++    run("work_0000000000000016", "failed", undefined, 5), // no startedAt
++    run("work_0000000000000017", "open", 0, 10), // ignored state
++  ];
++  assert.equal(summarizeWork(jobs, NOW).medianRunMs, 54000);
++
++  const even = [
++    run("work_0000000000000021", "done", 0, 0), // 0
++    run("work_0000000000000022", "failed", 0, 1), // 1
++  ];
++  assert.equal(summarizeWork(even, NOW).medianRunMs, 1, "even median is the rounded mean");
++  assert.equal(summarizeWork([run("work_0000000000000023", "failed", 10, 4)], NOW).medianRunMs, -6);
++});
++
++test("summarizeWork lists the five most frequent sources, ties by name", () => {
++  const source = (value, count) => Array.from({ length: count }, (_, i) => job({
++    id: `work_${String(value.charCodeAt(0) * 100 + i).padStart(16, "0")}`,
++    source: value,
++  }));
++  const jobs = [
++    ...source("b", 3),
++    ...source("a", 3),
++    ...source("c", 2),
++    ...source("e", 1),
++    ...source("d", 1),
++    ...source("f", 1),
++  ];
++  const summary = summarizeWork(jobs, NOW);
++  assert.equal(summary.total, 11);
++  assert.deepEqual(summary.sources, [
++    { source: "a", count: 3 },
++    { source: "b", count: 3 },
++    { source: "c", count: 2 },
++    { source: "d", count: 1 },
++    { source: "e", count: 1 },
++  ]);
++});

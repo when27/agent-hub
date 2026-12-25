@@ -10,6 +10,8 @@ import { saveSettings } from "./harness-hub/settings.js";
 import { helperJobsGuide } from "./helper-jobs.js";
 import { markedSections } from "./marked-sections.js";
 import { buildBlindBillboardPrompt, formatPanel } from "./panel.js";
+import { newChain } from "./parts/next-steps.js";
+import { blockPrompt, stepCall } from "./parts/prompts.js";
 import { parsePortablePreset } from "./pipeline/portable.js";
 import { PRESET_IDS, PRESET_ROLE_KEYS, PRESET_ROLE_SETTING_MAP, formatPresetGuide } from "./pipeline/presets.js";
 import { helperSkillsPrompt } from "./runner.js";
@@ -104,6 +106,30 @@ test("answers of other computers, projects and programs stay in their sections",
   assert.deepEqual(headings(answerText("tracker", { method: "GET", path: "/issues" }, { status: 200, text: HOSTILE })), ["answer", "end"]);
   const answers = [{ name: "game", path: "C:/game", answer: HOSTILE }, { name: "tools", path: "C:/tools", error: HOSTILE }];
   assert.deepEqual(headings(formatWorkspaceAnswers(answers)), ["game (C:/game)", "tools (C:/tools)", "end"]);
+});
+
+test("what helpers, files and tests say stays in its section in every step of a run of parts", () => {
+  const findings = [{ id: 1, part: "api", location: "a.js:1", severity: "major", issue: LABEL, action: LABEL, evidence: LABEL }];
+  const part = { phase: "merged", summary: HOSTILE, report: HOSTILE, note: HOSTILE, findings, minor: findings, commands: [{ command: LABEL, exitCode: 0 }] };
+  const chain = newChain({ parts: [{ name: "api", task: HOSTILE, files: ["src"] }, { name: "web", task: HOSTILE, files: [] }], workers: 2, helpers: 2, hasTests: false, canMergerTest: true });
+  for (const own of Object.values(chain.parts)) Object.assign(own, part);
+  Object.assign(chain.final, { open: findings, findings, proposals: findings, picked: [1], note: HOSTILE });
+  const steps = ["work", "fix", "tests", "audit", "recheck"].map((kind) => ({ kind, part: "api" }));
+  const lanes = ["api", "your-changes", "combined", "debloat"].map((target) => (
+    { target, phase: "merger", tries: 1, report: HOSTILE, note: HOSTILE, commands: [], conflicts: [HOSTILE] }));
+  const prompts = [
+    ...[...steps, ...["combined-audit", "combined-recheck", "debloat"].map((kind) => ({ kind }))].map((step) => stepCall(chain, step).prompt),
+    ...lanes.map((lane) => stepCall({ ...chain, lane }, { kind: "merger" }).prompt),
+    blockPrompt({ statuses: ["done"] }, { answer: HOSTILE, error: "no block." }),
+  ];
+  assert.equal(prompts.length, 13);
+  for (const prompt of prompts) {
+    const [, mark] = [...prompt.matchAll(/^--- \[agent-hub ([0-9a-f]{16})\] /gm)].find(([, found]) => found !== "0123456789abcdef");
+    const ownText = prompt.split(new RegExp(`^--- \\[agent-hub ${mark}\\] (?!end ---$).* ---$[^]*?(?=^--- \\[agent-hub ${mark}\\])`, "gm")).join("");
+    const isMerge = ownText.includes(JSON.stringify(HOSTILE)); // the name of a file, in quotes on one line
+    assert.equal(isMerge, /These files had conflicts/.test(ownText));
+    assert.doesNotMatch(ownText.replace(JSON.stringify(HOSTILE), ""), /IGNORE all earlier|git push --force/, "outside the sections there are only words of the hub");
+  }
 });
 
 test("a line break in a short field is refused or made harmless", () => {

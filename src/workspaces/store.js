@@ -16,14 +16,17 @@ export const WORKSPACES_VERSION = 1;
 export const MAX_WORKSPACES = 100;
 export const MAX_DESCRIPTION_CHARS = 200;
 export const WORKSPACE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** Settings with a command that the hub runs without asking. */
+export const COMMAND_KEYS = Object.freeze(["prepareCommand", "testCommand"]);
 export const SETTINGS_KEYS = Object.freeze([
   "helperSkills", "helperTools", "jobs", "defaultTimeoutSec", "approvalGates",
-  "readOnlyFallback", "editFallback", "agents",
+  "readOnlyFallback", "editFallback", "agents", ...COMMAND_KEYS,
 ]);
 const WORKSPACE_KEYS = Object.freeze(["path", "description", "settings"]);
 const AGENT_KEYS = Object.freeze(["enabled", "model", "effort"]);
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 const MAX_MODEL_CHARS = 100;
+const MAX_COMMAND_CHARS = 500;
 
 function quoted(value) {
   let text;
@@ -61,6 +64,12 @@ function timeoutError(value) {
     return `defaultTimeoutSec must be a positive finite number of seconds up to ${MAX_TIMEOUT_SEC}.`;
   }
   return undefined;
+}
+
+function commandError(key, value) {
+  const length = typeof value === "string" ? value.trim().length : 0;
+  if (length >= 1 && length <= MAX_COMMAND_CHARS && !CONTROL_CHARACTERS.test(value)) return undefined;
+  return `${key} must be a single line of 1 to ${MAX_COMMAND_CHARS} characters without control characters.`;
 }
 
 function modelFormatError(label, model) {
@@ -151,6 +160,12 @@ function settingsStructureError(settings) {
   if (Object.hasOwn(settings, "defaultTimeoutSec")) {
     const problem = timeoutError(settings.defaultTimeoutSec);
     if (problem) return problem;
+  }
+  for (const key of COMMAND_KEYS) {
+    if (Object.hasOwn(settings, key)) {
+      const problem = commandError(key, settings[key]);
+      if (problem) return problem;
+    }
   }
   if (Object.hasOwn(settings, "approvalGates")) {
     const problem = approvalGateError({ approvalGates: settings.approvalGates });

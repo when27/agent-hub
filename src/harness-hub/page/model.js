@@ -9,7 +9,7 @@ export const HARNESS_LABELS = Object.freeze({
   deepseek: "DeepSeek Harness",
 });
 
-export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor", "test-writer", "debloater"]);
+export const ROLES = Object.freeze(["reader", "planner", "implementor", "auditor", "test-writer", "merger", "debloater"]);
 
 export const ROLE_LABELS = Object.freeze({
   architect: "Architect",
@@ -18,6 +18,7 @@ export const ROLE_LABELS = Object.freeze({
   implementor: "Implementor",
   auditor: "Auditor",
   "test-writer": "Test Writer",
+  merger: "Merger",
   debloater: "Debloater",
   process: "AI Program",
 });
