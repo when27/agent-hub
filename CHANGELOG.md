@@ -24,6 +24,8 @@ This version makes it quicker to tidy up the canvas in Harness Hub.
 
 - In the Harness Hub window, a right-click on the text in the middle of an empty canvas did nothing. It opens the menu now.
 - Right-clicking in Harness Hub no longer highlights the first item of the menu until you point at it or use the arrow keys.
+- If you start the launcher twice at the same moment on Windows, the second one now waits for the first, where it could sometimes
+  stop with "Cannot update install.lock".
 
 ## 0.10.0 (2026-12-23)
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { payloadId } from "./payload.js";
 import { root } from "./platform.js";
 
@@ -465,6 +465,142 @@ test("user-modified shipped file is backed up and replaced; modified agents.conf
   assert.equal(marker.status, "complete");
   const expected = payloadFiles(v2);
   assert.equal(marker.files["agents.config.json"], expected["agents.config.json"]);
+});
+
+// Runs the bootstrap with a faulty install.lock. `faults` is the source of an object whose functions run before
+// each create, read or remove of the lock, get the number of that call, and can throw refuse(code).
+function runWithLockFaults(base, home, faults) {
+  const script = join(base, "faults-" + ++runCounter + ".mjs");
+  const report = join(base, "faults-" + runCounter + ".json");
+  fs.writeFileSync(
+    script,
+    `import fs from "node:fs";
+const lock = ${JSON.stringify(join(home, ".agent-hub", "install.lock"))};
+const { writeFileSync: create, readFileSync: read, unlinkSync: remove } = fs;
+const seen = { create: 0, read: 0, remove: 0 };
+const refuse = (code) => { throw Object.assign(new Error(code), { code }); };
+const otherLock = JSON.stringify({ pid: process.ppid, nonce: "other launcher" });
+const otherStarts = () => { remove(lock); create(lock, otherLock); };
+const otherFinishes = () => { seen.otherKeptItsLock = read(lock, "utf8") === otherLock; remove(lock); };
+const faults = ${faults};
+const watch = (step, original) => (target, ...rest) => {
+  if (target === lock) {
+    seen[step]++;
+    faults[step]?.(seen[step]);
+  }
+  return original(target, ...rest);
+};
+fs.writeFileSync = watch("create", create);
+fs.readFileSync = watch("read", read);
+fs.unlinkSync = watch("remove", remove);
+process.on("exit", () => create(${JSON.stringify(report)}, JSON.stringify(seen)));
+`,
+  );
+  const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
+  const result = runBootstrap(base, home, payload, { NODE_OPTIONS: "--import=" + pathToFileURL(script).href });
+  return { ...result, seen: JSON.parse(fs.readFileSync(report, "utf8")) };
+}
+
+for (const code of ["EPERM", "EACCES", "EBUSY"])
+  test("a launcher tries again when Windows answers " + code + " for a lock that is just being deleted", (t) => {
+    const { base, home } = baseFixture(t);
+    const result = ok(
+      runWithLockFaults(base, home, `{ create(call) { if (call <= 2) refuse("${code}"); } }`),
+    );
+    assert.equal(result.seen.create, 3);
+    assert.equal(fs.readFileSync(appFile(home, "src/a.js"), "utf8"), "a\n");
+    assert.equal(fs.existsSync(join(home, ".agent-hub", "install.lock")), false);
+  });
+
+test("a folder that stays unwritable is still reported after a few tries", (t) => {
+  for (const [code, mostTries] of [["EPERM", 10], ["EACCES", 10], ["EBUSY", 10], ["EROFS", 1]]) {
+    const { base, home } = baseFixture(t);
+    const result = runWithLockFaults(base, home, `{ create() { refuse("${code}"); } }`);
+    assert.equal(result.status, 1, code);
+    assert.match(result.stderr, /^Cannot update install\.lock\. .*check permissions/, code);
+    assert.ok(result.seen.create <= mostTries, code + " was tried " + result.seen.create + " times");
+    assert.equal(fs.existsSync(join(home, ".agent-hub", "app")), false, code);
+  }
+});
+
+test("an old lock that cannot be removed is still reported after a few tries", (t) => {
+  const { base, home } = baseFixture(t);
+  const lock = join(home, ".agent-hub", "install.lock");
+  fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+  fs.writeFileSync(lock, JSON.stringify({ pid: -1 }));
+  const result = runWithLockFaults(base, home, `{ remove() { refuse("EPERM"); } }`);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^Cannot clear an old install lock\./);
+  assert.ok(result.seen.remove > 1 && result.seen.remove <= 10, "tried " + result.seen.remove + " times");
+  assert.equal(fs.existsSync(lock), true);
+});
+
+for (const [moment, step, call, code] of [
+  ["first reads the old one", "read", 1, "ENOENT"],
+  ["first reads the old one", "read", 1, "EPERM"],
+  ["checks the old one again", "read", 2, "ENOENT"],
+  ["checks the old one again", "read", 2, "EPERM"],
+  ["removes the old one", "remove", 1, "EPERM"],
+])
+  test("a new lock of another launcher is kept when it appears as this one " + moment + " (" + code + ")", (t) => {
+    const { base, home } = baseFixture(t);
+    const lock = join(home, ".agent-hub", "install.lock");
+    fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: -1 }));
+    const old = new Date(Date.now() - 60 * 1000);
+    fs.utimesSync(lock, old, old);
+    const result = ok(
+      runWithLockFaults(
+        base,
+        home,
+        `{
+          ${step}(call) { if (call === ${call}) { otherStarts(); refuse("${code}"); } },
+          create(call) { if (call === 3) otherFinishes(); },
+        }`,
+      ),
+    );
+    assert.equal(result.seen.otherKeptItsLock, true);
+    assert.equal(fs.readFileSync(appFile(home, "src/a.js"), "utf8"), "a\n");
+    assert.equal(fs.existsSync(lock), false);
+  });
+
+test("a launcher removes its own lock even when Windows refuses that at first", (t) => {
+  const { base, home } = baseFixture(t);
+  const result = ok(runWithLockFaults(base, home, `{ remove(call) { if (call === 1) refuse("EBUSY"); } }`));
+  assert.equal(result.seen.remove, 2);
+  assert.equal(fs.existsSync(join(home, ".agent-hub", "install.lock")), false);
+});
+
+test("an existing lock that cannot be read is reported and kept", (t) => {
+  const { base, home } = baseFixture(t);
+  const lock = join(home, ".agent-hub", "install.lock");
+  fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+  const oldContent = JSON.stringify({ pid: -1 });
+  fs.writeFileSync(lock, oldContent);
+  const old = new Date(Date.now() - 60 * 1000);
+  fs.utimesSync(lock, old, old);
+  const result = runWithLockFaults(base, home, `{ read() { refuse("EACCES"); } }`);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^Cannot update install\.lock\./);
+  assert.ok(result.seen.read > 1 && result.seen.read <= 10, "tried " + result.seen.read + " times");
+  assert.equal(result.seen.remove, 0);
+  assert.equal(fs.existsSync(lock), true);
+  assert.equal(fs.readFileSync(lock, "utf8"), oldContent);
+});
+
+test("a launcher does not remove a lock that replaced its own", (t) => {
+  const { base, home } = baseFixture(t);
+  const lock = join(home, ".agent-hub", "install.lock");
+  const result = ok(
+    runWithLockFaults(
+      base,
+      home,
+      `{ remove(call) { if (call === 1) { otherStarts(); refuse("EPERM"); } } }`,
+    ),
+  );
+  assert.equal(result.seen.remove, 1);
+  assert.equal(fs.existsSync(lock), true);
+  assert.equal(JSON.parse(fs.readFileSync(lock, "utf8")).nonce, "other launcher");
 });
 
 test("an active installer lock is refused and a stale lock is recovered", (t) => {

@@ -200,14 +200,21 @@ function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+// Windows refuses access for a moment while a file is being deleted or scanned. Waits a little and
+// returns true when it is worth another try; 5 tries take 750 ms.
+function waitWhileBusy(error, attempt) {
+  if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) return false;
+  sleep(50 * (attempt + 1));
+  return true;
+}
+
 function renameWithRetry(from, to) {
   for (let attempt = 0; ; attempt++) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (error) {
-      if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
-      sleep(50 * (attempt + 1));
+      if (!waitWhileBusy(error, attempt)) throw error;
     }
   }
 }
@@ -219,8 +226,7 @@ function unlinkWithRetry(target) {
       return;
     } catch (error) {
       if (error.code === "ENOENT") return;
-      if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
-      sleep(50 * (attempt + 1));
+      if (!waitWhileBusy(error, attempt)) throw error;
     }
   }
 }
@@ -293,28 +299,42 @@ function acquireLock(home, base) {
   assertSafePath(home, lockPath, false);
   const value = JSON.stringify({ pid: process.pid, nonce: randomUUID() });
   const deadline = Date.now() + lockWaitMs;
+  let busyAttempts = 0;
   while (true) {
     try {
       fs.writeFileSync(lockPath, value, { flag: "wx", mode: 0o600 });
       return () => {
-        try {
-          if (fs.readFileSync(lockPath, "utf8") === value) fs.unlinkSync(lockPath);
-        } catch {}
+        for (let attempt = 0; ; attempt++) {
+          try {
+            // Checked before every try: a lock that replaced this one belongs to another launcher.
+            if (fs.readFileSync(lockPath, "utf8") === value) fs.unlinkSync(lockPath);
+            return;
+          } catch (error) {
+            // A lock left behind is harmless: the next launcher sees that its owner is gone.
+            if (!waitWhileBusy(error, attempt)) return;
+          }
+        }
       };
     } catch (error) {
-      if (error.code !== "EEXIST") throw translateWriteError(error, lockPath);
+      if (error.code !== "EEXIST") {
+        if (waitWhileBusy(error, busyAttempts++)) continue;
+        throw translateWriteError(error, lockPath);
+      }
       if (Date.now() >= deadline)
         fail("Another Agent Hub install is running. Wait for it to finish and run the launcher again.");
-      let raw = null;
-      let lockMtime = null;
+      let raw;
+      let ageMs;
       try {
         const stat = fs.lstatSync(lockPath);
         if (isLink(lockPath))
           fail("The Agent Hub folder contains a link. Remove the link and run the launcher again.");
-        lockMtime = stat.mtimeMs;
+        ageMs = Date.now() - stat.mtimeMs;
         raw = fs.readFileSync(lockPath, "utf8");
       } catch (readError) {
-        if (readError instanceof InstallError) throw readError;
+        // The lock was just released. Start over: the next one here belongs to another launcher.
+        if (readError.code === "ENOENT" || waitWhileBusy(readError, busyAttempts++)) continue;
+        // Never clear a lock that cannot be read: its owner may still be running.
+        throw translateWriteError(readError, lockPath);
       }
       let owner = null;
       try {
@@ -323,7 +343,6 @@ function acquireLock(home, base) {
       let ownerPid = 0;
       if (owner && Number.isSafeInteger(owner.pid)) ownerPid = owner.pid;
       else if (raw && /^\d+$/.test(raw.trim())) ownerPid = Number(raw.trim());
-      const ageMs = typeof lockMtime === "number" ? Date.now() - lockMtime : Infinity;
       const staleByAge = ageMs > 15 * 60 * 1000;
       const ownerRunning = ownerPid && isAlive(ownerPid) && !staleByAge;
       // A lock without an owner was just created and is still being written.
@@ -331,13 +350,12 @@ function acquireLock(home, base) {
         sleep(100);
         continue;
       }
+      // No unlinkWithRetry: while it waits, another launcher may put its own lock here.
       try {
-        if (raw !== null && fs.readFileSync(lockPath, "utf8") !== raw) continue;
-      } catch {}
-      try {
+        if (fs.readFileSync(lockPath, "utf8") !== raw) continue;
         fs.unlinkSync(lockPath);
-      } catch (unlinkError) {
-        if (unlinkError.code !== "ENOENT")
+      } catch (clearError) {
+        if (clearError.code !== "ENOENT" && !waitWhileBusy(clearError, busyAttempts++))
           fail("Cannot clear an old install lock. Remove the .agent-hub install.lock file and run the launcher again.");
       }
     }

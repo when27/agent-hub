@@ -8,6 +8,8 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   programs, but it has not been tested with Smart App Control switched on.
 - Automated installs run the launchers from a terminal. Nobody has tested opening the launcher from Finder, the
   Gatekeeper prompts, Windows 10, or installing the agent CLIs themselves from the setup page.
+- When a launcher crashed and left its lock behind, and you then start several launchers at the very same moment, two of
+  them can install at once. That happened about once in 1,000 tries in a test made to provoke it.
 - If the path to your home folder contains an apostrophe, such as `C:\Users\O'Brien`, the skill hooks fail in cmd and
   PowerShell. Everything else works. The same applies to a path with spaces on a drive where Windows short (8.3) file
   names are turned off. `doctor` warns about it. To fix it, install Node.js 24+ and run
