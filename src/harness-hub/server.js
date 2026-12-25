@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isAlive } from "../locks.js";
 import { LIMITS, applyItem, cut, normalizeEnd, normalizeInfo } from "../live-transcript.js";
 import { HARNESSES, WINDOW_VERSION, folderLabel, normalizeSession } from "./protocol.js";
-import { DEFAULT_SETTINGS, readSettings, saveSettings, settingsError } from "./settings.js";
+import { DEFAULT_SETTINGS, readSettings, settingsError, updateSettings } from "./settings.js";
 import { loadConfig } from "../config.js";
 import { readRequestBody } from "../limited-body.js";
 import { listRuns, readProjectRoots } from "../pipeline/run.js";
@@ -1251,7 +1251,7 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readRequestBody(req, PAGE_LIMIT).then(({ text, tooLarge, error }) => {
+    return readRequestBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       let body;
@@ -1260,14 +1260,15 @@ export function createWindowServer({
       if (invalid) return json(res, 400, { error: invalid });
       const number = writeNumber(req);
       if (number === undefined) return json(res, 400, { error: "Invalid write number." });
-      if (isOlderWrite("settings", number)) return json(res, 200, { ok: true, settings, settingsRev });
       let next;
       try {
-        next = saveSettings(stateDir, body);
+        // Under the lock, because a newer change of this window may be saved while an older one waits for it.
+        next = await updateSettings(stateDir, body, () => !isOlderWrite("settings", number));
       } catch (err) {
         return json(res, 400, { error: err?.message || "Could not save settings." });
       }
-      if (number) newestWrites.set("settings", number);
+      if (!next) return json(res, 200, { ok: true, settings, settingsRev });
+      if (number) newestWrites.set("settings", number); // no other request gets a turn between the save and this line
       const previous = settings;
       settings = next;
       settingsRev += 1;

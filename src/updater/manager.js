@@ -13,7 +13,7 @@ import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./clea
 import { isRuntimeMode, readRuntimeMode, writeRuntimeMode } from "../runtime-mode.js";
 import { launchTerminal } from "./terminal.js";
 import { installApp, refreshApp, removeApp, saveAutoLaunch } from "./app.js";
-import { healthChecks } from "./checks.js";
+import { healthChecks, providerEntry } from "./checks.js";
 
 function reportCleanup(ctx, events) {
   const candidates = planCleanup(ctx);
@@ -64,6 +64,7 @@ function context(options, events) {
     saved !== "node" &&
     saved !== nodeCommand &&
     !options.nodeCommand &&
+    options.provider === undefined && // only the entry is wanted
     !isPrivateRuntime(saved, home) &&
     !fs.existsSync(saved)
   )
@@ -266,6 +267,11 @@ async function runManager(options) {
     return events;
   }
   if (ctx.action === "doctor") {
+    if (options.provider !== undefined) {
+      const result = await providerEntry(ctx);
+      ctx.report("provider", result.message, result.status);
+      return events;
+    }
     const marker = packageMarker();
     if (marker?.status === "installing")
       ctx.report("version", "Interrupted package installation. Run agent-hub update to resume.", "warning");

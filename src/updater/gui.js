@@ -151,6 +151,9 @@ async function buildStatus(options = {}, progress = null) {
 
 export async function launch(open = true, run = runFresh, print = true, options = {}) {
   const key = randomBytes(32).toString("hex");
+  // Other accounts of this computer can see the address a browser is started with. So it gets a code that is good for
+  // one use, and the page fetches the key with it.
+  let openCode = open ? randomBytes(32).toString("hex") : null;
   const page = readFileSync(new URL("manager.html", import.meta.url));
   let origin,
     busy = false,
@@ -178,6 +181,11 @@ export async function launch(open = true, run = runFresh, print = true, options 
         sameToken(req.headers.authorization, "Bearer " + options.raise.key)) {
       options.raise.run();
       return reply(200, '{"raised":true}');
+    }
+    if (req.url === "/key" && req.method === "POST" && req.headers.origin === origin &&
+        openCode && sameToken(req.headers.authorization, "Bearer " + openCode)) {
+      openCode = null;
+      return reply(200, JSON.stringify({ key }));
     }
     if (
       req.method !== "POST" ||
@@ -342,6 +350,6 @@ export async function launch(open = true, run = runFresh, print = true, options 
     server.on("close", () => rmSync(shortcut, {force:true}));
     console.log("Open the private local shortcut at " + shortcut);
   }
-  if (open) openBrowser(url);
+  if (open) (options.openBrowser ?? openBrowser)(`${origin}/#open=${openCode}`);
   return { server, url };
 }

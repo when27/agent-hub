@@ -6,7 +6,7 @@ What's new in each version of Agent Hub, newest first.
 
 This version can take the walking off your agent: it splits a task once, and the hub passes every part through audit, merge
 and tests by itself. It also makes it quicker to tidy up the canvas in Harness Hub, and shows what your helpers cost you in
-tokens.
+tokens. And we went through the list of [known gaps](docs/known-gaps.md) and closed as many as we could.
 
 ### New
 
@@ -29,12 +29,24 @@ tokens.
 - Helpers can have the role `merger` now, for putting the finished work of several workers together: it solves conflicts, runs
   the tests and never drops work to get a pass. A rule that stops workers from editing also stops the merger. See
   [the roles](docs/agents.md#roles-and-handoffs).
+- `agent-hub triggers add ... --catch-up` makes up for a scheduled job that you missed because your computer was off. You get
+  one job, not one for every missed night. See [missed times](docs/automation.md#missed-times).
+- `agent-hub doctor --provider ollama` (or `lmstudio`) prints a ready entry for DeepSeek Harness, so you no longer have to
+  write one by hand to use your own local models. See
+  [the model list](docs/configuration.md#deepseek-harness-model-discovery).
+- Search now finds the functions in your shell scripts and who calls them. Before, a script was only cut into pieces of 48
+  lines.
 
 ### Changed
 
 - When you've closed every card, the empty canvas tells you how to bring them back instead of "Waiting for a harness".
 - The [review check](docs/pipeline.md#review-check) asks more calmly. It now tells your agent first that it can skip the
   review when you said so, and only then which calls to make. When it asks hasn't changed.
+- Helpers no longer see the secrets of your connections and web hooks, which the hub used to pass on with the rest of its
+  environment.
+- A test command in a run of parts now gets your proxy settings, so it can load packages behind a company proxy.
+- A web hook request can start its job only once, also after a restart of `serve`. So GitHub's **Redeliver** button does nothing
+  for a delivery that already worked. Use `agent-hub triggers test NAME` instead.
 
 ### Fixed
 
@@ -42,6 +54,20 @@ tokens.
 - Right-clicking in Harness Hub no longer highlights the first item of the menu until you point at it or use the arrow keys.
 - If you start the launcher twice at the same moment on Windows, the second one now waits for the first, where it could sometimes
   stop with "Cannot update install.lock".
+- Launchers or installers started at the same moment could rarely install at once, mostly after an installation that had
+  crashed. Now one goes first and the others wait.
+- When the hub was killed, for example in Task Manager, its helpers kept running and using your quota. They're stopped now.
+- Skill hooks work on Windows when your user name has an apostrophe or your path has spaces, also on drives without short file
+  names.
+- A key that arrived in two pieces in a helper's output could show in Harness Hub and in the history. It's masked now.
+- Two programs that saved Harness Hub settings at the same moment could undo each other's change.
+- One folder that you may not open could stop the search of a whole project. It's left out now, and the search tells you
+  that something is missing.
+- Search sees the calls inside `$( ... )` in PowerShell strings.
+- The notes of a blind review could lie inside your project before all of them were in, when the project was the hub's own
+  folder. They always wait outside it now.
+- The manager's key no longer appears in the address that your browser is started with, where other accounts on the same
+  computer could see it.
 
 ## 0.10.0 (2026-12-23)
 

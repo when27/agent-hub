@@ -7,6 +7,11 @@ import { autoUpdateOn, describeAutoUpdate } from "./auto-update.js";
 import { DEFAULT_API_PORT } from "../openai-api/key.js";
 
 const TWO_GB = 2 * 1024 * 1024 * 1024;
+// What DeepSeek Harness calls the two programs. It wants a key for every provider, but they accept any.
+const LOCAL_PROVIDERS = {
+  ollama: { title: "Ollama", apiKeyEnv: "OLLAMA_API_KEY" },
+  lmstudio: { title: "LM Studio", apiKeyEnv: "LMSTUDIO_API_KEY" },
+};
 
 function checkNode(ctx) {
   const configured = ctx.nodeCommand ?? process.execPath;
@@ -138,9 +143,10 @@ async function checkPort(ctx) {
 
 async function checkLocalModels(ctx) {
   const servers = await (ctx.findLocalModelServers ?? findLocalModelServers)({ env: ctx.env });
-  return servers.filter((server) => server.state !== "off").map(({ title, port, url, state, models }) => {
+  return servers.filter((server) => server.state !== "off").map(({ title, port, state, models }) => {
     if (state === "other") return { status: "info", message: `Port ${port}, where ${title} usually listens, is used by another program.` };
-    const save = `save ${url} as a provider in DeepSeek Harness (Models page)`;
+    const provider = Object.keys(LOCAL_PROVIDERS).find((id) => LOCAL_PROVIDERS[id].title === title);
+    const save = `run agent-hub doctor --provider ${provider} for an entry that you can paste into DeepSeek Harness`;
     if (!models.length) return { status: "info", message: `${title} is running on port ${port} but has no models. Download one with it, then ${save}.` };
     const count = models.length === 1 ? "1 model" : `${models.length} models`;
     const names = models.slice(0, 5).join(", ") + (models.length > 5 ? ` and ${models.length - 5} more` : "");
@@ -149,6 +155,34 @@ async function checkLocalModels(ctx) {
       message: `${title} is running on port ${port} with ${count}: ${names}. To use them through the hub, ${save}. Then agent-hub models deepseek lists them.`,
     };
   });
+}
+
+/** For `doctor --provider`: the model server on this computer as a provider for a DeepSeek Harness profile. */
+export async function providerEntry(ctx) {
+  const id = String(ctx.provider).toLowerCase().replace("-", "");
+  if (!Object.hasOwn(LOCAL_PROVIDERS, id)) throw new Error("Use --provider ollama or --provider lmstudio.");
+  const { title, apiKeyEnv } = LOCAL_PROVIDERS[id];
+  const servers = await (ctx.findLocalModelServers ?? findLocalModelServers)({ env: ctx.env });
+  const server = servers.find((found) => found.title === title);
+  const again = `then run agent-hub doctor --provider ${id} again.`;
+  if (server?.state !== "running") return { status: "warning", message: `${title} does not answer on this computer. Start it, ${again}` };
+  if (!server.models.length) return { status: "warning", message: `${title} has no models. Download one with it, ${again}` };
+  return {
+    status: "info",
+    message: `# Paste this into profiles/headless/cordis.patch.yml in the folder of DeepSeek Harness (${ctx.env?.DSH_HOME || "~/.dsh"}),
+# or into profiles/desktop/cordis.patch.yml for its app. Then set the variable ${apiKeyEnv} to any text:
+# ${title} does not check it, but DeepSeek Harness wants one.
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      ${id}:
+        apiKeyEnv: ${apiKeyEnv}
+        api: openai-completions
+        baseURL: ${server.url}
+        models:
+${[...new Set(server.models)].map((name) => `          - id: ${JSON.stringify(name)}`).join("\n")}`,
+  };
 }
 
 function checkAutoUpdate(ctx) {

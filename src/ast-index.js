@@ -1,7 +1,8 @@
-// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX and Python, plus a small
+// Incremental Tree-sitter analysis for JavaScript/TypeScript/TSX, Python and shell scripts, plus a small
 // brace-matching scanner for PowerShell files, which have no Tree-sitter grammar.
 // Parses files in-process from supplied text only; no filesystem reads of project sources.
 // Returns bounded symbol metadata, AST-aligned chunks and lightweight relations (no raw relation text).
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
@@ -34,6 +35,7 @@ const LANGUAGE_CONFIGS = Object.freeze({
   typescript: Object.freeze({ wasm: "tree-sitter-typescript.wasm", family: "js" }),
   tsx: Object.freeze({ wasm: "tree-sitter-tsx.wasm", family: "js" }),
   python: Object.freeze({ wasm: "tree-sitter-python.wasm", family: "python" }),
+  bash: Object.freeze({ wasm: "tree-sitter-bash.wasm", family: "shell" }),
 });
 
 const EXTENSION_LANGUAGES = new Map([
@@ -47,6 +49,9 @@ const EXTENSION_LANGUAGES = new Map([
   [".tsx", "tsx"],
   [".py", "python"],
   [".pyi", "python"],
+  [".sh", "bash"],
+  [".bash", "bash"],
+  [".zsh", "bash"],
   [".ps1", "powershell"],
   [".psm1", "powershell"],
 ]);
@@ -74,9 +79,20 @@ function resolveWasmDirectory() {
   return wasmDirectory;
 }
 
+async function startTreeSitter() {
+  const parserModule = await WebAssembly.compile(await readFile(require.resolve("web-tree-sitter/tree-sitter.wasm")));
+  await Parser.init({
+    instantiateWasm(imports, useInstance) {
+      // The shell grammar calls this C function, which the parser itself leaves out.
+      imports.env.isalpha = (code) => Number((code >= 65 && code <= 90) || (code >= 97 && code <= 122));
+      useInstance(new WebAssembly.Instance(parserModule, imports), parserModule);
+    },
+  });
+}
+
 function ensureTreeSitter() {
   if (!treeSitterInit) {
-    treeSitterInit = Parser.init().catch((error) => {
+    treeSitterInit = startTreeSitter().catch((error) => {
       treeSitterInit = null;
       throw error;
     });
@@ -89,6 +105,9 @@ export function astLanguageForPath(relPath) {
   const extension = path.extname(String(relPath ?? "")).toLowerCase();
   return EXTENSION_LANGUAGES.get(extension) ?? null;
 }
+
+/** Shell scripts are read here also with the native addon, which has no grammar for them. */
+const isShellScript = (relPath) => astLanguageForPath(relPath) === "bash";
 
 function positiveInteger(value, fallback, minimum = 1) {
   return Number.isInteger(value) && value >= minimum ? value : fallback;
@@ -345,6 +364,10 @@ function describeDeclaration(node, scope, family) {
       };
     }
     return null;
+  }
+  if (family === "shell") {
+    const nameNode = node.type === "function_definition" ? node.childForFieldName("name") : null;
+    return nameNode && { kind: "function", nameNode, isClass: false, functionLike: true, classMember: false, symbol: true };
   }
 
   const type = node.type;
@@ -844,7 +867,8 @@ function isPythonReferenceNode(node, skipIds) {
   return true;
 }
 
-function extractRelations(root, family, limits) {
+/** `shellFunctions`: the functions of a shell script. Every other command it runs is a program, not a call. */
+function extractRelations(root, family, limits, shellFunctions) {
   const imports = [];
   const usages = [];
   const importKeys = new Set();
@@ -1021,6 +1045,11 @@ function extractRelations(root, family, limits) {
       return;
     }
 
+    if (family === "shell" && node.type === "command") {
+      const commandName = node.childForFieldName("name");
+      if (shellFunctions.has(commandName?.text)) addUsage("call", commandName, scope);
+    }
+
     if (family === "js" && isJsReferenceNode(node, skipIds)) {
       addUsage("reference", node, scope);
     } else if (family === "python" && isPythonReferenceNode(node, skipIds)) {
@@ -1047,10 +1076,12 @@ function extractRelations(root, family, limits) {
 
 function extractDocument(root, text, relPath, languageId, limits) {
   const family = LANGUAGE_CONFIGS[languageId].family;
+  // The shell grammar does not know every script, and one unread quote moves the end of all later functions.
+  if (family === "shell" && root.hasError) return null;
   const { symbols, rootBlocks } = extractSymbolsAndBlocks(root, family, limits);
   const lines = splitTextLines(text);
   const chunks = buildAstChunks(lines, relPath, rootBlocks, limits);
-  const relations = extractRelations(root, family, limits);
+  const relations = extractRelations(root, family, limits, new Set(symbols.map((symbol) => symbol.name)));
   return { symbols, chunks, relations };
 }
 
@@ -1200,14 +1231,23 @@ export class AstIndex {
   queueBatch(entries, encoded) {
     if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
     const list = Array.isArray(entries) ? entries : [];
-    return this.enqueue(() => this.analyzeBatchLocked(list, encoded));
+    return this.enqueue(() => this.analyzeInParts(list, (part, useNative) => this.analyzeBatchLocked(part, encoded, useNative)));
   }
 
-  async analyzeBatchLocked(entries, encoded = false) {
+  /** Runs a batch analysis once for the shell scripts, without the native addon, and once for the rest. */
+  async analyzeInParts(entries, analyzePart) {
+    const isShell = entries.map((entry) => isShellScript(entry?.relPath));
+    if (!isShell.includes(true)) return analyzePart(entries, true);
+    const rest = await analyzePart(entries.filter((_, index) => !isShell[index]), true);
+    const scripts = await analyzePart(entries.filter((_, index) => isShell[index]), false);
+    return isShell.map((shell) => (shell ? scripts : rest).shift());
+  }
+
+  async analyzeBatchLocked(entries, encoded = false, useNative = true) {
     if (this.closed) throw new Error("AstIndex is closed.");
     if (entries.length === 0) return [];
     const method = encoded ? "analyzeBatchEncoded" : "analyzeBatch";
-    if (this._native && !isNativeDisabled() && typeof this._native[method] === "function") {
+    if (useNative && this._native && !isNativeDisabled() && typeof this._native[method] === "function") {
       let raw = null;
       try {
         raw = await this._native[method](entries.map(entry => ({
@@ -1243,10 +1283,10 @@ export class AstIndex {
   analyzeBatchFull(entries) {
     if (this.closed) return Promise.reject(new Error("AstIndex is closed."));
     const list = Array.isArray(entries) ? entries : [];
-    return this.enqueue(() => this.analyzeBatchFullLocked(list));
+    return this.enqueue(() => this.analyzeInParts(list, (part, useNative) => this.analyzeBatchFullLocked(part, useNative)));
   }
 
-  async analyzeBatchFullLocked(entries) {
+  async analyzeBatchFullLocked(entries, useNative) {
     if (this.closed) throw new Error("AstIndex is closed.");
     if (entries.length === 0) return [];
     const items = entries.map(entry => ({
@@ -1259,7 +1299,7 @@ export class AstIndex {
 
     let nativeResults = null;
     let nativeItems = items;
-    if (this._native && !isNativeDisabled() && typeof this._native.analyzeBatchFull === "function") {
+    if (useNative && this._native && !isNativeDisabled() && typeof this._native.analyzeBatchFull === "function") {
       // Keep the original request for JS fallback. Only unsafe FTS inputs need a copy.
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
@@ -1319,7 +1359,7 @@ export class AstIndex {
     }
 
     const astEntries = items.filter(item => item.parseAst);
-    const astResults = astEntries.length > 0 ? await this.analyzeBatchLocked(astEntries, true) : [];
+    const astResults = astEntries.length > 0 ? await this.analyzeBatchLocked(astEntries, true, useNative) : [];
     if (this.closed) throw new Error("AstIndex is closed.");
     let astIndex = 0;
     const results = new Array(entries.length);
@@ -1417,7 +1457,7 @@ export class AstIndex {
 
   async analyzeLocked(key, source, languageId) {
     if (this.closed) throw new Error("AstIndex is closed.");
-    if (this._native && !isNativeDisabled()) {
+    if (this._native && !isNativeDisabled() && !isShellScript(key)) {
       let raw;
       try {
         raw = this._native.analyze(key, source);

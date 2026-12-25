@@ -4,6 +4,7 @@ import path from "node:path";
 import { HUB_ROOT } from "../config.js";
 import { PRESET_IDS, PRESETS, getPreset, presetWorkerLimit } from "./presets.js";
 import {
+  IGNORES_CASE,
   DEFAULT_LOCK_TTL_MS,
   MAX_LOCK_TTL_MS,
   MIN_LOCK_TTL_MS,
@@ -223,6 +224,24 @@ export function resolveRunDir(projectRoot, runId) {
   }
   assertContained(projectResolved, runDir);
   return runDir;
+}
+
+/** The project root of a run folder in the layout <project>/temporary/run_XX, or null for any other shape. */
+export function projectRootForRunDir(runDir) {
+  if (typeof runDir !== "string" || !runDir.trim()) return null;
+  const resolved = path.resolve(runDir);
+  const runId = path.basename(resolved);
+  if (!RUN_ID_PATTERN.test(runId)) return null;
+  const temporary = path.dirname(resolved);
+  const folded = (text) => IGNORES_CASE ? text.toLowerCase() : text;
+  if (folded(path.basename(temporary)) !== TEMPORARY_DIR) return null;
+  const projectRoot = path.dirname(temporary);
+  try {
+    if (folded(path.resolve(resolveRunDir(projectRoot, runId))) !== folded(resolved)) return null;
+  } catch {
+    return null;
+  }
+  return projectRoot;
 }
 
 function createPendingSlot() {

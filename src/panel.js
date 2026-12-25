@@ -333,6 +333,7 @@ export async function askBlindBillboard(config, {
         model: def.label,
         summary: parsed.summary,
         findings: parsed.findings,
+        stateDir,
       });
       completedCount = submitted.completedCount;
       allLocked = submitted.allLocked;

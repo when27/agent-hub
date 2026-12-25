@@ -296,8 +296,8 @@ vector. The MiniLM input window is 256 tokens. A range describes the source unit
 was encoded. Inputs are sorted by length before batching, so short texts are not padded to the longest one in
 their batch.
 
-"Truncated" in `status` names what is missing: files the scan never reached, files over a per-file limit (only
-partly indexed), or files without vectors. Search results carry the same notes. Any per-file limit sets the
+"Truncated" in `status` names what is missing: files the scan never reached, folders that could not be read, files over a
+per-file limit (only partly indexed), or files without vectors. Search results carry the same notes. Any per-file limit sets the
 second one, so keyword or symbol search can show it when only vectors were cut short.
 
 File names that suggest credentials are left out of every search, so no result is not proof that a file does not
@@ -435,8 +435,8 @@ by cosine similarity. Helpers can query an already built index for their exact a
 refresh or manage projects. The `node:sqlite` module is loaded lazily only when a persisted project index is
 used, so baseline lookup tools still work on Node 20. The index has no default project-wide vector cap. Semantic
 search compares the query against stored vectors in memory. It is best suited to focused projects. Activated
-projects use Tree-sitter for its languages and a built-in scanner for PowerShell. Baseline and unsupported
-languages use pattern-based extraction and may miss complex declarations.
+projects use Tree-sitter for its languages, shell scripts included, and a built-in scanner for PowerShell. Baseline and
+unsupported languages use pattern-based extraction and may miss complex declarations.
 
 The following parameters apply to `find_files`.
 

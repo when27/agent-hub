@@ -79,12 +79,13 @@ export function createNamedSettings({ kind, one, max, maxBytes, entryError }) {
       return { [kind]: usable, problems };
     },
 
-    /** Saves or replaces one entry. */
-    async save(stateDir, name, entry) {
+    /** Saves or replaces one entry. `beforeSave` gets the old one, if there is any, while nobody else can change the file. */
+    async save(stateDir, name, entry, beforeSave) {
       const error = entryError(name, entry);
       if (error) throw new Error(error);
       return update(stateDir, "saved", (entries) => {
         if (!Object.hasOwn(entries, name) && Object.keys(entries).length >= max) throw new Error(`At most ${max} ${kind} are allowed.`);
+        beforeSave?.(entries[name]);
         entries[name] = entry;
         return entry;
       });

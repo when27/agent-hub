@@ -160,6 +160,39 @@ test("ACP updates: joined chunks, tool call and tool call updates", () => {
   assert.equal(items[3].detail, "denied");
 });
 
+test("a key split over two stream pieces is never shown, and the rest of a text is not lost", () => {
+  const transcript = createLiveTranscript();
+  const ops = [
+    { type: "thinking", text: "key sk-abcdef" },
+    { type: "thinking", text: "ghijklmnop" },
+    { type: "text", text: "It is sk-abcdefghijklmnop" },
+    { type: "text", text: "qrstuv" },
+    { type: "tool_call", callId: "c1", tool: "read", input: { file_path: "a.js" } },
+    { type: "text", text: "See https" },
+  ].flatMap((event) => transcript.event("dsh", event));
+  ops.push(...transcript.finish());
+  assert.deepEqual(transcript.finish(), []);
+  assert.doesNotMatch(JSON.stringify(ops), /sk-|ghijkl|qrstuv/);
+  const items = [];
+  for (const op of ops) applyItem(items, op);
+  assert.deepEqual(items.map((item) => item.text), ["key ***", "It is ***", "reading a.js", "See https"]);
+});
+
+test("codex deltas hold back a split key, and the finished message replaces them", () => {
+  const delta = (text) => ({ method: "item/agentMessage/delta", params: { itemId: "m1", delta: text } });
+  const cutOff = createLiveTranscript();
+  const items = collect("codex", [delta("use ghp_abcdef"), delta("ghijklmnopqrstuv")], cutOff);
+  assert.equal(items[0].text, "use ");
+  for (const op of cutOff.finish()) applyItem(items, op);
+  assert.equal(items[0].text, "use ***", "a message that never got its end");
+
+  const whole = createLiveTranscript();
+  const done = collect("codex", [
+    delta("use s"), { method: "item/completed", params: { item: { id: "m1", type: "agentMessage", text: "use spaces" } } },
+  ], whole);
+  assert.deepEqual([done[0].text, whole.finish()], ["use spaces", []]);
+});
+
 test("prose is not mangled by redact; tokens and URL logins are masked", () => {
   assert.equal(maskKeys("more tokens than expected, keep key=value prose"), "more tokens than expected, keep key=value prose");
   assert.equal(maskKeys("use sk-abcdefghijklmnop and ghp_abcdefghijklmnopqrstuv"), "use *** and ***");

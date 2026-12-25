@@ -156,8 +156,12 @@ test("steps come from raw program events too: a later event updates a step, and 
   recording.item({ key: "t", text: "world", append: true });
   recording.item({ key: "t", state: "done" });
   recording.item({ key: "new", state: "done" });
+  for (const delta of ["the key ", key.slice(0, 9), key.slice(9)]) {
+    recording.event("codex", { method: "item/agentMessage/delta", params: { itemId: "m1", delta } });
+  }
   const run = await recording.finish({ status: "done", answer: `the key is ${key}` });
-  assert.deepEqual(run.steps.map((step) => [step.kind, step.state]), [["tool", "done"], ["text", "done"]]);
+  assert.deepEqual(run.steps.map((step) => [step.kind, step.state]), [["tool", "done"], ["text", "done"], ["text", ""]]);
+  assert.equal(run.steps[2].text, "the key ***");
   assert.match(run.steps[0].text, /npm test/);
   assert.equal(run.steps[1].text, "Hello world");
   assert.deepEqual(run.asked, { model: "sol", effort: null });

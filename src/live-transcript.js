@@ -1,7 +1,7 @@
 // Turns one parsed CLI output event into transcript item updates for the live window.
 // Pure: no I/O, no timers, and an odd event only costs its own items.
 import { ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
-import { maskKeys, redact, toolPhrase } from "./progress.js";
+import { createKeyMasker, maskKeys, redact, toolPhrase } from "./progress.js";
 
 export const LIMITS = Object.freeze({
   prompt: 20000,
@@ -167,6 +167,8 @@ export function createLiveTranscript({ limits = LIMITS } = {}) {
   const messageKeys = new Map();
   const toolTexts = new Map();
   const lengths = new Map();
+  const maskers = new Map(); // items whose text still arrives in pieces: key -> { kind, masker }
+  const released = []; // what a masker held back until its item ended
   let streamKind = null;
   let streamKey = null;
 
@@ -192,13 +194,10 @@ export function createLiveTranscript({ limits = LIMITS } = {}) {
 
   const maskedCut = (text) => cut(maskKeys(text), limits.text);
 
-  const appendTo = (key, kind, raw) => {
-    if (typeof raw !== "string" || !raw) return undefined;
+  const appendMasked = (key, kind, text) => {
     const used = lengths.get(key) ?? 0;
     const remaining = limits.text - used;
-    if (remaining <= 0) return undefined;
-    const text = maskKeys(raw);
-    if (!text) return undefined;
+    if (remaining <= 0 || !text) return undefined;
     let out = text;
     if (text.length > remaining) out = text.slice(0, remaining - 1) + "…";
     lengths.set(key, used + out.length);
@@ -206,9 +205,27 @@ export function createLiveTranscript({ limits = LIMITS } = {}) {
     return { key, kind, text: out, append: true };
   };
 
+  const appendTo = (key, kind, raw) => {
+    if (typeof raw !== "string" || !raw) return undefined;
+    if (!maskers.has(key)) {
+      maskers.set(key, { kind, masker: createKeyMasker() });
+      if (maskers.size > 800) maskers.delete(maskers.keys().next().value);
+    }
+    return appendMasked(key, kind, maskers.get(key).masker.add(raw));
+  };
+
+  /** No more pieces come for this item: let go of what its masker held back. */
+  const releaseItem = (key) => {
+    const open = maskers.get(key);
+    maskers.delete(key);
+    const op = open && appendMasked(key, open.kind, open.masker.end());
+    if (op) released.push(op);
+  };
+
   const streamPiece = (kind, prefix, raw) => {
     if (typeof raw !== "string" || !raw) return undefined;
     if (streamKind !== kind || !streamKey) {
+      resetStream();
       streamKind = kind;
       streamKey = nextKey(prefix);
       lengths.set(streamKey, 0);
@@ -217,6 +234,7 @@ export function createLiveTranscript({ limits = LIMITS } = {}) {
   };
 
   const resetStream = () => {
+    if (streamKey) releaseItem(streamKey);
     streamKind = null;
     streamKey = null;
   };
@@ -521,6 +539,7 @@ export function createLiveTranscript({ limits = LIMITS } = {}) {
       const raw = typeof item.text === "string" ? item.text : "";
       if (!raw) return ops;
       const key = mapped(messageKeys, "t", externalId);
+      maskers.delete(key); // the whole text replaces its pieces
       ops.push({ key, kind: "text", text: maskedCut(raw), append: false });
       return ops;
     }
@@ -553,19 +572,22 @@ export function createLiveTranscript({ limits = LIMITS } = {}) {
     return ops;
   };
 
+  const handlers = { claude: handleClaude, antigravity: handleAntigravity, deepseek: handleDeepseek, codex: handleCodex };
+
   const event = (kind, rawEvent) => {
+    let ops = [];
     try {
       if (!rawEvent || typeof rawEvent !== "object" || Array.isArray(rawEvent)) return [];
-      const normalized = normalizeKind(kind) ?? detectKind(rawEvent);
-      if (normalized === "claude") return handleClaude(rawEvent);
-      if (normalized === "antigravity") return handleAntigravity(rawEvent);
-      if (normalized === "deepseek") return handleDeepseek(rawEvent);
-      if (normalized === "codex") return handleCodex(rawEvent);
-      return [];
-    } catch {
-      return [];
-    }
+      ops = handlers[normalizeKind(kind) ?? detectKind(rawEvent)]?.(rawEvent) ?? [];
+    } catch { /* an event in an unknown form shows nothing */ }
+    return [...released.splice(0), ...ops];
   };
 
-  return { event };
+  /** The call is over: what was held back of texts that never got an end of their own. */
+  const finish = () => {
+    for (const key of [...maskers.keys()]) releaseItem(key);
+    return released.splice(0);
+  };
+
+  return { event, finish };
 }

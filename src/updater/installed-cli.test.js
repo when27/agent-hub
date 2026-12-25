@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { buildPayload, encodePayload, payloadFileName } from "./payload.js";
 import { root, hash } from "./platform.js";
 import { RELEASE_API, packageMarker } from "./source.js";
@@ -120,4 +120,18 @@ test("installed CLI upgrades in place and runs the new component without repeati
   assert.equal(fs.readFileSync(config, "utf8"), '{"custom":true}');
   assert.equal(fs.readFileSync(join(home, "downloads"), "utf8"), "xx");
   assert.ok(cli("rollback", "--dry-run").some(e => e.status === "warning" && /keeps/.test(e.message)));
+});
+
+test("the updater CLI refuses --provider without doctor", (t) => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub provider refusal ")));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const key of Object.keys(env)) if (key.startsWith("AGENT_HUB_")) delete env[key];
+  const result = spawnSync(process.execPath, [join(root, "bin/updater.js"), "status", "--provider", "ollama"], {
+    cwd: home, env, windowsHide: true, encoding: "utf8", timeout: 60000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /--provider only works with doctor\./);
+  assert.equal(result.stdout, "");
 });

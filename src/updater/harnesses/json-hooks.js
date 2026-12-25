@@ -72,7 +72,7 @@ export function windowsShortPath(path) {
   return result;
 }
 
-function hookExecutable({ nodeCommand, platform, shortPath, warn }) {
+function hookExecutable({ nodeCommand, platform, shortPath }) {
   if (/^[A-Za-z0-9_.-]+$/.test(nodeCommand)) return nodeCommand;
   if (platform !== "win32") return shellQuote(nodeCommand, platform);
   const slashed = slashPath(nodeCommand);
@@ -84,24 +84,60 @@ function hookExecutable({ nodeCommand, platform, shortPath, warn }) {
     const candidateAbsolute = candidate && (
       win32.isAbsolute(candidate) || /^[A-Za-z]:\//.test(candidate) || candidate.startsWith("//"));
     if (candidateAbsolute && WINDOWS_SAFE_PATH.test(candidate)) return candidate;
-    warn?.(
-      `No 8.3 short path is available for the Node executable "${slashed}". ` +
-        "Hook commands keep a quoted path and may not run in cmd or PowerShell; enable 8.3 names or use a Node path without spaces or quotes.",
-    );
   }
-  return shellQuote(nodeCommand, platform);
+  return null; // Windows fallback where a quoted executable does not work.
 }
 
-export function buildHookCommand({ root, nodeCommand, platform = process.platform, shortPath, warn }) {
+// Characters tested in cmd and Windows PowerShell with the WINDOWS_CALL line:
+// ^ is doubled by call, & can lose its PowerShell quotes, and these Unicode
+// double quotes end a PowerShell string. % ! $ ` " are already refused on Windows.
+const WINDOWS_FALLBACK_UNSAFE = /[&^\u201c\u201d\u201e]/;
+// Windows PowerShell drops the quotes of a path without a space, and cmd then ends the program's name at one of these.
+const CUTS_PROGRAM_NAME = /[;,=(]/;
+// A bare name is safe here: cmd and PowerShell both start the real one, also when the opened project has a cmd.bat.
+const WINDOWS_CALL = "cmd /d /c call";
+
+function warnWindowsFallback({ nodeCommand, script, warn }) {
+  const unsafe = new Set();
+  for (const value of [nodeCommand, script]) {
+    for (const ch of value) {
+      if (WINDOWS_FALLBACK_UNSAFE.test(ch)) unsafe.add(ch);
+    }
+  }
+  if (!nodeCommand.includes(" ")) for (const ch of nodeCommand) if (CUTS_PROGRAM_NAME.test(ch)) unsafe.add(ch);
+  if (unsafe.size === 0) return;
+  warn?.(
+    `Hook path contains characters that cmd /d /c call cannot pass safely (${[...unsafe].join(" ")}); ` +
+      "enable 8.3 names or use a path without them.",
+  );
+}
+
+export function buildHookHandler({
+  root, nodeCommand, client = "codex", platform = process.platform, shortPath, warn,
+}) {
   validateHookInputs({ root, nodeCommand, platform });
   const script = slashPath(join(root, "bin", "skill-hook.js"));
   const executable = hookExecutable({
     nodeCommand,
     platform,
     shortPath: shortPath ?? windowsShortPath,
-    warn,
   });
-  return `${executable} ${shellQuote(script, platform)} ${HOOK_MARKER}`;
+  if (executable !== null) {
+    return {
+      type: "command",
+      command: `${executable} ${shellQuote(script, platform)} ${HOOK_MARKER}`,
+      timeout: 10,
+    };
+  }
+  if (client === "claude") {
+    return { type: "command", command: nodeCommand, args: [script, HOOK_MARKER], timeout: 10 };
+  }
+  warnWindowsFallback({ nodeCommand, script, warn });
+  return {
+    type: "command",
+    command: `${WINDOWS_CALL} ${shellQuote(nodeCommand, "win32")} ${shellQuote(script, "win32")} ${HOOK_MARKER}`,
+    timeout: 10,
+  };
 }
 
 function tokenizeCommand(command) {
@@ -176,18 +212,8 @@ function tokenizeCommand(command) {
   return tokens;
 }
 
-function parseManagedHookCommand(command, { root, knownRoots = [] }) {
-  let tokens = tokenizeCommand(command);
-  if (tokens && tokens.length >= 2 && tokens[0].toLowerCase() === "call") tokens = tokens.slice(1);
-  if (!tokens || tokens.length < 2 || tokens[0] === "" || tokens[1] === "") return null;
-  let marker = false;
-  if (tokens.length === 3) {
-    if (tokens[2] !== HOOK_MARKER) return null;
-    marker = true;
-  } else if (tokens.length !== 2) {
-    return null;
-  }
-  const normalized = slashPath(tokens[1]);
+function managedScriptRoot(script, marker, { root, knownRoots = [] }) {
+  const normalized = slashPath(script);
   const match = /^(.*)\/bin\/skill-hook\.js$/.exec(normalized);
   if (!match || !isAbsolutePathLike(match[1])) return null;
   const candidateRoot = match[1];
@@ -200,6 +226,42 @@ function parseManagedHookCommand(command, { root, knownRoots = [] }) {
   return { root: candidateRoot, marker };
 }
 
+function parseManagedHookCommand(command, context) {
+  let tokens = tokenizeCommand(command);
+  if (!tokens) return null;
+  if (tokens.slice(0, 4).join(" ").toLowerCase() === WINDOWS_CALL) {
+    tokens = tokens.slice(4);
+  } else if (tokens[0]?.toLowerCase() === "call") {
+    tokens = tokens.slice(1);
+  }
+  if (tokens.length < 2 || tokens[0] === "" || tokens[1] === "") return null;
+  let marker = false;
+  if (tokens.length === 3) {
+    if (tokens[2] !== HOOK_MARKER) return null;
+    marker = true;
+  } else if (tokens.length !== 2) {
+    return null;
+  }
+  return managedScriptRoot(tokens[1], marker, context);
+}
+
+function parseManagedHandler(handler, context) {
+  if (!isPlainObject(handler) || handler.type !== "command" ||
+      typeof handler.command !== "string" || handler.command.trim() === "") return null;
+  if (handler.args === undefined) return parseManagedHookCommand(handler.command, context);
+  if (!Array.isArray(handler.args) || !handler.args.every(arg => typeof arg === "string")) return null;
+  let args = handler.args;
+  let marker = false;
+  if (args.length === 2 && args[1] === HOOK_MARKER) {
+    marker = true;
+    args = [args[0]];
+  } else if (args.length !== 1) {
+    return null;
+  }
+  if (args[0].trim() === "") return null;
+  return managedScriptRoot(args[0], marker, context);
+}
+
 export function collectMarkedHookRoots(text, path) {
   let config;
   try {
@@ -209,8 +271,7 @@ export function collectMarkedHookRoots(text, path) {
   }
   const roots = [];
   const visitHandler = handler => {
-    if (!isPlainObject(handler) || handler.type !== "command" || typeof handler.command !== "string") return;
-    const parsed = parseManagedHookCommand(handler.command, {});
+    const parsed = parseManagedHandler(handler, {});
     if (parsed?.marker) roots.push(parsed.root);
   };
   const visitGroups = groups => {
@@ -233,8 +294,7 @@ export function collectMarkedHookRoots(text, path) {
 }
 
 function isManagedHandler(handler, context) {
-  return isPlainObject(handler) && handler.type === "command" &&
-    typeof handler.command === "string" && parseManagedHookCommand(handler.command, context) !== null;
+  return parseManagedHandler(handler, context) !== null;
 }
 
 function managedCountForEvent(config, event, context) {
@@ -339,20 +399,23 @@ function validateHookShape(config, path) {
 // Changing even an equivalent command can invalidate a client's trust decision.
 // Keep legacy spelling only when the event's whole registration is already correct.
 function legacyHandler(handler) {
+  if (Array.isArray(handler.args)) {
+    return { ...handler, args: handler.args.slice(0, -1) };
+  }
   return { ...handler, command: handler.command.slice(0, -HOOK_MARKER.length - 1) };
 }
 
+function clientHandler({ uninstall, id, report, ...input }) {
+  const warn = (message) => {
+    if (!uninstall) report?.(id, message, "warning");
+  };
+  return buildHookHandler({ ...input, client: id, warn });
+}
+
 export function createJsonHooksTransform({
-  path, root, nodeCommand, knownRoots, uninstall, id, report,
+  path, root, nodeCommand, knownRoots, uninstall, id, report, platform, shortPath,
 }) {
-  const command = buildHookCommand({
-    root,
-    nodeCommand,
-    warn: (message) => {
-      if (!uninstall) report?.(id, message, "warning");
-    },
-  });
-  const sessionHandler = { type: "command", command, timeout: 10 };
+  const sessionHandler = clientHandler({ root, nodeCommand, uninstall, id, report, platform, shortPath });
   const stopHandler = sessionHandler; // only a hook the harness waits for can ask the agent to go on
   // Claude Code hands over the text of a background hook one prompt late, so it has to wait for this one. Codex adds the
   // text to the running turn, and every changed hook there has to be trusted again.
@@ -412,16 +475,9 @@ function normalizeAntigravity(config) {
 }
 
 export function createAntigravityHooksTransform({
-  path, root, nodeCommand, knownRoots, uninstall, id, report,
+  path, root, nodeCommand, knownRoots, uninstall, id, report, platform, shortPath,
 }) {
-  const command = buildHookCommand({
-    root,
-    nodeCommand,
-    warn: (message) => {
-      if (!uninstall) report?.(id, message, "warning");
-    },
-  });
-  const handler = { type: "command", command, timeout: 10 };
+  const handler = clientHandler({ root, nodeCommand, uninstall, id, report, platform, shortPath });
   const managedValue = antigravityValue(handler);
   const context = { root, knownRoots };
   return text => {

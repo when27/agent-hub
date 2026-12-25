@@ -115,7 +115,7 @@ export function createTriggerEngine({
   let gitCheckedAt = -Infinity;
   const selfId = randomUUID();
   const leasePath = triggerLeasePath(stateDir);
-  const seen = createSeenStore({ now });
+  const seen = createSeenStore({ stateDir, now });
   const logLine = (line) => {
     try {
       log(String(line));
@@ -175,8 +175,10 @@ export function createTriggerEngine({
     runtimes.clear();
   }
 
-  function createScheduleRuntime(name, trigger, key) {
+  async function createScheduleRuntime(name, trigger, key) {
     const parsed = parseSchedule(trigger.when.schedule);
+    const scheduleText = trigger.when.schedule;
+    const catchesUp = trigger.catchUp === true && parsed.kind === "cron";
     const runtime = {
       name, trigger, key, nextAt: null, closed: false,
       close() {
@@ -188,6 +190,9 @@ export function createTriggerEngine({
     };
     let timer;
     const isOver = () => runtime.closed || !running || !leader;
+    const markSeen = async (at) => {
+      if (catchesUp) await updateState(name, { scheduleSeen: { schedule: scheduleText, at } });
+    };
     const wait = () => {
       timer = scheduleTimer(async () => {
         timer = undefined;
@@ -196,17 +201,38 @@ export function createTriggerEngine({
           wait();
           return;
         }
-        await fire(name, { type: "schedule", schedule: trigger.when.schedule, scheduledAt: runtime.nextAt });
-        if (!isOver()) arm(nextRun(parsed, now()));
+        const dueAt = runtime.nextAt;
+        await fire(name, { type: "schedule", schedule: scheduleText, scheduledAt: dueAt });
+        const at = now();
+        await markSeen(at);
+        if (!isOver()) arm(nextRun(parsed, at));
       }, Math.min(runtime.nextAt - now(), LONGEST_WAIT_MS));
     };
     const arm = (next) => {
       runtime.nextAt = next ?? null;
       if (next !== undefined) wait();
     };
-    // An interval counts from the last run, so that restarting more often than that does not put it off for ever.
-    const { lastFiredAt } = stateOf(name);
-    arm(parsed.kind === "every" && lastFiredAt <= now() ? Math.max(now(), nextRun(parsed, lastFiredAt)) : nextRun(parsed, now()));
+    const armFresh = async () => {
+      const at = now();
+      await markSeen(at);
+      if (!isOver()) arm(nextRun(parsed, at));
+    };
+    const state = stateOf(name);
+    if (!catchesUp) {
+      // An interval counts from the last run, so that restarting more often than that does not put it off for ever.
+      const { lastFiredAt } = state;
+      arm(parsed.kind === "every" && lastFiredAt <= now() ? Math.max(now(), nextRun(parsed, lastFiredAt)) : nextRun(parsed, now()));
+      return runtime;
+    }
+    // lastFiredAt cannot say what passed: a refused job or the test command moves it too. The schedule text
+    // keeps a changed schedule from itself counting as missed time.
+    const marker = state.scheduleSeen;
+    const missedAt = marker && marker.schedule === scheduleText ? nextRun(parsed, marker.at) : undefined;
+    if (missedAt !== undefined && missedAt <= now()) {
+      if (isOver()) return runtime;
+      await fire(name, { type: "schedule", schedule: scheduleText, scheduledAt: missedAt });
+    }
+    await armFresh();
     return runtime;
   }
 
@@ -242,7 +268,7 @@ export function createTriggerEngine({
     };
   }
 
-  function createRuntime(name, trigger, key) {
+  async function createRuntime(name, trigger, key) {
     const kind = kindOf(trigger);
     if (kind === "schedule") return createScheduleRuntime(name, trigger, key);
     if (kind === "files") return createFilesRuntime(name, trigger, key);
@@ -250,7 +276,7 @@ export function createTriggerEngine({
     return { name, trigger, key, nextAt: null, closed: false, close() {} };
   }
 
-  function syncRuntimes() {
+  async function syncRuntimes() {
     if (!running || !leader) {
       stopRuntimes();
       return;
@@ -267,7 +293,11 @@ export function createTriggerEngine({
         runtimes.delete(name);
       }
       try {
-        const runtime = createRuntime(name, trigger, key);
+        const runtime = await createRuntime(name, trigger, key);
+        if (!running || !leader || runtime.closed) {
+          try { runtime.close(); } catch { /* stopped while starting */ }
+          continue;
+        }
         runtimes.set(name, runtime);
       } catch (error) {
         logLine(`Trigger "${name}": could not start (${oneLine(error?.message ?? error, 200)}).`);
@@ -280,7 +310,7 @@ export function createTriggerEngine({
     }
   }
 
-  function reloadSettings() {
+  async function reloadSettings() {
     const result = readTriggers(stateDir);
     currentTriggers = result.triggers;
     problems = result.problems;
@@ -289,7 +319,7 @@ export function createTriggerEngine({
       problemsKey = nextProblemsKey;
       for (const problem of problems) logLine(`Trigger settings: ${problem}`);
     }
-    syncRuntimes();
+    await syncRuntimes();
   }
 
   function readLease() {
@@ -476,7 +506,7 @@ export function createTriggerEngine({
   }
 
   function webhook({ method, pathname, headers, readBody }) {
-    return handleWebhook({ method, pathname, headers, readBody, triggers: currentTriggers, env, fire, seen, now });
+    return handleWebhook({ method, pathname, headers, readBody, triggers: currentTriggers, env, fire, seen, now, log: logLine });
   }
 
   function status() {
@@ -526,7 +556,7 @@ export function createTriggerEngine({
         try {
           await ensureLeader();
           if (!running) return;
-          reloadSettings();
+          await reloadSettings();
           if (leader) await runGitChecks();
         } catch (error) {
           logLine(`Trigger engine: settings check failed (${oneLine(error?.message ?? error, 200)}).`);
@@ -548,7 +578,7 @@ export function createTriggerEngine({
       logLine(`Trigger engine: could not take the lease (${oneLine(error?.message ?? error, 200)}).`);
     }
     if (!running) return status();
-    reloadSettings();
+    await reloadSettings();
     armPoll();
     if (leader) await runGitChecks();
     return status();
@@ -571,7 +601,7 @@ export function createTriggerEngine({
     }
   }
 
-  reloadSettings();
+  void reloadSettings();
 
   return { start, stop, fire, webhook, status };
 }

@@ -19,7 +19,7 @@
         args:
           - !!js process.env.AGENT_HUB_SKILL_SERVER
         env:
-          AGENT_HUB_CALLER: deepseek
+          AGENT_HUB_CALLER: !!js "process.env.AGENT_HUB_CALLER || 'deepseek'"
           AGENT_HUB_MODE: skills-only
           AGENT_HUB_DEPTH: !!js "process.env.AGENT_HUB_DEPTH || ''"
           AGENT_HUB_WORKSPACE_ROOT: !!js "process.env.AGENT_HUB_WORKSPACE_ROOT || ''"

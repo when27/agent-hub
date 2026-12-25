@@ -119,6 +119,7 @@ export function startRecording({ stateDir, call, now = Date.now, fs: fsOverride 
 
     function finish({ status = "done", answer, error, ms } = {}) {
       if (finishPromise) return finishPromise;
+      for (const op of transcript.finish()) item(op);
       finished = true;
       finishPromise = (async () => {
         try {

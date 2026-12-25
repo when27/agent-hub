@@ -24,9 +24,12 @@ const PASSED_ON = new Set([
   "PYENV_ROOT", "VIRTUAL_ENV", "CONDA_PREFIX", "DOTNET_ROOT", "ANDROID_HOME", "ANDROID_SDK_ROOT", "GRADLE_USER_HOME", "PLAYWRIGHT_BROWSERS_PATH",
 ]);
 
+/** Behind a company proxy, packages load only with these. One with a login in its address is a secret and stays here. */
+const isOpenProxy = (name, value) => /^(?:https?|all|no)_proxy$/i.test(name) && !value.includes("@");
+
 /** The environment of a command. CI=1 makes test tools run once and end instead of waiting for changes. */
 export function commandEnvironment(source = process.env) {
-  const kept = Object.entries(source).filter(([name]) => PASSED_ON.has(name.toUpperCase()));
+  const kept = Object.entries(source).filter(([name, value]) => PASSED_ON.has(name.toUpperCase()) || isOpenProxy(name, value));
   return { ...Object.fromEntries(kept), PATH: expandedExecutablePath({ env: source }), CI: "1", NO_COLOR: "1" };
 }
 

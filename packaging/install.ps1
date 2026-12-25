@@ -41,6 +41,34 @@
         return $folder
     }
 
+    # Seconds since the file was written, or $null when it has just gone: Windows then gives it a date in the year 1601.
+    function Get-FileAge([string]$Path) {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if (-not $item) { return $null }
+        $written = $item.LastWriteTimeUtc
+        if ($written.Year -lt 1980) { return $null }
+        return ((Get-Date).ToUniversalTime() - $written).TotalSeconds
+    }
+
+    # Whether an installer that is gone left this lock.
+    function Test-OldLock([string]$Path) {
+        try {
+            $owner = "$(Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction Stop)".Trim()
+            $age = Get-FileAge $Path
+            if ($null -eq $age) { return $false }
+            if ($owner -match '^\d{1,9}$' -and [int]$owner -gt 0) {
+                $isGone = -not (Get-Process -Id ([int]$owner) -ErrorAction SilentlyContinue)
+            } else {
+                $isGone = $age -ge 5
+            }
+            if (-not $isGone -and $age -le 900) { return $false }
+            # The owner can finish during these checks, and the next installer's lock is here then. That one is not old.
+            return "$(Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction Stop)".Trim() -eq $owner
+        } catch {
+            return $false
+        }
+    }
+
     # Puts a checked copy of the archive's contents in $Folder.
     function Expand-Download([string]$What, [string]$Url, [string]$LocalArchive, [string]$Sha256, [string]$Folder) {
         $file = $Url -replace '^.*/', ''
@@ -88,8 +116,10 @@
         if (& $isReady) { return }
         New-Item -ItemType Directory -Path $RuntimeRoot -Force -ErrorAction Stop | Out-Null
         $lockFile = Join-Path $RuntimeRoot '.install.lock'
+        $clearFile = "$lockFile.clear"
         $ownsLock = $false
         $waited = 0
+        $refused = 0
         $announced = $false
         while (-not $ownsLock) {
             if (& $isReady) { return }
@@ -102,31 +132,37 @@
                 break
             } catch {
                 if (-not (Test-Path -LiteralPath $lockFile)) {
-                    if ($waited -gt 0) { throw }
-                    $waited++
+                    # Its owner may have removed it just now. After a second, it is the folder that refuses the file.
+                    if ($refused -ge 10) { throw }
+                    $refused++
                     Start-Sleep -Milliseconds 100
                     continue
                 }
             }
-            $lockItem = Get-Item -LiteralPath $lockFile -Force -ErrorAction SilentlyContinue
-            if ($lockItem) {
-                $age = ((Get-Date) - $lockItem.LastWriteTime).TotalSeconds
-                $holder = Get-Content -LiteralPath $lockFile -TotalCount 1 -ErrorAction SilentlyContinue
-                $holderText = if ($null -ne $holder) { "$holder".Trim() } else { '' }
-                $stale = $age -gt 900
-                if (-not $stale) {
-                    if ($holderText -match '^\d{1,9}$' -and [int]$holderText -gt 0) {
-                        if (-not (Get-Process -Id ([int]$holderText) -ErrorAction SilentlyContinue)) {
-                            $stale = $true
-                        }
-                    } elseif ($age -ge 5) {
-                        $stale = $true
+            $refused = 0
+            if ($waited -lt 600 -and (Test-OldLock $lockFile)) {
+                $waited++
+                # Only the holder of a second file may remove an old lock, after another look at it. Two installers could
+                # otherwise see the same old lock, and the slower one would remove the new lock of the faster one.
+                try {
+                    New-Item -ItemType File -Path $clearFile -ErrorAction Stop | Out-Null
+                } catch {
+                    # One that is over a minute old was left by an installer that was stopped right here.
+                    $clearAge = Get-FileAge $clearFile
+                    if ($null -ne $clearAge -and $clearAge -gt 60) {
+                        Remove-Item -LiteralPath $clearFile -Force -ErrorAction SilentlyContinue
                     }
-                }
-                if ($stale) {
-                    Remove-Item -LiteralPath $lockFile -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Milliseconds 500
                     continue
                 }
+                try {
+                    if (Test-OldLock $lockFile) {
+                        Remove-Item -LiteralPath $lockFile -Force -ErrorAction SilentlyContinue
+                    }
+                } finally {
+                    Remove-Item -LiteralPath $clearFile -Force -ErrorAction SilentlyContinue
+                }
+                continue
             }
             if ($waited -ge 600) {
                 throw 'Another Agent Hub installer is installing Node.js. Wait for it to finish and run the installer again.'

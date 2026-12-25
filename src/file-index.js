@@ -140,7 +140,8 @@ export function readGitignore(dirFull, relDir) {
     stat = fs.lstatSync(file);
   } catch (err) {
     if (err?.code === "ENOENT") return null;
-    throw new Error(`cannot inspect .gitignore in ${relDir || "."}.`);
+    // The rules are unknown, but nothing else in this folder can be read either: a walk may leave it out.
+    throw Object.assign(new Error(`cannot inspect .gitignore in ${relDir || "."}.`), { isFolderLocked: true });
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`refusing non-regular .gitignore in ${relDir || "."}.`);
@@ -362,6 +363,7 @@ class FileIndex {
     this.filePaths = [];
     this.truncated = false;
     this.capped = false;
+    this.unreadable = 0;
     this.builtAt = null;
     this.dirCache = new Map();
     this.rootDirSig = null;
@@ -375,6 +377,7 @@ class FileIndex {
     this.filePaths = [];
     this.truncated = false;
     this.capped = false;
+    this.unreadable = 0;
     this.builtAt = null;
     this.dirCache.clear();
     this.rootDirSig = null;
@@ -419,9 +422,9 @@ class FileIndex {
     let dir;
     try {
       dir = fs.opendirSync(dirFull);
-    } catch {
+    } catch (error) {
       if (required) throw new Error("workspace folder is not readable.");
-      return { entries, seen, complete, nameSig: null, entryCount: 0 };
+      return { entries, seen, complete, unreadable: isUnreadable(error) ? 1 : 0, nameSig: null, entryCount: 0 };
     }
     try {
       let dirent;
@@ -445,7 +448,9 @@ class FileIndex {
         let real;
         try {
           real = fs.realpathSync.native(entryPath);
-        } catch {
+        } catch (error) {
+          // The walk looks at it again and counts it, unless an ignore rule leaves it out.
+          if (lst.isDirectory() && !isBlockedDirName(name) && isUnreadable(error)) entries.push({ name, kind: "dir" });
           continue;
         }
         if (!isWithinRoot(this.root, real) || normalizeForCompare(real) !== normalizeForCompare(entryPath)) continue;
@@ -459,7 +464,7 @@ class FileIndex {
       }
     } catch (err) {
       if (required) throw new Error("workspace folder is not readable.");
-      return { entries: [], seen, complete: true, nameSig: null, entryCount: 0 };
+      return { entries: [], seen, complete: true, unreadable: 1, nameSig: null, entryCount: 0 };
     } finally {
       try {
         dir.closeSync();
@@ -470,7 +475,7 @@ class FileIndex {
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     names.sort();
     const nameSig = names.length + ":" + names.join("\0") + (complete ? "" : "\0...");
-    return { entries, seen, complete, nameSig, entryCount: names.length };
+    return { entries, seen, complete, unreadable: 0, nameSig, entryCount: names.length };
   }
 
   rescan(force, rootStat) {
@@ -479,6 +484,7 @@ class FileIndex {
     const filePaths = [];
     let truncated = false;
     let capped = false;
+    let unreadable = 0;
     let pathChars = 0;
     let visitedEntries = 0;
     let directoriesScanned = 0;
@@ -503,13 +509,21 @@ class FileIndex {
         let real;
         try {
           real = fs.realpathSync.native(dirFull);
-        } catch {
+        } catch (error) {
+          if (isUnreadable(error)) unreadable += 1;
           return;
         }
         if (!isWithinRoot(this.root, real) || normalizeForCompare(real) !== normalizeForCompare(dirFull)) return;
       }
 
-      const ignoreContent = readGitignore(dirFull, relDir);
+      let ignoreContent;
+      try {
+        ignoreContent = readGitignore(dirFull, relDir);
+      } catch (error) {
+        if (root || !error.isFolderLocked) throw error;
+        unreadable += 1;
+        return;
+      }
 
       const remaining = this.maxEntries - visitedEntries;
       const cached = force ? undefined : previousCache.get(relDir);
@@ -542,6 +556,7 @@ class FileIndex {
         entries = read.entries;
         nameSig = read.nameSig;
         entryCount = read.entryCount;
+        unreadable += read.unreadable;
         visitedEntries += read.seen;
         if (!read.complete) {
           truncated = true;
@@ -606,6 +621,7 @@ class FileIndex {
     this.filePaths = filePaths;
     this.truncated = truncated;
     this.capped = capped;
+    this.unreadable = unreadable;
     this.builtAt = this.now();
     this.dirCache = nextCache;
     this.rootDirSig = {
@@ -671,6 +687,7 @@ class FileIndex {
       truncated: matched.truncated,
       indexed: this.filePaths.length,
       indexTruncated: this.truncated,
+      unreadable: this.unreadable,
     };
   }
 
@@ -683,6 +700,7 @@ class FileIndex {
       root: this.root,
       indexed: this.filePaths.length,
       truncated: this.truncated,
+      unreadable: this.unreadable,
       builtAt: this.builtAt ?? 0,
       scans: this.scans,
       incrementalRefreshes: this.incrementalRefreshes,
@@ -695,6 +713,11 @@ class FileIndex {
 export function createFileIndex(root, options = {}) {
   return new FileIndex(root, options);
 }
+
+/** Whether a folder is there but may not be read. One that has just been deleted is no gap. */
+export const isUnreadable = (error) => error?.code !== "ENOENT" && error?.code !== "ENOTDIR";
+
+export const unreadableNote = (count) => `${count} ${count === 1 ? "folder" : "folders"} could not be read`;
 
 /**
  * One-shot path listing for callers that do not need FileIndex's incremental directory cache.
@@ -729,12 +752,13 @@ export function scanWorkspacePaths(root, options = {}) {
         paths: (result.files ?? []).map(file => file.relPath),
         truncated: Boolean(result.truncated),
         capped: Boolean(result.capped),
+        unreadable: result.unreadableFolders,
       };
     }
   }
   const index = createFileIndex(real, { maxFiles, maxEntries, maxDepth, maxPathChars });
   index.ensureFresh(true);
-  return { paths: index.paths(), truncated: index.truncated, capped: index.capped };
+  return { paths: index.paths(), truncated: index.truncated, capped: index.capped, unreadable: index.unreadable };
 }
 
 const projectIndexes = new Map();
@@ -772,16 +796,12 @@ export function formatFindFilesResult(result) {
   if (result.error) return result.error;
   // A line break in a file name must not look like another result.
   const lines = result.matches.map((match) => match.replace(/[\u0000-\u001f\u007f]/g, "?"));
-  if (!lines.length) {
-    const message = `No workspace source paths matched "${result.query}".`;
-    return result.indexTruncated
-      ? `${message}\n[agent-hub: path index truncated at ${result.indexed} files]`
-      : message;
-  }
   const remaining = result.total - lines.length;
   const notes = [];
-  if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} matches`);
+  if (!lines.length) lines.push(`No workspace source paths matched "${result.query}".`);
+  else if (remaining > 0) notes.push(`showing ${lines.length} of ${result.total} matches`);
   if (result.indexTruncated) notes.push(`path index truncated at ${result.indexed} files`);
+  if (result.unreadable) notes.push(unreadableNote(result.unreadable));
   if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
   return lines.join("\n");
 }

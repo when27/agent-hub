@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Must be raised together with `NATIVE_API_VERSION` in `src/native-files.js`
 /// whenever an export changes incompatibly; the JavaScript loader refuses an
 /// addon with another number.
-pub const NATIVE_API_VERSION: u32 = 3;
+pub const NATIVE_API_VERSION: u32 = 4;
 
 #[napi(catch_unwind)]
 pub fn native_api_version() -> u32 {
@@ -57,6 +57,7 @@ pub struct ScanResult {
     pub files: Vec<ScannedFile>,
     pub truncated: bool,
     pub capped: bool,
+    pub unreadable_folders: u32,
 }
 
 #[napi(object)]

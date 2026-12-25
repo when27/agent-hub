@@ -5,6 +5,7 @@ darwinGui=0
 tempDir=""
 errorFile=""
 lockFile=""
+clearFile=""
 payloadDir=""
 
 cleanup() {
@@ -20,6 +21,8 @@ cleanup() {
     rm -f "$lockFile" 2>/dev/null || true
   fi
   lockFile=""
+  [ -z "$clearFile" ] || rm -f "$clearFile" 2>/dev/null || true
+  clearFile=""
 }
 
 showNotification() {
@@ -248,6 +251,33 @@ if [ -z "$nodeExe" ]; then
     fi
     mkdir -p "$runtimeRoot" || fail "Cannot create the Agent Hub runtime folder. Check folder permissions and run the launcher again."
     wantLock="$runtimeRoot/.install.lock"
+    clearLock="$wantLock.clear"
+    # Whether the lock still says "$1". Older launchers made an empty folder.
+    lockSays() {
+      if [ -d "$wantLock" ]; then
+        [ -z "$1" ]
+      else
+        said=$(cat "$wantLock" 2>/dev/null) && [ "$said" = "$1" ]
+      fi
+    }
+    # Remove the lock of a launcher that is gone, if it still says "$1". Only the holder of $clearLock may do that. Two launchers
+    # could otherwise see the same old lock, and the slower one would remove the new lock of the faster one.
+    clearOldLock() {
+      if (set -C; : > "$clearLock") 2>/dev/null; then
+        clearFile=$clearLock
+        # An empty lock can also be a new one whose owner is about to write its number.
+        if lockSays "$1" && { [ -n "$1" ] || sleep 1; } && lockSays "$1"; then
+          rm -rf "$wantLock" 2>/dev/null || true
+        fi
+        rm -f "$clearLock" 2>/dev/null || true
+        clearFile=""
+      else
+        # One that is over a minute old was left by a launcher that was stopped right here.
+        find "$clearLock" -prune -mmin +1 -exec rm -f {} \; 2>/dev/null || true
+        sleep 1
+      fi
+      lockWait=$((lockWait + 1))
+    }
     lockWait=0
     ownsLock=1
     # With -C the shell itself refuses an existing file, in one step. Do not use mkdir as the lock: in
@@ -259,15 +289,12 @@ if [ -z "$nodeExe" ]; then
       fi
       holderPid=$(cat "$wantLock" 2>/dev/null || true)
       if [ -n "$holderPid" ]; then
-        if ! kill -0 "$holderPid" 2>/dev/null; then
-          # Another launcher may have replaced the old lock with its own in the meantime.
-          if [ "$(cat "$wantLock" 2>/dev/null || true)" = "$holderPid" ]; then
-            rm -f "$wantLock" 2>/dev/null || true
-          fi
+        if ! kill -0 "$holderPid" 2>/dev/null && [ "$lockWait" -lt 300 ]; then
+          clearOldLock "$holderPid"
           continue
         fi
-      elif [ "$lockWait" -ge 5 ]; then
-        rm -rf "$wantLock" 2>/dev/null || true
+      elif [ "$lockWait" -ge 5 ] && [ "$lockWait" -lt 300 ]; then
+        clearOldLock ""
         continue
       fi
       if [ "$lockWait" -ge 300 ]; then

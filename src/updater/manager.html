@@ -426,9 +426,19 @@
   </main>
   <script>
     const $ = (selector) => document.querySelector(selector);
-    const key = location.hash.slice(1) || sessionStorage.getItem("manager");
-    if (key) sessionStorage.setItem("manager", key);
+    const start = location.hash.slice(1);
+    let key = null;
     history.replaceState(null, "", "/");
+    // The address holds the key itself, or a code that gets it once.
+    async function readKey() {
+      key = start || sessionStorage.getItem("manager");
+      if (start.startsWith("open=")) {
+        const response = await fetch("/key", { method: "POST", headers: { Authorization: "Bearer " + start.slice(5) } });
+        if (!response.ok) throw Error("This link was used before. Close this page and open the manager again.");
+        key = (await response.json()).key;
+      }
+      if (key) sessionStorage.setItem("manager", key);
+    }
     let status = null;
     let doctorHint = "agent-hub doctor";
     let progressTimer = null;
@@ -973,6 +983,7 @@
     };
     (async () => {
       try {
+        await readKey();
         applyStatus(await request({ action: "status" }));
         if (status.firstRun) {
           showSetup(true);

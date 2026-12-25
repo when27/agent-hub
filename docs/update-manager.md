@@ -28,7 +28,8 @@ node bin/updater.js doctor
 For a window, run `npm run manager -- gui` or `~/.agent-hub/bin/agent-hub gui`. For a developer checkout command
 available outside the checkout, run `npm link` once and use `agent-hub doctor`, `agent-hub update` and the other
 commands below. The manager uses the same engine for the browser, the executable and the terminal. The browser page
-runs on a random loopback port and expires after 15 idle minutes.
+runs on a random loopback port and expires after 15 idle minutes. Its address holds a code that works once, so opening a copy
+of the address shows no manager. Run the command again for a new page.
 
 Use `--projects "/absolute/path/to/projects"` to set the projects directory, especially for DeepSeek and Antigravity.
 Omit this option to keep existing settings. For a GUI client with its own PATH, pass `--node "/absolute/path/to/node"`.
@@ -45,7 +46,7 @@ The manager can install, update, check and clean up Agent Hub. Here is what each
 | `update` | On an installed copy, downloads, verifies and applies a newer stable release. On a developer checkout, fast-forwards a clean main branch when possible. Both paths reconcile dependencies and run the release's components. |
 | `update --local` | Keeps the current source. Useful for development, forks or after a manual pull. Repairs to dependencies and to enabled models can still need network access. |
 | `cleanup` | Lets you review old files and decide whether to remove them. Use `cleanup --dry-run` for a preview. |
-| `doctor` | Previews the current installation, reports drift and lists restart recommendations. Exit 2 means pending changes or warnings. Exit 1 means a check failed. |
+| `doctor` | Previews the current installation, reports drift and lists restart recommendations. Exit 2 means pending changes or warnings. Exit 1 means a check failed. With `--provider ollama` or `--provider lmstudio` it only prints an [entry for DeepSeek Harness](configuration.md#deepseek-harness-model-discovery) with the models of that program. |
 | `repair` | Recovers an interrupted change, or runs reconciliation from the current source. |
 | `rollback` | Restores the latest saved transaction. Run with `--dry-run` first. |
 | `uninstall` | Removes managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. If you linked the CLI, run `npm unlink -g agent-hub` separately. |
@@ -228,8 +229,8 @@ The manager checks these parts of your setup:
   the moment that is one thing: a large project without a recorded approval counts as not approved. If files have to be
   read again, that happens the next time you open the project. The manager never supplies [large-project consent](project-search.md#large-projects).
 - For local model programs, `doctor` looks for Ollama and LM Studio on this computer (`127.0.0.1`, their usual ports),
-  names the models they offer and says how to save them in DeepSeek Harness, so that `ask_deepseek` can use them. It
-  also checks whether the port of [`agent-hub serve`](openai-endpoint.md) is free.
+  names the models they offer and says how to save them in DeepSeek Harness, so that `ask_deepseek` can use them.
+  `doctor --provider ollama` (or `lmstudio`) prints the entry to paste. It also checks whether the port of [`agent-hub serve`](openai-endpoint.md) is free.
 - Source updates require a clean `main` and an official GitHub origin. A modified tree or another branch stays in
   place. Keep local settings out of tracked files by pointing `AGENT_HUB_CONFIG` at your own config file. An update
   runs newly fetched code from the configured upstream, so use only a trusted checkout.

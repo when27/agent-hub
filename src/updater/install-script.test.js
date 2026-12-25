@@ -614,6 +614,10 @@ test("install.ps1 recovers stale locks and coordinates concurrent runs", async (
   fs.mkdirSync(join(recoveryRuntime, fixture.nodeDirName), { recursive: true });
   fs.writeFileSync(join(recoveryRuntime, fixture.nodeDirName, "node.exe"), "half written");
   fs.writeFileSync(join(recoveryRuntime, ".install.lock"), "999999999\n");
+  // One that was stopped while it removed an old lock leaves this behind.
+  const clearing = join(recoveryRuntime, ".install.lock.clear"), old = new Date(Date.now() - 5 * 60_000);
+  fs.writeFileSync(clearing, "");
+  fs.utimesSync(clearing, old, old);
   // Removing the leftovers must not delete files behind a folder link inside them.
   const linkedFolder = join(fixture.base, "someone else's files");
   fs.mkdirSync(linkedFolder);
@@ -633,9 +637,10 @@ test("install.ps1 recovers stale locks and coordinates concurrent runs", async (
     fixture.nodeSha,
   );
 
-  // 2. Two concurrent install.ps1 runs on a fresh home.
+  // 2. Two concurrent install.ps1 runs over the lock of one that is gone.
   const raceHome = join(fixture.base, "concurrent home");
-  fs.mkdirSync(raceHome, { recursive: true });
+  fs.mkdirSync(join(raceHome, ".agent-hub", "runtime"), { recursive: true });
+  fs.writeFileSync(join(raceHome, ".agent-hub", "runtime", ".install.lock"), "999999999\n");
   const raceEnv = makeEnvironment(fixture.base, raceHome, {
     AGENT_HUB_NODE_ARCHIVE: fixture.nodeZip,
     AGENT_HUB_PAYLOAD_ARCHIVE: fixture.payloadArchive,
@@ -662,6 +667,68 @@ test("install.ps1 recovers stale locks and coordinates concurrent runs", async (
   const raceRuntime = join(raceHome, ".agent-hub", "runtime");
   assert.deepEqual(fs.readdirSync(raceRuntime), [fixture.nodeDirName]);
   assert.equal(fs.existsSync(join(raceRuntime, fixture.nodeDirName, fixture.nodeDirName)), false);
+});
+
+test("install.ps1 never removes the lock of an installer that took over while it looked at an old one", async (t) => {
+  const tools = windowsTools(t);
+  if (!tools) return;
+  const fixture = createFixture(t, tools);
+  const scriptPath = writeInstallScript(
+    fixture,
+    { payloadSha: fixture.payloadSha, nodeFile: fixture.nodeFile, nodeSha: fixture.nodeSha },
+    fixture.base,
+  );
+  await Promise.all([1, 2, 3, 4, 5, 6].map(async (look) => {
+    const home = join(fixture.base, "home " + look);
+    const lock = join(home, ".agent-hub", "runtime", ".install.lock"), taken = join(home, "taken");
+    fs.mkdirSync(join(home, ".agent-hub", "runtime"), { recursive: true });
+    fs.writeFileSync(lock, "999999999\n");
+    // The old lock goes away right after this look at it, and the other installer's lock is there before the next command.
+    // In between, Windows says that the file is from the year 1601. From the fifth look on, this installer holds the .clear file.
+    const wrapper = join(fixture.base, "take over " + look + ".ps1");
+    fs.writeFileSync(wrapper, [
+      "$global:looks = 0",
+      "function Step-Lock([string]$Path, [scriptblock]$Command) {",
+      "  $isLock = $Path -like '*.install.lock'",
+      "  if ($isLock -and $global:looks -eq " + look + " -and -not (Test-Path -LiteralPath " + psQuote(taken) + ")) {",
+      "    [IO.File]::WriteAllText($Path, '" + process.pid + "')",
+      "    [IO.File]::WriteAllText(" + psQuote(taken) + ", '')",
+      "  }",
+      "  & $Command",
+      "  if ($isLock -and ++$global:looks -eq " + look + ") { [IO.File]::Delete($Path) }",
+      "}",
+      "function Get-Item([string]$LiteralPath, [switch]$Force, $ErrorAction) {",
+      "  $given = $PSBoundParameters",
+      "  Step-Lock $LiteralPath { Microsoft.PowerShell.Management\\Get-Item @given }",
+      "}",
+      "function Get-Content([string]$LiteralPath, [int]$TotalCount, $ErrorAction) {",
+      "  $given = $PSBoundParameters",
+      "  Step-Lock $LiteralPath { Microsoft.PowerShell.Management\\Get-Content @given }",
+      "}",
+      "function New-Item([string]$Path, [string]$ItemType, [string]$Value, [switch]$Force, $ErrorAction) {",
+      "  $given = $PSBoundParameters",
+      "  $before = $global:looks",
+      "  try { Step-Lock $Path { Microsoft.PowerShell.Management\\New-Item @given } } finally { $global:looks = $before }",
+      "}",
+      "& " + psQuote(scriptPath) + " install",
+      "exit $LASTEXITCODE",
+      "",
+    ].join("\n"));
+    const env = makeEnvironment(fixture.base, home, {
+      AGENT_HUB_NODE_ARCHIVE: fixture.nodeZip,
+      AGENT_HUB_PAYLOAD_ARCHIVE: fixture.payloadArchive,
+    });
+    const child = spawn(tools.powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wrapper],
+      { cwd: home, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    t.after(() => child.kill());
+    let printed = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (printed += chunk));
+    const ended = new Promise((resolve) => child.on("close", resolve));
+    assert.ok(await waitFor(() => fs.existsSync(taken) && /Waiting for another/.test(printed), 30_000), "look " + look + ": " + printed);
+    assert.equal(fs.readFileSync(lock, "utf8"), String(process.pid), "look " + look);
+    fs.unlinkSync(lock);
+    assert.equal(await ended, 0, printed);
+  }));
 });
 
 test("build-manager.js refuses missing or invalid --out arguments", (t) => {

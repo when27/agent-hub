@@ -44,6 +44,7 @@ process.stdin.on("end", () => {
     readOnly: process.env.AGENT_HUB_READ_ONLY, editToken: process.env.AGENT_HUB_EDIT_TOKEN,
     sharedSkills: process.env.AGENT_HUB_SHARED_SKILLS, depth: process.env.AGENT_HUB_DEPTH,
     workspaceRoot: process.env.AGENT_HUB_WORKSPACE_ROOT, subHelper: process.env.AGENT_HUB_SUB_HELPER,
+    caller: process.env.AGENT_HUB_CALLER, hookSecret: process.env.HUBFAKE_HOOK_SECRET, other: process.env.HUBFAKE_OTHER,
   }));
   if (input.includes("DSH-FINAL")) {
     console.log(JSON.stringify({
@@ -99,6 +100,24 @@ test("edit calls get edit flags and an edit token; read-only calls get neither",
   assert.deepEqual(read.argv, ["--ro", "--json"]);
   assert.equal(read.readOnly, "1");
   assert.ok(!read.editToken);
+});
+
+test("a helper calls the hub under its own name and does not see the secret of a web hook", async t => {
+  const settings = join(root, "state", "local", "triggers.json");
+  const saved = { caller: process.env.AGENT_HUB_CALLER };
+  t.after(() => {
+    rmSync(settings, { force: true });
+    delete process.env.HUBFAKE_HOOK_SECRET;
+    delete process.env.HUBFAKE_OTHER;
+    if (saved.caller === undefined) delete process.env.AGENT_HUB_CALLER;
+    else process.env.AGENT_HUB_CALLER = saved.caller;
+  });
+  Object.assign(process.env, { AGENT_HUB_CALLER: "claude", HUBFAKE_HOOK_SECRET: "from the hook", HUBFAKE_OTHER: "kept" });
+  assert.equal(JSON.parse(await ask("hello", { readOnly: true })).hookSecret, "from the hook", "nothing names it yet");
+  mkdirSync(join(root, "state", "local"), { recursive: true });
+  writeFileSync(settings, JSON.stringify({ version: 1, triggers: { issues: { when: { webhook: { secretEnv: "HUBFAKE_HOOK_SECRET" } } } } }));
+  const seen = JSON.parse(await ask("hello", { readOnly: true }));
+  assert.deepEqual([seen.caller, seen.hookSecret, seen.other], ["fake", undefined, "kept"]);
 });
 
 test("helper environment scopes find_files to the assigned workspace and keeps isolation flags", async t => {

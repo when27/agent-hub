@@ -327,115 +327,12 @@ fn skip_single_quoted(text: &[u16], index: usize) -> usize {
     text.len()
 }
 
-#[derive(Clone, Copy)]
+/// What the current place is in. `SubExpression` is a `$( )` inside a string.
+#[derive(Clone, Copy, PartialEq)]
 enum MaskFrame {
     DoubleString,
+    HereString,
     SubExpression { paren_depth: usize },
-}
-
-fn skip_double_quoted(text: &[u16], index: usize) -> usize {
-    let mut stack = vec![MaskFrame::DoubleString];
-    let mut cursor = index + 1;
-    loop {
-        let Some(frame) = stack.last().copied() else {
-            return cursor;
-        };
-        match frame {
-            MaskFrame::DoubleString => {
-                if cursor >= text.len() {
-                    stack.pop();
-                    continue;
-                }
-                let ch = text[cursor];
-                if ch == b'`' as u16 {
-                    cursor += if cursor + 1 < text.len() { 2 } else { 1 };
-                    continue;
-                }
-                if ch == b'"' as u16 {
-                    if unit_at(text, cursor + 1) == Some(b'"' as u16) {
-                        cursor += 2;
-                        continue;
-                    }
-                    cursor += 1;
-                    stack.pop();
-                    continue;
-                }
-                if ch == b'$' as u16 && unit_at(text, cursor + 1) == Some(b'(' as u16) {
-                    cursor += 2;
-                    stack.push(MaskFrame::SubExpression { paren_depth: 1 });
-                    continue;
-                }
-                cursor += 1;
-            }
-            MaskFrame::SubExpression { .. } => {
-                if cursor >= text.len() {
-                    stack.pop();
-                    continue;
-                }
-                let ch = text[cursor];
-                if ch == b'\'' as u16 {
-                    cursor = skip_single_quoted(text, cursor);
-                    continue;
-                }
-                if ch == b'"' as u16 {
-                    cursor += 1;
-                    stack.push(MaskFrame::DoubleString);
-                    continue;
-                }
-                if ch == b'`' as u16 {
-                    cursor += if cursor + 1 < text.len() { 2 } else { 1 };
-                    continue;
-                }
-                if ch == b'#' as u16 && is_comment_start(text, cursor) {
-                    cursor += 1;
-                    while cursor < text.len()
-                        && text[cursor] != b'\n' as u16
-                        && text[cursor] != b'\r' as u16
-                    {
-                        cursor += 1;
-                    }
-                    continue;
-                }
-                if ch == b'<' as u16 && unit_at(text, cursor + 1) == Some(b'#' as u16) {
-                    cursor = match find_hash_close(text, cursor + 2) {
-                        Some(close) => close + 2,
-                        None => text.len(),
-                    };
-                    continue;
-                }
-                if ch == b'@' as u16 && is_here_string_start(text, cursor) {
-                    cursor = skip_here_string(text, cursor);
-                    continue;
-                }
-                if ch == b'$' as u16 && unit_at(text, cursor + 1) == Some(b'{' as u16) {
-                    cursor = skip_braced_variable(text, cursor);
-                    continue;
-                }
-                if ch == b'(' as u16 {
-                    if let Some(MaskFrame::SubExpression { paren_depth }) = stack.last_mut() {
-                        *paren_depth += 1;
-                    }
-                    cursor += 1;
-                    continue;
-                }
-                if ch == b')' as u16 {
-                    cursor += 1;
-                    let closed =
-                        if let Some(MaskFrame::SubExpression { paren_depth }) = stack.last_mut() {
-                            *paren_depth -= 1;
-                            *paren_depth == 0
-                        } else {
-                            false
-                        };
-                    if closed {
-                        stack.pop();
-                    }
-                    continue;
-                }
-                cursor += 1;
-            }
-        }
-    }
 }
 
 fn find_hash_close(text: &[u16], from: usize) -> Option<usize> {
@@ -463,93 +360,120 @@ fn skip_braced_variable(text: &[u16], index: usize) -> usize {
     text.len()
 }
 
-fn skip_here_string(text: &[u16], index: usize) -> usize {
-    let quote = text[index + 1];
+fn skip_single_quoted_here_string(text: &[u16], index: usize) -> usize {
     let mut cursor = index + 2;
-    while cursor < text.len() {
-        if cursor > 0
-            && text[cursor - 1] == b'\n' as u16
-            && text[cursor] == quote
-            && unit_at(text, cursor + 1) == Some(b'@' as u16)
+    while cursor + 2 < text.len() {
+        if text[cursor] == b'\n' as u16
+            && text[cursor + 1] == b'\'' as u16
+            && text[cursor + 2] == b'@' as u16
         {
-            return cursor + 2;
+            return cursor + 3;
         }
         cursor += 1;
     }
     text.len()
 }
 
+fn is_line_end(text: &[u16], index: usize) -> bool {
+    matches!(unit_at(text, index), Some(unit) if unit == b'\n' as u16 || unit == b'\r' as u16)
+}
+
+/// Blanks everything but line ends, and returns `end`.
+fn blank(chars: &mut [u16], start: usize, end: usize) -> usize {
+    let last = end.min(chars.len());
+    for slot in &mut chars[start..last] {
+        if *slot != b'\n' as u16 && *slot != b'\r' as u16 {
+            *slot = b' ' as u16;
+        }
+    }
+    end
+}
+
+/// The text with comments and strings blanked out. Code in `$( )` inside a string stays, because it runs.
 fn mask_powershell(text: &[u16]) -> Vec<u16> {
     let length = text.len();
     let mut chars = text.to_vec();
-    let blank = |chars: &mut [u16], start: usize, end: usize| {
-        let last = end.min(chars.len());
-        for slot in chars.iter_mut().take(last).skip(start) {
-            if *slot != b'\n' as u16 && *slot != b'\r' as u16 {
-                *slot = b' ' as u16;
-            }
-        }
-    };
+    let mut open: Vec<MaskFrame> = Vec::new();
+    let mut outer_start = 0usize;
     let mut cursor = 0usize;
     while cursor < length {
         let ch = text[cursor];
+        let next = unit_at(text, cursor + 1);
+        let inside = open.last().copied();
+        if let Some(frame @ (MaskFrame::DoubleString | MaskFrame::HereString)) = inside {
+            let is_here = frame == MaskFrame::HereString;
+            let closes = ch == b'"' as u16
+                && if is_here {
+                    next == Some(b'@' as u16) && text[cursor - 1] == b'\n' as u16
+                } else {
+                    next != Some(b'"' as u16)
+                };
+            if closes {
+                cursor = blank(&mut chars, cursor, cursor + if is_here { 2 } else { 1 });
+                open.pop();
+            } else if ch == b'$' as u16 && next == Some(b'(' as u16) {
+                cursor += 2;
+                open.push(MaskFrame::SubExpression { paren_depth: 1 });
+            } else {
+                let is_pair = (ch == b'`' as u16 && !is_line_end(text, cursor + 1))
+                    || (ch == b'"' as u16 && !is_here);
+                cursor = blank(&mut chars, cursor, cursor + if is_pair { 2 } else { 1 });
+            }
+            continue;
+        }
+        let is_here_string = ch == b'@' as u16 && is_here_string_start(text, cursor);
         if ch == b'#' as u16 && is_comment_start(text, cursor) {
             let mut end = cursor + 1;
-            while end < length && text[end] != b'\n' as u16 && text[end] != b'\r' as u16 {
+            while end < length && !is_line_end(text, end) {
                 end += 1;
             }
-            blank(&mut chars, cursor, end);
-            cursor = end;
-            continue;
-        }
-        if ch == b'<' as u16 && unit_at(text, cursor + 1) == Some(b'#' as u16) {
-            let end = match find_hash_close(text, cursor + 2) {
-                Some(close) => close + 2,
-                None => length,
-            };
-            blank(&mut chars, cursor, end);
-            cursor = end;
-            continue;
-        }
-        if ch == b'@' as u16 && is_here_string_start(text, cursor) {
-            let end = skip_here_string(text, cursor);
-            blank(&mut chars, cursor, end);
-            cursor = end;
-            continue;
-        }
-        if ch == b'\'' as u16 {
+            cursor = blank(&mut chars, cursor, end);
+        } else if ch == b'<' as u16 && next == Some(b'#' as u16) {
+            let end = find_hash_close(text, cursor + 2).map_or(length, |close| close + 2);
+            cursor = blank(&mut chars, cursor, end);
+        } else if is_here_string && next == Some(b'\'' as u16) {
+            let end = skip_single_quoted_here_string(text, cursor);
+            cursor = blank(&mut chars, cursor, end);
+        } else if ch == b'\'' as u16 {
             let end = skip_single_quoted(text, cursor);
-            blank(&mut chars, cursor, end);
-            cursor = end;
-            continue;
-        }
-        if ch == b'"' as u16 {
-            let end = skip_double_quoted(text, cursor);
-            blank(&mut chars, cursor, end);
-            cursor = end;
-            continue;
-        }
-        if ch == b'`' as u16 {
-            chars[cursor] = b' ' as u16;
-            if cursor + 1 < length
-                && text[cursor + 1] != b'\n' as u16
-                && text[cursor + 1] != b'\r' as u16
-            {
-                chars[cursor + 1] = b' ' as u16;
-                cursor += 2;
-            } else {
-                cursor += 1;
+            cursor = blank(&mut chars, cursor, end);
+        } else if is_here_string || ch == b'"' as u16 {
+            if open.is_empty() {
+                outer_start = cursor;
             }
-            continue;
+            open.push(if is_here_string {
+                MaskFrame::HereString
+            } else {
+                MaskFrame::DoubleString
+            });
+            cursor = blank(
+                &mut chars,
+                cursor,
+                cursor + if is_here_string { 2 } else { 1 },
+            );
+        } else if ch == b'`' as u16 {
+            let end = cursor + if is_line_end(text, cursor + 1) { 1 } else { 2 };
+            cursor = blank(&mut chars, cursor, end);
+        } else if ch == b'$' as u16 && next == Some(b'{' as u16) {
+            let end = skip_braced_variable(text, cursor).max(cursor + 1);
+            cursor = blank(&mut chars, cursor, end);
+        } else {
+            if let Some(MaskFrame::SubExpression { paren_depth }) = open.last_mut() {
+                if ch == b'(' as u16 {
+                    *paren_depth += 1;
+                } else if ch == b')' as u16 {
+                    *paren_depth -= 1;
+                    if *paren_depth == 0 {
+                        open.pop();
+                    }
+                }
+            }
+            cursor += 1;
         }
-        if ch == b'$' as u16 && unit_at(text, cursor + 1) == Some(b'{' as u16) {
-            let end = skip_braced_variable(text, cursor);
-            let next = if end > cursor { end } else { cursor + 1 };
-            blank(&mut chars, cursor, next);
-            cursor = next;
-            continue;
-        }
-        cursor += 1;
+    }
+    // Without its end, nothing after the first quote can be told apart from text.
+    if !open.is_empty() {
+        blank(&mut chars, outer_start, length);
     }
     chars
 }
@@ -1831,6 +1755,48 @@ mod tests {
     }
 
     #[test]
+    fn calls_in_subexpressions_of_strings_are_found_and_the_text_around_them_is_not() {
+        let text = [
+            "function Get-Name { }",
+            "function Show-All {",
+            "    Write-Host \"Hi $(Get-Name x) and $((Get-Date).Year), Get-Hidden\"",
+            "    $deep = \"a $(if ($x) { \"b $(Get-Inner \"}\") c\" } else { 'Get-Quoted' }) } d\"",
+            "    $text = @\"",
+            "} Get-Hidden \"quoted\" $(Get-Here",
+            ") `$(Get-Escaped) }",
+            "\"@",
+            "    $plain = \"`$(Get-Escaped) \"\"$(Get-Doubled)\"\" \"",
+            "    $raw = '$(Get-Single)'",
+            "}",
+            "Get-Name",
+        ]
+        .join("\n");
+        let result = extract_powershell(&text, &default_limits());
+        let calls: Vec<_> = result
+            .relations
+            .iter()
+            .map(|relation| (relation.line, relation.column, relation.target.as_str()))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (3, 5, "Write-Host"),
+                (3, 22, "Get-Name"),
+                (3, 41, "Get-Date"),
+                (4, 33, "Get-Inner"),
+                (6, 25, "Get-Here"),
+                (9, 35, "Get-Doubled"),
+                (12, 1, "Get-Name"),
+            ]
+        );
+        let cut = extract_powershell(
+            "Get-First\n$a = \"x $(Get-Second) \nGet-Third",
+            &default_limits(),
+        );
+        assert_eq!(cut.relations.len(), 1);
+    }
+
+    #[test]
     fn non_calls_in_hashtables_method_headers_and_enum_bodies_are_skipped() {
         let text = [
             "function Reset { }",
@@ -2027,7 +1993,11 @@ mod tests {
         }
         let units: Vec<u16> = nested_string.encode_utf16().collect();
         let masked = mask_powershell(&units);
-        assert!(masked.iter().all(|&unit| unit == b' ' as u16));
+        // Only the marks of the subexpressions are left.
+        assert_eq!(
+            String::from_utf16(&masked).unwrap().replace(' ', ""),
+            "$(".repeat(500) + &")".repeat(500)
+        );
         let string_result = extract_powershell(&nested_string, &default_limits());
         assert!(string_result.symbols.is_empty());
         assert!(string_result.root_blocks.is_empty());

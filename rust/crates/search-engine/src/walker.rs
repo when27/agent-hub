@@ -36,6 +36,7 @@ struct Walker<'a> {
     path_chars: u64,
     truncated: bool,
     capped: bool,
+    unreadable_folders: u32,
     stop: bool,
 }
 
@@ -71,6 +72,7 @@ pub fn scan_workspace(options: &ScanOptions) -> Result<ScanResult, String> {
         path_chars: 0,
         truncated: false,
         capped: false,
+        unreadable_folders: 0,
         stop: false,
     };
     walker.visit(&root, "", 0, &mut inherited)?;
@@ -84,10 +86,18 @@ pub fn scan_workspace(options: &ScanOptions) -> Result<ScanResult, String> {
         files,
         truncated: walker.truncated,
         capped: walker.capped,
+        unreadable_folders: walker.unreadable_folders,
     })
 }
 
 impl Walker<'_> {
+    /// A folder that is there but may not be read. One that has just been deleted is no gap.
+    fn count_unreadable(&mut self, error: &std::io::Error) {
+        if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+            self.unreadable_folders += 1;
+        }
+    }
+
     fn visit(
         &mut self,
         dir_full: &Path,
@@ -108,8 +118,10 @@ impl Walker<'_> {
             }
         }
 
-        let pushed = match read_gitignore(dir_full, rel_dir)? {
-            Some(content) => {
+        let ignore_file = dir_full.join(".gitignore");
+        let pushed = match fs::symlink_metadata(&ignore_file) {
+            Ok(stat) => {
+                let content = read_gitignore(&ignore_file, &stat, rel_dir)?;
                 rules.push(IgnoreRule {
                     base: rel_dir.to_string(),
                     prefix: String::new(),
@@ -117,7 +129,13 @@ impl Walker<'_> {
                 });
                 true
             }
-            None => false,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(_) if is_root => return Err("cannot inspect .gitignore in ..".to_string()),
+            // The rules are unknown, but nothing else in this folder can be read either.
+            Err(_) => {
+                self.unreadable_folders += 1;
+                return Ok(());
+            }
         };
         let result = self.visit_entries(dir_full, rel_dir, depth, is_root, rules);
         if pushed {
@@ -136,10 +154,11 @@ impl Walker<'_> {
     ) -> Result<(), String> {
         let read_dir = match fs::read_dir(dir_full) {
             Ok(read_dir) => read_dir,
-            Err(_) => {
+            Err(error) => {
                 if is_root {
                     return Err("workspace folder is not readable.".to_string());
                 }
+                self.count_unreadable(&error);
                 return Ok(());
             }
         };
@@ -163,6 +182,7 @@ impl Walker<'_> {
                         return Err("workspace folder is not readable.".to_string());
                     }
                     self.visited_entries = self.visited_entries.saturating_add(read_count);
+                    self.unreadable_folders += 1;
                     return Ok(());
                 }
             };
@@ -210,8 +230,13 @@ impl Walker<'_> {
                 if is_blocked_dir_name(&name) || is_ignored(&rel_path, true, rules) {
                     continue;
                 }
-                if !resolves_in_place(&self.root, &entry_full) {
-                    continue;
+                match resolves_in_place(&self.root, &entry_full) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        self.count_unreadable(&error);
+                        continue;
+                    }
                 }
                 if depth >= self.max_depth {
                     self.truncated = true;
@@ -344,20 +369,14 @@ fn is_ignored(rel_path: &str, is_dir: bool, rules: &[IgnoreRule]) -> bool {
     ignored
 }
 
-fn read_gitignore(dir_full: &Path, rel_dir: &str) -> Result<Option<String>, String> {
+fn read_gitignore(file: &Path, stat: &fs::Metadata, rel_dir: &str) -> Result<String, String> {
     let label = if rel_dir.is_empty() { "." } else { rel_dir };
-    let file = dir_full.join(".gitignore");
-    let stat = match fs::symlink_metadata(&file) {
-        Ok(stat) => stat,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(format!("cannot inspect .gitignore in {label}.")),
-    };
     if stat.file_type().is_symlink() || !stat.is_file() {
         return Err(format!("refusing non-regular .gitignore in {label}."));
     }
     let real =
-        fs::canonicalize(&file).map_err(|_| format!("cannot inspect .gitignore in {label}."))?;
-    if normalize_for_compare(&real) != normalize_for_compare(&file) {
+        fs::canonicalize(file).map_err(|_| format!("cannot inspect .gitignore in {label}."))?;
+    if normalize_for_compare(&real) != normalize_for_compare(file) {
         return Err(format!("refusing non-regular .gitignore in {label}."));
     }
     if stat.len() > MAX_GITIGNORE_BYTES as u64 {
@@ -366,7 +385,7 @@ fn read_gitignore(dir_full: &Path, rel_dir: &str) -> Result<Option<String>, Stri
         ));
     }
     let file_handle =
-        open_file_nofollow(&file).map_err(|_| format!("cannot read .gitignore in {label}."))?;
+        open_file_nofollow(file).map_err(|_| format!("cannot read .gitignore in {label}."))?;
     let opened_stat = file_handle
         .metadata()
         .map_err(|_| format!("cannot read .gitignore in {label}."))?;
@@ -402,7 +421,7 @@ fn read_gitignore(dir_full: &Path, rel_dir: &str) -> Result<Option<String>, Stri
             ".gitignore in {label} exceeds {MAX_GITIGNORE_BYTES} bytes."
         ));
     }
-    Ok(Some(content))
+    Ok(content)
 }
 
 /// Validate and canonicalize a workspace root, rejecting symlinks and aliases.
@@ -421,11 +440,10 @@ pub(crate) fn resolve_workspace_root(raw: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-pub(crate) fn resolves_in_place(root_real: &Path, entry_path: &Path) -> bool {
-    fs::canonicalize(entry_path).is_ok_and(|real| {
-        is_within_root(root_real, &real)
-            && normalize_for_compare(&real) == normalize_for_compare(entry_path)
-    })
+fn resolves_in_place(root_real: &Path, entry_path: &Path) -> std::io::Result<bool> {
+    let real = fs::canonicalize(entry_path)?;
+    Ok(is_within_root(root_real, &real)
+        && normalize_for_compare(&real) == normalize_for_compare(entry_path))
 }
 
 pub(crate) fn is_within_root(root: &Path, candidate: &Path) -> bool {
@@ -712,6 +730,32 @@ mod tests {
         })
         .expect_err("missing root must fail");
         assert_eq!(err, WORKSPACE_UNAVAILABLE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_that_may_not_be_read_are_left_out_and_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("walker-locked");
+        dir.write("open.js", "open\n");
+        dir.write("shut/a.js", "a\n");
+        dir.write("listed/b.js", "b\n");
+        let set_mode = |name: &str, mode: u32| {
+            fs::set_permissions(dir.path().join(name), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode("shut", 0o000);
+        set_mode("listed", 0o400);
+        let may_read_all = fs::read_dir(dir.path().join("shut")).is_ok();
+        let result = scan(dir.path(), |_| {});
+        set_mode("shut", 0o700);
+        set_mode("listed", 0o700);
+        if may_read_all {
+            return; // root
+        }
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].rel_path, "open.js");
+        assert_eq!(result.unreadable_folders, 2);
+        assert!(!result.truncated);
     }
 
     #[test]

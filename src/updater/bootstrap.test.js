@@ -62,11 +62,11 @@ function bootstrapEnvironment(home, env = {}) {
   return childEnv;
 }
 
-function startBootstrap(base, home, payload) {
+function startBootstrap(base, home, payload, nodeArguments = []) {
   const payloadFile = writePayload(base, payload);
   const errFile = join(base, "err-" + runCounter + ".txt");
   const errFd = fs.openSync(errFile, "w");
-  const child = spawn(process.execPath, [bootstrapScript, "--payload", payloadFile], {
+  const child = spawn(process.execPath, [...nodeArguments, bootstrapScript, "--payload", payloadFile], {
     cwd: home,
     env: bootstrapEnvironment(home),
     stdio: ["ignore", "ignore", errFd],
@@ -618,8 +618,66 @@ test("an active installer lock is refused and a stale lock is recovered", (t) =>
   assert.equal(fs.existsSync(lock), false);
 });
 
-test("launchers started together wait for each other and all succeed", async (t) => {
+test("a launcher leaves an old lock to another one that is removing it, unless that one was stopped", async (t) => {
   const { base, home } = baseFixture(t);
+  const lock = join(home, ".agent-hub", "install.lock"), clearing = lock + ".clear";
+  fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+  fs.writeFileSync(lock, JSON.stringify({ pid: -1 }));
+  fs.writeFileSync(clearing, "");
+  const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
+  const waiting = startBootstrap(base, home, payload);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.deepEqual([fs.existsSync(lock), fs.existsSync(clearing)], [true, true]);
+  const old = new Date(Date.now() - 2 * 60 * 1000);
+  fs.utimesSync(clearing, old, old);
+  assert.equal((await waiting).status, 0);
+  assert.deepEqual([fs.existsSync(lock), fs.existsSync(clearing)], [false, false]);
+});
+
+test("a launcher never removes the lock of one that took over while it looked at yesterday's lock", async (t) => {
+  const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
+  await Promise.all([1, 2, 3, 4, 5, 6].map(async (look) => {
+    const { base, home } = baseFixture(t);
+    const lock = join(home, ".agent-hub", "install.lock"), mine = JSON.stringify({ pid: process.pid });
+    fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: -1 }));
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    fs.utimesSync(lock, yesterday, yesterday);
+    // The other launcher takes over right after one of this launcher's looks at the lock. From the fifth on, it holds the .clear file.
+    const preload = join(base, "take-over.mjs");
+    fs.writeFileSync(preload, `import fs from "node:fs";
+      let looks = 0;
+      for (const name of ["lstatSync", "readFileSync"]) {
+        const original = fs[name];
+        fs[name] = (path, ...rest) => {
+          const result = original(path, ...rest);
+          if (path === ${JSON.stringify(lock)} && ++looks === ${look}) {
+            fs.unlinkSync(path);
+            fs.writeFileSync(path, ${JSON.stringify(mine)});
+            fs.writeFileSync(${JSON.stringify(join(base, "taken"))}, "");
+          }
+          return result;
+        };
+      }`);
+    let isDone = false;
+    const running = startBootstrap(base, home, payload, ["--import", pathToFileURL(preload).href]).finally(() => { isDone = true; });
+    const deadline = Date.now() + 20_000;
+    while (!fs.existsSync(join(base, "taken")) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(fs.existsSync(lock) && fs.readFileSync(lock, "utf8"), mine, "after look " + look);
+    assert.equal(isDone, false, "it waits for the other one");
+    fs.unlinkSync(lock);
+    assert.equal((await running).status, 0);
+  }));
+});
+
+for (const start of ["", " over an old lock"])
+test("launchers started together" + start + " wait for each other and all succeed", async (t) => {
+  const { base, home } = baseFixture(t);
+  if (start) {
+    fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+    fs.writeFileSync(join(home, ".agent-hub", "install.lock"), JSON.stringify({ pid: -1 }));
+  }
   const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
   const results = await Promise.all(
     Array.from({ length: 4 }, () => startBootstrap(base, home, payload)),

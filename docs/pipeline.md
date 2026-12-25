@@ -314,8 +314,8 @@ or an object with `agent` and optionally `model`, `effort`, `alibaba`, `provider
   between preview and save. In that case nothing is written; retry. Passing neither flag or both flags exits 2.
 - When it is applied, only `preset` and the 12 role override keys are written, in one atomic settings update.
   Unrelated preferences in `local/harness-hub.json` are left untouched. A document with no changes still reports
-  success without rewriting. The check for changed settings is made right before saving, but it
-  doesn't lock them. If another program saves in that short moment, its change can be lost.
+  success without rewriting. No other program can save between the check for changed settings and the saving, so
+  nobody's change is lost.
 - What is rejected: documents over 64 KiB (`MAX_PORTABLE_PRESET_BYTES`), any version other than 1, unknown top-level
   keys, unknown roles, unknown override keys, `label` (labels stay local and must be set again after an import), wrong
   shapes or types, and model or text values that look like scripts, URLs, environment references or paths.
@@ -404,9 +404,12 @@ temporary/run_01/
 
 Agent Hub's own `.gitignore` includes `temporary/`. Add `temporary/` to `.gitignore` in any external target project as
 well, so run artifacts stay local and out of Git. `src/safe-git.js` also excludes `temporary/` and sensitive files
-when it captures `combined.diff`. While a Blind Billboard is locked (`< 4/4`), notes stay sealed in the hub's isolated
-vault directory outside the project workspace. They are copied into `temporary/<runId>/billboard/note_*.md` only once
-all four slots lock.
+when it captures `combined.diff`.
+
+While a Blind Billboard is locked (`< 4/4`), its notes wait in a vault outside your project: `run/pipeline-vault` in the hub's
+folder, or `.agent-hub/pipeline-vault` in your home folder when the hub's folder lies in the project. They are copied into
+`temporary/<runId>/billboard/note_*.md` only once all four slots lock. A vault that nobody has written to for 30 days is
+removed when the next one is made.
 
 ## Guardrails
 

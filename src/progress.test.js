@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { agentStatus, describeEvent, maskKeys, noteEvent, panelStatus, redact, startProgress, toolPhrase } from "./progress.js";
+import { createRandom, forRounds } from "../dev/generated-input.js";
+import { agentStatus, createKeyMasker, describeEvent, maskKeys, noteEvent, panelStatus, redact, startProgress, toolPhrase } from "./progress.js";
 import { lineSplitter } from "./workers.js";
 
 // Event shapes trimmed from real runs of each CLI (December 2026 versions).
@@ -74,6 +75,57 @@ test("maskKeys leaves prose alone but still masks tokens and URL logins", () => 
   assert.equal(maskKeys("sk-abcdefghijklmnop ghp_abcdefghijklmnopqrstuv AIzaSyABCDEFGHIJKLMNOPQRSTUV"),
     "*** *** ***");
   assert.equal(maskKeys("https://user:pw@example.com/a"), "https://example.com/a");
+});
+
+const inPieces = (pieces) => {
+  const masker = createKeyMasker();
+  return [...pieces.map((piece) => masker.add(piece)), masker.end()];
+};
+
+test("a key split over two pieces is masked, wherever it is split", () => {
+  const keys = ["sk-abcdefghijklmnop", "ghp_abcdefghijklmnopqrstuv", "github_pat_abcdefghijklmnop", "AIzaSyABCDEFGHIJKLMNOPQRSTUV", "xoxb-123456789012-abc"];
+  for (const key of keys) {
+    const text = `use ${key} here`;
+    for (let at = 0; at <= text.length; at += 1) {
+      assert.equal(inPieces([text.slice(0, at), text.slice(at)]).join(""), "use *** here", `${key} split at ${at}`);
+    }
+  }
+  const login = "see https://user:pw@example.com/x now";
+  for (let at = 0; at <= login.length; at += 1) {
+    assert.equal(inPieces([login.slice(0, at), login.slice(at)]).join(""), "see https://example.com/x now", `split at ${at}`);
+  }
+});
+
+test("ordinary text is shown at once, and only a possible beginning of a key waits", () => {
+  assert.deepEqual(inPieces(["Hello wor", "ld, this is a ", "task-", "force."]), ["Hello wor", "ld, this is a ", "task-", "force.", ""]);
+  assert.deepEqual(inPieces(["a sk", "ill"]), ["a ", "", "skill"]);
+  assert.deepEqual(inPieces(["wait", " for it"]), ["wait", " for it", ""]);
+});
+
+test("a key that never ends stays masked and does not pile up", () => {
+  const masker = createKeyMasker();
+  const shown = [masker.add("key sk-"), ...Array.from({ length: 5000 }, () => masker.add("a1B2c3D4e5"))];
+  assert.equal(shown.join(""), "key ");
+  assert.equal(masker.end(), "***");
+  assert.equal(masker.end(), "");
+});
+
+test("text in pieces is masked like the whole text", async () => {
+  const parts = ["sk-", "ghp_", "gh", "s", "AI", "za", "AIza", "xoxb-", "https://", "http:/", "/", "@", ":", " ", "\n", "-", "_", "é",
+    "user", "abcdefghijkl", "0123456789AB", ".", "h", "task-", "https", "github_", "pat_"];
+  let masked = 0;
+  await forRounds(3000, (random) => {
+    const pieces = Array.from({ length: 1 + random.int(14) }, () => random.pick(parts));
+    const whole = pieces.join("");
+    const expected = maskKeys(whole);
+    if (expected !== whole) masked += 1;
+    assert.equal(inPieces(pieces).join(""), expected, JSON.stringify(pieces));
+    const letters = createRandom(random.int(1e9));
+    const others = [];
+    for (let at = 0; at < whole.length;) { const next = at + 1 + letters.int(6); others.push(whole.slice(at, next)); at = next; }
+    assert.equal(inPieces(others).join(""), expected, JSON.stringify(others));
+  });
+  if (!process.env.FUZZ_ROUNDS) assert.ok(masked > 300, `${masked} texts had something to mask`);
 });
 
 test("toolPhrase covers new helper tool names and multi-file edits", () => {

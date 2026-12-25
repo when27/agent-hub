@@ -160,6 +160,34 @@ test("a call sends one reset snapshot, then deltas, and the end record at once",
   await flushLiveFeed(200);
 });
 
+test("text that ends inside a key held back by the masker is sent masked when the call ends", async (t) => {
+  const stateDir = stateFolder(t);
+  const hubWindow = await fakeWindow(t);
+  writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
+  const key = "s" + "k-" + "a".repeat(40);
+  const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5 }));
+  live.event("deepseek", { type: "text", text: "before " + key.slice(0, 20) });
+  live.end({ status: "done", answer: "ok" });
+  await waitUntil(() => hubWindow.requests.some((entry) => entry.body?.calls?.[0]?.end), "the end request");
+  const calls = hubWindow.requests.flatMap((entry) => entry.body?.calls ?? []);
+  let text = "";
+  for (const call of calls) {
+    if (call.reset) text = "";
+    for (const item of call.items ?? []) {
+      if (item.kind !== "text") continue;
+      if (item.append) text += item.text;
+      else text = item.text;
+    }
+  }
+  assert.equal(text, "before ***");
+  const raw = hubWindow.requests.map((entry) => JSON.stringify(entry.body)).join("\n");
+  assert.equal(raw.includes(key), false, "the key is not sent");
+  assert.equal(raw.includes(key.slice(0, 12)), false, "no start of the key is sent");
+  assert.equal(raw.includes(key.slice(2)), false, "no long piece of the key is sent");
+  assert.equal(raw.includes("a".repeat(12)), false, "no run of key characters is sent");
+  await flushLiveFeed(200);
+});
+
 test("the program of a call reaches the window with the first snapshot or as a small change later", async (t) => {
   const stateDir = stateFolder(t);
   const hubWindow = await fakeWindow(t);

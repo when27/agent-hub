@@ -689,11 +689,32 @@ static class AgentHub {
         }
     }
 
+    // Seconds since the file was written, or -1 when it has just gone: Windows then gives it a date in the year 1601.
+    static double FileAgeSeconds(string path) {
+        DateTime written = File.GetLastWriteTimeUtc(path);
+        return written.Year < 1980 ? -1 : (DateTime.UtcNow - written).TotalSeconds;
+    }
+
+    // Whether a launcher that is gone left this lock.
+    static bool IsOldLock(string lockPath) {
+        try {
+            string owner = File.ReadAllText(lockPath);
+            double age = FileAgeSeconds(lockPath);
+            int pid;
+            bool isGone = Int32.TryParse(owner.Trim(), out pid) && pid > 0 ? !IsProcessAlive(pid) : age >= 5;
+            // The owner can finish during these checks, and the next launcher's lock is here then. That one is not old.
+            return (isGone || age > 900) && File.ReadAllText(lockPath) == owner;
+        } catch {
+            return false;
+        }
+    }
+
     static bool AcquireRuntimeLock(string lockPath, string nodeExe, string complete, string sha256,
         Func<bool> isCancelled) {
         string selfPid = Process.GetCurrentProcess().Id.ToString();
         byte[] selfBytes = Encoding.ASCII.GetBytes(selfPid + "\n");
         int waited = 0;
+        int refused = 0;
         while (true) {
             CheckCancel(isCancelled);
             if (IsRuntimeComplete(nodeExe, complete, sha256)) return false;
@@ -707,40 +728,46 @@ static class AgentHub {
                     stream.Flush();
                 }
                 return true;
-            } catch (IOException) {
+            } catch (Exception error) {
+                bool isDenied = error is UnauthorizedAccessException; // also while Windows still removes the file
+                if (!isDenied && !(error is IOException)) throw;
                 if (!File.Exists(lockPath)) {
-                    if (waited > 0) throw;
-                    waited++;
+                    // Its owner may have removed it just now. After a second, it is the folder that refuses the file.
+                    if (refused >= 10) throw;
+                    refused++;
                     Thread.Sleep(100);
                     continue;
                 }
+                if (isDenied) throw;
             }
-            bool stale = false;
-            try {
-                double ageSeconds = (DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath)).TotalSeconds;
-                string holderText = "";
-                try {
-                    holderText = File.ReadAllText(lockPath).Trim();
-                } catch {}
-                if (ageSeconds > 900) {
-                    stale = true;
-                } else {
-                    int holderPid;
-                    if (Int32.TryParse(holderText, out holderPid) && holderPid > 0) {
-                        if (!IsProcessAlive(holderPid)) stale = true;
-                    } else if (ageSeconds >= 5) {
-                        stale = true;
-                    }
-                }
-            } catch {}
-            if (stale) {
-                try { File.Delete(lockPath); } catch {}
+            refused = 0;
+            if (waited < 600 && IsOldLock(lockPath)) {
+                waited++;
+                ClearOldLock(lockPath);
                 continue;
             }
             if (waited >= 600)
                 throw new InstallerException(
                     "Another Agent Hub installer is installing Node.js. Wait for it to finish and run the launcher again.");
             waited++;
+            Thread.Sleep(500);
+        }
+    }
+
+    // Only the holder of a second file may remove an old lock, after another look at it. Two launchers could otherwise see
+    // the same old lock, and the slower one would remove the new lock of the faster one.
+    static void ClearOldLock(string lockPath) {
+        string clearPath = lockPath + ".clear";
+        try {
+            using (new FileStream(clearPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1,
+                FileOptions.DeleteOnClose)) {
+                if (IsOldLock(lockPath)) File.Delete(lockPath);
+            }
+        } catch {
+            try {
+                // One that is over a minute old was left by an installer that was stopped right here.
+                if (FileAgeSeconds(clearPath) > 60) File.Delete(clearPath);
+            } catch {}
             Thread.Sleep(500);
         }
     }

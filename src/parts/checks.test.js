@@ -108,6 +108,15 @@ test("a command gets no keys, no hub settings and no SSH agent", async () => {
   }
 });
 
+test("a command gets the proxy settings, but not one that holds a login", () => {
+  const passed = (settings) => {
+    const env = commandEnvironment({ PATH: "/bin", ...settings });
+    return Object.fromEntries(Object.entries(env).filter(([name]) => /proxy/i.test(name)));
+  };
+  const open = { HTTP_PROXY: "http://proxy.example:8080", https_proxy: "http://proxy.example:8080", NO_PROXY: "localhost,.example" };
+  assert.deepEqual(passed({ ...open, ALL_PROXY: "socks5://me:hidden@proxy.example:1080", PROXY_KEY: "x" }), open);
+});
+
 test("saved commands count for the project they belong to, and not where a gate takes the shell away", () => {
   const stateDir = path.join(base, "hub"), project = path.join(base, "project");
   fs.mkdirSync(path.join(project, "web"), { recursive: true });

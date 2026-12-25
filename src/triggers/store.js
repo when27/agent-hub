@@ -24,10 +24,10 @@ const MAX_EVENTS = 50;
 const AGENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const RESERVED_AGENT_NAMES = new Set(["__proto__", "prototype", "constructor"]);
 const TRIGGER_KEYS = new Set([
-  "enabled", "when", "task", "agent", "model", "effort", "role", "alibaba", "timeoutSec", "folder",
+  "enabled", "when", "task", "agent", "model", "effort", "role", "alibaba", "timeoutSec", "folder", "catchUp",
 ]);
 const WHEN_KINDS = ["schedule", "files", "git", "webhook"];
-const STATE_KEYS = new Set(["lastFiredAt", "lastKey", "watched", "lastJobId", "lastError"]);
+const STATE_KEYS = new Set(["lastFiredAt", "lastKey", "watched", "lastJobId", "lastError", "scheduleSeen"]);
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function triggerStateFile(stateDir) {
@@ -47,6 +47,13 @@ function singleLine(value, field, max) {
   if (CONTROL_RE.test(value)) return `"${field}" must be a single line without control characters.`;
   if (value.trim().length > max) return `"${field}" must be at most ${max} characters.`;
   return undefined;
+}
+
+function cleanScheduleSeen(value) {
+  if (!isPlainObject(value)) return undefined;
+  if (typeof value.schedule !== "string" || value.schedule.length === 0) return undefined;
+  if (typeof value.at !== "number" || !Number.isFinite(value.at)) return undefined;
+  return { schedule: value.schedule, at: value.at };
 }
 
 function folderProblem(folder) {
@@ -150,6 +157,12 @@ export function triggerError(name, trigger) {
   }
   const whenProblem = checkWhen(trigger.when, trigger);
   if (whenProblem) return whenProblem;
+  if (Object.hasOwn(trigger, "catchUp")) {
+    if (typeof trigger.catchUp !== "boolean") return '"catchUp" must be true or false.';
+    if (!Object.hasOwn(trigger.when, "schedule") || parseSchedule(trigger.when.schedule).kind !== "cron") {
+      return '"catchUp" only works with a cron schedule; an "every" schedule goes on by itself.';
+    }
+  }
 
   const hasAgent = Object.hasOwn(trigger, "agent");
   if (hasAgent) {
@@ -193,7 +206,14 @@ const settings = createNamedSettings({
   kind: "triggers", one: "Trigger", max: MAX_TRIGGERS, maxBytes: MAX_SETTINGS_BYTES, entryError: triggerError,
 });
 
-export const { pathOf: settingsFile, read: readTriggers, save: saveTrigger } = settings;
+export const { pathOf: settingsFile, read: readTriggers } = settings;
+
+const makesUpForMissedTimes = (trigger) => isPlainObject(trigger) && trigger.enabled === true && trigger.catchUp === true;
+
+/** Saves or replaces one trigger. */
+export function saveTrigger(stateDir, name, trigger) {
+  return settings.save(stateDir, name, trigger, (previous) => clearScheduleSeen(stateDir, name, previous, trigger));
+}
 
 /** Removes one trigger and what it remembered, so a new one with its name starts from nothing. True when it existed. */
 export async function removeTrigger(stateDir, name) {
@@ -221,8 +241,21 @@ export async function setTriggerEnabled(stateDir, name, enabled) {
     // Switching off always works, also when the folder is gone.
     const error = enabled || !isPlainObject(trigger) ? triggerError(name, triggers[name]) : undefined;
     if (error) throw new Error(error);
+    clearScheduleSeen(stateDir, name, trigger, triggers[name]);
     return triggers[name];
   });
+}
+
+/** Removes the catch-up marker when catching up begins: times that passed before were not missed. The caller holds the hub mutex. */
+function clearScheduleSeen(stateDir, name, previous, next) {
+  if (!makesUpForMissedTimes(next) || makesUpForMissedTimes(previous)) return;
+  const { states, problems, isLocked } = readTriggerStates(stateDir);
+  if (isLocked) throw new Error(problems[0]);
+  const state = states[name];
+  if (!state || !Object.hasOwn(state, "scheduleSeen")) return;
+  const { scheduleSeen, ...rest } = state;
+  states[name] = rest;
+  writeJsonFile(triggerStateFile(stateDir), { version: 1, triggers: states });
 }
 
 /** Per-trigger runtime state read from triggers-state.json, never throwing. `isLocked`: there is a file, but it cannot be read. */
@@ -255,6 +288,8 @@ export function readTriggerStates(stateDir) {
     if (typeof state.watched === "string") clean.watched = state.watched;
     if (typeof state.lastJobId === "string") clean.lastJobId = state.lastJobId;
     if (typeof state.lastError === "string") clean.lastError = sanitizeErrorText(state.lastError);
+    const scheduleSeen = cleanScheduleSeen(state.scheduleSeen);
+    if (scheduleSeen) clean.scheduleSeen = scheduleSeen;
     states[name] = clean;
   }
   return { states, problems: [] };

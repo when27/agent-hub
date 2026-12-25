@@ -49,7 +49,7 @@ agent-hub workspaces set game testCommand "npm test"
   whole command.
 - They run in the hub's copy of the project, never in your folder. What they change there is put back.
 - They get a short list of ordinary environment variables, such as `PATH`, and none of your keys or hub settings. If your
-  tests need one, let them read it from a file.
+  tests need one, let them read it from a file. Your proxy settings come along, unless the address of the proxy holds a login.
 - After 30 minutes a command is stopped, together with what it started.
 - If `approvalGates` keeps helpers from deleting files, using the network or contacting Git servers, the hub doesn't run
   the commands either, because it couldn't hold them to that.

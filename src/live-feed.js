@@ -541,6 +541,7 @@ export function openLiveCall(config, info = {}, options = {}) {
       end(end) {
         try {
           if (call.ended) return;
+          applyOps(call, call.translator.finish());
           call.ended = true;
           const source = typeof end === "object" && end ? end : { status: "done" };
           const normalizedEnd = normalizeEnd({

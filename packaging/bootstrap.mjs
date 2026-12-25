@@ -294,6 +294,44 @@ function isAlive(pid) {
 // Copying the app takes a second or two, so a launcher that was started twice waits for its twin.
 const lockWaitMs = 15000;
 
+/** Whether a launcher that is gone left this lock. */
+function isOldLock(lockPath) {
+  const raw = fs.readFileSync(lockPath, "utf8");
+  const ageMs = Date.now() - fs.lstatSync(lockPath).mtimeMs;
+  let owner = 0;
+  try {
+    const saved = JSON.parse(raw); // older launchers wrote the bare number
+    owner = Number.isSafeInteger(saved) ? saved : saved?.pid;
+  } catch {}
+  // A lock without an owner was just created and is still being written.
+  const isGone = Number.isSafeInteger(owner) && owner !== 0 ? !isAlive(owner) : ageMs >= 5000;
+  // The owner can finish during these checks, and the next launcher's lock is here then. That one is not old.
+  return (isGone || ageMs > 15 * 60 * 1000) && fs.readFileSync(lockPath, "utf8") === raw;
+}
+
+/**
+ * Remove the lock of a launcher that is gone. Only the holder of a second file may do that, after another look at the lock. Two
+ * launchers could otherwise see the same old lock, and the slower one would remove the new lock of the faster one.
+ */
+function clearOldLock(lockPath) {
+  const clearPath = `${lockPath}.clear`;
+  try {
+    fs.writeFileSync(clearPath, "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    // One that is over a minute old was left by a launcher that was stopped right here.
+    if (Date.now() - fs.lstatSync(clearPath).mtimeMs > 60_000) fs.unlinkSync(clearPath);
+    sleep(20);
+    return;
+  }
+  try {
+    // No retry for a busy file: the caller looks at the lock again first.
+    if (isOldLock(lockPath)) fs.unlinkSync(lockPath);
+  } finally {
+    unlinkWithRetry(clearPath);
+  }
+}
+
 function acquireLock(home, base) {
   const lockPath = path.join(base, "install.lock");
   assertSafePath(home, lockPath, false);
@@ -322,38 +360,23 @@ function acquireLock(home, base) {
       }
       if (Date.now() >= deadline)
         fail("Another Agent Hub install is running. Wait for it to finish and run the launcher again.");
-      let raw;
-      let ageMs;
+      let isOld;
       try {
-        const stat = fs.lstatSync(lockPath);
         if (isLink(lockPath))
           fail("The Agent Hub folder contains a link. Remove the link and run the launcher again.");
-        ageMs = Date.now() - stat.mtimeMs;
-        raw = fs.readFileSync(lockPath, "utf8");
+        isOld = isOldLock(lockPath);
       } catch (readError) {
         // The lock was just released. Start over: the next one here belongs to another launcher.
         if (readError.code === "ENOENT" || waitWhileBusy(readError, busyAttempts++)) continue;
         // Never clear a lock that cannot be read: its owner may still be running.
         throw translateWriteError(readError, lockPath);
       }
-      let owner = null;
-      try {
-        owner = raw ? JSON.parse(raw) : null;
-      } catch {}
-      let ownerPid = 0;
-      if (owner && Number.isSafeInteger(owner.pid)) ownerPid = owner.pid;
-      else if (raw && /^\d+$/.test(raw.trim())) ownerPid = Number(raw.trim());
-      const staleByAge = ageMs > 15 * 60 * 1000;
-      const ownerRunning = ownerPid && isAlive(ownerPid) && !staleByAge;
-      // A lock without an owner was just created and is still being written.
-      if (ownerRunning || (!ownerPid && ageMs < 5000)) {
+      if (!isOld) {
         sleep(100);
         continue;
       }
-      // No unlinkWithRetry: while it waits, another launcher may put its own lock here.
       try {
-        if (fs.readFileSync(lockPath, "utf8") !== raw) continue;
-        fs.unlinkSync(lockPath);
+        clearOldLock(lockPath);
       } catch (clearError) {
         if (clearError.code !== "ENOENT" && !waitWhileBusy(clearError, busyAttempts++))
           fail("Cannot clear an old install lock. Remove the .agent-hub install.lock file and run the launcher again.");

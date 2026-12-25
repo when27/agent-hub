@@ -17,6 +17,7 @@ import { readSettings } from "./harness-hub/settings.js";
 import { startRecording } from "./history/recorder.js";
 import { copyForCall } from "./parts/origin.js";
 import { resolveRole } from "./plugins/extensions.js";
+import { privateVariables } from "./private-variables.js";
 import { changesForReviewer, changesOfCopy } from "./review/changes.js";
 import { workOfCall } from "./review/work.js";
 import { resolveWorkspace } from "./workspaces/overlay.js";
@@ -166,10 +167,11 @@ export function effortFor(agent, agentName, requested) {
 
 /** Environment variables for one hub-started helper. The workspace root scopes its find_files tool. */
 export function helperEnvVars({
-  depth, callId, scope, readOnly, sharedSkills, editTokens = [], workspaceRoot, subHelper = "",
+  agentName, depth, callId, scope, readOnly, sharedSkills, editTokens = [], workspaceRoot, subHelper = "",
 }) {
   return {
     AGENT_HUB_MODE: "skills-only",
+    AGENT_HUB_CALLER: agentName, // who asks when the helper calls the hub itself
     AGENT_HUB_SKILL_SERVER: join(HUB_ROOT, "src", "server.js"),
     AGENT_HUB_DEPTH: String(depth + 1),
     AGENT_HUB_PARENT_CALL: callId,
@@ -441,6 +443,7 @@ export async function askAgent(hubConfig, agentName, {
 
     const env = !api && hubEnv({
       ...helperEnvVars({
+        agentName,
         depth,
         callId,
         scope: session.scope,
@@ -451,7 +454,7 @@ export async function askAgent(hubConfig, agentName, {
         subHelper: subHelper ? agentName : "",
       }),
       ...gated.env,
-    });
+    }, privateVariables(STATE_DIR));
 
     // Cancelled while waiting for the locks: stop before anything runs (finally releases them).
     if (signal?.aborted) throw cancelledError();

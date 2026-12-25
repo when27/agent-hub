@@ -60,7 +60,7 @@ Environment variables:
 
 | Variable | Set by | Meaning |
 | --- | --- | --- |
-| `AGENT_HUB_CALLER` | each app's registration | Which agent this hub belongs to, so it isn't offered to itself |
+| `AGENT_HUB_CALLER` | each app's registration, and the hub when it starts a helper | Which agent this hub belongs to, so it isn't offered to itself |
 | `AGENT_HUB_DEPTH` | the hub, when it starts a helper | How many hops deep this hub is |
 | `AGENT_HUB_SCOPE`, `AGENT_HUB_PARENT_CALL` | the hub, when it starts a helper | The conversation scope, and the call that started the helper |
 | `AGENT_HUB_READ_ONLY` | the hub, when it starts a helper | `1` if the helper started in read-only mode |
@@ -307,6 +307,11 @@ set). They hold only the provider, model and effort you picked, and each is name
 never handed to dsh as a whole. These calls always run one-shot with the headless profile. Read-only mode, skills and the
 edit lock work as usual. A conversation is only continued on the same endpoint: the same profile, provider, key name, API
 and base URL.
+
+To use a model that runs on your own computer, start Ollama or LM Studio and run `agent-hub doctor --provider ollama` (or
+`lmstudio`). It prints an entry with the models it finds there. Paste it into one of the two patch files. Both programs
+ignore the key, but DSH wants one, so set the variable that the entry names to any text. The command only prints: it changes
+none of your files.
 
 Missing patches are normal. If a patch is malformed, unreadable or larger than 4 MiB, that profile is flagged as
 unavailable. The reader skips disabled entries and does not execute YAML expressions, resolve aliases or load

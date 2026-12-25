@@ -10,9 +10,11 @@ import {
   createIgnoreChecker,
   createFileIndex,
   isIgnored,
+  isUnreadable,
   matchFilePaths,
   readGitignore,
   resolveWorkspaceRoot,
+  unreadableNote,
   validateFindArgs,
 } from "./file-index.js";
 import {
@@ -38,7 +40,7 @@ function resources(db) {
 }
 
 const SCHEMA_VERSION = "1";
-export const SYMBOL_VERSION = "8";
+export const SYMBOL_VERSION = "9";
 export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
 
 export const LARGE_PROJECT_FILE_THRESHOLD = 10000;
@@ -376,7 +378,8 @@ function matchesRow(file, row) {
 /**
  * List the safe source files under a root. `known` maps paths to files rows: an unchanged known file
  * skips the costly realpath call, so pass it only when unchanged files are not going to be read.
- * `truncated` means something was left out; `capped` means the walk itself stopped early.
+ * `truncated` means something was left out; `capped` means the walk itself stopped early; `unreadable` counts folders
+ * that may not be read.
  */
 function scanSafeProjectFiles(rootReal, {
   limits,
@@ -449,13 +452,19 @@ function scanSafeProjectFiles(rootReal, {
       files.push(file);
     }
     files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
-    return { files, truncated: Boolean(nativeResult?.truncated), capped: Boolean(nativeResult?.capped) };
+    return {
+      files,
+      truncated: Boolean(nativeResult.truncated),
+      capped: Boolean(nativeResult.capped),
+      unreadable: nativeResult.unreadableFolders,
+    };
   }
   const files = [];
   let visitedEntries = 0;
   let pathChars = 0;
   let truncated = false;
   let capped = false;
+  let unreadable = 0;
   let stop = false;
 
   try {
@@ -472,7 +481,14 @@ function scanSafeProjectFiles(rootReal, {
   const visit = (dirFull, relDir, depth, inheritedRules) => {
     if (stop) return;
     const isRoot = !relDir; // checked above, like every other folder just before its visit
-    const ignoreContent = readGitignore(dirFull, relDir);
+    let ignoreContent;
+    try {
+      ignoreContent = readGitignore(dirFull, relDir);
+    } catch (error) {
+      if (isRoot || !error.isFolderLocked) throw error;
+      unreadable += 1;
+      return;
+    }
     const checker = ignoreContent === null ? null : createIgnoreChecker(ignoreContent, relDir);
     const rules = checker ? inheritedRules.concat([{ base: relDir, checker }]) : inheritedRules;
 
@@ -480,8 +496,9 @@ function scanSafeProjectFiles(rootReal, {
     let dir;
     try {
       dir = fs.opendirSync(dirFull);
-    } catch {
+    } catch (error) {
       if (isRoot) throw new Error("workspace folder is not readable.");
+      if (isUnreadable(error)) unreadable += 1;
       return;
     }
     const names = [];
@@ -513,7 +530,10 @@ function scanSafeProjectFiles(rootReal, {
         // ignore close errors
       }
     }
-    if (readFailed) names.length = 0;
+    if (readFailed) {
+      names.length = 0;
+      unreadable += 1;
+    }
     visitedEntries += seen;
     if (!complete) truncated = capped = true;
     names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -535,7 +555,8 @@ function scanSafeProjectFiles(rootReal, {
         try {
           const real = fs.realpathSync.native(entryFull);
           return isWithinRoot(rootReal, real) && normalizeForCompare(real) === normalizeForCompare(entryFull);
-        } catch {
+        } catch (error) {
+          if (lst.isDirectory() && isUnreadable(error)) unreadable += 1;
           return false;
         }
       };
@@ -576,7 +597,7 @@ function scanSafeProjectFiles(rootReal, {
 
   visit(rootReal, "", 0, inherited);
   files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
-  return { files, truncated, capped };
+  return { files, truncated, capped, unreadable };
 }
 
 const MAX_DRIFT_CHARS = 600;
@@ -866,6 +887,7 @@ function indexGaps(db, meta) {
   return {
     // An index last written before causes were stored only knows that something was cut.
     paths: pathsTruncated(meta),
+    unreadable: Number(metaValue(meta, "unreadable_folders", 0)),
     partial,
     unembedded,
   };
@@ -893,6 +915,7 @@ function searchGapNote(tool, db, meta, { semanticRan = false, semanticTruncated 
     if (gaps.partial) notes.push(partialNote(gaps.partial));
     if (semanticRan && gaps.unembedded) notes.push(unembeddedNote(gaps.unembedded));
   }
+  if (gaps.unreadable) notes.push(unreadableNote(gaps.unreadable));
   return notes.length ? `[agent-hub: ${notes.join("; ")}]` : "";
 }
 
@@ -1232,7 +1255,7 @@ function symbolRowToEntry(row) {
   };
 }
 
-function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed = ranked.length, indexTruncated = false, partial = 0 } = {}) {
+function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed = ranked.length, indexTruncated = false, partial = 0, unreadable = 0 } = {}) {
   const allowed = resultFilter(rootReal);
   const selected = [];
   let chars = 0;
@@ -1261,6 +1284,7 @@ function buildSymbolResult(validated, ranked, rootReal, limit, limits, { indexed
     indexed,
     indexTruncated,
     partial,
+    unreadable,
   };
 }
 
@@ -1276,6 +1300,7 @@ export function formatFindSymbolResult(result) {
   const notes = [];
   if (result.matches.length && remaining > 0) notes.push(`showing ${result.matches.length} of ${result.total} symbols`);
   if (result.indexTruncated) notes.push("symbol index truncated");
+  if (result.unreadable) notes.push(unreadableNote(result.unreadable));
   if (result.partial) notes.push(partialNote(result.partial));
   if (notes.length) lines.push(`[agent-hub: ${notes.join("; ")}]`);
   return lines.join("\n");
@@ -1294,6 +1319,7 @@ function formatSemanticResult(result) {
   const notes = [];
   if (result.matches.length && remaining > 0) notes.push(`showing ${result.matches.length} of ${result.total} matches`);
   if (result.indexTruncated) notes.push("vector index truncated");
+  if (result.unreadable) notes.push(unreadableNote(result.unreadable));
   if (result.partial) notes.push(partialNote(result.partial));
   if (result.unembedded) notes.push(unembeddedNote(result.unembedded));
   const noteLines = [];
@@ -1792,6 +1818,7 @@ class InMemorySymbolIndex {
     this.builtAt = null;
     this.truncated = false;
     this.partial = 0;
+    this.unreadable = 0;
     this.scans = 0;
     this.rootSig = null;
   }
@@ -1863,6 +1890,7 @@ class InMemorySymbolIndex {
     this.builtAt = now;
     this.truncated = scan.truncated;
     this.partial = partialCount;
+    this.unreadable = scan.unreadable;
     this.rootSig = info;
     this.scans += 1;
   }
@@ -1885,6 +1913,7 @@ class InMemorySymbolIndex {
       indexed: this.entries.length,
       indexTruncated: this.truncated || Boolean(this.admittedTruncated),
       partial: this.partial,
+      unreadable: this.unreadable,
     });
   }
 }
@@ -2834,6 +2863,7 @@ class ProjectIndexManager extends IndexContextBase {
       setMeta.run("refreshed_at", nowIso);
       setMeta.run("truncated", truncated ? "1" : "0");
       setMeta.run("paths_truncated", scan.truncated ? "1" : "0");
+      setMeta.run("unreadable_folders", String(scan.unreadable));
       setMeta.run("embedding_model", finalEmbeddingModel);
       setMeta.run("embeddings_enabled", embeddingsOptIn ? "1" : "0");
       setMeta.run(LARGE_PROJECT_APPROVAL_KEY, largeApproved ? "1" : "0");
@@ -2974,6 +3004,7 @@ class ProjectIndexManager extends IndexContextBase {
       truncated: selected.length < matched.total,
       indexed: paths.length,
       indexTruncated: pathsTruncated(meta) || dbTruncated,
+      unreadable: indexGaps(active.db, meta).unreadable,
     };
   }
 
@@ -3061,6 +3092,7 @@ class ProjectIndexManager extends IndexContextBase {
       indexed: entries.length,
       indexTruncated: dbTruncated || gaps.paths,
       partial: gaps.partial,
+      unreadable: gaps.unreadable,
     });
     if (dbTruncated) result.truncated = true;
     return result;
@@ -3104,7 +3136,7 @@ class ProjectIndexManager extends IndexContextBase {
       allowed,
     });
     this.assertOpen();
-    return result && !result.error ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded } : result;
+    return result && !result.error ? { ...result, unreadable: gaps.unreadable, partial: gaps.partial, unembedded: gaps.unembedded } : result;
   }
 
   /** Tell the caller the exact next step, naming projects directly under the startup folder that have an index. */
@@ -3201,7 +3233,7 @@ class ProjectIndexManager extends IndexContextBase {
     let files = 0;
     let symbols = 0;
     let vectors = 0;
-    let gaps = { paths: false, partial: 0, unembedded: 0 };
+    let gaps = { paths: false, unreadable: 0, partial: 0, unembedded: 0 };
     try {
       meta = readMeta(active.db);
       gaps = indexGaps(active.db, meta);
@@ -3250,6 +3282,7 @@ class ProjectIndexManager extends IndexContextBase {
           : "";
     const gaps = [
       ...(info.gaps.paths ? ["the file scan hit a limit, so some files are missing"] : []),
+      ...(info.gaps.unreadable ? [unreadableNote(info.gaps.unreadable)] : []),
       ...(info.gaps.partial ? [partialNote(info.gaps.partial)] : []),
       ...(info.gaps.unembedded ? [`${unembeddedNote(info.gaps.unembedded)}${unembeddedReason}`] : []),
     ];
@@ -3864,7 +3897,8 @@ class HelperIndex extends IndexContextBase {
       const matched = matchFilePaths(paths, validated.query, INDEX_LIMITS.MAX_RESULT_LIMIT);
       const matches = matched.matches.filter(resultFilter(this.root)).slice(0, validated.limit);
       return { ...matched, query: validated.query, matches, truncated: matches.length < matched.total,
-        indexed: paths.length, indexTruncated: index.stats().truncated || Boolean(admitted?.truncated) };
+        indexed: paths.length, unreadable: index.unreadable,
+        indexTruncated: index.stats().truncated || Boolean(admitted?.truncated) };
     } catch (err) {
       return { error: err?.message || "find_files failed." };
     }
@@ -3979,7 +4013,7 @@ class HelperIndex extends IndexContextBase {
       });
       if (!result) return { error: "semantic_search failed." };
       return withNote && !result.error
-        ? { ...result, partial: gaps.partial, unembedded: gaps.unembedded, note: this.helperDriftNote(ctx, folderState) } : result;
+        ? { ...result, unreadable: gaps.unreadable, partial: gaps.partial, unembedded: gaps.unembedded, note: this.helperDriftNote(ctx, folderState) } : result;
     } catch (err) {
       return { error: err?.message || "semantic_search failed." };
     }

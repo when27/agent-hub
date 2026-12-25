@@ -23,7 +23,70 @@ function assertRelationShape(relations) {
   }
 }
 
-test("unsupported paths return null and language mapping covers JS/TS/TSX/Python/PowerShell", async () => {
+for (const native of ["0", "1"])
+test(`shell scripts are cut by function and link the calls to them, with AGENT_HUB_NATIVE=${native}`, async (t) => {
+  const before = process.env.AGENT_HUB_NATIVE;
+  process.env.AGENT_HUB_NATIVE = native;
+  t.after(() => { if (before === undefined) delete process.env.AGENT_HUB_NATIVE; else process.env.AGENT_HUB_NATIVE = before; });
+  const index = new AstIndex();
+  t.after(() => index.close());
+  const script = [
+    "#!/bin/sh",
+    "greet() {",
+    '  echo "hi $(name_of "$1") }"', // the bracket in the text does not end the function
+    "}",
+    "function name_of { printf '%s' \"$1\"; }",
+    "cat <<END",
+    "fake() { greet; }",
+    "END",
+    "greet you",
+    "# greet nobody",
+    "if greet me; then echo greet; fi",
+  ].join("\n");
+  const describe = (result) => result && {
+    symbols: result.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.startLine, symbol.endLine]),
+    calls: result.relations.map((relation) => [relation.kind, relation.caller, relation.target, relation.line]),
+    chunks: result.chunks.map((chunk) => chunk.symbolName ?? null),
+  };
+  const expected = {
+    symbols: [["greet", "function", 2, 4], ["name_of", "function", 5, 5]],
+    calls: [["call", "greet", "name_of", 3], ["call", undefined, "greet", 9], ["call", undefined, "greet", 11]],
+    chunks: [null, "greet", "name_of", null],
+  };
+  for (const name of ["a.sh", "b.bash", "c.zsh"]) assert.deepEqual(describe(await index.analyze(name, script)), expected, name);
+
+  // Changing a script again and again gives the same answer as reading it for the first time.
+  let text = script;
+  for (const [from, to] of [["greet you", "greet you; name_of x"], ["hi ", "hello\n  "], ["function name_of", "name_of()"], ["<<END", "<<'END'"]]) {
+    text = text.replace(from, to);
+    const other = new AstIndex();
+    const fresh = await other.analyze("a.sh", text);
+    other.close();
+    assert.deepEqual(await index.analyze("a.sh", text), fresh);
+    assert.equal(fresh.symbols.length, 2);
+  }
+
+  // One batch with other languages keeps every answer in its place.
+  const mixed = [
+    { relPath: "one.sh", text: script }, { relPath: "two.js", text: "export function two() {}\n" },
+    { relPath: "README.md", text: "# greet\n" }, { relPath: "three.sh", text: "three() { :; }\n" },
+  ];
+  const named = (results) => results.map((result) => result?.symbols.map((symbol) => symbol.name) ?? null);
+  assert.deepEqual(named(await index.analyzeBatch(mixed)), [["greet", "name_of"], ["two"], null, ["three"]]);
+  const full = await index.analyzeBatchFull(mixed.map((item) => ({ ...item, parseAst: true, lineSymbols: true, passages: true })));
+  assert.deepEqual(named(full.map((result) => result.ast)), [["greet", "name_of"], ["two"], null, ["three"]]);
+  for (const result of full) assert.ok(result.passages.length > 0);
+
+  // A script that the grammar cannot read is found by lines, as before.
+  const unread = 'broken() {\n  echo "no end\n}\n';
+  assert.equal(await index.analyze("broken.sh", unread), null);
+  const [lines] = await index.analyzeBatchFull([{ relPath: "broken.sh", text: unread, parseAst: true, lineSymbols: true, passages: true }]);
+  assert.equal(lines.ast, null);
+  assert.deepEqual(lines.symbols.map((symbol) => symbol.name), ["broken"]);
+  assert.ok(lines.passages.length > 0);
+});
+
+test("unsupported paths return null and language mapping covers JS/TS/TSX/Python/PowerShell/shell", async () => {
   const index = new AstIndex();
   try {
     assert.equal(astLanguageForPath("src/app.js"), "javascript");
@@ -33,6 +96,7 @@ test("unsupported paths return null and language mapping covers JS/TS/TSX/Python
     assert.equal(astLanguageForPath("pkg/service.py"), "python");
     assert.equal(astLanguageForPath("tools/build.ps1"), "powershell");
     assert.equal(astLanguageForPath("tools/module.psm1"), "powershell");
+    assert.equal(astLanguageForPath("tools/build.sh"), "bash");
     assert.equal(astLanguageForPath("README.md"), null);
     assert.equal(await index.analyze("README.md", "export function notCode() {}"), null);
     assert.equal(await index.analyze("main.go", "func main() {}"), null);

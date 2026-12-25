@@ -13,6 +13,7 @@ import {
   saveTrigger,
   setTriggerEnabled,
   settingsFile,
+  triggerStateFile,
   triggerError,
   updateTriggerState,
 } from "./store.js";
@@ -34,6 +35,7 @@ test("valid triggers cover all four kinds and optional job fields", async (t) =>
     git: { enabled: true, when: { git: "branch", branch: "main" }, task: "Review branch", folder },
     remote: { enabled: true, when: { git: "branch", branch: "origin/main" }, task: "Review remote", folder },
     webhook: { enabled: true, when: { webhook: { secretEnv: "GITHUB_HOOK_SECRET", events: ["push"] } }, task: "Handle push" },
+    catchup: { enabled: true, when: { schedule: "0 2 * * *" }, task: "Catch up on missed times", catchUp: true },
   };
   for (const [name, trigger] of Object.entries(valid)) {
     assert.equal(triggerError(name, trigger), undefined, name);
@@ -82,6 +84,13 @@ test("validation refuses unknown keys, two kinds, bad folders, secrets and missi
     ["x", { ...base, role: "nope" }],
     ["x", { ...base, timeoutSec: 0 }],
     ["x", { ...base, timeoutSec: 5401 }],
+    ["x", { ...base, catchUp: true }],
+    ["x", { ...base, catchUp: false }],
+    ["x", { enabled: true, when: { schedule: "*/5 * * * *" }, task: "x", catchUp: "yes" }],
+    ["x", { enabled: true, when: { schedule: "*/5 * * * *" }, task: "x", catchUp: 1 }],
+    ["x", { enabled: true, when: { files: ["*.js"] }, task: "x", folder, catchUp: true }],
+    ["x", { enabled: true, when: { git: "branch", branch: "main" }, task: "x", folder, catchUp: true }],
+    ["x", { enabled: true, when: { webhook: { secretEnv: "HOOK" } }, task: "x", catchUp: true }],
   ];
   writeFileSync(join(folder, "file.txt"), "x");
   for (const [name, trigger] of invalid) {
@@ -157,10 +166,16 @@ test("removing a trigger forgets what it did, so a new one with its name starts 
   const trigger = { enabled: true, when: { schedule: "every 5m" }, task: "first" };
   await saveTrigger(dir, "first", trigger);
   await saveTrigger(dir, "second", trigger);
-  await updateTriggerState(dir, "first", { lastFiredAt: 5, lastKey: "abc" });
+  await updateTriggerState(dir, "first", {
+    lastFiredAt: 5,
+    lastKey: "abc",
+    scheduleSeen: { schedule: "every 5m", at: 10 },
+  });
   await updateTriggerState(dir, "second", { lastFiredAt: 6 });
   await removeTrigger(dir, "first");
   assert.deepEqual(readTriggerStates(dir).states, { second: { lastFiredAt: 6 } });
+  await saveTrigger(dir, "first", trigger);
+  assert.equal(readTriggerStates(dir).states.first?.scheduleSeen, undefined);
 });
 
 test("a trigger whose folder is gone can still be switched off, but not on", async (t) => {
@@ -187,4 +202,92 @@ test("a state file that cannot be read for a moment is not written over", async 
   await assert.rejects(updateTriggerState(dir, "second", { lastKey: "def" }), /Could not read trigger state file \(EIO\)/);
   setRead(original);
   assert.deepEqual(readTriggerStates(dir).states, { first: { lastKey: "abc" } });
+});
+
+test("scheduleSeen keeps only a valid schedule and time, and damaged markers count as none", async (t) => {
+  const { dir } = makeState(t);
+  await saveTrigger(dir, "tick", { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true });
+  const saved = await updateTriggerState(dir, "tick", { scheduleSeen: { schedule: "* * * * *", at: 1234 } });
+  assert.deepEqual(saved.scheduleSeen, { schedule: "* * * * *", at: 1234 });
+  assert.deepEqual(readTriggerStates(dir).states.tick.scheduleSeen, { schedule: "* * * * *", at: 1234 });
+  const cleared = await updateTriggerState(dir, "tick", { scheduleSeen: undefined });
+  assert.equal(cleared.scheduleSeen, undefined);
+
+  writeJsonFile(triggerStateFile(dir), {
+    version: 1,
+    triggers: {
+      badtype: { scheduleSeen: "nope", lastKey: "a" },
+      badschedule: { scheduleSeen: { schedule: 5, at: 1 } },
+      badtime: { scheduleSeen: { schedule: "x", at: "later" } },
+      emptyschedule: { scheduleSeen: { schedule: "", at: 1 } },
+      good: { scheduleSeen: { schedule: "*/5 * * * *", at: 99, extra: true }, lastFiredAt: 5 },
+    },
+  });
+  const { states } = readTriggerStates(dir);
+  for (const name of ["badtype", "badschedule", "badtime", "emptyschedule"]) {
+    assert.equal("scheduleSeen" in states[name], false, name);
+  }
+  assert.equal(states.badtype.lastKey, "a");
+  assert.deepEqual(states.good.scheduleSeen, { schedule: "*/5 * * * *", at: 99 });
+  assert.equal(states.good.lastFiredAt, 5);
+});
+
+test("switching a catch-up trigger on removes its missed-time marker", async (t) => {
+  const { dir } = makeState(t);
+  const trigger = { enabled: false, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true };
+  await saveTrigger(dir, "tick", trigger);
+  await updateTriggerState(dir, "tick", {
+    lastFiredAt: 7,
+    scheduleSeen: { schedule: "* * * * *", at: 1234 },
+  });
+  const enabled = await setTriggerEnabled(dir, "tick", true);
+  assert.equal(enabled.enabled, true);
+  const state = readTriggerStates(dir).states.tick;
+  assert.equal(state.scheduleSeen, undefined);
+  assert.equal(state.lastFiredAt, 7, "other state stays");
+
+  await setTriggerEnabled(dir, "tick", false);
+  await updateTriggerState(dir, "tick", { scheduleSeen: { schedule: "* * * * *", at: 5555 } });
+  await setTriggerEnabled(dir, "tick", true);
+  assert.equal(readTriggerStates(dir).states.tick.scheduleSeen, undefined);
+});
+
+test("saving a disabled or non-catch-up trigger as enabled catch-up removes its marker", async (t) => {
+  const { dir } = makeState(t);
+  const cron = { when: { schedule: "* * * * *" }, task: "Tick" };
+  const marker = { schedule: "* * * * *", at: 1234 };
+
+  await saveTrigger(dir, "fromoff", { enabled: false, ...cron, catchUp: true });
+  await updateTriggerState(dir, "fromoff", { lastFiredAt: 7, lastKey: "k", scheduleSeen: marker });
+  await saveTrigger(dir, "fromoff", { enabled: true, ...cron, catchUp: true });
+  const fromOff = readTriggerStates(dir).states.fromoff;
+  assert.equal(fromOff.scheduleSeen, undefined);
+  assert.deepEqual([fromOff.lastFiredAt, fromOff.lastKey], [7, "k"]);
+
+  await saveTrigger(dir, "without", { enabled: true, ...cron });
+  await updateTriggerState(dir, "without", { lastFiredAt: 8, lastKey: "w", scheduleSeen: marker });
+  await saveTrigger(dir, "without", { enabled: true, ...cron, catchUp: true });
+  const without = readTriggerStates(dir).states.without;
+  assert.equal(without.scheduleSeen, undefined);
+  assert.deepEqual([without.lastFiredAt, without.lastKey], [8, "w"]);
+});
+
+test("saving or enabling a trigger that already catches up keeps its marker", async (t) => {
+  const { dir } = makeState(t);
+  const cron = { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true };
+  const marker = { schedule: "* * * * *", at: 1234 };
+
+  await saveTrigger(dir, "saved", cron);
+  await updateTriggerState(dir, "saved", { lastFiredAt: 7, scheduleSeen: marker });
+  await saveTrigger(dir, "saved", { ...cron, task: "Tick again" });
+  const saved = readTriggerStates(dir).states.saved;
+  assert.deepEqual(saved.scheduleSeen, marker);
+  assert.equal(saved.lastFiredAt, 7);
+
+  await saveTrigger(dir, "enabled", cron);
+  await updateTriggerState(dir, "enabled", { lastFiredAt: 8, scheduleSeen: marker });
+  await setTriggerEnabled(dir, "enabled", true);
+  const enabled = readTriggerStates(dir).states.enabled;
+  assert.deepEqual(enabled.scheduleSeen, marker);
+  assert.equal(enabled.lastFiredAt, 8);
 });

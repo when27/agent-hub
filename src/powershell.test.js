@@ -332,6 +332,42 @@ test("PowerShell calls use declared spelling, sender callers and ignore comments
   }
 });
 
+test("PowerShell calls in $( ) inside strings and here-strings are found, and the text around them is not", async () => {
+  const index = new AstIndex();
+  try {
+    const text = [
+      "function Get-Name { }",
+      "function Show-All {",
+      "    Write-Host \"Hi $(Get-Name x) and $((Get-Date).Year), Get-Hidden\"",
+      "    $deep = \"a $(if ($x) { \"b $(Get-Inner \"}\") c\" } else { 'Get-Quoted' }) } d\"",
+      "    $text = @\"",
+      "} Get-Hidden \"quoted\" $(Get-Here",
+      ") `$(Get-Escaped) }",
+      "\"@",
+      "    $plain = \"`$(Get-Escaped) \"\"$(Get-Doubled)\"\" \"",
+      "    $raw = '$(Get-Single)'",
+      "}",
+      "Get-Name"
+    ].join("\n");
+    const result = await index.analyze("tools/strings.ps1", text);
+    assert.deepEqual(result.symbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]), [["Get-Name", 1, 1], ["Show-All", 2, 11]]);
+    assert.deepEqual(result.relations.map((relation) => [relation.line, relation.column, relation.target, relation.caller]), [
+      [3, 5, "Write-Host", "Show-All"], [3, 22, "Get-Name", "Show-All"], [3, 41, "Get-Date", "Show-All"],
+      [4, 33, "Get-Inner", "Show-All"], [6, 25, "Get-Here", "Show-All"], [9, 35, "Get-Doubled", "Show-All"],
+      [12, 1, "Get-Name", undefined],
+    ]);
+    // A string without an end hides the rest, also the code in it.
+    const cut = await index.analyze("tools/cut.ps1", 'Get-First\n$a = "x $(Get-Second) \nGet-Third');
+    assert.deepEqual(cut.relations.map((relation) => relation.target), ["Get-First"]);
+    // Many strings inside each other neither overflow the stack nor take long.
+    const depth = 50_000;
+    const deep = await index.analyze("tools/deep.ps1", '"$('.repeat(depth) + "Get-Deep" + ')"'.repeat(depth));
+    assert.deepEqual(deep.relations.map((relation) => relation.target), ["Get-Deep"]);
+  } finally {
+    index.close();
+  }
+});
+
 test("PowerShell skips non-call names in hashtables, method headers and enum bodies", async () => {
   const index = new AstIndex();
   try {
@@ -397,19 +433,26 @@ test("real packaging/install.ps1 keeps Expand-Download as one passage with the r
   const index = new AstIndex({ maxChunksPerFile: 256, maxRelationsPerFile: 8000 });
   try {
     const install = fs.readFileSync(fileURLToPath(new URL("../packaging/install.ps1", import.meta.url)), "utf8");
+    // The functions in this file are indented by four spaces, and so are their closing brackets.
+    const lines = install.split(/\r?\n/);
+    const linesOf = (name) => {
+      const start = lines.findIndex((line) => line.startsWith(`    function ${name}(`));
+      return [start + 1, lines.indexOf("    }", start) + 1];
+    };
+    const [startLine, endLine] = linesOf("Expand-Download");
+    assert.ok(startLine > 0 && endLine > startLine + 20);
     const result = await index.analyze("packaging/install.ps1", install);
     const expand = findSymbol(result, "Expand-Download");
-    assert.equal(expand.line, 45);
-    assert.equal(expand.startLine, 45);
-    assert.equal(expand.endLine, 78);
+    assert.equal(expand.line, startLine);
+    assert.equal(expand.startLine, startLine);
+    assert.equal(expand.endLine, endLine);
     const passages = result.chunks.filter((chunk) => chunk.symbolName === "Expand-Download");
     assert.equal(passages.length, 1);
-    assert.equal(passages[0].startLine, 45);
-    assert.equal(passages[0].endLine, 78);
+    assert.equal(passages[0].startLine, startLine);
+    assert.equal(passages[0].endLine, endLine);
     assert.match(passages[0].text, /Get-Sha256/);
     assert.match(passages[0].text, /checksum did not match/i);
-    const runtime = findSymbol(result, "Install-Runtime");
-    assert.equal(runtime.endLine, 185);
+    assert.equal(findSymbol(result, "Install-Runtime").endLine, linesOf("Install-Runtime")[1]);
     assert.ok(result.chunks.some((chunk) => chunk.symbolName === "Install-Runtime"));
     assert.ok(result.symbols.some((symbol) => symbol.name === "Expand-Download" && symbol.kind === "function"));
     const relation = result.relations.find((item) =>

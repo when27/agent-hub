@@ -1,11 +1,11 @@
 // Persistent agent CLI processes owned by one MCP server. Each worker holds one conversation slot
 // (a stable session key) and is reused only while its native conversation id still matches.
 import { spawn } from "cross-spawn";
-import { spawnSync } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { join } from "node:path";
 import { SUB_HELPER_ENV, WORKSPACE_ROOT_ENV } from "./config.js";
 import { programFile } from "./executable-lookup.js";
+import { guardHelper, releaseHelper } from "./helper-guard.js";
+import { stopWindowsTree } from "./process-tree.js";
 import { createProtocol, protocolKind } from "./protocols.js";
 import { noteEvent } from "./progress.js";
 
@@ -104,21 +104,24 @@ export function killTree(child) {
   if (!child.pid) return;
   try {
     if (process.platform === "win32") {
-      if (exited(child)) return;
-      const taskkill = join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "taskkill.exe");
-      spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      if (!exited(child)) stopWindowsTree(child.pid);
     } else {
       try { process.kill(-child.pid, "SIGKILL"); } catch { if (!exited(child)) child.kill("SIGKILL"); }
     }
   } catch { /* already gone */ }
 }
 
-/** Stop this helper (one-shot or worker) with the hub if it is still running then. */
+/** Stop this helper (one-shot or worker) with the hub if it is still running then, also when the hub is killed. */
 export function trackChild(child) {
   installExitHook();
   live.add(child);
-  child.on("exit", () => live.delete(child));
-  child.on("error", () => live.delete(child)); // a failed spawn may never emit exit
+  guardHelper(child.pid);
+  const forget = () => {
+    live.delete(child);
+    releaseHelper(child.pid);
+  };
+  child.on("exit", forget);
+  child.on("error", forget); // a failed spawn may never emit exit
 }
 
 /** How many helpers this process started have not exited yet (worker grace periods included). */
@@ -210,19 +213,17 @@ class Worker {
       fail: err => this.fail(err),
     });
 
-    installExitHook();
     const child = spawn(programFile(agent.command, env), this.protocol.args, {
       cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
     });
     this.child = child;
     this.pid = child.pid;
-    live.add(child);
+    trackChild(child);
 
     child.stdin.on("error", () => { /* EPIPE after exit is reported through close */ });
     // Protocol events can be large (a whole file in a tool result), so no line is dropped here.
     child.stdout.setEncoding("utf8").on("data", lineSplitter(line => this.line(line)));
     child.stderr.setEncoding("utf8").on("data", d => { this.stderr = (this.stderr + d).slice(-TAIL * 2); });
-    child.on("exit", () => live.delete(child));
     child.on("error", err => this.gone(`could not run: ${err.message}`));
     child.on("close", (code, signal) => this.gone(`exited with code ${code ?? signal}`));
   }

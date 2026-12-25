@@ -84,81 +84,6 @@ function skipSingleQuoted(text, index) {
   return text.length;
 }
 
-function skipDoubleQuoted(text, index) {
-  let cursor = index + 1;
-  while (cursor < text.length) {
-    const ch = text[cursor];
-    if (ch === "`") {
-      cursor += cursor + 1 < text.length ? 2 : 1;
-      continue;
-    }
-    if (ch === '"') {
-      if (text[cursor + 1] === '"') {
-        cursor += 2;
-        continue;
-      }
-      return cursor + 1;
-    }
-    if (ch === "$" && text[cursor + 1] === "(") {
-      cursor = skipSubexpression(text, cursor + 2);
-      continue;
-    }
-    cursor += 1;
-  }
-  return text.length;
-}
-
-function skipSubexpression(text, index) {
-  let depth = 1;
-  let cursor = index;
-  while (cursor < text.length) {
-    const ch = text[cursor];
-    if (ch === "'") {
-      cursor = skipSingleQuoted(text, cursor);
-      continue;
-    }
-    if (ch === '"') {
-      cursor = skipDoubleQuoted(text, cursor);
-      continue;
-    }
-    if (ch === "`") {
-      cursor += cursor + 1 < text.length ? 2 : 1;
-      continue;
-    }
-    if (ch === "#" && isCommentStart(text, cursor)) {
-      cursor += 1;
-      while (cursor < text.length && text[cursor] !== "\n" && text[cursor] !== "\r") cursor += 1;
-      continue;
-    }
-    if (ch === "<" && text[cursor + 1] === "#") {
-      const end = text.indexOf("#>", cursor + 2);
-      cursor = end < 0 ? text.length : end + 2;
-      continue;
-    }
-    if (ch === "@" && isHereStringStart(text, cursor)) {
-      cursor = skipHereString(text, cursor);
-      continue;
-    }
-    if (ch === "$" && text[cursor + 1] === "{") {
-      cursor = skipBracedVariable(text, cursor);
-      continue;
-    }
-    if (ch === "(") {
-      depth += 1;
-      cursor += 1;
-      continue;
-    }
-    if (ch === ")") {
-      depth -= 1;
-      cursor += 1;
-      if (depth === 0) return cursor;
-      continue;
-    }
-    cursor += 1;
-  }
-  return text.length;
-}
-
 function skipBracedVariable(text, index) {
   let cursor = index + 2;
   while (cursor < text.length) {
@@ -169,18 +94,15 @@ function skipBracedVariable(text, index) {
   return text.length;
 }
 
-function skipHereString(text, index) {
-  const quote = text[index + 1];
-  let cursor = index + 2;
-  while (cursor < text.length) {
-    if (cursor > 0 && text[cursor - 1] === "\n" && text[cursor] === quote && text[cursor + 1] === "@") {
-      return cursor + 2;
-    }
-    cursor += 1;
-  }
-  return text.length;
+function skipSingleQuotedHereString(text, index) {
+  const close = text.indexOf("\n'@", index + 2);
+  return close < 0 ? text.length : close + 3;
 }
 
+/**
+ * The text with comments and strings blanked out. Code in `$( )` inside a string stays, because it runs. `open` holds
+ * what the current place is in: the opening mark of a string, or the number of open brackets of a `$( )` in one.
+ */
 function maskPowerShell(text) {
   const chars = text.split("");
   const length = chars.length;
@@ -189,61 +111,62 @@ function maskPowerShell(text) {
     for (let index = start; index < last; index += 1) {
       if (chars[index] !== "\n" && chars[index] !== "\r") chars[index] = " ";
     }
+    return end;
   };
+  const isLineEnd = (index) => text[index] === "\n" || text[index] === "\r";
+  const open = [];
+  let outerStart = 0;
   let cursor = 0;
   while (cursor < length) {
     const ch = text[cursor];
-    if (ch === "#" && isCommentStart(text, cursor)) {
-      let end = cursor + 1;
-      while (end < length && text[end] !== "\n" && text[end] !== "\r") end += 1;
-      blank(cursor, end);
-      cursor = end;
-      continue;
-    }
-    if (ch === "<" && text[cursor + 1] === "#") {
-      const close = text.indexOf("#>", cursor + 2);
-      const end = close < 0 ? length : close + 2;
-      blank(cursor, end);
-      cursor = end;
-      continue;
-    }
-    if (ch === "@" && isHereStringStart(text, cursor)) {
-      const end = skipHereString(text, cursor);
-      blank(cursor, end);
-      cursor = end;
-      continue;
-    }
-    if (ch === "'") {
-      const end = skipSingleQuoted(text, cursor);
-      blank(cursor, end);
-      cursor = end;
-      continue;
-    }
-    if (ch === '"') {
-      const end = skipDoubleQuoted(text, cursor);
-      blank(cursor, end);
-      cursor = end;
-      continue;
-    }
-    if (ch === "`") {
-      chars[cursor] = " ";
-      if (cursor + 1 < length && text[cursor + 1] !== "\n" && text[cursor + 1] !== "\r") {
-        chars[cursor + 1] = " ";
+    const inside = open.at(-1);
+    if (inside === '"' || inside === '@"') {
+      const closes = inside === '"'
+        ? ch === '"' && text[cursor + 1] !== '"'
+        : ch === '"' && text[cursor + 1] === "@" && text[cursor - 1] === "\n";
+      if (closes) {
+        cursor = blank(cursor, cursor + inside.length);
+        open.pop();
+      } else if (ch === "$" && text[cursor + 1] === "(") {
         cursor += 2;
+        open.push(1);
       } else {
-        cursor += 1;
+        const isPair = (ch === "`" && !isLineEnd(cursor + 1)) || (ch === '"' && inside === '"');
+        cursor = blank(cursor, cursor + (isPair ? 2 : 1));
       }
       continue;
     }
-    if (ch === "$" && text[cursor + 1] === "{") {
-      const end = skipBracedVariable(text, cursor);
-      const next = end > cursor ? end : cursor + 1;
-      blank(cursor, next);
-      cursor = next;
-      continue;
+    const isHereString = ch === "@" && isHereStringStart(text, cursor);
+    if (ch === "#" && isCommentStart(text, cursor)) {
+      let end = cursor + 1;
+      while (end < length && !isLineEnd(end)) end += 1;
+      cursor = blank(cursor, end);
+    } else if (ch === "<" && text[cursor + 1] === "#") {
+      const close = text.indexOf("#>", cursor + 2);
+      cursor = blank(cursor, close < 0 ? length : close + 2);
+    } else if (isHereString && text[cursor + 1] === "'") {
+      cursor = blank(cursor, skipSingleQuotedHereString(text, cursor));
+    } else if (ch === "'") {
+      cursor = blank(cursor, skipSingleQuoted(text, cursor));
+    } else if (isHereString || ch === '"') {
+      if (!open.length) outerStart = cursor;
+      open.push(isHereString ? '@"' : '"');
+      cursor = blank(cursor, cursor + open.at(-1).length);
+    } else if (ch === "`") {
+      cursor = blank(cursor, cursor + (isLineEnd(cursor + 1) ? 1 : 2));
+    } else if (ch === "$" && text[cursor + 1] === "{") {
+      cursor = blank(cursor, Math.max(skipBracedVariable(text, cursor), cursor + 1));
+    } else {
+      if (inside !== undefined && ch === "(") open[open.length - 1] += 1;
+      if (inside !== undefined && ch === ")") {
+        open[open.length - 1] -= 1;
+        if (open.at(-1) === 0) open.pop();
+      }
+      cursor += 1;
     }
-    cursor += 1;
   }
+  // Without its end, nothing after the first quote can be told apart from text.
+  if (open.length) blank(outerStart, length);
   return chars.join("");
 }
 

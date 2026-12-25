@@ -688,7 +688,8 @@ leave the agent running. If a stray process keeps the output open, the hub stops
 
 Cancelling a tool call in the app stops its helper the same way, logs the call as `cancelled`, and stops a panel from
 starting further members. Helpers also stop when the app disconnects or when you press Ctrl+C on `bin/hub.js`.
-Killing the hub process itself in Task Manager can still leave a helper running.
+If the hub itself is killed, for example in Task Manager, a small second process notices and stops its helpers within a few
+seconds. It runs only while helpers do, and only stops programs that this hub started.
 
 ## Loop guards
 

@@ -2,6 +2,7 @@
 // Git ignores; agents.config.json only decides whether the window is allowed at all.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { withMutex } from "../locks.js";
 import { writeJsonFile } from "./protocol.js";
 import { PRESET_OVERRIDE_SETTING_KEYS, normalizeRoleOverride, roleOverrideError } from "../pipeline/presets.js";
 
@@ -83,4 +84,14 @@ export function saveSettings(stateDir, change) {
   // Settings of a newer version stay in the file, so going back a version and forward again loses nothing.
   writeJsonFile(settingsPath(stateDir), { ...readSaved(stateDir), ...next });
   return next;
+}
+
+/**
+ * saveSettings for programs that run beside each other: nobody else can save between the reading and the writing.
+ * `isWanted` gets the settings as they are at that moment. When it says no, nothing is saved and the result is undefined.
+ */
+export function updateSettings(stateDir, change, isWanted = () => true) {
+  return withMutex(join(stateDir, "locks"), () => (
+    isWanted(readSettings(stateDir)) ? saveSettings(stateDir, change) : undefined
+  ));
 }

@@ -1,7 +1,7 @@
 // The `presets` CLI command, moved out of bin/hub.js so it can be tested without child processes.
 // Returns the exit code (0 ok, 1 failed, 2 wrong usage) and never calls process.exit.
 import { readFileSync, statSync } from "node:fs";
-import { readSettings, saveSettings } from "../harness-hub/settings.js";
+import { readSettings, updateSettings } from "../harness-hub/settings.js";
 import {
   MAX_PORTABLE_PRESET_BYTES,
   exportPortablePreset,
@@ -167,20 +167,18 @@ async function runPortable(kind, extra, context) {
   const checked = await preview(sources[0]);
   if (!checked.ok) return 1;
   if (!apply) return 0;
-  const latest = readSettings(stateDir);
-  if (!sameSettings(latest, checked.currentSettings)) {
-    writeLine(stderr, "Preset settings changed while the import was being checked. Nothing was applied; retry.");
-    return 1;
-  }
-  if (!checked.changed) {
-    writeLine(stdout, "Import applied.");
-    return 0;
-  }
   const patch = { preset: checked.document.preset };
   for (const role of PRESET_ROLE_KEYS) {
     patch[PRESET_ROLE_SETTING_MAP[role]] = checked.document.overrides[role];
   }
-  saveSettings(stateDir, patch);
+  const isUnchanged = (latest) => sameSettings(latest, checked.currentSettings);
+  const isApplied = checked.changed
+    ? await updateSettings(stateDir, patch, isUnchanged)
+    : isUnchanged(readSettings(stateDir));
+  if (!isApplied) {
+    writeLine(stderr, "Preset settings changed while the import was being checked. Nothing was applied; retry.");
+    return 1;
+  }
   writeLine(stdout, "Import applied.");
   return 0;
 }

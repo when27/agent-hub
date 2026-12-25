@@ -15,7 +15,7 @@ import {
 
 const ROOT_USAGE = "Usage: agent-hub triggers <list|add|remove|enable|disable|test> ...";
 const LIST_USAGE = "Usage: agent-hub triggers list [--json]";
-const ADD_USAGE = "Usage: agent-hub triggers add NAME --task TEXT|- (--schedule S | --files P... --folder DIR [--settle S] | --branch B --folder DIR | --webhook ENV_VAR [--events a,b]) [--agent A] [--model M] [--effort E] [--role R] [--timeout S]";
+const ADD_USAGE = "Usage: agent-hub triggers add NAME --task TEXT|- (--schedule S [--catch-up] | --files P... --folder DIR [--settle S] | --branch B --folder DIR | --webhook ENV_VAR [--events a,b]) [--agent A] [--model M] [--effort E] [--role R] [--timeout S]";
 const REMOVE_USAGE = "Usage: agent-hub triggers remove NAME";
 const ENABLE_USAGE = "Usage: agent-hub triggers enable NAME";
 const DISABLE_USAGE = "Usage: agent-hub triggers disable NAME";
@@ -48,7 +48,10 @@ function formatTime(ms) {
 
 function describeWhen(trigger) {
   const when = trigger.when ?? {};
-  if (kindOf(trigger) === "schedule") return `schedule ${cleanLine(when.schedule, 200)}`;
+  if (kindOf(trigger) === "schedule") {
+    const catchUp = trigger.catchUp === true ? " (catch up missed times)" : "";
+    return `schedule ${cleanLine(when.schedule, 200)}${catchUp}`;
+  }
   if (kindOf(trigger) === "files") {
     const settle = when.settleSec === undefined ? "" : `, settle ${when.settleSec}s`;
     return `files ${(when.files ?? []).map((item) => cleanLine(item, 200)).join(", ")} in ${cleanLine(trigger.folder, 300)}${settle}`;
@@ -159,6 +162,11 @@ function parseAddTokens(tokens, usage) {
       options.alibaba = true;
       continue;
     }
+    if (flag === "catch-up") {
+      if (equals !== -1) throw new UsageError("--catch-up does not take a value.", usage);
+      options.catchUp = true;
+      continue;
+    }
     if (!valueFlags.has(flag)) throw new UsageError(`Unknown option --${cleanLine(flag, 60)}.`, usage);
     let value;
     if (equals !== -1) {
@@ -218,6 +226,7 @@ async function runAdd(tokens, { stateDir, stdout, stderr, stdin }) {
   if (options.effort !== undefined) trigger.effort = options.effort;
   if (options.role !== undefined) trigger.role = options.role;
   if (options.alibaba !== undefined) trigger.alibaba = options.alibaba;
+  if (options.catchUp !== undefined) trigger.catchUp = true;
   if (options.timeout !== undefined) {
     const timeout = Number(options.timeout);
     if (!Number.isFinite(timeout)) throw new UsageError("--timeout needs a number.", ADD_USAGE);

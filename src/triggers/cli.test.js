@@ -52,6 +52,7 @@ test("usage errors return 2 and every usage line names agent-hub triggers", asyn
   for (const line of help.stderr.split(/\r?\n/).filter((line) => line.includes("Usage:"))) {
     assert.ok(line.startsWith("Usage: agent-hub triggers "), line);
   }
+  assert.match(help.stderr, /--catch-up/);
   const unknown = await run(ctx, ["nope"]);
   assert.equal(unknown.code, 2);
   assert.match(unknown.stderr, /Unknown command/);
@@ -125,6 +126,35 @@ test("add saves all trigger kinds, reads stdin, lists next/last runs and problem
   assert.equal(parsed.triggers.nightly.nextRun, NOW + 60 * 60 * 1000);
   assert.equal(parsed.triggers.nightly.lastRun, null);
   assert.deepEqual(parsed.problems, []);
+});
+
+test("--catch-up is refused with a value, for every schedules and for other trigger kinds", async (t) => {
+  const ctx = makeCtx(t);
+  const added = await run(ctx, ["add", "nightly", "--task", "Catch up", "--schedule", "0 2 * * *", "--catch-up"]);
+  assert.equal(added.code, 0, added.stderr);
+  assert.deepEqual(readTriggers(ctx.stateDir).triggers.nightly, {
+    enabled: true,
+    when: { schedule: "0 2 * * *" },
+    task: "Catch up",
+    catchUp: true,
+  });
+  const list = await run(ctx, ["list"]);
+  assert.match(list.stdout, /nightly \[enabled\] schedule 0 2 \* \* \* \(catch up missed times\)/);
+  const json = await run(ctx, ["list", "--json"]);
+  assert.equal(JSON.parse(json.stdout).triggers.nightly.catchUp, true);
+
+  const every = await run(ctx, ["add", "each", "--task", "t", "--schedule", "every 5m", "--catch-up"]);
+  assert.equal(every.code, 2);
+  assert.match(every.stderr, /catch.?up|cron/i);
+  const hook = await run(ctx, ["add", "hook", "--task", "t", "--webhook", "HOOK_SECRET", "--catch-up"]);
+  assert.equal(hook.code, 2);
+  const files = await run(ctx, ["add", "review", "--task", "t", "--files", "*.js", "--folder", ctx.project, "--catch-up"]);
+  assert.equal(files.code, 2);
+  const branch = await run(ctx, ["add", "moved", "--task", "t", "--branch", "main", "--folder", ctx.project, "--catch-up"]);
+  assert.equal(branch.code, 2);
+  const withValue = await run(ctx, ["add", "val", "--task", "t", "--schedule", "0 2 * * *", "--catch-up=yes"]);
+  assert.equal(withValue.code, 2);
+  assert.match(withValue.stderr, /does not take a value/i);
 });
 
 test("enable, disable, remove and test work and report missing names", async (t) => {

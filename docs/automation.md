@@ -70,7 +70,7 @@ You can set up a trigger to hand in a job at a set time, after a file changes, a
 hook. Here are some examples:
 
 ```powershell
-agent-hub triggers add nightly --schedule "0 2 * * 1-5" --task "Look for failing notes" --agent gemini
+agent-hub triggers add nightly --schedule "0 2 * * 1-5" --task "Look for failing notes" --agent gemini --catch-up
 agent-hub triggers add review --files "src/**/*.js" --folder C:\code\game --task "Review these changes"
 agent-hub triggers add moved --branch origin/main --folder C:\code\game --task "Summarize what is new"
 agent-hub triggers add issue --webhook GITHUB_HOOK_SECRET --events issues --task "Suggest an answer"
@@ -84,7 +84,7 @@ web hook) follows your task as marked text from outside.
 
 | Kind | Rules |
 | --- | --- |
-| `--schedule` | `every 30m`, `every 6h`, `every 2d`, or the five cron fields in local time. Times that passed while `serve` was closed are not made up for. An `every` schedule goes on from its last run |
+| `--schedule` | `every 30m`, `every 6h`, `every 2d`, or the five cron fields in local time. Add `--catch-up` to a cron schedule to [make up for missed times](#missed-times). An `every` schedule goes on from its last run |
 | `--files` | Patterns with `*`, `**` and `?`, relative to `--folder`. It waits until nothing has changed for `--settle` seconds (5). A change made while its last job is unfinished does not start another one, so a job that changes files cannot start itself |
 | `--branch` | Looks every 30 seconds and starts when the branch points to another commit. It never fetches: `origin/main` moves when you or another program fetch. A move during an unfinished job waits for that job |
 | `--webhook` | `POST /hooks/NAME` on the port of `serve`. The value is the **name** of the environment variable that holds the secret |
@@ -93,6 +93,13 @@ Each trigger starts at most 30 jobs an hour, and never a second one while its la
 `serve` per hub folder runs schedules and watches folders. Another one that is open answers web hooks and takes over
 when the first one stops.
 
+### Missed times
+
+Your computer may be off at two in the morning. Normally that night is simply skipped. With `--catch-up`, the trigger hands in
+one job the next time `serve` starts, however many times were missed, and the job says since when. If you change the schedule or
+switch the trigger off and on again, it starts fresh. `triggers list` shows "(catch up missed times)" for these, and
+`triggers test` doesn't count as a run.
+
 ### Web hooks
 
 Web hooks let another program start a trigger by sending a request.
@@ -100,8 +107,15 @@ Web hooks let another program start a trigger by sending a request.
 GitHub's `X-Hub-Signature-256` works out of the box: set the same secret there and in the environment variable. Other
 programs can send `X-Agent-Hub-Timestamp` (a Unix or ISO time) and
 `X-Agent-Hub-Signature: sha256=<HMAC of "timestamp.body">`, at most five minutes old. A wrong signature, an unknown
-name and a switched-off trigger all get the same answer. The same request is accepted once per hour, a body may have
-256 KiB, and the hub key is not needed.
+name and a switched-off trigger all get the same answer. A body may have 256 KiB, and the hub key is not needed.
+
+Each request starts one job at most. If somebody sends a copy of it, nothing happens, also after a restart of `serve`. For
+that, the hub keeps a short fingerprint of each signature in `local/triggers-seen.json`: of the last 10,000 requests from
+GitHub, and for one hour of the others. If that file is damaged, web hooks are refused until you delete it, and the output of
+`serve` names it.
+
+So GitHub's **Redeliver** button does nothing for a delivery that already started a job. To try a trigger again, use
+`agent-hub triggers test NAME`.
 
 `serve` only listens on this computer. To receive web hooks from outside, run a tunnel program of your choice that
 sends `/hooks/` to the port of `serve` and sets the `Host` header to `127.0.0.1:8791` (with the port of `serve`). Do
@@ -130,6 +144,6 @@ agent-hub connections test chat --send
 
 ## Files
 
-These files live in the hub's folder: `local/work/`, `local/triggers.json`, `local/triggers-state.json` and
-`local/connections.json`. A mistake in one entry leaves out that entry, and `list` says why. A file that cannot be
+These files live in the hub's folder: `local/work/`, `local/triggers.json`, `local/triggers-state.json`,
+`local/triggers-seen.json` and `local/connections.json`. A mistake in one entry leaves out that entry, and `list` says why. A file that cannot be
 read is never overwritten.

@@ -26,7 +26,7 @@ import { helperJobsError, helperJobsGuide } from "./helper-jobs.js";
 import { presetReplacesJobs } from "./skill-context.js";
 import { subHelperError, subHelperNote } from "./sub-helper.js";
 import { ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
-import { readSettings, saveSettings } from "./harness-hub/settings.js";
+import { readSettings, updateSettings } from "./harness-hub/settings.js";
 import { PRESET_ROLE_SETTING_MAP, presetOverridesFromSettings } from "./pipeline/presets.js";
 import {
   BILLBOARD_SLOTS,
@@ -753,7 +753,7 @@ export function registerAgentTools(server) {
                 if (err) throw new HubRefusal(err);
                 patch[PRESET_ROLE_SETTING_MAP[role]] = normalizeRoleOverride(raw);
               }
-              const saved = saveSettings(stateDir, patch);
+              const saved = await updateSettings(stateDir, patch);
               const overrides = presetOverridesFromSettings(saved);
               payload = {
                 preset: saved.preset,

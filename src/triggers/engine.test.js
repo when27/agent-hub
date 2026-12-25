@@ -571,3 +571,197 @@ test("an engine decides who leads only while it holds the hub's lock", async (t)
   assert.equal(engine.status().leader, false);
   assert.equal(engine.status().standby, true);
 });
+
+test("two engines start one job when the same webhook arrives at both at once", async (t) => {
+  withUtc(t);
+  const secret = "shared-secret";
+  const ctx = makeCtx(t, {
+    env: { HOOK_SECRET: secret },
+    triggers: {
+      hook: { enabled: true, when: { webhook: { secretEnv: "HOOK_SECRET", events: ["push"] } }, task: "Webhook work" },
+    },
+  });
+  const first = ctx.build();
+  await first.start();
+  const second = ctx.build();
+  await second.start();
+  const body = Buffer.from(JSON.stringify({ ok: true }));
+  const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  const request = () => ({
+    method: "POST",
+    pathname: "/hooks/hook",
+    headers: { "X-Hub-Signature-256": signature, "X-GitHub-Event": "push", "X-GitHub-Delivery": "d1" },
+    readBody: async () => body,
+  });
+  const [a, b] = await Promise.all([first.webhook(request()), second.webhook(request())]);
+  assert.deepEqual([a.status, b.status].sort((x, y) => x - y), [200, 202]);
+  assert.equal(ctx.queue.submitted.filter((item) => item.request.source === "trigger:hook").length, 1);
+  first.stop();
+  second.stop();
+});
+
+test("a catch-up cron trigger starts one job for several missed times and then runs normally", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 0, 30));
+  const ctx = makeCtx(t, {
+    clock,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true } },
+  });
+  const first = ctx.build();
+  await first.start();
+  assert.equal(ctx.queue.submitted.length, 0);
+  assert.deepEqual(readTriggerStates(ctx.stateDir).states.tick.scheduleSeen, {
+    schedule: "* * * * *",
+    at: Date.UTC(2026, 0, 1, 0, 0, 30),
+  });
+  first.stop();
+  await clock.advance(5 * 60 * 1000); // 00:05:30
+  const second = ctx.build();
+  await second.start();
+  assert.equal(ctx.queue.submitted.length, 1, "missed times start exactly one job");
+  assert.ok(
+    ctx.queue.submitted[0].request.task.includes(new Date(Date.UTC(2026, 0, 1, 0, 1, 0)).toISOString()),
+    "the job names the first missed time",
+  );
+  assert.equal(second.status().triggers.tick.nextRunAt, Date.UTC(2026, 0, 1, 0, 6, 0));
+  assert.ok(second.status().triggers.tick.nextRunAt > clock.time);
+  assert.equal(readTriggerStates(ctx.stateDir).states.tick.scheduleSeen.at, Date.UTC(2026, 0, 1, 0, 5, 30));
+  ctx.queue.finishAll();
+  await clock.advance(30 * 1000);
+  assert.equal(ctx.queue.submitted.length, 2, "the next scheduled time runs normally");
+  second.stop();
+});
+
+test("without catchUp a restart still skips missed times", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 0, 30));
+  const ctx = makeCtx(t, {
+    clock,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick" } },
+  });
+  const first = ctx.build();
+  await first.start();
+  first.stop();
+  await clock.advance(5 * 60 * 1000);
+  const second = ctx.build();
+  await second.start();
+  assert.equal(ctx.queue.submitted.length, 0);
+  assert.equal(second.status().triggers.tick.nextRunAt, Date.UTC(2026, 0, 1, 0, 6, 0));
+});
+
+test("a catch-up trigger without a marker starts nothing on its first start", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 5, 30));
+  const ctx = makeCtx(t, {
+    clock,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true } },
+  });
+  const engine = ctx.build();
+  await engine.start();
+  assert.equal(ctx.queue.submitted.length, 0);
+  assert.deepEqual(readTriggerStates(ctx.stateDir).states.tick.scheduleSeen, {
+    schedule: "* * * * *",
+    at: Date.UTC(2026, 0, 1, 0, 5, 30),
+  });
+  assert.equal(engine.status().triggers.tick.nextRunAt, Date.UTC(2026, 0, 1, 0, 6, 0));
+});
+
+test("editing a catch-up schedule text does not start a job by itself", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 0, 30));
+  const ctx = makeCtx(t, {
+    clock,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true } },
+  });
+  const first = ctx.build();
+  await first.start();
+  first.stop();
+  writeJsonFile(settingsFile(ctx.stateDir), {
+    version: 1,
+    triggers: { tick: { enabled: true, when: { schedule: "0 * * * *" }, task: "Tick", catchUp: true } },
+  });
+  await clock.advance(2 * 60 * 60 * 1000);
+  const second = ctx.build();
+  await second.start();
+  assert.equal(ctx.queue.submitted.length, 0, "a new schedule text is not a missed time");
+  assert.deepEqual(readTriggerStates(ctx.stateDir).states.tick.scheduleSeen, {
+    schedule: "0 * * * *",
+    at: Date.UTC(2026, 0, 1, 2, 0, 30),
+  });
+  assert.equal(second.status().triggers.tick.nextRunAt, Date.UTC(2026, 0, 1, 3, 0, 0));
+});
+
+test("a refused catch-up job is recorded and not started again at once", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 0, 30));
+  const queue = makeQueue();
+  const ctx = makeCtx(t, {
+    clock,
+    queue,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true } },
+  });
+  const first = ctx.build();
+  await first.start();
+  first.stop();
+  await clock.advance(5 * 60 * 1000);
+  queue.fail(new WorkError("full", "The work queue is full."));
+  const second = ctx.build();
+  await second.start();
+  assert.equal(ctx.queue.submitted.length, 0);
+  const state = readTriggerStates(ctx.stateDir).states.tick;
+  assert.match(state.lastError, /queue is full/i);
+  assert.equal(state.scheduleSeen.at, Date.UTC(2026, 0, 1, 0, 5, 30));
+  second.stop();
+  queue.fail(undefined);
+  const third = ctx.build();
+  await third.start();
+  assert.equal(ctx.queue.submitted.length, 0, "the refused catch-up is not repeated at once");
+  assert.equal(third.status().triggers.tick.nextRunAt, Date.UTC(2026, 0, 1, 0, 6, 0));
+  await clock.advance(30 * 1000);
+  assert.equal(ctx.queue.submitted.length, 1, "the next scheduled time runs normally");
+});
+
+test("a catch-up trigger records a due time even when its job is refused", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 0, 30));
+  const queue = makeQueue();
+  const ctx = makeCtx(t, {
+    clock,
+    queue,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true } },
+  });
+  const engine = ctx.build();
+  await engine.start();
+  queue.fail(new WorkError("full", "The work queue is full."));
+  await clock.advance(30 * 1000);
+  const state = readTriggerStates(ctx.stateDir).states.tick;
+  assert.match(state.lastError, /queue is full/i);
+  assert.deepEqual(state.scheduleSeen, { schedule: "* * * * *", at: Date.UTC(2026, 0, 1, 0, 1, 0) });
+  engine.stop();
+  queue.fail(undefined);
+  const second = ctx.build();
+  await second.start();
+  assert.equal(ctx.queue.submitted.length, 0, "the refused time is not caught up at once");
+  assert.equal(second.status().triggers.tick.nextRunAt, Date.UTC(2026, 0, 1, 0, 2, 0));
+});
+
+test("triggers test does not hide a missed catch-up time", async (t) => {
+  withUtc(t);
+  const clock = makeClock(Date.UTC(2026, 0, 1, 0, 0, 30));
+  const ctx = makeCtx(t, {
+    clock,
+    triggers: { tick: { enabled: true, when: { schedule: "* * * * *" }, task: "Tick", catchUp: true } },
+  });
+  const first = ctx.build();
+  await first.start();
+  first.stop();
+  await clock.advance(5 * 60 * 1000);
+  const tester = ctx.build();
+  const tested = await tester.fire("tick", { type: "test" });
+  assert.equal(tested.fired, true);
+  ctx.queue.finishAll();
+  const second = ctx.build();
+  await second.start();
+  assert.equal(ctx.queue.submitted.length, 2, "the test job and then the catch-up job");
+  assert.match(ctx.queue.submitted[1].request.task, /was due at 2026-01-01T00:01:00\.000Z/);
+});

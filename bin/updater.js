@@ -34,7 +34,8 @@ function printEvents(events, asJson) {
   if (asJson) console.log(JSON.stringify(events, null, 2));
   else
     for (const { id, message, status } of events)
-      console.log(id.padEnd(16) + (status === "info" ? "" : status + "  ") + message);
+      // The provider entry is there to be copied, so it stands alone.
+      console.log((id === "provider" ? "" : id.padEnd(16)) + (status === "info" ? "" : status + "  ") + message);
 }
 
 export async function cli(args) {
@@ -55,6 +56,7 @@ export async function cli(args) {
       app: { type: "boolean" },
       help: { type: "boolean" },
       node: { type: "string" },
+      provider: { type: "string" },
       due: { type: "boolean" },
     },
   });
@@ -63,7 +65,7 @@ export async function cli(args) {
     console.log(
       "agent-hub <" +
         [...actions, "status", "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\nnotifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove",
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\ndoctor --provider ollama|lmstudio  •  notifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove",
     );
     return;
   }
@@ -76,6 +78,9 @@ export async function cli(args) {
     }
   } else if (positionals.length > (["notifications", "variant", "gui", "autolaunch", "autoupdate", "app"].includes(action) ? 2 : 1)) {
     throw new Error("Unexpected argument.");
+  }
+  if (values.provider !== undefined && action !== "doctor") {
+    throw new Error("--provider only works with doctor.");
   }
   if (action === "variant" && !isRuntimeMode(setting)) {
     throw new Error("Use variant auto, js or rust.");
@@ -126,6 +131,7 @@ export async function cli(args) {
     clientIds: action === "clients" && setting ? positionals.slice(2) : undefined,
     clientUpdate: action === "clients" && setting === "update",
     due: values.due,
+    provider: values.provider,
   };
   const events = await manage(options);
   printEvents(events, values.json);

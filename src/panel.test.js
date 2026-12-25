@@ -306,11 +306,11 @@ test("askBlindBillboard enforces diff-over-prose, runs 4 families blind, and loc
 
   // Reading billboard before opus submits MUST still be refused.
   const runDir = join(projectDir, "temporary", "run_01");
-  assert.throws(() => readBillboardNotes(runDir), /opus/);
+  assert.throws(() => readBillboardNotes(runDir, { stateDir }), /opus/);
 
   // Once opus submits its own blind note, all 4 lock and unlock for reconciliation.
-  submitBillboardNote(runDir, { slot: "opus", model: "Opus (xhigh)", summary: "Clean", findings: [] });
-  const unlocked = readBillboardNotes(runDir);
+  submitBillboardNote(runDir, { slot: "opus", model: "Opus (xhigh)", summary: "Clean", findings: [], stateDir });
+  const unlocked = readBillboardNotes(runDir, { stateDir });
   assert.ok(unlocked.notes.glm && unlocked.notes.qwen && unlocked.notes.neon && unlocked.notes.opus);
 });
 
@@ -405,7 +405,7 @@ test("askBlindBillboard uses saved billboard overrides, including two slots shar
 
   // Results map back by slot, so each shared-agent slot stores its own model's note.
   const runDir = join(projectDir, "temporary", "run_01");
-  const notes = readBillboardNotes(runDir).notes;
+  const notes = readBillboardNotes(runDir, { stateDir }).notes;
   assert.match(notes.opus, /SUMMARY_antigravity_opus-override/);
   assert.match(notes.neon, /SUMMARY_antigravity_neon-override/);
   assert.match(notes.glm, /SUMMARY_glm_glm-override/);

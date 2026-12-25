@@ -8,25 +8,24 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   programs, but it has not been tested with Smart App Control switched on.
 - Automated installs run the launchers from a terminal. Nobody has tested opening the launcher from Finder, the
   Gatekeeper prompts, Windows 10, or installing the agent CLIs themselves from the setup page.
-- When a launcher crashed and left its lock behind, and you then start several launchers at the very same moment, two of
-  them can install at once. That happened about once in 1,000 tries in a test made to provoke it.
-- If the path to your home folder contains an apostrophe, such as `C:\Users\O'Brien`, the skill hooks fail in cmd and
-  PowerShell. Everything else works. The same applies to a path with spaces on a drive where Windows short (8.3) file
-  names are turned off. `doctor` warns about it. To fix it, install Node.js 24+ and run
-  `agent-hub install --node "C:\Program Files\nodejs\node.exe"` once. The choice is saved.
+- On Windows, the skill hooks of Codex and Antigravity can fail when the path to your home folder contains `&`, `^` or a
+  curly double quote, and Windows short (8.3) file names are turned off on that drive. The same goes for `;`, `,`, `=` or `(` in
+  the path to Node.js when that path has no space. The manager warns you when it writes such a hook. Spaces and apostrophes,
+  as in `C:\Users\O'Brien`, are fine.
 - The commands for `ssh`, WSL and containers are tested with stand-ins, not with a real server, distribution or
   container. Notifications were not sent to a real Slack or Discord, and no web hook came from GitHub itself. Their
-  formats follow the public documentation. GitHub signs no time, so a copied request of its could start a trigger
-  again after an hour or a restart of `serve`.
-- A helper gets the environment of the program that started it. A helper that `serve` starts could therefore read the
-  variables that connections and web hooks name.
+  formats follow the public documentation. GitHub signs no time, so the hub remembers its last 10,000 requests. A copy of
+  an even older one could start a trigger again.
+- A helper gets the environment of the program that started it, without the variables that your connections and web hooks
+  name. Other secrets in that environment are visible to it, and so is a variable whose name belongs to an agent, such as
+  `OPENAI_API_KEY`.
 - Triggers and jobs that name an agent run only while `agent-hub serve` is open. It does not start with the computer.
-  Cron times that pass while it is closed are not made up for.
+  Cron times that pass while it is closed are made up for only with `--catch-up`, with one job for all of them.
 - [Runs of parts](pipeline.md#runs-of-parts) need a Git project with a commit. They don't work with submodules, with another
-  repository inside the project, or with a sparse checkout. They stop when the chat closes and don't go on without it. A test command gets no proxy settings, so packages behind a
-  company proxy need their own setting, such as `npm config set proxy`. On Windows, a program that a test command leaves
-  running on purpose can't be found and stopped; the run tells you that something was left. So far they were tried on
-  Windows only, in eight runs with real agents: DeepSeek as worker and merger, Antigravity as auditor.
+  repository inside the project, or with a sparse checkout. They stop when the chat closes and don't go on without it. A test command gets your
+  proxy settings, but not a proxy address that holds a login. Set that one in the tool itself, for example with
+  `npm config set proxy`. On Windows, a program that a test command leaves running on purpose can't be found and stopped; the
+  run tells you that something was left. So far they were tried on Windows only, in eight runs with real agents: DeepSeek as worker and merger, Antigravity as auditor.
 - Undo covers the files that history copied before an editing call. It cannot tell a helper's changes from yours made
   at the same time. See [History](history.md#what-undo-can-and-cannot-do).
 - Unreal, Unity and other proprietary files show headers, tables and names, not the objects in them. Encrypted
@@ -42,15 +41,14 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   call, and DeepSeek Harness has no such hook, so those two only get the preset with each prompt. In the Codex app the
   reminder was not tried by hand.
 - The edit lock covers hub calls only. It does not cover the agent you chat with editing the same folder.
-- Search leaves out a folder that the system does not let it open, without a note.
-- Sealed notes of a High run wait in `run/pipeline-vault` of the hub's folder. When the project is that same folder, a
-  reviewer that looks there could read them early.
-- Killing the hub process itself can leave a helper running. Windows job objects would need native code to change
-  that.
+- Sealed notes of a High run wait outside the project. A reviewer that may read other folders and knows where to look could
+  still find them early. If your project is your whole home folder, there is no place outside it, and the notes are inside.
+- When the hub is killed, a small second process stops the helpers that are still running. If that one is killed too, or the
+  hub dies within the first two seconds of a call, a helper can go on until it is done.
 - The browser renderer has been tested with a real window on Windows 11 and Microsoft Edge only. On macOS and Linux
   the window may take the keyboard focus when it opens and cannot stay on top. On Windows it opens above your other
-  windows without taking the focus. But when a program in front of it closes, Windows may make it the active window. A
-  key that a helper's stream splits over two pieces is not masked. Apps that still run an older hub do not show their
+  windows without taking the focus. But when a program in front of it closes, Windows may make it the active window.
+  Apps that still run an older hub do not show their
   chats and calls until you restart them. Calls from Antigravity, and from any app whose chat the hub cannot identify,
   go to the most fitting chat of that app. That can be the wrong chat when several work at once. If the window's
   process is killed, its temporary browser profile in `run/harness-hub` stays until the next window opens.
@@ -97,8 +95,9 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
   files. Other languages do not link comment passages. Neither do comments separated from the declaration by a blank
   line or code: the comment that touches the declaration decides. Blank lines inside a block comment or between
   comments in the range are fine.
-- The PowerShell scanner does not follow modules or dot-sourcing. It also does not see calls inside strings or
-  `$( ... )`. Shell scripts (`.sh`) are still cut into fixed 48-line windows instead of declarations.
+- The PowerShell scanner does not follow modules or dot-sourcing, and code that is put together as text stays text. In shell
+  scripts, only calls to functions of the same file are listed. A script with a syntax error, or in a dialect that Bash can't
+  read, is still cut into fixed 48-line windows instead of its functions.
 - Git ignores `local/`, but OneDrive, Dropbox and similar do not. In a synced folder, the Gemini key and project
   indexes are uploaded with the rest. Keep the clone outside synced folders to avoid that.
 - The job table only suggests a helper when the user names none. Tool descriptions still don't pick an agent, model or
@@ -140,8 +139,7 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
 - Portable presets have limits. They are version 1 only and JSON only (no YAML), with a 64 KiB maximum. Labels are
   local: stripped on export and rejected on import. `testWriter` stays `null` to keep inheriting the worker. Preflight
   checks configured routes, commands and option compatibility, but it does not validate credentials. Saved DSH routes
-  only warn. `--apply` checks right before it saves whether your settings changed, but it doesn't lock them. If another
-  program saves in that short moment, its change can be lost.
+  only warn.
 - Approval gates are a guard rail, not a sandbox. `edit` decides by resolved role who may edit. `delete`, `network`
   and `push` take tools away from an editing helper before it starts. They cannot ask about a single command while it
   works, and a program that is out to get around them can. A Codex call is refused when deleting is switched off.
@@ -169,9 +167,9 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
 - The Harness Hub app is Windows only, and it has been used on one Windows 11 computer. It needs the native bundle.
   Elsewhere the window opens with your first chat and the manager stays a browser page. The program is not signed, so
   Smart App Control may block it. Windows offers no supported way for a program to pin itself, so you pin it by hand.
-- The manager's browser page gets its key in the address that is handed to the browser. On a computer shared with
-  other accounts, macOS and Linux may show that address to them in the process list while the manager is open. The
-  manager's own window passes the key through a private pipe instead.
+- The manager's browser page gets a code in its address that works once, and fetches its key with it. On a computer shared
+  with other accounts, macOS and Linux may show them that address in the process list. Somebody who is quicker than your
+  browser could use the code first; your page then says that it can't connect. The manager's own window has no such address.
 - Opening the manager with an agent app depends on the app starting the hub's MCP server. An app that is not
   registered, or that starts its servers later, opens the manager later or not at all.
 - Automatic updates of agent apps from npm were tested with the real npm 11 and 12 and a small made-up package, not with
@@ -187,5 +185,5 @@ This page collects the things Agent Hub does not do, or that nobody has tested y
 - The native window and the browser page show the same cards, texts and list of other programs. Generated examples and the
   Rust tests check that. The `rust` variant still falls back per component when native files are unavailable. A live
   screenshot comparison across every OS and theme was not done.
-- `doctor` finds Ollama and LM Studio with their models. Saving one as a DSH provider is done by hand, and API keys in
-  the environment are not looked for.
+- `doctor` finds Ollama and LM Studio with their models, and `doctor --provider ollama` prints the entry for DeepSeek
+  Harness. You paste it yourself: the hub doesn't write into your DSH settings. API keys in the environment are not looked for.

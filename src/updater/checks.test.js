@@ -244,6 +244,9 @@ test("health checks report the Start menu app only on supported Windows", async 
 test("health checks tell how to use the models of a local server through the hub", async (t) => {
   const fx = fixture(t);
   const server = (state, models = [], port = 22345) => ({ title: "Ollama", port, url: `http://127.0.0.1:${port}/v1`, state, models });
+  const lmStudio = (models = []) => ({
+    title: "LM Studio", port: 22346, url: "http://127.0.0.1:22346/v1", state: "running", models,
+  });
   const messages = async (...servers) => (await healthChecks(baseContext(fx, { findLocalModelServers: async () => servers })))
     .filter((check) => check.id === "local-models").map((check) => `${check.status}: ${check.message}`);
   assert.deepEqual(await messages(
@@ -252,11 +255,13 @@ test("health checks tell how to use the models of a local server through the hub
     server("running"),
     server("other", [], 22347),
     server("off"),
+    lmStudio(["one"]),
   ), [
-    "info: Ollama is running on port 22345 with 1 model: one. To use them through the hub, save http://127.0.0.1:22345/v1 as a provider in DeepSeek Harness (Models page). Then agent-hub models deepseek lists them.",
-    "info: Ollama is running on port 22345 with 6 models: a, b, c, d, e and 1 more. To use them through the hub, save http://127.0.0.1:22345/v1 as a provider in DeepSeek Harness (Models page). Then agent-hub models deepseek lists them.",
-    "info: Ollama is running on port 22345 but has no models. Download one with it, then save http://127.0.0.1:22345/v1 as a provider in DeepSeek Harness (Models page).",
+    "info: Ollama is running on port 22345 with 1 model: one. To use them through the hub, run agent-hub doctor --provider ollama for an entry that you can paste into DeepSeek Harness. Then agent-hub models deepseek lists them.",
+    "info: Ollama is running on port 22345 with 6 models: a, b, c, d, e and 1 more. To use them through the hub, run agent-hub doctor --provider ollama for an entry that you can paste into DeepSeek Harness. Then agent-hub models deepseek lists them.",
+    "info: Ollama is running on port 22345 but has no models. Download one with it, then run agent-hub doctor --provider ollama for an entry that you can paste into DeepSeek Harness.",
     "info: Port 22347, where Ollama usually listens, is used by another program.",
+    "info: LM Studio is running on port 22346 with 1 model: one. To use them through the hub, run agent-hub doctor --provider lmstudio for an entry that you can paste into DeepSeek Harness. Then agent-hub models deepseek lists them.",
   ]);
 
   const failing = await healthChecks(baseContext(fx, { findLocalModelServers: async () => { throw new Error("secret-token"); } }));

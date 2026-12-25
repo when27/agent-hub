@@ -309,11 +309,15 @@ function readRegistryPath(key) {
 
 const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
 
-/** process.env with the hub's PATH, plus `extra`. Keeps a single PATH key (Windows spells it Path). */
-export function hubEnv(extra = {}) {
+/**
+ * process.env with the hub's PATH, plus `extra`, minus the variables named in `without`. Keeps a single PATH key
+ * (Windows spells it Path).
+ */
+export function hubEnv(extra = {}, without = []) {
   const env = { ...process.env };
   const key = pathKey(env);
-  for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+  const removed = new Set(["PATH", ...without.map((name) => name.toUpperCase())]);
+  for (const k of Object.keys(env)) if (removed.has(k.toUpperCase())) delete env[k];
   env[key] = hubPath();
   delete env.AGENT_HUB_TRACE; // a debugging switch for this hub only, not for the helpers it starts
   // npm's .cmd files start a bare "node", which cmd.exe would first look for in the project folder.

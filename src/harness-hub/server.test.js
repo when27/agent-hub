@@ -676,15 +676,17 @@ test("clear keeps finished calls named in keep with their parents, and refuses b
   assert.deepEqual(last.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(), ["parent", "root"]);
 });
 
+async function postSettings(ctx, patch, write) {
+  const response = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx, write ? { "X-Hub-Write": write } : {}), body: JSON.stringify(patch),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
 test("numbered window writes skip one older than the newest applied; the page's unnumbered writes always apply", async (t) => {
   const boundsSeen = [];
   const ctx = await withCookie(t, { onBounds: (bounds) => boundsSeen.push(bounds.x) });
-  const save = async (patch, write) => {
-    const response = await fetch(`${ctx.base}/settings`, {
-      method: "POST", headers: pageHeaders(ctx, write ? { "X-Hub-Write": write } : {}), body: JSON.stringify(patch),
-    });
-    return { status: response.status, body: await response.json() };
-  };
+  const save = (patch, write) => postSettings(ctx, patch, write);
   const place = async (x, write) => (await fetch(`${ctx.base}/window`, {
     method: "POST", headers: pageHeaders(ctx, { "X-Hub-Write": write }), body: JSON.stringify({ bounds: { x, y: 0, w: 800, h: 600 } }),
   })).status;
@@ -715,6 +717,25 @@ test("numbered window writes skip one older than the newest applied; the page's 
   assert.equal(await place(50, "1-x"), 400);
   assert.deepEqual(boundsSeen, [10, 30]);
   assert.equal(ctx.hubWindow.bounds().x, 30);
+});
+
+test("simultaneous numbered settings writes always keep the newest value", async (t) => {
+  const ctx = await withCookie(t);
+  const save = (patch, write) => postSettings(ctx, patch, write);
+  for (let round = 1; round <= 8; round += 1) {
+    const olderWrite = `2-${round * 2 - 1}`;
+    const newerWrite = `2-${round * 2}`;
+    const olderRequest = () => save({ theme: "light" }, olderWrite);
+    const newerRequest = () => save({ theme: "dark" }, newerWrite);
+    let olderAnswer;
+    let newerAnswer;
+    if (round % 2) [olderAnswer, newerAnswer] = await Promise.all([olderRequest(), newerRequest()]);
+    else [newerAnswer, olderAnswer] = await Promise.all([newerRequest(), olderRequest()]);
+    assert.equal(olderAnswer.status, 200, `round ${round} older`);
+    assert.equal(newerAnswer.status, 200, `round ${round} newer`);
+    assert.equal(newerAnswer.body.settings.theme, "dark", `round ${round}`);
+    assert.equal(readSettings(ctx.stateDir).theme, "dark", `round ${round}`);
+  }
 });
 
 test("server enforces text, item, hub and signature limits", async (t) => {
@@ -1105,6 +1126,7 @@ test("preset setting defaults to null, validates choices, and /pipeline returns 
   });
   submitBillboardNote(join(projectDir, "temporary", "run_01"), {
     slot: "glm",
+    vaultDir: join(projectDir, "vault"),
     model: "glm-5.4",
     summary: "SECRET_BLIND_NOTE_TEXT",
     findings: [{

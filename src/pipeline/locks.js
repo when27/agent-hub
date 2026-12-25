@@ -189,7 +189,7 @@ export function normalizeScopePath(rawPath) {
 }
 
 // macOS volumes ignore letter case too, unless they were formatted otherwise.
-const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
+export const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
 
 export function pathsOverlap(a, b, { caseInsensitive = IGNORES_CASE } = {}) {
   const leftRaw = normalizeScopePath(a);

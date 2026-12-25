@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HUB_ROOT } from "../config.js";
+import { isWithinRoot } from "../gemini-files.js";
+import { canonical } from "../locks.js";
+import { realHome } from "../updater/platform.js";
 import { atomicWriteJson, atomicWriteText, withRunLock } from "./locks.js";
-import { assertContained, readBoundedFile } from "./run.js";
+import { assertContained, projectRootForRunDir, readBoundedFile } from "./run.js";
 
 export const BILLBOARD_SLOTS = Object.freeze(["glm", "qwen", "neon", "opus"]);
 
@@ -17,6 +20,9 @@ export const BILLBOARD_FILES = Object.freeze({
 export const SEVERITIES = Object.freeze(["blocking", "major", "minor", "nit"]);
 export const VERDICT_DECISIONS = Object.freeze(["accept", "reject", "defer"]);
 export const MAX_PATCH_CYCLES = 2;
+
+const VAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const VAULT_HASH_PATTERN = /^[0-9a-f]{24}$/;
 
 export const LOCATION_PATTERN = /^(?![A-Za-z]:)(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))(?:[A-Za-z0-9._@+-]+\/)*[A-Za-z0-9._@+-]+(?::[1-9]\d*(?:-[1-9]\d*)?|#L[1-9]\d*(?:-L?[1-9]\d*)?)$/;
 
@@ -95,8 +101,37 @@ function isUsableRegularFile(rootDir, filePath) {
   }
 }
 
-/** Isolated hub-side vault directory for one run, outside the project workspace. */
-export function vaultDirForRun(runDir, stateDir) {
+function isVaultFolder(dir) {
+  try {
+    const stat = fs.lstatSync(dir);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** When a file in the folder was last written, or the folder itself when it is empty. */
+function lastWrittenMs(folder) {
+  const names = fs.readdirSync(folder);
+  return Math.max(...(names.length ? names : ["."]).map((name) => fs.lstatSync(path.join(folder, name)).mtimeMs));
+}
+
+function removeOldVaultFolders(currentVault, at) {
+  const parent = path.dirname(currentVault);
+  let entries;
+  try { entries = fs.readdirSync(parent, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    // A link counts as no directory here, so it stays.
+    if (!entry.isDirectory() || !VAULT_HASH_PATTERN.test(entry.name) || entry.name === path.basename(currentVault)) continue;
+    const folder = path.join(parent, entry.name);
+    try {
+      if (at - lastWrittenMs(folder) > VAULT_MAX_AGE_MS) fs.rmSync(folder, { recursive: true, force: true });
+    } catch { /* it stays until the next run */ }
+  }
+}
+
+/** Isolated hub-side vault directory for one run, outside the project workspace when possible. */
+export function vaultDirForRun(runDir, stateDir, { home } = {}) {
   let canonicalRunDir;
   try {
     canonicalRunDir = fs.realpathSync.native(runDir);
@@ -105,11 +140,16 @@ export function vaultDirForRun(runDir, stateDir) {
   }
   const hash = createHash("sha256").update(canonicalRunDir, "utf8").digest("hex").slice(0, 24);
   const base = stateDir || process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
-  return path.join(base, "run", "pipeline-vault", hash);
+  const oldVault = path.join(base, "run", "pipeline-vault", hash);
+  const projectRoot = projectRootForRunDir(runDir);
+  if (!projectRoot || !isWithinRoot(canonical(projectRoot), canonical(oldVault))) return oldVault;
+  const homeVault = path.join(realHome(home), ".agent-hub", "pipeline-vault", hash);
+  if (!isVaultFolder(homeVault) && isVaultFolder(oldVault)) return oldVault;
+  return homeVault;
 }
 
-function resolveVaultDir(runDir, vaultDir) {
-  if (vaultDir === undefined || vaultDir === null) return vaultDirForRun(runDir);
+function resolveVaultDir(runDir, vaultDir, { stateDir, home } = {}) {
+  if (vaultDir === undefined || vaultDir === null) return vaultDirForRun(runDir, stateDir, { home });
   if (typeof vaultDir !== "string" || !vaultDir.trim()) {
     throw createError("INVALID_VAULT", "vaultDir must be a non-empty string.");
   }
@@ -147,10 +187,9 @@ function ensureBillboard(run) {
   return billboard;
 }
 
-function pendingSlotNames(runDir, run, { vaultDir } = {}) {
+function pendingSlotNames(runDir, run, vault) {
   const slots = run?.billboard?.slots && typeof run.billboard.slots === "object" ? run.billboard.slots : {};
   const unlocked = run?.billboard?.unlocked === true;
-  const vault = resolveVaultDir(runDir, vaultDir);
   const pending = [];
   for (const slot of BILLBOARD_SLOTS) {
     const entry = slots[slot];
@@ -377,11 +416,12 @@ function readVaultRecord(vaultDir, slot, expectedCycle) {
   return { record, note, findings };
 }
 
-function loadUnlockedFindings(runDir, run, vaultDir) {
-  const vault = resolveVaultDir(runDir, vaultDir);
-  const cycle = Number.isFinite(run.billboard?.cycle)
-    ? run.billboard.cycle
-    : (Number.isFinite(run.patchCycle) ? run.patchCycle : 0);
+function cycleOf(run) {
+  if (Number.isFinite(run.billboard?.cycle)) return run.billboard.cycle;
+  return Number.isFinite(run.patchCycle) ? run.patchCycle : 0;
+}
+
+function loadUnlockedFindings(vault, cycle) {
   const findings = [];
   for (const slot of BILLBOARD_SLOTS) {
     const { findings: slotFindings } = readVaultRecord(vault, slot, cycle);
@@ -392,7 +432,7 @@ function loadUnlockedFindings(runDir, run, vaultDir) {
 
 export function submitBillboardNote(
   runDir,
-  { slot, model = "", summary = "", findings = [], now = Date.now, vaultDir } = {},
+  { slot, model = "", summary = "", findings = [], now = Date.now, vaultDir, stateDir, home } = {},
 ) {
   if (!BILLBOARD_SLOTS.includes(slot)) {
     throw createError("INVALID_SLOT", `slot must be one of: ${BILLBOARD_SLOTS.join(", ")}.`);
@@ -431,8 +471,9 @@ export function submitBillboardNote(
       summary,
       findings: normalizedFindings,
     });
-    const vault = resolveVaultDir(runDir, vaultDir);
-    fs.mkdirSync(vault, { recursive: true });
+    const vault = resolveVaultDir(runDir, vaultDir, { stateDir, home });
+    const isNew = Boolean(fs.mkdirSync(vault, { recursive: true, mode: 0o700 }));
+    if (isNew && path.basename(path.dirname(vault)) === "pipeline-vault") removeOldVaultFolders(vault, at);
     const vaultNoteFile = vaultNotePath(vault, slot);
     const vaultSlotFile = vaultSlotPath(vault, slot);
     assertContained(vault, vaultNoteFile);
@@ -505,17 +546,15 @@ export function submitBillboardNote(
   });
 }
 
-export function readBillboardNotes(runDir, { vaultDir } = {}) {
+export function readBillboardNotes(runDir, { vaultDir, stateDir, home } = {}) {
   const run = readRun(runDir);
   assertHighPreset(run);
-  const vault = resolveVaultDir(runDir, vaultDir);
-  const pending = pendingSlotNames(runDir, run, { vaultDir: vault });
+  const vault = resolveVaultDir(runDir, vaultDir, { stateDir, home });
+  const pending = pendingSlotNames(runDir, run, vault);
   if (run.billboard?.unlocked !== true || pending.length) {
     throw blindError(pending.length ? pending : [...BILLBOARD_SLOTS]);
   }
-  const cycle = Number.isFinite(run.billboard?.cycle)
-    ? run.billboard.cycle
-    : (Number.isFinite(run.patchCycle) ? run.patchCycle : 0);
+  const cycle = cycleOf(run);
   const notes = {};
   for (const slot of BILLBOARD_SLOTS) {
     const noteFile = noteFilePath(runDir, slot);
@@ -527,11 +566,7 @@ export function readBillboardNotes(runDir, { vaultDir } = {}) {
       throw error;
     }
   }
-  const findings = [];
-  for (const slot of BILLBOARD_SLOTS) {
-    const { findings: slotFindings } = readVaultRecord(vault, slot, cycle);
-    findings.push(...slotFindings);
-  }
+  const findings = loadUnlockedFindings(vault, cycle);
   const context = readContextFiles(runDir);
   return {
     cycle,
@@ -621,7 +656,7 @@ function formatFinalVerdict(verdict, decisions) {
 
 export function submitFinalVerdict(
   runDir,
-  { summary = "", decisions = [], approvePush = false, now = Date.now, vaultDir } = {},
+  { summary = "", decisions = [], approvePush = false, now = Date.now, vaultDir, stateDir, home } = {},
 ) {
   return withRunLock(runDir, () => {
     const run = readRun(runDir);
@@ -630,15 +665,15 @@ export function submitFinalVerdict(
     if (run.status === "completed") {
       throw createError("RUN_COMPLETED", "The run is already cleared for the push. Use start_patch_cycle to change and review it again.");
     }
-    const vault = resolveVaultDir(runDir, vaultDir);
-    const pending = pendingSlotNames(runDir, run, { vaultDir: vault });
+    const vault = resolveVaultDir(runDir, vaultDir, { stateDir, home });
+    const pending = pendingSlotNames(runDir, run, vault);
     if (run.billboard?.unlocked !== true || pending.length) {
       throw blindError(pending.length ? pending : [...BILLBOARD_SLOTS]);
     }
     if (!Array.isArray(decisions)) {
       throw createError("INVALID_DECISION", "decisions must be an array.");
     }
-    const findings = loadUnlockedFindings(runDir, run, vault);
+    const findings = loadUnlockedFindings(vault, cycleOf(run));
     const findingById = new Map(findings.map(finding => [finding.id, finding]));
     const seenIds = new Set();
     const normalizedDecisions = decisions.map((decision, index) =>

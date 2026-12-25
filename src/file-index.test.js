@@ -11,7 +11,9 @@ import {
   findFilesRoot,
   formatFindFilesResult,
   getFileIndex,
+  scanWorkspacePaths,
 } from "./file-index.js";
+import { createProjectIndex } from "./project-index.js";
 
 function writeFixture(root, relPath, content = "fixture\n") {
   const full = path.join(root, ...relPath.split("/"));
@@ -457,6 +459,123 @@ test("failed refresh invalidates stale cache and unreadable root fails closed", 
   } finally {
     fs.opendirSync = originalOpen;
   }
+});
+
+/**
+ * Makes a folder unreadable during `action`, or returns false where this account may read everything. Windows gets a stand-in for
+ * the refusal, which only the JavaScript walkers meet.
+ */
+async function withLockedFolder(folder, action) {
+  if (process.platform !== "win32") {
+    fs.chmodSync(folder, 0o000);
+    try {
+      let isLocked = false;
+      try { fs.readdirSync(folder); } catch { isLocked = true; }
+      if (isLocked) await action();
+      return isLocked;
+    } finally {
+      fs.chmodSync(folder, 0o700);
+    }
+  }
+  const original = { opendirSync: fs.opendirSync, lstatSync: fs.lstatSync, native: fs.realpathSync.native };
+  const refuse = (name, isLocked) => (target, ...rest) => {
+    if (isLocked(String(target))) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    return original[name](target, ...rest);
+  };
+  try {
+    fs.opendirSync = refuse("opendirSync", (target) => target === folder);
+    await action();
+    fs.lstatSync = refuse("lstatSync", (target) => target.startsWith(folder + path.sep));
+    await action();
+    fs.realpathSync.native = refuse("native", (target) => target === folder);
+    await action();
+  } finally {
+    const { native, ...others } = original;
+    Object.assign(fs, others);
+    fs.realpathSync.native = native;
+  }
+  return true;
+}
+
+for (const native of process.platform === "win32" ? ["0"] : ["0", "1"])
+test(`one locked folder is counted and does not end a search, with AGENT_HUB_NATIVE=${native}`, async (t) => {
+  const base = fs.realpathSync.native(tempDir(t, "hub-index-locked-"));
+  const root = path.join(base, "project");
+  writeFixture(root, "src/open.js", "export const open = 1;\n");
+  writeFixture(root, "src/shut/hidden.js", "export const hidden = 1;\n");
+  const before = process.env.AGENT_HUB_NATIVE;
+  process.env.AGENT_HUB_NATIVE = native;
+  t.after(() => { if (before === undefined) delete process.env.AGENT_HUB_NATIVE; else process.env.AGENT_HUB_NATIVE = before; });
+
+  let round = 0;
+  const isLocked = await withLockedFolder(path.join(root, "src", "shut"), async () => {
+    const scan = scanWorkspacePaths(root);
+    assert.deepEqual([scan.paths, scan.unreadable], [["src/open.js"], 1]);
+    const index = createFileIndex(root);
+    // The second and third time, unchanged folders come from the cache.
+    for (const refresh of [false, true, false]) {
+      assert.equal(formatFindFilesResult(index.find({ query: "open", refresh })), "src/open.js\n[agent-hub: 1 folder could not be read]");
+    }
+    assert.equal(formatFindFilesResult(index.find({ query: "hidden" })),
+      'No workspace source paths matched "hidden".\n[agent-hub: 1 folder could not be read]');
+
+    const project = createProjectIndex({ root, stateBase: path.join(base, `state-${round += 1}`) });
+    try {
+      await project.activate(".");
+      assert.match(project.formatStatus(await project.projectStatusObject()), /Truncated: yes: 1 folder could not be read/);
+      assert.match(await project.advanced("keyword_search", { query: "open" }), /1 folder could not be read/);
+    } finally {
+      await project.close();
+    }
+  });
+  if (!isLocked) t.skip("this account may read every folder");
+});
+
+test("a locked folder that .gitignore leaves out is not counted as unreadable", async (t) => {
+  const before = process.env.AGENT_HUB_NATIVE;
+  t.after(() => { if (before === undefined) delete process.env.AGENT_HUB_NATIVE; else process.env.AGENT_HUB_NATIVE = before; });
+  let lockedAny = false;
+  for (const native of ["0", undefined]) {
+    if (native === undefined) delete process.env.AGENT_HUB_NATIVE;
+    else process.env.AGENT_HUB_NATIVE = native;
+    const label = native ?? "default";
+    const base = fs.realpathSync.native(tempDir(t, "hub-index-ignored-lock-"));
+    const root = path.join(base, "project");
+    writeFixture(root, "src/open.js", "export const open = 1;\n");
+    writeFixture(root, "src/shut/hidden.js", "export const hidden = 1;\n");
+    writeFixture(root, ".gitignore", "src/shut/\n");
+    const isLocked = await withLockedFolder(path.join(root, "src", "shut"), async () => {
+      const scan = scanWorkspacePaths(root);
+      assert.deepEqual([scan.paths, scan.unreadable], [["src/open.js"], 0], label);
+      const index = createFileIndex(root);
+      const found = index.find({ query: "open" });
+      assert.deepEqual([found.matches, found.unreadable, index.stats().unreadable], [["src/open.js"], 0, 0], label);
+      assert.equal(formatFindFilesResult(found), "src/open.js", label);
+      assert.deepEqual(index.find({ query: "hidden" }).matches, [], label);
+    });
+    lockedAny ||= isLocked;
+  }
+  if (!lockedAny) t.skip("this account may read every folder");
+});
+
+test("a folder locked after the first scan is counted on a refresh that reuses its cached parent", async (t) => {
+  const base = fs.realpathSync.native(tempDir(t, "hub-index-later-lock-"));
+  const root = path.join(base, "project");
+  writeFixture(root, "src/open.js", "export const open = 1;\n");
+  writeFixture(root, "src/shut/hidden.js", "export const hidden = 1;\n");
+  let clock = 1000;
+  const index = createFileIndex(root, { staleMs: 0, now: () => clock });
+  assert.deepEqual(index.find({ query: "open" }).matches, ["src/open.js"]);
+  assert.equal(index.stats().unreadable, 0);
+  const isLocked = await withLockedFolder(path.join(root, "src", "shut"), async () => {
+    clock += 10;
+    const found = index.find({ query: "open" });
+    assert.deepEqual(found.matches, ["src/open.js"]);
+    assert.equal(found.unreadable, 1);
+    assert.equal(formatFindFilesResult(found), "src/open.js\n[agent-hub: 1 folder could not be read]");
+    assert.ok(index.stats().lastRefresh.directoriesReused >= 1, "the cached parent folder was reused");
+  });
+  if (!isLocked) t.skip("this account may read every folder");
 });
 
 test("cache reuse respects remaining entry budget, dirent kind swaps, zero clock and getFileIndex identity", (t) => {

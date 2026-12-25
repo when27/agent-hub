@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { createSeenStore, handleWebhook } from "./webhook.js";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeJsonFile } from "../harness-hub/protocol.js";
+import {
+  SEEN_MAX,
+  createSeenStore,
+  handleWebhook,
+  triggerSeenFile,
+} from "./webhook.js";
 
 const secret = "hook-secret-value";
 const bodyText = JSON.stringify({ ref: "refs/heads/main", action: "opened" });
@@ -31,14 +40,28 @@ function setup(overrides = {}) {
   return { triggers, env, fired, fire };
 }
 
+const looseStores = mkdtempSync(join(tmpdir(), "agent-hub-triggers-loose-"));
+test.after(() => rmSync(looseStores, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
+
+/** A store of its own for a call that is not about repeats. */
+const looseStore = () => createSeenStore({ stateDir: mkdtempSync(join(looseStores, "s-")) });
+
+function makeSeenDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "agent-hub-triggers-seen-"));
+  mkdirSync(join(dir, "local"), { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
+  return dir;
+}
+
 function call(context, {
   method = "POST",
   pathname = "/hooks/build",
   headers = {},
   raw = body,
   readBody = async () => raw,
-  seen,
+  seen = looseStore(),
   now,
+  log,
 } = {}) {
   return handleWebhook({
     method,
@@ -50,6 +73,7 @@ function call(context, {
     fire: context.fire,
     seen,
     now,
+    log,
   });
 }
 
@@ -136,10 +160,10 @@ test("events filter returns 200 ignored, and non-POST or other paths are handled
   assert.equal(await call(context, { pathname: "/hooks/" }), undefined);
 });
 
-test("repeated delivery or signature within an hour answers 200 without firing again", async () => {
+test("repeated delivery or signature answers 200, and a GitHub signature does not expire after an hour", async (t) => {
   const context = setup();
   let nowMs = 1_767_225_600_000;
-  const seen = createSeenStore({ now: () => nowMs });
+  const seen = createSeenStore({ stateDir: makeSeenDir(t), now: () => nowMs });
   const headers = {
     "X-Hub-Signature-256": githubHeader(body),
     "X-GitHub-Event": "push",
@@ -154,8 +178,9 @@ test("repeated delivery or signature within an hour answers 200 without firing a
 
   nowMs += 60 * 60 * 1000 + 1;
   const third = await call(context, { headers, seen, now: () => nowMs });
-  assert.equal(third.status, 202);
-  assert.equal(context.fired.length, 2);
+  assert.equal(third.status, 200);
+  assert.deepEqual(third.body, { duplicate: true });
+  assert.equal(context.fired.length, 1, "a GitHub signature does not expire after an hour");
 
   const signatureOnly = { "X-Hub-Signature-256": githubHeader(Buffer.from("signature body")), "X-GitHub-Event": "push" };
   const raw = Buffer.from("signature body");
@@ -164,12 +189,12 @@ test("repeated delivery or signature within an hour answers 200 without firing a
   const secondSig = await call(context, { headers: signatureOnly, raw, seen, now: () => nowMs + 1000 });
   assert.equal(secondSig.status, 200);
   assert.equal(secondSig.body.duplicate, true);
-  assert.equal(context.fired.length, 3);
+  assert.equal(context.fired.length, 2);
 });
 
 test("a copied request does not fire again under another delivery ID or with its signature in capitals", async () => {
   const context = setup();
-  const seen = createSeenStore();
+  const seen = looseStore();
   const headers = { "X-Hub-Signature-256": githubHeader(body), "X-GitHub-Event": "push", "X-GitHub-Delivery": "one" };
   assert.equal((await call(context, { headers, seen })).status, 202);
   const capitals = githubHeader(body).replace(/[0-9a-f]{64}/, (hex) => hex.toUpperCase());
@@ -181,7 +206,7 @@ test("a copied request does not fire again under another delivery ID or with its
 
 test("a delivery that could not start a job can be sent again", async () => {
   const context = setup();
-  const seen = createSeenStore();
+  const seen = looseStore();
   const headers = { "X-Hub-Signature-256": githubHeader(body), "X-GitHub-Event": "push", "X-GitHub-Delivery": "one" };
   let answer = { fired: false, reason: "unfinished" };
   const busy = { ...context, fire: async () => answer };
@@ -215,20 +240,20 @@ test("body limit returns 413 for large bytes or rejected reads, and 400 for unre
   assert.equal(context.fired.length, 0);
 });
 
-test("the replay store is bounded and expires entries", () => {
+test("the replay store is bounded and expires entries", async (t) => {
   let nowMs = 1000;
-  const store = createSeenStore({ now: () => nowMs, max: 2, ttlMs: 100 });
-  assert.equal(store.add("a"), true);
-  assert.equal(store.add("a"), false);
-  assert.equal(store.add("b"), true);
-  assert.equal(store.add("c"), true);
-  assert.equal(store.add("b"), false);
-  assert.equal(store.add("a"), true, "the oldest entry was dropped");
-  assert.equal(store.add("c"), false);
+  const store = createSeenStore({ stateDir: makeSeenDir(t), now: () => nowMs, max: 2, ttlMs: 100 });
+  assert.equal(await store.add("a", { timed: true }), true);
+  assert.equal(await store.add("a", { timed: true }), false);
+  assert.equal(await store.add("b", { timed: true }), true);
+  assert.equal(await store.add("c", { timed: true }), true);
+  assert.equal(await store.add("b", { timed: true }), false);
+  assert.equal(await store.add("a", { timed: true }), true, "the oldest entry was dropped");
+  assert.equal(await store.add("c", { timed: true }), false);
   nowMs += 101;
-  assert.equal(store.add("c"), true, "entries expire");
-  store.forget("c");
-  assert.equal(store.add("c"), true);
+  assert.equal(await store.add("c", { timed: true }), true, "entries expire");
+  await store.forget("c");
+  assert.equal(await store.add("c", { timed: true }), true);
 });
 
 test("a request in our own form is not accepted later as one from GitHub", async () => {
@@ -247,4 +272,139 @@ test("a request in our own form is not accepted later as one from GitHub", async
   assert.equal(context.fired.length, 0);
   const plain = Buffer.from("3.5 is a number");
   assert.equal((await call(context, { headers: { "x-hub-signature-256": githubHeader(plain) }, raw: plain, now })).status, 202, "other text is fine");
+});
+
+test("a second engine on the same folder refuses a signature the first one remembered", async (t) => {
+  const dir = makeSeenDir(t);
+  const nowMs = 1_767_225_600_000;
+  const clock = () => nowMs;
+  const first = createSeenStore({ stateDir: dir, now: clock });
+  const second = createSeenStore({ stateDir: dir, now: clock });
+  const context = setup();
+  const headers = { "X-Hub-Signature-256": githubHeader(body), "X-GitHub-Event": "push" };
+  assert.equal((await call(context, { headers, seen: first, now: clock })).status, 202);
+  const duplicate = await call(context, { headers, seen: second, now: clock });
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(duplicate.body, { duplicate: true });
+  assert.equal(context.fired.length, 1);
+});
+
+test("a timestamped signature is remembered for an hour and then expires", async (t) => {
+  const dir = makeSeenDir(t);
+  let nowMs = 1_767_225_600_000;
+  const clock = () => nowMs;
+  const store = createSeenStore({ stateDir: dir, now: clock });
+  const key = "build:sha256=timestamped";
+  assert.equal(await store.add(key, { timed: true }), true);
+  assert.equal(await store.add(key, { timed: true }), false);
+  nowMs += 60 * 60 * 1000 - 1;
+  assert.equal(await store.add(key, { timed: true }), false, "still remembered just before the hour");
+  nowMs += 1;
+  assert.equal(await store.add(key, { timed: true }), true, "expired at the hour");
+});
+
+test("two stores adding the same signature at the same moment start exactly one job", async (t) => {
+  const dir = makeSeenDir(t);
+  const first = createSeenStore({ stateDir: dir });
+  const second = createSeenStore({ stateDir: dir });
+  const context = setup();
+  const headers = { "X-Hub-Signature-256": githubHeader(body), "X-GitHub-Event": "push" };
+  const [a, b] = await Promise.all([
+    call(context, { headers, seen: first }),
+    call(context, { headers, seen: second }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort((x, y) => x - y), [200, 202]);
+  assert.equal(context.fired.length, 1);
+});
+
+test("a refused request is forgotten on disk so another engine can start it", async (t) => {
+  const dir = makeSeenDir(t);
+  const first = createSeenStore({ stateDir: dir });
+  const second = createSeenStore({ stateDir: dir });
+  const context = setup();
+  const headers = { "X-Hub-Signature-256": githubHeader(body), "X-GitHub-Event": "push" };
+  let answer = { fired: false, reason: "unfinished" };
+  let submissions = 0;
+  const busy = { ...context, fire: async () => { submissions += 1; return answer; } };
+  assert.equal((await call(busy, { headers, seen: first })).status, 409);
+  answer = { fired: true, job: "work_0123456789abcdef" };
+  assert.equal((await call(busy, { headers, seen: second })).status, 202);
+  assert.equal(submissions, 2);
+});
+
+test("the replay file keeps at most 10,000 signatures and drops the oldest", async (t) => {
+  const dir = makeSeenDir(t);
+  const file = triggerSeenFile(dir);
+  assert.equal(SEEN_MAX, 10_000);
+  const entries = Array.from({ length: 10_000 }, (_, index) => ({
+    digest: String(index).padStart(22, "0"),
+    at: index + 1,
+    expiresAt: null,
+  }));
+  writeJsonFile(file, { version: 1, entries });
+  const store = createSeenStore({ stateDir: dir, now: () => 20_000 });
+  assert.equal(await store.add("build:sha256=new", { timed: false }), true);
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(saved.entries.length, 10_000);
+  assert.equal(saved.entries.some((entry) => entry.digest === "0000000000000000000000"), false, "oldest is gone");
+  assert.equal(saved.entries.some((entry) => entry.digest === "0000000000000000000001"), true, "newer entries stay");
+  assert.equal(saved.entries.some((entry) => entry.at === 20_000), true, "new entry is stored");
+});
+
+test("expired timestamped entries go before GitHub entries when the store is full", async (t) => {
+  const dir = makeSeenDir(t);
+  let nowMs = 1_000_000;
+  const clock = () => nowMs;
+  const store = createSeenStore({ stateDir: dir, now: clock, max: 2 });
+  assert.equal(await store.add("build:github-one", { timed: false }), true);
+  nowMs += 1;
+  assert.equal(await store.add("build:timed", { timed: true }), true);
+  nowMs += 60 * 60 * 1000;
+  assert.equal(await store.add("build:github-two", { timed: false }), true);
+  assert.equal(await store.add("build:github-one", { timed: false }), false, "the GitHub entry was not pushed out");
+  assert.equal(await store.add("build:github-two", { timed: false }), false);
+});
+
+test("a broken or too large replay file refuses the web hook and stays unchanged", async (t) => {
+  const dir = makeSeenDir(t);
+  const file = triggerSeenFile(dir);
+  const headers = { "X-Hub-Signature-256": githubHeader(body), "X-GitHub-Event": "push" };
+  const broken = [
+    "{ not json",
+    JSON.stringify({ version: 2, entries: [] }),
+    JSON.stringify({ version: 1, entries: "nope" }),
+    JSON.stringify({ version: 1, entries: [{ at: 1, expiresAt: null }] }),
+    JSON.stringify({ version: 1, entries: [{ digest: null, at: 1, expiresAt: null }] }),
+    JSON.stringify({ version: 1, entries: [{ digest: 42, at: 1, expiresAt: null }] }),
+    JSON.stringify({ version: 1, entries: [{ digest: true, at: 1, expiresAt: null }] }),
+    JSON.stringify({ version: 1, entries: [{ digest: "abc", at: "later", expiresAt: null }] }),
+    "x".repeat(4 * 1024 * 1024 + 1),
+  ];
+  for (const content of broken) {
+    writeFileSync(file, content);
+    const context = setup();
+    const logged = [];
+    const response = await call(context, { headers, seen: createSeenStore({ stateDir: dir }), log: (line) => logged.push(line) });
+    assert.equal(response.status, 500);
+    assert.doesNotMatch(response.body.error, /triggers-seen|[\\/]/, "the sender does not learn a path of this computer");
+    assert.match(logged.join("\n"), /Delete this file.*triggers-seen\.json/);
+    assert.equal(readFileSync(file, "utf8"), content, "the broken file is not overwritten");
+    assert.equal(context.fired.length, 0);
+  }
+});
+
+test("the replay file stores digests, not signatures", async (t) => {
+  const dir = makeSeenDir(t);
+  const context = setup();
+  const signature = githubHeader(body);
+  const headers = { "X-Hub-Signature-256": signature, "X-GitHub-Event": "push" };
+  assert.equal((await call(context, { headers, seen: createSeenStore({ stateDir: dir }) })).status, 202);
+  const text = readFileSync(triggerSeenFile(dir), "utf8");
+  assert.equal(text.includes(signature), false);
+  assert.equal(text.includes(signature.slice("sha256=".length)), false);
+  const saved = JSON.parse(text);
+  assert.equal(saved.version, 1);
+  assert.equal(saved.entries.length, 1);
+  assert.match(saved.entries[0].digest, /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(typeof saved.entries[0].at, "number");
 });

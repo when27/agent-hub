@@ -12,7 +12,12 @@ import { parse as parseToml } from "smol-toml";
 import { parseDocument } from "yaml";
 import { planHarnesses } from "./index.js";
 import { discoverAdapters } from "./adapters.js";
-import { buildHookCommand, windowsShortPath } from "./json-hooks.js";
+import {
+  buildHookHandler, collectMarkedHookRoots, createAntigravityHooksTransform,
+  createJsonHooksTransform, windowsShortPath,
+} from "./json-hooks.js";
+
+const buildHookCommand = (input) => buildHookHandler(input).command;
 
 const pointer = [
   "<!-- agent-hub:skills -->",
@@ -70,6 +75,23 @@ function expectedHook(root, nodeCommand = "node") {
     : `'${value.replaceAll("'", "'\\''")}'`;
   const executable = /^[A-Za-z0-9_.-]+$/.test(nodeCommand) ? nodeCommand : quote(nodeCommand);
   return `${executable} ${quote(script)} --agent-hub-managed`;
+}
+
+function expectedFallbackHandler(root, nodeCommand, client) {
+  const script = join(root, "bin", "skill-hook.js").replaceAll("\\", "/");
+  if (client === "claude") {
+    return {
+      type: "command",
+      command: nodeCommand,
+      args: [script, "--agent-hub-managed"],
+      timeout: 10,
+    };
+  }
+  return {
+    type: "command",
+    command: `cmd /d /c call "${nodeCommand}" "${script}" --agent-hub-managed`,
+    timeout: 10,
+  };
 }
 
 function snapshot(dir) {
@@ -1285,15 +1307,23 @@ test("honors nodeCommand and quotes hook paths with spaces and metacharacters", 
       home: ws.home, env: {}, root: customRoot, nodeCommand,
       pointer, edit: ws.edit, report: ws.report,
     });
-    const expected = expectedHook(customRoot, nodeCommand);
+    const fallback = process.platform === "win32";
+    const expectedLine = fallback
+      ? expectedFallbackHandler(customRoot, nodeCommand, "codex").command
+      : expectedHook(customRoot, nodeCommand);
     const codex = JSON.parse(read(join(ws.home, ".codex", "hooks.json")));
-    assert.equal(codex.hooks.SessionStart.flatMap(g => g.hooks)[0].command, expected);
+    assert.equal(codex.hooks.SessionStart.flatMap(g => g.hooks)[0].command, expectedLine);
     const claude = JSON.parse(read(join(ws.home, ".claude", "settings.json")));
-    assert.equal(claude.hooks.SessionStart[0].hooks[0].command, expected);
+    assert.deepEqual(
+      claude.hooks.SessionStart[0].hooks[0],
+      fallback
+        ? expectedFallbackHandler(customRoot, nodeCommand, "claude")
+        : { type: "command", command: expectedHook(customRoot, nodeCommand), timeout: 10 },
+    );
     assert.equal(JSON.parse(read(join(ws.home, ".claude.json"))).mcpServers["agent-hub"].command, nodeCommand);
     const agy = JSON.parse(read(join(ws.home, ".gemini", "config", "hooks.json")));
-    assert.equal(agy["agent-hub-skills"].SessionStart[0].command, expected);
-    assert.equal(agy["agent-hub-skills"].PreInvocation[0].command, expected);
+    assert.equal(agy["agent-hub-skills"].SessionStart[0].command, expectedLine);
+    assert.equal(agy["agent-hub-skills"].PreInvocation[0].command, expectedLine);
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
@@ -1401,7 +1431,7 @@ test("discovers adjacent custom adapter modules", async () => {
   }
 });
 
-test("builds Windows hook commands with forward slashes and warns when 8.3 naming is unavailable", () => {
+test("builds Windows hook commands with forward slashes and falls back when 8.3 naming is unavailable", () => {
   assert.equal(
     buildHookCommand({ root: "C:\\hub", nodeCommand: "node", platform: "win32", shortPath: () => null }),
     'node "C:/hub/bin/skill-hook.js" --agent-hub-managed',
@@ -1435,10 +1465,47 @@ test("builds Windows hook commands with forward slashes and warns when 8.3 namin
       shortPath: () => null,
       warn: (message) => warnings.push(message),
     }),
-    '"C:\\Program Files\\nodejs\\node.exe" "C:/hub/bin/skill-hook.js" --agent-hub-managed',
+    `cmd /d /c call "C:\\Program Files\\nodejs\\node.exe" "C:/hub/bin/skill-hook.js" --agent-hub-managed`,
   );
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /8\.3/);
+  assert.equal(warnings.length, 0);
+  assert.equal(
+    buildHookCommand({
+      root: "C:\\Users\\O'Brien\\hub",
+      nodeCommand: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      shortPath: () => null,
+      warn: (message) => warnings.push(message),
+    }),
+    `cmd /d /c call "C:\\Program Files\\nodejs\\node.exe" "C:/Users/O'Brien/hub/bin/skill-hook.js" --agent-hub-managed`,
+  );
+  assert.equal(warnings.length, 0);
+  assert.deepEqual(
+    buildHookHandler({
+      root: "C:\\Users\\O'Brien\\hub",
+      nodeCommand: "C:\\Program Files\\nodejs\\node.exe",
+      client: "claude",
+      platform: "win32",
+      shortPath: () => null,
+      warn: (message) => warnings.push(message),
+    }),
+    {
+      type: "command",
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:/Users/O'Brien/hub/bin/skill-hook.js", "--agent-hub-managed"],
+      timeout: 10,
+    },
+  );
+  assert.equal(warnings.length, 0);
+  assert.equal(
+    buildHookHandler({
+      root: "C:\\Users\\O'Brien\\hub",
+      nodeCommand: "C:\\Program Files\\nodejs\\node.exe",
+      client: "antigravity",
+      platform: "win32",
+      shortPath: () => null,
+    }).command,
+    `cmd /d /c call "C:\\Program Files\\nodejs\\node.exe" "C:/Users/O'Brien/hub/bin/skill-hook.js" --agent-hub-managed`,
+  );
   // Unicode letters (Zoë, 太郎) stay unquoted; PowerShell Unicode quotes and dashes must not.
   assert.equal(
     buildHookCommand({
@@ -1449,7 +1516,7 @@ test("builds Windows hook commands with forward slashes and warns when 8.3 namin
     }),
     'C:/Users/Zo\u00eb/node.exe "C:/hub/bin/skill-hook.js" --agent-hub-managed',
   );
-  for (const special of ["\u2018", "\u2019", "\u201c", "\u201d", "\u2013", "\u2014"]) {
+  for (const special of ["\u2018", "\u2019", "\u2013", "\u2014"]) {
     const specialWarnings = [];
     const cmd = buildHookCommand({
       root: "C:\\hub",
@@ -1458,8 +1525,77 @@ test("builds Windows hook commands with forward slashes and warns when 8.3 namin
       shortPath: () => null,
       warn: (message) => specialWarnings.push(message),
     });
-    assert.equal(specialWarnings.length, 1, `U+${special.codePointAt(0).toString(16)} must not pass WINDOWS_SAFE_PATH`);
-    assert(cmd.startsWith('"'), cmd);
+    assert.equal(specialWarnings.length, 0, `U+${special.codePointAt(0).toString(16)} works in the fallback`);
+    assert.equal(cmd, `cmd /d /c call "C:\\Users\\a${special}b\\node.exe" "C:/hub/bin/skill-hook.js" --agent-hub-managed`);
+  }
+});
+
+test("warns only for characters the Windows fallback line cannot carry safely", () => {
+  const node = "C:\\Program Files\\nodejs\\node.exe";
+  const build = (value, client = "codex", field = "root") => {
+    const warnings = [];
+    const handler = buildHookHandler({
+      root: field === "root" ? value : "C:\\hub",
+      nodeCommand: field === "node" ? value : node,
+      client,
+      platform: "win32",
+      shortPath: () => null,
+      warn: (message) => warnings.push(message),
+    });
+    return { handler, warnings };
+  };
+  for (const bad of ["&", "^", "\u201c", "\u201d", "\u201e"]) {
+    for (const field of ["root", "node"]) {
+      const value = field === "root" ? `C:\\Users\\a${bad}b\\hub` : `C:\\Users\\a${bad}b\\node.exe`;
+      const { handler, warnings } = build(value, "codex", field);
+      assert.equal(warnings.length, 1, `${field} ${bad}`);
+      assert(handler.command.startsWith("cmd /d /c call "), `${field} ${bad}`);
+      assert(warnings[0].includes(bad), `${field} ${bad} must name the character`);
+    }
+    // The Claude exec form has no shell and passes these characters directly.
+    assert.equal(build(`C:\\Users\\a${bad}b\\hub`, "claude").warnings.length, 0, `claude ${bad}`);
+  }
+  // Windows PowerShell drops the quotes of a program path without a space, and cmd cuts it there.
+  for (const cut of ["(", ";", ",", "="]) {
+    const { warnings } = build(`C:\\Users\\a${cut}b\\node.exe`, "codex", "node");
+    assert.equal(warnings.length, 1, cut);
+    assert(warnings[0].includes(cut), cut);
+    assert.equal(build(`C:\\Users\\a ${cut}b\\node.exe`, "codex", "node").warnings.length, 0, `${cut} next to a space`);
+    assert.equal(build(`C:\\Users\\a${cut}b\\hub`).warnings.length, 0, `${cut} in the hub folder`);
+  }
+  for (const ok of [")", "'", "\u2018", "\u2019", "\u2013", "\u2014"]) {
+    for (const field of ["root", "node"]) {
+      const value = field === "root" ? `C:\\Users\\a${ok}b\\hub` : `C:\\Users\\a${ok}b\\node.exe`;
+      const { handler, warnings } = build(value, "codex", field);
+      assert.equal(warnings.length, 0, `${field} ${ok}`);
+      assert(handler.command.startsWith("cmd /d /c call "), `${field} ${ok}`);
+    }
+  }
+  // Characters that break the old and new Windows commands are still refused first.
+  for (const blocked of ["%", "!", "$", "`", '"']) {
+    assert.throws(() => buildHookHandler({
+      root: `C:\\Users\\a${blocked}b\\hub`,
+      nodeCommand: node,
+      client: "codex",
+      platform: "win32",
+      shortPath: () => null,
+    }), /Unsafe characters/);
+  }
+});
+
+test("keeps the single-quoted command outside Windows when a path has spaces and an apostrophe", () => {
+  const root = "/Users/O'Brien/hub with space";
+  const nodeCommand = "/opt/O'Brien/node 24/node";
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const expected = `${quote(nodeCommand)} ${quote(`${root}/bin/skill-hook.js`)} --agent-hub-managed`;
+  for (const client of ["claude", "codex", "antigravity"]) {
+    const warnings = [];
+    const handler = buildHookHandler({
+      root, nodeCommand, client, platform: "linux", shortPath: () => null,
+      warn: (message) => warnings.push(message),
+    });
+    assert.deepEqual(handler, { type: "command", command: expected, timeout: 10 }, client);
+    assert.deepEqual(warnings, []);
   }
 });
 
@@ -1474,12 +1610,22 @@ test("recognizes and removes every managed hook command form", async () => {
       `call "C:\\Program Files\\nodejs\\node.exe" "${script}" --agent-hub-managed`,
       `C:\\PROGRA~1\\nodejs\\node.exe "${script}" --agent-hub-managed`,
       `C:/PROGRA~1/nodejs/node.exe "${script}" --agent-hub-managed`,
+      `cmd /d /c call "C:\\Program Files\\nodejs\\node.exe" "${script}" --agent-hub-managed`,
+    ];
+    const handlers = [
+      ...forms.map(command => ({ type: "command", command, timeout: 10 })),
+      {
+        type: "command",
+        command: "C:\\Program Files\\nodejs\\node.exe",
+        args: [script, "--agent-hub-managed"],
+        timeout: 10,
+      },
     ];
     write(join(ws.home, ".claude", "settings.json"), JSON.stringify({
       theme: "dark",
       hooks: {
-        SessionStart: forms.map(command => ({
-          hooks: [{ type: "command", command, timeout: 10 }],
+        SessionStart: handlers.map(handler => ({
+          hooks: [handler],
         })),
       },
     }, null, 2) + "\n");
@@ -1498,6 +1644,154 @@ test("recognizes and removes every managed hook command form", async () => {
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }
+});
+
+test("writes and recognizes fallback hook forms, keeps foreign hooks, and removes them on uninstall", () => {
+  const root = "C:\\Users\\O'Brien\\hub with space";
+  const normalizedRoot = "C:/Users/O'Brien/hub with space";
+  const script = `${normalizedRoot}/bin/skill-hook.js`;
+  const nodeCommand = "C:\\Program Files\\nodejs\\node.exe";
+  const reports = [];
+  const report = (id, message, status) => reports.push({ id, message, status });
+  const options = {
+    path: "settings.json", root, nodeCommand, knownRoots: [], platform: "win32",
+    shortPath: () => null, report,
+  };
+  const line = `cmd /d /c call "${nodeCommand}" "${script}" --agent-hub-managed`;
+  const exec = {
+    type: "command", command: nodeCommand, args: [script, "--agent-hub-managed"], timeout: 10,
+  };
+  const foreign = [
+    { type: "command", command: "echo --agent-hub-managed", timeout: 10 },
+    { type: "command", command: `node "C:/other/bin/other.js" --agent-hub-managed`, timeout: 10 },
+    { type: "command", command: "node", args: ["C:/other/not-a-hook.js", "--agent-hub-managed"], timeout: 10 },
+    { type: "command", command: "node", args: "not-an-array" },
+    { type: "command", command: `cmd /d /c call "node" "C:/no-such-hub/bin/skill-hook.js"`, timeout: 10 },
+    { type: "command", command: `cmd /d /c call "node" "C:/no-such-hub/bin/skill-hook.js" extra`, timeout: 10 },
+  ];
+  const initial = JSON.stringify({
+    theme: "dark",
+    hooks: {
+      SessionStart: [{
+        hooks: [
+          { type: "command", command: `"C:\\Program Files\\nodejs\\node.exe" "${script}" --agent-hub-managed`, timeout: 10 },
+          { type: "command", command: `node "${script}"`, timeout: 10 },
+          { type: "command", command: line, timeout: 10 },
+          { type: "command", command: `call "C:\\Program Files\\nodejs\\node.exe" "${script}" --agent-hub-managed`, timeout: 10 },
+          exec,
+          { type: "command", command: nodeCommand, args: [script], timeout: 10 },
+          ...foreign,
+        ],
+      }],
+    },
+  }, null, 2) + "\n";
+
+  const markedText = JSON.stringify({
+    hooks: {
+      SessionStart: [{
+        hooks: [
+          { type: "command", command: line, timeout: 10 },
+          exec,
+          ...foreign,
+        ],
+      }],
+    },
+  });
+  assert.deepEqual(collectMarkedHookRoots(markedText, "settings.json"), [normalizedRoot, normalizedRoot]);
+  const unmarkedText = JSON.stringify({
+    hooks: {
+      SessionStart: [{
+        hooks: [
+          { type: "command", command: `node "${script}"`, timeout: 10 },
+          { type: "command", command: nodeCommand, args: [script], timeout: 10 },
+        ],
+      }],
+    },
+  });
+  assert.deepEqual(collectMarkedHookRoots(unmarkedText, "settings.json"), []);
+
+  const claudeOptions = { ...options, id: "claude" };
+  const claudeText = createJsonHooksTransform(claudeOptions)(initial);
+  const installed = JSON.parse(claudeText);
+  const handlers = installed.hooks.SessionStart.flatMap(group => group.hooks);
+  assert.equal(installed.theme, "dark");
+  assert.equal(handlers.length, foreign.length + 1);
+  assert.deepEqual(handlers.slice(0, foreign.length), foreign);
+  assert.deepEqual(handlers.at(-1), exec);
+  assert.deepEqual(collectMarkedHookRoots(claudeText, "settings.json"), Array(4).fill(normalizedRoot));
+  assert.equal(createJsonHooksTransform(claudeOptions)(claudeText), claudeText, "a second install changes nothing");
+  const uninstalled = JSON.parse(createJsonHooksTransform({ ...claudeOptions, uninstall: true })(claudeText));
+  assert.equal(uninstalled.theme, "dark");
+  assert.deepEqual(uninstalled.hooks.SessionStart[0].hooks, foreign);
+
+  const codexOptions = { ...options, id: "codex" };
+  const codexText = createJsonHooksTransform(codexOptions)(initial);
+  const codex = JSON.parse(codexText);
+  const codexLine = { type: "command", command: line, timeout: 10 };
+  const codexPrompt = { ...codexLine, async: true };
+  assert.deepEqual(codex.hooks.SessionStart[0].hooks, foreign);
+  assert.deepEqual(codex.hooks.SessionStart[1].hooks, [codexLine]);
+  for (const event of ["UserPromptSubmit", "PostToolUse", "Stop"]) {
+    const group = codex.hooks[event][0];
+    assert.deepEqual(group.hooks, [event === "Stop" ? codexLine : codexPrompt], event);
+    if (event === "PostToolUse") {
+      assert.equal(group.matcher, "^(Read|Grep|Glob|Bash|PowerShell|mcp__agent[-_]hub__.*)$");
+    } else {
+      assert.equal(Object.hasOwn(group, "matcher"), false, event);
+    }
+  }
+  assert.deepEqual(collectMarkedHookRoots(codexText, "settings.json"), Array(4).fill(normalizedRoot));
+  assert.equal(createJsonHooksTransform(codexOptions)(codexText), codexText, "a second codex install changes nothing");
+  const codexRemoved = JSON.parse(createJsonHooksTransform({ ...codexOptions, uninstall: true })(codexText));
+  assert.deepEqual(codexRemoved.hooks, { SessionStart: [{ hooks: foreign }] });
+
+  const agyOptions = { ...options, path: "hooks.json", id: "antigravity" };
+  const agyInitial = JSON.stringify({
+    other: 1,
+    "agent-hub-skills": {
+      SessionStart: [
+        { type: "command", command: line, timeout: 10 },
+        exec,
+      ],
+    },
+  }, null, 2) + "\n";
+  const agyText = createAntigravityHooksTransform(agyOptions)(agyInitial);
+  const agy = JSON.parse(agyText);
+  assert.equal(agy.other, 1);
+  for (const event of ["SessionStart", "PreInvocation", "Stop"]) {
+    assert.deepEqual(agy["agent-hub-skills"][event], [codexLine], event);
+  }
+  assert.equal(
+    createAntigravityHooksTransform(agyOptions)(agyText), agyText, "a second antigravity install changes nothing",
+  );
+  assert.deepEqual(collectMarkedHookRoots(agyText, "hooks.json"), Array(3).fill(normalizedRoot));
+  const agyRemoved = JSON.parse(
+    createAntigravityHooksTransform({ ...agyOptions, uninstall: true })(agyText),
+  );
+  assert.deepEqual(agyRemoved, { other: 1 });
+
+  const agyForeign = JSON.stringify({
+    other: 1,
+    "agent-hub-skills": {
+      SessionStart: [{ type: "command", command: "echo keep", timeout: 10 }],
+    },
+  }, null, 2) + "\n";
+  const reportsBefore = reports.length;
+  assert.equal(createAntigravityHooksTransform(agyOptions)(agyForeign), agyForeign);
+  assert(reports.slice(reportsBefore).some(entry => entry.message.includes("not managed by agent-hub")));
+
+  const unmarkedExec = JSON.stringify({
+    hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: nodeCommand, args: [script], timeout: 10 }] }],
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: nodeCommand, args: [script], timeout: 10 }] }],
+      PostToolUse: [{
+        matcher: "^(Read|Grep|Glob|Bash|PowerShell|mcp__agent[-_]hub__.*)$",
+        hooks: [{ type: "command", command: nodeCommand, args: [script], timeout: 10 }],
+      }],
+      Stop: [{ hooks: [{ type: "command", command: nodeCommand, args: [script], timeout: 10 }] }],
+    },
+  }, null, 2) + "\n";
+  assert.equal(createJsonHooksTransform(claudeOptions)(unmarkedExec), unmarkedExec);
 });
 
 test("detected client commands create missing profile folders and DeepSeek warns until opened once", async () => {
@@ -1678,6 +1972,151 @@ test("generated Windows hook commands execute in cmd, PowerShell and Git Bash wh
     t.diagnostic(`${check.name}: status ${result.status}`);
     assert.equal(result.status, 0, `${check.name} failed: ${result.stderr || result.stdout}`);
     assert.match(result.stdout, /HOOK_OK/);
+  }
+});
+
+test("Windows fallback hook commands run in cmd and PowerShell and the exec form runs without a shell", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "hub-hook-fallback-")));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 4 }));
+  const hubRoot = join(base, "O'Brien Test");
+  mkdirSync(join(hubRoot, "bin"), { recursive: true });
+  writeFileSync(join(hubRoot, "bin", "skill-hook.js"), [
+    'const fs = require("node:fs");',
+    'let input = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", (chunk) => { input += chunk; });',
+    'process.stdin.on("end", () => {',
+    "  fs.writeFileSync(process.env.HOOK_TEST_OUT, JSON.stringify({ argv: process.argv.slice(2), stdin: input }));",
+    "});",
+    "",
+  ].join("\n"));
+  let nodePath = process.execPath;
+  if (!/\s/.test(nodePath)) {
+    const nodeFolder = join(base, "node folder");
+    mkdirSync(nodeFolder, { recursive: true });
+    const linked = join(nodeFolder, "node.exe");
+    try {
+      linkSync(nodePath, linked);
+      nodePath = linked;
+    } catch {
+      try {
+        copyFileSync(nodePath, linked);
+        nodePath = linked;
+      } catch {
+        t.skip("Cannot place node.exe in a folder with a space.");
+        return;
+      }
+    }
+  }
+  const warnings = [];
+  const lineHandler = buildHookHandler({
+    root: hubRoot, nodeCommand: nodePath, client: "codex", platform: "win32",
+    shortPath: () => null, warn: (message) => warnings.push(message),
+  });
+  assert.deepEqual(warnings, []);
+  assert.equal(lineHandler.args, undefined);
+  assert(lineHandler.command.startsWith("cmd /d /c call "), lineHandler.command);
+  assert.equal(
+    buildHookHandler({
+      root: hubRoot, nodeCommand: nodePath, client: "antigravity", platform: "win32",
+      shortPath: () => null,
+    }).command,
+    lineHandler.command,
+  );
+  const execHandler = buildHookHandler({
+    root: hubRoot, nodeCommand: nodePath, client: "claude", platform: "win32",
+    shortPath: () => null, warn: (message) => warnings.push(message),
+  });
+  assert.deepEqual(warnings, []);
+  assert.equal(execHandler.command, nodePath);
+  assert.deepEqual(execHandler.args, [
+    join(hubRoot, "bin", "skill-hook.js").replaceAll("\\", "/"),
+    "--agent-hub-managed",
+  ]);
+
+  const stdinText = "stdin reaches the hook\n";
+  const stdinFile = join(base, "stdin.txt");
+  writeFileSync(stdinFile, stdinText, "utf8");
+  // The opened project must not get to choose which cmd runs.
+  writeFileSync(join(base, "cmd.bat"), "@exit /b 3\r\n");
+  let runCounter = 0;
+  const run = (file, args, options = {}) => {
+    const count = ++runCounter;
+    const outFile = join(base, `stdout-${count}.txt`);
+    const errFile = join(base, `stderr-${count}.txt`);
+    const scriptOut = join(base, `script-out-${count}.json`);
+    const outFd = openSync(outFile, "w");
+    const errFd = openSync(errFile, "w");
+    const inFd = openSync(stdinFile, "r");
+    let result;
+    try {
+      result = spawnSync(file, args, {
+        cwd: base,
+        windowsHide: true,
+        timeout: 30000,
+        ...options,
+        env: { ...process.env, HOOK_TEST_OUT: scriptOut },
+        stdio: [inFd, outFd, errFd],
+      });
+    } finally {
+      closeSync(inFd);
+      closeSync(outFd);
+      closeSync(errFd);
+    }
+    return {
+      status: result.status,
+      error: result.error,
+      stdout: readFileSync(outFile, "utf8"),
+      stderr: readFileSync(errFile, "utf8"),
+      scriptOut: existsSync(scriptOut) ? readFileSync(scriptOut, "utf8") : null,
+    };
+  };
+  const cmdFile = process.env.ComSpec || join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+  if (!existsSync(cmdFile)) {
+    t.skip("cmd.exe is not available.");
+    return;
+  }
+  const probe = run(cmdFile, ["/d", "/s", "/c", "exit 0"], { windowsVerbatimArguments: true });
+  if (probe.error?.code === "EPERM") {
+    t.skip("Child processes cannot be started in this sandbox (EPERM).");
+    return;
+  }
+  const checks = [{
+    name: "cmd",
+    run: () => run(cmdFile, ["/d", "/s", "/c", lineHandler.command], { windowsVerbatimArguments: true }),
+  }];
+  const psCandidates = [
+    join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    "pwsh.exe",
+  ];
+  for (const ps of psCandidates) {
+    if (ps !== "pwsh.exe" && !existsSync(ps)) continue;
+    const psProbe = run(ps, ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"]);
+    if (psProbe.status !== 0) continue;
+    checks.push({
+      name: "PowerShell",
+      run: () => run(ps, ["-NoProfile", "-Command", lineHandler.command]),
+    });
+    break;
+  }
+  if (!checks.some(check => check.name === "PowerShell")) {
+    t.diagnostic("PowerShell is not available in this environment.");
+  }
+  checks.push({
+    name: "Claude exec form",
+    run: () => run(execHandler.command, execHandler.args),
+  });
+  for (const check of checks) {
+    const result = check.run();
+    t.diagnostic(`${check.name}: status ${result.status}`);
+    assert.equal(result.status, 0, `${check.name} failed: ${result.stderr || result.stdout}`);
+    assert.notEqual(result.scriptOut, null, `${check.name} did not run the hook: ${result.stderr}`);
+    assert.deepEqual(JSON.parse(result.scriptOut), {
+      argv: ["--agent-hub-managed"],
+      stdin: stdinText,
+    }, check.name);
   }
 });
 

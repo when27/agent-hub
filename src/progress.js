@@ -23,11 +23,60 @@ export function clip(text) {
 }
 
 const URL_LOGIN = /(https?:\/\/)[^\s/@]+@/gi;
-const TOKEN = /\b(?:sk|ghp|gho|ghs|github_pat|xox[abprs]|AIza)[-_A-Za-z0-9]{12,}/g;
+const KEY_STARTS = ["sk", "ghp", "gho", "ghs", "github_pat", "xoxa", "xoxb", "xoxp", "xoxr", "xoxs", "AIza"];
+const TOKEN = new RegExp(`\\b(?:${KEY_STARTS.join("|")})[-_A-Za-z0-9]{12,}`, "g");
 
 // Prose (prompts, replies, thinking) only loses URLs with logins and obvious tokens.
 export function maskKeys(text) {
   return String(text).replace(URL_LOGIN, "$1").replace(TOKEN, "***");
+}
+
+const KEY_START = new RegExp(`\\b(?:${KEY_STARTS.join("|")})`);
+const HALF_KEY_START = new RegExp(
+  `\\b(?:${KEY_STARTS.flatMap((start) => [...start].slice(1).map((_, i) => start.slice(0, i + 1))).join("|")})$`);
+const OPEN_LOGIN = /(?:https?:\/\/[^\s/@]*|h(?:t(?:t(?:p(?:s?(?::\/?)?)?)?)?)?)$/i;
+const HELD_KEY_CHARS = 40; // of each end of a long key: enough to count as one, and to see an address that begins there
+const HELD_LOGIN_CHARS = 2000; // no address has a longer login
+
+/** Where a key begins that could go on after the end of `text`, or the length of `text`. */
+function openKeyAt(text) {
+  let start = text.length;
+  while (start > 0 && /[-_A-Za-z0-9]/.test(text[start - 1])) start -= 1;
+  const word = text.slice(start);
+  const at = KEY_START.test(word) ? word.search(KEY_START) : word.search(HALF_KEY_START);
+  return at < 0 ? text.length : start + at;
+}
+
+/**
+ * maskKeys for text that arrives in pieces, where a key can be split over two of them. `add` returns what can be shown and
+ * holds back an ending that may still turn into a key. `end` returns the rest.
+ */
+export function createKeyMasker() {
+  let held = "";
+  let before = " "; // stands for what was let through last, "_" for a word: the "sk-" of "task-" does not begin a key
+  const release = (text, end) => {
+    const shown = maskKeys(text.slice(0, end)).slice(1);
+    before = /\w/.test(text[end - 1]) ? "_" : " ";
+    return shown;
+  };
+  return {
+    add(piece) {
+      const text = before + held + piece;
+      const keyAt = openKeyAt(text);
+      const loginAt = text.search(OPEN_LOGIN);
+      const isLoginOpen = loginAt >= 0 && loginAt < keyAt && text.length - loginAt <= HELD_LOGIN_CHARS;
+      // The "http" can itself be the end of a key, and a key is never let through in part.
+      const end = isLoginOpen ? openKeyAt(text.slice(0, loginAt)) : keyAt;
+      held = text.slice(end);
+      if (!isLoginOpen && held.length > 2 * HELD_KEY_CHARS) held = held.slice(0, HELD_KEY_CHARS) + held.slice(-HELD_KEY_CHARS);
+      return release(text, end);
+    },
+    end() {
+      const text = before + held;
+      held = "";
+      return release(text, text.length);
+    },
+  };
 }
 
 // Progress messages show commands and URLs a helper runs. They go to the calling agent, which sees

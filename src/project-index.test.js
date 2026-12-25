@@ -1856,3 +1856,38 @@ test("one file that cannot be looked at does not end a search", async t => {
     await helper.close();
   }
 });
+
+test("find_files and find_symbol report a folder that could not be read", async t => {
+  const base = tempDir(t, "hub-pi-folder-unreadable-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/open.js", "export function open() {}\n");
+  writeFixture(project, "src/shut/hidden.js", "export function hidden() {}\n");
+  const shut = path.join(fs.realpathSync.native(project), "src", "shut");
+  const sameFolder = (dir) => {
+    const resolved = path.resolve(String(dir));
+    return process.platform === "win32" ? resolved.toLowerCase() === shut.toLowerCase() : resolved === shut;
+  };
+  const { opendirSync } = fs;
+  fs.opendirSync = (dir, ...rest) => {
+    if (sameFolder(dir)) throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+    return opendirSync(dir, ...rest);
+  };
+  const manager = createProjectIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  const helper = createHelperIndex({ root: project, stateBase: base, staleMs: 60000, now: () => 1000 });
+  try {
+    await manager.activate(".");
+    const managerSymbols = await manager.findSymbol({ name: "open" });
+    assert.equal(managerSymbols.unreadable, 1);
+    assert.match(formatFindSymbolResult(managerSymbols), /1 folder could not be read/);
+
+    const files = await helper.findFiles({ query: "open" });
+    assert.equal(files.unreadable, 1);
+    const symbols = await helper.findSymbol({ name: "open" });
+    assert.equal(symbols.unreadable, 1);
+    assert.match(formatFindSymbolResult(symbols), /1 folder could not be read/);
+  } finally {
+    fs.opendirSync = opendirSync;
+    await helper.close();
+    await manager.close();
+  }
+});

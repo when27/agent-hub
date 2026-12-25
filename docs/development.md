@@ -292,6 +292,8 @@ This table maps paths in the repository to what they hold.
 | `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `estimate.js`: the token estimate of a dry run |
 | `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `token-counter.js`: `createTokenCounter`, the tokens of one call from the same events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer` |
 | `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
+| `src/helper-guard.js`, `src/helper-guard-main.js`, `src/helper-remains.js`, `src/process-tree.js` | The second process that stops helpers when their hub is killed, what is left of them on Windows, and stopping a program with everything it started |
+| `src/private-variables.js` | The variables with secrets of connections and web hooks, which helpers don't get |
 | `src/protocols.js` | Each agent's worker protocol |
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |

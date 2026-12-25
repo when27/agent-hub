@@ -10,7 +10,7 @@ import {
   CLOSED_MAX_AGE_MS, REVIEW_STATES, WINDOW_VERSION, closedFor, folderLabel, normalizeOrigin, normalizeSession,
   readWindowRecord, windowPaths, writeWindowRecord,
 } from "./protocol.js";
-import { DEFAULT_SETTINGS, readSettings, saveSettings, settingsError, settingsPath } from "./settings.js";
+import { DEFAULT_SETTINGS, readSettings, saveSettings, settingsError, settingsPath, updateSettings } from "./settings.js";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "harness-hub-protocol-"));
@@ -123,6 +123,36 @@ test("only the window record is moved aside to replace it, so saved settings nev
   assert.deepEqual(movedAside, ["window.json"]);
   assert.deepEqual([readSettings(dir).theme, readSettings(dir).minimap], ["light", false]);
   assert.equal(readWindowRecord(dir)?.id, "new");
+});
+
+test("programs that save different settings at the same moment lose nothing", async (t) => {
+  const dir = tempDir(t);
+  // Each one switches its own setting back and forth, and ends on the value that is not the default.
+  const mine = { theme: "dark", show: "all", minimap: false, preset: "low" };
+  const saver = `const { updateSettings } = await import(process.argv[1]);
+    const [, , dir, key, last, other] = process.argv.map((part, i) => i > 3 ? JSON.parse(part) : part);
+    process.stdout.write("on"); process.stdin.once("data", async () => {
+      for (let i = 0; i < 15; i += 1) { await updateSettings(dir, { [key]: other }); await updateSettings(dir, { [key]: last }); }
+      process.exit(0);
+    });`;
+  const savers = Object.entries(mine).map(([key, last]) => spawn(process.execPath,
+    ["--input-type=module", "-e", saver, new URL("./settings.js", import.meta.url).href, dir, key, JSON.stringify(last), JSON.stringify(DEFAULT_SETTINGS[key])],
+    { stdio: ["pipe", "pipe", "inherit"], windowsHide: true }));
+  t.after(() => savers.forEach((child) => child.kill()));
+  await Promise.all(savers.map((child) => once(child.stdout, "data")));
+  const ended = Promise.all(savers.map((child) => once(child, "exit")));
+  savers.forEach((child) => child.stdin.write("go"));
+  assert.deepEqual((await ended).map(([code]) => code), [0, 0, 0, 0]);
+  assert.deepEqual(readSettings(dir), { ...DEFAULT_SETTINGS, ...mine });
+});
+
+test("settings are not saved when they changed since they were looked at", async (t) => {
+  const dir = tempDir(t);
+  saveSettings(dir, { theme: "dark" });
+  assert.equal(await updateSettings(dir, { minimap: false }, (now) => now.theme === "light"), undefined);
+  assert.deepEqual(readSettings(dir), { ...DEFAULT_SETTINGS, theme: "dark" });
+  assert.equal((await updateSettings(dir, { minimap: false }, (now) => now.theme === "dark")).minimap, false);
+  assert.deepEqual(readSettings(dir), { ...DEFAULT_SETTINGS, theme: "dark", minimap: false });
 });
 
 test("a window closed by hand stays closed for the chats it knew, not for new ones", () => {

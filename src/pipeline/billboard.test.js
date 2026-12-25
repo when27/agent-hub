@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { HUB_ROOT } from "../config.js";
 import {
   BILLBOARD_FILES,
   BILLBOARD_SLOTS,
@@ -39,13 +40,14 @@ function createRun(t, {
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pipeline-billboard-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-  const runDir = path.join(root, "run_01");
+  const projectDir = path.join(root, "project");
+  const runDir = path.join(projectDir, "temporary", "run_01");
   const stateDir = path.join(root, "state");
-  const vaultDir = vaultDirForRun(runDir, stateDir);
   fs.mkdirSync(path.join(runDir, "billboard"), { recursive: true });
   fs.writeFileSync(path.join(runDir, "task_spec.md"), "Implement the widget.\n");
   fs.writeFileSync(path.join(runDir, "compiled_brief.md"), "Compiled brief.\n");
   fs.writeFileSync(path.join(runDir, "combined.diff"), "diff --git a/src/a.js b/src/a.js\n+const a = 1;\n");
+  const vaultDir = vaultDirForRun(runDir, stateDir);
   const run = {
     version: 1,
     runId: "run_01",
@@ -77,7 +79,64 @@ function createRun(t, {
     verdict: null,
   };
   fs.writeFileSync(path.join(runDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
-  return { root, runDir, vaultDir, stateDir, readRun: () => JSON.parse(fs.readFileSync(path.join(runDir, "run.json"), "utf8")) };
+  return {
+    root,
+    projectDir,
+    runDir,
+    vaultDir,
+    stateDir,
+    readRun: () => JSON.parse(fs.readFileSync(path.join(runDir, "run.json"), "utf8")),
+  };
+}
+
+function tempHome(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pipeline-home-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  return home;
+}
+
+function useStateDir(t, stateDir) {
+  const previous = process.env.AGENT_HUB_STATE_DIR;
+  process.env.AGENT_HUB_STATE_DIR = stateDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_HUB_STATE_DIR;
+    else process.env.AGENT_HUB_STATE_DIR = previous;
+  });
+}
+
+function homeVaultFor(home, hash) {
+  return path.join(fs.realpathSync.native(home), ".agent-hub", "pipeline-vault", hash);
+}
+
+function filesWithText(root, texts) {
+  const found = [];
+  const pending = [root];
+  while (pending.length) {
+    const dir = pending.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        pending.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      let text;
+      try {
+        text = fs.readFileSync(full, "utf8");
+      } catch {
+        continue;
+      }
+      if (texts.some(value => text.includes(value))) found.push(full);
+    }
+  }
+  return found;
 }
 
 const validFinding = (overrides = {}) => ({
@@ -748,4 +807,245 @@ test("startPatchCycle archives cycle artifacts, resets state, enforces high pres
     () => startPatchCycle(low.runDir, { reason: "low", now: () => 1000 }),
     error => error.code === "PRESET_UNSUPPORTED",
   );
+});
+
+test("vaultDirForRun keeps the vault under the state folder when it is outside the project", (t) => {
+  const { runDir, stateDir, vaultDir } = createRun(t);
+  const home = tempHome(t);
+  assert.equal(vaultDirForRun(runDir, stateDir, { home }), vaultDir);
+  assert.equal(path.dirname(vaultDir), path.join(stateDir, "run", "pipeline-vault"));
+});
+
+test("vaultDirForRun moves the vault to the home folder when the state folder is the project or below it", (t) => {
+  const { projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const hash = path.basename(vaultDirForRun(runDir, path.join(projectDir, "state"), { home }));
+  const expected = homeVaultFor(home, hash);
+  for (const stateDir of [projectDir, path.join(projectDir, "state"), path.join(projectDir, "nested", "state")]) {
+    assert.equal(vaultDirForRun(runDir, stateDir, { home }), expected, stateDir);
+  }
+});
+
+test("vaultDirForRun keeps the home vault when the project contains the home folder", (t) => {
+  const { projectDir, runDir } = createRun(t);
+  const stateDir = path.join(projectDir, "state");
+  const vault = vaultDirForRun(runDir, stateDir, { home: projectDir });
+  assert.equal(vault, path.join(fs.realpathSync.native(projectDir), ".agent-hub", "pipeline-vault", path.basename(vault)));
+});
+
+test("vaultDirForRun compares a differently cased project path the same way on Windows", (t) => {
+  if (process.platform !== "win32") return t.skip("case-insensitive paths apply to Windows only");
+  const { projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const hash = path.basename(vaultDirForRun(runDir, path.join(projectDir, "state"), { home }));
+  const expected = homeVaultFor(home, hash);
+  const upperProject = projectDir.toUpperCase();
+  assert.notEqual(upperProject, projectDir);
+  assert.equal(vaultDirForRun(runDir, upperProject, { home }), expected);
+  assert.equal(
+    vaultDirForRun(path.join(upperProject, "TEMPORARY", "run_01"), path.join(projectDir, "state"), { home }),
+    expected,
+  );
+});
+
+test("vaultDirForRun treats a project reached through a link as the project", (t) => {
+  const { root, projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const link = path.join(root, "project-link");
+  try {
+    fs.symlinkSync(projectDir, link, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (error.code !== "EPERM" && error.code !== "EACCES" && error.code !== "ENOTSUP") throw error;
+    return t.skip(`creating links is not allowed here: ${error.code}`);
+  }
+  const hash = path.basename(vaultDirForRun(runDir, path.join(projectDir, "state"), { home }));
+  assert.equal(
+    vaultDirForRun(path.join(link, "temporary", "run_01"), path.join(link, "state"), { home }),
+    homeVaultFor(home, hash),
+  );
+});
+
+test("vaultDirForRun decides the same for a state folder given by argument, by environment or by default", (t) => {
+  const { projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const previous = process.env.AGENT_HUB_STATE_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_HUB_STATE_DIR;
+    else process.env.AGENT_HUB_STATE_DIR = previous;
+  });
+
+  const inside = path.join(projectDir, "state");
+  const withArgument = vaultDirForRun(runDir, inside, { home });
+  process.env.AGENT_HUB_STATE_DIR = inside;
+  assert.equal(vaultDirForRun(runDir, undefined, { home }), withArgument);
+  assert.equal(path.dirname(withArgument), path.join(fs.realpathSync.native(home), ".agent-hub", "pipeline-vault"));
+
+  delete process.env.AGENT_HUB_STATE_DIR;
+  const byDefault = vaultDirForRun(runDir, undefined, { home });
+  assert.equal(byDefault, path.join(HUB_ROOT, "run", "pipeline-vault", path.basename(byDefault)));
+  process.env.AGENT_HUB_STATE_DIR = HUB_ROOT;
+  assert.equal(vaultDirForRun(runDir, undefined, { home }), byDefault);
+  assert.equal(vaultDirForRun(runDir, HUB_ROOT, { home }), byDefault);
+});
+
+test("blind billboard notes stay out of a project that holds the state folder until all four lock", (t) => {
+  const { projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const stateDir = path.join(projectDir, "state");
+  useStateDir(t, stateDir);
+  const vault = vaultDirForRun(runDir, stateDir, { home });
+  assert.equal(vault, homeVaultFor(home, path.basename(vault)));
+  assert.equal(fs.existsSync(path.join(stateDir, "run")), false);
+  const secrets = Object.fromEntries(BILLBOARD_SLOTS.map(slot => [slot, `SECRET_${slot.toUpperCase()}_NOTE_TEXT_71c2`]));
+
+  for (const slot of BILLBOARD_SLOTS) {
+    assert.deepEqual(filesWithText(projectDir, Object.values(secrets)), [], `before note ${slot}`);
+    submitBillboardNote(runDir, {
+      slot,
+      model: `${slot}-model`,
+      summary: secrets[slot],
+      findings: [],
+      now: () => 5000,
+      home,
+    });
+  }
+  for (const slot of BILLBOARD_SLOTS) {
+    assert.equal(fs.existsSync(path.join(runDir, "billboard", BILLBOARD_FILES[slot])), true, slot);
+  }
+  const bundle = readBillboardNotes(runDir, { home });
+  for (const slot of BILLBOARD_SLOTS) {
+    assert.equal(bundle.notes[slot].includes(secrets[slot]), true, slot);
+  }
+});
+
+test("vaultDirForRun keeps using an existing old vault after the move to the home folder", (t) => {
+  const { projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const stateDir = path.join(projectDir, "state");
+  useStateDir(t, stateDir);
+  const newVault = vaultDirForRun(runDir, stateDir, { home });
+  const hash = path.basename(newVault);
+  const oldVault = path.join(stateDir, "run", "pipeline-vault", hash);
+  submitBillboardNote(runDir, {
+    slot: "glm",
+    summary: "note from before the update",
+    findings: [],
+    now: () => 5000,
+    vaultDir: oldVault,
+  });
+  assert.equal(vaultDirForRun(runDir, stateDir, { home }), oldVault);
+  submitBillboardNote(runDir, {
+    slot: "qwen",
+    summary: "note after the update",
+    findings: [],
+    now: () => 5100,
+    home,
+  });
+  assert.equal(fs.existsSync(path.join(oldVault, "note_glm.md")), true);
+  assert.equal(fs.existsSync(path.join(oldVault, "note_qwen.md")), true);
+  const homeVault = homeVaultFor(home, hash);
+  assert.equal(fs.existsSync(homeVault), false);
+
+  fs.mkdirSync(homeVault, { recursive: true });
+  assert.equal(vaultDirForRun(runDir, stateDir, { home }), homeVault);
+});
+
+test("submitBillboardNote removes only stale hash-named vault folders and survives a failed delete", (t) => {
+  const { runDir, stateDir } = createRun(t);
+  const home = tempHome(t);
+  useStateDir(t, stateDir);
+  const vault = vaultDirForRun(runDir, stateDir, { home });
+  const parent = path.dirname(vault);
+  fs.mkdirSync(parent, { recursive: true });
+  const now = Date.UTC(2026, 5, 1);
+  const old = new Date(now - 31 * 24 * 60 * 60 * 1000);
+  const recent = new Date(now - 29 * 24 * 60 * 60 * 1000);
+  const makeVault = (name, when) => {
+    const dir = path.join(parent, name);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "note_glm.md");
+    fs.writeFileSync(file, "old note");
+    fs.utimesSync(file, when, when);
+    return dir;
+  };
+  const stale = makeVault("a".repeat(24), old);
+  const recentVault = makeVault("b".repeat(24), recent);
+  const mixed = makeVault("c".repeat(24), recent);
+  const mixedOldFile = path.join(mixed, "old.md");
+  fs.writeFileSync(mixedOldFile, "old");
+  fs.utimesSync(mixedOldFile, old, old);
+  const notHash = makeVault("not-a-hash", old);
+  const hashFile = path.join(parent, "d".repeat(24));
+  fs.writeFileSync(hashFile, "not a folder");
+  fs.utimesSync(hashFile, old, old);
+  const failing = makeVault("e".repeat(24), old);
+
+  const realRmSync = fs.rmSync;
+  let failedDelete = false;
+  fs.rmSync = (target, ...args) => {
+    if (path.resolve(String(target)) === path.resolve(failing)) {
+      failedDelete = true;
+      throw Object.assign(new Error("folder is busy"), { code: "EBUSY" });
+    }
+    return realRmSync.call(fs, target, ...args);
+  };
+  try {
+    submitBillboardNote(runDir, {
+      slot: "glm",
+      summary: "new note",
+      findings: [],
+      now: () => now,
+      home,
+    });
+  } finally {
+    fs.rmSync = realRmSync;
+  }
+
+  assert.equal(failedDelete, true);
+  assert.equal(fs.existsSync(stale), false);
+  assert.equal(fs.existsSync(recentVault), true);
+  assert.equal(fs.existsSync(mixed), true);
+  assert.equal(fs.existsSync(notHash), true);
+  assert.equal(fs.existsSync(hashFile), true);
+  assert.equal(fs.existsSync(failing), true);
+  assert.equal(fs.existsSync(vault), true);
+  assert.equal(fs.existsSync(path.join(vault, "note_glm.md")), true);
+});
+
+test("vault cleanup never follows a link named like a hash", (t) => {
+  const { runDir, stateDir } = createRun(t);
+  const home = tempHome(t);
+  useStateDir(t, stateDir);
+  const vault = vaultDirForRun(runDir, stateDir, { home });
+  const parent = path.dirname(vault);
+  fs.mkdirSync(parent, { recursive: true });
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pipeline-vault-outside-"));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true, maxRetries: 5 }));
+  const target = path.join(outside, "target");
+  fs.mkdirSync(target);
+  const targetFile = path.join(target, "precious.txt");
+  fs.writeFileSync(targetFile, "keep");
+  const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(targetFile, old, old);
+  const link = path.join(parent, "a".repeat(24));
+  try {
+    fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (error.code !== "EPERM" && error.code !== "EACCES" && error.code !== "ENOTSUP") throw error;
+    return t.skip(`creating links is not allowed here: ${error.code}`);
+  }
+  submitBillboardNote(runDir, { slot: "glm", summary: "new note", findings: [], now: () => Date.now(), home });
+  assert.equal(fs.existsSync(targetFile), true);
+  assert.equal(fs.existsSync(link), true);
+});
+
+test("the vault folder is owner-only where the system supports file modes", (t) => {
+  if (process.platform === "win32") return t.skip("Windows does not support POSIX file modes");
+  const { projectDir, runDir } = createRun(t);
+  const home = tempHome(t);
+  const stateDir = path.join(projectDir, "state");
+  useStateDir(t, stateDir);
+  submitBillboardNote(runDir, { slot: "glm", summary: "private note", findings: [], now: () => 5000, home });
+  const vault = vaultDirForRun(runDir, stateDir, { home });
+  assert.equal(fs.statSync(vault).mode & 0o777, 0o700);
 });
