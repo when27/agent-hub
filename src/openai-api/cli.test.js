@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveTrigger } from "../triggers/store.js";
@@ -18,7 +18,7 @@ const config = {
 };
 
 function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-hub-openai-cli-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-hub-openai-cli-"))); // on a Mac, /var is a link
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
