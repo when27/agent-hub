@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isAlive as isProcessAlive } from "../locks.js";
 import { isTestRun, realHome, root as defaultRoot, windowsFile } from "./platform.js";
 import { atomic, checkPath, read } from "./transaction.js";
-import { processStartTime } from "./process-start.js";
+import { LOOKUP_TIMEOUT_MS, processStartTime } from "./process-start.js";
 import { SHORTCUT_FUNCTIONS, shortcutArguments } from "./windows-shortcut.js";
 
 export const AUTOSTART_ENV = "AGENT_HUB_SERVE_AUTOSTART";
@@ -19,7 +19,7 @@ export const WINDOWS_SHORTCUT = "Agent Hub serve.lnk";
 export const SERVE_LOG_LIMIT_BYTES = 1024 * 1024;
 const DESCRIPTION = "Run the local Agent Hub endpoint, work queue and triggers";
 const COMMAND_TIMEOUT_MS = 20_000;
-const START_TIMEOUT_MS = 20_000;
+const START_TIMEOUT_MS = LOOKUP_TIMEOUT_MS + 15_000; // serve looks up its start time before it writes its record
 const STOP_TIMEOUT_MS = 15_000;
 const LOAD_TRIES = 10;
 const POLL_MS = 100;

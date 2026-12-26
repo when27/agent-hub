@@ -12,9 +12,12 @@ export function hidePersonalGitSettings(folder) {
   process.env.XDG_CONFIG_HOME = path.join(folder, "settings");
 }
 
+// Newer versions of git tidy up in the background after a commit, which changes .git while a test compares it.
+const TEST_SETTINGS = ["user.name=Test", "user.email=test@example.com", "core.autocrlf=false", "maintenance.auto=false", "gc.auto=0"];
+
 /** Runs git without the settings of the person whose computer this is. */
 export function git(folder, ...args) {
-  return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", ...args], {
+  return execFileSync("git", [...TEST_SETTINGS.flatMap((setting) => ["-c", setting]), ...args], {
     cwd: folder, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(folder, "no-such-config"), GIT_CONFIG_NOSYSTEM: "1" },
   });
@@ -45,14 +48,13 @@ export function listFiles(folder) {
   return Object.fromEntries(found.sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-/** One value for all names, times and contents below a folder, to see that nothing in it was written. */
+/** All names, times and contents below a folder, one line each, to see that nothing in it was written, or else what. */
 export function fingerprint(folder) {
-  const hash = createHash("sha1");
-  for (const name of fs.readdirSync(folder, { recursive: true }).sort()) {
-    const stat = fs.lstatSync(path.join(folder, name));
-    hash.update(`${name} ${stat.isFile() ? `${stat.mtimeMs} ${fs.readFileSync(path.join(folder, name)).toString("latin1")}` : "folder"}\n`);
-  }
-  return hash.digest("hex");
+  return fs.readdirSync(folder, { recursive: true }).sort().map((name) => {
+    const file = path.join(folder, name);
+    const stat = fs.lstatSync(file);
+    return stat.isFile() ? `${name} ${stat.mtimeMs} ${createHash("sha1").update(fs.readFileSync(file)).digest("hex")}` : `${name} folder`;
+  }).join("\n");
 }
 
 /** For assert.rejects: a refusal with this code, and a message that names what it is about. */

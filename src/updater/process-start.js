@@ -3,11 +3,13 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { win32 } from "node:path";
 
+export const LOOKUP_TIMEOUT_MS = 30_000; // serve asks right after login, when a computer is busiest
+
 function defaultRun(command, args) {
   const result = spawnSync(command, args, {
     encoding: "utf8",
     windowsHide: true,
-    timeout: 30_000, // serve asks right after login, when a computer is busiest
+    timeout: LOOKUP_TIMEOUT_MS,
     maxBuffer: 1024 * 1024,
     env: { ...process.env, LC_ALL: "C", LANG: "C" },
   });
