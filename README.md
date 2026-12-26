@@ -52,7 +52,7 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
 - The [Harness Hub](docs/agents.md#harness-hub) window opens when you prompt an agent. It draws your chats and their helpers
   as a tree, with what each one is doing and what it answered. The cards name the program that runs each one, and
   the sidebar lists the other AI programs on your computer.
-- Its native window also has a **Terminal** page, so you can keep your shell next to your agents.
+- Its native window also has a **Terminal** page with tabs, so you can keep your shell next to your agents.
 - `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing
   and how many tokens they used.
 - Your agents' command-line programs [stay up to date](docs/update-manager.md#update-the-agent-apps-by-themselves). The hub
@@ -62,12 +62,14 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
 
 - Agents look up files, functions, callers and meanings in an index on your computer instead of reading whole files. One call
   shows a function with everything that calls it, or what your last edit changed and who still uses it.
-- They can also look [inside other files](docs/file-parsers.md): archives, databases, Office documents and game files.
+- They can also look [inside other files](docs/file-parsers.md): PDFs, Office documents, archives, databases and game files.
 
 **Make it your own**
 
 - [Presets](docs/pipeline.md#operation-presets) decide which helpers your agent uses for bigger work. Start from a ready-made
   one, or share yours as a small file with `agent-hub presets`.
+- For big tasks, try [runs of parts](docs/pipeline.md#runs-of-parts): several workers build at the same time, each in its own
+  copy of your project, and the hub has every part checked, merged and tested. It's off until you turn it on.
 - Let work [start by itself](docs/automation.md): at set times, after files change, after a branch moves or by web hook. The
   hub can tell Slack, Discord or your own program when a job is done.
 - Use your agents [from other programs](docs/openai-endpoint.md) that speak the OpenAI format. `agent-hub serve` offers them
