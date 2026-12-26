@@ -1,0 +1,189 @@
+/* Details panel for ../inspector.js. The parent places #inspector; this styles it and all it contains. */
+
+#inspector.inspector {
+  display: flex; flex-direction: column; flex: 0 0 auto; position: relative; z-index: 15;
+  width: var(--inspector-w, 380px); min-width: 300px; max-width: 560px; height: 100%; min-height: 0;
+  background: var(--frame); border-left: 1px solid var(--line); color: var(--fg); font: var(--type-text);
+}
+
+/* Resize handle at the left edge */
+
+.inspector-resize-handle { position: absolute; top: 0; bottom: 0; left: -3px; width: 7px; z-index: 20; cursor: col-resize; touch-action: none; }
+.inspector-resize-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; }
+.inspector-resize-handle:hover::after { width: 2px; background: var(--strong); }
+.inspector.is-resizing { user-select: none; }
+.inspector.is-resizing .inspector-resize-handle::after { width: 2px; background: var(--accent-line); }
+
+/* Heading */
+
+.inspector-head {
+  display: flex; align-items: flex-start; justify-content: space-between; flex: 0 0 auto;
+  gap: 8px; padding: 12px 12px 10px 14px; border-bottom: 1px solid var(--line);
+}
+.inspector-head-text { flex: 1 1 auto; min-width: 0; }
+.inspector-role { overflow-wrap: anywhere; font: var(--type-strong); color: var(--fg2); }
+.inspector-title { margin-top: 2px; overflow-wrap: anywhere; font: var(--type-panel-title); color: var(--fg); }
+
+/* Toolbar */
+
+.inspector-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; flex: 0 0 auto; gap: 4px;
+  padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--frame);
+}
+.insp-tool-btn {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 7px;
+  border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  color: var(--fg2); font: var(--type-small); white-space: nowrap; cursor: pointer;
+}
+.insp-tool-btn:hover { background: var(--raised); color: var(--fg); }
+.insp-tool-btn:active { background: var(--inset); }
+.insp-tool-btn:disabled { opacity: 0.45; cursor: default; }
+.insp-tool-btn:disabled:hover { background: transparent; color: var(--fg2); }
+
+/* Scrolling body */
+
+.inspector-scroll {
+  display: flex; flex-direction: column; flex: 1 1 auto; gap: 12px; min-height: 0;
+  padding: 12px 14px 20px; overflow-x: hidden; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--strong) transparent;
+}
+
+/* Facts */
+
+.insp-meta-grid {
+  display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 4px 10px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--line); font: var(--type-small);
+}
+.insp-meta-key { color: var(--fg3); font-weight: 500; }
+.insp-meta-val { overflow-wrap: anywhere; font: var(--type-mono); color: var(--fg); }
+
+/* Sections, headings and boxes */
+
+.insp-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.insp-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.insp-section-label { font: var(--type-heading); color: var(--fg); }
+
+.insp-box {
+  padding: 8px 10px; border-radius: 6px; background: var(--inset); color: var(--fg);
+  font: var(--type-text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.insp-box.is-answer { border-left: 3px solid var(--strong); }
+.insp-box.is-error {
+  border-left: 3px solid var(--failed);
+  background: color-mix(in srgb, var(--failed) 12%, var(--inset)); color: var(--failed);
+}
+
+/* Steps */
+
+.insp-steps { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.step-text { padding: 2px 0; font: var(--type-text); color: var(--fg2); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.step-thinking { overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--inset); }
+.step-fold-btn {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 8px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--fg3);
+  font: var(--type-small); text-align: left; cursor: pointer;
+}
+.step-fold-btn:hover { background: var(--raised); color: var(--fg); }
+.step-thinking-body {
+  padding: 6px 9px 8px; border-top: 1px solid var(--line);
+  font: var(--type-text); color: var(--fg2); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+.step-tool {
+  display: flex; flex-direction: column; gap: 3px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--inset);
+}
+.step-tool.is-failed {
+  border-color: var(--failed);
+  background: color-mix(in srgb, var(--failed) 12%, var(--inset)); color: var(--failed);
+}
+.step-tool-line {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font: var(--type-mono); color: var(--fg); overflow-wrap: anywhere;
+}
+.step-tool-line > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.step-tool-state { flex: none; font: var(--type-small); font-weight: 600; color: var(--fg3); white-space: nowrap; }
+.step-tool.is-failed .step-tool-line,
+.step-tool.is-failed .step-tool-state,
+.step-tool.is-failed .step-tool-detail { color: var(--failed); }
+.step-tool-detail { font: var(--type-mono); color: var(--fg3); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.step-error {
+  padding: 6px 8px; border: 1px solid var(--failed); border-radius: 6px;
+  background: color-mix(in srgb, var(--failed) 12%, var(--inset)); color: var(--failed);
+  font: var(--type-text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* Linked cards and programs */
+
+.helper-link-list { display: flex; flex-direction: column; gap: 4px; }
+.helper-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--inset);
+  color: var(--fg); font: var(--type-text); text-align: left; cursor: pointer;
+}
+.helper-link:hover { background: var(--raised); }
+.helper-link-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.helper-link-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-strong); color: var(--fg); }
+.helper-link-role { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-small); color: var(--fg3); }
+.helper-link-status { flex: none; white-space: nowrap; font: var(--type-small); font-weight: 600; color: var(--fg2); }
+
+/* Copy buttons and jump-to-latest */
+
+.copy-btn {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  color: var(--fg2); font: var(--type-small); white-space: nowrap; cursor: pointer;
+}
+.copy-btn:hover { background: var(--raised); color: var(--fg); }
+.copy-btn:active { background: var(--inset); }
+
+.jump-btn {
+  position: absolute; right: 16px; bottom: 12px; z-index: 5;
+  display: inline-flex; align-items: center; height: 30px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--raised);
+  color: var(--fg); font: var(--type-strong); box-shadow: 0 3px 0 var(--shadow); cursor: pointer;
+}
+.jump-btn:hover { background: var(--inset); }
+
+/* Step filters */
+
+.step-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 2px 0; }
+.step-filter-input {
+  flex: 1 1 120px; min-width: 100px; height: 30px; padding: 0 8px;
+  border: 1px solid var(--strong); border-radius: 6px; background: var(--inset);
+  color: var(--fg); font: var(--type-small); outline: none;
+}
+.step-filter-input:hover { border-color: var(--fg3); }
+.step-filter-input::placeholder { color: var(--fg3); opacity: 1; }
+.step-kind-pills { display: flex; flex-wrap: wrap; gap: 3px; }
+
+.step-kind-btn,
+.step-thinking-toggle {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  color: var(--fg2); font: var(--type-small); white-space: nowrap; cursor: pointer;
+}
+.step-kind-btn:hover,
+.step-thinking-toggle:hover { background: var(--raised); color: var(--fg); }
+.step-kind-btn.is-active { background: var(--raised); border-color: var(--accent-line); color: var(--fg); font-weight: 600; }
+.step-thinking-toggle:disabled { opacity: 0.45; cursor: default; }
+.step-thinking-toggle:disabled:hover { background: transparent; color: var(--fg2); }
+
+/* Keyboard focus */
+
+.inspector button:focus-visible {
+  outline: 2px solid var(--accent-line); outline-offset: 2px;
+}
+.step-filter-input:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .insp-tool-btn,
+  .copy-btn,
+  .jump-btn,
+  .step-fold-btn,
+  .step-kind-btn,
+  .step-thinking-toggle,
+  .helper-link { transition: background-color 90ms, border-color 90ms, color 90ms; }
+}

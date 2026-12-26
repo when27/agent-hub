@@ -75,9 +75,12 @@ const PAGE_TYPES = new Map([[".js", "text/javascript; charset=utf-8"], [".css", 
 /** The page folder itself and the folders in it that are served, by their path in it. */
 const PAGE_FOLDERS = ["", "fonts/", "new-look/"];
 
+/** The page of the new look, which only its own switch opens until it replaces `index.html` (`plan.md`). */
+export const NEW_LOOK_INDEX = "new-look/index.html";
+
 /** The page folder is read once so an update that replaces files cannot mix versions. */
-export function loadPageFiles(pageDir) {
-  const index = readFileSync(join(pageDir, "index.html"), "utf8");
+export function loadPageFiles(pageDir, indexName = "index.html") {
+  const index = readFileSync(join(pageDir, indexName), "utf8");
   const files = new Map();
   for (const folder of PAGE_FOLDERS) {
     if (!existsSync(join(pageDir, folder))) continue;

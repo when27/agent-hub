@@ -1,0 +1,686 @@
+// The page of the new look: live messages, the frame around the canvas, the menus and the keyboard. It shares the model,
+// the canvas and the details with today's page (../app.js), which it replaces in the last step of plan.md.
+import { CanvasController } from "../canvas.js";
+import { canvasMenuOptions, cardAndAbove, closableCards, closeCard, createCardMarks, helpersToClear, isClosedChat } from "../cards.js";
+import { InspectorController, nodeMarkdown } from "../inspector.js";
+import { ContextMenu, canvasMenu, nodeMenu } from "../menu.js";
+import {
+  applyMessage,
+  collectCanvasStats,
+  countRunningHelpers,
+  createChoiceSaver,
+  createSettingsSaveQueue,
+  createState,
+  getCanvasTrees,
+  getVisibleTrees,
+  harnessLabel,
+  matchesNodeFilter,
+  mergeSettings,
+  syncCardMarks,
+} from "../model.js";
+import { OtherProgramsList } from "../programs.js";
+import { FilterBar, StatusBar, TopBar } from "./bars.js";
+import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
+import { byId, ChatList } from "./sidebar.js";
+
+const PAGE_TITLES = {
+  canvas: "Canvas",
+  presets: "Presets & Pipeline",
+  changelog: "Changelog",
+  settings: "Settings",
+};
+const BOUNDS_INTERVAL_MS = 2000;
+const RETRY_BASE_MS = 1000;
+const RETRY_MAX_MS = 15000;
+const NOTE_MS = 12000;
+const ZOOM_STEP = 1.15;
+const REFIT_MS = 400;
+const OFFLINE_NOTE = "Connection lost. Trying again…";
+const CLOSED_NOTE = "Card closed. Right-click the empty canvas to bring it back.";
+const ALL_CLOSED_NOTE = "Cards closed. Right-click the empty canvas to bring them back.";
+
+const app = byId("app");
+const liveRegion = byId("live-region");
+const noteEl = byId("note");
+const updateBtn = byId("update-btn");
+const managerBtn = byId("open-manager");
+const shortcuts = byId("shortcuts");
+
+const state = createState();
+const collapsedIds = new Set();
+const marks = createCardMarks();
+const contextMenu = new ContextMenu();
+let activePage = "canvas";
+let sidebarState = "expanded";
+let matches = [];
+let note = "";
+let noteTimer = null;
+let refitTimer = null;
+let drawnCards = 0;
+let isOffline = false;
+let busy = ""; // "update" or "restart" while the hub does that
+let renderQueued = false;
+let syncing = false; // between "hello" and "synced" the page knows only part of the chats
+let retryDelayMs = RETRY_BASE_MS;
+let retryTimer = null;
+let streamAborted = false;
+let lastBounds = "";
+
+// Settings
+
+/** Settings go to the hub one after the other, in the order they were made. See the queue in ../model.js. */
+const saveQueue = createSettingsSaveQueue({
+  send: async (body) => {
+    const response = await post("/settings", body);
+    return { ok: response.ok, status: response.status, data: await response.json().catch(() => ({})) };
+  },
+  onApply: (values, { latest, data }) => {
+    Object.assign(state.settings, values);
+    const saved = data?.settings;
+    if (latest && saved && typeof saved === "object" && !Array.isArray(saved)) mergeSettings(state.settings, saved);
+    scheduleRender();
+  },
+  onReject: (message) => showNote(message),
+});
+const saveChoice = createChoiceSaver({ queue: saveQueue, settings: state.settings, onChange: scheduleRender });
+
+function choosePreset(value) {
+  const preset = value || null;
+  if (preset !== state.settings.preset) void saveChoice("preset", preset);
+}
+
+function chooseShow(value) {
+  if (value !== state.settings.show) void saveChoice("show", value);
+}
+
+function post(path, body) {
+  if (body === undefined) return fetch(path, { method: "POST" });
+  return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// The parts of the window
+
+const topBar = new TopBar({ onPreset: choosePreset, onShow: chooseShow });
+const filterBar = new FilterBar({
+  onChange: scheduleRender,
+  onOpenFirst: () => {
+    flushRender(); // the last letter may still wait for its picture
+    if (matches.length === 0) return;
+    openDetails(matches[0]);
+    canvas.focusNode(matches[0]);
+    canvas.focusNodeElement(matches[0]);
+  },
+});
+const statusBar = new StatusBar();
+const chatList = new ChatList({
+  listEl: byId("chats-list"),
+  countEl: byId("chats-count"),
+  onSelect: (nodeId) => {
+    bringBack(nodeId);
+    setPage("canvas");
+    flushRender();
+    openDetails(nodeId);
+    canvas.reveal(nodeId);
+  },
+});
+
+const inspector = new InspectorController({
+  panelEl: byId("inspector"),
+  roleEl: byId("inspector-role"),
+  titleEl: byId("inspector-title"),
+  scrollEl: byId("inspector-scroll"),
+  jumpBtn: byId("inspector-jump-btn"),
+  closeBtn: byId("inspector-close-btn"),
+  toolbarEl: byId("inspector-toolbar"),
+  resizeHandleEl: byId("inspector-resize-handle"),
+  onSelectNode: openDetails,
+  onLocateNode: (nodeId) => {
+    canvas.setSelected(nodeId);
+    canvas.focusNode(nodeId);
+    canvas.focusNodeElement(nodeId);
+  },
+  onResetNodePos: (nodeId) => {
+    marks.pinned.delete(nodeId);
+    canvas.resetNodePosition(nodeId);
+    scheduleRender();
+  },
+  onChange: () => {
+    programsList.markActive(inspector.nodeId);
+    chatList.render(state, inspector.nodeId);
+  },
+});
+
+const programsList = new OtherProgramsList({
+  countEl: byId("programs-count"),
+  noteEl: byId("programs-note"),
+  listEl: byId("programs-list"),
+  menu: contextMenu,
+  onOpen: (id) => {
+    setPage("canvas"); // the details are a part of it
+    openDetails(id);
+    scheduleRender();
+  },
+  onMenuChoice: chooseShared,
+});
+
+const canvas = new CanvasController({
+  viewport: byId("canvas-viewport"),
+  gridSvg: byId("canvas-grid"),
+  guidesSvg: byId("canvas-guides"),
+  worldEl: byId("canvas-world"),
+  edgesSvg: byId("canvas-edges"),
+  nodesEl: byId("canvas-nodes"),
+  emptyEl: byId("canvas-empty"),
+  filterBar: null, // the bars are beside the canvas, not on it
+  hudEl: null,
+  minimapEl: byId("minimap"),
+  minimapSvg: byId("minimap-svg"),
+  zoomLabel: byId("zoom-label"),
+  onSelectNode: (nodeId) => inspector.open(nodeId, state),
+  onDoubleClickNode: (nodeId) => inspector.open(nodeId, state),
+  onResetPosition: () => {
+    inspector.updateToolbar();
+    scheduleRender();
+  },
+  onToggleCollapse: toggleCollapsed,
+  onFollowChange: renderView,
+  onOpenMenu: openMenu,
+  marks,
+});
+
+/** While all cards are fitted to the window, a map of them would only cover some. */
+function renderView() {
+  const isFollowing = canvas.isFollowing();
+  statusBar.showFollowing(isFollowing);
+  canvas.setMinimapVisible(state.settings.minimap && !isFollowing);
+}
+
+/** With auto-fit on, the cards also fit beside the details. Not at once: a double-click must find its card where it was. */
+function scheduleRefit() {
+  clearTimeout(refitTimer);
+  refitTimer = setTimeout(() => {
+    if (canvas.isFollowing() && !canvas.dragState) canvas.fit();
+  }, REFIT_MS);
+}
+
+function openDetails(nodeId) {
+  canvas.setSelected(nodeId);
+  inspector.open(nodeId, state);
+}
+
+function closeDetails() {
+  inspector.close();
+  canvas.setSelected(null);
+}
+
+function toggleCollapsed(nodeId) {
+  if (!collapsedIds.delete(nodeId)) collapsedIds.add(nodeId);
+  scheduleRender();
+}
+
+// The right-click menu
+
+/** The menu for a card, or for the empty canvas without a `nodeId`. */
+function openMenu(nodeId, position, byKeyboard = false) {
+  const node = nodeId ? canvas.nodeMap.get(nodeId) : null;
+  if (nodeId && !node) return;
+  const opener = document.activeElement;
+  const groups = node
+    ? nodeMenu(node, {
+        color: marks.colors.get(nodeId) ?? null,
+        isPinned: marks.pinned.has(nodeId),
+        isMoved: canvas.placed.has(nodeId),
+        isCollapsed: collapsedIds.has(nodeId),
+        hasChildren: canvas.childCounts.has(nodeId),
+      })
+    : canvasMenu(canvasMenuOptions(getVisibleTrees(state, "all"), marks));
+  contextMenu.open(groups, {
+    ...position,
+    label: node ? `${node.title} menu` : "Canvas menu",
+    returnFocus: () => opener,
+    onChoose: (item) => (node ? chooseForCard(node, item) : chooseForCanvas(item)),
+    byKeyboard,
+  });
+}
+
+function chooseForCard(node, { id: action, value }) {
+  if (action === "open") openDetails(node.id);
+  else if (action === "collapse") toggleCollapsed(node.id);
+  else if (action === "pin") {
+    if (!marks.pinned.delete(node.id)) { // an unpinned card stays where it is until the next arrange
+      marks.pinned.add(node.id);
+      canvas.holdNode(node.id);
+    }
+  } else if (action === "reset") canvas.resetNodePosition(node.id);
+  else if (action === "highlight") {
+    if (value) marks.colors.set(node.id, value);
+    else marks.colors.delete(node.id);
+  } else if (action === "copy") void copyText(nodeMarkdown(state, node.id));
+  else if (action === "close") {
+    closeCards([node], CLOSED_NOTE);
+    return; // it is drawn already
+  } else chooseShared({ id: action, value });
+  scheduleRender();
+}
+
+function closeCards(nodes, text) {
+  if (nodes.length === 0) return; // the chat came back while the menu was open
+  const wasOnCanvas = canvas.nodeMap.has(inspector.nodeId);
+  for (const node of nodes) closeCard(marks, node);
+  flushRender();
+  if (wasOnCanvas && !canvas.nodeMap.has(inspector.nodeId)) inspector.close(); // it may show a helper below a closed card
+  showNote(text);
+}
+
+/** The menu items that a card and a program in the sidebar share. */
+function chooseShared({ id: action, value }) {
+  if (action === "copy-text") void copyText(value);
+  else if (action === "update") void updateHarness(value);
+}
+
+function chooseForCanvas({ id: action, value }) {
+  if (action === "reopen") {
+    marks.closed.clear();
+    hideClosedNote();
+  } else if (action === "arrange") canvas.autoArrange();
+  else if (action === "fit") canvas.fit();
+  else if (action === "clear") void clearFinished();
+  else if (action === "clear-role") void clearFinished({ only: helpersToClear(getVisibleTrees(state, "all"), marks.pinned, value) });
+  else if (action === "clear-chats" || action === "close-all") {
+    const closable = closableCards(getVisibleTrees(state, "all"), marks);
+    closeCards(action === "clear-chats" ? closable.filter(isClosedChat) : closable, ALL_CLOSED_NOTE);
+    return; // they are drawn already
+  }
+  scheduleRender();
+}
+
+// Notes and requests
+
+/** A line in the top bar about something the user just did. It goes away by itself unless `stays` is set. */
+function showNote(text, { stays = false } = {}) {
+  clearTimeout(noteTimer);
+  note = text;
+  if (text) liveRegion.textContent = text; // the note itself is hidden until now, so a screen reader would miss it
+  if (text && !stays) noteTimer = setTimeout(() => showNote(""), NOTE_MS);
+  renderNote();
+}
+
+/** While the connection is lost, the top bar says so whenever nothing newer needs its place. */
+function renderNote() {
+  const text = note || (isOffline ? OFFLINE_NOTE : "");
+  noteEl.textContent = text;
+  noteEl.title = text;
+  noteEl.classList.toggle("is-warning", isOffline && !note);
+  noteEl.classList.toggle("hidden", !text);
+}
+
+/** Opens a card that was closed or folded away with one above it. */
+function bringBack(nodeId) {
+  const nodes = getCanvasTrees(state, "all").flatMap((tree) => tree.nodes);
+  const [, ...above] = cardAndAbove(nodes, nodeId);
+  for (const id of above) collapsedIds.delete(id);
+  const wereClosed = [nodeId, ...above].filter((id) => marks.closed.delete(id));
+  if (wereClosed.length > 0) hideClosedNote();
+}
+
+/** The card is back, so its note would be wrong. */
+function hideClosedNote() {
+  if (note === CLOSED_NOTE || note === ALL_CLOSED_NOTE) showNote("");
+}
+
+function setOffline(value) {
+  if (value && !isOffline) liveRegion.textContent = OFFLINE_NOTE;
+  isOffline = value;
+  renderNote();
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showNote("Copied.");
+  } catch {
+    showNote("Could not copy to the clipboard.");
+  }
+}
+
+async function updateHarness(id) {
+  showNote(`Updating ${harnessLabel(id)}…`, { stays: true });
+  try {
+    const response = await post("/client-update", { id });
+    const answer = await response.json().catch(() => ({}));
+    showNote(answer.message || answer.error || `Harness Hub answered HTTP ${response.status}.`);
+  } catch {
+    showNote("Harness Hub did not answer. The update may still be running.");
+  }
+}
+
+const pinnedHelpers = () => [...marks.pinned].filter((id) => id.startsWith("call:")).map((id) => id.slice("call:".length));
+
+/** Removes all finished helpers but the pinned ones, or `only` the ones named, so that none goes that this page has not seen. */
+async function clearFinished(which = { keep: pinnedHelpers() }) {
+  try {
+    const response = await post("/clear", which);
+    if (!response.ok) showNote(`Could not clear the finished helpers: HTTP ${response.status}.`);
+  } catch {
+    showNote("Could not clear the finished helpers. Harness Hub did not answer.");
+  }
+}
+
+async function openManager() {
+  managerBtn.disabled = true;
+  let ok = false;
+  try { ok = (await post("/manager")).ok; } catch { /* said below */ }
+  managerBtn.disabled = false;
+  showNote(ok ? "The manager opens in its own window." : "Could not open the manager. Run agent-hub gui.");
+}
+
+async function updateAndRestart() {
+  if (busy) return;
+  busy = "update";
+  showNote("");
+  renderUpdateButton();
+  const fail = (reason) => {
+    busy = "";
+    showNote(`Could not update Harness Hub: ${reason}`);
+    renderUpdateButton();
+  };
+  try {
+    await saveQueue.drain();
+    const response = await post("/update");
+    const answer = await response.json().catch(() => null);
+    if (!response.ok || answer?.ok === false) fail(answer?.error || answer?.message || `HTTP ${response.status}`);
+    else if (answer?.restarting === false) {
+      busy = "";
+      renderUpdateButton();
+    }
+  } catch (error) {
+    if (!streamAborted && !state.closed) fail(error?.message || "no answer");
+  }
+}
+
+// Drawing
+
+function renderUpdateButton() {
+  const update = state.update;
+  const version = update?.latestVersion || update?.latestTag?.replace(/^v/, "") || "";
+  const text = busy === "update" ? "Updating…" : `Update${version ? ` to ${version}` : ""}`;
+  updateBtn.classList.toggle("hidden", update?.available !== true);
+  updateBtn.querySelector("span").textContent = text;
+  updateBtn.setAttribute("aria-label", text);
+  updateBtn.title = busy === "update" ? text : `${text} and restart Harness Hub`;
+  updateBtn.disabled = busy !== "";
+}
+
+function applyTheme(theme) {
+  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+}
+
+function findMatches(nodes) {
+  if (!filterBar.isActive) return nodes.map((node) => node.id);
+  const failedOnly = filterBar.chosen === "failed";
+  const wanted = {
+    query: filterBar.query,
+    roleFilter: failedOnly ? "all" : filterBar.chosen,
+    statusFilter: failedOnly ? "failed" : "all",
+  };
+  return nodes.filter((node) => matchesNodeFilter(node, wanted)).map((node) => node.id);
+}
+
+function flushRender() {
+  renderQueued = false;
+  if (syncing) return;
+  applyTheme(state.settings.theme);
+  const running = countRunningHelpers(state);
+  document.title = running > 0 ? `${running} · Harness Hub` : "Harness Hub";
+  byId("version").textContent = state.hello?.version ? `Version ${state.hello.version}` : "";
+
+  syncCardMarks(state, marks);
+  const trees = getCanvasTrees(state, state.settings.show, collapsedIds, marks);
+  const nodes = trees.flatMap((tree) => tree.nodes);
+  matches = findMatches(nodes);
+  canvas.update(trees);
+  canvas.setFilterMatch(filterBar.isActive ? new Set(matches) : null);
+
+  topBar.render(state.settings);
+  filterBar.render(nodes, matches.length);
+  statusBar.render(collectCanvasStats(trees));
+  renderView();
+  if (nodes.length !== drawnCards) scheduleRefit();
+  drawnCards = nodes.length;
+  for (const button of document.querySelectorAll("[data-empty-preset]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.emptyPreset === state.settings.preset));
+  }
+  renderUpdateButton();
+  inspector.render(state);
+  if (!inspector.nodeId) canvas.setSelected(null); // what it showed is gone
+  chatList.render(state, inspector.nodeId);
+  programsList.render(state, inspector.nodeId);
+}
+
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(flushRender);
+}
+
+function setPage(page) {
+  activePage = page;
+  app.dataset.page = page;
+  byId("page-title").textContent = PAGE_TITLES[page];
+  byId("canvas-page").classList.toggle("hidden", page !== "canvas");
+  byId("later-page").classList.toggle("hidden", page === "canvas");
+  byId("later-title").textContent = `${PAGE_TITLES[page]} isn't in the new look yet`;
+  for (const row of document.querySelectorAll(".page-row[data-page]")) {
+    if (row.dataset.page === page) row.setAttribute("aria-current", "page");
+    else row.removeAttribute("aria-current");
+  }
+  if (page === "canvas") scheduleRender(); // cards that came while the canvas was hidden have not been measured
+}
+
+function setSidebar(next) {
+  const active = document.activeElement;
+  sidebarState = next;
+  app.dataset.sidebar = next;
+  // The button that was pressed may be gone. The one that brings the sidebar back is in the same corner.
+  if (active?.id === "fold-btn" || active?.id === "hide-btn") byId("sidebar-btn").focus();
+  else if (active?.id === "sidebar-btn") byId("fold-btn").focus();
+  canvas.scheduleMinimap();
+}
+
+function nextSidebar() {
+  setSidebar(SIDEBAR_STATES[(SIDEBAR_STATES.indexOf(sidebarState) + 1) % SIDEBAR_STATES.length]);
+}
+
+// Messages from the hub
+
+function closeWindow() {
+  streamAborted = true;
+  clearTimeout(retryTimer);
+  window.close(); // a browser that opened the page itself ignores it
+}
+
+function handleMessage(message) {
+  // An older snapshot of the hub must not undo a choice that is still on its way to it.
+  const pending = message?.type === "hello" || message?.type === "settings"
+    ? Object.entries(state.settings).filter(([key]) => saveQueue.isPending(key))
+    : [];
+  const result = applyMessage(state, message);
+  if (result.kind === "close") {
+    closeWindow();
+    return;
+  }
+  Object.assign(state.settings, Object.fromEntries(pending));
+  // Until everything has arrived again, the old picture stays: drawing half of it would close the details and move the cards.
+  if (result.kind === "hello") {
+    syncing = true;
+    busy = "";
+  }
+  if (result.kind === "synced") syncing = false;
+  if (result.changed) scheduleRender();
+}
+
+function handleLine(line) {
+  if (!line.trim()) return;
+  try {
+    handleMessage(JSON.parse(line));
+  } catch (error) {
+    console.error("A message of the hub could not be shown.", error);
+  }
+}
+
+async function connectStream() {
+  retryTimer = null;
+  if (streamAborted) return;
+  try {
+    const response = await fetch("/stream", { cache: "no-store" });
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+    setOffline(false);
+    retryDelayMs = RETRY_BASE_MS;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    while (!streamAborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (rest + value).split("\n");
+      rest = lines.pop();
+      lines.forEach(handleLine);
+    }
+    if (!streamAborted) handleLine(rest);
+  } catch {
+    // It tries again below.
+  }
+  if (streamAborted || state.closed) return;
+  setOffline(true);
+  retryTimer = setTimeout(connectStream, retryDelayMs);
+  retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs * 2);
+}
+
+/** The hub opens the next window where this one is. */
+async function reportBounds() {
+  const bounds = {
+    x: Math.round(window.screenX),
+    y: Math.round(window.screenY),
+    w: Math.round(window.outerWidth),
+    h: Math.round(window.outerHeight),
+  };
+  const text = JSON.stringify(bounds);
+  if (text === lastBounds || !Object.values(bounds).every(Number.isFinite) || bounds.w <= 0 || bounds.h <= 0) return;
+  lastBounds = text;
+  try {
+    await post("/window", { bounds });
+  } catch {
+    // The next change is sent again.
+  }
+}
+
+// Controls
+
+function on(id, handler) {
+  byId(id).addEventListener("click", handler);
+}
+
+on("fold-btn", () => setSidebar("icons"));
+on("hide-btn", () => setSidebar("hidden"));
+on("sidebar-btn", () => setSidebar("expanded"));
+for (const row of document.querySelectorAll(".page-row[data-page]")) {
+  row.addEventListener("click", () => setPage(row.dataset.page));
+}
+on("open-manager", openManager);
+on("update-btn", updateAndRestart);
+on("clear-btn", () => clearFinished());
+on("arrange-btn", () => canvas.autoArrange());
+on("fit-btn", () => canvas.fit());
+on("zoom-out-btn", () => canvas.zoomBy(1 / ZOOM_STEP));
+on("zoom-in-btn", () => canvas.zoomBy(ZOOM_STEP));
+on("zoom-label", () => canvas.resetZoom());
+on("follow-btn", () => {
+  if (canvas.isFollowing()) canvas.setFollowing(false);
+  else canvas.fit();
+});
+on("inspector-close-btn", closeDetails);
+on("shortcuts-btn", () => shortcuts.showModal());
+on("shortcuts-close", () => shortcuts.close());
+shortcuts.addEventListener("click", (event) => {
+  if (event.target === shortcuts) shortcuts.close(); // beside the dialog
+});
+for (const button of document.querySelectorAll("[data-empty-preset]")) {
+  button.addEventListener("click", () => choosePreset(button.dataset.emptyPreset));
+}
+
+const CANVAS_KEYS = {
+  "/": () => {
+    filterBar.search.focus();
+    filterBar.search.select();
+  },
+  0: () => canvas.resetZoom(),
+  1: () => chooseShow("task"),
+  2: () => chooseShow("active"),
+  3: () => chooseShow("all"),
+  "[": () => stepDetails(-1),
+  "]": () => stepDetails(1),
+  f: () => canvas.fit(),
+  a: () => canvas.autoArrange(),
+  "+": () => canvas.zoomBy(ZOOM_STEP),
+  "=": () => canvas.zoomBy(ZOOM_STEP),
+  "-": () => canvas.zoomBy(1 / ZOOM_STEP),
+};
+const KEYS = {
+  "?": () => shortcuts.showModal(),
+  p: () => setPage("presets"),
+};
+
+function stepDetails(delta) {
+  if (!inspector.nodeId && canvas.selectedId) inspector.open(canvas.selectedId, state);
+  inspector.stepSibling(delta);
+}
+
+document.addEventListener("keydown", (event) => {
+  const key = event.key.toLowerCase();
+  if (shortcuts.open) { // the dialog closes with Escape by itself
+    if (key === "?") {
+      event.preventDefault();
+      shortcuts.close();
+    }
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && key === "b") {
+    event.preventDefault();
+    nextSidebar();
+    return;
+  }
+  if (key === "escape") {
+    if (event.target === filterBar.search && filterBar.query) {
+      event.preventDefault();
+      filterBar.clear();
+      scheduleRender();
+    } else if (inspector.nodeId) {
+      event.preventDefault();
+      closeDetails();
+    }
+    return;
+  }
+  const isTyping = event.target.matches?.("input:not([type=radio]), textarea, select") || event.target.isContentEditable;
+  if (isTyping || event.ctrlKey || event.metaKey || event.altKey) return;
+  const act = KEYS[key] ?? (activePage === "canvas" ? CANVAS_KEYS[key] : undefined);
+  if (!act) return;
+  event.preventDefault();
+  act();
+});
+
+// Start
+
+const narrow = window.matchMedia("(max-width: 959.98px)");
+const fold = () => setSidebar(sidebarFor(sidebarState, narrow.matches));
+narrow.addEventListener("change", fold);
+fold();
+setPage("canvas");
+flushRender();
+new ResizeObserver(scheduleRefit).observe(byId("canvas-viewport"));
+setInterval(() => {
+  canvas.tickTimers();
+  inspector.tick();
+}, 1000);
+setInterval(reportBounds, BOUNDS_INTERVAL_MS);
+if (window.location.pathname === "/open") window.history.replaceState(null, "", "/");
+void connectStream();

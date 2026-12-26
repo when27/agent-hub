@@ -1,5 +1,5 @@
 // Writes the expected results the Rust port must match, by running the page's own JavaScript.
-// Run `node rust/fixtures/generate.mjs` after changing src/harness-hub/page/layout.js or model.js.
+// Run `node rust/fixtures/generate.mjs` after changing layout.js, model.js, cards.js, menu.js or new-look/frame-model.js in src/harness-hub/page.
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import * as layout from "../../src/harness-hub/page/layout.js";
 import * as cards from "../../src/harness-hub/page/cards.js";
 import * as menu from "../../src/harness-hub/page/menu.js";
 import * as model from "../../src/harness-hub/page/model.js";
+import * as frame from "../../src/harness-hub/page/new-look/frame-model.js";
 
 export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
 const here = dirname(fileURLToPath(import.meta.url));
@@ -565,10 +566,28 @@ export function cardsFixture() {
   };
 }
 
+/** The crew strip and the filter bar of the new look. Helpers are named by their place. */
+function frameFixture() {
+  const random = seededRandom(20261226);
+  const statuses = ["working", "done", "failed", "timeout", "cancelled", "stopped", "unknown"];
+  const crews = Array.from({ length: 200 }, (_, index) => {
+    const crew = Array.from({ length: index % 14 }, (_, place) => {
+      const status = statuses[Math.floor(random() * statuses.length)];
+      return { id: String(place), status, running: status === "working" || random() < 0.2 };
+    });
+    const most = Math.floor(random() * 10);
+    const selected = random() < 0.6 ? String(Math.floor(random() * 14)) : null;
+    return { crew, most, selected, shown: frame.crewShown(crew, most, selected).map((node) => Number(node.id)) };
+  });
+  const everyRole = model.ROLES.map((role) => ({ role, status: "failed", subtitle: "panel" }));
+  return { crews, filters: frame.filterChoices(everyRole, "all").map((choice) => choice.label) };
+}
+
 export const FIXTURES = {
   "layout.json": layoutFixture,
   "model.json": modelFixture,
   "cards.json": cardsFixture,
+  "frame.json": frameFixture,
 };
 export const toText = (value) => JSON.stringify(value) + "\n";
 

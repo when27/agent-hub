@@ -21,6 +21,19 @@ pub enum SwitchKind {
     Normal,
 }
 
+/// As wide as the stronger text of a chosen one, so that nothing moves.
+fn choice_width(ui: &Ui, choice: &str) -> f32 {
+    let color = Color32::PLACEHOLDER;
+    let word = layout(ui.painter(), choice, STRONG, color, f32::INFINITY, 1);
+    word.size().x + 2.0 * CHOICE_SIDE
+}
+
+/// The room that [`switch`] takes for these choices.
+pub fn switch_width(ui: &Ui, choices: &[&str]) -> f32 {
+    let widths = choices.iter().map(|choice| choice_width(ui, choice));
+    widths.sum::<f32>() + 2.0 * EDGE
+}
+
 /// One of a few choices next to each other. Returns the newly chosen one.
 ///
 /// Like radio buttons it is one stop for the Tab key, and the arrow keys go round the choices.
@@ -36,12 +49,7 @@ pub fn switch(
         let color = Color32::PLACEHOLDER;
         layout(ui.painter(), text, kind, color, f32::INFINITY, 1)
     };
-    // As wide as the stronger text of a chosen one, so that nothing moves.
-    let widths = choices
-        .iter()
-        .map(|choice| word(ui, choice, STRONG).size().x + 2.0 * CHOICE_SIDE);
-    let widths: Vec<f32> = widths.collect();
-    let size = vec2(widths.iter().sum::<f32>() + 2.0 * EDGE, HEIGHT);
+    let size = vec2(switch_width(ui, choices), HEIGHT);
     let (_, rect) = ui.allocate_space(size);
     let id = ui.make_persistent_id(("switch", name));
     let whole = ui.interact(rect, id, Sense::focusable_noninteractive());
@@ -58,7 +66,8 @@ pub fn switch(
         .rect(rect, RADIUS, look.inset, border, StrokeKind::Inside);
     focus_ring(ui, look, &whole);
     let mut left = rect.left() + EDGE;
-    for (index, (&choice, width)) in choices.iter().zip(widths).enumerate() {
+    for (index, &choice) in choices.iter().enumerate() {
+        let width = choice_width(ui, choice);
         let size = vec2(width, HEIGHT - 2.0 * EDGE);
         let place = Rect::from_min_size(pos2(left, rect.top() + EDGE), size);
         left += width;

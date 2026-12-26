@@ -234,7 +234,7 @@ export class CanvasController {
       if (this.following && !this.selectedId && !this.dragState && this.nodeMap.size > 0 && this.isViewportVisible()) this.fit();
     });
     corners.observe(this.minimapEl);
-    corners.observe(this.hudEl);
+    if (this.hudEl) corners.observe(this.hudEl);
   }
 
   initGrid() {
@@ -1097,7 +1097,7 @@ export class CanvasController {
     const top = this.filterBar ? Math.min(this.filterBar.offsetTop + this.filterBar.offsetHeight, viewH / 2) : 0;
     const nodes = [...this.positions.values()];
     const covers = [this.minimapEl, this.hudEl]
-      .filter((el) => el.offsetWidth > 0)
+      .filter((el) => el?.offsetWidth > 0)
       .map((el) => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
     this.transform = fitAroundCovers(bounds, nodes, viewW, viewH, top, covers);
     this.applyTransform();

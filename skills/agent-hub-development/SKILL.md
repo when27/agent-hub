@@ -64,7 +64,7 @@
 - `snapshot.js` keeps the restart snapshot short-lived (30 minutes), bounded (30 sessions, 64 processes, 256 KiB) and free of prompts, transcripts, command lines and full paths. It is removed on a clean close and flushed before a replacement.
 - Settings saves go through `createSettingsSaveQueue` and drain before a restart or update; keep the `X-Hub-Write` numbers. The one-time code travels on stdin only, and a failed native start falls back to the browser.
 - The right-click menu: `page/cards.js` keeps the marks (pinned, colour, closed) in window memory only, `page/menu.js` says what a card offers, and the native window has the same rules, checked with the generated fixtures. Close never ends anything. Clearing cannot be undone, so clearing one role names the helpers to remove (`POST /clear {only}`): a window that is reconnecting does not know all of them. `POST /client-update` takes a known harness id and nothing else.
-- Try the page with `node dev/demo-page.js` (made-up data), the native window with `node rust/dev/demo-window.mjs`.
+- Try the page with `node dev/demo-page.js` (made-up data), the native window with `node rust/dev/demo-window.mjs`. The new look (`plan.md`) opens with `--new-look`, in the page's demo and in the native program; after changing its page, measure it with `--new-look --check`.
 - `page/layout.js` has one rule for helpers and chats: the arrangement that shows them largest in `options.view`, kept until another is `REARRANGE_GAIN` better. Selecting a node must not change the view it is given.
 - `page/` stays pure DOM: no `innerHTML` or inline scripts under the strict CSP. Manual zoom stays at 0.25 or more while automatic fit may reach `FIT_MIN_SCALE`.
 

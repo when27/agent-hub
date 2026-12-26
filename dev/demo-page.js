@@ -2,8 +2,10 @@
 // or for the picture in the README. It reads no real chat or setting.
 //   node dev/demo-page.js [--seconds 600]                        prints a link for any browser
 //   node dev/demo-page.js --shot docs/images/harness-hub.png     saves a picture with an invisible Edge or Chrome
-//   node dev/demo-page.js --new-look                              the sample sheet of the new look instead (plan.md)
-import { spawn } from "node:child_process";
+//   node dev/demo-page.js --new-look                              the page of the new look instead (plan.md)
+//   node dev/demo-page.js --new-look --check                      measures its bars and cards at many sizes
+//   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
+// --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --new-look --shot a.png --helpers 30
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -11,10 +13,11 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { findBrowser } from "../src/harness-hub/browser.js";
 import { WINDOW_VERSION } from "../src/harness-hub/protocol.js";
-import { createWindowServer, loadPageFiles } from "../src/harness-hub/server.js";
+import { createWindowServer, loadPageFiles, NEW_LOOK_INDEX } from "../src/harness-hub/server.js";
 import { saveSettings } from "../src/harness-hub/settings.js";
+import { withPage } from "./demo-browser.js";
+import { checkFrame } from "./new-look/frame-check.js";
 
 const { values } = parseArgs({
   options: {
@@ -22,6 +25,10 @@ const { values } = parseArgs({
     theme: { type: "string", default: "dark" },
     shot: { type: "string" },
     "new-look": { type: "boolean", default: false },
+    samples: { type: "boolean", default: false },
+    helpers: { type: "string", default: "4" },
+    select: { type: "string" },
+    check: { type: "boolean", default: false },
     width: { type: "string", default: "1300" },
     height: { type: "string", default: "830" },
   },
@@ -38,9 +45,14 @@ function sampleSheet() {
   return { index: read("samples.html").replace("<html", `<html data-theme="${values.theme}"`), files };
 }
 
+function chosenPages() {
+  if (values.samples) return sampleSheet();
+  return values["new-look"] ? loadPageFiles(pageDir, NEW_LOOK_INDEX) : undefined;
+}
+
 const hubWindow = createWindowServer({
   pageDir,
-  pages: values["new-look"] ? sampleSheet() : undefined,
+  pages: chosenPages(),
   stateDir,
   version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
   isAlive: () => true,
@@ -72,7 +84,7 @@ const helper = (id, started, info, steps, rest) => ({
   id, reset: true, info: { caller: "claude", folder: shop, origin, started: minutes(started), ...info },
   items: steps.map((text, index) => ({ key: `x${index}`, kind: "tool", text, state: rest.end || index < steps.length - 1 ? "done" : "running" })), ...rest,
 });
-await post("/feed", { hub: "demo", pid: pids.claude, calls: [
+const calls = [
   helper("reader", 6, { agent: "antigravity", role: "reader", readOnly: true, model: "Gemini", effort: "medium", title: "Find the payment code", prompt: "Where does the shop handle payments?" },
     ["search payment provider", "read src/orders/order.js", "read src/api/routes.js"],
     { end: { status: "done", at: minutes(5), answer: "Payments start in src/orders/order.js, in submitOrder. Nothing stores cards yet." } }),
@@ -82,7 +94,16 @@ await post("/feed", { hub: "demo", pid: pids.claude, calls: [
     ["read src/payments/provider.js", "edit src/payments/tokens.js", "npm test payments"], { doing: "Running the payment tests" }),
   helper("audit", 1, { agent: "codex", role: "auditor", readOnly: true, model: "GPT", effort: "high", title: "Review the changes", pid: pids.audit, prompt: "Review the diff for mistakes." },
     ["git diff", "read src/payments/tokens.js"], { doing: "Checking how cards are stored" }),
-] });
+];
+const ROLES = ["reader", "implementor", "planner", "auditor", "test-writer", "merger", "debloater"];
+const ENDS = [undefined, "done", "failed", "timeout"];
+const wanted = Number(values.helpers);
+for (let number = calls.length; number < wanted; number += 1) {
+  const status = ENDS[number % ENDS.length];
+  calls.push(helper(`more-${number}`, 3, { agent: "deepseek", role: ROLES[number % ROLES.length], model: "DeepSeek", effort: "high", title: `Look after part ${number}`, prompt: "Read the cart." },
+    ["read src/cart/cart.js"], status ? { end: { status, at: minutes(1), answer: "" } } : { doing: "Reading the cart" }));
+}
+await post("/feed", { hub: "demo", pid: pids.claude, calls: calls.slice(0, wanted) });
 
 const program = (pid, parents, name, path, window = false) => ({ pid, parents, name, path, window });
 hubWindow.setProcesses([
@@ -103,68 +124,46 @@ const opener = http.createServer((req, res) => {
 });
 await new Promise((done) => opener.listen(0, "127.0.0.1", done));
 const link = `http://127.0.0.1:${opener.address().port}/`;
+const size = { width: Number(values.width), height: Number(values.height) };
 
-/** Sends one browser command and waits for its answer. */
-function connect(url) {
-  const socket = new WebSocket(url);
-  const waiting = new Map();
-  let lastId = 0;
-  socket.addEventListener("message", ({ data }) => {
-    const { id, result, error } = JSON.parse(data);
-    waiting.get(id)?.(error ? Promise.reject(new Error(error.message)) : result);
-    waiting.delete(id);
-  });
-  socket.addEventListener("close", () => {
-    for (const done of waiting.values()) done(Promise.reject(new Error("The browser closed.")));
-    waiting.clear();
-  });
-  const send = (method, params = {}, sessionId) => new Promise((done) => {
-    lastId += 1;
-    waiting.set(lastId, done);
-    socket.send(JSON.stringify({ id: lastId, method, params, sessionId }));
-  });
-  return new Promise((done, fail) => {
-    socket.addEventListener("open", () => done(send));
-    socket.addEventListener("error", () => fail(new Error("The browser refused the connection.")));
+const waitForCards = async (run) => {
+  const deadline = Date.now() + 15_000;
+  while (!(await run("document.querySelectorAll('.uml-node').length > 0").catch(() => false))) {
+    if (Date.now() > deadline) throw new Error("The page shows no cards.");
+    await sleep(50);
+  }
+};
+
+async function takePicture(file) {
+  await withPage(link, { ...size, scale: 1.5 }, async ({ send, run }) => {
+    await sleep(2500);
+    if (values.select) { // opens the details of a helper, such as "cart"
+      await run(`document.querySelector('[data-node-id="call:${values.select}"]').click()`);
+      await sleep(1200);
+    }
+    const { data } = await send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(file, Buffer.from(data, "base64"));
   });
 }
 
-async function takePicture(file) {
-  const profile = mkdtempSync(join(tmpdir(), "hub-demo-browser-"));
-  const browser = spawn(findBrowser(), [
-    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1.5", "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
-  const exited = new Promise((done) => browser.once("exit", done));
-  try {
-    const address = await new Promise((done, fail) => {
-      let text = "";
-      browser.stderr.on("data", (chunk) => {
-        text += chunk;
-        const found = /DevTools listening on (ws:\S+)/.exec(text);
-        if (found) done(found[1]);
-      });
-      browser.once("error", fail);
-      browser.once("exit", () => fail(new Error("The browser closed at once.")));
-    });
-    const send = await connect(address);
-    // Emulating the size instead can give a picture of repeated tiles.
-    const { targetId } = await send("Target.createTarget", { url: "about:blank", width: Number(values.width), height: Number(values.height), newWindow: true });
-    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-
-    await send("Page.navigate", { url: link }, sessionId);
-    await sleep(2500);
-    const { data } = await send("Page.captureScreenshot", { format: "png" }, sessionId);
-    writeFileSync(file, Buffer.from(data, "base64"));
-    await send("Browser.close").catch(() => {});
-    await exited;
-  } finally {
-    browser.kill();
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  }
+async function check() {
+  const errors = [];
+  const onEvent = (method, params) => {
+    if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+  };
+  const { checked, problems } = await withPage(link, { ...size, onEvent }, async (page) => {
+    await waitForCards(page.run);
+    return checkFrame(page);
+  });
+  for (const problem of [...errors, ...problems]) console.log(problem);
+  console.log(`${checked} sizes and states with ${wanted} helpers, ${problems.length + errors.length} problems`);
+  if (problems.length + errors.length > 0) process.exitCode = 1;
 }
 
 try {
-  if (values.shot) {
+  if (values.check) {
+    await check();
+  } else if (values.shot) {
     await takePicture(resolve(values.shot));
     console.log(`Saved ${resolve(values.shot)}`);
   } else {

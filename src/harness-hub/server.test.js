@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { applyMessage, callStatus, createState } from "./page/model.js";
-import { createWindowServer, loadPageFiles } from "./server.js";
+import { createWindowServer, loadPageFiles, NEW_LOOK_INDEX } from "./server.js";
 import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
 
@@ -238,6 +238,32 @@ test("the real page finds every file it names, and today's page does not load th
   const today = [index, ...[...files].filter(([name]) => !name.includes("/")).map(([, { body }]) => body.toString("utf8"))];
   assert.ok(today.length > 5);
   for (const text of today) assert.doesNotMatch(text, /new-look|\/page\/fonts/);
+});
+
+test("the page of the new look finds every file it names and needs nothing that the page rules forbid", () => {
+  const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
+  const { index, files } = loadPageFiles(pageDir, NEW_LOOK_INDEX);
+  const named = [...index.matchAll(/(?:src|href)="([^"#]*)"/g)].map((match) => match[1]);
+  assert.ok(named.length > 5);
+  for (const path of named) assert.ok(path.startsWith("/page/") && files.has(path.slice("/page/".length)), path);
+  assert.doesNotMatch(index, /<style|\sstyle=|\son[a-z]+=|<script(?![^>]*\ssrc=)/i);
+  const ids = new Set([...index.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+
+  const read = new Set();
+  const readScript = (name) => {
+    if (read.has(name)) return;
+    read.add(name);
+    assert.ok(files.has(name), name);
+    const script = files.get(name).body.toString("utf8");
+    for (const [, path] of script.matchAll(/^(?:import|export)\s[^;]*?from "(\.[^"]+)";/gm)) {
+      readScript(new URL(path, `file:///${name}`).pathname.slice(1));
+    }
+    if (!name.startsWith("new-look/")) return;
+    assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML/, name);
+    for (const [, id] of script.matchAll(/(?:getElementById|\bbyId|\$)\("([^"]+)"\)/g)) assert.ok(ids.has(id), `${name}: ${id}`);
+  };
+  readScript("new-look/app.js");
+  assert.ok(read.size > 5);
 });
 
 test("open codes work once, expire, need the local page origin, and page files come from memory", async (t) => {

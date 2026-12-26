@@ -1,0 +1,194 @@
+/* Canvas cards, lines, empty state, minimap and right-click menu for ../canvas.js and ../menu.js.
+   Tokens and type come only from base.css; the card width stays 248px to match layout.js. */
+
+/* Viewport and ground */
+
+.canvas-viewport {
+  position: relative; flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0;
+  overflow: hidden; touch-action: none; cursor: grab; user-select: none;
+  background: radial-gradient(ellipse 75% 80% at 50% 28%, var(--lit), var(--canvas));
+}
+.canvas-viewport.is-panning { cursor: grabbing; }
+.canvas-grid { display: none; }
+
+.canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+.canvas-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
+.canvas-nodes { position: absolute; top: 0; left: 0; }
+.canvas-guides { position: absolute; top: 0; left: 0; z-index: 25; overflow: visible; pointer-events: none; }
+
+.guide-line { stroke: var(--accent-line); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.85; vector-effect: non-scaling-stroke; }
+.guide-line.is-center { stroke-dasharray: none; opacity: 0.95; }
+.guide-mark { fill: none; stroke: var(--accent-line); stroke-width: 1.25; vector-effect: non-scaling-stroke; }
+
+/* Lines between cards */
+
+.edge-path { fill: none; stroke: var(--strong); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.edge-path.is-running { stroke: var(--working); stroke-dasharray: 6 5; }
+.edge-arrow { display: none; }
+
+@keyframes edgeFlow { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
+
+/* Cards */
+
+.uml-node {
+  position: absolute; top: 0; left: 0; width: 248px;
+  display: flex; flex-direction: column; padding: 0; overflow: hidden;
+  text-align: left; cursor: grab; user-select: none; will-change: transform;
+  color: var(--fg); font: var(--type-text); background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 3px 0 var(--shadow);
+}
+.uml-node:focus { outline: none; }
+
+.uml-node[data-mark="yellow"] { background: color-mix(in srgb, var(--warn) 16%, var(--card)); }
+.uml-node[data-mark="green"] { background: color-mix(in srgb, var(--done) 16%, var(--card)); }
+.uml-node[data-mark="blue"] { background: color-mix(in srgb, var(--working) 16%, var(--card)); }
+.uml-node[data-mark="pink"] { background: color-mix(in srgb, var(--failed) 16%, var(--card)); }
+
+.uml-node:hover { background: var(--raised); }
+.uml-node.is-finished { box-shadow: none; }
+.uml-node.is-match { border-color: var(--strong); }
+.uml-node.is-failed,
+.uml-node.is-timeout { border-color: var(--failed); }
+.uml-node.is-selected { background: var(--raised); outline: 3px solid var(--accent-line); outline-offset: 1px; }
+.uml-node.is-dragging { cursor: grabbing; z-index: 20; }
+.uml-node.is-dimmed { opacity: 0.35; }
+.uml-node:focus-visible { outline: 1.5px solid var(--accent-line); outline-offset: 3px; }
+
+.uml-section { padding: 7px 10px; min-width: 0; }
+
+/* Role line and title */
+
+.uml-name { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; padding-bottom: 5px; }
+.uml-name-top { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 18px; }
+
+.uml-stereotype { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-strong); color: var(--fg2); }
+.uml-pin { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 12px; height: 12px; color: var(--fg3); }
+.uml-pin svg { display: block; width: 12px; height: 12px; }
+
+.uml-panel-badge {
+  display: inline-flex; align-items: center; flex: 0 0 auto; padding: 0 5px;
+  border: 1px solid var(--line); border-radius: 4px; background: var(--inset);
+  color: var(--fg3); font: var(--type-small);
+}
+
+.uml-collapse-btn {
+  display: inline-flex; align-items: center; flex: 0 0 auto; margin-left: auto;
+  height: 20px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--raised); color: var(--fg2); font: var(--type-mono); cursor: pointer;
+}
+.uml-collapse-btn:hover { background: var(--inset); color: var(--fg); }
+
+.uml-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; font: var(--type-card-title); color: var(--fg);
+}
+
+.uml-subtitle-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.uml-subtitle-row .uml-subtitle { flex: 0 1 auto; min-width: 4em; }
+.uml-subtitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-small); color: var(--fg3); }
+.uml-review {
+  flex: 0 0 auto; max-width: calc(100% - 4em - 6px); margin-left: auto;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-small); color: var(--fg3);
+}
+.uml-review.is-warning { color: var(--warn); font-weight: 600; }
+
+/* Model, effort, access and folder */
+
+.uml-attrs { display: flex; flex-direction: column; gap: 2px; padding-top: 0; padding-bottom: 6px; font: var(--type-small); color: var(--fg3); }
+.uml-attr-row { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Latest step, steps and time, status */
+
+.uml-activity { display: flex; flex-direction: column; gap: 4px; padding-top: 0; padding-bottom: 8px; }
+.uml-step-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-text); color: var(--fg2); }
+.uml-activity-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.uml-metrics { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--type-mono); color: var(--fg3); }
+
+.uml-status { display: inline-flex; align-items: center; gap: 5px; flex: none; white-space: nowrap; font: var(--type-strong); color: var(--idle); }
+.uml-status .icon-slot { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 14px; height: 14px; }
+.uml-status svg { display: block; width: 13px; height: 13px; }
+.uml-status.is-working { color: var(--working); }
+.uml-status.is-done { color: var(--done); }
+.uml-status.is-failed,
+.uml-status.is-timeout { color: var(--failed); }
+.uml-status.is-cancelled,
+.uml-status.is-stopped { color: var(--warn); }
+
+/* Program that runs it */
+
+.uml-runs-in {
+  display: flex; align-items: center; gap: 7px; padding-top: 6px; padding-bottom: 6px;
+  border-top: 1px solid var(--line); font: var(--type-small); color: var(--fg3);
+}
+.uml-runs-in-text { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.uml-runs-in-shared { flex: 0 0 auto; color: var(--fg3); }
+
+.program-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--fg3); }
+.program-dot.is-mcp { background: var(--fg2); }
+.program-dot.is-foreign { background: var(--warn); }
+.program-dot.is-unknown { background: var(--inset); border: 1px solid var(--strong); }
+
+/* Empty canvas */
+
+.canvas-empty {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; padding: 24px; text-align: center; pointer-events: none;
+}
+.empty-title { margin: 0 0 6px; font: var(--type-page-title); color: var(--fg); }
+.empty-body { margin: 0; max-width: 360px; font: var(--type-text); color: var(--fg2); }
+.empty-presets { pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+
+/* Minimap */
+
+.minimap {
+  position: absolute; left: 14px; bottom: 14px; z-index: 10; width: 168px; height: 112px;
+  overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  cursor: pointer; touch-action: none;
+}
+.minimap:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.minimap-svg { display: block; width: 100%; height: 100%; }
+.minimap-node { fill: var(--strong); stroke: none; }
+.minimap-node.is-running { fill: var(--working); }
+.minimap-viewport { fill: transparent; stroke: var(--fg2); stroke-width: 1.5; }
+
+/* Right-click menu */
+
+.card-menu {
+  position: fixed; z-index: 60; min-width: 204px; max-width: 280px; max-height: calc(100vh - 16px);
+  overflow-y: auto; padding: 4px; background: var(--raised); color: var(--fg2);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 3px 0 var(--shadow);
+  font: var(--type-menu);
+}
+.card-menu:focus { outline: none; }
+.card-menu-group + .card-menu-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+
+.card-menu-item {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+  width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 4px;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.card-menu-item:hover,
+.card-menu-item:focus { background: var(--inset); color: var(--fg); outline: none; }
+.card-menu-hint { display: block; margin-top: 1px; font: var(--type-small); color: var(--fg3); }
+
+.card-menu-colors { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 8px; color: var(--fg2); }
+.card-menu-colors > span { margin-right: auto; }
+.card-menu-color {
+  flex: none; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line);
+  border-radius: 4px; background: var(--fg3); cursor: pointer;
+}
+.card-menu-color[data-mark="yellow"] { background: var(--warn); }
+.card-menu-color[data-mark="green"] { background: var(--done); }
+.card-menu-color[data-mark="blue"] { background: var(--working); }
+.card-menu-color[data-mark="pink"] { background: var(--failed); }
+.card-menu-color:hover { outline: 2px solid var(--fg2); outline-offset: 1px; }
+.card-menu-color:focus,
+.card-menu-color[aria-checked="true"] { outline: 2px solid var(--accent-line); outline-offset: 1px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .edge-path.is-running { animation: edgeFlow 2.2s steps(11) infinite; }
+  .uml-node,
+  .uml-collapse-btn,
+  .card-menu-item,
+  .card-menu-color { transition: background-color 90ms, border-color 90ms, color 90ms, box-shadow 90ms; }
+}

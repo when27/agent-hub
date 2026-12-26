@@ -7,7 +7,7 @@ pub(crate) mod logic;
 mod presets;
 mod settings;
 mod shortcuts;
-mod sidebar;
+pub(crate) mod sidebar;
 pub(crate) mod style;
 mod terminal;
 mod toolbar;

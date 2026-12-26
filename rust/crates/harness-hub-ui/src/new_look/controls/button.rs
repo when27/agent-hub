@@ -42,6 +42,8 @@ pub struct Button<'a> {
     icon: Option<Icon>,
     measures: Measures,
     is_on_raised: bool,
+    /// What it is called inside, and the longest text it must have room for.
+    changing: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> Button<'a> {
@@ -53,6 +55,7 @@ impl<'a> Button<'a> {
             icon: None,
             measures: NORMAL,
             is_on_raised: false,
+            changing: None,
         }
     }
 
@@ -101,13 +104,22 @@ impl<'a> Button<'a> {
         }
     }
 
-    fn word(&self, ui: &Ui) -> Arc<Galley> {
+    /// Its text or name changes while it stays the same button: it keeps the keyboard under `id`, and its width
+    /// is always that of the `longest` text.
+    pub fn changing(self, id: &'a str, longest: &'a str) -> Self {
+        Self {
+            changing: Some((id, longest)),
+            ..self
+        }
+    }
+
+    fn word(&self, ui: &Ui, text: &str) -> Arc<Galley> {
         let kind = match self.kind {
             Kind::Main => STRONG,
             Kind::Plain | Kind::Quiet => MEDIUM,
         };
         let color = Color32::PLACEHOLDER;
-        layout(ui.painter(), self.text, kind, color, f32::INFINITY, 1)
+        layout(ui.painter(), text, kind, color, f32::INFINITY, 1)
     }
 
     pub fn size(&self, ui: &Ui) -> Vec2 {
@@ -115,9 +127,14 @@ impl<'a> Button<'a> {
         if self.text.is_empty() {
             return Vec2::splat(measures.height);
         }
-        let icon = self.icon.map_or(0.0, |_| measures.icon + measures.gap);
-        let width = 2.0 * measures.side + icon + self.word(ui).size().x;
+        let longest = self.changing.map_or(self.text, |(_, longest)| longest);
+        let width = 2.0 * measures.side + self.icon_room() + self.word(ui, longest).size().x;
         vec2(width, measures.height)
+    }
+
+    fn icon_room(&self) -> f32 {
+        self.icon
+            .map_or(0.0, |_| self.measures.icon + self.measures.gap)
     }
 
     /// Takes its room from the layout.
@@ -128,7 +145,8 @@ impl<'a> Button<'a> {
 
     pub fn show_at(self, ui: &mut Ui, look: &Look, left_top: Pos2) -> Response {
         let rect = Rect::from_min_size(left_top, self.size(ui));
-        let id = ui.make_persistent_id(("button", self.name));
+        let id = self.changing.map_or(self.name, |(id, _)| id);
+        let id = ui.make_persistent_id(("button", id));
         let mut response = ui
             .interact(rect, id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -160,19 +178,16 @@ impl<'a> Button<'a> {
         focus_ring(ui, look, &response);
 
         let middle = rect.center().round();
+        let word = self.word(ui, self.text);
+        let left = rect.center().x - (self.icon_room() + word.size().x) / 2.0;
         if let Some(icon) = self.icon {
-            let from_left = self.measures.side + self.measures.icon / 2.0;
             let center = match self.text {
                 "" => middle,
-                _ => pos2((rect.left() + from_left).round(), middle.y),
+                _ => pos2((left + self.measures.icon / 2.0).round(), middle.y),
             };
             icon.paint(ui.painter(), center, self.measures.icon, color);
         }
-        let word = self.word(ui);
-        let at = pos2(
-            rect.right() - self.measures.side - word.size().x,
-            middle.y - word.size().y / 2.0,
-        );
+        let at = pos2(left + self.icon_room(), middle.y - word.size().y / 2.0);
         ui.painter().galley(at.round(), word, color);
         response
     }

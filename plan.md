@@ -1,7 +1,7 @@
 # Harness Hub redesign
 
-Plan of 2026-12-25. Steps 1 and 2 are built, and you've said yes to the trial. Step 3 is next. Today's window stays as it is until the
-new one works.
+Plan of 2026-12-25. Steps 1, 2 and 3 are built, and you've said yes to the trial. Step 4 is next. Today's window stays as it is until
+the new one works.
 
 The goal: a window that looks warm, professional and fun, like the team screen of a big-budget game, and no longer like something
 an AI put together in an afternoon.
@@ -245,8 +245,8 @@ the dashes stand still. Failures, clocks and text never animate, and the canvas 
 - Today's window stays the one that opens. The new one only opens when asked for, with `harness-hub-ui --new-look`. If it's broken or
   unfinished, nothing changes for you.
 - Until step 9, no step removes or restyles anything in today's window, and its tests keep passing unchanged.
-- The browser page follows the same rule: its new look is something you switch on until step 9. The switch comes with step 3, when there
-  is a page to switch to. Its files are in `page/new-look/`, and today's page loads none of them.
+- The browser page follows the same rule: its new look is something you switch on until step 9, with `node bin/harness-hub.js --new-look`.
+  Its files are in `page/new-look/`, and today's page loads none of them.
 - **Switching over (step 9)** happens in this order: the new window can do everything the old one can, you've used it for real work and
   say it's good, one commit makes it the one that opens, and only then a second commit deletes the old code. Until that second commit,
   going back is one line. After it, reverting both commits brings the old window back.
@@ -261,7 +261,7 @@ the new look of both.
 | 1 | **Trial in the native window:** sidebar, three cards and the details panel, with made-up data | You've seen it at 100%, 125% and 150% scaling and like it. If a font looks poor there, we choose another one now |
 | 2 | **Base:** colours, fonts, icons, badge, buttons, switches, fields | A test fails when a colour differs between `page/new-look/base.css` and `new_look/theme.rs`. The licences of the fonts and icons are in the native bundle |
 | 3 | **Frame:** sidebar, top bar, filter bar, status bar, narrow windows | No bar covers a card at any size, with the panel open or closed |
-| 4 | **Canvas:** cards, crew strip, states, zoomed out, lines, minimap, menu | Every state in the table above can be seen in the demo, in both themes |
+| 4 | **Canvas:** cards, crew strip, states, zoomed out, lines, minimap, menu, and your real chats in the native window | Every state in the table above can be seen in the demo, in both themes |
 | 5 | **Presets & Pipeline** | Everything you can set today can still be set, also by keyboard |
 | 6 | **Panel, Settings, Changelog, Terminal, empty canvas, manager** | No old colour or style is left in either version |
 | 7 | **Motion** | Processor use with working helpers is no higher than before step 1 |
@@ -289,32 +289,47 @@ Today's files, which show what the new look has to do. The new code goes into `p
 **The trial (step 1),** `harness-hub-ui --new-look`:
 
 - The sidebar, three cards per chat and the details panel. A click on a chat, a card or a crew badge shows its details. T switches dark and
-  light; 1, 2 and 3 show 100, 125 and 150% scaling.
+  light.
 - The chats are made up, but go through the real state code (`HubState`), as the messages of a live hub would.
-- The pages in the sidebar don't open anything yet. The folder line on the architect's card, the lines between cards and the limit of
-  the crew strip come with step 4, the bars and narrow windows with step 3.
 
 **The base (step 2),** for both windows:
 
 - Colours, text sizes, badges, states, buttons, switches, on/off switches, fields and lists: `base.css` for the page, `theme.rs`,
   `badge.rs` and `controls/` for the window. Rust tests compare every colour, text size and icon with the page's files, and check that
   text can be read on every background.
-- A sheet that shows all of it, to compare the two: S in the trial, and `node dev/demo-page.js --new-look` for the page (`--theme light`,
+- A sheet that shows all of it, to compare the two: S in the trial, and `node dev/demo-page.js --samples` for the page (`--theme light`,
   `--shot FILE`).
 - The fonts and icons are in `src/harness-hub/page/fonts/` with their licences. Both windows use these files, and the build of the native
   files stops when a font has no licence entry.
 
-### Next: step 3, the frame
+**The frame (step 3),** for both windows:
+
+- The sidebar with its three states, the top bar, the filter bar and the status bar. The canvas gets what is left, and a test in the
+  native window and a check of the page (below) measure that no bar touches a card, from 480 × 320 to 2560 × 1300, with the details open or
+  closed.
+- **The sidebar** folds once when the window gets narrower than 960 and opens again when it's wide. The button next to the name folds it to
+  icons, the arrow below the icons hides it, and the button in the top bar always brings the full one back. Ctrl+B goes round all three.
+- **Crew badges** have a limit: five in the sidebar, eight on a card, then "+22". The selected helper gets a place first, then failed ones,
+  then those at work, then the newest. `rust/fixtures/frame.json` checks that both windows choose the same ones.
+- **The browser page is a real one now,** with your real chats: `node bin/harness-hub.js --new-look` opens it. Close Harness Hub first. Its
+  cards, details and right-click menu work, but still have today's structure in the new colours. Its other pages say that they
+  aren't there yet. That changes with steps 4 to 6.
+- **The native window is still a trial with made-up chats.** Its pages say that they aren't there yet. N adds more helpers, and the
+  scaling moved to Ctrl+1, 2 and 3, because 1, 2 and 3 now choose what is shown, as on the page.
+
+### Next: step 4, the canvas
 
 Not started. This is where to pick it up:
 
-- **What to build:** the sidebar, top bar, filter bar, status bar and narrow windows, as described under [Frame](#frame), in both
-  windows and out of the controls from step 2.
-- **Native window:** the trial has the sidebar, but no bars yet, and its pages don't open anything. Its smallest size is 720 × 480 for now
-  (`MIN_SIZE` in `new_look/mod.rs`) and has to come down to 480 × 320.
-- **Browser page:** it only has the sample sheet so far. This step gives it a real page in `page/new-look/` and the switch that opens it.
-- **Done when** no bar covers a card at any size, with the details panel open or closed.
-- Today's window and page stay as they are, as in every step before step 9.
+- **What to build:** the cards as described under [Cards](#cards), with every state, the zoomed-out card, lines, minimap and the
+  right-click menu, in both windows.
+- **Native window:** it has the new cards already, but no lines between them, no folder line, no minimap and no menu. Dragging cards is
+  missing, too. `new_look/canvas.rs` places them in rows for now; the real places come from `layout/mod.rs`.
+- **It also needs your real chats.** Today's window gets them in `shell/app.rs`. Connect the new one in this step, so that you can try it with
+  real work from then on.
+- **Browser page:** the cards come from today's `canvas.js`, with the colours in `page/new-look/canvas.css`. The minimap is hidden while Auto-fit is
+  on, because then you see everything anyway.
+- **Done when** every state in the table above can be seen in the demo, in both themes.
 
 ### Things to watch out for
 
@@ -331,7 +346,9 @@ Not started. This is where to pick it up:
 ### Checks for every step
 
 - `npm test` and `npm run check:rust`.
-- Look at the new look with made-up data: `cargo run -p harness-hub-ui -- --new-look` in `rust/`, and `node dev/demo-page.js --new-look`.
+- Look at the new look with made-up data: `cargo run -p harness-hub-ui -- --new-look` in `rust/`, and `node dev/demo-page.js --new-look`
+  (`--helpers 30`, `--select cart` for the details of a card, `--width`, `--height`, `--theme light` and `--shot FILE` for a picture).
+- `node dev/demo-page.js --new-look --check` measures the page's bars and cards at many sizes. Run it with `--helpers` 1, 5 and 30.
 - Look at today's window, too, which must not have changed: `node dev/demo-page.js` and `node rust/dev/demo-window.mjs`.
 - Dark and light, at 480 × 320, 900 × 650, 1180 × 760 and 1920 × 1080, with 1, 5 and 30 helpers, long titles and 40 steps. Once in
   greyscale and once with the keyboard only.

@@ -38,6 +38,9 @@ function idsUpwards(id, parents) {
   return [...ids];
 }
 
+/** The ids of a card and of the ones above it, which hide it when one of them is closed or folded. */
+export const cardAndAbove = (nodes, id) => idsUpwards(id, parentsOf(nodes));
+
 /** The ids of the cards that `isNeeded` names, and of all cards above them. */
 function withCardsAbove(nodes, isNeeded) {
   const parents = parentsOf(nodes);

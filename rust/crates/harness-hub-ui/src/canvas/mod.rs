@@ -1,7 +1,7 @@
 //! The pan and zoom canvas with the agent trees: a port of `page/canvas.js`.
 
 mod edges;
-mod filter;
+pub(crate) mod filter;
 pub(crate) mod menu_popup;
 mod minimap;
 pub(crate) mod node;
@@ -23,6 +23,7 @@ use crate::state::{CanvasStats, Node, Tree};
 use crate::theme::Palette;
 use eframe::egui;
 use menu_popup::{MenuOutcome, MenuPopup};
+pub(crate) use overlays::collect_canvas_stats;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;

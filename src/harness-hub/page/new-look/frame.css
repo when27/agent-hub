@@ -1,0 +1,371 @@
+/* The frame of the new look: sidebar, top bar, filter bar, status bar, and what they leave out in a narrow window.
+   The native window follows the same widths in rust/crates/harness-hub-ui/src/new_look/. */
+
+.hidden { display: none !important; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.app { display: flex; height: 100vh; overflow: hidden; }
+
+/* Sidebar */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 224px;
+  height: 100%;
+  border-right: 1px solid var(--line);
+  container: sidebar / size;
+}
+
+.brand { display: flex; align-items: center; flex: none; gap: 10px; height: 52px; padding: 0 7px 0 12px; }
+.brand-mark { background: var(--accent); color: var(--on-accent); }
+.brand-name { flex: 1; font: var(--type-brand); white-space: nowrap; }
+
+.pages { display: flex; flex-direction: column; flex: none; margin: 0 9px 0 10px; }
+
+.page-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg2);
+  font: var(--type-menu);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.page-row > .icon { font-size: 18px; }
+.page-row:hover { background: var(--raised); color: var(--fg); }
+.page-row[aria-current="page"] { background: var(--raised); color: var(--fg); }
+.page-row[aria-current="page"] > .icon { color: var(--accent-line); }
+.page-row[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-line);
+}
+
+/* The filled icon stands for the open page, the other one for the rest. */
+.page-row[aria-current="page"] > .icon:has(+ .icon),
+.page-row:not([aria-current="page"]) > .icon + .icon { display: none; }
+
+.sidebar-heading {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  padding: 0 12px 4px;
+  color: var(--fg);
+  font: var(--type-heading);
+}
+.sidebar-heading > :last-child { color: var(--fg2); }
+
+.chats { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; margin-top: 18px; }
+.chats-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  gap: 6px;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 9px 8px 10px;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--strong) transparent;
+}
+
+.chat {
+  position: relative;
+  display: grid;
+  flex: none;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  --behind: var(--frame);
+}
+.chat.is-running { background: var(--card); --behind: var(--card); }
+.chat:hover { background: var(--raised); --behind: var(--raised); }
+.chat.is-selected,
+.chat:has(> .chat-open:focus-visible) { outline: 2px solid var(--accent-line); outline-offset: 1px; }
+
+.chat-open {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  outline: none;
+  cursor: pointer;
+}
+/* The whole box opens the chat. The badges of its helpers lie above. */
+.chat-open::after { content: ""; position: absolute; inset: 0; }
+.chat-open > .crew { display: none; }
+.chat-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font: var(--type-strong);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.chat-line { display: block; overflow: hidden; color: var(--fg3); font: var(--type-small); text-overflow: ellipsis; white-space: nowrap; }
+
+.crew-strip { display: flex; gap: 5px; height: 28px; margin-top: 6px; }
+.crew-strip > button { padding: 0; border: 0; background: none; cursor: pointer; z-index: 1; }
+.crew-strip > button:focus-visible { outline: none; }
+.crew-strip > button:focus-visible::before,
+.chat-open:focus-visible > .crew::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--accent-line);
+  border-radius: 7px;
+}
+.crew-more { align-self: start; color: var(--fg2); font: var(--type-small); line-height: 22px; }
+
+.programs { flex: none; padding-top: 8px; }
+.programs-note { margin: 0; padding: 4px 12px 0; color: var(--fg3); font: var(--type-small); }
+.programs-list {
+  max-height: 150px;
+  margin: 0;
+  padding: 0 9px 0 10px;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--strong) transparent;
+}
+
+.program-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg2);
+  font: var(--type-medium);
+  text-align: left;
+  cursor: pointer;
+}
+.program-row:hover,
+.program-row.is-active { background: var(--raised); color: var(--fg); }
+.program-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.program-pid { color: var(--fg3); font: var(--type-mono); }
+.program-note { grid-column: 2 / -1; color: var(--fg3); font: var(--type-small); }
+.program-row > .program-dot::before { content: "\e5da" / ""; color: var(--fg3); font: 16px/1 "Phosphor Bold"; }
+.program-row > .program-dot { width: 16px; height: 16px; border: 0; border-radius: 0; background: none; }
+
+:is(.page-row, .program-row):focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+.sidebar-foot { display: flex; flex-direction: column; align-items: flex-start; flex: none; gap: 8px; padding: 12px 12px 10px; }
+.version { color: var(--fg3); font: var(--type-small); }
+#hide-btn { display: none; }
+
+/* A low window keeps the pages and chats, then gives up the programs and the version. */
+@container sidebar (max-height: 600px) {
+  .programs { display: none; }
+}
+@container sidebar (max-height: 420px) {
+  .version { display: none; }
+}
+
+/* Folded: icons with tooltips. */
+
+[data-sidebar="hidden"] > .sidebar { display: none; }
+[data-sidebar="icons"] > .sidebar {
+  width: 52px;
+  .brand { justify-content: center; padding: 0; }
+  :is(.brand-name, #fold-btn, .page-row > span, .sidebar-heading, .chat-title, .chat-line, .crew-strip, .programs, .version, #update-btn > span) { display: none; }
+  .page-row { justify-content: center; padding: 0; }
+  .chats { margin-top: 8px; }
+  .chats-list { gap: 0; padding: 0; scrollbar-width: none; }
+  .chat { place-items: center; height: 34px; padding: 0; border: 0; background: none; --behind: var(--frame); }
+  .chat:is(.is-selected, :has(> .chat-open:focus-visible)) { outline: none; }
+  .chat-open > .crew { display: block; }
+  .sidebar-foot { align-items: center; padding: 8px 0 10px; gap: 0; }
+  #update-btn { width: 30px; padding: 0; }
+  #hide-btn { display: inline-flex; }
+}
+[data-sidebar="expanded"] #sidebar-btn { display: none; }
+
+/* Bars */
+
+.main-column { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; container: main / inline-size; }
+.canvas-page { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+/* The details have a heading that can be taller than a very low window. */
+.canvas-and-panel { position: relative; display: flex; flex: 1 1 0; min-height: 0; overflow: hidden; }
+
+.top-bar,
+.filter-bar,
+.status-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  overflow: hidden;
+  border: 0 solid var(--line);
+  white-space: nowrap;
+}
+.top-bar { gap: 14px; height: 52px; padding: 0 14px; border-bottom-width: 1px; }
+.filter-bar { gap: 12px; height: 44px; padding: 0 14px; border-bottom-width: 1px; }
+.status-bar { gap: 16px; height: 30px; padding: 0 14px; border-top-width: 1px; }
+
+:is(.top-bar, .filter-bar, .status-bar) > * { flex: none; }
+:is(.top-bar, .filter-bar, .status-bar) > .bar-space { flex: 1 1 0; min-width: 0; }
+.bar-group { display: flex; gap: 4px; }
+.bar-group.is-zoom { gap: 0; }
+.zoom-label { justify-content: center; width: 50px; padding: 0; font: var(--type-mono); }
+
+.top-bar > .page-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; font: var(--type-page-title); text-overflow: ellipsis; }
+.top-bar > .note { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--fg2); font: var(--type-small); text-overflow: ellipsis; }
+.note.is-warning { color: var(--warn); }
+
+#preset-list { width: 96px; }
+#show-list { width: 124px; }
+#preset-list,
+#show-list,
+#role-list,
+.app:not([data-page="canvas"]) .for-canvas { display: none; }
+
+.filter-bar > .field { width: 210px; }
+.filter-bar .field > input { font: var(--type-text); }
+#role-list { flex: 0 1 190px; min-width: 90px; }
+.match-count { color: var(--fg3); font: var(--type-small); }
+
+.filters { display: flex; gap: 2px; margin: 0; padding: 0; border: 0; }
+.filters > legend,
+.filters input { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; opacity: 0; }
+.filters > label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  color: var(--fg2);
+  font: var(--type-medium);
+  cursor: pointer;
+}
+.filters > label > .icon { font-size: 16px; }
+.filters > label:hover { color: var(--fg); }
+.filters > label:has(:checked) { background: var(--raised); color: var(--fg); font: var(--type-strong); }
+.filters > label.is-failed { color: var(--failed); }
+.filters > label:has(:focus-visible) { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+/* The room the stronger text of the chosen one needs, so that nothing moves. */
+.filters span[data-text] { display: grid; }
+.filters span[data-text]::after { content: attr(data-text) / ""; height: 0; overflow: hidden; font: var(--type-strong); visibility: hidden; }
+
+/* Thousands of cards must not push the buttons out. */
+.status-bar > .status-counts { display: flex; flex: 0 1 auto; gap: 16px; min-width: 0; overflow: hidden; }
+.card-count { color: var(--fg2); font: var(--type-medium); }
+.status-bar .state { font: var(--type-medium); }
+.status-bar > .button + .button { margin-left: -12px; }
+
+/* The details stand beside the canvas and always leave some of it. */
+#inspector.inspector { max-width: min(560px, calc(100% - 240px)); }
+#inspector .inspector-head { min-height: 52px; }
+
+/* Pages that the new look doesn't have yet */
+
+.later-page { display: grid; align-content: center; justify-items: center; flex: 1; gap: 6px; padding: 20px; text-align: center; }
+.later-page > h2 { margin: 0; font: var(--type-page-title); }
+.later-page > p { margin: 0; color: var(--fg2); }
+
+/* Keyboard shortcuts */
+
+.shortcuts {
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  box-shadow: 0 3px 0 var(--shadow);
+}
+.shortcuts[open] { display: flex; flex-direction: column; }
+.shortcuts::backdrop { background: rgb(0 0 0 / 50%); }
+.shortcuts-head { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 16px 16px 8px 18px; }
+.shortcuts-head > h2 { margin: 0; font: var(--type-page-title); }
+.shortcuts-rows { margin: 0; padding: 0 18px 14px; overflow-y: auto; }
+.shortcuts-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; }
+.shortcuts-rows dt { color: var(--fg2); }
+.shortcuts-rows dd { display: flex; gap: 4px; margin: 0; }
+kbd { min-width: 22px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--inset); font: var(--type-mono); text-align: center; }
+
+/* Narrow windows. The first width is that of the window, the container's is what the sidebar leaves of it. */
+
+@media (max-width: 959.98px) {
+  #preset-switch { display: none; }
+  #preset-list { display: inline-block; }
+}
+@media (max-width: 819.98px) {
+  .filters { display: none; }
+  #role-list { display: inline-block; }
+  #inspector.inspector { position: absolute; inset: 0; width: auto; min-width: 0; max-width: none; border-left: 0; }
+  .inspector-resize-handle { display: none; }
+  .canvas-viewport:has(+ .inspector:not(.hidden)) { visibility: hidden; }
+}
+/* bars.js sets this when the roles don't fit beside the search. */
+.filter-bar.is-tight > .filters { position: absolute; width: 0; min-width: 0; overflow: hidden; visibility: hidden; }
+.filter-bar.is-tight > #role-list { display: inline-block; }
+
+@container main (max-width: 1059.98px) {
+  .is-actions .word { display: none; }
+  .is-actions > .button { width: 30px; padding: 0; }
+}
+@container main (max-width: 859.98px) {
+  [data-page="canvas"] #preset-switch { display: none; }
+  [data-page="canvas"] #preset-list { display: inline-block; }
+}
+@container main (max-width: 719.98px) {
+  #show-switch { display: none; }
+  [data-page="canvas"] #show-list { display: inline-block; }
+}
+@container main (max-width: 619.98px) {
+  .top-bar { gap: 8px; }
+  .top-bar, .filter-bar, .status-bar { padding: 0 10px; }
+  [data-page="canvas"] .page-title,
+  .status-bar > .button > .word { display: none; }
+  .status-bar > .button { width: 24px; padding: 0; }
+  /* A note needs the room of something that can wait. */
+  .note:not(.hidden) ~ :is(#show-list, .is-actions) { display: none !important; }
+}
+@container main (max-width: 539.98px) {
+  .is-zoom { display: none; }
+}
+@container main (max-width: 479.98px) {
+  /* Screen readers still say them. */
+  .state > .word { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container main (max-width: 419.98px) {
+  .filter-bar > .field { width: max(33%, 90px); }
+}
+@container main (max-width: 399.98px) {
+  .is-actions { display: none; }
+  .card-count { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container main (max-width: 299.98px) {
+  #show-list { width: 96px; }
+  .match-count { display: none; }
+}

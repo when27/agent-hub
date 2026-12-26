@@ -8,8 +8,8 @@ use super::{icon, paint_text};
 use crate::state::{Call, Item, Node, NodeStatus, format_elapsed};
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    Align, Color32, CornerRadius, Key, Label, Layout, Margin, Painter, Pos2, Rect, ScrollArea,
-    Sense, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, Label, Layout, Margin, Painter, Pos2, Rect, ScrollArea, Sense,
+    Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use hub_protocol::ItemState;
 
@@ -44,7 +44,7 @@ const STEP_LINE_GAP: f32 = 3.0;
 const STEP_BG_INSET: f32 = 8.0;
 const STEP_DOT_RADIUS: f32 = 3.0;
 
-/// `call` is `None` for the architect. Returns true when the panel was closed.
+/// `call` is `None` for the architect. Returns true when its close button was pressed.
 pub fn show(
     ui: &mut Ui,
     look: &Look,
@@ -53,7 +53,6 @@ pub fn show(
     team: &Team<'_>,
     now_ms: f64,
 ) -> bool {
-    let escape = ui.input(|input| input.key_pressed(Key::Escape));
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let area = ui.max_rect();
     let head_rect = Rect::from_min_size(area.min, vec2(area.width().max(0.0), HEAD_HEIGHT));
@@ -75,7 +74,7 @@ pub fn show(
     let edge = Rect::from_min_size(area.min, vec2(EDGE_WIDTH, area.height().max(0.0)));
     ui.painter()
         .rect_filled(edge, CornerRadius::ZERO, look.line);
-    closed || escape
+    closed
 }
 
 fn paint_details(

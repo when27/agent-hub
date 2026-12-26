@@ -24,6 +24,7 @@ const META_Y: f32 = 23.0;
 const STATE_RIGHT: f32 = 11.0;
 const TITLE_Y: f32 = 55.0;
 const CREW_GAP: f32 = 9.0;
+const CREW_MOST: usize = 8;
 const CREW_TOP_GAP: f32 = 9.0;
 const DOING_GAP: f32 = 3.0;
 const STEP_GAP: f32 = 8.0;
@@ -203,6 +204,7 @@ pub fn show(ui: &mut Ui, look: &Look, at: Pos2, card: &Card<'_>, now_ms: f64) ->
             pos2(rect.left() + PAD_X, rect.top() + y),
             CREW_GAP,
             card.crew,
+            CREW_MOST,
             card.selected,
             fill,
             "card",

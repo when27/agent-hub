@@ -13,18 +13,18 @@ mod tests;
 pub use button::Button;
 pub use field::Field;
 pub use list::list;
-pub use switch::{SwitchKind, on_off, switch};
+pub use switch::{SwitchKind, on_off, switch, switch_width};
 
 use super::theme::Look;
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{FocusDirection, Key, Rect, Response, Role, Stroke, StrokeKind, Ui, WidgetInfo};
 
-const HEIGHT: f32 = 30.0;
-const RADIUS: u8 = 6;
+pub(super) const HEIGHT: f32 = 30.0;
+pub(super) const RADIUS: u8 = 6;
 const FOCUS_WIDTH: f32 = 2.0;
 
 /// Around a control that the keyboard is on.
-fn focus_ring(ui: &Ui, look: &Look, response: &Response) {
+pub(super) fn focus_ring(ui: &Ui, look: &Look, response: &Response) {
     if response.has_focus() {
         let stroke = Stroke::new(FOCUS_WIDTH, look.accent_line);
         let ring = response.rect.expand(2.0);
@@ -49,7 +49,7 @@ fn field_box(ui: &Ui, look: &Look, rect: Rect, has_focus: bool, is_wrong: bool) 
 }
 
 /// One back or on with the arrow keys, which would otherwise leave the control for the next one.
-fn arrow_step(ui: &Ui, response: &Response) -> Option<isize> {
+pub(super) fn arrow_step(ui: &Ui, response: &Response) -> Option<isize> {
     let is_pressed =
         |keys: [Key; 2]| ui.input(|input| keys.iter().any(|&key| input.key_pressed(key)));
     let step = if !response.has_focus() {
@@ -66,7 +66,7 @@ fn arrow_step(ui: &Ui, response: &Response) -> Option<isize> {
 }
 
 /// What screen readers say about a control with a few choices.
-fn choice_info(ui: &Ui, role: Role, name: &str, chosen: &str) -> WidgetInfo {
+pub(super) fn choice_info(ui: &Ui, role: Role, name: &str, chosen: &str) -> WidgetInfo {
     WidgetInfo {
         current_text_value: Some(chosen.to_owned()),
         ..WidgetInfo::labeled(role, ui.is_enabled(), name)

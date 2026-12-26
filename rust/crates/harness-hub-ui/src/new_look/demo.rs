@@ -103,3 +103,38 @@ fn docs_helper(
         "end": { "status": status, "at": started + 90_000.0 },
     }})
 }
+
+/// Five more helpers with every state, to see the window with a big team.
+pub fn add_helpers(state: &mut HubState, now_ms: f64) {
+    const ROLES: [&str; 7] = [
+        "reader",
+        "implementor",
+        "planner",
+        "auditor",
+        "test-writer",
+        "merger",
+        "debloater",
+    ];
+    const STATES: [&str; 4] = ["running", "done", "failed", "timeout"];
+    let trees = state.canvas_trees(hub_protocol::ShowMode::All, now_ms);
+    let made = trees.iter().map(|tree| tree.nodes.len()).sum::<usize>();
+    for number in made..made + 5 {
+        let status = STATES[number % STATES.len()];
+        let mut change = json!({ "id": format!("more-{number}"),
+            "info": { "caller": "claude", "session": "claude:shop", "agent": "deepseek", "role": ROLES[number % ROLES.len()],
+                "model": "DeepSeek", "effort": "high", "folder": "C:/work/web-shop",
+                "started": now_ms - 60_000.0, "title": format!("Look after part {number}") },
+            "doing": "Reading the cart",
+            "items": [{ "key": "1", "kind": "tool", "text": "read src/cart/cart.js", "state": "done" }],
+        });
+        if status != "running" {
+            change["end"] = json!({ "status": status, "at": now_ms });
+        }
+        let message = json!({ "type": "change", "change": change });
+        let message = StreamMessage::from_value(&message, now_ms);
+        state.apply(
+            message.expect("the message has every field it needs"),
+            now_ms,
+        );
+    }
+}

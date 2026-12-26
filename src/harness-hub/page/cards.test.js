@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  canvasMenuOptions, closableCards, closeCard, createCardMarks, helpersToClear, hideClosedCards, isClosedChat, refreshCardMarks,
+  canvasMenuOptions, cardAndAbove, closableCards, closeCard, createCardMarks, helpersToClear, hideClosedCards, isClosedChat, refreshCardMarks,
 } from "./cards.js";
 import { nodeMarkdown } from "./inspector.js";
 import { canvasMenu, nodeMenu, programMenu } from "./menu.js";
@@ -49,6 +49,22 @@ describe("closed cards", () => {
     refreshCardMarks(marks, [session("a", { turn: 2 }), call("b", "session:a")]);
     assert.deepEqual([marks.closed.size, marks.pinned.size, marks.colors.size], [0, 0, 1]);
     assert.deepEqual([...marks.colors], [["call:b", "green"]]);
+  });
+});
+
+describe("cards above", () => {
+  const nodes = tree(session("a"), call("top", "session:a"), call("deep", "call:top")).nodes;
+
+  it("lists a card and its parents nearest first and keeps a parent that is not on the canvas", () => {
+    assert.deepEqual(cardAndAbove(nodes, "call:deep"), ["call:deep", "call:top", "session:a"]);
+    const missing = tree(session("a"), call("child", "call:gone")).nodes;
+    assert.deepEqual(cardAndAbove(missing, "call:child"), ["call:child", "call:gone"]);
+  });
+
+  it("keeps an unknown card and stops on a circle of parents", () => {
+    assert.deepEqual(cardAndAbove(nodes, "call:unknown"), ["call:unknown"]);
+    const loop = tree(session("a"), call("x", "call:y"), call("y", "call:x")).nodes;
+    assert.deepEqual(cardAndAbove(loop, "call:x"), ["call:x", "call:y"]);
   });
 });
 

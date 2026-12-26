@@ -1,16 +1,24 @@
-//! The sidebar: the mark, the pages, the chats with their crews, and the other AI programs.
+//! The sidebar: the mark, the pages, the chats with their crews, the other AI programs and the version.
+//!
+//! Folded, it keeps an icon for each page and a badge for each chat.
 
-use super::badge::{self, CREW_HEIGHT, Corners};
+use super::badge::{self, CREW_BADGE, CREW_HEIGHT, Corners};
+use super::controls::{Button, HEIGHT, focus_ring};
 use super::theme::{BRAND, HEADING, Icon, Look, MENU, MONO, SMALL, STRONG, layout};
 use super::{Team, icon, paint_text};
-use crate::state::{NodeStatus, OtherProgram};
+use crate::shell::sidebar::{Mode, View};
+use crate::state::{NodeStatus, OtherProgram, other_programs_message};
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Galley, Layout, Painter, Rect, Role, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
+use hub_protocol::ProcessState;
 use std::sync::Arc;
 
+pub const WIDTH: f32 = 224.0;
+pub const FOLDED_WIDTH: f32 = 52.0;
 const MARK_HEIGHT: f32 = 52.0;
+const MARK_SIZE: f32 = 30.0;
 const PAGE_ROW_HEIGHT: f32 = 34.0;
 const ICON_SIZE: f32 = 18.0;
 const PAGES_GAP: f32 = 18.0;
@@ -19,22 +27,52 @@ const BOX_GAP: f32 = 6.0;
 const BOX_PADDING_X: f32 = 10.0;
 const BOX_PADDING_Y: f32 = 8.0;
 const CREW_GAP: f32 = 6.0;
+const CREW_MOST: usize = 5;
+/// A chat in the folded sidebar.
+const FOLDED_ROW_HEIGHT: f32 = 34.0;
 const PROGRAM_ROW_HEIGHT: f32 = 30.0;
+/// More of them scroll.
+const PROGRAMS_MOST: usize = 5;
 const FOOTER_BOTTOM_GAP: f32 = 10.0;
+const UPDATE_GAP: f32 = 8.0;
 /// The chats keep at least this much room, about two of them; the lower part gives way before.
 const LIST_MIN_HEIGHT: f32 = 200.0;
 /// The selected outline reaches three points outside a box; the scroll clip leaves room for it.
 const LIST_CLIP_INSET: f32 = 4.0;
 
 /// Each page with its icon, and the filled one it has while it is open.
-const PAGES: [(&str, Icon, Icon); 6] = [
-    ("Canvas", icon::TREE, icon::MARK),
-    ("Presets & Pipeline", icon::USERS, icon::USERS_OPEN),
-    ("Terminal", icon::TERMINAL, icon::TERMINAL_OPEN),
-    ("Changelog", icon::SCROLL, icon::SCROLL_OPEN),
-    ("Settings", icon::GEAR, icon::GEAR_OPEN),
-    ("Manage Agent Hub", icon::WRENCH, icon::WRENCH_OPEN),
+const PAGES: [(View, Icon, Icon); 5] = [
+    (View::Canvas, icon::TREE, icon::MARK),
+    (View::Presets, icon::USERS, icon::USERS_OPEN),
+    (View::Terminal, icon::TERMINAL, icon::TERMINAL_OPEN),
+    (View::Changelog, icon::SCROLL, icon::SCROLL_OPEN),
+    (View::Settings, icon::GEAR, icon::GEAR_OPEN),
 ];
+/// The pages, and the manager, which opens in its own window.
+const MENU_ROWS: f32 = PAGES.len() as f32 + 1.0;
+
+/// What the sidebar shows.
+pub struct Sidebar<'a> {
+    pub teams: &'a [Team<'a>],
+    pub programs: &'a [OtherProgram],
+    pub processes_state: ProcessState,
+    pub view: View,
+    /// The id of the card that is selected anywhere in the window.
+    pub selected: Option<&'a str>,
+    /// The version that can be installed, such as "0.12.0".
+    pub update: Option<&'a str>,
+}
+
+/// What was chosen or pressed in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Fold(Mode),
+    Open(View),
+    Manager,
+    Update,
+    /// Shows the card with this id and its details.
+    Select(String),
+}
 
 struct BoxLayout {
     title: Arc<Galley>,
@@ -43,31 +81,198 @@ struct BoxLayout {
     height: f32,
 }
 
-/// Returns the id of the card that a click on a chat or crew badge selects.
-pub fn show(
-    ui: &mut Ui,
-    look: &Look,
-    teams: &[Team<'_>],
-    programs: &[OtherProgram],
-    selected: Option<&str>,
-) -> Option<String> {
-    let area = ui.max_rect();
-    paint_edge(ui, area, look);
-    paint_mark(ui, look, area);
-    paint_pages(ui, look, area);
+impl Sidebar<'_> {
+    pub fn show(&self, ui: &mut Ui, look: &Look) -> Option<Action> {
+        let area = ui.max_rect();
+        paint_edge(ui, area, look);
+        let folded = paint_mark(ui, look, area).then_some(Action::Fold(Mode::Icons));
+        let opened = show_pages(ui, look, area, self.view, false);
 
-    let pages_bottom = area.top() + MARK_HEIGHT + PAGES.len() as f32 * PAGE_ROW_HEIGHT;
-    let chats_heading_top = pages_bottom + PAGES_GAP;
-    let chats_top = chats_heading_top + HEADING.line + HEADING_GAP;
-    paint_heading(ui, look, area, "Chats", teams.len(), chats_heading_top);
+        let chats_heading_top = pages_bottom(area) + PAGES_GAP;
+        let chats_top = chats_heading_top + HEADING.line + HEADING_GAP;
+        let (lower_top, updated) = self.show_bottom(ui, look, area, chats_top + LIST_MIN_HEIGHT);
+        if chats_top <= lower_top {
+            let count = Some(self.teams.len());
+            paint_heading(ui, look, area, "Chats", count, chats_heading_top);
+        }
+        let list_bottom = (lower_top - HEADING_GAP).max(chats_top);
+        let list = Rect::from_min_max(
+            pos2(area.left(), chats_top),
+            pos2(area.right(), list_bottom),
+        );
+        let selected = show_chats(ui, look, self.teams, area, list, self.selected);
+        folded
+            .or(opened)
+            .or(updated)
+            .or(selected.map(Action::Select))
+    }
 
-    let lower_top = paint_bottom(ui, look, area, programs, chats_top + LIST_MIN_HEIGHT);
-    let list_bottom = (lower_top - HEADING_GAP).max(chats_top);
-    let list = Rect::from_min_max(
-        pos2(area.left(), chats_top),
-        pos2(area.right(), list_bottom),
-    );
-    show_chats(ui, look, teams, area, list, selected)
+    /// The same in a narrow strip: icons with tooltips.
+    pub fn show_folded(&self, ui: &mut Ui, look: &Look) -> Option<Action> {
+        let area = ui.max_rect();
+        paint_edge(ui, area, look);
+        let middle = (area.left() + (area.width() - 1.0) / 2.0).round();
+        paint_mark_badge(ui, look, pos2(middle, area.top() + MARK_HEIGHT / 2.0));
+        let opened = show_pages(ui, look, area, self.view, true);
+
+        // In the lowest window the two buttons need all the room below the pages.
+        let buttons = if self.update.is_some() { 2.0 } else { 1.0 } * HEIGHT;
+        let gap = (area.bottom() - pages_bottom(area) - buttons).clamp(0.0, FOOTER_BOTTOM_GAP);
+        let mut lower_top = area.bottom() - gap;
+        let mut place_button = |ui: &mut Ui, button: Button<'_>| {
+            let size = button.size(ui);
+            lower_top -= size.y;
+            let at = pos2(middle - size.x / 2.0, lower_top);
+            button.show_at(ui, look, at).clicked()
+        };
+        let hide = Button::icon(icon::CARET_LEFT, "Hide the sidebar (Ctrl+B)");
+        let hidden = place_button(ui, hide).then_some(Action::Fold(Mode::Hidden));
+        let updated = self.update.and_then(|version| {
+            let name = update_text(version);
+            let button = Button::icon(icon::UPDATE, &name);
+            place_button(ui, button).then_some(Action::Update)
+        });
+
+        let list = Rect::from_min_max(
+            pos2(area.left(), pages_bottom(area) + HEADING_GAP),
+            pos2(area.right() - 1.0, lower_top - HEADING_GAP),
+        );
+        let selected = self.show_folded_chats(ui, look, list);
+        opened
+            .or(hidden)
+            .or(updated)
+            .or(selected.map(Action::Select))
+    }
+
+    /// Each chat as the badge of its architect with the state in the corner.
+    fn show_folded_chats(&self, ui: &mut Ui, look: &Look, list: Rect) -> Option<String> {
+        if list.width() <= 0.0 || list.height() < FOLDED_ROW_HEIGHT {
+            return None; // the edge of a badge would say nothing
+        }
+        let mut child = ui.new_child(UiBuilder::new().max_rect(list));
+        child.shrink_clip_rect(list);
+        let area = egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .min_scrolled_height(0.0)
+            .content_margin(0.0)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let output = area.show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut clicked = None;
+            for team in self.teams {
+                let (_, row) = ui.allocate_space(vec2(list.width(), FOLDED_ROW_HEIGHT));
+                let id = ui.scope_id().with(("folded-chat", team.lead.id.as_str()));
+                let name = format!("{}, {}", team.lead.title, chat_line(team));
+                let response = ui
+                    .interact(row, id, Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(&name);
+                let is_selected = self.selected == Some(team.lead.id.as_str());
+                response.widget_info(|| {
+                    WidgetInfo::selected(Role::Button, true, is_selected, name.as_str())
+                });
+                let badge =
+                    Rect::from_center_size(row.center().round(), vec2(CREW_BADGE, CREW_BADGE));
+                badge::crew_badge(
+                    ui.painter(),
+                    badge,
+                    look,
+                    team.lead.role,
+                    team.chat.status,
+                    look.frame,
+                    is_selected || response.has_focus(),
+                );
+                if response.clicked() {
+                    clicked = Some(team.lead.id.clone());
+                }
+            }
+            clicked
+        });
+        output.inner
+    }
+
+    /// The other AI programs and the version. Returns where they begin. In a low window it leaves out what would reach
+    /// above `highest`.
+    fn show_bottom(
+        &self,
+        ui: &mut Ui,
+        look: &Look,
+        area: Rect,
+        highest: f32,
+    ) -> (f32, Option<Action>) {
+        let version_text = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let version = layout(
+            ui.painter(),
+            version_text,
+            SMALL,
+            look.fg3,
+            f32::INFINITY,
+            1,
+        );
+        let mut top = (area.bottom() - FOOTER_BOTTOM_GAP - version.size().y).round();
+        let mut updated = None;
+        if let Some(new_version) = self.update {
+            let name = update_text(new_version);
+            let button = Button::plain(&name).with_icon(icon::UPDATE);
+            let at = pos2(area.left() + 12.0, top - UPDATE_GAP - button.size(ui).y);
+            // An update stays in reach in a low window, too.
+            if button.show_at(ui, look, at).clicked() {
+                updated = Some(Action::Update);
+            }
+            paint_text(ui.painter(), pos2(area.left() + 12.0, top), version);
+            top = at.y;
+        } else if top < highest {
+            return (area.bottom(), None);
+        } else {
+            paint_text(ui.painter(), pos2(area.left() + 12.0, top), version);
+        }
+
+        let note = other_programs_message(self.processes_state, self.programs.len());
+        let note = layout(ui.painter(), note, SMALL, look.fg3, area.width() - 24.0, 2);
+        let rows_height = if self.programs.is_empty() {
+            note.size().y
+        } else {
+            self.programs.len().min(PROGRAMS_MOST) as f32 * PROGRAM_ROW_HEIGHT
+        };
+        let block_height = HEADING.line + HEADING_GAP + rows_height;
+        let heading_top = (top - HEADING_GAP - block_height).round();
+        if heading_top < highest {
+            return (top, updated);
+        }
+        let count = Some(self.programs.len()).filter(|&count| count > 0);
+        paint_heading(ui, look, area, "Other AI programs", count, heading_top);
+        let rows_top = heading_top + HEADING.line + HEADING_GAP;
+        if self.programs.is_empty() {
+            paint_text(ui.painter(), pos2(area.left() + 12.0, rows_top), note);
+            return (heading_top, updated);
+        }
+        let list = Rect::from_min_size(
+            pos2(area.left(), rows_top),
+            vec2(area.width() - 1.0, rows_height),
+        );
+        let mut child = ui.new_child(UiBuilder::new().max_rect(list).id_salt("programs"));
+        child.shrink_clip_rect(list);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .min_scrolled_height(0.0)
+            .content_margin(0.0)
+            .show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for program in self.programs {
+                    let (_, row) = ui.allocate_space(vec2(list.width(), PROGRAM_ROW_HEIGHT));
+                    paint_program_row(ui, look, area, program, row.top());
+                }
+            });
+        (heading_top, updated)
+    }
+}
+
+fn update_text(version: &str) -> String {
+    format!("Update to {version}")
+}
+
+fn pages_bottom(area: Rect) -> f32 {
+    area.top() + MARK_HEIGHT + MENU_ROWS * PAGE_ROW_HEIGHT
 }
 
 fn paint_edge(ui: &Ui, area: Rect, look: &Look) {
@@ -79,36 +284,65 @@ fn paint_edge(ui: &Ui, area: Rect, look: &Look) {
         .rect_filled(edge, CornerRadius::ZERO, look.line);
 }
 
-fn paint_mark(ui: &Ui, look: &Look, area: Rect) {
-    let painter = ui.painter();
-    let mark_rect = Rect::from_min_size(
-        pos2(area.left() + 12.0, area.top() + (MARK_HEIGHT - 30.0) / 2.0),
-        vec2(30.0, 30.0),
-    );
+fn paint_mark_badge(ui: &Ui, look: &Look, center: egui::Pos2) {
     badge::plate(
-        painter,
-        mark_rect,
+        ui.painter(),
+        Rect::from_center_size(center, vec2(MARK_SIZE, MARK_SIZE)),
         Corners::All(5.0),
         look.accent,
         icon::MARK,
         look.on_accent,
     );
+}
+
+/// The mark, the name and the button that folds the sidebar. Returns whether that was pressed.
+fn paint_mark(ui: &mut Ui, look: &Look, area: Rect) -> bool {
+    let middle_y = area.top() + MARK_HEIGHT / 2.0;
+    paint_mark_badge(ui, look, pos2(area.left() + 27.0, middle_y));
+    let painter = ui.painter();
     let brand = layout(painter, "Harness Hub", BRAND, look.fg, f32::INFINITY, 1);
     let y = (area.top() + (MARK_HEIGHT - brand.size().y) / 2.0).round();
     paint_text(painter, pos2(area.left() + 52.0, y), brand);
+    let fold = Button::icon(icon::SIDEBAR, "Fold the sidebar (Ctrl+B)");
+    let size = fold.size(ui);
+    let at = pos2(area.right() - 8.0 - size.x, middle_y - size.y / 2.0);
+    fold.show_at(ui, look, at).clicked()
 }
 
-fn paint_pages(ui: &Ui, look: &Look, area: Rect) {
-    let painter = ui.painter();
+fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool) -> Option<Action> {
     let row_left = area.left() + 10.0;
     let row_width = (area.width() - 20.0).max(0.0);
-    for (index, page) in PAGES.iter().enumerate() {
-        let (name, idle_symbol, open_symbol) = *page;
+    let manager = (
+        "Manage Agent Hub",
+        icon::WRENCH,
+        icon::WRENCH_OPEN,
+        Action::Manager,
+    );
+    let pages = PAGES.map(|(page, idle, open)| (page.title(), idle, open, Action::Open(page)));
+    let mut chosen = None;
+    for (index, row) in pages.into_iter().chain([manager]).enumerate() {
+        let (name, idle_symbol, open_symbol, action) = row;
         let top = area.top() + MARK_HEIGHT + index as f32 * PAGE_ROW_HEIGHT;
         let row = Rect::from_min_size(pos2(row_left, top), vec2(row_width, PAGE_ROW_HEIGHT));
-        let is_current = index == 0;
-        if is_current {
+        let is_current = action == Action::Open(view);
+        let id = ui.scope_id().with(("sidebar-page", name));
+        let mut response = ui
+            .interact(row, id, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if is_folded {
+            response = response.on_hover_text(name);
+        }
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_current, name));
+        let is_hovered = response.hovered();
+        focus_ring(ui, look, &response);
+        if response.clicked() {
+            chosen = Some(action);
+        }
+        let painter = ui.painter();
+        if is_current || is_hovered {
             painter.rect_filled(row, CornerRadius::same(6), look.raised);
+        }
+        if is_current {
             let bar = Rect::from_min_max(
                 pos2(area.left(), row.top() + 5.0),
                 pos2(area.left() + 4.0, row.bottom() - 5.0),
@@ -126,10 +360,17 @@ fn paint_pages(ui: &Ui, look: &Look, area: Rect) {
         }
         let (symbol, text_color, icon_color) = if is_current {
             (open_symbol, look.fg, look.accent_line)
+        } else if is_hovered {
+            (idle_symbol, look.fg, look.fg)
         } else {
             (idle_symbol, look.fg2, look.fg2)
         };
         let center_y = row.center().y.round();
+        if is_folded {
+            let center = pos2(row.center().x.floor(), center_y);
+            symbol.paint(painter, center, ICON_SIZE, icon_color);
+            continue;
+        }
         let center = pos2(row.left() + 10.0 + ICON_SIZE / 2.0, center_y);
         symbol.paint(painter, center, ICON_SIZE, icon_color);
         let name_left = row.left() + 38.0;
@@ -138,48 +379,20 @@ fn paint_pages(ui: &Ui, look: &Look, area: Rect) {
         let name_y = (row.center().y - name.size().y / 2.0).round();
         paint_text(painter, pos2(name_left, name_y), name);
     }
+    chosen
 }
 
-fn paint_heading(ui: &Ui, look: &Look, area: Rect, title: &str, count: usize, top: f32) {
+fn paint_heading(ui: &Ui, look: &Look, area: Rect, title: &str, count: Option<usize>, top: f32) {
     let painter = ui.painter();
     let y = top.round();
     let heading = layout(painter, title, HEADING, look.fg2, f32::INFINITY, 1);
     paint_text(painter, pos2(area.left() + 12.0, y), heading);
-    let count_text = count.to_string();
-    let number = layout(painter, &count_text, HEADING, look.fg2, f32::INFINITY, 1);
-    let x = (area.right() - 12.0 - number.size().x).round();
-    paint_text(painter, pos2(x, y), number);
-}
-
-/// Returns where the lower part begins. In a low window it leaves out what would reach above `highest`.
-fn paint_bottom(ui: &Ui, look: &Look, area: Rect, programs: &[OtherProgram], highest: f32) -> f32 {
-    let painter = ui.painter();
-    let version_text = concat!("Version ", env!("CARGO_PKG_VERSION"));
-    let version = layout(painter, version_text, SMALL, look.fg3, f32::INFINITY, 1);
-    let version_top = (area.bottom() - FOOTER_BOTTOM_GAP - version.size().y).round();
-    if version_top < highest {
-        return area.bottom();
+    if let Some(count) = count {
+        let count_text = count.to_string();
+        let number = layout(painter, &count_text, HEADING, look.fg2, f32::INFINITY, 1);
+        let x = (area.right() - 12.0 - number.size().x).round();
+        paint_text(painter, pos2(x, y), number);
     }
-    paint_text(painter, pos2(area.left() + 12.0, version_top), version);
-    let block_height = HEADING.line + HEADING_GAP + programs.len() as f32 * PROGRAM_ROW_HEIGHT;
-    let heading_top = (version_top - HEADING_GAP - block_height).round();
-    if programs.is_empty() || heading_top < highest {
-        return version_top;
-    }
-    paint_heading(
-        ui,
-        look,
-        area,
-        "Other AI programs",
-        programs.len(),
-        heading_top,
-    );
-    let rows_top = heading_top + HEADING.line + HEADING_GAP;
-    for (index, program) in programs.iter().enumerate() {
-        let row_top = rows_top + index as f32 * PROGRAM_ROW_HEIGHT;
-        paint_program_row(ui, look, area, program, row_top);
-    }
-    heading_top
 }
 
 fn paint_program_row(ui: &Ui, look: &Look, area: Rect, program: &OtherProgram, row_top: f32) {
@@ -378,6 +591,7 @@ fn show_chat_box(
             pos2(text_left, crew_top),
             5.0,
             &team.crew,
+            CREW_MOST,
             selected,
             behind,
             "sidebar",

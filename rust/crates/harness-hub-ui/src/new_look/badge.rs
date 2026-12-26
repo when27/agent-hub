@@ -1,7 +1,7 @@
 //! The parts that several places of the new look share: role badges, state symbols, the crew strip and step marks.
 
 use super::paint_text;
-use super::theme::{Icon, Look, STRONG, layout, role_icon, status_icon};
+use super::theme::{Icon, Look, SMALL, STRONG, layout, role_icon, status_icon};
 use crate::state::{Node, NodeRole, NodeStatus};
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui::{CornerRadius, Painter, Sense};
@@ -145,20 +145,38 @@ pub fn crew_badge(
     status_symbol(painter, mark, 12.0, look, status);
 }
 
-/// One small badge per helper, each with its state. Returns the id of the one that was clicked.
-/// `behind` is the colour of the card below, `id_salt` keeps two strips with the same helpers apart.
+/// The helpers that a strip with room for `most` shows, in their own order. The selected one gets a place first, then
+/// failed ones, then those at work, then the newest.
+pub fn crew_shown<'a>(crew: &[&'a Node], most: usize, selected: Option<&str>) -> Vec<&'a Node> {
+    let mut places: Vec<usize> = (0..crew.len()).collect();
+    places.sort_by_key(|&place| {
+        let node = crew[place];
+        let is_selected = selected == Some(node.id.as_str());
+        let has_failed = matches!(node.status, NodeStatus::Failed | NodeStatus::Timeout);
+        std::cmp::Reverse((is_selected, has_failed, node.running, place))
+    });
+    places.truncate(most);
+    places.sort_unstable();
+    places.into_iter().map(|place| crew[place]).collect()
+}
+
+/// One small badge per helper, each with its state, at most `most` and then how many more there are. Returns the id of
+/// the one that was clicked. `behind` is the colour of the card below, `id_salt` keeps two strips with the same helpers
+/// apart.
 pub fn crew_strip(
     ui: &mut Ui,
     look: &Look,
     at: Pos2,
     gap: f32,
     crew: &[&Node],
+    most: usize,
     selected: Option<&str>,
     behind: Color32,
     id_salt: &str,
 ) -> Option<String> {
     let mut clicked = None;
-    for (index, node) in crew.iter().enumerate() {
+    let shown = crew_shown(crew, most, selected);
+    for (index, node) in shown.iter().enumerate() {
         let left = at.x + index as f32 * (CREW_BADGE + gap);
         let rect = Rect::from_min_size(pos2(left, at.y), vec2(CREW_BADGE, CREW_BADGE));
         let id = ui.scope_id().with((id_salt, "crew", &node.id));
@@ -186,6 +204,29 @@ pub fn crew_strip(
         if response.clicked() {
             clicked = Some(node.id.clone());
         }
+    }
+    let hidden = crew.len() - shown.len();
+    if hidden > 0 {
+        let left = at.x + shown.len() as f32 * (CREW_BADGE + gap);
+        let color = look.fg2;
+        let more = layout(
+            ui.painter(),
+            &format!("+{hidden}"),
+            SMALL,
+            color,
+            f32::INFINITY,
+            1,
+        );
+        let top = at.y + (CREW_BADGE - more.size().y) / 2.0;
+        let place = Rect::from_min_size(pos2(left, top).round(), more.size());
+        paint_text(ui.painter(), place.min, more);
+        let spoken = match hidden {
+            1 => "1 more helper".to_owned(),
+            _ => format!("{hidden} more helpers"),
+        };
+        let id = ui.scope_id().with((id_salt, "more"));
+        ui.interact(place, id, Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &spoken));
     }
     clicked
 }
