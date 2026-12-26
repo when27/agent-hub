@@ -1,7 +1,8 @@
 // Which programs of a killed hub's helpers still run on Windows. Windows ends the program that the hub started along with the
 // hub, often only a command shell, but not what that one started. Those still name it as their parent.
 import { spawnSync } from "node:child_process";
-import { unixMsOf, windowsProgram } from "./process-tree.js";
+import { windowsProgram } from "./process-tree.js";
+import { unixMsOf } from "./updater/process-start.js";
 
 // With its module named, PowerShell doesn't search every installed module for the command, which can take minutes.
 const LIST_PROCESSES = "CimCmdlets\\Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | Where-Object CreationDate | " +

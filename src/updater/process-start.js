@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { win32 } from "node:path";
-import { unixMsOf } from "../process-tree.js";
 
 function defaultRun(command, args) {
   const result = spawnSync(command, args, {
@@ -14,6 +13,12 @@ function defaultRun(command, args) {
   });
   return result.status === 0 ? result.stdout : "";
 }
+
+/**
+ * PowerShell that turns a date into milliseconds since 1970. Plain arithmetic: when Windows allows only signed programs (Smart App
+ * Control), PowerShell refuses types such as DateTimeOffset.
+ */
+export const unixMsOf = (date) => `((${date}.ToUniversalTime().Ticks - ${date}.ToUniversalTime().Ticks % 10000 - 621355968000000000) / 10000)`;
 
 function windowsStartTime(pid, run) {
   const base = process.env.SystemRoot || process.env.windir || "C:\\Windows";
