@@ -5,11 +5,14 @@ use crate::ast::{
     AstAnalysisResult, AstLimits, AstRelation, AstSymbol, RootBlock, build_ast_chunks,
     split_text_lines,
 };
+use regex::Regex;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 const DEFAULT_MAX_RELATIONS_PER_FILE: usize = 2000;
 const DEFAULT_MAX_CALLER_LENGTH: usize = 300;
+const DEFAULT_MAX_IMPORT_TARGET_LENGTH: usize = 300;
 const FALLBACK_MAX_SYMBOLS_PER_FILE: usize = 1000;
 const FALLBACK_MAX_NAME_LENGTH: usize = 200;
 
@@ -60,6 +63,7 @@ struct LimitValues {
     max_name_length: usize,
     max_relations_per_file: usize,
     max_caller_length: usize,
+    max_import_target_length: usize,
 }
 
 fn limit_values(limits: &AstLimits) -> LimitValues {
@@ -74,6 +78,10 @@ fn limit_values(limits: &AstLimits) -> LimitValues {
             DEFAULT_MAX_RELATIONS_PER_FILE,
         ),
         max_caller_length: positive_limit(limits.max_caller_length, DEFAULT_MAX_CALLER_LENGTH),
+        max_import_target_length: positive_limit(
+            limits.max_import_target_length,
+            DEFAULT_MAX_IMPORT_TARGET_LENGTH,
+        ),
     }
 }
 
@@ -154,7 +162,7 @@ pub fn extract_powershell(text: &str, limits: &AstLimits) -> PowerShellResult {
     let declarations = collect_declarations(&masked, &starts, last_line, &pairs, limits);
     let ordered = order_declarations(declarations, limits);
     let (symbols, root_blocks) = build_output(&ordered, limits);
-    let relations = extract_calls(&masked, &starts, &ordered, limits);
+    let relations = extract_calls(&source, &masked, &starts, &ordered, limits);
     PowerShellResult {
         symbols,
         root_blocks,
@@ -1186,7 +1194,85 @@ fn is_verb_noun(word: &str) -> bool {
         && right[1..].iter().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+/// What a command is given: "text", 'text', (Join-Path $PSScriptRoot 'text') or plain text.
+fn import_argument_pattern() -> &'static Regex {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    REGEX.get_or_init(|| {
+        Regex::new(concat!(
+            r#"(?i)^[ \t]+(?:-(?:Scope|Prefix|ErrorAction|WarningAction)[ \t]+[0-9A-Za-z_]+[ \t]+"#,
+            r#"|-(?:Name|Path|Force|Global|DisableNameChecking|PassThru|NoClobber|SkipEditionCheck|Verbose)[ \t]+)*"#,
+            r#"(?:"([^"]*)"|'([^']*)'"#,
+            r#"|\([ \t]*Join-Path[ \t]+(?:-Path[ \t]+)?(\$[A-Za-z0-9_:]+)[ \t]+(?:-ChildPath[ \t]+)?["']?([^"' \t)]+)["']?[ \t]*\)"#,
+            r#"|([^ \t"'(),;|&{}]+))"#
+        ))
+        .expect("import argument pattern must compile")
+    })
+}
+
+/// Whether a file or module is named: only the start of the path may be a variable, such as $PSScriptRoot,
+/// with up to two more pairs of brackets in it. A comment or an option is no name.
+fn import_target_pattern() -> &'static Regex {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    REGEX.get_or_init(|| {
+        Regex::new(concat!(
+            r"^(?:(?:\$[A-Za-z0-9_:]+|\$\{[^}]*\}|\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))[\\/])?",
+            r"[^$*?`#<-][^$*?`]*$"
+        ))
+        .expect("import target pattern must compile")
+    })
+}
+
+/// The file or module that a command at this place loads, or "" when the text does not say which.
+fn import_target_at(source: &[u16], offset: usize, max_length: usize) -> String {
+    let start = offset.min(source.len());
+    let rest = &source[start..source.len().min(start + 2 * max_length)];
+    let line = rest
+        .split(|&unit| unit == b'\r' as u16 || unit == b'\n' as u16)
+        .next()
+        .unwrap_or_default();
+    let line = units_to_string(line);
+    let Some(found) = import_argument_pattern().captures(&line) else {
+        return String::new();
+    };
+    let target = match (found.get(3), found.get(4)) {
+        (Some(folder), Some(rest)) => format!("{}/{}", folder.as_str(), rest.as_str()),
+        _ => [1, 2, 5]
+            .iter()
+            .find_map(|&group| found.get(group))
+            .map_or_else(String::new, |text| text.as_str().to_string()),
+    };
+    if import_target_pattern().is_match(&target) {
+        clean_name(&target, max_length)
+    } else {
+        String::new()
+    }
+}
+
+fn is_script_path(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    target.contains(['/', '\\'])
+        || [".ps1", ".psm1", ".psd1"]
+            .iter()
+            .any(|ending| lower.ends_with(ending))
+}
+
+/// The end of `module` in `using module NAME`, for the place after `using`.
+fn using_module_end(masked: &[u16], offset: usize) -> Option<usize> {
+    let is_blank = |unit: Option<u16>| unit == Some(b' ' as u16) || unit == Some(b'\t' as u16);
+    let mut start = offset;
+    while is_blank(unit_at(masked, start)) {
+        start += 1;
+    }
+    let end = start + "module".len();
+    let is_module = start > offset
+        && end - offset < 40
+        && is_blank(unit_at(masked, end))
+        && units_to_string(&masked[start..end]).eq_ignore_ascii_case("module");
+    is_module.then_some(end)
+}
+
 fn extract_calls(
+    source: &[u16],
     masked: &[u16],
     starts: &[usize],
     declarations: &[Declaration],
@@ -1220,7 +1306,26 @@ fn extract_calls(
             .iter()
             .any(|&(open, close)| open < offset && offset < close)
     };
+    let import_max = resolved.max_import_target_length;
     let mut relations: Vec<AstRelation> = Vec::new();
+    let add_relation =
+        |relations: &mut Vec<AstRelation>, kind: &str, target: String, offset: usize| {
+            if target.is_empty() || relations.len() >= max_relations {
+                return;
+            }
+            let caller = caller_at(declarations, offset)
+                .map(|declaration| clean_name(&declaration.qualified, caller_max))
+                .filter(|caller| !caller.is_empty());
+            let position = position_at(starts, offset);
+            relations.push(AstRelation {
+                kind: kind.to_string(),
+                target,
+                via: None,
+                caller,
+                line: position.line as u32,
+                column: position.column as u32,
+            });
+        };
     let mut expect_command = true;
     let mut cursor = 0usize;
     while cursor < length && relations.len() < max_relations {
@@ -1264,6 +1369,13 @@ fn extract_calls(
             expect_command = false;
             continue;
         }
+        if unit == b'.' as u16 && expect_command {
+            // `. ./other.ps1` runs another script in this one
+            let target = import_target_at(source, cursor + 1, import_max);
+            if is_script_path(&target) {
+                add_relation(&mut relations, "import", target, cursor);
+            }
+        }
         if is_word_start_unit(unit) {
             let start = cursor;
             cursor = word_end(masked, start);
@@ -1275,6 +1387,12 @@ fn extract_calls(
                     continue;
                 }
                 if is_keyword(&lower) {
+                    if lower == "using"
+                        && let Some(end) = using_module_end(masked, cursor)
+                    {
+                        let target = import_target_at(source, end, import_max);
+                        add_relation(&mut relations, "import", target, start);
+                    }
                     expect_command = false;
                     continue;
                 }
@@ -1287,6 +1405,8 @@ fn extract_calls(
                 }
                 let declared = declared_by_lower.get(&lower).cloned();
                 if lower == "import-module" && declared.is_none() {
+                    let target = import_target_at(source, cursor, import_max);
+                    add_relation(&mut relations, "import", target, start);
                     expect_command = false;
                     continue;
                 }
@@ -1300,27 +1420,7 @@ fn extract_calls(
                         }
                     }
                 };
-                let cleaned_target = if target.is_empty() {
-                    String::new()
-                } else {
-                    clean_name(&target, name_max)
-                };
-                if !cleaned_target.is_empty() {
-                    let caller = caller_at(declarations, start)
-                        .map(|declaration| clean_name(&declaration.qualified, caller_max))
-                        .filter(|caller| !caller.is_empty());
-                    if relations.len() < max_relations {
-                        let position = position_at(starts, start);
-                        relations.push(AstRelation {
-                            kind: "call".to_string(),
-                            target: cleaned_target,
-                            via: None,
-                            caller,
-                            line: position.line as u32,
-                            column: position.column as u32,
-                        });
-                    }
-                }
+                add_relation(&mut relations, "call", clean_name(&target, name_max), start);
                 expect_command = false;
                 continue;
             }
@@ -1434,6 +1534,80 @@ mod tests {
                         && chunk.start_line == 2
                         && chunk.end_line == 4
                 )
+        );
+    }
+
+    #[test]
+    fn options_before_a_module_are_skipped_and_comments_are_no_module() {
+        let text = [
+            "Import-Module -Force ./one.psm1",
+            "Import-Module -Scope Global -Name ./two.psm1 -Force",
+            "Import-Module -Prefix My './three.psm1'",
+            "Import-Module # note",
+            "using module # note",
+            ". #./no.ps1",
+            "Import-Module -Unknown ./no.psm1",
+            ". <# x #> ./no.ps1",
+            ". \"$(Split-Path $x)/a/$y)/no.ps1\"",
+            ". \"$(Split-Path (Get-Item (One)))/four.ps1\"",
+        ]
+        .join("\n");
+        let result = extract_powershell(&text, &default_limits());
+        let imports: Vec<(&str, u32)> = result
+            .relations
+            .iter()
+            .filter(|relation| relation.kind == "import")
+            .map(|relation| (relation.target.as_str(), relation.line))
+            .collect();
+        assert_eq!(
+            imports,
+            [
+                ("./one.psm1", 1),
+                ("./two.psm1", 2),
+                ("./three.psm1", 3),
+                ("$(Split-Path (Get-Item (One)))/four.ps1", 10)
+            ]
+        );
+    }
+
+    #[test]
+    fn dot_sourcing_and_modules_are_imports_when_the_text_names_the_file() {
+        let text = [
+            "using module ./Types.psm1",
+            "using namespace System.IO",
+            ". ./plain.ps1",
+            ". \"$PSScriptRoot\\lib\\quoted.ps1\" -Quiet",
+            ". (Join-Path $PSScriptRoot 'joined.ps1')",
+            "Import-Module -Name Pester; Import-Module $env:MODULE",
+            ". $file; . Get-Thing; . './*.ps1'",
+            "function Start-All { . ./inner.ps1 }",
+            "# . ./comment.ps1",
+        ]
+        .join("\n");
+        let result = extract_powershell(&text, &default_limits());
+        let imports: Vec<(&str, Option<&str>, u32, u32)> = result
+            .relations
+            .iter()
+            .filter(|relation| relation.kind == "import")
+            .map(|relation| {
+                (
+                    relation.target.as_str(),
+                    relation.caller.as_deref(),
+                    relation.line,
+                    relation.column,
+                )
+            })
+            .collect();
+        assert_eq!(
+            imports,
+            [
+                ("./Types.psm1", None, 1, 1),
+                ("./plain.ps1", None, 3, 1),
+                ("$PSScriptRoot\\lib\\quoted.ps1", None, 4, 1),
+                ("$PSScriptRoot/joined.ps1", None, 5, 1),
+                ("Pester", None, 6, 1),
+                ("./inner.ps1", Some("Start-All"), 8, 22),
+            ]
         );
     }
 
@@ -1684,8 +1858,12 @@ mod tests {
         ]
         .join("\n");
         let result = extract_powershell(&text, &default_limits());
-        let calls = &result.relations;
-        assert!(calls.iter().all(|relation| relation.kind == "call"));
+        let (calls, imports): (Vec<_>, Vec<_>) = result
+            .relations
+            .iter()
+            .partition(|relation| relation.kind == "call");
+        assert_eq!(imports.len(), 1);
+        assert_eq!((imports[0].kind.as_str(), imports[0].line), ("import", 16));
         assert!(calls.iter().all(|relation| relation.via.is_none()));
         assert!(calls.iter().all(|relation| {
             !relation

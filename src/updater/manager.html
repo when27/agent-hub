@@ -411,8 +411,8 @@
       <label for="autolaunch"><input id="autolaunch" type="checkbox" /> Open this manager when an agent app starts</label>
       <label for="autoupdate"><input id="autoupdate" type="checkbox" /> Update the agent apps when Harness Hub opens</label>
       <p id="app-row" hidden>
-        <button id="app-toggle" type="button">Add to Start menu</button>
-        <span class="note">Harness Hub as its own app. Pin it from its taskbar icon.</span>
+        <button id="app-toggle" type="button">Add Harness Hub app</button>
+        <span class="note" id="app-note">Harness Hub as its own app.</span>
       </p>
       <div id="notice">
         Updates preserve local changes. Restart clients listed in the results. This private session expires
@@ -638,6 +638,14 @@
     function modeName(mode) {
       return { auto: "Auto", js: "JavaScript", rust: "Rust" }[mode] || "Auto";
     }
+    function appPlace(platform) {
+      return platform === "darwin" ? "Applications folder" : platform === "linux" ? "app menu" : "Start menu";
+    }
+    function appStep(platform) {
+      if (platform === "darwin") return "Changing the Applications folder app";
+      if (platform === "linux") return "Changing the app menu entry";
+      return "Changing the Start menu entry";
+    }
     function renderRuntimeMode() {
       const info = status && status.runtimeMode;
       if (!info) return;
@@ -698,7 +706,11 @@
       $("#autolaunch").checked = fresh.autoLaunch;
       $("#autoupdate").checked = fresh.autoUpdate;
       $("#app-row").hidden = !fresh.app.supported;
-      $("#app-toggle").textContent = fresh.app.installed ? "Remove from Start menu" : "Add to Start menu";
+      const appPlaceName = appPlace(fresh.platform);
+      $("#app-toggle").textContent = fresh.app.installed ? "Remove from " + appPlaceName : "Add to " + appPlaceName;
+      $("#app-note").textContent = "Add Harness Hub as its own app, so you can open it from the " + appPlaceName +
+        ". It has a button for this manager." +
+        (fresh.platform === "win32" ? " To pin it: right-click its taskbar icon and choose Pin to taskbar." : "");
       if (fresh.clients) buildClientList();
       renderRuntimeMode();
       const terminalDir = $("#terminal-dir");
@@ -787,7 +799,7 @@
         notifications: "Saving notification preference",
         autolaunch: "Saving automatic opening",
         autoupdate: "Saving automatic updates",
-        app: "Changing the Start menu entry",
+        app: appStep(status && status.platform),
       };
       startProgress(labels[action] || "Working");
       let completed = null;

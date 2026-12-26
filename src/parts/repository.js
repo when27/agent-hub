@@ -8,14 +8,14 @@ import fs from "node:fs";
 import os from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { isPrivateDirName, isSecretFileName, isSourceCodeName } from "../gemini-files.js";
-import { blobHash, cleanRelPath, ensureParents, foldName, inspectDisk, isGitPath, readBytes, realFolder } from "../safe-files.js";
-import { gitOptions, locateRepository } from "../safe-git.js";
+import { blobHash, cleanRelPath, ensureParents, foldName, inspectDisk, isGitModules, isGitPath, readBytes, realFolder } from "../safe-files.js";
+import { gitOptions, locateRepository, openRepository } from "../safe-git.js";
 
 const MB = 1024 * 1024;
 /** Not frozen: a test can lower a limit for a moment. */
 export const PART_LIMITS = {
   files: 50_000, fileBytes: 256 * MB, totalBytes: 2048 * MB, untrackedBytes: 200 * MB, excludeBytes: MB,
-  diffBytes: 16 * MB,
+  diffBytes: 16 * MB, innerDepth: 4, innerCount: 64,
 };
 const GIT_TIMEOUT_MS = 120_000;
 const OLDEST_GIT = [2, 38]; // the first one with `git merge-tree --write-tree`
@@ -71,6 +71,15 @@ function gitError(message) {
 }
 
 const fieldsOf = (stdout) => stdout.toString("utf8").split("\0").filter(Boolean);
+
+/** Tracked files of `git ls-files -v --stage`: [{ tag, mode, stage, path }]. */
+function parseTracked(stdout) {
+  return fieldsOf(stdout).map((line) => {
+    const [, tag, mode, stage, path] = /^(\S) (\d+) [0-9a-f]+ (\d)\t([^]*)$/.exec(line) ?? [];
+    if (!path) throw gitError("The list of files could not be read.");
+    return { tag, mode, stage, path };
+  });
+}
 
 let checkedGit;
 /** Refuses a git that cannot merge without a working folder. Asked once per process. */
@@ -154,11 +163,8 @@ export async function headOf(root) {
 export async function describeProject(folder) {
   const { workTree, commonDir } = await locateRepository(fs.realpathSync.native(folder));
   const root = fs.realpathSync.native(workTree);
-  const [head, sparse, fileMode, userRules] = await Promise.all([
-    headOf(root), projectSwitch(root, "core.sparseCheckout"), projectSwitch(root, "core.fileMode"), readUserRules(),
-  ]);
+  const [head, fileMode, userRules] = await Promise.all([headOf(root), projectSwitch(root, "core.fileMode"), readUserRules()]);
   if (!head.commit) throw new PartsError("no_commit", "This project has no commit yet. Make the first one, then start again.");
-  if (sparse === "true") throw new PartsError("sparse", "This project is a sparse checkout, which is not supported.");
   return {
     root, head, hasFileModes: !IS_WINDOWS && fileMode !== "false",
     // Later rules win, as they do for git: the project's own exclude file comes after the user's.
@@ -180,24 +186,73 @@ function refuseNestedRepositories(names) {
   throw new PartsError("nested", `There is another git repository inside: ${someOf(nested)}. That is not supported.`, { files: nested });
 }
 
-/** The files git knows in the project and the new ones it does not ignore, as [{ path, mode, isUntracked }]. */
+const withPrefix = (prefix, path) => (prefix ? `${prefix}/${path}` : path);
+
+/** Adds a repository inside the project (a checked-out submodule or a nested repository) as ordinary files. */
+async function includeInner(root, path, depth, state, isAllUntracked = false) {
+  const full = join(root, ...path.split("/"));
+  const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+  const gitEntry = stat?.isDirectory() ? fs.lstatSync(join(full, ".git"), { throwIfNoEntry: false }) : undefined;
+  if (!stat?.isDirectory() || !gitEntry) {
+    state.missing.push(path);
+    return;
+  }
+  if (depth >= PART_LIMITS.innerDepth) {
+    throw new PartsError("too_large", `Inner git repositories are nested more than ${PART_LIMITS.innerDepth} levels deep at ${path}.`);
+  }
+  state.count += 1;
+  if (state.count > PART_LIMITS.innerCount) {
+    throw new PartsError("too_large", `The project has more than ${PART_LIMITS.innerCount} git repositories inside it.`);
+  }
+  let repo;
+  try {
+    state.userRules ??= await readUserRules();
+    repo = await openRepository(fs.realpathSync.native(full), { ignoreRules: state.userRules });
+    const lists = await repo.listFiles();
+    state.heads[path] = lists.head.branch || lists.head.commit;
+    await addFiles(root, path, lists, depth + 1, state, isAllUntracked);
+  } catch (error) {
+    if (error instanceof PartsError) throw error;
+    throw new PartsError("inner", `The inner repository ${path} could not be read: ${error?.message ?? error}`);
+  } finally {
+    repo?.close();
+  }
+}
+
+/** Adds what git listed in one repository: the project with an empty `prefix`, or one inside it. */
+async function addFiles(root, prefix, { tracked, untracked, ignored }, depth, state, isAllUntracked = false) {
+  const isInner = prefix !== "";
+  const isInnerGit = (name) => isInner && isGitPath(name.split("/"));
+  for (const entry of parseTracked(tracked)) {
+    const path = withPrefix(prefix, entry.path);
+    if (entry.stage !== "0") {
+      throw new PartsError("unmerged", `${isInner ? `The inner repository ${prefix}` : "The project"} has an unfinished merge (${path}). Finish it first.`);
+    }
+    if (entry.tag.toUpperCase() === "S") state.skipped.push(path);
+    else if (isInnerGit(entry.path)) continue;
+    else if (entry.mode === "160000") await includeInner(root, path, depth, state, isAllUntracked);
+    else state.files.push({ path, mode: entry.mode, isUntracked: isAllUntracked });
+  }
+  for (const name of fieldsOf(untracked)) {
+    if (name.endsWith("/")) await includeInner(root, withPrefix(prefix, name.slice(0, -1)), depth, state, true);
+    else if (!isInnerGit(name)) state.files.push({ path: withPrefix(prefix, name), mode: PLAIN, isUntracked: true });
+  }
+  for (const name of fieldsOf(ignored)) if (!isInnerGit(name)) state.ignored.push(withPrefix(prefix, name));
+}
+
+/**
+ * The files git knows in the project and the new ones it does not ignore, as [{ path, mode, isUntracked }].
+ * Inner repositories take part as ordinary files, except for files git keeps out of the working tree (skip-worktree).
+ */
 async function listProject(root) {
   const [tracked, untracked, ignored] = await Promise.all([
     runGit(["-C", root, "ls-files", "-z", "-v", "--stage"]),
     runGit(["-C", root, "ls-files", "-z", "--others", "--exclude-standard"]),
     runGit(["-C", root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]),
   ]);
-  const files = fieldsOf(tracked.stdout).map((line) => {
-    const [, tag, mode, stage, path] = /^(\S) (\d+) [0-9a-f]+ (\d)\t([^]*)$/.exec(line) ?? [];
-    if (!path) throw gitError("The list of files could not be read.");
-    if (stage !== "0") throw new PartsError("unmerged", `The project has an unfinished merge (${path}). Finish it first.`);
-    if (tag.toUpperCase() === "S") throw new PartsError("sparse", `Git is told to skip ${path} (skip-worktree), which is not supported.`);
-    if (mode === "160000") throw new PartsError("submodule", `${path} is a submodule, which is not supported.`);
-    return { path, mode, isUntracked: false };
-  });
-  const added = fieldsOf(untracked.stdout);
-  refuseNestedRepositories(added);
-  return { files: [...files, ...added.map((path) => ({ path, mode: PLAIN, isUntracked: true }))], ignored: fieldsOf(ignored.stdout) };
+  const state = { files: [], ignored: [], skipped: [], missing: [], heads: {}, count: 0 };
+  await addFiles(root, "", { tracked: tracked.stdout, untracked: untracked.stdout, ignored: ignored.stdout }, 0, state);
+  return state;
 }
 
 /**
@@ -205,7 +260,7 @@ async function listProject(root) {
  * along: those that suggest keys, and those that git ignores.
  */
 export async function saveProject(repo, { root, parent, hasFileModes, ref, message }) {
-  const { files, ignored } = await listProject(root);
+  const { files, ignored, skipped, missing, count, heads } = await listProject(root);
   const secret = files.filter((file) => suggestsKeys(file.path, file)).map((file) => file.path);
   const kept = files.filter((file) => !suggestsKeys(file.path, file));
   const untrackedBytes = kept.filter((file) => file.isUntracked)
@@ -215,7 +270,13 @@ export async function saveProject(repo, { root, parent, hasFileModes, ref, messa
     throw new PartsError("too_large", `More than ${limit} of new files are neither tracked nor ignored by git. Commit or ignore them first.`);
   }
   const saved = await saveFiles(repo, { folder: root, files: kept, parent, ref, message, hasFileModes });
-  return { ...saved, leftOut: { secret, ignored } };
+  return { ...saved, leftOut: { secret, ignored, sparse: skipped, missing, inner: count }, innerHeads: heads };
+}
+
+/** What must not have changed since the start: the heads of the inner repositories, and the files git keeps out of the folder. */
+export async function layoutOf(root) {
+  const { heads, skipped } = await listProject(root);
+  return { innerHeads: heads, sparse: skipped };
 }
 
 // ---- Copies -------------------------------------------------------------------------------------------------------
@@ -344,6 +405,13 @@ async function saveFiles(repo, { folder, files, before, parent, parents = parent
       } catch (error) {
         if (!isTolerant || !(error instanceof PartsError)) throw error;
         unsupported.push(file.path);
+        continue;
+      }
+      const old = before?.get(file.path);
+      if (before && isGitModules(file.path.split("/")) && (entry?.hash !== old?.hash || entry?.mode !== old?.mode)) {
+        if (!isTolerant) throw new PartsError("gitmodules", `${file.path} would be changed, which is not supported.`, { files: [file.path] });
+        unsupported.push(file.path);
+        if (old) tree.set(file.path, old);
         continue;
       }
       if (!entry) continue; // deleted

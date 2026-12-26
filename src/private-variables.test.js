@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveConnection } from "./connections/store.js";
-import { privateVariables } from "./private-variables.js";
+import { hiddenVariables, hideFromHelpersError, privateVariables } from "./private-variables.js";
 import { saveTrigger } from "./triggers/store.js";
 
 function stateFolder(t) {
@@ -28,6 +28,34 @@ test("a broken settings file still gives its names, and an agent keeps its own v
   const stateDir = stateFolder(t);
   mkdirSync(join(stateDir, "local"));
   writeFileSync(join(stateDir, "local", "connections.json"),
-    `{ "version": 1, "connections": { "a": { "urlEnv" : "HOOK_URL" }, "b": { "env": "OPENAI_API_KEY" }, "c": { "env": "agent_hub_state_dir" }, `);
-  assert.deepEqual(privateVariables(stateDir), ["HOOK_URL"]);
+    `{ "version": 1, "connections": { "a": { "urlEnv" : "HOOK_URL" }, "b": { "env": "OPENAI_API_KEY" }, "c": { "env": "agent_hub_state_dir" }, "d": { "env": "GOOGLE_API_KEY" },
+      "e": { "urlEnv": "GOOGLE_CHAT_URL" }, "f": { "secretEnv": "OPENAI_SECRET" }, "g": { "urlEnv": "CODEX_NOTIFY_URL" },
+      "h": { "urlEnv": "agent_hub_config" }, "i": { "secretEnv": "PATH" }, `);
+  assert.deepEqual(privateVariables(stateDir), ["CODEX_NOTIFY_URL", "GOOGLE_CHAT_URL", "HOOK_URL", "OPENAI_SECRET"]);
+  rmSync(join(stateDir, "local", "connections.json"));
+  mkdirSync(join(stateDir, "local", "connections.json"));
+  assert.throws(() => privateVariables(stateDir), /local\/connections\.json of the hub could not be read \(E[A-Z]+\)/, "a file that can't be read is not an empty one");
+});
+
+test("the user can hide more variables by name, start, end or a part in the middle", () => {
+  const env = { AWS_KEY: "1", aws_region: "2", MY_AWS_KEY: "3", DB_PASSWORD: "4", PASSWORD_FILE: "5", NPM_TOKEN: "6", MY_TOKENS: "7", PATH: "8" };
+  const hidden = (...hideFromHelpers) => {
+    assert.equal(hideFromHelpersError({ hideFromHelpers }), undefined);
+    return hiddenVariables({ hideFromHelpers }, env);
+  };
+  assert.deepEqual(hidden("aws_*"), ["AWS_KEY", "aws_region"]);
+  assert.deepEqual(hidden("*_password", "NPM_TOKEN"), ["DB_PASSWORD", "NPM_TOKEN"]);
+  assert.deepEqual(hidden("*TOKEN*"), ["NPM_TOKEN", "MY_TOKENS"]);
+  assert.deepEqual(hidden("NPM"), []);
+  assert.deepEqual(hidden(), []);
+  assert.deepEqual(hiddenVariables({}, env), []);
+});
+
+test("a setting that is no list of names, or would hide what every program needs, is refused", () => {
+  assert.equal(hideFromHelpersError({}), undefined);
+  for (const value of ["AWS_*", null, {}, 1]) assert.match(hideFromHelpersError({ hideFromHelpers: value }), /must be a list/);
+  for (const value of ["", "*", "**", "A*B", "A B", "A=1", "1A", 5, null]) assert.match(hideFromHelpersError({ hideFromHelpers: ["OK", value] }), /is not the name of a variable/, String(value));
+  for (const [value, name] of [["path", "PATH"], ["*HOME", "HOME"], ["*_*", "AGENT_HUB_CALLER"], ["AGENT_*", "AGENT_HUB_CALLER"], ["agent_hub_config", "AGENT_HUB_CONFIG"], ["SYSTEM*", "SYSTEMROOT"]]) {
+    assert.match(hideFromHelpersError({ hideFromHelpers: [value] }), new RegExp(`would hide ${name} `), value);
+  }
 });

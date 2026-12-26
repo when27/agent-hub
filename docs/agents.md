@@ -213,13 +213,17 @@ node bin/hub.js presets validate my-presets.json
 node bin/hub.js presets import my-presets.json --dry-run
 node bin/hub.js presets preview medium
 node bin/hub.js stats --computer --since 7d
+node bin/hub.js parts
+node bin/hub.js parts run 1226-a1b2c3
+node bin/hub.js parts land 1226-a1b2c3
+node bin/hub.js parts end 1226-a1b2c3
 node bin/hub.js serve --cwd C:/path/to/project
 node bin/hub.js inspect notes.docx
 ```
 
 `work`, `connections` and `triggers` are described in [Work from other programs](automation.md). `workspaces` and
 `remotes` are in [Several projects and other computers](projects-and-remotes.md), `history` in
-[History, replay and undo](history.md), and `plugins` in [Plugins](plugins.md). Call a command without any options
+[History, replay and undo](history.md), `parts` in [Runs of parts](pipeline.md#runs-of-parts), and `plugins` in [Plugins](plugins.md). Call a command without any options
 and it prints what it accepts. Apart from `inspect`, helpers can't use these commands.
 
 For either command, add `--skills testing,code-review` if those folders exist. Direct Gemini calls and Gemini-only
@@ -289,13 +293,17 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 | --- | --- | --- |
 | Claude | `--permission-mode acceptEdits` | `--permission-mode plan --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,Bash --strict-mcp-config` |
 | Antigravity | `--mode accept-edits --settings agy/edit.settings.json` | `--mode plan --settings agy/read-only.settings.json` |
-| Codex | `--approve-for-me` (app-server: workspace-write sandbox) | `--sandbox read-only` (app-server: read-only sandbox, approvals `never`) |
-| DeepSeek | `--permission-mode workspace-write` | `--permission-mode read-only` (always one-shot, see below) |
+| Codex | `--approve-for-me` (app-server: workspace-write sandbox) | `--sandbox read-only` (app-server: read-only sandbox, approvals `never`), without your own MCP servers, plugins and apps |
+| DeepSeek, Qwen, GLM | `--permission-mode workspace-write` | `--permission-mode read-only` with a fixed list of reading tools (always one-shot, see below) |
 
 - Antigravity's plan mode alone does not stop writes (tested). The deny rules in
   [agy/read-only.settings.json](../agy/read-only.settings.json) do. Writes, edits and shell commands fail with
   "Matches user-configured deny rule". See [Antigravity permissions](#antigravity-permissions) for what each mode
   can read and run.
+- MCP servers that you added yourself stay out of read-only calls, because nobody can know whether their tools write.
+  Codex, Claude, Antigravity and DeepSeek Harness helpers get only the hub's own. When Codex can't say which servers
+  it has, or one that is switched on has a dot or an equals sign in its name, the call is refused and the message says what
+  to do.
 - Claude loses its edit and shell tools. In read-only mode it loads only the skills-only MCP registration.
 - Codex can still run commands that only read, which makes it the helper to ask for test runs.
 - DeepSeek's persistent worker (ACP) has no permission modes. Read-only DeepSeek calls therefore always run the
@@ -308,9 +316,7 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
   and it never clears it by failing either.
 - The prompt also gets `readOnlyNote`, which asks for a direct answer instead of a plan waiting for approval.
 
-`npm run smoke` checks for file writes in read-only mode. Third-party MCP servers configured inside Codex, DeepSeek
-Harness or Antigravity may still write files. See [Antigravity permissions](#antigravity-permissions) for how Turbo
-applies to those tools.
+`npm run smoke` checks for file writes in read-only mode.
 
 ## Approval gates
 
@@ -620,12 +626,21 @@ Pins, colours and closed cards last until you close the window.
 
 ### The terminal
 
-The native window has a **Terminal** page with your own shell: PowerShell on Windows, your login shell elsewhere. It starts
-in your home folder. To start somewhere else, type another folder under **Folder** and choose **New terminal**.
+The native window has a **Terminal** page with tabs, each running your own shell: PowerShell on Windows, your login shell
+elsewhere. It starts in your home folder. To start somewhere else, type another folder under **Folder** and choose **New
+terminal**. There can be up to eight tabs, and each keeps its own shell, screen and scrollback. A tab is named after the
+shell and a number, or by a title that a program sets. Close one with its **x** or a middle click; a running shell asks
+first, while an ended one closes at once.
 
 Ctrl+C copies a selection, and otherwise stops the running command. Ctrl+Shift+C and Ctrl+Shift+V copy and paste, and a
-paste of several lines asks first. Programs keep running while you look at another page, and end when the window
-closes. **Update** and **Restart** ask first while the terminal is open.
+paste of several lines asks first. Ctrl+Tab and Ctrl+Shift+Tab move between tabs, Ctrl+Shift+T opens one, and
+Ctrl+Shift+W closes the current one. Programs keep running while you look at another page or tab, and a background tab
+shows a dot when it has new output. Programs end when the window closes. **Update** and **Restart** ask first while a
+terminal is open.
+
+**Scrollback** chooses 1,000, 5,000 or 20,000 lines for new terminals; it lasts until the window closes. Programs get
+mouse events in the usual X10, UTF-8, SGR and urxvt notations, including motion while a button is held or all motion.
+Hold Shift to select text instead.
 
 The shell belongs to the window alone. Agents, the browser page and other programs can't reach or read anything in it.
 
@@ -723,7 +738,7 @@ rules still apply. The hub supplies the settings through files it expands from [
 | Credential stores | agy's file tools are denied these: `.ssh`, `.aws`, `.azure`, `.config`, `.docker`, `.kube`, `.gnupg`, `.git-credentials`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.terraform.d`, Cargo, Maven and Gradle credentials, `.claude.json`, `.claude/.credentials.json`, `.codex/auth.json`, `.dsh/.credentials.yaml`, `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, all of `AppData/Roaming` and `AppData/LocalLow`, the Google, Microsoft, Brave, Mozilla and Store-app folders under `AppData/Local`, and the hub's `local/` (Gemini key). A deny beats the allow rules. **Shell commands are not covered** (see below). | Same, and there is no shell |
 | Edit files | Workspace edits auto-approved | Denied by explicit write and edit deny rules |
 | Shell commands | Run without approval (Turbo, no terminal sandbox) | Denied by explicit command deny rules |
-| MCP tools | Run without approval. The hub supplies `get_skills` and the [workspace lookup tools](project-search.md) its `helperTools` setting lists (assigned workspace for lookup). | The hub lookup tools are allowed. Other MCP tools are not covered by the read-only deny rules. |
+| MCP tools | Run without approval. The hub supplies `get_skills` and the [workspace lookup tools](project-search.md) its `helperTools` setting lists (assigned workspace for lookup). | The hub lookup tools are allowed. Your other MCP servers are denied, also those of plugins and of the project. |
 
 Notes from testing: `command(...)` allow rules match only the exact command line (`command(node)` does not allow
 `node --version`), so edit mode does not try to list allowed commands. Without a terminal sandbox, shell commands

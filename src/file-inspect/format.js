@@ -13,11 +13,6 @@ export function safeMatch(check) {
   }
 }
 
-/** Text in UTF-16BE without its byte order mark. Half a character at the end is left out. */
-export function utf16beText(bytes) {
-  return Buffer.from(bytes.subarray(0, bytes.length - (bytes.length % 2))).swap16().toString("utf16le");
-}
-
 export function formatSize(sizeBytes) {
   if (!Number.isFinite(sizeBytes) || sizeBytes < 0) return "unknown size";
   if (sizeBytes < 1024) return `${sizeBytes} B`;
@@ -36,17 +31,37 @@ export function pageOf(heading, items, { offset, limit }, describe) {
   return { heading, total: items.length, rows: items.slice(offset, offset + limit).map(describe) };
 }
 
-/** Archive names compared the way games do: either slash, any case, no leading slash. */
-export function entryKey(name) {
-  return String(name).replaceAll("\\", "/").replace(/^(?:\.?\/)+/, "").toLowerCase();
+const UNSAFE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g;
+
+/** Text shown on one line: control and direction characters are replaced. */
+export function cleanText(value, replacement = " ") {
+  return String(value).replace(UNSAFE_CHARACTERS, replacement);
 }
 
-/** The archive entry with this name, or a FormatError. `nameOf(entry)` gives its full name. */
+/** An archive entry name shown on one line, with control and direction characters marked. */
+export function cleanName(name) {
+  return String(name).replace(UNSAFE_CHARACTERS, (match) => "?".repeat(match.length));
+}
+
+function entryPath(name) {
+  return String(name).replaceAll("\\", "/").replace(/^(?:\.?\/)+/, "");
+}
+
+/** Archive names compared the way games do: either slash, any case, no leading slash. */
+export function entryKey(name) {
+  return entryPath(name).toLowerCase();
+}
+
+/** The archive entry with this name, as it is or as the list shows it, or a FormatError. `nameOf(entry)` gives its full name. */
 export function findEntry(entries, entryName, nameOf) {
-  const wanted = entryKey(entryName);
-  const found = entries.find((entry) => entryKey(nameOf(entry)) === wanted);
-  if (!found) throw new FormatError("There is no such file in this archive. List the archive to see the names.");
-  return found;
+  const wanted = entryPath(entryName);
+  // The closest kind of match wins, so that a name copied from the list never opens another entry of nearly the same name.
+  for (const form of [entryPath, (name) => cleanName(entryPath(name)), entryKey, (name) => cleanName(entryKey(name))]) {
+    const key = form(wanted);
+    const found = entries.find((entry) => form(nameOf(entry)) === key);
+    if (found) return found;
+  }
+  throw new FormatError("There is no such file in this archive. List the archive to see the names.");
 }
 
 /** zlib (`raw: false`) or plain deflate data, unpacked up to `maxBytes`. */

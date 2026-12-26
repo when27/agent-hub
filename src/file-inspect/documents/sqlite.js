@@ -1,6 +1,7 @@
 // SQLite databases: database header, sqlite_schema records and table row counts. Row content is never read.
 import { FormatError } from "../reader.js";
-import { pageOf, safeMatch, utf16beText } from "../format.js";
+import { pageOf, safeMatch } from "../format.js";
+import { utf16beText, utf16leText } from "../../utf16.js";
 
 export const MAX_ENTRIES = 200000;
 export const MAX_PAGES_PER_TABLE = 2000;
@@ -51,7 +52,7 @@ function parseHeader(reader) {
 }
 
 function decodeText(bytes, encoding) {
-  if (encoding === 2) return bytes.toString("utf16le");
+  if (encoding === 2) return utf16leText(bytes);
   if (encoding === 3) return utf16beText(bytes);
   return bytes.toString("utf8");
 }

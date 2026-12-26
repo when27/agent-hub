@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, win32 } from "node:path";
+import { delimiter, dirname, join, posix, relative, resolve, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
 import { findNpm, isTestRun, realHome, realPath } from "./platform.js";
 import { isNewerVersion } from "../claude-app.js";
@@ -8,17 +8,21 @@ import {
   clearCommandCache, commandExists as hubCommandExists, findExecutableOnPath, hubPath,
 } from "../config.js";
 import { findCommand } from "../executable-lookup.js";
-import { pathKey } from "../hub-path.js";
+import { envValue, pathKey } from "../hub-path.js";
+import { utf16leText } from "../utf16.js";
 import { discoverManifests, HARNESS_ID, resolveBase } from "./harnesses/manifests.js";
 
 const RUN_TIMEOUT_MS = 20 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
 const QUICK_RUN_MS = 60 * 1000;
+const MAX_SHIM_CHARS = 64 * 1024;
+const CMD_SCRIPT = /"%(?:~dp0|dp0%)\\([^"%\r\n]+\.[cm]?js)"/i;
 // winget's documented codes. Windows hands them to Node.js as unsigned numbers; runWinget makes them signed again.
 const WINGET_NO_UPGRADE = -1978335189;
 const WINGET_NOT_FOUND = -1978335212;
 const WINGET_ALREADY_INSTALLED = new Set([WINGET_NO_UPGRADE, -1978335135]);
 const OTHER_MANAGERS = /[\\/](?:Cellar|Caskroom|pnpm|\.bun|\.volta)[\\/]/;
+const PACKAGE_FOLDER = /[\\/]node_modules[\\/]/;
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/;
 const NODE_SCRIPT = /^#!.*\bnode\b/;
 const WINGET_ARGS = [
@@ -64,6 +68,18 @@ function packageStart(file) {
   return NODE_SCRIPT.test(fs.readFileSync(file, "latin1").slice(0, 200)) ? [process.execPath, file] : [file];
 }
 
+/** The package.json of an installed package, or null when it is not there, not a plain release or a link to somebody's checkout. */
+function readPackageInfo(folder, wanted) {
+  try {
+    if (fs.existsSync(join(folder, ".git"))) return null;
+    const { name, version, bin, scripts } = JSON.parse(fs.readFileSync(join(folder, "package.json"), "utf8"));
+    const isLinked = fs.lstatSync(folder).isSymbolicLink() && !PACKAGE_FOLDER.test(realPath(folder) ?? "");
+    return name === wanted && PLAIN_VERSION.test(version) && !isLinked ? { folder, version, bin, scripts } : null;
+  } catch {
+    return null; // not a package install, or a preview version that the user chose
+  }
+}
+
 /** The npm package installed with `npm install -g` that `program` belongs to, or null. */
 function readNpmPackage(name, program, platform) {
   if (!name || !program) return null;
@@ -75,13 +91,260 @@ function readNpmPackage(name, program, platform) {
     prefix = program.slice(0, at);
     modules = join(prefix, "lib", "node_modules");
   }
-  const folder = join(modules, name);
+  const info = readPackageInfo(join(modules, name), name);
+  return info && { manager: "npm", name, prefix, modules, ...info };
+}
+
+function normalizedPath(value, platform) {
+  const text = String(value).replaceAll("\\", "/").replace(/\/+$/, "");
+  return platform === "win32" ? text.toLowerCase() : text;
+}
+
+function isAbsolutePath(value) {
+  return win32.isAbsolute(value) || posix.isAbsolute(value);
+}
+
+function absoluteEnvPath(env, name) {
+  const value = envValue(env, name);
+  return typeof value === "string" && value.trim() && isAbsolutePath(value.trim()) ? value.trim() : undefined;
+}
+
+function uniquePaths(paths, platform) {
+  const seen = new Set();
+  return paths.filter((path) => {
+    const key = normalizedPath(path, platform);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function readDirNames(dir) {
   try {
-    const { version, bin, scripts } = JSON.parse(fs.readFileSync(join(folder, "package.json"), "utf8"));
-    return PLAIN_VERSION.test(version) ? { name, prefix, modules, folder, version, bin, scripts } : null;
+    return fs.readdirSync(dir).sort();
   } catch {
-    return null; // not an npm install, or a preview version that the user chose
+    return [];
   }
+}
+
+function isFile(path) {
+  try {
+    return fs.statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isInsidePath(file, folder, platform) {
+  if (typeof file !== "string" || !file) return false;
+  const target = comparablePath(file, platform);
+  const base = comparablePath(folder, platform);
+  return target === base || target.startsWith(base + "/");
+}
+
+function comparablePath(value, platform) {
+  return normalizedPath(realPath(value) ?? value, platform);
+}
+
+/** Whether `program` is this command in a manager's folder for commands, or what a link there leads to. */
+function isCommandIn(dir, program, command, platform, suffixes) {
+  const target = comparablePath(program, platform);
+  const place = comparablePath(dir, platform);
+  return ["", ...suffixes].some((suffix) => {
+    if (target === `${place}/${platform === "win32" ? command.toLowerCase() : command}${suffix}`) return true;
+    const resolved = realPath(join(dir, command + suffix));
+    return Boolean(resolved) && comparablePath(resolved, platform) === target;
+  });
+}
+
+function localAppDataPath(env, home) {
+  return absoluteEnvPath(env, "LOCALAPPDATA") ?? join(home, "AppData", "Local");
+}
+
+/** The folders where a manager may be: the one that its variable names, and its usual ones. */
+function managerHomes({ env, platform }, variable, ...usual) {
+  return uniquePaths([absoluteEnvPath(env, variable), ...usual].filter(Boolean), platform);
+}
+
+function pnpmHomes(context) {
+  const { home, env, platform } = context;
+  if (platform === "darwin") return managerHomes(context, "PNPM_HOME", join(home, "Library", "pnpm"));
+  const data = platform === "win32" ? localAppDataPath(env, home) : absoluteEnvPath(env, "XDG_DATA_HOME") ?? join(home, ".local", "share");
+  return managerHomes(context, "PNPM_HOME", join(data, "pnpm"));
+}
+
+function voltaHomes(context) {
+  const { home, env, platform } = context;
+  return managerHomes(context, "VOLTA_HOME", join(home, ".volta"), platform === "win32" && join(localAppDataPath(env, home), "Volta"));
+}
+
+function pnpmPackageFolders(root, name) {
+  const globalDir = join(root, "global");
+  const layouts = readDirNames(globalDir);
+  return [
+    ...layouts.filter((entry) => /^v\d+$/.test(entry)).flatMap((entry) => readDirNames(join(globalDir, entry)).map((hash) => join(entry, hash))),
+    ...layouts.filter((entry) => /^\d+$/.test(entry)),
+  ].map((folder) => join(globalDir, folder, "node_modules", ...name.split("/")));
+}
+
+function bunPackageFolders(root, name, { env, platform }) {
+  const globals = [join(root, "install", "global"), absoluteEnvPath(env, "BUN_INSTALL_GLOBAL_DIR")].filter(Boolean);
+  return uniquePaths(globals.map((folder) => join(folder, "node_modules", ...name.split("/"))), platform);
+}
+
+function voltaPackageFolders(root, name, { platform }) {
+  const parts = name.split("/");
+  const packageRoot = join(root, "tools", "image", "packages", ...parts);
+  const unix = join(packageRoot, "lib", "node_modules", ...parts);
+  const windows = join(packageRoot, "node_modules", ...parts);
+  return uniquePaths(
+    platform === "win32" ? [windows, unix, packageRoot] : [unix, windows, packageRoot],
+    platform,
+  );
+}
+
+function binPathFor(bin, command, name) {
+  if (typeof bin === "string") return command === name.replace(/^@[^/]+\//, "") ? bin : undefined;
+  const value = bin && typeof bin === "object" ? bin[command] : undefined;
+  return typeof value === "string" ? value : undefined;
+}
+
+/** Whether Volta's command belongs to this package. Volta keeps one file per command that names its package. */
+function voltaShimProvides(root, client) {
+  try {
+    return JSON.parse(fs.readFileSync(join(root, "tools", "user", "bins", `${client.command}.json`), "utf8")).package === client.npm;
+  } catch {
+    return false; // then Volta doesn't start it either
+  }
+}
+
+/**
+ * Whether this pnpm would work on the folder of an installed package, and can allow its install script. pnpm 11 keeps its
+ * global packages in another place than the versions before it, which pnpm 12 has kept, and 10.0 to 10.3 skip install scripts without a way to allow one.
+ */
+function pnpmFits(version, { root, folder }, needsScript) {
+  const layout = /^v(\d+)[\\/]/.exec(relative(join(root, "global"), folder))?.[1];
+  const major = parseInt(version, 10);
+  if (layout ? !(major >= Number(layout)) : !(major <= 10)) return false;
+  return !needsScript || major !== 10 || !isNewerVersion("10.4.0", version);
+}
+
+// pnpm 10+ and Bun skip install scripts unless the package itself is allowed to run its own.
+const MANAGERS = {
+  npm: {
+    label: "npm",
+    preview: (name) => `npm install --global ${name}@latest`,
+  },
+  pnpm: {
+    label: "pnpm",
+    environment: ({ root }) => ({ PNPM_HOME: root }),
+    fits: pnpmFits,
+    homes: pnpmHomes,
+    folders: pnpmPackageFolders,
+    binDirs: (root) => [root, join(root, "bin")],
+    programName: "pnpm",
+    programNames: (platform) => platform === "win32" ? ["pnpm.exe", "pnpm.cmd"] : ["pnpm"],
+    shimSuffixes: (platform) => platform === "win32" ? [".cmd", ".ps1", ".exe", ".bat"] : [],
+    viewArgs: (name) => ["view", `${name}@latest`, "name", "version", "scripts", "--json"],
+    installArgs: (name, version, needsScript, managerVersion) => [
+      "add", "--global", ...(needsScript && parseInt(managerVersion, 10) >= 10 ? [`--allow-build=${name}`] : []), `${name}@${version}`,
+    ],
+    preview: (name) => `pnpm add --global ${name}@latest`,
+  },
+  bun: {
+    label: "Bun",
+    environment: ({ root, folder, name, binDir = join(root, "bin") }) => ({
+      BUN_INSTALL: root, BUN_INSTALL_GLOBAL_DIR: join(folder, "..", ...name.split("/").map(() => "..")), BUN_INSTALL_BIN: binDir,
+    }),
+    homes: (context) => managerHomes(context, "BUN_INSTALL", join(context.home, ".bun")),
+    folders: bunPackageFolders,
+    binDirs: (root, { env }) => [join(root, "bin"), absoluteEnvPath(env, "BUN_INSTALL_BIN")].filter(Boolean),
+    programName: "bun",
+    programNames: (platform) => platform === "win32" ? ["bun.exe", "bun.cmd"] : ["bun"],
+    shimSuffixes: (platform) => platform === "win32" ? [".exe", ".cmd"] : [],
+    viewArgs: (name) => ["pm", "view", `${name}@latest`, "name", "version", "scripts", "--json"],
+    installArgs: (name, version, needsScript) => [
+      "add", "--global", ...(needsScript ? ["--trust"] : []), `${name}@${version}`,
+    ],
+    preview: (name) => `bun add --global ${name}@latest`,
+  },
+  volta: {
+    label: "Volta",
+    environment: ({ root }) => ({ VOLTA_HOME: root }),
+    homes: voltaHomes,
+    folders: voltaPackageFolders,
+    binDirs: (root) => [join(root, "bin")],
+    programName: "volta",
+    programNames: (platform) => platform === "win32" ? ["volta.exe"] : ["volta"],
+    shimSuffixes: (platform) => platform === "win32" ? [".exe", ".cmd"] : [],
+    viewArgs: null,
+    installArgs: (name, version) => ["install", `${name}@${version}`],
+    preview: (name) => `volta install ${name}@latest`,
+    checkShim: voltaShimProvides,
+  },
+};
+
+function locateInManager(managerId, client, program, context) {
+  const manager = MANAGERS[managerId];
+  const { platform } = context;
+  for (const root of manager.homes(context)) {
+    const binDir = manager.binDirs(root, context).find((dir) => isCommandIn(dir, program, client.command, platform, manager.shimSuffixes(platform)));
+    const copies = manager.folders(root, client.npm, context).flatMap((folder) => {
+      const info = readPackageInfo(folder, client.npm);
+      return info && binPathFor(info.bin, client.command, client.npm) ? [{ manager: managerId, name: client.npm, root, binDir, ...info }] : [];
+    });
+    const own = copies.find(({ folder }) => isInsidePath(program, folder, platform));
+    if (own) return own;
+    if (!binDir || !copies.length || (manager.checkShim && !manager.checkShim(root, client))) continue;
+    return startedBy(program, copies, client.npm);
+  }
+  return null;
+}
+
+/** The text of a start script, "" when it can't be read. Programs are longer, but their start is enough. */
+function readStart(path, decode = String) {
+  try {
+    return decode(fs.readFileSync(path)).slice(0, MAX_SHIM_CHARS);
+  } catch {
+    return "";
+  }
+}
+
+/** The copy that a small start script names, or null. pnpm keeps old ones after a new version of itself. */
+function startedBy(shim, copies, name) {
+  // On Windows, Bun starts everything with the same program, and a file beside it says what.
+  const target = /\.exe$/i.test(shim) ? readStart(shim.replace(/exe$/i, "bunx"), utf16leText) : "";
+  const text = (readStart(shim) + target).replaceAll("\\", "/");
+  // A single copy is meant, unless the script names another package. A shim that is a program names none.
+  if (copies.length === 1) return !text.includes("node_modules/") || text.includes(`/${name}/`) ? copies[0] : null;
+  const named = copies.filter(({ root, folder }) => [folder, realPath(folder) ?? folder]
+    .some((path) => text.includes(`${relative(realPath(root) ?? root, path).replaceAll("\\", "/")}/`)
+      || text.includes(`${relative(root, path).replaceAll("\\", "/")}/`)));
+  return named.length === 1 ? named[0] : null;
+}
+
+function locateManagedPackage(client, program, context) {
+  if (!client.npm || !program) return null;
+  for (const managerId of ["pnpm", "bun", "volta"]) {
+    const found = locateInManager(managerId, client, program, context);
+    if (found) return found;
+  }
+  return readNpmPackage(client.npm, program, context.platform);
+}
+
+/** How to start the manager that installed a package, as a command with its first arguments, or undefined. */
+function findManagerProgram(found, { platform, env, home }, ctx) {
+  const manager = MANAGERS[found.manager];
+  const own = manager.binDirs(found.root, { env }).flatMap((dir) => manager.programNames(platform).map((name) => join(dir, name))).find(isFile);
+  const file = own ?? findCommand(manager.programName, {
+    platform, env, home, ...(ctx.path !== undefined ? { path: ctx.path } : {}),
+  });
+  if (!file || !isAbsolutePath(file)) return undefined; // a relative folder in PATH can lie in a project
+  if (platform !== "win32" || /\.exe$/i.test(file)) return [file];
+  // Windows starts a .cmd file only through a shell. The ones of npm and pnpm name a script, which Node.js can run.
+  const script = CMD_SCRIPT.exec(readStart(file))?.[1];
+  const path = script && join(dirname(file), ...script.split("\\"));
+  return path && isFile(path) ? [process.execPath, path] : undefined;
 }
 
 function isDirectory(path) {
@@ -95,6 +358,9 @@ function isDirectory(path) {
 function resolveContext(ctx = {}) {
   const platform = ctx.platform ?? process.platform;
   const home = ctx.home === undefined ? realHome() : realHome(ctx.home);
+  const sourceHome = ctx.home === undefined || ctx.home === null || ctx.home === ""
+    ? home
+    : resolve(ctx.home);
   const env = ctx.env ?? process.env;
   const detect = ctx.commandExists ?? ((command) => {
     if (ctx.path === undefined && platform === process.platform) return hubCommandExists(command);
@@ -106,7 +372,7 @@ function resolveContext(ctx = {}) {
   });
   // Whoever brings an own `commandExists` describes another computer than this one.
   const programPath = ctx.programPath ?? (ctx.commandExists ? () => undefined : findProgram);
-  return { platform, home, env, detect, programPath };
+  return { platform, home, sourceHome, env, detect, programPath };
 }
 
 function detectClient(manifest, context) {
@@ -208,23 +474,63 @@ async function updateWingetPackage(id, ctx = {}) {
   return { kind: "failed" };
 }
 
-/** Updates a global npm package with npm itself. A new version that does not start is replaced by the old one again. */
-async function updateNpmPackage(client, found, program, ctx) {
+function createPackageRun(ctx, context, found) {
   const path = ctx.path ?? hubPath();
-  const npm = (ctx.findNpm ?? findNpm)([join(found.modules, "npm", "bin", "npm-cli.js")], path);
-  if (!npm) return { kind: "failed" };
   const runner = installerRunner(ctx);
-  const key = pathKey(ctx.env);
-  // Install scripts call `node`, which the PATH of an app may lack.
-  const env = { ...ctx.env, [key]: [path, dirname(process.execPath)].join(delimiter) };
-  const run = (command, args, timeout) =>
-    runner(command, args, { cwd: installerFolder(ctx), env, windowsHide: true, timeout });
-  // Global, so that no .npmrc of a project counts.
-  const askNpm = async (...args) => {
-    const result = await run(process.execPath, [npm, ...args, "--global"], QUICK_RUN_MS);
-    return result.status === 0 ? result.stdout.trim() : "";
+  const key = pathKey(context.env);
+  const { environment, binDirs } = MANAGERS[found.manager];
+  // Install scripts call `node`, which the PATH of an app may lack. pnpm wants its own folder there too.
+  const folders = [...path.split(delimiter).filter(isAbsolutePath), ...(binDirs?.(found.root, context) ?? []), dirname(process.execPath)];
+  const env = {
+    ...context.env, [key]: folders.join(delimiter),
+    ...environment?.(found), // the copy that was found, not a second one elsewhere
   };
-  const read = () => readNpmPackage(found.name, program, ctx.platform);
+  // Not in the folder of a project, whose settings the managers would read. A home folder can be one too.
+  const cwd = installerFolder(context) ?? "/";
+  const run = (command, args, timeout) => runner(command, args, { cwd, env, windowsHide: true, timeout });
+  return { run, path };
+}
+
+/**
+ * Updates a global package through the manager that installed it. A new version that does not start is replaced by
+ * the version before it with the same manager.
+ */
+async function updateManagedPackage(client, found, context, ctx) {
+  const { run, path } = createPackageRun(ctx, context, found);
+  const npmFind = ctx.findNpm ?? findNpm;
+  const npmForPackage = found.manager === "npm"
+    ? npmFind([join(found.modules, "npm", "bin", "npm-cli.js")], path)
+    : undefined;
+  const start = found.manager === "npm"
+    ? npmForPackage && [process.execPath, npmForPackage]
+    : findManagerProgram(found, context, ctx);
+  if (!start) return { kind: found.manager === "npm" ? "failed" : "no-manager" };
+  const [program, ...firstArgs] = start;
+  const npm = npmForPackage ?? npmFind([], path);
+  const ask = async (command, args, timeout) => {
+    const result = await run(command, args, timeout);
+    return result?.status === 0 ? String(result.stdout ?? "").trim() : "";
+  };
+  const manager = MANAGERS[found.manager];
+  let latest;
+  if (npm) {
+    // Global, so that no .npmrc of a project counts.
+    const answer = await ask(process.execPath, [
+      npm, "view", `${found.name}@latest`, "name", "version", "scripts", "--json", "--global",
+    ], QUICK_RUN_MS);
+    latest = parseLatest(answer);
+    if (!latest) return { kind: "unchecked", label: "npm" };
+  } else if (manager.viewArgs) {
+    const answer = await ask(program, [...firstArgs, ...manager.viewArgs(found.name)], QUICK_RUN_MS);
+    latest = parseLatest(answer);
+    if (!latest) return { kind: "unchecked", label: manager.label };
+  } else {
+    return { kind: "unchecked", reason: "no-npm" };
+  }
+  // Looked up again from the command itself, because a new version can lie in a new folder.
+  const read = () => found.manager === "npm"
+    ? readPackageInfo(found.folder, found.name)
+    : locateInManager(found.manager, client, ctx.programPath(client.command, ctx), context);
   const starts = async (installed) => {
     const bin = typeof installed?.bin === "string" ? installed.bin : installed?.bin?.[client.command];
     if (!bin) return false;
@@ -234,28 +540,38 @@ async function updateNpmPackage(client, found, program, ctx) {
     return (await run(command, [...args, "--version"], QUICK_RUN_MS)).status === 0;
   };
 
-  const latest = parseLatest(await askNpm("view", `${found.name}@latest`, "name", "version", "scripts", "--json"));
-  if (!latest) return { kind: "unchecked" };
   const hasWorked = await starts(found);
   const target = isNewerVersion(latest.version, found.version) ? latest : found;
   if (target === found && hasWorked) return { kind: "current" };
 
   const needsScript = ["preinstall", "install", "postinstall"].some((name) => target.scripts?.[name] || found.scripts?.[name]);
-  if (needsScript && await askNpm("config", "get", "ignore-scripts") === "true") return { kind: "scripts-off" };
-  const install = (version) => run(process.execPath, [
-    npm, "install", "--global", "--prefix", found.prefix, `${found.name}@${version}`,
-    // npm 12 skips install scripts that nobody allowed, and Claude Code does not start without its own.
-    ...(needsScript ? [`--allow-scripts=${found.name}`] : []),
-    "--no-audit", "--no-fund",
-  ], RUN_TIMEOUT_MS);
+  // npm 12 skips install scripts that nobody allowed, and Claude Code does not start without its own.
+  if (found.manager === "npm" && needsScript &&
+      await ask(process.execPath, [npm, "config", "get", "ignore-scripts", "--global"], QUICK_RUN_MS) === "true") {
+    return { kind: "scripts-off" };
+  }
+  const managerVersion = manager.fits && await ask(program, [...firstArgs, "--version"], QUICK_RUN_MS);
+  if (manager.fits && !manager.fits(managerVersion, found, needsScript)) return { kind: "other-version" };
+  const install = (version) => {
+    if (found.manager === "npm") {
+      return run(program, [
+        ...firstArgs, "install", "--global", "--prefix", found.prefix, `${found.name}@${version}`,
+        ...(needsScript ? [`--allow-scripts=${found.name}`] : []),
+        "--no-audit", "--no-fund",
+      ], RUN_TIMEOUT_MS);
+    }
+    return run(program, [...firstArgs, ...manager.installArgs(found.name, version, needsScript, managerVersion)], RUN_TIMEOUT_MS);
+  };
 
   const { status } = await install(target.version);
   const installed = read();
   const works = await starts(installed);
-  if (status === 0 && works && installed.version === target.version) return { kind: "updated", version: target.version };
-  if (!hasWorked || (works && installed.version === found.version)) return { kind: "failed", isCostly: true };
+  if (status === 0 && works && installed?.version === target.version) return { kind: "updated", version: target.version };
+  if (!hasWorked || (works && installed?.version === found.version)) return { kind: "failed", isCostly: true };
   await install(found.version);
-  return { kind: await starts(read()) ? "restored" : "failed", version: target.version, isCostly: true };
+  const back = read();
+  const isRestored = back?.version === found.version && await starts(back);
+  return { kind: isRestored ? "restored" : "failed", version: target.version, isCostly: true };
 }
 
 /** Version and scripts from `npm view --json`, or null when there is no plain version in it. npm 12 answers with a list. */
@@ -268,14 +584,19 @@ function parseLatest(text) {
   }
 }
 
-function npmResult(client, { kind, version }) {
-  if (kind === "updated") return [true, `${client.title} was updated to ${version}.`];
-  if (kind === "current") return [true, `${client.title} is already up to date.`];
+function updateResult(client, managerId, outcome) {
+  const manager = MANAGERS[managerId];
+  if (outcome.kind === "updated") return [true, `${client.title} was updated to ${outcome.version}.`];
+  if (outcome.kind === "current") return [true, `${client.title} is already up to date.`];
   const text = {
-    unchecked: `npm could not look up the newest version of ${client.title}. Are you online?`,
+    unchecked: outcome.reason === "no-npm"
+      ? `${client.title} could not be checked for updates: npm was not found, and ${manager.label} could not look up the newest version. Update it from ${client.docs}.`
+      : `${outcome.label ?? "npm"} could not look up the newest version of ${client.title}. Are you online?`,
     "scripts-off": `${client.title} was left alone, because npm's ignore-scripts setting is on and it needs its install script.`,
-    restored: `${client.title} ${version} did not work, so the version before it was put back.`,
-  }[kind];
+    restored: `${client.title} ${outcome.version} did not work, so the version before it was put back.`,
+    "other-version": `${client.title} was left alone, because the ${manager.label} here is not the version that can update it in place. Update it from ${client.docs}.`,
+    "no-manager": `${client.title} could not be updated, because ${manager.label} was not found. Update it from ${client.docs}.`,
+  }[outcome.kind];
   return [false, text ?? updateFailureMessage(client), "warning"];
 }
 
@@ -292,6 +613,7 @@ export async function updateClients(ids, ctx = {}) {
   const { manifests } = await discoverManifests();
   const selected = Array.isArray(ids) && ids.length === 0 ? null : await validateClientIds(ids, manifests);
   const context = resolveContext(ctx);
+  const managerContext = { ...context, home: context.sourceHome };
   const report = (id, message, status = "info") => ctx.report?.(id, message, status);
   const all = clientManifests(manifests);
   const byId = new Map(all.map(manifest => [manifest.id, manifest]));
@@ -312,12 +634,13 @@ export async function updateClients(ids, ctx = {}) {
         continue;
       }
       const program = context.programPath(client.command, ctx);
-      const npmPackage = readNpmPackage(client.npm, program, context.platform);
-      if (npmPackage) {
-        if (ctx.preview) done(false, `Planned: npm install --global ${client.npm}@latest for ${client.title}.`, "planned");
-        else {
-          const outcome = await updateNpmPackage(client, npmPackage, program, { ...ctx, ...context });
-          const [updated, message, status] = npmResult(client, outcome);
+      const managed = locateManagedPackage(client, program, managerContext);
+      if (managed) {
+        if (ctx.preview) {
+          done(false, `Planned: ${MANAGERS[managed.manager].preview(client.npm)} for ${client.title}.`, "planned");
+        } else {
+          const outcome = await updateManagedPackage(client, managed, managerContext, { ...ctx, ...context });
+          const [updated, message, status] = updateResult(client, managed.manager, outcome);
           done(updated, message, status, outcome.isCostly);
         }
         continue;
@@ -341,9 +664,9 @@ export async function updateClients(ids, ctx = {}) {
         else if (outcome.kind === "not-winget")
           done(false, `${client.title} was not installed with winget. Update it the way you installed it, or see ${client.docs}.`, "warning");
         else done(false, updateFailureMessage(client), "warning");
-      } else if (OTHER_MANAGERS.test(program ?? "") || /[\\/]node_modules[\\/]/.test(program ?? "")) {
+      } else if (program && !isOwnInstall(program, context)) {
         // The script would install a second copy beside it.
-        done(false, `${client.title} was installed with npm or Homebrew. Update it the same way, or see ${client.docs}.`, "warning");
+        done(false, `${client.title} was not installed with its own installer. Update it the way you installed it, or see ${client.docs}.`, "warning");
       } else {
         const outcome = await installWithScript(installer, { ...ctx, ...context });
         // The script downloads the newest version each time, also when it is installed already.
@@ -355,6 +678,18 @@ export async function updateClients(ids, ctx = {}) {
     }
   }
   return results;
+}
+
+/** Whether the vendor's installer can have put a program there: in the home folder, but not in a package or somebody's checkout. */
+function isOwnInstall(program, { home, platform }) {
+  if (OTHER_MANAGERS.test(program) || PACKAGE_FOLDER.test(program)) return false;
+  const base = realPath(home) ?? home;
+  let folder = dirname(program);
+  if (!isInsidePath(folder, base, platform)) return false;
+  for (; isInsidePath(folder, base, platform) && comparablePath(folder, platform) !== comparablePath(base, platform); folder = dirname(folder)) {
+    if (["package.json", ".git"].some((name) => fs.existsSync(join(folder, name)))) return false;
+  }
+  return true;
 }
 
 function httpsUrl(value) {

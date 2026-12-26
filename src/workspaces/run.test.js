@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveWorkspace, workspacesPath } from "./store.js";
@@ -155,4 +155,17 @@ test("formatWorkspaceAnswers prints answers first and uses marked sections", () 
   assert.match(text, /No answer: boom/);
   assert.ok(text.indexOf("b (/b)") < text.indexOf("a (/a)"), "answers come before failures");
   assert.doesNotMatch(text, /  good answer  /);
+});
+
+test("a broken workspace below the folder stops a run that may edit, and not one that only reads", async () => {
+  const state = stateDir(), parent = tempDir("parent"), below = join(parent, "below");
+  mkdirSync(below);
+  await save(state, "parent", parent);
+  const saved = JSON.parse(readFileSync(workspacesPath(state), "utf8"));
+  saved.workspaces.below = { path: below, settings: { approvalGates: "broken" } };
+  writeFileSync(workspacesPath(state), JSON.stringify(saved));
+  const ask = async () => "answer";
+  const run = async (readOnly) => (await askWorkspaces(BASE_CONFIG, ["parent"], "fake", { prompt: "question", ask, stateDir: state, readOnly }))[0];
+  assert.equal((await run(true)).answer, "answer");
+  assert.match((await run(false)).error, /below/);
 });

@@ -38,6 +38,11 @@ pub enum Mode {
 
 /// Pick the program mode before anything reads stdin.
 pub fn choose_mode(args: &[OsString], exe: &Path) -> Mode {
+    // macOS Launch Services may add a process serial number when it starts an app bundle.
+    let args: &[OsString] = match args {
+        [only] if only.to_string_lossy().starts_with("-psn_") => &[],
+        _ => args,
+    };
     if args.len() == 1 && args[0].as_os_str() == "--version" {
         return Mode::VersionOnly;
     }

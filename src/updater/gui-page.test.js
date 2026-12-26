@@ -7,12 +7,12 @@ import { join } from "node:path";
 import vm from "node:vm";
 import { launch } from "./gui.js";
 
-async function openManager(t, open = true) {
+async function openManager(t, open = true, options = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), "hub-gui-page-")));
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
   const opened = [];
   const { url, server } = await launch(open, async () => [], false, {
-    home, env: {}, commandExists: () => false, openBrowser: (address) => opened.push(address),
+    home, env: {}, commandExists: () => false, openBrowser: (address) => opened.push(address), ...options,
   });
   t.after(() => server.close());
   const { origin, hash } = new URL(url);
@@ -33,6 +33,19 @@ test("the browser is started with a code that gets the key once", async (t) => {
   assert.equal((await post("/run", code, { "content-type": "application/json" })).status, 403, "the code is not the key");
   assert.deepEqual(await (await post("/key", code)).json(), { key });
   assert.equal((await post("/key", code)).status, 403, "a second use");
+});
+
+test("a program of another account that read the code gets nothing, and the browser still gets the key", async (t) => {
+  const asked = [];
+  let own = false;
+  const { origin, key, opened, post } = await openManager(t, true, {
+    isOwnConnection: ({ remotePort, localPort }) => { asked.push([remotePort, localPort]); return own; },
+  });
+  const code = opened[0].slice(`${origin}/#open=`.length);
+  assert.equal((await post("/key", code)).status, 403);
+  assert.ok(asked[0][0] > 0 && asked[0][1] === Number(new URL(origin).port));
+  own = true;
+  assert.deepEqual(await (await post("/key", code)).json(), { key });
 });
 
 test("a manager that starts no browser has no code to guess", async (t) => {

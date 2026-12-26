@@ -9,6 +9,8 @@ import { officeParser } from "./office.js";
 import { pdfParser } from "./pdf.js";
 import { peParser } from "./windows-program.js";
 import { pictureParser } from "./picture.js";
+import { rarParser } from "./rar.js";
+import { sevenZipParser } from "./seven-zip.js";
 import { sqliteParser } from "./sqlite.js";
 import { soundParser } from "./sound.js";
 import { tableParser } from "./table.js";
@@ -19,6 +21,8 @@ import { zipParser } from "./zip.js";
 export const documentParsers = [
   officeParser,
   zipParser,
+  sevenZipParser,
+  rarParser,
   tarParser,
   gzipParser,
   sqliteParser,

@@ -179,8 +179,8 @@ quota.
 | `npm run dashboard` | Builds `logs/dashboard.html` from the call log | No |
 | `npm run setup:gemini` | Creates `local/.env` for the Gemini API key | No |
 
-The [update manager](update-manager.md) needs Node 24+. `npm run manager -- gui` opens its browser page, and
-`npm run build:manager` builds the launchers under `dist/`.
+The [update manager](update-manager.md) needs Node 24+. `npm run manager -- gui` opens its window when the Harness Hub
+app is installed and its browser page otherwise, and `npm run build:manager` builds the launchers under `dist/`.
 
 ## Updating a checkout
 
@@ -232,7 +232,7 @@ report may never have keys that could hold text.
 
 | Agent | Where the numbers come from |
 | --- | --- |
-| Claude | The `usage` of the turn's final result. Claude leaves its own subagents out. |
+| Claude | The `modelUsage` of the final result, which includes Claude's own subagents. It is a running total, so a worker takes off what it was before the turn. When a conversation was resumed in a new process, that is unknown and the turn's `usage` counts, without the subagents. |
 | Codex, worker | `thread/tokenUsage/updated`: the `last` request of every update, for turns that started during the call. Its input includes the cached part, which is taken out. |
 | Codex, single run | `token_count` events. Without them the total in `turn.completed`, but only for a new conversation, because a resumed one may bring older tokens with it. |
 | Antigravity | The `usage` of every finished step. Its input never includes the cached part. The total in the result is used only without steps, and only for a new conversation. |
@@ -274,7 +274,7 @@ This table maps paths in the repository to what they hold.
 | --- | --- |
 | `src/server.js`, `src/hub-server.js`, `src/skill-server.js`, `src/agent-tools.js`, `src/async-jobs.js` | Mode selection, shared skill tool, full-mode delegation tools and auto-yield background job registry (`wait_jobs`) |
 | `src/file-index.js`, `src/symbols.js`, `src/project-index.js`, `src/workspace-tools.js` | Path and symbol lookup, per-project SQLite storage and MCP workspace tools |
-| `src/ast-index.js`, `src/powershell.js`, `src/code-graph.js` | Tree-sitter parsing, the PowerShell scanner, and the import, call and reference graph |
+| `src/ast-index.js`, `src/powershell.js`, `src/code-graph.js` | Tree-sitter parsing, the PowerShell scanner, and the import, call and reference graph. `src/shell-lines.js` finds the functions of shell scripts that the grammar misreads |
 | `src/symbol-map.js` | What the lookup tools share: `path:line` addresses, declaration labels, and the `path`, `skip_tests` and `kind` filters |
 | `src/text-search.js`, `src/file-outline.js`, `src/symbol-context.js` | The `text_search`, `file_outline` and `symbol_context` tools |
 | `src/changed-symbols.js`, `src/safe-git.js` | The `changed_symbols` tool, and git reads that run nothing a repository configures |
@@ -298,12 +298,13 @@ This table maps paths in the repository to what they hold.
 | `src/sessions.js` | Conversations and reading each agent's reply |
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/safe-files.js` | Looking at and replacing files in a user's folder without following a link. Shared by undo and landing |
-| `src/parts/` | [Runs of parts](pipeline.md#runs-of-parts): several workers in their own copies of a project, merged one at a time. The run's private repository (`repository.js`), its saved state and which step may follow which (`store.js`), the steps (`actions.js`), writing the result into the project (`land.js`), and which project a copy belongs to (`origin.js`). On top of that the chain: what comes next, without files or agents (`next-steps.js`), doing it (`run.js`), what each helper is told and how its answer is read (`prompts.js`), the project's own test command (`checks.js`), and the `parts_*` actions (`tools.js`). `src/updater/cleanup.js` lists old runs |
+| `src/parts/` | [Runs of parts](pipeline.md#runs-of-parts): several workers in their own copies of a project, merged one at a time. The run's private repository (`repository.js`), its saved state and which step may follow which (`store.js`), the steps (`actions.js`), writing the result into the project (`land.js`), and which project a copy belongs to (`origin.js`). On top of that the chain: what comes next, without files or agents (`next-steps.js`), doing it (`run.js`), what each helper is told and how its answer is read (`prompts.js`), the project's own test command (`checks.js`), the `parts_*` actions (`tools.js`), and the `agent-hub parts` command (`cli.js`). `src/updater/cleanup.js` lists old runs |
 | `src/executable-lookup.js`, `src/hub-path.js` | Finding an agent's program without starting anything; `programFile` gives the full path to start, because Windows looks for a bare name in the project folder first |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/fallback.js` | Optional `readOnlyFallback` and `editFallback`: asking another agent when one is unavailable |
 | `src/helper-prompt.js`, `src/marked-sections.js` | The hub's notes before a helper's task, shared with the dry run; headings that text from elsewhere cannot fake. See [Prompt safety](prompt-safety.md) |
 | `src/openai-api/` | [`agent-hub serve`](openai-endpoint.md): the endpoint (`server.js`), the command (`cli.js`) and its key (`key.js`). `cli.js` also runs the work queue and the triggers |
+| `src/updater/process-start.js` | When a process was started, on Windows, Linux and macOS, so that its id is not mistaken for that of a later program |
 | `src/work-queue/` | [Work queue](automation.md#work-queue): jobs on disk (`store.js`), addresses (`routes.js`), running jobs with an agent (`runner.js`), the `work` tool (`mcp.js`) and command, notifications (`announce.js`) |
 | `src/connections/` | [Connections](automation.md#connections): checks (`rules.js`), settings (`store.js`), requests (`client.js`), notifications (`notify.js`), the `app_request` tool (`mcp.js`) |
 | `src/triggers/` | [Triggers](automation.md#triggers): `engine.js` runs them, `schedule.js`, `files.js`, `git.js` and `webhook.js` are the four kinds |
@@ -311,7 +312,9 @@ This table maps paths in the repository to what they hold.
 | `src/remotes/` | [Remotes](projects-and-remotes.md#remotes): command lines for ssh, WSL and containers (`command.js`) and the call (`call.js`) |
 | `src/history/` | [History](history.md): saving calls (`recorder.js`, `store.js`), copies of files and undo (`checkpoints.js`), `compare.js` |
 | `src/plugins/` | [Plugins](plugins.md): checks (`manifest.js`), installed copies (`store.js`), what they add (`extensions.js`), file formats as data (`layout.js`) |
-| `src/file-inspect/` | [`inspect_file`](file-parsers.md): bounded reading (`reader.js`), choosing a parser (`index.js`), parsers in `documents/` and `game/` |
+| `src/file-inspect/` | [`inspect_file`](file-parsers.md): bounded reading (`reader.js`), choosing a parser (`index.js`), parsers in `documents/` and `game/`. The bigger ones have files of their own: the text of a PDF (`pdf-text.js`, with the letters behind the names in its fonts in `glyph-names.js`), `seven-zip.js` with its unpacker `lzma.js`, and `rar.js` |
+| `src/utf16.js` | Text from UTF-16 bytes. Use it instead of `toString("utf16le")`, which can end Node.js 24.18 on odd bytes |
+| `src/codex-servers.js` | Takes the user's own MCP servers, plugins and apps away from read-only Codex helpers |
 | `src/limited-body.js`, `src/stdin-text.js` | Read HTTP answers and requests, and text piped into a command, up to a size limit |
 | `src/named-settings.js` | The settings files with named entries (`connections.json`, `remotes.json`, `triggers.json`): reading, checking, saving under the mutex |
 | `src/pipeline/` | Operation presets and the High-preset pipeline: preset definitions, route preflight, portable preset export/validate/import (`portable.js`), folder locks, blind billboard, dynamic-capacity run state and the `pipeline` tool (`presets.js`, `preflight.js`, `portable.js`, `locks.js`, `billboard.js`, `run.js`, `index.js`), ready-made presets (`templates.js`), presets from a link (`remote-preset.js`), who would run (`run-preview.js`) and the `presets` command (`cli.js`) |
@@ -320,7 +323,7 @@ This table maps paths in the repository to what they hold.
 | `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`), what a run of parts already reviewed (`landed.js`), the small files per chat (`chat-file.js`) |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
 | `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (the chats and helpers built by `getCanvasTrees`, each with the program that runs it; the other AI programs in the sidebar in `programs.js`; the right-click menu in `menu.js` and what it did to cards in `cards.js`) |
-| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the Start menu launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `fixtures/` (results of the page's own layout and model code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
+| `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window, the manager window and the app launcher in `src/manager/`), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `crates/search-engine/src/process_job.rs` (the Windows job that ends a test command together with everything it started), `fixtures/` (results of the page's own layout, model and card code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/claude-app.js` | Finding the copy of Claude Code that the Claude app brings along, which often knows newer models than the `claude` command |
 | `src/helper-jobs.js` | The optional helper job table: validation and the short guide for main agents |
@@ -332,13 +335,13 @@ This table maps paths in the repository to what they hold.
 | `bin/benchmark-search.js`, `bin/benchmark-relevance.js`, `bin/benchmark-relevance.json` | Vector search benchmark; search relevance benchmark and its labelled queries |
 | `bin/benchmark-tasks.js`, `bin/benchmark-tasks.test.js`, `bin/benchmark-tasks.json` | Whole-task benchmark across lookup-tool ways (`plain`, `all`, `few`, `lean`, `tips`, `scout`, `manager`), short and feature tasks with a frozen commit fixture, separate judge folder, its tests and task list |
 | `src/runtime-mode.js` | Saved `auto` / `js` / `rust` runtime variant and its state-file location |
-| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI, allowlisted external terminal launcher (`terminal.js`), Harness Hub GitHub release check (`release-check.js`), Manager GUI presence heartbeats (`presence.js`), observational hub/GUI status (`status.js`), shared runtime-variant status (`runtime-status.js`), the Harness Hub app for Windows with its Start menu entry (`app.js`), the Node side of the manager window (`app-server.js`), extra `doctor` checks (`checks.js`), opening the manager with an agent app (`autolaunch.js`), updating the agent apps when Harness Hub opens (`auto-update.js`) unless they are in use (`app-use.js`), finding Ollama and LM Studio (`local-models.js`) |
+| `src/updater/` | Update manager engine, harness adapters, client installers, bootstrap installer, GUI, allowlisted external terminal launcher (`terminal.js`), Harness Hub GitHub release check (`release-check.js`), Manager GUI presence heartbeats (`presence.js`), observational hub/GUI status (`status.js`), shared runtime-variant status (`runtime-status.js`), the Harness Hub app for Windows, macOS and Linux with its Start menu, Applications folder or app menu entries (`app.js`, `app-unix.js`, its icon `app-icon.js`), the startup entry for `agent-hub serve` (`autostart.js`), Windows shortcuts for both (`windows-shortcut.js`), the check that a program on the other end of a local connection runs under your account (`own-connection.js`), the Node side of the manager window (`app-server.js`), extra `doctor` checks (`checks.js`), opening the manager with an agent app (`autolaunch.js`), updating the agent apps when Harness Hub opens (`auto-update.js`) unless they are in use (`app-use.js`), finding Ollama and LM Studio (`local-models.js`) |
 | `src/updater/components/settings/` | Joins a changed `agents.config.json` with the one of a new version (`merge.js`) |
 | `src/updater/native-bundle.js`, `src/updater/tar.js`, `src/updater/components/native/` | Reading the pinned bundle, checking, trying out and installing the native files; a strict reader and writer for flat tar files; the installer component |
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
-| `dev/` | Test tools that are not part of an installation: seeded input for fuzz and property tests (`generated-input.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), and the comparison of whole teams with real agents (`team-benchmark/`) |
+| `dev/` | Test tools that are not part of an installation: the Rust checks (`check-rust.js`), seeded input for fuzz and property tests (`generated-input.js`), packers and other parts for made-up archives (`lzma-encoder.js`, `bzip2-encoder.js`, `file-inspect-fixtures.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), and the comparison of whole teams with real agents (`team-benchmark/`) |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
@@ -430,8 +433,11 @@ To build them, you need [Rust](https://rustup.rs/) and, on Windows, the C++ work
 | --- | --- |
 | `npm run build:native -- --install` | Builds both programs, packs them into `dist-native/` and installs them into `native/<version>/` of this checkout. `--no-build` packs what is already built, and `--out DIR` uses another folder |
 | `node rust/dev/check-bundle.mjs dist-native` | Starts both programs of a bundle and checks which system libraries they need |
-| `cargo test --manifest-path rust/Cargo.toml` | Runs the Rust tests, offline |
+| `npm run check:rust` | Checks the format of the Rust code, runs clippy and the tests. Like the build, it first empties `rust/target` when old builds take more than 8 GB there, because Cargo never removes them |
 | `npm test` with `AGENT_HUB_NATIVE=0`, then with `1` | Tests the JavaScript search, then the addon. With `1` a missing addon is a failure |
+
+If a Rust test fails with "Access is denied" right after a build on Windows, wait a minute and run it again: Windows was
+still checking the new program.
 
 Rules for changes:
 

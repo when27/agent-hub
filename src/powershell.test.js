@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AST_LIMITS, AstIndex } from "./ast-index.js";
+import { extractPowerShell } from "./powershell.js";
 
 function findSymbol(result, name, kind) {
   return result.symbols.find((symbol) => symbol.name === name && (!kind || symbol.kind === kind));
@@ -289,8 +290,8 @@ test("PowerShell calls use declared spelling, sender callers and ignore comments
       "$s = 'Write-Note'",
     ].join("\n");
     const result = await index.analyze("tools/calls.ps1", text);
-    const calls = result.relations;
-    assert.ok(calls.every((relation) => relation.kind === "call"));
+    const calls = result.relations.filter((relation) => relation.kind === "call");
+    assert.deepEqual(result.relations.filter((relation) => !calls.includes(relation)).map(({ kind, target }) => [kind, target]), [["import", "./module.psm1"]]);
     assert.ok(calls.every((relation) => !/[\u0000-\u001f\u007f]/.test(relation.target)));
     for (const relation of calls) {
       const keys = Object.keys(relation).sort();
@@ -488,4 +489,35 @@ test("PowerShell scanner stays fast and bounded on large input", async () => {
   } finally {
     index.close();
   }
+});
+
+test("dot-sourcing and modules are imports when the text names the file", () => {
+  const imports = (...lines) => extractPowerShell(lines.join("\n")).relations.filter(({ kind }) => kind === "import");
+  assert.deepEqual(imports(
+    "using module ./Types.psm1",
+    "using namespace System.IO",
+    ". ./plain.ps1",
+    '. "$PSScriptRoot\\lib\\quoted.ps1" -Quiet',
+    ". (Join-Path $PSScriptRoot 'joined.ps1')",
+    "Import-Module -Name Pester; Import-Module $env:MODULE",
+    ". $file; . Get-Thing; . './*.ps1'",
+    "function Start-All { . ./inner.ps1 }",
+    "# . ./comment.ps1",
+    "$x = ' . ./text.ps1'; $y.Value ./no.ps1",
+  ), [
+    { kind: "import", target: "./Types.psm1", line: 1, column: 1 },
+    { kind: "import", target: "./plain.ps1", line: 3, column: 1 },
+    { kind: "import", target: "$PSScriptRoot\\lib\\quoted.ps1", line: 4, column: 1 },
+    { kind: "import", target: "$PSScriptRoot/joined.ps1", line: 5, column: 1 },
+    { kind: "import", target: "Pester", line: 6, column: 1 },
+    { kind: "import", target: "./inner.ps1", caller: "Start-All", line: 8, column: 22 },
+  ]);
+  assert.deepEqual(imports(
+    "Import-Module -Force ./one.psm1", "Import-Module -Scope Global -Name ./two.psm1 -Force", "Import-Module -Prefix My './three.psm1'",
+    "Import-Module # note", "using module # note", ". #./no.ps1", "Import-Module -Unknown ./no.psm1", ". <# x #> ./no.ps1",
+    '. "$(Split-Path $x)/a/$y)/no.ps1"', '. "$(Split-Path (Get-Item (One)))/four.ps1"',
+  ).map(({ target, line }) => [target, line]), [["./one.psm1", 1], ["./two.psm1", 2], ["./three.psm1", 3], ["$(Split-Path (Get-Item (One)))/four.ps1", 10]]);
+  assert.deepEqual(imports("function Import-Module { }", "Import-Module ./a.psm1"), []);
+  assert.deepEqual(extractPowerShell(". ./a.ps1\n. ./b.ps1", { MAX_RELATIONS_PER_FILE: 1 }).relations.length, 1);
+  assert.deepEqual(imports(`. ./${"a".repeat(300)}.ps1`), []);
 });

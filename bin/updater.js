@@ -57,6 +57,8 @@ export async function cli(args) {
       help: { type: "boolean" },
       node: { type: "string" },
       provider: { type: "string" },
+      profile: { type: "string" },
+      add: { type: "boolean" },
       due: { type: "boolean" },
     },
   });
@@ -65,7 +67,7 @@ export async function cli(args) {
     console.log(
       "agent-hub <" +
         [...actions, "status", "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\ndoctor --provider ollama|lmstudio  •  notifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove",
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\ndoctor --provider ollama|lmstudio [--add] [--profile headless|desktop]  •  notifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove",
     );
     return;
   }
@@ -81,6 +83,17 @@ export async function cli(args) {
   }
   if (values.provider !== undefined && action !== "doctor") {
     throw new Error("--provider only works with doctor.");
+  }
+  if (values.add && values.provider === undefined) {
+    throw new Error("Use --add with --provider ollama or --provider lmstudio.");
+  }
+  if (values.profile !== undefined) {
+    if (values.provider === undefined) {
+      throw new Error("Use --profile with --provider ollama or --provider lmstudio.");
+    }
+    if (!["desktop", "headless"].includes(values.profile)) {
+      throw new Error("Use --profile headless or --profile desktop.");
+    }
   }
   if (action === "variant" && !isRuntimeMode(setting)) {
     throw new Error("Use variant auto, js or rust.");
@@ -132,6 +145,8 @@ export async function cli(args) {
     clientUpdate: action === "clients" && setting === "update",
     due: values.due,
     provider: values.provider,
+    profile: values.profile,
+    add: values.add,
   };
   const events = await manage(options);
   printEvents(events, values.json);

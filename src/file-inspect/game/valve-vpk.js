@@ -1,6 +1,6 @@
 // Valve VPK directory archives: nested extension/path/name tree and preload bytes.
 import { bufferReader, FormatError } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
 import { MAX_ENTRIES, MAX_STRING_BYTES, joinPath, tableReader } from "./common.js";
 
 const SIGNATURE = 0x55aa1234;
@@ -74,7 +74,7 @@ function parseVpk(reader, notes) {
 
 function describe(entry) {
   const archive = entry.archiveIndex === 0x7fff ? "" : `  (archive ${entry.archiveIndex})`;
-  return `${entry.name}  ${formatSize(entry.size)}${archive}`;
+  return `${cleanName(entry.name)}  ${formatSize(entry.size)}${archive}`;
 }
 
 function openVpkEntry(reader, archive, entry) {

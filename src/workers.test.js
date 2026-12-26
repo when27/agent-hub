@@ -15,6 +15,7 @@ function fixture(t, options = {}) {
   writeFileSync(script, `#!/usr/bin/env node
 const input = require("node:readline").createInterface({ input: process.stdin });
 const id = "chat-" + process.pid;
+let turns = 0, letters = 0;
 input.on("line", line => {
   const prompt = JSON.parse(line).message.content;
   if (prompt === "crash") process.exit(1);
@@ -23,7 +24,9 @@ input.on("line", line => {
   // Ignores stdin EOF, so the pool has to wait out the grace period and kill it.
   if (prompt === "linger") setInterval(() => {}, 1000);
   const usage = { input_tokens: prompt.length, cache_read_input_tokens: 100, output_tokens: 1 };
-  console.log(JSON.stringify({ type: "result", subtype: "success", session_id: id, result: prompt, usage }));
+  turns++;
+  const modelUsage = { main: { inputTokens: letters += prompt.length, cacheReadInputTokens: 100 * turns, outputTokens: turns }, subagent: { inputTokens: 0, outputTokens: 10 * turns } };
+  console.log(JSON.stringify({ type: "result", subtype: "success", session_id: id, result: prompt, usage, modelUsage }));
 });
 `, { mode: 0o755 });
   const command = process.platform === "win32" ? join(cwd, "fake.cmd") : script;
@@ -64,8 +67,8 @@ test("a reused worker reports the tokens of each turn to the call that asked for
   const first = { tokenCounter: createTokenCounter() }, second = { tokenCounter: createTokenCounter() };
   const { id } = await run("one", { activity: first });
   assert.equal((await run("three", { sessionId: id, activity: second })).reused, true);
-  assert.deepEqual(first.tokenCounter.snapshot(), { newInput: 3, cached: 100, generated: 1 });
-  assert.deepEqual(second.tokenCounter.snapshot(), { newInput: 5, cached: 100, generated: 1 });
+  assert.deepEqual(first.tokenCounter.snapshot(), { newInput: 3, cached: 100, generated: 11 });
+  assert.deepEqual(second.tokenCounter.snapshot({ isResumed: true }), { newInput: 5, cached: 100, generated: 11 });
 });
 
 test("a line that cannot be read is remembered for the call", async t => {
@@ -130,6 +133,17 @@ test("a new effort restarts the worker, and the old process is gone before the s
   // Two processes on one session could both write its rollout: the old one must be dead first.
   assert.equal(isAlive(first.pid), false, "the old worker was still running when the new one resumed");
   assert.ok(Date.now() - started >= graceMs - 50, "the new worker did not wait for the old one");
+});
+
+test("a server that is switched off or a variable that is hidden by now restarts the worker", async t => {
+  const { run } = fixture(t);
+  const env = { ...process.env, MY_TOKEN_NAME: "x" };
+  const first = await run("one", { env });
+  assert.equal((await run("two", { sessionId: first.id, env })).reused, true);
+  const { MY_TOKEN_NAME: _, ...hidden } = env;
+  const second = await run("three", { sessionId: first.id, env: hidden });
+  assert.equal(second.reused, false, "the old process still has the variable");
+  assert.equal((await run("four", { sessionId: second.id, env: hidden, switchedOff: ["-c", "x=false"] })).reused, false);
 });
 
 test("a changed assigned workspace root in helper env restarts the worker instead of reusing it", async t => {

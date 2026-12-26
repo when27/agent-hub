@@ -146,3 +146,10 @@ export function notify() {
 export function isTestRun() {
   return Boolean(process.env.NODE_TEST_CONTEXT) || process.execArgv.includes("--test");
 }
+
+/** The full path of a file in the Windows folder, so that a program of the same name elsewhere is never started. */
+export function windowsFile(env, ...parts) {
+  const base = env?.SystemRoot || env?.windir || "C:\\Windows";
+  if (!win32.isAbsolute(base)) throw new Error("The Windows folder could not be found.");
+  return win32.join(base, ...parts);
+}

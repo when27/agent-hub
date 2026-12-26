@@ -1,5 +1,6 @@
 // Delimited text tables: CSV, TSV and PSV with RFC 4180 quoting, BOM handling and type guessing.
-import { pageOf, utf16beText } from "../format.js";
+import { pageOf } from "../format.js";
+import { utf16beText, utf16leText } from "../../utf16.js";
 
 export const MAX_TABLE_BYTES = 16 * 1024 * 1024;
 export const MAX_ROWS = 200000;
@@ -15,7 +16,7 @@ function decodeWithBom(buffer, notes) {
     return { text: buffer.toString("utf8", 3), encoding: "UTF-8 with BOM" };
   }
   if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return { text: buffer.toString("utf16le", 2), encoding: "UTF-16LE" };
+    return { text: utf16leText(buffer.subarray(2)), encoding: "UTF-16LE" };
   }
   if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
     if (buffer.length % 2) notes.push("The file ends in the middle of a UTF-16 character.");

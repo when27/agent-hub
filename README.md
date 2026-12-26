@@ -71,7 +71,7 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
 - Let work [start by itself](docs/automation.md): at set times, after files change, after a branch moves or by web hook. The
   hub can tell Slack, Discord or your own program when a job is done.
 - Use your agents [from other programs](docs/openai-endpoint.md) that speak the OpenAI format. `agent-hub serve` offers them
-  read-only, on this computer only.
+  read-only, on this computer only. `agent-hub serve autostart on` starts it with the computer.
 - Give [each project](docs/projects-and-remotes.md) its own models and limits, or ask the agents on another computer.
 - Add skills, roles, file formats and presets with a [plugin](docs/plugins.md). It's a folder without any code.
 
@@ -139,7 +139,7 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | Command | What it does |
 | --- | --- |
 | `agent-hub gui` | Open the setup page again |
-| `agent-hub app install` | Add **Harness Hub** to the Windows Start menu, ready to pin to the taskbar |
+| `agent-hub app install` | Add **Harness Hub** as its own app: to the Windows Start menu (ready to pin to the taskbar), the macOS Applications folder or the Linux app menu |
 | `agent-hub clients update` | Update the installed agent command-line tools |
 | `agent-hub autoupdate on\|off` | Update them by themselves when Harness Hub opens (on by default) |
 | `agent-hub autolaunch on\|off` | Open the manager when an agent app starts (off by default) |
@@ -152,8 +152,10 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub status [--json]` | What is running right now: the hub, your agents, the windows and the helpers at work |
 | `agent-hub gui status [--json]` | Whether the manager is open |
 | `agent-hub serve` | Offer your agents to other programs on this computer, and run the work queue and triggers |
+| `agent-hub serve autostart on\|off\|status` | Start serve, the work queue and triggers with the computer, remove that entry, or show it |
 | `agent-hub work\|triggers\|connections` | [Jobs, events and notifications](docs/automation.md) |
 | `agent-hub workspaces\|remotes` | [Settings per project, other computers](docs/projects-and-remotes.md) |
+| `agent-hub parts` | [List, run, land and end runs of parts](docs/pipeline.md#runs-of-parts) |
 | `agent-hub history` | [Look back, repeat and undo](docs/history.md) |
 | `agent-hub plugins` | [Add skills, roles, formats and presets](docs/plugins.md) |
 | `agent-hub inspect FILE` | [See what is inside a file](docs/file-parsers.md) |
@@ -171,9 +173,9 @@ installs nothing. If there are old files to remove, the manager asks first. You 
 Some very old copies can't update themselves and only tell you to download a launcher. In that case, install the newest
 version once from [Releases](https://github.com/when27/agent-hub/releases/latest) or with the PowerShell command above.
 
-Your settings, skills, keys and indexes are kept. If a release changes a settings or skill file
-that you edited, yours stays and the new one is saved next to it as `<name>.new`. The
-[update manager guide](docs/update-manager.md) covers repair and rollback.
+Your settings, skills, keys and indexes are kept. When a release changes the settings file, your own values stay and
+the new settings are added. A skill that you edited stays as it is, and the new one is saved next to it as
+`<name>.new`. The [update manager guide](docs/update-manager.md) covers repair and rollback.
 
 ## Removing it
 

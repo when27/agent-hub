@@ -3,7 +3,7 @@
 // never touched. So the same call goes on after a crash, and the same changes the other way round take it back.
 import { join } from "node:path";
 import {
-  blobHash, cleanRelPath, ensureParents, errorText, foldName, fsWith, inspectDisk, isGitPath, realFolder, renameReplacing,
+  blobHash, cleanRelPath, ensureParents, errorText, foldName, fsWith, inspectDisk, isGitModules, isGitPath, realFolder, renameReplacing,
 } from "../safe-files.js";
 import { PART_LIMITS } from "./repository.js";
 
@@ -11,23 +11,58 @@ const IS_WINDOWS = process.platform === "win32";
 const EXECUTABLE = "100755";
 const MODES = new Set(["100644", EXECUTABLE]);
 const NOT_A_FOLDER = "A parent path is not a folder"; // as inspectDisk() says it
+const SKIPPED_REASON = "Git keeps this path out of the working tree (skip-worktree in a sparse checkout)";
+const GITMODULES_REASON = "A .gitmodules change is not supported";
 
 /** The same changes the other way round. */
 export function reverseChanges(changes) {
   return changes.map((change) => ({ path: change.path, old: change.new, new: change.old }));
 }
 
+function skippedSets(skipped) {
+  const paths = new Set((skipped ?? []).map(foldName));
+  const parents = new Set();
+  for (const path of paths) {
+    const parts = path.split("/");
+    for (let depth = 1; depth < parts.length; depth += 1) parents.add(parts.slice(0, depth).join("/"));
+  }
+  return { paths, parents };
+}
+
+function isSkipped(item, { paths, parents }) {
+  if (!item.segments) return false;
+  const key = foldName(item.path);
+  if (paths.has(key) || parents.has(key)) return true;
+  const parts = item.segments.map(foldName);
+  for (let depth = 1; depth < parts.length; depth += 1) {
+    if (paths.has(parts.slice(0, depth).join("/"))) return true;
+  }
+  return false;
+}
+
+/** The first change that Git keeps out of the working tree, or undefined. */
+export function skippedProblem(changes, skipped = []) {
+  if (!skipped.length) return undefined;
+  const sets = skippedSets(skipped);
+  const found = changes.find((change) => isSkipped({ ...change, segments: cleanRelPath(change.path) }, sets));
+  return found && { path: found.path, reason: SKIPPED_REASON };
+}
+
 /** The changes with the parts of their paths, and those that must not be landed whatever is on the disk. */
-function readChanges(changes) {
+function readChanges(changes, skipped = []) {
   const problems = [];
   const seen = new Set();
   const items = changes.map((change, index) => ({ ...change, index, segments: cleanRelPath(change.path) }));
+  const skippedEntry = skipped.length ? skippedSets(skipped) : undefined;
   for (const item of items) {
     const key = foldName(item.path);
     if (!item.segments || isGitPath(item.segments)) problems.push({ path: item.path, reason: "This path is not supported" });
+    else if (isGitModules(item.segments)) problems.push({ path: item.path, reason: GITMODULES_REASON });
     else if (seen.has(key)) problems.push({ path: item.path, reason: "This path comes twice, or in upper and lower case" });
     else if ([item.old, item.new].some((side) => side && !MODES.has(side.mode))) {
       problems.push({ path: item.path, reason: "This is no plain file" });
+    } else if (skippedEntry && isSkipped(item, skippedEntry)) {
+      problems.push({ path: item.path, reason: SKIPPED_REASON });
     }
     seen.add(key);
   }
@@ -101,11 +136,11 @@ const foldersOf = (item) => item.segments.slice(1).map((_, depth) => item.segmen
  * Looks only: whether the changes can be landed for the first time. `newFolders` are the folders that landing will
  * make, for taking it back.
  */
-export function checkLanding({ folder, changes, fs }) {
+export function checkLanding({ folder, changes, fs, skipped = [] }) {
   const fsx = fsWith(fs);
   const root = realFolder(fsx, folder);
   if (!root.ok) return { ok: false, problems: [{ path: folder, reason: root.reason }], newFolders: [] };
-  const { items, problems } = readChanges(changes);
+  const { items, problems } = readChanges(changes, skipped);
   if (!problems.length) problems.push(...findProblems(fsx, root.path, items, { isFirstTime: true }));
   const folders = new Set(items.filter((item) => item.new && item.segments).flatMap(foldersOf));
   const newFolders = [...folders].filter((path) => inspect(fsx, root.path, path.split("/")).state !== "directory").sort();
@@ -133,13 +168,13 @@ function removeEmpty(fsx, root, folders) {
  * file that is not ours; with `skipForeign`, for taking a landing back, it leaves that one alone and goes on. Then
  * `newFolders` are the only folders it removes.
  */
-export async function applyChanges({ folder, changes, id, readContent, skipForeign = false, newFolders, fs }) {
+export async function applyChanges({ folder, changes, id, readContent, skipForeign = false, newFolders, fs, skipped = [] }) {
   const fsx = fsWith(fs);
   const result = { ok: false, changed: [], already: [], foreign: [], stopped: undefined };
   const stopAt = (path, reason) => { result.stopped = { path, reason }; return result; };
   const root = realFolder(fsx, folder);
   if (!root.ok) return stopAt(folder, root.reason);
-  const { items, problems } = readChanges(changes);
+  const { items, problems } = readChanges(changes, skipped);
   if (problems.length) return stopAt(problems[0].path, problems[0].reason);
   const tempOf = (item) => [...item.segments.slice(0, -1), `.agent-hub-land-${id}-${item.index}.tmp`];
   const foreign = new Map();
@@ -203,8 +238,8 @@ export async function applyChanges({ folder, changes, id, readContent, skipForei
   }
   result.foreign = [...foreign].map(([path, reason]) => ({ path, reason }));
   if (isStopped()) [result.stopped] = result.foreign;
-  const skipped = new Set([...foreign.keys(), ...result.changed]);
-  result.already = items.map((item) => item.path).filter((path) => !skipped.has(path));
+  const settled = new Set([...foreign.keys(), ...result.changed]);
+  result.already = items.map((item) => item.path).filter((path) => !settled.has(path));
   result.ok = !result.foreign.length;
   return result;
 }

@@ -142,8 +142,7 @@ When files differ from the index, indexed results and errors end with a note suc
 `[agent-hub: files differ from the index (2 changed, 1 new), so results may be incomplete; check directly: src/a.js, src/b.js, src/c.js]`.
 It names up to five changed or new files and only counts deleted ones. Files that `text_search` or
 `changed_symbols` read fresh from disk are not missing from the answer, so the note leaves them out. `find_files`
-and `find_symbol` carry no note. If a parent folder's `.gitignore` applies to the project, a helper cannot tell
-new files from ignored ones, so its note leaves new files out. The check walks the project on each helper query:
+and `find_symbol` carry no note. The check walks the project on each helper query:
 about 20 ms for 90 files and 130 ms for 4,000 on the development machine.
 
 `find_files` and `find_symbol` work immediately at the startup root without activating a project. Once a project

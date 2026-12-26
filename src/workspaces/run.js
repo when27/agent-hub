@@ -61,7 +61,7 @@ export async function askWorkspaces(config, names, agentName, {
   const configs = new Map();
   for (const [index, result] of results.entries()) {
     if (result.error !== undefined) continue;
-    const resolved = resolveWorkspace(stateDir, config, result.path);
+    const resolved = resolveWorkspace(stateDir, config, result.path, { isEditing: !readOnly });
     if (resolved.problem) result.error = resolved.problem;
     else configs.set(index, resolved.config);
   }

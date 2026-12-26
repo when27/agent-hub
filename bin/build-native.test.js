@@ -9,6 +9,7 @@ import {
   buildNativeBundle,
   cargoReleaseDir,
   checkVersions,
+  clearOldBuilds,
   collectExternalCrates,
   collectLicensesText,
   findCrateLicenseFiles,
@@ -67,6 +68,26 @@ test("host triple, search library names and build arguments", () => {
   });
   assert.equal(configured, join(process.cwd(), "work", "custom-target", "release"));
   assert.equal(cargoReleaseDir({ root: join("root"), env: {} }), join("root", "rust", "target", "release"));
+});
+
+test("old Rust builds are cleared only when they fill the checkout's own build folder", (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  const root = makeTemp(t, "hub-old-builds-");
+  const calls = [];
+  let status = 0;
+  const run = (command, args) => { calls.push([command, ...args]); return { status }; };
+  const clear = (limit, env = {}) => clearOldBuilds({ root, env, limit, run });
+  assert.equal(clear(0), false, "there is no build folder yet");
+  writeFile(join(root, "rust", "target", "debug", "build", "a.rlib"), "x".repeat(600));
+  writeFile(join(root, "rust", "target", "release", "b.dll"), "x".repeat(600));
+  assert.equal(clear(1200), false);
+  assert.equal(clear(1199, { CARGO_TARGET_DIR: "elsewhere" }), false);
+  assert.deepEqual(calls, []);
+  assert.equal(clear(1199), true);
+  assert.deepEqual(calls, [["cargo", "clean", "--manifest-path", join(root, "rust", "Cargo.toml"), "--target-dir", join(root, "rust", "target")]]);
+  status = 101;
+  assert.equal(clear(1199), false, "a build in use does not stop the work");
 });
 
 test("licence collection follows only normal dependencies and reads crate folders", (t) => {

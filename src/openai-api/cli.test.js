@@ -138,6 +138,48 @@ test("a port in use names the port and --port", async (t) => {
   assert.ok(!err.text.includes(key));
 });
 
+test("an autostart serve on a busy port ends cleanly with a clear message and writes no record", async (t) => {
+  const folder = tempDir(t);
+  const stateDir = tempDir(t);
+  const root = tempDir(t);
+  const blocker = net.createServer();
+  await new Promise((resolvePromise) => blocker.listen(0, "127.0.0.1", resolvePromise));
+  t.after(() => new Promise((resolvePromise) => blocker.close(() => resolvePromise())));
+  const port = blocker.address().port;
+  const out = capture();
+  const err = capture();
+  const code = await withTimeout(serveCommand(["--port", String(port), "--cwd", folder], {
+    config, stateDir, cwd: folder, stdout: out, stderr: err, autostart: true, root,
+  }), 3000, "autostart port-in-use error");
+  assert.equal(code, 0, "a login start that loses the port must not look like a crash to launchd or systemd");
+  assert.match(err.text, /already in use/);
+  assert.match(err.text, /startup copy stops/);
+  assert.equal(existsSync(join(root, "local", "serve-autostart.json")), false);
+  assert.equal(out.text, "");
+});
+
+test("an autostart serve records its pid and start time until it stops cleanly", async (t) => {
+  const folder = tempDir(t);
+  const stateDir = tempDir(t);
+  const root = tempDir(t);
+  const out = capture();
+  const err = capture();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const running = serveCommand(["--port", "0", "--cwd", folder], {
+    config, stateDir, cwd: folder, stdout: out, stderr: err, signal: controller.signal,
+    autostart: true, root, getStartTime: () => "1700000000000",
+  });
+  await waitFor(() => /Press Ctrl\+C/.test(out.text), "startup banner");
+  const recordPath = join(root, "local", "serve-autostart.json");
+  assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), {
+    v: 1, pid: process.pid, startTime: "1700000000000", port: Number(/127\.0\.0\.1:(\d+)/.exec(out.text)[1]), cwd: folder,
+  });
+  controller.abort();
+  assert.equal(await withTimeout(running, 5000, "serve to stop"), 0);
+  assert.equal(existsSync(recordPath), false);
+});
+
 test("starts, prints the banner without the key, serves models and stops on abort", async (t) => {
   const folder = tempDir(t);
   const stateDir = tempDir(t);

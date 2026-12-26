@@ -66,13 +66,14 @@ export function gitOptions(extraEnv) {
   };
 }
 
-async function runGit(folder, args, { env = {}, base = "", maxBuffer = MAX_LIST_BYTES } = {}) {
+async function runGit(folder, args, { env = {}, base = "", maxBuffer = MAX_LIST_BYTES, okCodes = [0] } = {}) {
   try {
     const { stdout } = await execFileAsync("git", ["-C", folder, "-c", "core.fsmonitor=false", ...args], {
       ...gitOptions(env), timeout: TIMEOUT_MS, maxBuffer, encoding: "utf8",
     });
     return stdout;
   } catch (err) {
+    if (typeof err?.code === "number" && okCodes.includes(err.code)) return "";
     throw describeGitError(err, base);
   }
 }
@@ -158,7 +159,7 @@ function copyOwnFile(folder, name, targetFolder) {
 }
 
 /** A temporary git directory with a copy of the index and only the settings written here. */
-function createPrivateGitDir({ gitDir, commonDir, objectFormat, settings }) {
+function createPrivateGitDir({ gitDir, commonDir, objectFormat, settings }, ignoreRules) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hub-git-"));
   try {
     fs.mkdirSync(path.join(dir, "refs"));
@@ -174,7 +175,12 @@ function createPrivateGitDir({ gitDir, commonDir, objectFormat, settings }) {
       "untrackedcache = false", "quotepath = false", `ignorecase = ${isWindowsOrMac}`, ...keptSettings,
       ...(isSha256 ? ["[extensions]", "objectformat = sha256"] : []),
     ].join("\n") + "\n");
-    copyOwnFile(commonDir, path.join("info", "exclude"), dir);
+    const exclude = path.join("info", "exclude");
+    copyOwnFile(commonDir, exclude, dir);
+    if (ignoreRules) { // before the project's own, because later rules win
+      const file = path.join(dir, exclude);
+      fs.writeFileSync(file, `${ignoreRules}\n${fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""}`);
+    }
     const indexTime = copyOwnFile(gitDir, "index", dir);
     if (indexTime !== null) {
       // git rechecks files changed at or after the time of the index, so the copy must not look newer.
@@ -303,11 +309,12 @@ function lineCount(file) {
   return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
-export async function openRepository(rootReal) {
+/** `ignoreRules` count like the user's own ignore file, which the private directory does not know. */
+export async function openRepository(rootReal, { ignoreRules = "" } = {}) {
   const location = await locateRepository(rootReal);
   let privateDir = null;
   const privateEnv = () => {
-    privateDir ??= createPrivateGitDir(location);
+    privateDir ??= createPrivateGitDir(location, ignoreRules);
     return {
       GIT_DIR: privateDir,
       GIT_WORK_TREE: location.workTree,
@@ -322,6 +329,20 @@ export async function openRepository(rootReal) {
     (await runGit(rootReal, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`], { base })).trim();
 
   return {
+    /** Tracked and untracked files of the working tree with git's modes, and the head of this repository. */
+    async listFiles() {
+      const env = privateEnv();
+      const [tracked, untracked, ignored, branch, commit] = await Promise.all([
+        runGit(rootReal, ["ls-files", "-z", "-v", "--stage"], { env }),
+        runGit(rootReal, ["ls-files", "-z", "--others", "--exclude-standard"], { env }),
+        runGit(rootReal, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { env }),
+        // The private directory has its own HEAD, so these read the repository itself. Neither command runs anything.
+        runGit(rootReal, ["symbolic-ref", "--quiet", "HEAD"], { okCodes: [0, 1] }),
+        runGit(rootReal, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { okCodes: [0, 1] }),
+      ]);
+      return { tracked, untracked, ignored, head: { branch: branch.trim(), commit: commit.trim() } };
+    },
+
     /** The commit to compare with: where the current branch left `base`, or `base` itself without a common commit. */
     async resolveBase(base) {
       const hash = await commitHash(base);

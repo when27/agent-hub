@@ -79,6 +79,12 @@ test("release update stages packages, re-enters the new engine and recovers fail
     "local-models",
     "terminal",
     "app",
+    "app-unix",
+    "app-icon",
+    "windows-shortcut",
+    "autostart",
+    "process-start",
+    "own-connection",
   ]) {
     const file = "src/updater/" + name + ".js";
     write(file, fs.readFileSync(join(root, file), "utf8"));

@@ -14,7 +14,9 @@ const ATOMIC_TEMP = /^(?:state\.json|pending|notifications|last-check)\.([0-9a-f
 // Folders that DSH and the hub's own tools make, with the random end that Node.js gives them. An end that a person could
 // have typed, such as a word, a number or a word with a number, is left alone. So are about 3% of the random ones.
 const HELPER_TEMP = /^(?:dsh-(?:subprocess-|spill-|acl-skill-)?|agent-hub-(?:git|client|build|build-native|fresh|smoke|benchmark-tasks)-)(?!(?:[A-Za-z]?[a-z]*|[A-Z]*)\d*$)[A-Za-z0-9]{6}$/;
-const HELPER_TEMP_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+const TEMP_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+// What the Harness Hub window's browser needs, <id> being the window. The next window removes them, if there is one.
+const WINDOW_TEMP = /^(?:profile-([0-9a-f-]{36})|open-([0-9a-f-]{36})\.html)$/;
 // Copies of a project for several workers, <project>-<hash>/<run>, as src/parts/store.js names them. That module is not
 // imported, because the manager also starts from a copy of the hub that has only its own files.
 const RUN_PROJECT = /^[a-z0-9-]{1,24}-[0-9a-f]{8}$/;
@@ -28,7 +30,8 @@ const KIND_ORDER = {
   "model-backup": 3,
   "manager-temp": 4,
   "helper-temp": 5,
-  "part-run": 6,
+  "window-temp": 6,
+  "part-run": 7,
 };
 const KIND_LABEL = {
   runtime: "Old private Node runtime",
@@ -37,6 +40,7 @@ const KIND_LABEL = {
   "model-backup": "Orphaned model backup",
   "manager-temp": "Leftover update temporary file",
   "helper-temp": "Old temporary helper folder",
+  "window-temp": "Leftover of a closed Harness Hub window",
   "part-run": "Old copies of a project",
 };
 
@@ -52,10 +56,11 @@ function resolveNow(value) {
     : Date.now();
 }
 
-function resolveHelperTempRoot(options) {
+/** The real path of a folder, or null when it is none. */
+function realFolder(path) {
   let real;
   try {
-    real = fs.realpathSync.native(options.tempDir ?? tmpdir());
+    real = fs.realpathSync.native(path);
   } catch {
     return null;
   }
@@ -130,7 +135,7 @@ function readRegularText(file) {
   }
 }
 
-function inspectTree(target, boundary) {
+function inspectTree(target, boundary, kind) {
   if (!isWithin(boundary, target)) return null;
   const rel = relative(boundary, target);
   if (rel.includes(sep)) return null;
@@ -143,6 +148,8 @@ function inspectTree(target, boundary) {
     if (stat.mtimeMs > newestMtimeMs) newestMtimeMs = stat.mtimeMs;
     identity.update(JSON.stringify([path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]));
     if (stat.isSymbolicLink() && process.platform !== "win32") {
+      // A browser that was killed leaves links that lead nowhere. Removing a folder removes its links, not their targets.
+      if (kind === "window-temp") return true;
       // POSIX Node archives ship relative npm/npx links. Never traverse them.
       try {
         return isWithin(target, fs.realpathSync.native(path));
@@ -297,7 +304,7 @@ function managedState(options = {}) {
   const root = resolve(options.root ?? defaultRoot);
   const dir = options.dir ?? managerHome(home);
   const now = resolveNow(options.now);
-  const helperTempRoot = resolveHelperTempRoot(options);
+  const helperTempRoot = realFolder(options.tempDir ?? tmpdir());
   const runtimeRoot = join(base, "runtime");
   const runtimeSafe = isSafeDirectory(home, runtimeRoot);
   const runtimeActive = runtimeSafe && runtimeInstallerActive(runtimeRoot);
@@ -307,6 +314,8 @@ function managedState(options = {}) {
   const modelSafe = isSafeDirectory(root, modelDir);
   const managerSafe = isSafeDirectory(home, dir);
   const rollback = protectedTransactionIds({ base, dir });
+  const stateBase = options.stateBase ? realFolder(options.stateBase) : null;
+  const windowRoot = stateBase && join(stateBase, "run", "harness-hub");
   const partsRoot = join(base, "parts");
   const partsSafe = isSafeDirectory(home, partsRoot);
   const runtimeProtected = runtimeSafe ? protectedRuntimeNames(options, { home, base, root, runtimeRoot }) : new Set();
@@ -326,7 +335,8 @@ function managedState(options = {}) {
     managerSafe,
     rollback,
     helperTempRoot,
-    helperTempCutoff: now - HELPER_TEMP_MIN_AGE_MS,
+    tempCutoff: now - TEMP_MIN_AGE_MS,
+    windowRoot: windowRoot && isSafeDirectory(stateBase, windowRoot) ? windowRoot : null,
     partsRoot,
     partsSafe,
     runCutoff: now - RUN_MIN_AGE_MS,
@@ -371,8 +381,20 @@ function isRunFolder(state, path) {
 
 /** Whether nothing below a folder of this kind changed for long enough. Other kinds have no age. */
 function isOldEnough(state, kind, newestMtimeMs) {
-  const cutoff = { "helper-temp": state.helperTempCutoff, "part-run": state.runCutoff }[kind];
+  const cutoff = { "helper-temp": state.tempCutoff, "window-temp": state.tempCutoff, "part-run": state.runCutoff }[kind];
   return cutoff === undefined || newestMtimeMs < cutoff;
+}
+
+/** Whether the hub's note about its window names this one as open, or cannot be read. */
+function windowMayBeOpen(state, id) {
+  const path = join(state.windowRoot, "window.json");
+  if (!lstatOrNull(path)) return false;
+  try {
+    const record = JSON.parse(readRegularText(path));
+    return record.id === id && record.state !== "closed";
+  } catch {
+    return true;
+  }
 }
 
 /** What a person has to know before old copies are deleted: from which project, and what in them never got there. */
@@ -408,6 +430,11 @@ function classify(state, boundary, name, path, stat) {
       HELPER_TEMP.test(name) && isOldEnough(state, "helper-temp", stat.mtimeMs)) {
     return "helper-temp";
   }
+  if (state.windowRoot && boundary === state.windowRoot) {
+    const [, profileId, pageId] = WINDOW_TEMP.exec(name) ?? [];
+    const id = stat.isDirectory() ? profileId : stat.isFile() ? pageId : undefined;
+    if (id && TRANSACTION_ID.test(id) && !windowMayBeOpen(state, id)) return "window-temp";
+  }
   if (stat.isDirectory() && RUN_NAME.test(name) && isRunFolder(state, boundary)) {
     // Looked at first, because walking through all the files of a run in use would take a while.
     const folder = join(path, "state");
@@ -434,7 +461,8 @@ export function planCleanup(options = {}) {
   const found = [];
   for (const boundary of [
     state.runtimeSafe && state.runtimeRoot, state.stageSafe && state.stageRoot,
-    state.modelSafe && state.modelDir, state.managerSafe && state.dir, state.helperTempRoot, ...runFolders(state),
+    state.modelSafe && state.modelDir, state.managerSafe && state.dir, state.helperTempRoot, state.windowRoot,
+    ...runFolders(state),
   ]) {
     if (!boundary) continue;
     for (const name of fs.readdirSync(boundary)) {
@@ -443,7 +471,7 @@ export function planCleanup(options = {}) {
       if (!stat || isLinkedPath(path, stat)) continue;
       const kind = classify(state, boundary, name, path, stat);
       if (!kind) continue;
-      const inspected = inspectTree(path, boundary);
+      const inspected = inspectTree(path, boundary, kind);
       if (!inspected || !isOldEnough(state, kind, inspected.newestMtimeMs)) continue;
       found.push({ kind, path, ...inspected, ...(kind === "part-run" ? { note: describeOldRun(path) } : {}) });
     }
@@ -474,6 +502,7 @@ function boundaryFor(state, { kind, path }) {
   if (kind === "dependency-staging") return state.stageRoot;
   if (kind === "model-backup") return state.modelDir;
   if (kind === "helper-temp") return state.helperTempRoot;
+  if (kind === "window-temp") return state.windowRoot;
   if (kind === "part-run") return dirname(path);
   return state.dir;
 }
@@ -501,7 +530,7 @@ export function applyCleanup(options = {}) {
       failed.push({ candidate: item, message: "No longer safe to remove." });
       continue;
     }
-    const inspected = inspectTree(item.path, boundary);
+    const inspected = inspectTree(item.path, boundary, item.kind);
     if (!inspected || inspected.identity !== item.identity || !isOldEnough(state, item.kind, inspected.newestMtimeMs)) {
       failed.push({ candidate: item, message: "Files changed after review. Preview again." });
       continue;

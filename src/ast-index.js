@@ -7,7 +7,8 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
 import { SYMBOL_LIMITS, extractSymbols } from "./symbols.js";
-import { extractPowerShell } from "./powershell.js";
+import { extractPowerShell, isImportTarget } from "./powershell.js";
+import { shellFunctionsByLines } from "./shell-lines.js";
 import { loadNativeSearch } from "./native-search.js";
 import {
   canUseNativePassageTokens,
@@ -867,8 +868,18 @@ function isPythonReferenceNode(node, skipIds) {
   return true;
 }
 
-/** `shellFunctions`: the functions of a shell script. Every other command it runs is a program, not a call. */
-function extractRelations(root, family, limits, shellFunctions) {
+/** The file that `source` or `.` runs in this script, or "" when the text does not say which. */
+function shellImportTarget(command) {
+  const argument = command.childForFieldName("argument");
+  const text = (argument?.text ?? "").replace(/^(["'])(.*)\1$/s, "$2").replace(/^"([^"]*)"(?=\/)/, "$1");
+  return isImportTarget(text) ? text : "";
+}
+
+/**
+ * `shell`: the functions of a shell script, and whether it runs other files in itself. Every other command is a program;
+ * with other files it can also be a function of theirs, which only the code graph can tell.
+ */
+function extractRelations(root, family, limits, shell) {
   const imports = [];
   const usages = [];
   const importKeys = new Set();
@@ -1047,7 +1058,9 @@ function extractRelations(root, family, limits, shellFunctions) {
 
     if (family === "shell" && node.type === "command") {
       const commandName = node.childForFieldName("name");
-      if (shellFunctions.has(commandName?.text)) addUsage("call", commandName, scope);
+      const name = commandName?.text ?? "";
+      if (name === "." || name === "source") addImport(shellImportTarget(node), commandName, scope);
+      else if (shell.functions.has(name) || (shell.loadsFiles && /^[A-Za-z_][\w:-]*$/.test(name))) addUsage("call", commandName, scope);
     }
 
     if (family === "js" && isJsReferenceNode(node, skipIds)) {
@@ -1076,13 +1089,29 @@ function extractRelations(root, family, limits, shellFunctions) {
 
 function extractDocument(root, text, relPath, languageId, limits) {
   const family = LANGUAGE_CONFIGS[languageId].family;
-  // The shell grammar does not know every script, and one unread quote moves the end of all later functions.
-  if (family === "shell" && root.hasError) return null;
-  const { symbols, rootBlocks } = extractSymbolsAndBlocks(root, family, limits);
   const lines = splitTextLines(text);
+  // The shell grammar does not know every script, and one unread quote moves the end of all later functions.
+  const isUnread = family === "shell" && root.hasError;
+  const { symbols, rootBlocks } = isUnread ? shellBlocksByLines(lines, limits) : extractSymbolsAndBlocks(root, family, limits);
   const chunks = buildAstChunks(lines, relPath, rootBlocks, limits);
-  const relations = extractRelations(root, family, limits, new Set(symbols.map((symbol) => symbol.name)));
-  return { symbols, chunks, relations };
+  const relations = extractRelations(root, family, limits, family === "shell" && {
+    functions: new Set(symbols.map((symbol) => symbol.name)),
+    loadsFiles: /(?:^|[\s;&|({])(?:source|\.)[ \t]/m.test(text),
+  });
+  if (!isUnread) return { symbols, chunks, relations };
+  return { symbols, chunks, relations: relations.map(({ caller: _, ...relation }) => {
+    const caller = symbols.findLast((symbol) => symbol.startLine <= relation.line && relation.line <= symbol.endLine)?.name;
+    return { kind: relation.kind, target: relation.target, ...(caller && { caller }), line: relation.line, column: relation.column };
+  }) };
+}
+
+function shellBlocksByLines(lines, limits) {
+  const symbols = shellFunctionsByLines(lines, limits);
+  const rootBlocks = [];
+  for (const { name, kind, startLine, endLine } of symbols) {
+    if (startLine > (rootBlocks.at(-1)?.endLine ?? 0)) rootBlocks.push({ name, kind, startLine, endLine, children: [] });
+  }
+  return { symbols, rootBlocks };
 }
 
 function extractPowerShellDocument(text, relPath, limits) {

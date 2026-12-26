@@ -35,6 +35,19 @@ function lowerLimit(t, name, value) {
   PART_LIMITS[name] = value;
 }
 
+/** An inner repository added to the project as a gitlink, checked out and on branch main. */
+function addInner(project, name = "inner") {
+  const folder = path.join(project, name);
+  fs.mkdirSync(folder, { recursive: true });
+  git(folder, "init", "-q", "-b", "main");
+  writeFiles(folder, { "x.txt": "x 1\n" });
+  git(folder, "add", "-A");
+  git(folder, "commit", "-q", "-m", "inner first");
+  git(project, "update-index", "--add", "--cacheinfo", `160000,${git(folder, "rev-parse", "HEAD").trim()},${name}`);
+  git(project, "commit", "-q", "-m", `add ${name}`);
+  return folder;
+}
+
 const TWO_FILES = { "api.js": "api 1\r\n", "login.js": "login 1\n", "shared.txt": "shared 1\n", "old/gone.txt": "x\n" };
 
 test("two workers' parts are merged one by one and land as uncommitted changes, with .git untouched", async (t) => {
@@ -292,11 +305,15 @@ test("a start that fails leaves nothing behind, and one inside a subfolder works
     await assert.rejects(startRun({ project, parts: ["a"], owner: "me" }, { ...context, root }), refusal("overlap"), root);
   }
   assert.equal(fs.existsSync(path.join(project, "copies")), false, "a refused start does not even make a folder");
-  git(project, "update-index", "--skip-worktree", "b.txt");
-  await assert.rejects(startRun({ project, parts: ["a"], owner: "me" }, context), refusal("sparse"));
+  const { files } = PART_LIMITS;
+  PART_LIMITS.files = 1;
+  try {
+    await assert.rejects(startRun({ project, parts: ["a"], owner: "me" }, context), refusal("too_large"));
+  } finally {
+    PART_LIMITS.files = files;
+  }
   assert.deepEqual(listRuns(context.root), []);
   assert.deepEqual(fs.readdirSync(context.root), []);
-  git(project, "update-index", "--no-skip-worktree", "b.txt");
   const run = await startRun({ project: path.join(project, "app"), parts: ["a"], owner: "me" }, context);
   assert.deepEqual([path.basename(run.parts.a), path.basename(run.merged)], ["app", "app"]);
   assert.deepEqual(fs.readdirSync(run.parts.a), ["a.txt"]);
@@ -463,4 +480,90 @@ test("landing stops at a locked file and goes on when it is free", { skip: !IS_W
   t.mock.restoreAll();
   assert.equal((await run.land()).outcome, "landed");
   assert.deepEqual(listFiles(project), { "a.txt": "2\n", "b.txt": "2\n", "c.txt": "2\n" });
+});
+
+test("a part's changes in an inner repository land in its working tree, never in a .git folder", async (t) => {
+  const base = newBase(t);
+  const project = makeProject(base, { "a.txt": "1\n" });
+  const inner = addInner(project);
+  const run = await makeRun({ project, base, parts: ["one"] });
+  writeFiles(run.parts.one, { "inner/x.txt": "x 2\n", "inner/new.txt": "new\n" });
+  await run.accept("one");
+  const [outerGit, innerGit] = [fingerprint(path.join(project, ".git")), fingerprint(path.join(inner, ".git"))];
+  const gitlink = git(project, "ls-files", "--stage", "inner");
+  const answer = await run.land();
+  assert.equal(answer.outcome, "landed");
+  assert.deepEqual(answer.files.sort(), ["inner/new.txt", "inner/x.txt"]);
+  assert.equal(fs.readFileSync(path.join(inner, "x.txt"), "utf8"), "x 2\n");
+  assert.equal(fs.readFileSync(path.join(inner, "new.txt"), "utf8"), "new\n");
+  assert.equal(fingerprint(path.join(project, ".git")), outerGit, "the outer .git stays as it was");
+  assert.equal(fingerprint(path.join(inner, ".git")), innerGit, "the inner .git stays as it was");
+  assert.equal(git(project, "ls-files", "--stage", "inner"), gitlink, "the gitlink stays as it was");
+});
+
+test("the user's changes in an inner repository during the run are merged before landing", async (t) => {
+  const base = newBase(t);
+  const project = makeProject(base, { "a.txt": "1\n" });
+  const inner = addInner(project);
+  const run = await makeRun({ project, base, parts: ["one"] });
+  writeFiles(run.parts.one, { "inner/new.txt": "worker\n" });
+  await run.accept("one");
+  writeFiles(inner, { "x.txt": "user\n" });
+  const answer = await run.land();
+  assert.equal(answer.outcome, "merge");
+  await run.pass(answer.candidate);
+  assert.equal((await run.land()).outcome, "landed");
+  assert.equal(fs.readFileSync(path.join(inner, "x.txt"), "utf8"), "user\n");
+  assert.equal(fs.readFileSync(path.join(inner, "new.txt"), "utf8"), "worker\n");
+});
+
+test("another branch or commit in an inner repository stops landing, as for the project", async (t) => {
+  const base = newBase(t);
+  const project = makeProject(base, { "a.txt": "1\n" });
+  const inner = addInner(project);
+  const run = await makeRun({ project, base, parts: ["one"] });
+  writeFiles(run.parts.one, { "inner/x.txt": "x 2\n" });
+  await run.accept("one");
+  git(inner, "checkout", "-q", "-b", "other");
+  await assert.rejects(run.land(), refusal("other_branch", /inner/));
+  git(inner, "checkout", "-q", "main");
+  git(inner, "commit", "-q", "--allow-empty", "-m", "a commit on the same branch is fine");
+  assert.equal((await run.land()).outcome, "landed");
+});
+
+test("landing also stops at a path that Git keeps out of the folder only since the run started", async (t) => {
+  const base = newBase(t);
+  const project = makeProject(base, { "a.txt": "1\n", "b/c.txt": "1\n" });
+  const run = await makeRun({ project, base, parts: ["one"] });
+  assert.equal(readRun(run.runDir).sparse?.length ?? 0, 0);
+  writeFiles(run.parts.one, { "b/c.txt": "worker\n" });
+  await run.accept("one");
+  git(project, "update-index", "--skip-worktree", "b/c.txt");
+  fs.rmSync(path.join(project, "b"), { recursive: true, force: true });
+  const merge = await run.land(); // it looks as if the user had deleted the file
+  assert.deepEqual([merge.outcome, merge.conflicts], ["merge", ["b/c.txt"]]);
+  writeFiles(run.merged, { "b/c.txt": "worker\n" });
+  await run.pass(merge.candidate);
+  const answer = await run.land();
+  assert.deepEqual([answer.outcome, answer.stopped.path], ["stopped", "b/c.txt"]);
+  assert.equal(fs.existsSync(path.join(project, "b")), false);
+});
+
+test("landing stops at a path Git keeps out of a sparse checkout and writes nothing", async (t) => {
+  const base = newBase(t);
+  const project = makeProject(base, { "a.txt": "1\n", "b/c.txt": "1\n" });
+  git(project, "update-index", "--skip-worktree", "b/c.txt");
+  fs.rmSync(path.join(project, "b"), { recursive: true, force: true });
+  const run = await makeRun({ project, base, parts: ["one"] });
+  assert.deepEqual(readRun(run.runDir).sparse, ["b/c.txt"]);
+  writeFiles(run.parts.one, { "b/c.txt": "worker\n", "a.txt": "2\n" });
+  await run.accept("one");
+  const before = listFiles(project);
+  const answer = await run.land();
+  assert.equal(answer.outcome, "stopped");
+  assert.equal(answer.stopped.path, "b/c.txt");
+  assert.match(answer.stopped.reason, /skip-worktree|sparse/i);
+  assert.deepEqual(listFiles(project), before);
+  assert.equal(fs.existsSync(path.join(project, "b/c.txt")), false);
+  assert.match(git(project, "ls-files", "-v", "b/c.txt"), /^S /);
 });

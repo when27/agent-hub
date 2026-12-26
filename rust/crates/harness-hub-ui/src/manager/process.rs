@@ -169,7 +169,7 @@ pub(crate) struct ProcessHandle {
 
 /// The shared Node command setup: the hub folder as working directory, no stderr output, and on
 /// Windows no console window.
-fn node_command(settings: &Settings) -> Command {
+pub(crate) fn node_command(settings: &Settings) -> Command {
     let mut command = Command::new(&settings.node);
     command.current_dir(&settings.root).stderr(Stdio::null());
     #[cfg(windows)]

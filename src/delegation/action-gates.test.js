@@ -10,7 +10,7 @@ const base = mkdtempSync(join(tmpdir(), "hub-gates-"));
 process.env.AGENT_HUB_STATE_DIR = join(base, "state");
 const { hubArgument } = await import("../config.js");
 const { AgentFailure, askAgent, HubRefusal } = await import("../runner.js");
-const { ACTION_GATES, agyDenyRules, blockActions, dshAllowedTools, parseActions } = await import("./action-gates.js");
+const { ACTION_GATES, agyDenyRules, blockActions, dshAllowedTools, limitReading, parseActions } = await import("./action-gates.js");
 const { approvalGateError, evaluateActionGates } = await import("./policy.js");
 
 const work = join(base, "work");
@@ -19,6 +19,20 @@ test.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, re
 
 const shipped = JSON.parse(readFileSync(new URL("../../agents.config.json", import.meta.url), "utf8")).agents;
 const editArgs = (agent) => agent.modeArgs.edit.map((value) => hubArgument(value, { helperEnv: {} }));
+
+test("a read-only DeepSeek gets only reading tools, also with options for that mode from an older version", () => {
+  for (const name of ["deepseek", "qwen", "glm"]) {
+    const older = { ...shipped[name], modeArgs: { ...shipped[name].modeArgs, read: ["--permission-mode", "read-only"] } };
+    assert.deepEqual(limitReading(older), shipped[name]);
+    assert.equal(limitReading(shipped[name]), shipped[name]);
+  }
+  const READING = ["--patch", "{dshTools:read-only}"], APP = ["--permission-mode", "read-only"];
+  for (const own of [["--patch", "mine.yml"], [...READING, "--patch", "mine.yml"], ["--patch", "a.yml", "--patch", "b.yml"]]) {
+    const agent = { ...shipped.deepseek, modeArgs: { read: [...own, ...APP] } };
+    assert.deepEqual(limitReading(agent).modeArgs.read, [...own, ...READING, ...APP], "after the user's own patches, which it has to win against");
+  }
+  for (const agent of [shipped.codex, shipped.claude, shipped.antigravity, { responseFormat: "dsh" }]) assert.equal(limitReading(agent), agent);
+});
 
 test("each action is allowed, asked for or switched off as the settings say, for editing calls only", () => {
   const config = { approvalGates: { delete: "deny", network: "confirm", push: "allow" } };
@@ -86,10 +100,10 @@ test("the shipped agents lose the shell and the tools for the blocked actions", 
 });
 
 test("DeepSeek keeps the tools of the actions that stay allowed", () => {
-  assert.ok(dshAllowedTools(["network"], []).includes("apply_patch"));
-  assert.equal(dshAllowedTools(["network"], []).includes("web_fetch"), false);
-  assert.ok(dshAllowedTools(["delete"], []).includes("web_search"));
-  assert.equal(dshAllowedTools(["delete"], []).includes("apply_patch"), false);
+  assert.ok(dshAllowedTools(["network"]).includes("apply_patch"));
+  assert.equal(dshAllowedTools(["network"]).includes("web_fetch"), false);
+  assert.ok(dshAllowedTools(["delete"]).includes("web_search"));
+  assert.equal(dshAllowedTools(["delete"]).includes("apply_patch"), false);
   assert.equal(agyDenyRules(["push"]).includes("delete_file"), false);
 });
 
@@ -120,7 +134,7 @@ test("options of the user that could lift a limit are a problem", () => {
     for (const [agent, ...options] of [
       [codex, "-c", "sandbox_workspace_write.network_access=true"], [codex, "--config=web_search=live"], [codex, "-cfeatures.apps=true"], [codex, "-c=features.apps=true"],
       [codex, "-c", " approval_policy = on-request"], [codex, "-c", '"web_search"="live"'], [codex, "--sandbox=danger-full-access"], [codex, "-p", "mine"], [codex, "--search"],
-      [codex, "--dangerously-bypass-approvals-and-sandbox"], [codex, "--enable", "browser_use"],
+      [codex, "--dangerously-bypass-approvals-and-sandbox"], [codex, "--enable", "browser_use"], [codex, "-c", "mcp_servers.notes.enabled=true"],
       [claude, "--tools", "Read,Edit"], [claude, "--mcp-config", "mine.json"], [claude, "--plugin-dir=x"],
       [deepseek, "--patch", "mine.yml"], [antigravity, "--settings", "mine.json"],
     ]) {

@@ -12,6 +12,36 @@ when it is done. None of this is on until you set it up, and it all runs on this
 While `agent-hub serve` is open, it runs the work queue and the triggers, alongside the [OpenAI-compatible
 endpoint](openai-endpoint.md).
 
+## Start with the computer
+
+Triggers and jobs that name an agent run only while `agent-hub serve` is open. You can have it start when you log in:
+
+```powershell
+agent-hub serve autostart on --port 8791 --cwd C:\path\to\project
+agent-hub serve autostart status [--json]
+agent-hub serve autostart off
+```
+
+- `on` takes the same options as `serve` and starts it right away. Run it again with other options and `serve`
+  restarts with those. With `--no-start` nothing starts or stops now, only at your next login.
+- It says that `serve` is running only when it really answers. When another program uses the port, or `serve` can't
+  start, it tells you so. If the entry itself can't be changed, you keep the one you had.
+- The entry is for your user only and needs no administrator rights. Windows gets a shortcut in your Startup folder,
+  macOS a LaunchAgent, and Linux a systemd user unit, or a `.desktop` file in `~/.config/autostart` when systemd
+  isn't running for you (or in the folder that `XDG_CONFIG_HOME` names).
+- An entry that you changed by hand, or that belongs to another Agent Hub folder, is left alone, and the message names
+  the file. Has that other folder been deleted? Then the entry may be replaced.
+- Output goes to `logs/serve.log` in the hub's folder. When it is larger than 1 MiB at the next start, the old file
+  is kept as `logs/serve.log.1` and a new log begins.
+- The API key stays in `local/openai-api.key`, never in the entry or its output. Secrets that web hooks and
+  connections read from environment variables aren't stored in the entry either: a value set only in your shell
+  won't be there at login, so set it as a user environment variable. `on` tells you the names it found.
+- `off` removes this hub's entry and stops the `serve` that it started. It waits until that one has really ended, and
+  it never stops a process that it can't recognise for sure.
+- `status` shows whether `serve` starts at login, with which options, and where the log is. It also tells you when
+  the entry is switched off in Task Manager or on your Mac, or when it points to a folder that is gone.
+  `agent-hub doctor` gives the same warnings. Neither changes anything.
+
 ## Work queue
 
 A job is a title, a source and a task text. There are two kinds:

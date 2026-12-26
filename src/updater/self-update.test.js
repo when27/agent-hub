@@ -569,10 +569,16 @@ function packagedAppFixture(t) {
     "components.js",
     "cleanup.js",
     "checks.js",
+    "autostart.js",
+    "process-start.js",
+    "own-connection.js",
     "auto-update.js",
     "local-models.js",
     "terminal.js",
     "app.js",
+    "app-unix.js",
+    "app-icon.js",
+    "windows-shortcut.js",
   ]) {
     files["src/updater/" + name] = fs.readFileSync(join(root, "src", "updater", name), "utf8");
   }

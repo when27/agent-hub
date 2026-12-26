@@ -49,6 +49,7 @@ Top level:
 | `editLocks` | true | Only one editor per folder. |
 | `reviewCheck` | true | Under the Low and Medium presets, send an agent back once when it wants to stop after changing code without the audit or debloat step. See [Review check](pipeline.md#review-check). |
 | `approvalGates` | absent (editing calls allowed as before) | Optional policy for editing calls. It decides who may edit (`edit`), and whether a helper may delete files (`delete`), use the network (`network`) or contact Git servers (`push`). See [Approval gates](#approval-gates). |
+| `hideFromHelpers` | absent (nothing extra is hidden) | Names of environment variables that helpers must not get, such as `["GITHUB_TOKEN","*_SECRET"]`. A `*` may stand at the start and end of a name. The variables of your connections and web hooks are hidden without being listed, except for an agent's own key, such as `OPENAI_API_KEY`, when a connection sends that too. The hub refuses a name that programs need, such as `PATH`. |
 | `preamble` | | Text the hub puts before every prompt: who is asking, and that nobody can answer follow-ups. |
 | `readOnlyNote` | | Text added to read-only prompts. |
 | `sessions` | 20 idle min, 90 min, 12 calls | When conversations rotate (`maxCalls` 0 turns reuse off). |
@@ -67,7 +68,7 @@ Environment variables:
 | `AGENT_HUB_EDIT_TOKEN` | the hub, when it starts a helper | The edit-lock tokens of the editing calls above |
 | `AGENT_HUB_WORKSPACE_ROOT` | the hub, when it starts a helper | The canonical folder assigned to that helper call. It scopes the helper's [workspace lookup tools](project-search.md). The hub uses it only at depth above zero, never as a tool argument |
 | `AGENT_HUB_SUB_HELPER` | the hub, when it starts a helper | An internal signal for [sub-helper searches](#sub-helper-searches): the agent's name when the feature is on for this call, otherwise empty. It is not a tool input |
-| `AGENT_HUB_PROJECTS_DIR` | the Antigravity and DeepSeek registrations, optionally Codex | An absolute path to use as the startup folder when the app starts the hub outside it. It is also the default folder for helpers. The hub ignores it at depth above zero |
+| `AGENT_HUB_PROJECTS_DIR` | the registrations of your agent apps, when you gave the installer a projects folder | An absolute path to use as the startup folder when the app starts the hub outside it. It is also the default folder for helpers. The hub ignores it at depth above zero |
 | `AGENT_HUB_CONFIG` | you; passed on to helpers | Use a different config file |
 | `AGENT_HUB_STATE_DIR` | you and the tests | Keep `logs/`, `run/` (including the Harness Hub restart snapshot), `locks/`, `local/indexes/`, `local/runtime-mode.json` and the generated `local/dsh/` route patches in another place |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set it to `1` to opt into local neural embeddings when a project index is activated or refreshed |
@@ -133,9 +134,9 @@ which roles may edit, and whether editing helpers may delete files, use the netw
   the terminal. Calls from a chat cannot ask, so there it works like `deny`. An invalid setting blocks editing calls
   altogether. A call is also refused when your own `args` or `modeArgs` for that agent set the same things, such as
   Codex's `-c sandbox_workspace_write.network_access=true`.
-- The gates stop a helper that follows its tools, not a program that is out to get around them. MCP servers that you
-  added to Codex or Antigravity stay available. With only `push`, the helper keeps its shell, and a script can still
-  reach the network in another way.
+- The gates stop a helper that follows its tools, not a program that is out to get around them. With
+  `delete` or `network` it also loses the MCP servers that you added yourself, because the hub can't know what their
+  tools do. With only `push` it keeps those and its shell, and a script can still reach the network in another way.
 
 You can preview the decision with `agent-hub ask <agent> "<task>" --dry-run --json`. It reports `policy.decision`,
 `requiresApproval` and `ready`, and exits 1 when the call is not ready. See [Approval gates](agents.md#approval-gates)
@@ -310,8 +311,17 @@ and base URL.
 
 To use a model that runs on your own computer, start Ollama or LM Studio and run `agent-hub doctor --provider ollama` (or
 `lmstudio`). It prints an entry with the models it finds there. Paste it into one of the two patch files. Both programs
-ignore the key, but DSH wants one, so set the variable that the entry names to any text. The command only prints: it changes
-none of your files.
+ignore the key, but DSH wants one, so set the variable that the entry names to any text. Like this, the command
+only prints and changes none of your files.
+
+Add `--add` to write the entry for you. It writes to the headless profile by default; pass `--profile desktop` to use the
+desktop profile instead. It keeps every line, comment and entry that is already in the file. If the file has no
+`llm-pi-ai` entry, it adds one at the end. If it has one with `config.providers`, it adds only your provider there. A
+provider with the same ID is left alone and reported, whether it matches or differs. If the file is malformed, linked,
+uses YAML anchors, aliases, tags or a layout the command does not know, nothing is written and it prints the snippet with
+the reason. The `profiles/<name>` folder must already exist, so open DeepSeek Harness once first. Use `--dry-run` to see
+what would happen without writing. A write is kept in the manager's journal under its lock, so `agent-hub rollback`
+restores the old file. Restart DeepSeek Harness and the apps that use the hub after writing.
 
 Missing patches are normal. If a patch is malformed, unreadable or larger than 4 MiB, that profile is flagged as
 unavailable. The reader skips disabled entries and does not execute YAML expressions, resolve aliases or load

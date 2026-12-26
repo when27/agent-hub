@@ -1,6 +1,7 @@
 // Bounded random access to a file or a buffer for the format parsers. Every read is checked against the size and
 // against one budget per inspection, so a damaged or hostile file cannot make a parser read or allocate without end.
 import fs from "node:fs";
+import { utf16leText } from "../utf16.js";
 
 export const READER_LIMITS = Object.freeze({
   maxReadBytes: 16 * 1024 * 1024,
@@ -73,9 +74,9 @@ export class BoundedReader {
   /** Text of a fixed length, cut at the first NUL. */
   text(offset, length, encoding = "utf8") {
     const bytes = this.bytes(offset, length);
-    const end = encoding === "utf16le" ? -1 : bytes.indexOf(0);
-    const value = bytes.toString(encoding, 0, end === -1 ? bytes.length : end);
-    return encoding === "utf16le" ? value.split("\0")[0] : value;
+    if (encoding === "utf16le") return utf16leText(bytes).split("\0")[0];
+    const end = bytes.indexOf(0);
+    return bytes.toString(encoding, 0, end === -1 ? bytes.length : end);
   }
 
   /** NUL-terminated text and the offset after the NUL, which has two bytes in UTF-16. */

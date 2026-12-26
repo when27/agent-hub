@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { stringify as stringifyYaml, parseDocument, isMap, isSeq } from "yaml";
+import { stringify as stringifyYaml, parseDocument, isAlias, isMap, isScalar, isSeq } from "yaml";
 import { isDeepStrictEqual } from "node:util";
 import { DSH_START, DSH_END, applyManagedBlock, markerSpans } from "./markers.js";
 import {
@@ -248,6 +248,192 @@ function applyMcp(text, options) {
   const entry = mergeEntry(undefined, options);
   const block = stringifyYaml([{ insert: [entry] }], { lineWidth: 0 }).trimEnd() + "\n";
   return { text: appendYamlBlock(text, block), changed: true };
+}
+
+const DSH_PROVIDER_ENTRY_ID = "llm-pi-ai";
+const DSH_PROVIDER_PLUGIN = "@deepseek-ai/dsh-llm-pi-ai";
+
+function literalYamlString(node) {
+  if (isAlias(node) || !isScalar(node) || node.tag || node.anchor || typeof node.value !== "string") return;
+  return node.value;
+}
+
+function hasUnsupportedYamlNodes(node, seen = new Set()) {
+  if (!node || typeof node !== "object" || seen.has(node)) return false;
+  seen.add(node);
+  if (isAlias(node) || node.anchor || node.tag) return true;
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (hasUnsupportedYamlNodes(pair?.key, seen) || hasUnsupportedYamlNodes(pair?.value, seen)) return true;
+    }
+    return false;
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) if (hasUnsupportedYamlNodes(item, seen)) return true;
+  }
+  return false;
+}
+
+function plainBlockMap(node) {
+  if (!isMap(node) || node.flow || node.tag || node.anchor) return null;
+  const entries = new Map();
+  for (const pair of node.items) {
+    const key = literalYamlString(pair?.key);
+    if (key === undefined || entries.has(key)) return null;
+    entries.set(key, pair.value);
+  }
+  return entries;
+}
+
+function flowMapValue(node, key) {
+  if (!isMap(node)) return undefined;
+  for (const pair of node.items) {
+    if (literalYamlString(pair?.key) === key) return pair.value;
+  }
+  return undefined;
+}
+
+function keepsEveryOldLine(before, after) {
+  if (before === "") return true;
+  const oldLines = before.split(/\r?\n/);
+  const newLines = after.split(/\r?\n/);
+  let index = 0;
+  for (const line of newLines) {
+    if (index < oldLines.length && line === oldLines[index]) index += 1;
+  }
+  return index === oldLines.length;
+}
+
+function serializeProviderLines(value, indent, eol) {
+  return stringifyYaml(value, { lineWidth: 0 }).trimEnd().split(/\r?\n/)
+    .map((line) => indent + line).join(eol);
+}
+
+/**
+ * Adds one provider to the llm-pi-ai entry of a DeepSeek Harness patch file.
+ * Returns `{ status: "added", text }`, `{ status: "already" }`, `{ status: "differs" }`
+ * or `{ status: "refused", reason }`. Every old line and comment is kept.
+ */
+export function addDshProviderEntry(text, providerId, provider) {
+  const refuse = (reason) => ({ status: "refused", reason });
+  // The YAML parser does not accept a byte order mark before the first "-" reliably, so parse the body.
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const body = text.slice(bom.length);
+  let doc;
+  try {
+    doc = parseYamlList(body, "");
+  } catch (error) {
+    const message = error?.message ?? "";
+    if (/^Expected a YAML list/.test(message)) return refuse("The file is not a YAML list.");
+    if (/^Unsupported YAML layout/.test(message)) return refuse("The file uses a flow-style YAML list.");
+    return refuse("The file is not valid YAML.");
+  }
+  if (doc.contents?.flow) return refuse("The file uses a flow-style YAML list.");
+  if (hasUnsupportedYamlNodes(doc.contents)) return refuse("The file uses YAML anchors, aliases or tags.");
+
+  const items = doc.contents === null ? [] : doc.contents.items;
+  const candidates = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const node = items[index];
+    if (!isMap(node)) return refuse("The file has a list entry without any fields.");
+    const entries = plainBlockMap(node);
+    if (!entries) {
+      if (literalYamlString(flowMapValue(node, "id")) === DSH_PROVIDER_ENTRY_ID ||
+          literalYamlString(flowMapValue(node, "name")) === DSH_PROVIDER_PLUGIN) {
+        return refuse("The llm-pi-ai entry uses a shape this command does not support.");
+      }
+      continue;
+    }
+    const id = entries.has("id") ? literalYamlString(entries.get("id")) : undefined;
+    const name = entries.has("name") ? literalYamlString(entries.get("name")) : undefined;
+    if (id === DSH_PROVIDER_ENTRY_ID) {
+      if (entries.has("name") && name !== DSH_PROVIDER_PLUGIN) {
+        return refuse("The llm-pi-ai entry uses a shape this command does not support.");
+      }
+      candidates.push({ index, node, entries });
+    } else if (name === DSH_PROVIDER_PLUGIN) {
+      return refuse("The llm-pi-ai entry uses a shape this command does not support.");
+    }
+  }
+  if (candidates.length > 1) return refuse("The file has more than one llm-pi-ai entry.");
+
+  const eol = eolOf(body);
+  const originalEndsWithNewline = /(?:\r?\n)$/.test(body);
+  if (candidates.length === 0) {
+    const entry = {
+      id: DSH_PROVIDER_ENTRY_ID,
+      name: DSH_PROVIDER_PLUGIN,
+      config: { providers: { [providerId]: provider } },
+    };
+    const block = serializeProviderLines([entry], "", eol);
+    let next = body;
+    if (next !== "" && !originalEndsWithNewline) next += eol;
+    next += block;
+    if (originalEndsWithNewline) next += eol;
+    return verifyAdded(doc, next, body, bom, (expected) => expected.push(entry));
+  }
+
+  const { index, entries } = candidates[0];
+  const configEntries = plainBlockMap(entries.get("config"));
+  if (!configEntries) return refuse("The llm-pi-ai entry has no plain config mapping.");
+  const providersNode = configEntries.get("providers");
+  const providerEntries = plainBlockMap(providersNode);
+  if (!providerEntries) return refuse("The llm-pi-ai entry has no plain config.providers mapping.");
+  if (providerEntries.has(providerId)) {
+    const existing = nodeToJs(providerEntries.get(providerId));
+    return { status: isDeepStrictEqual(existing, provider) ? "already" : "differs" };
+  }
+
+  const lastPair = providersNode.items[providersNode.items.length - 1];
+  const keyStart = lastPair?.key?.range?.[0];
+  const valueEnd = lastPair?.value?.range?.[1] ?? lastPair?.key?.range?.[1];
+  if (!Number.isInteger(keyStart) || !Number.isInteger(valueEnd)) {
+    return refuse("The llm-pi-ai config.providers mapping uses a layout this command does not support.");
+  }
+  const lineStart = body.lastIndexOf("\n", Math.max(0, keyStart - 1)) + 1;
+  const indent = body.slice(lineStart, keyStart);
+  if (!/^[ \t]*$/.test(indent)) {
+    return refuse("The llm-pi-ai config.providers mapping uses a layout this command does not support.");
+  }
+  let insertAt = valueEnd;
+  if (insertAt > 0 && body[insertAt - 1] === "\n") {
+    // The node range already ends at the start of the next line.
+  } else {
+    const newline = body.indexOf("\n", insertAt);
+    insertAt = newline < 0 ? body.length : newline + 1;
+  }
+  const block = serializeProviderLines({ [providerId]: provider }, indent, eol);
+  const before = body.slice(0, insertAt);
+  const after = body.slice(insertAt);
+  let insertion = block;
+  if (before !== "" && !/(\r?\n)$/.test(before)) insertion = eol + insertion;
+  if (after !== "" || originalEndsWithNewline) insertion += eol;
+  const next = before + insertion + after;
+  return verifyAdded(doc, next, body, bom, (expected) => {
+    expected[index].config.providers[providerId] = provider;
+  });
+}
+
+function verifyAdded(beforeDoc, next, originalText, bom, applyExpected) {
+  const refuse = (reason) => ({ status: "refused", reason });
+  let afterDoc;
+  try {
+    afterDoc = parseYamlList(next, "");
+  } catch {
+    return refuse("The new YAML could not be read back.");
+  }
+  if (afterDoc.contents?.flow || hasUnsupportedYamlNodes(afterDoc.contents)) {
+    return refuse("The new YAML uses a layout this command does not support.");
+  }
+  const expected = deepClone(yamlJs(beforeDoc));
+  applyExpected(expected);
+  if (!isDeepStrictEqual(yamlJs(afterDoc), expected)) {
+    return refuse("The new YAML would not hold exactly the old entries plus the new provider.");
+  }
+  if (!keepsEveryOldLine(originalText, next)) {
+    return refuse("The new text would not keep every existing line in order.");
+  }
+  return { status: "added", text: bom + next };
 }
 
 function lifecycleBlock(profile, root, eol) {

@@ -170,6 +170,46 @@ fn mode_choice_handles_flags_exe_name_and_settings_path() {
 }
 
 #[test]
+fn mode_choice_handles_unix_paths_bundles_and_process_serial() {
+    let bundle = PathBuf::from("/Users/me/Applications/Harness Hub.app/Contents/MacOS/Harness Hub");
+    assert_eq!(
+        choose_mode(&[], &bundle),
+        Mode::Launcher(bundle.with_file_name("Agent Hub Manager.json"))
+    );
+    let manager = PathBuf::from(
+        "/Users/me/Applications/Agent Hub Manager.app/Contents/MacOS/Agent Hub Manager",
+    );
+    assert_eq!(
+        choose_mode(&[], &manager),
+        Mode::Manager(manager.with_file_name("Agent Hub Manager.json"))
+    );
+    let linux = PathBuf::from("/home/me/.local/share/agent-hub/app/Harness Hub");
+    assert_eq!(
+        choose_mode(&[], &linux),
+        Mode::Launcher(linux.with_file_name("Agent Hub Manager.json"))
+    );
+    let linux_manager = PathBuf::from("/home/me/.local/share/agent-hub/app/Agent Hub Manager");
+    assert_eq!(
+        choose_mode(&[], &linux_manager),
+        Mode::Manager(linux_manager.with_file_name("Agent Hub Manager.json"))
+    );
+    let psn = OsString::from("-psn_0_12345");
+    assert_eq!(
+        choose_mode(std::slice::from_ref(&psn), &manager),
+        Mode::Manager(manager.with_file_name("Agent Hub Manager.json")),
+        "Finder may pass a process serial number"
+    );
+    assert_eq!(
+        choose_mode(std::slice::from_ref(&psn), &bundle),
+        Mode::Launcher(bundle.with_file_name("Agent Hub Manager.json"))
+    );
+    assert_eq!(
+        choose_mode(&[psn, OsString::from("--window")], &bundle),
+        Mode::HarnessHub
+    );
+}
+
+#[test]
 fn launch_wait_polls_until_exit_or_deadline() {
     let far = Instant::now() + Duration::from_secs(30);
     let mut polls = 0;
@@ -228,6 +268,25 @@ fn settings_file_accepts_valid_paths_and_rejects_bad_files() {
     let long_file = dir.path().join("long.json");
     fs::write(&long_file, " ".repeat(process::MAX_SETTINGS_BYTES + 1)).unwrap();
     assert!(Settings::load(&long_file).is_err());
+}
+
+#[test]
+fn node_command_uses_the_absolute_node_path_from_settings() {
+    let dir = TempDir::new("node-command");
+    // Any program that exists will do. Windows sometimes refused to let the test write one of its own.
+    let node = std::env::current_exe().unwrap();
+    let root = dir.path().join("hub");
+    fs::create_dir_all(&root).unwrap();
+    let text = json!({
+        "v": 1,
+        "node": node.to_string_lossy(),
+        "root": root.to_string_lossy()
+    })
+    .to_string();
+    let settings = Settings::parse(&text).expect("valid settings");
+    let command = process::node_command(&settings);
+    assert_eq!(command.get_program(), settings.node.as_os_str());
+    assert_eq!(command.get_current_dir(), Some(root.as_path()));
 }
 
 #[test]
@@ -374,6 +433,7 @@ fn status_parses_defensively_and_builds_runtime_sentences() {
     assert!(status.app_supported);
     assert!(!status.app_installed);
     assert_eq!(status.version, "0.7.1");
+    assert_eq!(status.platform, "win32");
     assert_eq!(status.projects_dir, "C:\\Projects");
     assert_eq!(status.clients.len(), 3);
     assert_eq!(status.clients[1].id, "codex");
@@ -388,6 +448,7 @@ fn status_parses_defensively_and_builds_runtime_sentences() {
     assert_eq!(runtime.unavailable, None);
     let empty = Status::parse(&json!({}));
     assert!(!empty.first_run);
+    assert!(empty.platform.is_empty());
     assert!(empty.clients.is_empty());
     assert!(empty.runtime.is_none());
     let wrong = Status::parse(&json!({
@@ -1652,6 +1713,46 @@ fn view_renders_pages_controls_and_dark_theme() {
         ] {
             assert_has(&texts, label);
         }
+    }
+}
+
+#[test]
+fn app_controls_name_each_platforms_place() {
+    for (platform, place, step, forbidden) in [
+        (
+            "win32",
+            "Start menu",
+            "Changing the Start menu entry",
+            ["Applications folder", "app menu"],
+        ),
+        (
+            "darwin",
+            "Applications folder",
+            "Changing the Applications folder app",
+            ["Start menu", "app menu"],
+        ),
+        (
+            "linux",
+            "app menu",
+            "Changing the app menu entry",
+            ["Start menu", "Applications folder"],
+        ),
+    ] {
+        let mut status = status_json(true); // the first run starts no check that would still be running
+        status["platform"] = json!(platform);
+        status["app"] = json!({"supported": true, "installed": false});
+        let mut state = ready_state_with(status);
+        state.show_setup = false;
+        state.page = Page::Settings;
+        let texts = render_texts(&mut state, false, 900.0, 1400.0);
+        assert_has(&texts, &format!("Add to {place}"));
+        assert_has(&texts, place);
+        for word in forbidden {
+            assert_lacks(&texts, word);
+        }
+        assert!(state.click(ButtonId::AppToggle, 0.0));
+        let progress = state.progress_text(0.0).expect("progress");
+        assert!(progress.starts_with(step), "{platform}: {progress}");
     }
 }
 

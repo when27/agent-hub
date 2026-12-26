@@ -1,6 +1,6 @@
 // ZIP archives: end-of-central-directory record, ZIP64 records and the central directory.
 import { FormatError, bufferReader } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
 
 export const MAX_ENTRIES = 200000;
 
@@ -174,10 +174,6 @@ export function readZipEntry(reader, entry) {
     return reader.bytes(dataOffset, entry.compSize);
   }
   return inflateBounded(reader.bytes(dataOffset, entry.compSize), { raw: true, maxBytes: MAX_ENTRY_BYTES });
-}
-
-function cleanName(name) {
-  return String(name).replace(/[\u0000-\u001f]/g, "?");
 }
 
 function describeEntry(entry) {

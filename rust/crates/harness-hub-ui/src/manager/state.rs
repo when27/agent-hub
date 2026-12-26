@@ -57,6 +57,7 @@ pub(crate) struct Status {
     pub(crate) app_installed: bool,
     pub(crate) first_run: bool,
     pub(crate) version: String,
+    pub(crate) platform: String,
     pub(crate) projects_dir: String,
     pub(crate) runtime: Option<RuntimeStatus>,
     pub(crate) clients: Vec<ClientInfo>,
@@ -587,7 +588,12 @@ impl ManagerState {
         }
         self.events.clear();
         self.results_title = "Working…".to_string();
-        let step = action_step(&action).to_string();
+        let platform = self
+            .status
+            .as_ref()
+            .map(|status| status.platform.as_str())
+            .unwrap_or("win32");
+        let step = action_step(&action, platform).to_string();
         let payload = self.payload_for(&action);
         let action_id = self.queue(CallKind::Action(action), payload);
         self.busy = Some(Busy {
@@ -843,7 +849,7 @@ fn read_reply(reply: Reply) -> Result<Value, (String, Vec<Event>)> {
     }
 }
 
-fn action_step(action: &ActionKind) -> &'static str {
+fn action_step(action: &ActionKind, platform: &str) -> &'static str {
     match action {
         ActionKind::Doctor => "Checking installation",
         ActionKind::Check => "Checking for updates",
@@ -859,7 +865,11 @@ fn action_step(action: &ActionKind) -> &'static str {
         ActionKind::AutoUpdate { .. } => "Saving automatic updates",
         ActionKind::Variant(_) => "Saving runtime variant",
         ActionKind::Terminal => "Opening terminal",
-        ActionKind::App(_) => "Changing the Start menu entry",
+        ActionKind::App(_) => match platform {
+            "darwin" => "Changing the Applications folder app",
+            "linux" => "Changing the app menu entry",
+            _ => "Changing the Start menu entry",
+        },
         ActionKind::Setup(ids) if !ids.is_empty() => "Installing selected agents",
         ActionKind::Setup(_) => "Installing Agent Hub integrations",
     }
@@ -968,6 +978,7 @@ impl Status {
             app_installed: bool_field(app, "installed"),
             first_run: bool_field(o, "firstRun"),
             version: string_field(o, "version"),
+            platform: string_field(o, "platform"),
             projects_dir: string_field(o, "projectsDir"),
             runtime: o
                 .and_then(|o| o.get("runtimeMode"))

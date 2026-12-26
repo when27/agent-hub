@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { createProtocol } from "./protocols.js";
@@ -355,15 +355,32 @@ test("ACP still supports session/set_model for agents advertising models", () =>
   assert.equal(sent.at(-1).method, "session/prompt");
 });
 
-test("DeepSeek's configured model leaves the native headless command unchanged; model alone needs a provider", async () => {
+test("DeepSeek's configured model leaves the native headless command unchanged; model alone needs a provider", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "hub-protocols-"));
+  const before = process.env.AGENT_HUB_STATE_DIR;
+  process.env.AGENT_HUB_STATE_DIR = stateDir;
+  t.after(() => {
+    if (before === undefined) delete process.env.AGENT_HUB_STATE_DIR;
+    else process.env.AGENT_HUB_STATE_DIR = before;
+    rmSync(stateDir, { recursive: true, force: true });
+  });
   const config = loadConfig();
   const agent = config.agents.deepseek;
   assert.equal(agent.model, "deepseek-flash");
   assert.equal(agent.modelArgs, undefined);
-  assert.deepEqual(buildArgs(agent, "q", undefined, agent.model, true), [
+  const args = buildArgs(agent, "q", undefined, agent.model, true);
+  const [toolsPatch] = args.splice(7, 1, "TOOLS");
+  assert.deepEqual(args, [
     "--profile", "headless", "--patch", HUB_ROOT + "/dsh/headless.patch.yml",
-    "--patch", HUB_ROOT + "/dsh/lean.patch.yml", "--permission-mode", "read-only", "--json", "-",
+    "--patch", HUB_ROOT + "/dsh/lean.patch.yml", "--patch", "TOOLS", "--permission-mode", "read-only", "--json", "-",
   ]);
+  // Reading, the shell that the read-only sandbox holds, the web and the hub's own tools: nothing that writes, and no other MCP server.
+  const [registry, ...others] = parse(readFileSync(toolsPatch, "utf8"));
+  assert.equal(registry.id, "tool-registry-native");
+  const own = registry.config.allow.filter((name) => !name.startsWith("mcp__agent-hub__"));
+  assert.deepEqual(own.sort(), ["bash", "glob", "grep", "job_kill", "job_list", "job_output", "pwsh", "read", "read_image", "skill", "todo_write", "web_fetch", "web_search"]);
+  assert.ok(registry.config.allow.includes("mcp__agent-hub__get_skills") && registry.config.allow.includes("mcp__agent-hub__hybrid_search"));
+  assert.deepEqual(others, [{ id: "tool-fs", config: { applyPatch: false } }]);
   await assert.rejects(askAgent(config, "deepseek", { prompt: "q", model: "other" }), /Pass provider and model together/);
 });
 

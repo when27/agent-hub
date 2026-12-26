@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { evaluateActionGates } from "../delegation/policy.js";
 import { expandedExecutablePath } from "../executable-lookup.js";
+import { loadNativeSearch } from "../native-search.js";
 import { maskKeys } from "../progress.js";
 import { killTree, trackChild } from "../workers.js";
 import { projectCommands, resolveWorkspace } from "../workspaces/overlay.js";
@@ -62,15 +63,21 @@ export function runCommand(command, { cwd, signal, timeoutMs = COMMAND_LIMIT_MS 
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     if (!existsSync(cwd)) throw new Error(`The folder ${cwd} for the saved command is gone.`);
+    // Windows has no process groups. The addon can hold a program with all that it starts, also when their starter is gone.
+    // It is ready before the command starts, because only what starts afterwards is held too.
+    const holder = process.platform === "win32" ? loadNativeSearch() : null;
     const child = spawn(command, {
       cwd, env: commandEnvironment(), shell: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
     });
+    const held = child.pid && holder?.holdProcess(child.pid);
     trackChild(child); // ends with the hub
+    const endHeld = () => held && holder.endHeldProcess(held);
     let output = "", isTimedOut = false, graceTimer;
     const add = (text) => { output = (output + text).slice(-4 * TAIL_CHARS); };
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", add);
     const stop = () => {
       killTree(child);
+      endHeld();
       for (const stream of [child.stdout, child.stderr]) stream.destroy();
     };
     const timer = setTimeout(() => { isTimedOut = true; stop(); }, timeoutMs);
@@ -88,7 +95,9 @@ export function runCommand(command, { cwd, signal, timeoutMs = COMMAND_LIMIT_MS 
     });
     child.on("error", (error) => end(() => reject(new Error(`The command could not start: ${error.message}`))));
     child.on("close", (code) => end(() => {
-      if (process.platform !== "win32") killTree(child); // whatever is left of its group
+      // Whatever is left of its group. On Windows the id of the command can already belong to another program.
+      if (process.platform === "win32") endHeld();
+      else killTree(child);
       if (signal?.aborted) return reject(signal.reason);
       const text = maskKeys(stripVTControlCharacters(output)).trim();
       const shown = text.length > TAIL_CHARS ? `…${text.slice(-TAIL_CHARS)}` : text;

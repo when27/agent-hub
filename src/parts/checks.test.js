@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { isAlive } from "../locks.js";
+import { loadNativeSearch } from "../native-search.js";
 import { commandEnvironment, commandsOfRun, runCommand } from "./checks.js";
 
 let base;
@@ -75,7 +76,11 @@ test("stopping the run stops the command", async () => {
   await assert.rejects(runCommand(command, { cwd, signal: stop.signal }), /paused/, "and none starts afterwards");
 });
 
-test("a program that a command leaves running does not hold up the run", async () => {
+for (const native of process.platform === "win32" ? ["0", "1"] : [undefined])
+test(`a program that a command leaves running does not hold up the run${native ? `, with AGENT_HUB_NATIVE=${native}` : ""}`, async (t) => {
+  const before = process.env.AGENT_HUB_NATIVE;
+  if (native) process.env.AGENT_HUB_NATIVE = native;
+  t.after(() => { if (before === undefined) delete process.env.AGENT_HUB_NATIVE; else process.env.AGENT_HUB_NATIVE = before; });
   const [command, cwd] = script("leaves one", `
     import { spawn } from "node:child_process"; import fs from "node:fs";
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit", detached: process.platform === "win32" });
@@ -85,9 +90,22 @@ test("a program that a command leaves running does not hold up the run", async (
   assert.deepEqual([exitCode, leftBehind], [0, true]);
   assert.ok(Date.now() - started < 15_000);
   const pid = pidIn(path.join(cwd, "child.pid"));
-  if (process.platform === "win32") {
-    if (isAlive(pid)) process.kill(pid); // Windows has no groups, so a detached one cannot be found
+  assert.ok(pid > 0, "the leftover was started");
+  if (process.platform === "win32" && !loadNativeSearch()) {
+    if (isAlive(pid)) process.kill(pid); // Windows has no groups, so without the addon a detached one cannot be found
   }
+  await waitFor(() => !isAlive(pid), "the leftover to end");
+});
+
+test("a quiet program that a command leaves running ends too", { skip: process.platform === "win32" && !loadNativeSearch() && "needs the native addon" }, async () => {
+  const [command, cwd] = script("leaves a quiet one", `
+    import { spawn } from "node:child_process"; import fs from "node:fs";
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore", detached: process.platform === "win32" });
+    fs.writeFileSync("child.pid", String(child.pid)); child.unref(); process.exit(0);`);
+  const { exitCode, leftBehind } = await runCommand(command, { cwd });
+  assert.deepEqual([exitCode, leftBehind], [0, false]);
+  const pid = pidIn(path.join(cwd, "child.pid"));
+  assert.ok(pid > 0, "the leftover was started");
   await waitFor(() => !isAlive(pid), "the leftover to end");
 });
 

@@ -1753,7 +1753,7 @@ test("status reports accurate causes when embeddings are off, fail, or fit zero 
   await manager.close();
 });
 
-test("old indexes without paths_truncated fall back until refreshed, tampered vectors are caught, and helper respects parent-scoped truncation", async (t) => {
+test("old indexes without paths_truncated fall back until refreshed, tampered vectors are caught, and a helper sees past the writer's limit", async (t) => {
   const base = tempDir(t, "hub-pi-legacy-");
   const workspace = path.join(base, "workspace");
   const project = path.join(workspace, "app");
@@ -1771,10 +1771,14 @@ test("old indexes without paths_truncated fall back until refreshed, tampered ve
   assert.match(await manager.advanced("hybrid_search", { query: "alpha" }), /index truncated/);
   await manager.close();
 
-  // A read-only helper under parent_scope must inherit writer path truncation in find_files and find_symbol.
+  // A helper looks at the folder itself with the rules of the folders above, so it also finds what the index had no room for.
   const helper = createHelperIndex({ root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000 });
-  assert.equal((await helper.findFiles({ query: "src" })).indexTruncated, true);
-  assert.equal((await helper.findSymbol({ name: "alpha" })).indexTruncated, true);
+  const files = await helper.findFiles({ query: "src" });
+  assert.equal(files.indexTruncated, false);
+  assert.match(JSON.stringify(files), /src\/a\.js.*src\/b\.js.*src\/c\.js/);
+  const found = await helper.findSymbol({ name: "gamma" });
+  assert.equal(found.indexTruncated, false);
+  assert.match(JSON.stringify(found), /src\/c\.js/);
   await helper.close();
 
   // Simulate an old index (truncated=1, no paths_truncated) and tampered vectors (deleted while embed_state=1).

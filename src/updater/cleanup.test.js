@@ -681,3 +681,40 @@ test("helper temp cleanup changed plan between preview and apply removes nothing
   assert.equal(fs.existsSync(first), true);
   assert.equal(fs.existsSync(added), true);
 });
+
+test("what a closed Harness Hub window left behind goes after three days, but nothing of an open one", (t) => {
+  const { base, home, root, dir, tempDir } = fixture(t);
+  const now = Date.now();
+  const stateBase = join(base, "state");
+  const folder = join(stateBase, "run", "harness-hub");
+  const id = (digit) => `${String(digit).repeat(8)}-0000-4000-8000-000000000000`;
+  const make = (name, days) => {
+    const path = join(folder, name);
+    if (name.endsWith(".html")) write(path, "page");
+    else write(join(path, "Default", "Preferences"), "{}");
+    if (!name.endsWith(".html")) ageTree(path, new Date(now - days * HELPER_TEMP_DAY_MS));
+    else fs.utimesSync(path, new Date(now - days * HELPER_TEMP_DAY_MS), new Date(now - days * HELPER_TEMP_DAY_MS));
+    return path;
+  };
+  const old = [make(`open-${id(1)}.html`, 4), make(`profile-${id(1)}`, 4)];
+  if (process.platform !== "win32") {
+    fs.symlinkSync("this-computer-4242", join(old[1], "SingletonLock"));
+    fs.utimesSync(old[1], new Date(now - 4 * HELPER_TEMP_DAY_MS), new Date(now - 4 * HELPER_TEMP_DAY_MS));
+  }
+  const kept = [make(`profile-${id(2)}`, 2), make("profile-mine", 9), make("open-notes.html", 9), make(`profile-${id(3)}`, 9), make(`open-${id(3)}.html`, 9)];
+  const record = (value) => write(join(folder, "window.json"), value);
+  const paths = () => planCleanup({ home, root, dir, tempDir, now, stateBase }).map((item) => item.path);
+
+  record(JSON.stringify({ v: 2, id: id(3), state: "ready", pid: 1, at: now }));
+  assert.deepEqual(paths(), old);
+  record("{");
+  assert.deepEqual(paths(), [], "a damaged note may be about any of them");
+  record(JSON.stringify({ v: 2, id: id(3), state: "closed", at: now }));
+  assert.deepEqual(paths(), [old[0], kept[4], old[1], kept[3]].sort());
+
+  record(JSON.stringify({ v: 2, id: id(3), state: "ready", pid: 1, at: now }));
+  const options = { home, root, dir, tempDir, now, stateBase, confirmed: true };
+  const result = applyCleanup({ ...options, planId: cleanupPlanId(planCleanup(options)) });
+  assert.deepEqual([result.removed.map((item) => item.path), result.failed], [old, []]);
+  assert.deepEqual([...old, ...kept].filter((path) => fs.existsSync(path)), kept);
+});

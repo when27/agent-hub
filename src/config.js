@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
-import { dshAllowedTools, parseActions } from "./delegation/action-gates.js";
+import { DSH_READ_TOOLS, dshAllowedTools, parseActions } from "./delegation/action-gates.js";
 import { dshRoutePath, dshToolsPatch, parseRoutePlaceholder, writeDshPatch } from "./dsh-route.js";
 import { roleOverrideError } from "./pipeline/presets.js";
 import { realHome } from "./updater/platform.js";
@@ -100,14 +100,15 @@ export function hubArgument(value, { helperEnv } = {}) {
     if (!agy) throw new Error(`Malformed agy settings placeholder "${value}". Use {agySettings:edit} or {agySettings:read-only}.`);
     return agySettingsPath(agy[1], {
       hubRoot: HUB_ROOT, outDir: join(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT, "local", "agy"),
-      blocked: agy[2] ? parseActions(agy[2]) : [],
+      blocked: agy[2] ? parseActions(agy[2]) : [], folder: helperEnv?.[WORKSPACE_ROOT_ENV],
     });
   }
   if (value.startsWith("{dshTools")) {
-    const tools = /^\{dshTools:([a-z,]+)\}$/.exec(value);
+    const tools = /^\{dshTools:([a-z,-]+)\}$/.exec(value);
     if (!tools) throw new Error(`Malformed dsh tools placeholder "${value}".`);
-    const hubTools = ["get_skills", ...LOOKUP_TOOL_NAMES];
-    return writeDshPatch(dshToolsPatch(dshAllowedTools(parseActions(tools[1]), hubTools)), dshPatchDir());
+    const own = tools[1] === "read-only" ? DSH_READ_TOOLS : dshAllowedTools(parseActions(tools[1]));
+    const hubTools = ["get_skills", ...LOOKUP_TOOL_NAMES].map((name) => `mcp__agent-hub__${name}`);
+    return writeDshPatch(dshToolsPatch([...own, ...hubTools]), dshPatchDir());
   }
   if (value.startsWith("{dshRoute")) {
     // Fail closed: a typo would otherwise start dsh with no model layer and run its native default.

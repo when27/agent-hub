@@ -157,11 +157,13 @@ export function workspaceConfig(config, workspaces, folder) {
 }
 
 /**
- * The config for one folder, or a problem when the workspaces file or the entry for this folder is broken.
+ * The config for one folder, or a problem when the workspaces file or an entry for this folder or one below it is broken.
  * Broken entries for other folders are ignored; an entry whose path cannot be read makes every folder unsafe.
+ * A helper that starts above a workspace can work inside it, so the gates of those below count as well. They are only about
+ * editing, so a call that only reads (`isEditing` false) does not need them.
  * A copy that a run of parts made has the rules of its project. Throws when nobody can tell which project that is.
  */
-export function resolveWorkspace(stateDir, config, askedFolder) {
+export function resolveWorkspace(stateDir, config, askedFolder, { isEditing = true } = {}) {
   const state = readWorkspacesDetailed(stateDir, { cache: true });
   if (state.fileProblem) return { config, name: undefined, problem: state.fileProblem };
   if (state.missing) return { config, name: undefined, problem: undefined };
@@ -170,16 +172,23 @@ export function resolveWorkspace(stateDir, config, askedFolder) {
     if (!entry.pathKey || !entry.pathCanonical) {
       return { config, name: undefined, problem: entry.reason };
     }
-    if (folderCanonical !== undefined && isWithinRoot(entry.pathCanonical, folderCanonical)) {
+    if (folderCanonical !== undefined
+        && (isWithinRoot(entry.pathCanonical, folderCanonical) || (isEditing && isWithinRoot(folderCanonical, entry.pathCanonical)))) {
       return { config, name: undefined, problem: entry.reason };
     }
   }
   if (folderCanonical === undefined) return { config, name: undefined, problem: undefined };
+  const gatesBelow = [];
   for (const [name, workspace] of Object.entries(state.workspaces)) {
     const workspaceCanonical = safeCanonical(workspace.path);
-    if (workspaceCanonical === undefined || !isWithinRoot(workspaceCanonical, folderCanonical)) continue;
-    const problem = workspaceFitError(name, workspace, { config, others: state.workspaces });
-    if (problem) return { config, name: undefined, problem };
+    if (workspaceCanonical === undefined) continue;
+    if (isWithinRoot(workspaceCanonical, folderCanonical)) {
+      const problem = workspaceFitError(name, workspace, { config, others: state.workspaces });
+      if (problem) return { config, name: undefined, problem };
+    } else if (isWithinRoot(folderCanonical, workspaceCanonical) && workspace.settings?.approvalGates) {
+      gatesBelow.push(workspace.settings.approvalGates);
+    }
   }
-  return { ...workspaceConfig(config, state.workspaces, folderCanonical), problem: undefined };
+  const base = gatesBelow.length ? { ...config, approvalGates: gatesBelow.reduce(mergeApprovalGates, config.approvalGates) } : config;
+  return { ...workspaceConfig(base, state.workspaces, folderCanonical), problem: undefined };
 }

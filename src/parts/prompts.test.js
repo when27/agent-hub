@@ -119,3 +119,14 @@ test("findings keep their own numbers where they have some", () => {
   assert.equal(findingsText([{ id: 7, ...finding("a") }]).split("\n")[0], "7. [major] a.js:1: a");
   assert.equal(findingsText([{ part: "api", ...finding("a") }]).split("\n")[0], "1. [major] (part api) a.js:1: a");
 });
+
+test("a worker hears about inner repositories and about files a sparse checkout keeps out", () => {
+  const plain = stepCall(chainOf(), { kind: "work", part: "api" }).prompt;
+  assert.doesNotMatch(plain, /ordinary files|skip-worktree/);
+  const chain = chainOf();
+  chain.inner = 2;
+  chain.sparse = { count: 3, folders: ["b", "d/e", "f", "g", "h"] };
+  const { prompt } = stepCall(chain, { kind: "work", part: "api" });
+  assert.match(prompt, /ordinary files, and git commands here see one project/);
+  assert.match(prompt, /3 files[^]*folders: b, d\/e, f, g, h/);
+});

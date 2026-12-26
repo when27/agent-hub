@@ -1,7 +1,8 @@
 //! One shell in a pseudo terminal, with a thread each for reading, writing and waiting for its end.
 
 use std::io::{Read, Write};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,12 +18,15 @@ const WAITING_CHUNKS: usize = 32;
 const WAITING_WRITES: usize = 256;
 /// The last output can arrive after the end of the shell.
 const LAST_OUTPUT: Duration = Duration::from_millis(100);
+/// How long a shell has to end by itself when its terminal is closed, on systems where it can ignore that.
+const HANG_UP_TIME: Duration = Duration::from_secs(2);
 
 pub struct Session {
     output: Receiver<Vec<u8>>,
     input: SyncSender<Vec<u8>>,
     exits: Receiver<String>,
     exit: Option<(String, Instant)>,
+    pid: Option<u32>,
     /// None only in tests. Closing the terminal ends the programs that are attached to it.
     terminal: Option<(
         Box<dyn MasterPty + Send>,
@@ -63,6 +67,7 @@ impl Session {
                     .map_err(|error| error.to_string())?;
                 let (exited, exits) = mpsc::channel();
                 let terminal = Some((pair.master, child.clone_killer()));
+                let pid = child.process_id();
                 let repaint = ctx.clone();
                 thread::spawn(move || {
                     let message = match child.wait() {
@@ -78,6 +83,7 @@ impl Session {
                     input: write_in_background(writer),
                     exits,
                     exit: None,
+                    pid,
                     terminal,
                 })
             })
@@ -126,6 +132,7 @@ impl Session {
             input,
             exits,
             exit: None,
+            pid: None,
             terminal: None,
         };
         let shell = FakeShell {
@@ -145,7 +152,20 @@ impl Drop for Session {
             // Before Windows 11 24H2, closing a terminal waits until its last output is read.
             let output = std::mem::replace(&mut self.output, mpsc::channel().1);
             thread::spawn(move || output.into_iter().for_each(drop));
-            thread::spawn(move || drop(terminal));
+            let exits = std::mem::replace(&mut self.exits, mpsc::channel().1);
+            let pid = self.pid;
+            thread::spawn(move || {
+                drop(terminal);
+                // Outside Windows a shell can ignore that. Its number stays its own until its end was noticed.
+                if cfg!(unix)
+                    && let Some(pid) = pid
+                    && exits.recv_timeout(HANG_UP_TIME) == Err(RecvTimeoutError::Timeout)
+                {
+                    let _ = Command::new("/bin/sh")
+                        .args(["-c", "kill -KILL \"$1\"", "sh", &pid.to_string()])
+                        .status();
+                }
+            });
         }
     }
 }
@@ -248,6 +268,28 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_that_ignores_the_end_of_its_terminal_is_stopped() {
+        if !cfg!(unix) {
+            return;
+        }
+        let mut shell = crate::env::default_shell(std::env::temp_dir());
+        shell.program = "/bin/sh".into();
+        let script = "trap '' HUP; echo ready; while :; do sleep 1; done";
+        shell.args = vec!["-c".into(), script.into()];
+        let session = Session::start(&shell, (24, 80), &Context::default()).expect("it starts");
+        let pid = session.pid.expect("a process number").to_string();
+        assert!(wait_until(|| session.read().is_some()), "it is ready");
+        drop(session);
+        let is_gone = || {
+            let check = Command::new("/bin/sh")
+                .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", &pid])
+                .status();
+            !check.expect("sh runs").success()
+        };
+        assert!(wait_until(is_gone));
+    }
+
+    #[test]
     fn a_real_shell_answers_and_ends_with_its_session() {
         // Not PowerShell: it would add the line to the user's real command history.
         let mut shell = crate::env::default_shell(std::env::temp_dir());
@@ -293,5 +335,42 @@ mod tests {
         drop(session);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(exits.recv_timeout(Duration::from_secs(20)).is_ok());
+    }
+
+    #[test]
+    fn dropping_several_sessions_does_not_add_up_their_times() {
+        let mut shell = crate::env::default_shell(std::env::temp_dir());
+        let flood = if cfg!(windows) {
+            shell.program = std::path::Path::new(&shell.program)
+                .ancestors()
+                .find(|folder| folder.ends_with("System32"))
+                .expect("a folder of Windows")
+                .join("cmd.exe")
+                .into();
+            shell.args.clear();
+            "for /l %i in (1,0,2) do @echo flood\r"
+        } else {
+            shell.program = "/bin/sh".into();
+            "while :; do echo flood; done\r"
+        };
+        let ctx = Context::default();
+        let mut sessions = Vec::new();
+        let mut exits = Vec::new();
+        for _ in 0..3 {
+            let mut session = Session::start(&shell, (24, 80), &ctx).expect("a shell should start");
+            session.write(flood.into());
+            assert!(wait_until(|| session.read().is_some()), "the flood started");
+            exits.push(std::mem::replace(&mut session.exits, mpsc::channel().1));
+            sessions.push(session);
+        }
+        let started = Instant::now();
+        drop(sessions);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "closing waited for the shells one after another"
+        );
+        for exit in exits {
+            assert!(exit.recv_timeout(Duration::from_secs(20)).is_ok());
+        }
     }
 }

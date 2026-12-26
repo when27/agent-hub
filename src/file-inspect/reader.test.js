@@ -96,6 +96,15 @@ test("shared helpers: sizes, pages, names and bounded unpacking", () => {
   assert.deepEqual(pageOf("Files", ["a", "b", "c"], { offset: 1, limit: 1 }, (item) => item.toUpperCase()), { heading: "Files", total: 3, rows: ["B"] });
   assert.equal(entryKey("\\Maps\\E1M1.bsp"), "maps/e1m1.bsp");
   assert.equal(findEntry([{ name: "Maps/A.txt" }], "./maps/a.TXT", (entry) => entry.name).name, "Maps/A.txt");
+  const distinctCase = [{ name: "A.txt" }, { name: "a.txt" }];
+  assert.equal(findEntry(distinctCase, "a.txt", (entry) => entry.name).name, "a.txt");
+  assert.equal(findEntry(distinctCase, "A.txt", (entry) => entry.name).name, "A.txt");
+  assert.equal(findEntry([{ name: "A.txt" }], "a.txt", (entry) => entry.name).name, "A.txt");
+  const shown = [{ name: "a\u0085b" }, { name: "a?b" }];
+  assert.equal(findEntry(shown, "a?b", (entry) => entry.name), shown[1], "a real name comes first");
+  assert.equal(findEntry(shown.slice(0, 1), "A?b", (entry) => entry.name), shown[0], "a name as the list shows it");
+  const nearlyShown = [{ name: "a?b" }, { name: "A\u0085b" }];
+  assert.equal(findEntry(nearlyShown, "A?b", (entry) => entry.name), nearlyShown[1], "the case that the list shows comes before any case");
   assert.throws(() => findEntry([], "x", (entry) => entry.name), /no such file/);
   const data = Buffer.alloc(1000, 7);
   assert.deepEqual(inflateBounded(deflateSync(data)), data);

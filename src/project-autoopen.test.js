@@ -289,18 +289,32 @@ test("an indexed file replaced by a folder is counted without losing the rest of
   assert.match(await search(f.helper()), /1 new, 1 deleted.*new\.js\]$/);
 });
 
-test("with parent ignore rules, helpers report edits but cannot vouch for new files", options, async t => {
+test("with parent ignore rules, helpers report edits and new files, but never an ignored one", options, async t => {
   const f = fixture(t);
-  fs.writeFileSync(path.join(f.base, ".gitignore"), "secret*.js\n");
+  fs.writeFileSync(path.join(f.base, ".gitignore"), "# a private remark\nsecret*.js\n/demo/sub/old/\n");
   const writer = f.full({ root: f.base });
   assert.ifError((await writer.activate("demo")).error);
   // In a subfolder: a change directly in the project folder makes a full connection refresh at once.
-  f.write("sub/secret-plan.js", "export const secret = 1;\n");
-  f.write("sub/new.js", "export const added = 1;\n");
+  f.write("sub/secret-plan.js", "export function secret() {}\n");
+  f.write("sub/old/gone.js", "export function gone() {}\n");
+  f.write("sub/new.js", "export function added() {}\n");
   f.write("sub/gamma.js", "export function edited() {}\n");
-  const helper = await search(f.helper());
-  assert.match(helper, /\(1 changed\).*sub\/gamma\.js\]$/);
-  assert.doesNotMatch(helper, /secret|new\.js/);
+  const client = f.helper();
+  const helper = await search(client);
+  assert.match(helper, /\(1 changed, 1 new\).*sub\/gamma\.js.*sub\/new\.js\]$/);
+  assert.doesNotMatch(helper, /secret|gone/);
+  const found = async query => (await client.findFiles({ query, refresh: true })).matches;
+  assert.deepEqual([await found("new.js"), await found("secret"), await found("gone")], [["sub/new.js"], [], []]);
+  const declared = async name => (await client.findSymbol({ name, refresh: true })).matches.length;
+  assert.deepEqual([await declared("added"), await declared("secret"), await declared("gone")], [1, 0, 0]);
+  const db = new sqlite.DatabaseSync(f.dbPath());
+  const rules = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'parent_rules'").get().value);
+  assert.deepEqual(rules, [{ prefix: "demo/", content: "secret*.js\n/demo/sub/old/" }], "without the remark");
+
+  // An index from before the rules were kept: a helper cannot tell what is ignored, so it asks for a new one.
+  db.exec("DELETE FROM meta WHERE key = 'parent_rules'");
+  db.close();
+  assert.match((await f.helper().findFiles({ query: "new.js" })).error, /older version.*refresh/);
   const full = await search(writer);
   assert.match(full, /1 changed, 1 new/);
   assert.doesNotMatch(full, /secret/);

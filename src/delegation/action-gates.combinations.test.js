@@ -8,6 +8,7 @@ import { join } from "node:path";
 // Set before the imports: the settings files with the limits are written there.
 const base = mkdtempSync(join(tmpdir(), "hub-gates-"));
 process.env.AGENT_HUB_STATE_DIR = join(base, "state");
+process.env.HOME = process.env.USERPROFILE = base; // the real one may have MCP servers of its own
 const { hubArgument } = await import("../config.js");
 const { ACTION_GATES, blockActions } = await import("./action-gates.js");
 test.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));

@@ -43,8 +43,8 @@ function wasResumed(error) {
  * the search. The answer says who gave it. When nobody can, the first error is the one reported.
  */
 export async function askWithFallback(hubConfig, agentName, options = {}, ask = askAgent) {
-  // A workspace can name other replacements.
-  const { config } = folderSettings(hubConfig, options.cwd);
+  // A workspace can name other replacements. What an editing call needs is checked by `ask`.
+  const { config } = folderSettings(hubConfig, options.cwd, { isEditing: false });
   try {
     return await ask(config, agentName, options);
   } catch (error) {

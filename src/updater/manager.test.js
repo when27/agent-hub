@@ -110,6 +110,31 @@ test("invalid config fails before any write, and external edits block rollback",
   assert.equal(read(file), "Newer text");
   assert.ok(JSON.parse(read(claude)).mcpServers["agent-hub"]);
 });
+test("a settings file in another encoding is refused and nothing changes", async (t) => {
+  const { file, claude, dir, run } = fixture(t);
+  const before = fs.readFileSync(claude);
+  const bytes = Buffer.from("My notes from the caf\u00e9\n", "latin1");
+  fs.writeFileSync(file, bytes);
+  await assert.rejects(run("install"), /not UTF-8 text: CLAUDE\.md/);
+  assert.ok(fs.readFileSync(file).equals(bytes));
+  assert.ok(fs.readFileSync(claude).equals(before), "what was written before it is put back");
+  assert.equal(fs.existsSync(join(dir, "pending")), false);
+  fs.writeFileSync(file, "\uFEFFMy notes from the caf\u00e9\n");
+  await run("install");
+  await run("rollback");
+  assert.equal(read(file), "\uFEFFMy notes from the caf\u00e9\n", "UTF-8 with its mark stays as it was");
+});
+
+test("rollback leaves a Claude file alone that got other bytes than UTF-8", async (t) => {
+  const { run, claude } = fixture(t);
+  await run("install");
+  const [start, end] = JSON.stringify({ ...JSON.parse(read(claude)), note: "@" }).split("@");
+  const bytes = Buffer.concat([Buffer.from(start), Buffer.from([0xe9]), Buffer.from(end)]);
+  fs.writeFileSync(claude, bytes);
+  await assert.rejects(run("rollback"), /no longer UTF-8 text: \.claude\.json/);
+  assert.ok(fs.readFileSync(claude).equals(bytes));
+});
+
 test("rollback preserves newer unrelated Claude fields and notification preferences", async (t) => {
   const { run, claude, dir } = fixture(t);
   await run("install");

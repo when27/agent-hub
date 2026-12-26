@@ -2,11 +2,13 @@
 
 What's new in each version of Agent Hub, newest first.
 
-## Unreleased
+## 0.11.0 (2026-12-25)
 
 This version can take the walking off your agent: it splits a task once, and the hub passes every part through audit, merge
 and tests by itself. It also makes it quicker to tidy up the canvas in Harness Hub, and shows what your helpers cost you in
-tokens. And we went through the list of [known gaps](docs/known-gaps.md) and closed as many as we could.
+tokens. And we went through the list of [known gaps](docs/known-gaps.md) and closed everything that code can close: the
+Harness Hub app now comes to macOS and Linux, `agent-hub serve` can start with your computer, your agents can read PDFs,
+and read-only really means read-only.
 
 ### New
 
@@ -32,10 +34,28 @@ tokens. And we went through the list of [known gaps](docs/known-gaps.md) and clo
 - `agent-hub triggers add ... --catch-up` makes up for a scheduled job that you missed because your computer was off. You get
   one job, not one for every missed night. See [missed times](docs/automation.md#missed-times).
 - `agent-hub doctor --provider ollama` (or `lmstudio`) prints a ready entry for DeepSeek Harness, so you no longer have to
-  write one by hand to use your own local models. See
+  write one by hand to use your own local models. Add `--add` and the hub writes it for you, keeps everything else in the
+  file, and `agent-hub rollback` undoes it. See
   [the model list](docs/configuration.md#deepseek-harness-model-discovery).
+- The [Harness Hub app](docs/update-manager.md#harness-hub-app) isn't only for Windows anymore. On a Mac you can add it to your
+  Applications folder, on Linux to your app menu, from the manager or with `agent-hub app install`. We could only test this
+  with automatic checks, so tell us if something looks wrong on yours.
+- `agent-hub serve autostart on` starts `serve` when you log in, so your triggers and the work queue run without an open
+  terminal. See [Start with the computer](docs/automation.md#start-with-the-computer).
+- The terminal in the Harness Hub window has tabs, up to eight. Switch with Ctrl+Tab and open one with Ctrl+Shift+T. You can
+  choose how many lines it keeps, up to 20,000, and more programs understand your mouse in it. See
+  [the terminal](docs/agents.md#the-terminal).
+- Your agents can read the text of a PDF, page by page, also with Greek, Cyrillic and mathematical letters. They can look into
+  7-Zip archives too. Of RAR archives they see the list of files, and those that were stored without compression. See [the file types](docs/file-parsers.md).
+- `agent-hub parts` lists your runs of parts, and you can continue, land or end one in a terminal, without a chat. Runs also work
+  with submodules now, with other repositories inside the project, and with a sparse checkout.
 - Search now finds the functions in your shell scripts and who calls them. Before, a script was only cut into pieces of 48
-  lines.
+  lines. It also follows the files that a shell or PowerShell script loads, still finds the functions of a script with a mistake in
+  it, and connects comments to the code below them in more languages.
+- Want to keep more variables away from helpers? Name them in `hideFromHelpers`, for example `"*_SECRET"`. See
+  [the settings](docs/configuration.md).
+- `agent-hub doctor` warns you when the hub lies in a folder that OneDrive, Dropbox, Google Drive, iCloud Drive or Nextcloud
+  uploads, because your Gemini key would go along.
 
 ### Changed
 
@@ -44,12 +64,23 @@ tokens. And we went through the list of [known gaps](docs/known-gaps.md) and clo
   review when you said so, and only then which calls to make. When it asks hasn't changed.
 - Helpers no longer see the secrets of your connections and web hooks, which the hub used to pass on with the rest of its
   environment.
+- A read-only helper no longer gets the MCP servers that you added to Codex, Antigravity or DeepSeek Harness, because nobody can
+  know whether their tools write. The same goes for editing helpers whose `delete` or `network` gate is closed. See
+  [Read-only calls](docs/agents.md#read-only-calls).
+- Agent apps that you installed with pnpm, Bun or Volta are kept up to date now, with that same manager. Before, they were left
+  alone.
+- An editing call that starts above one of your workspaces now follows the gates of that workspace too.
 - A test command in a run of parts now gets your proxy settings, so it can load packages behind a company proxy.
 - A web hook request can start its job only once, also after a restart of `serve`. So GitHub's **Redeliver** button does nothing
   for a delivery that already worked. Use `agent-hub triggers test NAME` instead.
 
 ### Fixed
 
+- **Add to Start menu** failed on Windows when your user name has letters that the computer's own language doesn't use, such as a
+  Chinese name on an English Windows. It works now.
+- The manager refuses to change a settings file that isn't saved as UTF-8. Before, letters such as `é` in it could turn into
+  question marks.
+- A damaged file with UTF-16 text could end the whole hub, because of a mistake in Node.js 24.18. The hub now avoids it.
 - In the Harness Hub window, a right-click on the text in the middle of an empty canvas did nothing. It opens the menu now.
 - Right-clicking in Harness Hub no longer highlights the first item of the menu until you point at it or use the arrow keys.
 - If you start the launcher twice at the same moment on Windows, the second one now waits for the first, where it could sometimes
@@ -57,8 +88,12 @@ tokens. And we went through the list of [known gaps](docs/known-gaps.md) and clo
 - Launchers or installers started at the same moment could rarely install at once, mostly after an installation that had
   crashed. Now one goes first and the others wait.
 - When the hub was killed, for example in Task Manager, its helpers kept running and using your quota. They're stopped now.
-- Skill hooks work on Windows when your user name has an apostrophe or your path has spaces, also on drives without short file
-  names.
+- A program that a test command left running in a run of parts is now stopped on Windows too.
+- Skill hooks work on Windows with every folder name, also when it has an apostrophe, spaces, `&` or `^`.
+- `agent-hub stats` counts the tokens of the subagents that Claude starts itself, and those of very long answers.
+- When a `.gitignore` above your project counted, helpers weren't told about files that are new since the last index. They are
+  now.
+- `agent-hub cleanup` also finds the temporary browser profile that a killed Harness Hub window left behind.
 - A key that arrived in two pieces in a helper's output could show in Harness Hub and in the history. It's masked now.
 - Two programs that saved Harness Hub settings at the same moment could undo each other's change.
 - One folder that you may not open could stop the search of a whole project. It's left out now, and the search tells you
@@ -68,6 +103,14 @@ tokens. And we went through the list of [known gaps](docs/known-gaps.md) and clo
   folder. They always wait outside it now.
 - The manager's key no longer appears in the address that your browser is started with, where other accounts on the same
   computer could see it.
+
+### Upgrading
+
+- Update with the manager, or run `npm run setup:skills` in a checkout. Then restart your apps and the Harness Hub window.
+- The first time you open a project that has an index, the hub reads its code once more. That takes a little longer, and
+  you don't have to do anything.
+- Did a read-only helper use an MCP server that you added yourself? It doesn't get that one anymore. Let your main agent
+  ask the server and pass on what the helper needs.
 
 ## 0.10.0 (2026-12-23)
 

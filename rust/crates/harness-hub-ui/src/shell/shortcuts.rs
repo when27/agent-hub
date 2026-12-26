@@ -12,6 +12,12 @@ pub(super) const ROWS: &[(&str, &str)] = &[
     ("Zoom in / out", "+  -"),
     ("Open Presets & Pipeline", "P"),
     ("Open Terminal or return to canvas", "Ctrl  `"),
+    ("New terminal tab", "Ctrl  Shift  T"),
+    (
+        "Next / previous terminal tab",
+        "Ctrl  Tab  /  Ctrl  Shift  Tab",
+    ),
+    ("Close terminal tab", "Ctrl  Shift  W"),
     ("Previous / next sibling in inspector", "[  ]"),
     ("Toggle this shortcuts dialog", "?"),
     ("Close dialog, clear search, or close inspector", "Esc"),

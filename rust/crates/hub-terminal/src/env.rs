@@ -89,6 +89,16 @@ pub fn home_folder() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// The name of the shell that a new terminal starts, for its tab label.
+pub fn shell_name() -> String {
+    let shell = default_shell(home_folder());
+    PathBuf::from(&shell.program)
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "shell".to_owned())
+}
+
 /// Always a full path, so a program with the same name in `folder` is never started instead.
 pub fn default_shell(folder: PathBuf) -> ShellCommand {
     let (program, args) = if cfg!(windows) {
@@ -156,5 +166,17 @@ mod tests {
                 .iter_full_env_as_str()
                 .all(|(name, _)| !is_agent_mark(name))
         );
+    }
+
+    #[test]
+    fn the_shell_name_comes_from_the_program() {
+        let shell = default_shell(std::env::temp_dir());
+        let expected = PathBuf::from(&shell.program)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(shell_name(), expected);
+        assert!(!shell_name().contains('/') && !shell_name().contains('\\'));
     }
 }

@@ -1,6 +1,7 @@
 // Font files: TTF, OTF and TTC family/glyph info, WOFF glyph count, WOFF2 header.
 import { FormatError } from "../reader.js";
-import { inflateBounded, pageOf, safeMatch, utf16beText } from "../format.js";
+import { inflateBounded, pageOf, safeMatch } from "../format.js";
+import { utf16beText } from "../../utf16.js";
 
 const MAX_NAME_TABLE = 1024 * 1024;
 const MAX_COMPRESSED_TABLE = 1024 * 1024;

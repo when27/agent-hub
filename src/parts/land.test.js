@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { forRounds } from "../../dev/generated-input.js";
 import { blobHash } from "../safe-files.js";
-import { applyChanges, checkLanding, reverseChanges } from "./land.js";
+import { applyChanges, checkLanding, reverseChanges, skippedProblem } from "./land.js";
 
 const toBuffer = (value) => (Buffer.isBuffer(value) ? value : Buffer.from(value));
 
@@ -421,6 +421,10 @@ test("invalid changes refuse the whole landing before touching anything", async 
     [[good, { path: "../outside", old: null, new: { hash: blobHash("x"), mode: "100644" } }], "../outside"],
     [[good, { path: ".git/hooks/pre-commit", old: null, new: { hash: blobHash("x"), mode: "100755" } }], ".git/hooks/pre-commit"],
     [[good, { path: "sub/.GIT/config", old: null, new: { hash: blobHash("x"), mode: "100644" } }], "sub/.GIT/config"],
+    // Windows opens the real folder under the first names, and another file or a device under the last ones.
+    ...["sub/.gitmodules", "sub/.git./config", "sub/.git /config", ".gitmodules.", "sub/.GitModules ", "sub/.g\u200cit/config",
+      ...(process.platform === "win32" ? ["keep.txt:hidden", "sub/new.", "sub /new.txt", "NUL", "sub/com1", "what?.txt", "a\\b.txt", "C:/x.txt"] : []),
+    ].map((path) => [[good, { path, old: null, new: { hash: blobHash("x"), mode: "100644" } }], path]),
     [[good, { path: "bad-mode.txt", old: null, new: { hash: blobHash("x"), mode: "100600" } }], "bad-mode.txt"],
     [[good, makeChange("dup.txt", null, "a"), makeChange("dup.txt", null, "b")], "dup.txt"],
     [[good, makeChange("Case.txt", null, "a"), makeChange("case.txt", null, "b")], "case.txt"],
@@ -884,4 +888,24 @@ test("a file that appears at the temporary name is not overwritten; landing stop
   assert.match(result.stopped.reason, /EEXIST/);
   assert.equal(fs.readFileSync(join(folder, "a.txt"), "utf8"), "old a");
   assert.equal(fs.existsSync(temp), false);
+});
+
+test("a path that a sparse checkout keeps out of the working tree stops landing and is never written", async (t) => {
+  const folder = buildTree(join(suite(t), "work"), { "a.txt": "old a", "b/c.txt": "old c" });
+  fs.rmSync(join(folder, "b"), { recursive: true, force: true });
+  const before = snapshot(folder);
+  const changes = [makeChange("b/c.txt", null, "worker"), makeChange("a.txt", "old a", "new a")];
+  const blobs = contentReader(["worker", "new a"]);
+  assert.deepEqual(skippedProblem(changes, ["b/c.txt"]).path, "b/c.txt");
+  assert.match(skippedProblem(changes, ["b/c.txt"]).reason, /skip-worktree|sparse/i);
+  assert.equal(skippedProblem(changes, []), undefined);
+  const check = checkLanding({ folder, changes, skipped: ["b/c.txt"] });
+  assert.equal(check.ok, false);
+  assert.ok(check.problems.some((entry) => entry.path === "b/c.txt"));
+  const result = await applyChanges({ folder, changes, id: "sparse", readContent: blobs, skipped: ["b/c.txt"] });
+  assert.equal(result.ok, false);
+  assert.equal(result.stopped.path, "b/c.txt");
+  assert.match(result.stopped.reason, /skip-worktree|sparse/i);
+  assert.deepEqual(snapshot(folder), before);
+  assert.equal(fs.existsSync(join(folder, "b/c.txt")), false);
 });

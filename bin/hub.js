@@ -21,16 +21,23 @@ import { ROLES } from "../src/harness-hub/protocol.js";
 import { pluginRoles } from "../src/plugins/extensions.js";
 import { readWorkspaces } from "../src/workspaces/store.js";
 
+const [command, ...rest] = process.argv.slice(2);
 // Ctrl+C (or a kill) must take the helper with it: its edit lock dies with this process, and a
 // helper left running would keep editing an unlocked folder.
+let stopGently; // set by a command that has to finish something first; a second signal ends it at once
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
+    if (stopGently) {
+      const stop = stopGently;
+      stopGently = undefined;
+      stop();
+      return;
+    }
     killAllChildren();
     process.exit(130);
   });
 }
 
-const [command, ...rest] = process.argv.slice(2);
 const config = loadConfig();
 const stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
 const skills = ["ask", "panel"].includes(command) && rest.includes("--skills")
@@ -124,6 +131,16 @@ const OWN_COMMANDS = {
       await notifier.close();
     }
   },
+  parts: async (args) => {
+    const { partsCommand } = await import("../src/parts/cli.js");
+    const stop = new AbortController();
+    stopGently = () => stop.abort(); // the run can go on later
+    try {
+      return await partsCommand(args, { config, stateDir, signal: stop.signal });
+    } finally {
+      stopGently = undefined;
+    }
+  },
 };
 
 // On a terminal, say what the helpers are doing every 15 s (stderr, so stdout stays the answer).
@@ -201,8 +218,30 @@ if (Object.hasOwn(OWN_COMMANDS, command)) {
     }),
   });
 } else if (command === "serve") {
-  const { serveCommand } = await import("../src/openai-api/cli.js");
-  process.exitCode = await serveCommand(rest, { config, stateDir, cwd: process.cwd() });
+  const { serveCommand, serveAutostartCommand } = await import("../src/openai-api/cli.js");
+  if (rest[0] === "autostart") {
+    process.exitCode = await serveAutostartCommand(rest.slice(1), {
+      stateDir, cwd: process.cwd(), root: HUB_ROOT,
+    });
+  } else {
+    const controller = new AbortController();
+    stopGently = () => controller.abort();
+    const options = { config, stateDir, cwd: process.cwd(), signal: controller.signal };
+    try {
+      if (process.env.AGENT_HUB_SERVE_AUTOSTART === "1") {
+        const { rotateServeLog, serveLogStreams } = await import("../src/updater/autostart.js");
+        try {
+          rotateServeLog(HUB_ROOT);
+        } catch {
+          // A log that cannot be rotated must not keep the endpoint from starting.
+        }
+        Object.assign(options, { ...serveLogStreams(HUB_ROOT), autostart: true, root: HUB_ROOT });
+      }
+      process.exitCode = await serveCommand(rest, options);
+    } finally {
+      stopGently = undefined;
+    }
+  }
 } else if (command === "ask") {
   const as = flag("--as");
   if (as) process.env.AGENT_HUB_CALLER = as;
@@ -233,7 +272,7 @@ if (Object.hasOwn(OWN_COMMANDS, command)) {
   let stop = () => {};
   try {
     const { estimateDelegation, prepareDelegation, publicPreview, formatDelegationPreview } = await import("../src/delegation/prepare.js");
-    const { config: settings } = folderSettings(config, cwd);
+    const { config: settings } = folderSettings(config, cwd, { isEditing: !readOnly });
     const { role: baseRole, note: roleNote } = pluginRole(role);
     let decision;
     try {
@@ -333,6 +372,9 @@ if (Object.hasOwn(OWN_COMMANDS, command)) {
   node bin/hub.js serve [--port 8791] [--cwd <dir>]
                                                offer the agents to other programs as a local, read-only
                                                OpenAI-compatible endpoint until you press Ctrl+C
+  node bin/hub.js serve autostart on|off|status [--port N] [--cwd DIR] [--no-start] [--json]
+                                               start serve, the work queue and the triggers with the computer,
+                                               remove that startup entry, or show it
   node bin/hub.js work <list|show|add|take|finish|release|cancel|clear>
                                                the queue of jobs that other programs and triggers hand in
   node bin/hub.js triggers <list|add|enable|disable|remove|test>
@@ -347,6 +389,10 @@ if (Object.hasOwn(OWN_COMMANDS, command)) {
                                                skills, roles, file formats and presets from a folder of yours
   node bin/hub.js history <on|off|status|list|show|compare|replay|undo|remove>
                                                keep, compare, repeat and undo helper calls (off until you turn it on)
+  node bin/hub.js parts [--all] [--json]       list the runs of parts of this project
+  node bin/hub.js parts run ID [--json]        drive a run until it is ready or has a question
+  node bin/hub.js parts land ID [--yes]        bring a finished run into the project (asks y/N first)
+  node bin/hub.js parts end ID [--discard]     delete a run and its copies
   node bin/hub.js inspect <file> [entry]       show what is in an archive, database, document or game file
   node bin/hub.js ask <agent> "<prompt>"       ask one agent and print its answer
       --cwd <dir>       folder the agent works in

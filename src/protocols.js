@@ -27,7 +27,7 @@ export function workerSupportsReadOnly(agent) {
   return WORKER_READ_ONLY.has(protocolKind(agent));
 }
 
-export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly = false, helperEnv, send, done, fail }) {
+export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly = false, helperEnv, switchedOff = [], send, done, fail }) {
   const kind = protocolKind(agent);
   // The same mode flags as the one-shot path (agents.config.json modeArgs), when the agent has them.
   const modeFlags = (fallback) => {
@@ -40,7 +40,7 @@ export function createProtocol({ agent, cwd, model, effort, sessionId, readOnly 
     cwd: cwd || process.cwd(), model: model || undefined, sessionId: sessionId || undefined,
     // Already checked against agents.config.json efforts by the runner.
     effort: effort || undefined, effortFlags: effort ? effortArgs(agent, effort) : [],
-    readOnly: Boolean(readOnly), modeFlags, send, done, fail,
+    readOnly: Boolean(readOnly), modeFlags, switchedOff, send, done, fail,
   };
   switch (kind) {
     case "claude": return claudeProtocol(ctx);
@@ -358,7 +358,7 @@ function rpcPeer({ send, jsonrpc, onRequest, onNotification, onFail }) {
 
 // --- Codex: codex app-server over stdio ---
 
-function codexProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fail }) {
+function codexProtocol({ cwd, model, effort, sessionId, readOnly, switchedOff, send, done, fail }) {
   const s = turnState({ done, fail });
   let threadId = sessionId;
   let turnId = null;
@@ -423,7 +423,7 @@ function codexProtocol({ cwd, model, effort, sessionId, readOnly, send, done, fa
   };
 
   return {
-    args: ["app-server"],
+    args: ["app-server", ...switchedOff],
     start() {
       rpc.request("initialize", { clientInfo: CLIENT_INFO }, () => {
         rpc.notify("initialized");

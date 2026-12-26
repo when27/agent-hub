@@ -7,6 +7,10 @@ in the terminal where you start it, answers on this computer only, and stops whe
 agent-hub serve --cwd C:/path/to/project
 ```
 
+To start it with the computer, run `agent-hub serve autostart on --cwd C:/path/to/project`. Then
+`agent-hub serve autostart status` shows the entry, and `agent-hub serve autostart off` removes it and stops the
+serve it started. The [work queue and triggers guide](automation.md#start-with-the-computer) covers the details.
+
 - The address is `http://127.0.0.1:8791/v1`. Choose another port with `--port`; `0` picks a free one.
 - The agents may read the folder in `--cwd`, or the folder where you start the command.
 - The key is made at the first start and saved in `local/openai-api.key` in the Agent Hub folder. The command prints
@@ -61,11 +65,11 @@ A request may be up to 1 MiB with 200 messages. Four run at once, within the hub
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The request is wrong. The message says what is wrong |
+| 400 | The request is wrong or no valid JSON. The message says what is wrong |
 | 401 | The key is missing or wrong |
 | 403 | A web page sent the request, the address is not this computer's, or the agent cannot be called |
 | 404 | There is no such model or path |
-| 413, 415 | The request is too large, or it is not JSON |
+| 413, 415 | The request is too large, or its `Content-Type` is not `application/json` |
 | 429 | Too many calls are running at once |
 | 502 | The agent failed |
 | 503 | The endpoint was stopped before the answer was ready |

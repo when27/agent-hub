@@ -1,6 +1,6 @@
 // Quake PAK archives: 12-byte header and 64-byte directory entries.
 import { FormatError } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
 import { boundedCount, tableReader } from "./common.js";
 
 const HEADER_BYTES = 12;
@@ -29,7 +29,7 @@ function readDirectory(reader, notes) {
 }
 
 function describe(entry) {
-  return `${entry.name}  ${formatSize(entry.length)}`;
+  return `${cleanName(entry.name)}  ${formatSize(entry.length)}`;
 }
 
 export const quakePakParser = {

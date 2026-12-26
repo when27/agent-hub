@@ -1,6 +1,6 @@
 // Godot PCK packs, standalone or embedded at the end of a program.
 import { FormatError } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
 import { MAX_STRING_BYTES, boundedCount, chunkedReader } from "./common.js";
 
 const MAGIC = "GDPC";
@@ -82,7 +82,7 @@ function describe(entry) {
   const marks = [];
   if (entry.encrypted) marks.push("encrypted");
   if (entry.removed) marks.push("removed");
-  return `${entry.name}  ${formatSize(entry.size)}${marks.length ? `  (${marks.join(", ")})` : ""}`;
+  return `${cleanName(entry.name)}  ${formatSize(entry.size)}${marks.length ? `  (${marks.join(", ")})` : ""}`;
 }
 
 function factsOf(pack) {

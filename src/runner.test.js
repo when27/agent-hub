@@ -16,6 +16,7 @@ for (const dir of [bin, work]) (await import("node:fs")).mkdirSync(dir, { recurs
 writeFileSync(join(bin, "hubfake.cjs"), `
 const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
+if (process.argv.slice(-3).join(" ") === "mcp list --json") return console.log(JSON.stringify([{ name: "agent-hub", transport: { args: [${JSON.stringify(join(import.meta.dirname, "server.js"))}] } }, { name: "notes" }]));
 let input = "";
 process.stdin.on("data", d => (input += d));
 process.stdin.on("end", () => {
@@ -34,6 +35,15 @@ process.stdin.on("end", () => {
     return;
   }
   if (input.includes("GARBAGE")) return console.log("not json");
+  if (input.includes("LONG-ANSWER")) {
+    const usage = { input_tokens: 7, cache_read_input_tokens: 5, output_tokens: 90000 };
+    return console.log(JSON.stringify({ type: "result", subtype: "success", session_id: "s1", result: "x".repeat(400000), usage }));
+  }
+  if (input.includes("CODEX")) {
+    console.log(JSON.stringify({ type: "thread.started", thread_id: "c1" }));
+    console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(process.argv.slice(2)) } }));
+    return console.log(JSON.stringify({ type: "turn.completed" }));
+  }
   if (input.includes("EVENTS")) {
     console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test --token abc123secret" } }] } }));
     return process.stdout.write(JSON.stringify({ type: "result", subtype: "success", session_id: "s1", result: "done" })); // no final newline
@@ -118,6 +128,9 @@ test("a helper calls the hub under its own name and does not see the secret of a
   writeFileSync(settings, JSON.stringify({ version: 1, triggers: { issues: { when: { webhook: { secretEnv: "HUBFAKE_HOOK_SECRET" } } } } }));
   const seen = JSON.parse(await ask("hello", { readOnly: true }));
   assert.deepEqual([seen.caller, seen.hookSecret, seen.other], ["fake", undefined, "kept"]);
+  const hiding = { ...config(), hideFromHelpers: ["hubfake_oth*"] };
+  assert.equal(JSON.parse(await askAgent(hiding, "fake", { prompt: "hello", cwd: work, readOnly: true })).other, undefined);
+  await assert.rejects(askAgent({ ...hiding, hideFromHelpers: ["PATH"] }, "fake", { prompt: "hello", cwd: work }), /would hide PATH/);
 });
 
 test("helper environment scopes find_files to the assigned workspace and keeps isolation flags", async t => {
@@ -1263,6 +1276,19 @@ test("observed helper tool calls are recorded as versioned counts on the call lo
   assert.deepEqual(entry.toolCounts, { v: 1, hub: 0, other: 1, unknown: 0 });
 });
 
+test("Codex starts without the user's MCP servers when it may not edit or an action is switched off", async () => {
+  const agent = fake({ responseFormat: "codex", modeArgs: { edit: ["--approve-for-me"], read: ["--ro"] } });
+  const argsOf = async (options, settings) => JSON.parse(await askAgent({ ...config(agent), ...settings }, "fake", { prompt: "CODEX", cwd: work, ...options }));
+  assert.deepEqual(await argsOf({}), ["--approve-for-me", "--json"]);
+  const readOnly = await argsOf({ readOnly: true });
+  assert.equal(readOnly[0], "--ro");
+  assert.deepEqual(readOnly.slice(-3), ["-c", "mcp_servers.notes.enabled=false", "--json"]);
+  assert.ok(readOnly.includes("features.plugins=false"));
+  const offline = await argsOf({}, { approvalGates: { network: "deny" } });
+  assert.deepEqual(offline.slice(-3), readOnly.slice(-3));
+  assert.deepEqual(await argsOf({}, { approvalGates: { push: "deny" } }), ["--approve-for-me", "--json"]);
+});
+
 test("the call log says how many tokens a call used, also when it failed or ran out of time", async () => {
   const agent = fake({ responseFormat: "dsh" });
   const activity = {}; // shared, as a fallback does it
@@ -1280,6 +1306,7 @@ test("the call log says how many tokens a call used, also when it failed or ran 
   assert.equal(late.timedOut, true);
   assert.deepEqual(late.tokens, { v: 1, newInput: 100, cached: 50, generated: 10 });
   assert.equal(Object.hasOwn(await tokensOf("EVENTS", {}, fake({ responseFormat: "claude" })), "tokens"), false, "nothing reported, nothing claimed");
+  assert.deepEqual((await tokensOf("LONG-ANSWER", {}, fake({ responseFormat: "claude" }))).tokens, { v: 1, newInput: 7, cached: 5, generated: 90000 });
 });
 
 test("a reviewer's prompt gets the diff only for a role that was asked for, and the log says what was reviewed", async t => {

@@ -34,7 +34,7 @@ const isBlocking = ({ severity }) => severity === "blocking";
 export function newChain({ parts, workers, helpers, hasTests, canMergerTest }) {
   return {
     count: 0, calls: 0, callLimit: parts.length * LIMITS.callsPerPart + LIMITS.finalCalls,
-    workers, helpers, hasTests, canMergerTest,
+    workers, helpers, hasTests, canMergerTest, sparse: null, inner: 0,
     parts: Object.fromEntries(parts.map(({ name, task, files }) => [name, {
       task, files, phase: "work", since: 0, rounds: 0, sentBack: 0, findings: [], minor: [], commands: [], summary: "", report: "",
       note: "", wantsTests: false, needsRecheck: false, hasNewTests: false, isInterrupted: false, isExact: false,

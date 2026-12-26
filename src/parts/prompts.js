@@ -57,6 +57,9 @@ function testText(commands) {
 
 const INTERRUPTED = "An earlier call for this same work was stopped halfway. Look at what is in the folder already, then go on from there.";
 const KEEP_FILES = "Do not commit or push: your changes stay in the folder as files. Remove what only served your own trials.";
+const INNER_REPOSITORIES = "Git repositories inside the project are in this folder as ordinary files, and git commands here see one project.";
+const sparseNote = ({ count, folders }) => `Git keeps ${count} file${count === 1 ? "" : "s"} out of this copy (skip-worktree in a sparse checkout),`
+  + ` for example in folders: ${folders.join(", ")}. Tests may need them.`;
 
 const PROMPTS = {
   work(chain, { part: name }, { commands }) {
@@ -232,7 +235,10 @@ export function stepCall(chain, step, { commands, skills = {} } = {}) {
     route, role, statuses, readOnly: isReading,
     skills: isWorker ? [...new Set(chosen ?? [])] : ROLE_SKILLS[role],
     prompt: [
-      ...text, ...(isInterrupted ? [INTERRUPTED] : []), isWorker ? resultBlock(statuses) : HANDOFF_ALWAYS,
+      ...text,
+      ...(chain.inner > 0 ? [INNER_REPOSITORIES] : []),
+      ...(chain.sparse ? [sparseNote(chain.sparse)] : []),
+      ...(isInterrupted ? [INTERRUPTED] : []), isWorker ? resultBlock(statuses) : HANDOFF_ALWAYS,
       markedSections([...sections, ...(note ? [["instruction from the architect, who leads this work", note]] : [])]),
     ].join("\n\n"),
   };

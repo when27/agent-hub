@@ -291,7 +291,7 @@ async function cmdWhich(args, context) {
     throw new UsageError(USAGE_WHICH);
   }
   const dir = args.length ? args[0] : process.cwd();
-  const resolved = resolveWorkspace(stateDir, config, dir);
+  const resolved = resolveWorkspace(stateDir, config, dir, { isEditing: false });
   if (resolved.problem) throw new Error(resolved.problem);
   if (!resolved.name) throw new Error(`No workspace covers ${dir}.`);
   const workspace = readWorkspacesDetailed(stateDir).workspaces[resolved.name];

@@ -470,3 +470,29 @@ test("random settings are either refused by workspaceError or accepted by the hu
     assert.ok(typeof next.defaultTimeoutSec === "number" && next.defaultTimeoutSec > 0 && next.defaultTimeoutSec <= 5400);
   });
 });
+
+test("a call that starts above workspaces has to keep the gates of all of them, and of a broken one it gets none", async () => {
+  const parent = tempDir("above");
+  const [strict, stricter, other] = ["strict", "deep/stricter", "other"].map((name) => join(parent, name));
+  for (const folder of [strict, stricter, other]) mkdirSync(folder, { recursive: true });
+  const state = stateDir();
+  mkdirSync(join(state, "local"), { recursive: true });
+  const save = (workspaces) => writeFileSync(workspacesPath(state), JSON.stringify({ version: 1, workspaces }));
+  const config = { ...makeConfig(), approvalGates: { network: "confirm" } };
+  const strictOne = { path: strict, settings: { approvalGates: { network: "deny", edit: { roles: { implementor: "deny" } } }, helperTools: ["find_files"] } };
+  save({ strict: strictOne, stricter: { path: stricter, settings: { approvalGates: { delete: "deny" } } }, other: { path: other, settings: {} } });
+
+  const above = resolveWorkspace(state, config, parent);
+  assert.deepEqual([above.problem, above.name], [undefined, undefined]);
+  assert.deepEqual(above.config.approvalGates, { delete: "deny", network: "deny", edit: { roles: { implementor: "deny" } } });
+  assert.deepEqual(above.config.helperTools, config.helperTools, "only the gates come from below");
+  assert.deepEqual(resolveWorkspace(state, config, join(parent, "deep")).config.approvalGates, { delete: "deny", network: "confirm" });
+  assert.equal(resolveWorkspace(state, config, other).config.approvalGates, config.approvalGates);
+  assert.deepEqual(config.approvalGates, { network: "confirm" });
+
+  save({ strict: { ...strictOne, settings: { approvalGates: { network: "never" } } } });
+  assert.match(resolveWorkspace(state, config, parent).problem, /strict/);
+  assert.equal(resolveWorkspace(state, config, parent, { isEditing: false }).problem, undefined, "a reader needs no gates");
+  assert.match(resolveWorkspace(state, config, strict, { isEditing: false }).problem, /strict/);
+  assert.equal(resolveWorkspace(state, config, other).problem, undefined);
+});

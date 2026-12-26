@@ -161,7 +161,7 @@ export function runDiscoveryProbe(command, args, {
       return resolve({ ok: false, reason: "CLI discovery failed to start" });
     }
 
-    trackChild(child);
+    trackChild(child, { isBrief: true });
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -195,7 +195,7 @@ export function runDiscoveryProbe(command, args, {
     child.on("close", (exitCode) => {
       if (timedOut || tooLarge) return;
       if (exitCode !== 0) {
-        return finish({ ok: false, reason: `CLI discovery exited with code ${exitCode ?? "unknown"}` });
+        return finish({ ok: false, exitCode, reason: `CLI discovery exited with code ${exitCode ?? "unknown"}` });
       }
       finish({ ok: true, stdout });
     });

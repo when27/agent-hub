@@ -1,7 +1,8 @@
 // Office Open XML documents: a zip with [Content_Types].xml and word/, xl/ or ppt/ parts.
 import { FormatError } from "../reader.js";
-import { entryKey, safeMatch, utf16beText } from "../format.js";
+import { entryKey, safeMatch } from "../format.js";
 import { readZipDirectory, readZipEntry, zipParser } from "./zip.js";
+import { utf16beText, utf16leText } from "../../utf16.js";
 
 const MAX_XML_BYTES = 8 * 1024 * 1024;
 // One small file can name the same large part hundreds of times.
@@ -121,7 +122,7 @@ function* tokenizeXml(xml) {
 }
 
 function decodeXmlBytes(bytes) {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return utf16leText(bytes.subarray(2));
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return utf16beText(bytes.subarray(2));
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.toString("utf8", 3);
   return bytes.toString("utf8");

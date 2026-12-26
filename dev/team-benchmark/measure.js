@@ -109,7 +109,7 @@ export function summarizeWay(runs) {
   };
 }
 
-/** The limits from plans/3-comparison.md, fixed before the first run. `undefined` means that the numbers do not answer it. */
+/** The limits for a new default, fixed before the first run. `undefined` means that the numbers do not answer it. */
 export function checkLimits(today, chain) {
   if (!chain.runs || chain.runs !== today.runs) return undefined;
   return {

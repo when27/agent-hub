@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 import { isWithinRoot } from "./gemini-files.js";
 
 const CHUNK = 64 * 1024;
+// Windows opens another file under such a name: it drops dots and spaces at the end, and takes the rest for a stream or a device.
+const NOT_ON_WINDOWS = /[<>:"|?*\\\u0000-\u001f]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
 const READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 /** What Windows reports for a file that another program holds open. */
 export const BUSY_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
@@ -31,10 +33,9 @@ export function blobHash(data) {
 export function cleanRelPath(relPath) {
   if (typeof relPath !== "string" || relPath.length === 0 || relPath.length > 4096) return undefined;
   if (relPath.startsWith("/")) return undefined;
-  // Elsewhere both are ordinary characters of a file name.
-  if (process.platform === "win32" && (relPath.includes("\\") || /^[a-zA-Z]:/.test(relPath))) return undefined;
   const segments = relPath.split("/");
   if (segments.some((segment) => !segment || segment === "." || segment === "..")) return undefined;
+  if (process.platform === "win32" && segments.some((segment) => NOT_ON_WINDOWS.test(segment))) return undefined;
   return segments;
 }
 
@@ -49,10 +50,14 @@ export function realFolder(fsx, folder) {
   return { ok: false, reason: `Folder is not an accessible folder: ${folder}` };
 }
 
-/** Whether a path leads into git's own folder. On Windows and macOS `.GIT` is the same one. */
-export function isGitPath(segments) {
-  return segments.some((segment) => foldName(segment) === ".git");
-}
+/** A name as the most forgiving file system reads it: Windows drops dots and spaces at the end, macOS invisible characters. */
+const looseName = (segment) => foldName(segment).replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu, "").replace(/[. ]+$/, "");
+
+/** Whether a path leads into git's own folder, in any spelling that some system takes for it. */
+export const isGitPath = (segments) => segments.some((segment) => looseName(segment) === ".git");
+
+/** The same for the file in which git keeps the submodules. */
+export const isGitModules = (segments) => segments.some((segment) => looseName(segment) === ".gitmodules");
 
 /** One key for all spellings that Windows and macOS take for the same name. */
 export function foldName(relPath) {

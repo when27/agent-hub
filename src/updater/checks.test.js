@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { healthChecks, isPortFree } from "./checks.js";
 import { describeAutoUpdate, saveAutoUpdate } from "./auto-update.js";
+import { appPaths, installApp } from "./app.js";
 
 function fixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-checks-")));
@@ -211,7 +212,7 @@ test("health checks report old removable files and omit the cleanup entry when t
   assert.equal(byId(one).cleanup.message, "1 old file (2.0 KB) can be removed with agent-hub cleanup");
 });
 
-test("health checks report the Start menu app only on supported Windows", async (t) => {
+test("health checks report the Harness Hub app on each supported system", async (t) => {
   const fx = fixture(t);
   const linux = await healthChecks(baseContext(fx, { platform: "linux" }));
   assert.equal(byId(linux).app, undefined);
@@ -239,6 +240,25 @@ test("health checks report the Start menu app only on supported Windows", async 
     JSON.stringify({ v: 1, node: process.execPath, root: fx.root, start: "Harness Hub" }));
   const installed = await healthChecks(baseContext(fx, { platform: "win32" }));
   assert.deepEqual(byId(installed).app, { id: "app", message: "The Harness Hub app is installed.", status: "info" });
+
+  for (const [platform, place] of [["linux", "app menu"], ["darwin", "Applications folder"]]) {
+    const own = fixture(t);
+    fs.writeFileSync(join(own.root, "package.json"), JSON.stringify({ name: "agent-hub", version: "1.2.3" }));
+    const native = join(own.root, "native", "1.2.3");
+    fs.mkdirSync(native, { recursive: true });
+    fs.writeFileSync(join(native, "harness-hub-ui"), "program");
+    const env = { XDG_DATA_HOME: join(own.home, ".local", "share") };
+    const before = byId(await healthChecks(baseContext(own, { platform, env }))).app;
+    assert.equal(before.status, "info");
+    assert.match(before.message, new RegExp(`add it to the ${place}\\.`));
+    await installApp({ home: own.home, root: own.root, platform, env });
+    const after = byId(await healthChecks(baseContext(own, { platform, env }))).app;
+    assert.deepEqual(after, { id: "app", message: "The Harness Hub app is installed.", status: "info" });
+    fs.rmSync(appPaths(own.home, platform, env).manager);
+    const broken = byId(await healthChecks(baseContext(own, { platform, env }))).app;
+    assert.equal(broken.status, "warning");
+    assert.match(broken.message, /Some files .* are missing\. Run agent-hub app install/);
+  }
 });
 
 test("health checks tell how to use the models of a local server through the hub", async (t) => {
@@ -312,4 +332,102 @@ test("health checks show the last automatic update only when it is on", async (t
   assert.match((await line()).message, /Jan.*: nothing to update\.$/);
   fs.writeFileSync(join(ctx.dir, "autoupdate-last"), "{");
   assert.equal(await line(), undefined);
+});
+
+function syncedWarnings(checks) {
+  return checks.filter((check) => check.id === "synced-folder");
+}
+
+test("health checks warn when the hub or state folder is inside a synced service folder", async (t) => {
+  const fx = fixture(t);
+  const cases = [
+    ["OneDrive hub", { root: "C:\\Users\\me\\OneDrive\\project", stateBase: "C:\\work\\proj", platform: "win32" }, "OneDrive", "The hub folder is"],
+    ["OneDrive Company", { root: "/home/me/OneDrive - Company/proj", stateBase: "/home/me/other", platform: "linux" }, "OneDrive", "The hub folder is"],
+    ["Dropbox", { root: "/home/me/Dropbox/proj", stateBase: "/home/me/other", platform: "linux" }, "Dropbox", "The hub folder is"],
+    ["Dropbox Personal", { root: "/home/me/Dropbox (Personal)/proj", stateBase: "/home/me/other", platform: "linux" }, "Dropbox", "The hub folder is"],
+    ["Google Drive", { root: "/home/me/Google Drive/proj", stateBase: "/home/me/other", platform: "linux" }, "Google Drive", "The hub folder is"],
+    ["GoogleDrive account", { root: "C:\\Users\\me\\GoogleDrive-me@example.com\\proj", stateBase: "C:\\work\\proj", platform: "win32" }, "Google Drive", "The hub folder is"],
+    ["iCloudDrive", { root: "/home/me/iCloudDrive/proj", stateBase: "/home/me/other", platform: "linux" }, "iCloud Drive", "The hub folder is"],
+    ["iCloud Drive", { root: "/home/me/iCloud Drive/proj", stateBase: "/home/me/other", platform: "linux" }, "iCloud Drive", "The hub folder is"],
+    ["Mobile Documents", { root: "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/proj", stateBase: "/Users/me/other", platform: "linux" }, "iCloud Drive", "The hub folder is"],
+    ["CloudStorage", { root: "/home/me/CloudStorage/proj", stateBase: "/home/me/other", platform: "linux" }, "iCloud Drive", "The hub folder is"],
+    ["Nextcloud", { root: "/home/me/Nextcloud/proj", stateBase: "/home/me/other", platform: "linux" }, "Nextcloud", "The hub folder is"],
+    ["state folder", { root: "/home/me/proj", stateBase: "/home/me/Dropbox/state", platform: "linux" }, "Dropbox", "The state folder is"],
+    ["same folder", { root: "C:\\work\\OneDrive", stateBase: "C:\\work\\OneDrive", platform: "win32" }, "OneDrive", "The hub folder and the state folder are"],
+  ];
+  for (const [name, options, service, where] of cases) {
+    const warnings = syncedWarnings(await healthChecks(baseContext(fx, options)));
+    assert.equal(warnings.length, 1, name);
+    const warning = warnings[0];
+    assert.equal(warning.status, "warning", name);
+    assert.ok(warning.message.startsWith(`${where} inside a ${service} folder.`), `${name}: ${warning.message}`);
+    assert.match(warning.message, /Gemini key/, name);
+    assert.match(warning.message, /project indexes/, name);
+    assert.match(warning.message, /logs/, name);
+    assert.match(warning.message, /Move /, name);
+    assert.ok(!warning.message.includes(options.root), `${name}: no root path`);
+    assert.ok(!warning.message.includes(options.stateBase), `${name}: no state path`);
+    assert.ok(!warning.message.includes("/home/me") && !warning.message.includes("C:\\Users"), `${name}: no folder detail`);
+  }
+  const both = syncedWarnings(await healthChecks(baseContext(fx, {
+    root: "/home/me/Dropbox/proj",
+    stateBase: "/home/me/Nextcloud/state",
+    platform: "linux",
+  })));
+  assert.deepEqual(both.map((warning) => warning.message.split(".")[0]), [
+    "The hub folder is inside a Dropbox folder",
+    "The state folder is inside a Nextcloud folder",
+  ]);
+});
+
+test("health checks use OneDrive environment variables as whole folders and case-insensitively on Windows", async (t) => {
+  const fx = fixture(t);
+  const warnings = async (root, stateBase, env, platform = "win32") =>
+    syncedWarnings(await healthChecks(baseContext(fx, { root, stateBase, env, platform })));
+
+  assert.equal((await warnings("D:\\Company\\proj", "D:\\state", { OneDrive: "d:\\company" }))[0].message,
+    "The hub folder is inside a OneDrive folder. OneDrive uploads the Gemini key, project indexes and logs with the rest. Move the clone out of it.");
+  assert.equal((await warnings("D:\\Company\\proj", "D:\\state", { OneDriveConsumer: "D:/Company/" }))[0].message.startsWith(
+    "The hub folder is inside a OneDrive folder."), true);
+  assert.equal((await warnings("D:\\Company\\proj", "D:\\state", { OneDriveCommercial: "D:\\COMPANY" }))[0].message.startsWith(
+    "The hub folder is inside a OneDrive folder."), true);
+  assert.equal((await warnings("D:\\Company\\proj", "D:\\state", { OneDrive: "D:\\Company\\sub" })).length, 0,
+    "a child folder is not the parent folder");
+  assert.equal((await warnings("D:\\CompanyX\\proj", "D:\\state", { OneDrive: "D:\\Company" })).length, 0,
+    "whole folders only: CompanyX is not Company");
+  assert.equal((await warnings("D:\\Company", "D:\\state", { OneDrive: "D:\\Company" })).length, 1,
+    "the synced folder itself is inside it");
+  assert.equal((await warnings("D:\\Sync\\proj", "D:\\state", { OneDrive: "Sync" })).length, 0,
+    "relative environment paths are ignored");
+  assert.equal((await warnings("D:\\Sync\\proj", "D:\\state", { OneDrive: "" })).length, 0, "empty values are ignored");
+  assert.equal((await warnings("D:\\Sync\\proj", "D:\\state", { OneDrive: 42 })).length, 0, "non-string values are ignored");
+
+  assert.equal((await warnings("/data/company/proj", "/data/state", { OneDrive: "/data/company" }, "linux")).length, 1);
+  assert.equal((await warnings("/data/Company/proj", "/data/state", { OneDrive: "/data/company" }, "linux")).length, 0,
+    "comparison is case-sensitive outside Windows");
+  assert.equal((await warnings("/data/state", "/data/company/state", { OneDrive: "/data/company" }, "linux"))[0].message.startsWith(
+    "The state folder is inside a OneDrive folder."), true);
+});
+
+test("health checks ignore project folders that only contain a synced service word in the middle of a name", async (t) => {
+  const fx = fixture(t);
+  const paths = [
+    "C:\\work\\MyOneDriveProject\\repo",
+    "C:\\work\\DropboxClone\\repo",
+    "C:\\work\\OneDriveX\\repo",
+    "/home/me/onedrive-backup/repo",
+    "/home/me/GoogleDriveTools/repo",
+    "/home/me/NextcloudTest/repo",
+    "/home/me/NotDropbox (Personal)/repo",
+    "/home/me/my-google-drive/repo",
+  ];
+  for (const path of paths) {
+    const checks = await healthChecks(baseContext(fx, {
+      root: path,
+      stateBase: path,
+      platform: /^[A-Za-z]:/.test(path) ? "win32" : "linux",
+      env: {},
+    }));
+    assert.deepEqual(syncedWarnings(checks), [], path);
+  }
 });

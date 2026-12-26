@@ -106,7 +106,7 @@ pub fn build_runs(screen: &vt100::Screen, row: u16, colors: &TerminalColors) -> 
             }
             _ => runs.push(Run {
                 start_col: col,
-                cols: cell_width(cell),
+                cols: if cell.is_wide() { 2 } else { 1 },
                 text: text.to_owned(),
                 style,
             }),
@@ -130,10 +130,6 @@ impl Selection {
         let last = if row == end.0 { end.1 } else { cols - 1 };
         (start.0..=end.0).contains(&row).then_some((first, last))
     }
-}
-
-fn cell_width(cell: &vt100::Cell) -> u16 {
-    if cell.is_wide() { 2 } else { 1 }
 }
 
 /// The first and last column of the text without spaces around `col`, such as a path.
@@ -178,20 +174,90 @@ pub fn selection_text(screen: &vt100::Screen, selection: &Selection) -> String {
     output
 }
 
-/// One mouse event in the notation that programs ask for with mode 1006. Buttons: 0 left, 1 middle,
-/// 2 right, 64 wheel up, 65 wheel down.
+/// How a program asked for mouse events to be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseEncoding {
+    /// The default X10 notation: `ESC [ M Cb Cx Cy`, each with 32 added.
+    X10,
+    /// Mode 1005: the X10 notation with positions as UTF-8 code points up to 2015.
+    Utf8,
+    /// Mode 1006: `ESC [ < Cb ; Cx ; Cy M`, and `m` for a release.
+    Sgr,
+    /// Mode 1015: `ESC [ Cb ; Cx ; Cy M` with decimal positions.
+    Urxvt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+const BUTTON_RELEASE: u8 = 3;
+const MOTION: u8 = 32;
+const X10_MAX_POSITION: u16 = 223;
+const UTF8_MAX_POSITION: u16 = 2015;
+
+/// One mouse event in the notation that the program asked for. Buttons: 0 left, 1 middle, 2 right,
+/// 3 for motion without a button, 64 wheel up, 65 wheel down. `cell` is (row, column) from zero.
+/// A position that the notation cannot write is not reported.
 pub fn mouse_report(
+    encoding: MouseEncoding,
     button: u8,
     (row, col): (u16, u16),
-    pressed: bool,
+    action: MouseAction,
     modifiers: egui::Modifiers,
-) -> Vec<u8> {
-    let code = button
-        + 4 * u8::from(modifiers.shift)
-        + 8 * u8::from(modifiers.alt)
-        + 16 * u8::from(modifiers.ctrl);
-    let end = if pressed { 'M' } else { 'm' };
-    format!("\x1b[<{code};{};{}{end}", col + 1, row + 1).into_bytes()
+) -> Option<Vec<u8>> {
+    let modifiers =
+        4 * u8::from(modifiers.shift) + 8 * u8::from(modifiers.alt) + 16 * u8::from(modifiers.ctrl);
+    let mut code = if action == MouseAction::Release && encoding != MouseEncoding::Sgr {
+        BUTTON_RELEASE
+    } else {
+        button
+    };
+    if action == MouseAction::Motion {
+        code = code.checked_add(MOTION)?;
+    }
+    let code = code.checked_add(modifiers)?;
+    let x = u32::from(col) + 1;
+    let y = u32::from(row) + 1;
+    match encoding {
+        MouseEncoding::Sgr => {
+            let end = if action == MouseAction::Release {
+                'm'
+            } else {
+                'M'
+            };
+            Some(format!("\x1b[<{code};{x};{y}{end}").into_bytes())
+        }
+        MouseEncoding::Urxvt => {
+            let code = u16::from(code) + 32;
+            Some(format!("\x1b[{code};{x};{y}M").into_bytes())
+        }
+        MouseEncoding::X10 => {
+            if x > u32::from(X10_MAX_POSITION) || y > u32::from(X10_MAX_POSITION) {
+                return None;
+            }
+            let mut bytes = vec![0x1b, b'[', b'M'];
+            bytes.push(code.checked_add(32)?);
+            bytes.push(u8::try_from(x + 32).ok()?);
+            bytes.push(u8::try_from(y + 32).ok()?);
+            Some(bytes)
+        }
+        MouseEncoding::Utf8 => {
+            if x > u32::from(UTF8_MAX_POSITION) || y > u32::from(UTF8_MAX_POSITION) {
+                return None;
+            }
+            let mut bytes = vec![0x1b, b'[', b'M'];
+            for value in [u32::from(code) + 32, x + 32, y + 32] {
+                let ch = char::from_u32(value)?;
+                let mut buffer = [0u8; 4];
+                bytes.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
+            }
+            Some(bytes)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -331,23 +397,270 @@ mod tests {
     }
 
     #[test]
-    fn mouse_reports_count_from_one() {
+    fn sgr_mouse_reports_count_from_one_and_mark_releases() {
         use egui::Modifiers;
-        for (button, cell, pressed, modifiers, expected) in [
-            (0, (0, 0), true, Modifiers::NONE, "\x1b[<0;1;1M"),
-            (0, (2, 4), false, Modifiers::NONE, "\x1b[<0;5;3m"),
+        for (button, cell, action, modifiers, expected) in [
+            (
+                0,
+                (0, 0),
+                MouseAction::Press,
+                Modifiers::NONE,
+                "\x1b[<0;1;1M",
+            ),
+            (
+                0,
+                (2, 4),
+                MouseAction::Release,
+                Modifiers::NONE,
+                "\x1b[<0;5;3m",
+            ),
             (
                 64,
                 (2, 4),
-                true,
+                MouseAction::Press,
                 Modifiers::SHIFT | Modifiers::CTRL,
                 "\x1b[<84;5;3M",
             ),
-            (65, (1, 1), true, Modifiers::ALT, "\x1b[<73;2;2M"),
+            (
+                65,
+                (1, 1),
+                MouseAction::Press,
+                Modifiers::ALT,
+                "\x1b[<73;2;2M",
+            ),
+            (
+                0,
+                (0, 0),
+                MouseAction::Release,
+                Modifiers::SHIFT | Modifiers::ALT | Modifiers::CTRL,
+                "\x1b[<28;1;1m",
+            ),
+            (
+                3,
+                (1, 1),
+                MouseAction::Motion,
+                Modifiers::NONE,
+                "\x1b[<35;2;2M",
+            ),
+            (
+                0,
+                (0, 0),
+                MouseAction::Motion,
+                Modifiers::SHIFT,
+                "\x1b[<36;1;1M",
+            ),
         ] {
             assert_eq!(
-                mouse_report(button, cell, pressed, modifiers),
-                expected.as_bytes()
+                mouse_report(MouseEncoding::Sgr, button, cell, action, modifiers),
+                Some(expected.as_bytes().to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn x10_mouse_reports_add_thirty_two_and_release_as_button_three() {
+        use egui::Modifiers;
+        for (button, cell, action, modifiers, expected) in [
+            (
+                0,
+                (0, 0),
+                MouseAction::Press,
+                Modifiers::NONE,
+                b"\x1b[M !!".to_vec(),
+            ),
+            (
+                0,
+                (2, 4),
+                MouseAction::Release,
+                Modifiers::NONE,
+                b"\x1b[M#%#".to_vec(),
+            ),
+            (
+                64,
+                (2, 4),
+                MouseAction::Press,
+                Modifiers::SHIFT | Modifiers::CTRL,
+                b"\x1b[Mt%#".to_vec(),
+            ),
+            (
+                3,
+                (0, 0),
+                MouseAction::Motion,
+                Modifiers::NONE,
+                b"\x1b[MC!!".to_vec(),
+            ),
+            (
+                0,
+                (0, 0),
+                MouseAction::Motion,
+                Modifiers::SHIFT,
+                b"\x1b[MD!!".to_vec(),
+            ),
+            (
+                0,
+                (0, 0),
+                MouseAction::Release,
+                Modifiers::SHIFT,
+                b"\x1b[M'!!".to_vec(),
+            ),
+        ] {
+            assert_eq!(
+                mouse_report(MouseEncoding::X10, button, cell, action, modifiers),
+                Some(expected)
+            );
+        }
+        let at = |position: u16| {
+            mouse_report(
+                MouseEncoding::X10,
+                0,
+                (0, position - 1),
+                MouseAction::Press,
+                Modifiers::NONE,
+            )
+        };
+        assert_eq!(at(95), Some(vec![0x1b, b'[', b'M', 32, 127, 33]));
+        assert_eq!(at(223), Some(vec![0x1b, b'[', b'M', 32, 255, 33]));
+        assert_eq!(at(224), None);
+        assert_eq!(at(2015), None);
+        assert_eq!(
+            mouse_report(
+                MouseEncoding::X10,
+                0,
+                (223, 0),
+                MouseAction::Press,
+                Modifiers::NONE,
+            ),
+            None,
+            "the row is limited too"
+        );
+    }
+
+    #[test]
+    fn utf8_mouse_reports_use_two_byte_positions_up_to_2015() {
+        use egui::Modifiers;
+        let at = |position: u16| {
+            mouse_report(
+                MouseEncoding::Utf8,
+                0,
+                (0, position - 1),
+                MouseAction::Press,
+                Modifiers::NONE,
+            )
+        };
+        assert_eq!(at(95), Some(b"\x1b[M \x7f!".to_vec()));
+        assert_eq!(at(223), Some(b"\x1b[M \xc3\xbf!".to_vec()));
+        assert_eq!(at(224), Some(b"\x1b[M \xc4\x80!".to_vec()));
+        assert_eq!(at(2015), Some(b"\x1b[M \xdf\xbf!".to_vec()));
+        assert_eq!(at(2016), None);
+        assert_eq!(
+            mouse_report(
+                MouseEncoding::Utf8,
+                0,
+                (0, 0),
+                MouseAction::Release,
+                Modifiers::SHIFT,
+            ),
+            Some(b"\x1b[M'!!".to_vec())
+        );
+        assert_eq!(
+            mouse_report(
+                MouseEncoding::Utf8,
+                64,
+                (2, 4),
+                MouseAction::Press,
+                Modifiers::ALT,
+            ),
+            Some(b"\x1b[Mh%#".to_vec())
+        );
+        assert_eq!(
+            mouse_report(
+                MouseEncoding::Utf8,
+                3,
+                (0, 0),
+                MouseAction::Motion,
+                Modifiers::SHIFT,
+            ),
+            Some(b"\x1b[MG!!".to_vec())
+        );
+    }
+
+    #[test]
+    fn urxvt_mouse_reports_are_decimal_with_button_three_for_a_release() {
+        use egui::Modifiers;
+        for (button, cell, action, modifiers, expected) in [
+            (
+                0,
+                (0, 0),
+                MouseAction::Press,
+                Modifiers::NONE,
+                "\x1b[32;1;1M",
+            ),
+            (
+                0,
+                (2, 4),
+                MouseAction::Release,
+                Modifiers::NONE,
+                "\x1b[35;5;3M",
+            ),
+            (
+                64,
+                (2, 4),
+                MouseAction::Press,
+                Modifiers::SHIFT | Modifiers::CTRL,
+                "\x1b[116;5;3M",
+            ),
+            (
+                3,
+                (1, 1),
+                MouseAction::Motion,
+                Modifiers::SHIFT,
+                "\x1b[71;2;2M",
+            ),
+        ] {
+            assert_eq!(
+                mouse_report(MouseEncoding::Urxvt, button, cell, action, modifiers),
+                Some(expected.as_bytes().to_vec())
+            );
+        }
+        for (position, expected) in [
+            (95, "\x1b[32;95;1M"),
+            (223, "\x1b[32;223;1M"),
+            (224, "\x1b[32;224;1M"),
+            (2015, "\x1b[32;2015;1M"),
+        ] {
+            assert_eq!(
+                mouse_report(
+                    MouseEncoding::Urxvt,
+                    0,
+                    (0, position - 1),
+                    MouseAction::Press,
+                    Modifiers::NONE,
+                ),
+                Some(expected.as_bytes().to_vec()),
+                "{position}"
+            );
+        }
+    }
+
+    #[test]
+    fn sgr_mouse_reports_support_positions_above_223() {
+        use egui::Modifiers;
+        for (position, expected) in [
+            (95, "\x1b[<0;95;1M"),
+            (223, "\x1b[<0;223;1M"),
+            (224, "\x1b[<0;224;1M"),
+            (2015, "\x1b[<0;2015;1M"),
+        ] {
+            assert_eq!(
+                mouse_report(
+                    MouseEncoding::Sgr,
+                    0,
+                    (0, position - 1),
+                    MouseAction::Press,
+                    Modifiers::NONE,
+                ),
+                Some(expected.as_bytes().to_vec()),
+                "{position}"
             );
         }
     }

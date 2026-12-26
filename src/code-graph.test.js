@@ -822,3 +822,46 @@ test("unresolved graph targets with sites say they are not indexed declarations"
   assert.match(missing, /\(no definition found\)/);
   assert.doesNotMatch(missing, /not an indexed declaration/);
 });
+
+test("scripts are linked through the files they load, and a shell call reaches only scripts that run together", () => {
+  const fn = (name, line = 1) => ({ name, kind: "function", line, column: 1, startLine: line, endLine: line + 1 });
+  const call = (target, line = 9) => ({ kind: "call", target, line, column: 1 });
+  const load = (target) => ({ kind: "import", target, line: 1, column: 1 });
+  const files = [
+    { path: "bin/main.sh", symbols: [fn("usage")], relations: [load('$(cd "$(dirname "$0")" && pwd)/../lib/log.sh'), load("${BASH_SOURCE%/*}/build.sh"), call("log"), call("usage", 10), call("grep", 11), call("deploy", 12)] },
+    { path: "bin/build.sh", symbols: [fn("build"), fn("usage", 4)], relations: [call("log"), call("usage", 10)] },
+    { path: "lib/log.sh", symbols: [fn("log"), fn("usage", 4)], relations: [load("lib/colour.sh"), load("$1/none.sh")] },
+    { path: "lib/colour.sh", symbols: [fn("red")], relations: [call("build")] },
+    { path: "other.sh", symbols: [fn("deploy")], relations: [call("build"), call("log", 10)] },
+    { path: "web/app.js", symbols: [fn("grep"), fn("log", 4)], relations: [{ ...call("build"), via: "" }] },
+    { path: "tools/Run.ps1", symbols: [], relations: [load("$PSScriptRoot\\lib\\Common.ps1"), load("./Mod"), load("./Named.psd1"), load("Pester"), call("Get-It")] },
+    { path: "tools/lib/Common.ps1", symbols: [fn("Get-It")], relations: [] },
+    { path: "tools/Mod/Mod.psm1", symbols: [], relations: [] },
+    { path: "tools/Named.psm1", symbols: [], relations: [] },
+  ];
+  const graph = buildGraph(files);
+  const imports = (path) => [...graph.importedPathsByFile.get(path)].sort();
+  assert.deepEqual(imports("bin/main.sh"), ["bin/build.sh", "lib/log.sh"]);
+  assert.deepEqual(imports("lib/log.sh"), ["lib/colour.sh"], "a path from the folder of the project");
+  assert.deepEqual(imports("tools/Run.ps1"), ["tools/Mod/Mod.psm1", "tools/Named.psm1", "tools/lib/Common.ps1"]);
+  assert.match(queryGraph(files, "find_dependencies", { path: "lib/log.sh" }), /\$1\/none\.sh/);
+  assert.match(queryGraph(files, "find_dependencies", { path: "tools/Run.ps1" }), /external: 1 Pester/);
+
+  const callers = (symbol, path) => {
+    const [text, at] = [queryGraph(files, "find_callers", { symbol, path }), []];
+    let file;
+    for (const line of text.split("\n")) {
+      if (/^[\w/]+\.\w+$/.test(line)) file = line;
+      const number = /^ +(\d+) /.exec(line)?.[1];
+      if (number) at.push(`${file}:${number}`);
+    }
+    return at;
+  };
+  assert.deepEqual(callers("log", "lib/log.sh"), ["bin/build.sh:9", "bin/main.sh:9"], "build.sh gets it from main.sh");
+  assert.deepEqual(callers("log", "web/app.js"), []);
+  assert.deepEqual(callers("grep", "web/app.js"), [], "a program");
+  assert.deepEqual(callers("deploy", "other.sh"), [], "no script loads both");
+  assert.deepEqual(callers("build", "bin/build.sh"), ["lib/colour.sh:9"]);
+  assert.deepEqual(callers("usage", "bin/main.sh"), ["bin/main.sh:10"]);
+  assert.deepEqual(callers("Get-It", "tools/lib/Common.ps1"), ["tools/Run.ps1:9"]);
+});

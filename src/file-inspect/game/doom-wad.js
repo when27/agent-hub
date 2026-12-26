@@ -1,6 +1,6 @@
 // Doom WAD archives: IWAD/PWAD header and 16-byte directory entries with repeated lump names.
 import { FormatError } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
 import { boundedCount, tableReader } from "./common.js";
 
 const HEADER_BYTES = 12;
@@ -30,7 +30,7 @@ function readDirectory(reader, notes) {
 }
 
 function describe(entry) {
-  return `${entry.name}  ${formatSize(entry.size)}  #${entry.index}`;
+  return `${cleanName(entry.name)}  ${formatSize(entry.size)}  #${entry.index}`;
 }
 
 function openLump(reader, entry) {

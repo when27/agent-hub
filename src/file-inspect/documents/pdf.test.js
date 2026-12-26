@@ -17,7 +17,7 @@ test("reads version, encryption, linearization and page count", () => {
   assert.equal(facts.get("Encrypted"), "no");
   assert.equal(facts.get("Linearized"), "no");
   assert.equal(facts.get("Pages"), "3");
-  assert.equal(report.notes.some((note) => /another tool/.test(note)), true);
+  assert.equal(report.notes.some((note) => /another tool/.test(note)), false);
 
   const encrypted = factsOf(simple.replace("/Root 1 0 R", "/Root 1 0 R /Encrypt 4 0 R"));
   assert.equal(encrypted.facts.get("Encrypted"), "yes");

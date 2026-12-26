@@ -6,10 +6,21 @@ import { loadNativeSearch } from "./native-search.js";
 
 const DEFAULT_MAX_RELATIONS_PER_FILE = 2000;
 const DEFAULT_MAX_CALLER_LENGTH = 300;
+const DEFAULT_MAX_IMPORT_TARGET_LENGTH = 300;
 
 const DECLARATION_PATTERN =
   /(?<![\w$.:-])(?:(function|filter|workflow)[ \t\r\n]+(?:(?:global|script|local|private|using):)?([A-Za-z_][\w-]*(?:\.[\w-]+)*)|(class|enum)[ \t\r\n]+(?:(?:global|script|local|private|using):)?([A-Za-z_][\w-]*))/gi;
 const VERB_NOUN_PATTERN = /^[A-Za-z][A-Za-z0-9]*-[A-Za-z][A-Za-z0-9]*$/;
+/** What a command is given: "text", 'text', (Join-Path $PSScriptRoot 'text') or plain text. */
+const IMPORT_ARGUMENT_PATTERN =
+  /^[ \t]+(?:-(?:Scope|Prefix|ErrorAction|WarningAction)[ \t]+\w+[ \t]+|-(?:Name|Path|Force|Global|DisableNameChecking|PassThru|NoClobber|SkipEditionCheck|Verbose)[ \t]+)*(?:"([^"]*)"|'([^']*)'|\([ \t]*Join-Path[ \t]+(?:-Path[ \t]+)?(\$[A-Za-z0-9_:]+)[ \t]+(?:-ChildPath[ \t]+)?["']?([^"' \t)]+)["']?[ \t]*\)|([^ \t"'(),;|&{}]+))/i;
+/**
+ * Whether a file or module is named: only the start of the path may be a variable, such as $PSScriptRoot or "$(dirname "$0")",
+ * with up to two more pairs of brackets in it. A comment or an option is no name.
+ */
+const IMPORT_TARGET_PATTERN =
+  /^(?:(?:\$[A-Za-z0-9_:]+|\$\{[^}]*\}|\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))[\\/])?[^$*?`#<-][^$*?`]*$/;
+const SCRIPT_PATH_PATTERN = /[\\/]|\.ps[md]?1$/i;
 const KEYWORDS = new Set([
   "begin", "break", "catch", "class", "continue", "data", "do", "dynamicparam", "else",
   "elseif", "end", "enum", "exit", "filter", "finally", "for", "foreach", "from", "function",
@@ -484,10 +495,24 @@ function callerAt(declarations, offset) {
   return best;
 }
 
-function extractCalls(masked, starts, declarations, limits) {
+export function isImportTarget(text) {
+  return IMPORT_TARGET_PATTERN.test(text);
+}
+
+/** The file or module that a command at this place loads, or "" when the text does not say which. */
+function importTargetAt(source, offset, maxLength) {
+  const [line] = source.slice(offset, offset + 2 * maxLength).split(/[\r\n]/, 1);
+  const match = IMPORT_ARGUMENT_PATTERN.exec(line);
+  if (!match) return "";
+  const target = match[1] ?? match[2] ?? match[5] ?? `${match[3]}/${match[4]}`;
+  return isImportTarget(target) ? cleanName(target, maxLength) : "";
+}
+
+function extractCalls(source, masked, starts, declarations, limits) {
   const maxRelations = positiveLimit(limits?.MAX_RELATIONS_PER_FILE, DEFAULT_MAX_RELATIONS_PER_FILE);
   const nameMax = positiveLimit(limits?.MAX_NAME_LENGTH, SYMBOL_LIMITS.MAX_NAME_LENGTH);
   const callerMax = positiveLimit(limits?.MAX_CALLER_LENGTH, DEFAULT_MAX_CALLER_LENGTH);
+  const importMax = positiveLimit(limits?.MAX_IMPORT_TARGET_LENGTH, DEFAULT_MAX_IMPORT_TARGET_LENGTH);
   const length = masked.length;
   const declaredByLower = new Map();
   const methodOffsets = new Set();
@@ -504,6 +529,12 @@ function extractCalls(masked, starts, declarations, limits) {
   }
   const insideEnum = offset => enumRanges.some(([open, close]) => open < offset && offset < close);
   const relations = [];
+  const addRelation = (kind, target, offset) => {
+    if (!target || relations.length >= maxRelations) return;
+    const caller = cleanName(callerAt(declarations, offset)?.qualified, callerMax) || undefined;
+    const { line, column } = positionAt(starts, offset);
+    relations.push({ kind, target, ...(caller ? { caller } : {}), line, column });
+  };
   let expectCommand = true;
   let cursor = 0;
   while (cursor < length && relations.length < maxRelations) {
@@ -542,6 +573,10 @@ function extractCalls(masked, starts, declarations, limits) {
       expectCommand = false;
       continue;
     }
+    if (ch === "." && expectCommand) { // `. ./other.ps1` runs another script in this one
+      const target = importTargetAt(source, cursor + 1, importMax);
+      if (SCRIPT_PATH_PATTERN.test(target)) addRelation("import", target, cursor);
+    }
     if (isWordStart(ch)) {
       const start = cursor;
       cursor = wordEnd(masked, start);
@@ -553,6 +588,8 @@ function extractCalls(masked, starts, declarations, limits) {
           continue;
         }
         if (KEYWORDS.has(lower)) {
+          const usingModule = lower === "using" && /^[ \t]+module(?=[ \t])/i.exec(masked.slice(cursor, cursor + 40));
+          if (usingModule) addRelation("import", importTargetAt(source, cursor + usingModule[0].length, importMax), start);
           expectCommand = false;
           continue;
         }
@@ -563,25 +600,11 @@ function extractCalls(masked, starts, declarations, limits) {
         }
         const declared = declaredByLower.get(lower);
         if (lower === "import-module" && !declared) {
+          addRelation("import", importTargetAt(source, cursor, importMax), start);
           expectCommand = false;
           continue;
         }
-        const target = declared || (VERB_NOUN_PATTERN.test(word) ? word : "");
-        const cleanedTarget = target ? cleanName(target, nameMax) : "";
-        if (cleanedTarget) {
-          const callerDeclaration = callerAt(declarations, start);
-          const caller = cleanName(callerDeclaration?.qualified, callerMax) || undefined;
-          if (relations.length < maxRelations) {
-            const position = positionAt(starts, start);
-            relations.push({
-              kind: "call",
-              target: cleanedTarget,
-              ...(caller ? { caller } : {}),
-              line: position.line,
-              column: position.column,
-            });
-          }
-        }
+        addRelation("call", cleanName(declared || (VERB_NOUN_PATTERN.test(word) ? word : ""), nameMax), start);
         expectCommand = false;
         continue;
       }
@@ -605,6 +628,7 @@ export function extractPowerShell(text, limits = {}) {
         maxNameLength: positiveLimit(limits?.MAX_NAME_LENGTH, SYMBOL_LIMITS.MAX_NAME_LENGTH),
         maxRelationsPerFile: positiveLimit(limits?.MAX_RELATIONS_PER_FILE, DEFAULT_MAX_RELATIONS_PER_FILE),
         maxCallerLength: positiveLimit(limits?.MAX_CALLER_LENGTH, DEFAULT_MAX_CALLER_LENGTH),
+        maxImportTargetLength: positiveLimit(limits?.MAX_IMPORT_TARGET_LENGTH, DEFAULT_MAX_IMPORT_TARGET_LENGTH),
       };
       const result = native.extractPowershell(source, nativeLimits);
       if (result && typeof result === "object") {
@@ -625,7 +649,7 @@ export function extractPowerShell(text, limits = {}) {
     const declarations = collectDeclarations(masked, starts, lastLine, pairs, limits);
     const ordered = orderDeclarations(declarations, limits);
     const { symbols, rootBlocks } = buildOutput(ordered, limits);
-    const relations = extractCalls(masked, starts, ordered, limits);
+    const relations = extractCalls(source, masked, starts, ordered, limits);
     return { symbols, rootBlocks, relations };
   } catch {
     return { symbols: [], rootBlocks: [], relations: [] };

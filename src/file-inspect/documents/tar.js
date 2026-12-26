@@ -1,16 +1,12 @@
 // tar archives: ustar headers, octal and base-256 sizes, GNU long names and pax path/size records.
 import { FormatError, bufferReader } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, pageOf, safeMatch } from "../format.js";
 
 export const MAX_ENTRIES = 200000;
 
 const BLOCK = 512;
 const MAX_LONG_NAME_BYTES = 64 * 1024;
 const MAX_PAX_BYTES = 1024 * 1024;
-
-function cleanName(name) {
-  return String(name).replace(/[\u0000-\u001f]/g, "?");
-}
 
 function parseSize(bytes, offset, length) {
   const first = bytes[offset];

@@ -6,6 +6,7 @@ mod fts_tokens;
 mod hnsw;
 mod line_symbols;
 mod powershell;
+mod process_job;
 mod text_search;
 mod walker;
 
@@ -18,11 +19,24 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Must be raised together with `NATIVE_API_VERSION` in `src/native-files.js`
 /// whenever an export changes incompatibly; the JavaScript loader refuses an
 /// addon with another number.
-pub const NATIVE_API_VERSION: u32 = 4;
+pub const NATIVE_API_VERSION: u32 = 5;
 
 #[napi(catch_unwind)]
 pub fn native_api_version() -> u32 {
     NATIVE_API_VERSION
+}
+
+/// Windows: holds a program and all that it starts from now on, until `endHeldProcess` or the end of this process
+/// stops them. Gives a number for `endHeldProcess`, or 0 when it cannot be held, and on other systems.
+#[napi(catch_unwind)]
+pub fn hold_process(pid: u32) -> u32 {
+    process_job::hold(pid)
+}
+
+/// Ends the program that `holdProcess` gave this number, with everything that it started.
+#[napi(catch_unwind)]
+pub fn end_held_process(number: u32) -> bool {
+    process_job::end(number)
 }
 
 #[napi(object)]
@@ -40,7 +54,6 @@ pub struct ScanOptions {
     pub max_path_chars: Option<u32>,
     pub exclude_base: Option<String>,
     pub parent_ignores: Option<Vec<ParentIgnore>>,
-    pub admitted: Option<Vec<String>>,
 }
 
 #[derive(Debug)]

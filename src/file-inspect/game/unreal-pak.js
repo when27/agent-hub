@@ -1,6 +1,6 @@
 // Unreal Engine PAK archives: footer at the end, legacy and version 10/11 indexes.
 import { bufferReader, FormatError } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
 import {
   MAX_ENTRIES, MAX_STRING_BYTES, boundedCount, chunkedReader, joinPath, safeText, tableReader,
 } from "./common.js";
@@ -211,7 +211,7 @@ function describe(entry) {
   const marks = [];
   if (entry.method !== 0) marks.push(entry.methodName.toLowerCase());
   if (entry.encrypted) marks.push("encrypted");
-  return `${entry.path}  ${formatSize(entry.uncompressedSize)}${marks.length ? `  (${marks.join(", ")})` : ""}`;
+  return `${cleanName(entry.path)}  ${formatSize(entry.uncompressedSize)}${marks.length ? `  (${marks.join(", ")})` : ""}`;
 }
 
 function readLocalHeader(reader, entry, version, namesCount) {

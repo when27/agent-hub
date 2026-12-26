@@ -100,7 +100,7 @@ export function dshToolsPatch(names) {
     "  config:",
     "    allow:",
     ...names.map((name) => `      - ${yamlScalar(name)}`),
-    ...["tool-bash", "tool-pwsh", "tool-jobs", ...(names.includes("web_fetch") ? [] : ["tool-web"])]
+    ...[...(names.includes("bash") ? [] : ["tool-bash", "tool-pwsh", "tool-jobs"]), ...(names.includes("web_fetch") ? [] : ["tool-web"])]
       .flatMap((id) => [`- id: ${id}`, "  disabled: true"]),
     ...(names.includes("apply_patch") ? [] : ["- id: tool-fs", "  config:", "    applyPatch: false"]),
     "",

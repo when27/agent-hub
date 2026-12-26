@@ -12,12 +12,13 @@ import { presetOverridesFromSettings, normalizePreset } from "../pipeline/preset
 import { preflightPreset } from "../pipeline/preflight.js";
 import { skillNames } from "../skill-server.js";
 import { resolveWorkspace } from "../workspaces/overlay.js";
+import { rememberCaller } from "./actions.js";
 import { commandsOfRun } from "./checks.js";
 import { stateOf } from "./next-steps.js";
 import { ROLE_SKILLS } from "./prompts.js";
 import { PartsError, describeProject, someOf } from "./repository.js";
 import { RunDriver, describeRun, readChain, startChain } from "./run.js";
-import { listRuns, partsRoot } from "./store.js";
+import { listRuns, partsRoot, readRun } from "./store.js";
 
 export const PARTS_ACTIONS = Object.freeze(["parts_start", "parts_run", "parts_land", "parts_status", "parts_end"]);
 export const READ_ONLY_PARTS_ACTIONS = Object.freeze(["parts_status"]);
@@ -69,6 +70,16 @@ const TEAM = [
   { route: "auditor", role: "auditor", readOnly: true }, { route: "debloater", role: "debloater", readOnly: true },
 ];
 
+/** The services a RunDriver needs: the saved team of the run's caller, the helpers' ask and test commands. */
+export function partsServices({ config, stateDir, root, caller, reader, ask = askWithFallback, origin = () => undefined, ...more }) {
+  return {
+    context: { config, stateDir, root },
+    routes: (run) => savedTeam({ config, stateDir, caller: run?.caller || caller }).routes,
+    ask: (settings, agent, options) => ask(settings, agent, { ...options, origin: origin(), reader }),
+    ...more,
+  };
+}
+
 /** Every reason why a helper of this run could not be called, so that it is known now and not after an hour. */
 async function teamProblems(config, routes, { cwd, caller, skills }) {
   const problems = await Promise.all(TEAM.map(async ({ route, role, readOnly = false }) => {
@@ -96,14 +107,11 @@ export function createPartsActions({ config, stateDir, caller, reader, jobRegist
   const drivers = new Map(); // run folder -> promise of its driver, so that two calls at once share one
   const opened = new Set();
   let origin, isClosed = false;
-  const context = { config, stateDir, root };
-  const services = {
-    context,
-    routes: () => savedTeam({ config, stateDir, caller }).routes,
+  const services = partsServices({
+    config, stateDir, root, caller, reader, ask, origin: () => origin,
     // Without the pool: a waiting helper process would keep the folder of its copy in use.
-    ask: (settings, agent, options) => ask(settings, agent, { ...options, origin, reader }),
     ...more,
-  };
+  });
 
   function findRun(id) {
     if (!id) throw new PartsError("no_run", "Pass run_id. parts_status without it lists the runs of this project.");
@@ -116,11 +124,19 @@ export function createPartsActions({ config, stateDir, caller, reader, jobRegist
   async function driverOf(id) {
     const runDir = findRun(id);
     if (!drivers.has(runDir)) {
-      const opening = RunDriver.open(runDir, services).then((driver) => {
+      const opening = (async () => {
+        const run = readRun(runDir);
+        const driver = await RunDriver.open(runDir, services);
+        try {
+          if (!run.caller) await rememberCaller({ runDir }, caller);
+        } catch (error) {
+          driver.close();
+          throw error;
+        }
         opened.add(driver);
         if (isClosed) driver.close();
         return driver;
-      });
+      })();
       drivers.set(runDir, opening);
       opening.catch(() => drivers.delete(runDir));
     }
@@ -135,7 +151,7 @@ export function createPartsActions({ config, stateDir, caller, reader, jobRegist
     const problems = await teamProblems(settings, routes, { cwd, caller, skills: [...new Set(parts.flatMap((part) => part.skills ?? []))] });
     if (problems.length) throw new PartsError("team", `The run cannot start:\n- ${problems.join("\n- ")}`);
     const { root: project } = await describeProject(cwd);
-    const { commands, problem: noCommand } = commandsOfRun(context, { project, subfolder: relative(project, fs.realpathSync.native(cwd)) });
+    const { commands, problem: noCommand } = commandsOfRun(services.context, { project, subfolder: relative(project, fs.realpathSync.native(cwd)) });
     const canMergerTest = canRunPrograms(settings, routes.worker.agent);
     if (!commands && !canMergerTest && !untested) {
       throw new PartsError("no_tests", `${noCommand ?? `Nobody could test this run: no test command is saved, and ${routes.worker.agent} cannot start programs here.`} `
@@ -144,13 +160,16 @@ export function createPartsActions({ config, stateDir, caller, reader, jobRegist
     }
     const helpers = Math.max(1, Math.min(HELPERS_AT_ONCE, (config.maxInFlight ?? 3) - 1));
     const list = parts.map(({ name, task, files = [], skills = [] }) => ({ name, task, files, skills }));
-    const { runDir, run } = await startChain({ project: cwd, parts: list, workers, helpers, canMergerTest }, services);
+    const { runDir, run } = await startChain({ project: cwd, parts: list, workers, helpers, canMergerTest, caller }, services);
     await driverOf(run);
     const { notes } = readChain(runDir).chain;
     let tests = "Nobody runs tests.";
     if (commands) tests = `The hub runs \`${commands.test}\` before the first merge and after every one.`;
     else if (canMergerTest) tests = "The merger runs the project's tests after every merge.";
-    return { run_id: run, tests, ...(notes.length ? { notes } : {}), next: `pipeline {"action":"parts_run","run_id":"${run}"}` };
+    return {
+      run_id: run, tests, ...(notes.length ? { notes } : {}),
+      next: `pipeline {"action":"parts_run","run_id":"${run}"} (or in a terminal: agent-hub parts run ${run})`,
+    };
   }
 
   async function run(args, { signal }) {

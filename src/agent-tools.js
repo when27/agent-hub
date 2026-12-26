@@ -240,7 +240,7 @@ export function registerAgentTools(server) {
     async () => {
       let settings = config, workspace, workspaceProblem;
       try {
-        ({ config: settings, workspace } = folderSettings(config));
+        ({ config: settings, workspace } = folderSettings(config, undefined, { isEditing: false }));
       } catch (err) {
         workspaceProblem = err.message;
       }

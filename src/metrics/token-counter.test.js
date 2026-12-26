@@ -25,11 +25,32 @@ test("Claude: the final result covers the turn, and cache writes are new input",
   assert.deepEqual(count("claude", [
     // The numbers of a message are not final: its output is only a placeholder.
     { type: "assistant", message: { id: "m", usage: { input_tokens: 10, output_tokens: 1 }, content: [] } },
-    // Running totals of the whole session.
-    { ...claudeResult(usage), modelUsage: { x: { inputTokens: 99_999, outputTokens: 99_999 } } },
+    claudeResult(usage),
   ]), { newInput: 510, cached: 90_000, generated: 20 });
   assert.deepEqual(count("claude", [{ ...claudeResult({ input_tokens: 1, output_tokens: 2 }), subtype: "error_max_turns", is_error: true }]),
     { newInput: 1, cached: 0, generated: 2 }, "a turn that ended with an error used tokens too");
+});
+
+test("Claude: subagents count, when the running total says what this call used", () => {
+  const usage = { input_tokens: 10, cache_creation_input_tokens: 500, cache_read_input_tokens: 90_000, output_tokens: 20 };
+  const own = { newInput: 510, cached: 90_000, generated: 20 };
+  const models = (times) => ({
+    big: { inputTokens: 10 * times, cacheCreationInputTokens: 500 * times, cacheReadInputTokens: 90_000 * times, outputTokens: 20 * times, costUSD: 1 },
+    small: { inputTokens: 7 * times, cacheReadInputTokens: 1000 * times, outputTokens: 3 * times },
+  });
+  const all = { newInput: 517, cached: 91_000, generated: 23 };
+  const result = (modelUsage, modelUsageBefore) => ({ ...claudeResult(usage), modelUsage, modelUsageBefore });
+
+  assert.deepEqual(count("claude", [result(models(1))]), all, "a new conversation");
+  assert.deepEqual(count("claude", [result(models(4), models(3))], { isResumed: true }), all, "a later turn of a worker");
+  assert.deepEqual(count("claude", [result(models(2), models(1)), result(models(3), models(2))], { isResumed: true }),
+    { newInput: 1034, cached: 182_000, generated: 46 }, "two results in one call");
+  assert.deepEqual(count("claude", [result(models(4))], { isResumed: true }), own, "the total may hold turns from before");
+  assert.deepEqual(count("claude", [result(models(1), models(3))], { isResumed: true }), own, "the total was started again");
+  assert.deepEqual(count("claude", [result({ big: { inputTokens: 0, outputTokens: 0 } })]), own, "a crashed run can report zero");
+  for (const damaged of [{}, [], "x", { big: null }, { big: { inputTokens: "5", outputTokens: 1 } }]) {
+    assert.deepEqual(count("claude", [result(damaged)]), own, JSON.stringify(damaged));
+  }
 });
 
 test("Codex worker: requests of this call add up, cached input is taken out of the input", () => {

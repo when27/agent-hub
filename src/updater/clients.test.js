@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { installClients, listClients, updateClients, validateClientIds } from "./clients.js";
 import { manage } from "./manager.js";
 import { findNpm } from "./platform.js";
+import { lastAutoUpdate, runDueClientUpdates } from "./auto-update.js";
 
 function tempHome(t) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "hub-clients-")));
@@ -192,7 +193,7 @@ test("installs clients with winget through the injected runner and continues aft
     env: {},
     platform: "linux",
     commandExists: (command) => command === "claude",
-    programPath: () => "/home/me/.local/bin/claude",
+    programPath: () => join(home, ".local", "bin", "claude"),
     runner: async () => {
       skippedRunner++;
       return { status: 0 };
@@ -484,7 +485,7 @@ test("winget update exit codes produce updated, current, manual-update and retry
 });
 
 test("client updates preview without running or downloading, use installers on macOS and Linux, and warn when no installer exists", async (t) => {
-  const home = tempHome(t);
+  const home = fs.realpathSync.native(tempHome(t));
   let called = 0;
   const previewReports = [];
   const preview = await updateClients(["claude"], {
@@ -515,7 +516,7 @@ test("client updates preview without running or downloading, use installers on m
     env: {},
     platform: "darwin",
     commandExists: (command) => command === "claude",
-    programPath: () => "/home/me/.local/bin/claude",
+    programPath: () => join(home, ".local", "bin", "claude"),
     preview: true,
     runner: async () => {
       scriptPreviewCalled++;
@@ -546,7 +547,7 @@ test("client updates preview without running or downloading, use installers on m
     env: {},
     platform: "darwin",
     commandExists: (command) => command === "claude",
-    programPath: () => "/home/me/.local/bin/claude",
+    programPath: () => join(home, ".local", "bin", "claude"),
     fetch: async (url, options) => {
       fetchCalls.push({ url, options });
       return { ok: true, status: 200, url, arrayBuffer: async () => body };
@@ -568,13 +569,21 @@ test("client updates preview without running or downloading, use installers on m
   assert.equal(fs.existsSync(scriptPath), false, "temporary updater script is removed");
   assert(scriptReports.some((report) => report.id === "claude" && report.status === "info"));
 
-  for (const program of ["/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", "/opt/homebrew/Cellar/claude/1/bin/claude"]) {
+  assert.equal(runCalls.length, 1);
+
+  const checkout = join(home, "code", "claude");
+  fs.mkdirSync(join(checkout, "bin"), { recursive: true });
+  fs.writeFileSync(join(checkout, "package.json"), "{}");
+  for (const program of [
+    "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", "/opt/homebrew/Cellar/claude/1/bin/claude", "/usr/bin/claude",
+    join(home, "lib", "node_modules", "claude", "cli.js"), join(checkout, "bin", "claude.js"),
+  ]) {
     const [other] = await updateClients(["claude"], {
       home, env: {}, platform: "darwin", commandExists: (command) => command === "claude", programPath: () => program,
       fetch: async () => assert.fail("a second copy would be installed"),
     });
     assert.equal(other.updated, false, program);
-    assert.match(other.message, /was installed with npm or Homebrew\. Update it the same way/);
+    assert.match(other.message, /was not installed with its own installer\. Update it the way you installed it/);
   }
 
   const failureReports = [];
@@ -735,7 +744,7 @@ function npmComputer(t, {
       const wanted = args.find((arg) => arg.startsWith("@anthropic-ai/claude-code@")).split("@").at(-1);
       const outcome = install(wanted);
       const status = typeof outcome === "object" && outcome !== null ? outcome.status : outcome;
-      if (status === 0 || outcome?.wrote) put(wanted);
+      if (outcome?.wrote ?? status === 0) put(wanted);
       return { status, stdout: "", stderr: "" };
     },
   });
@@ -900,4 +909,739 @@ test("findNpm ignores relative PATH entries and finds npm through absolute ones 
   assert.equal(findNpm([], pathFolder), fromEnv, "npm_execpath is tried before the npm beside node");
   delete process.env.npm_execpath;
   assert.equal(findNpm([], pathFolder), besideNode, "the npm beside node is tried before PATH");
+});
+
+const MANAGED_NAME = "@anthropic-ai/claude-code";
+const MANAGED_BIN = "bin/claude.js";
+
+function shimText(shim, file, platform) {
+  const path = relative(dirname(shim), file);
+  return platform === "win32"
+    ? `@node  "%~dp0\\${path.replaceAll("/", "\\")}" %*\r\n`
+    : `#!/bin/sh\nexec node  "$basedir/${path.replaceAll("\\", "/")}" "$@"\n`;
+}
+
+/** A computer whose `claude` was installed with pnpm, Bun or Volta. Fake folders and a fake runner only. */
+function managedComputer(t, {
+  manager, platform = "win32", pnpmLayout = "old", link = false, shimName,
+  version = "2.1.346", latest = version, starts = () => true, install = () => 0,
+  noWrite = false, scripts = {}, latestScripts, bin = MANAGED_BIN,
+  binContent = "#!/usr/bin/env node\n", npm = true, env: extraEnv = {},
+  home: givenHome, envVar, managerProgramAt = "beside", onPath = false,
+  voltaLocalAppData = false, viewOutput, folderFor, voltaOwner = MANAGED_NAME, bunElsewhere, pnpmVersion = pnpmLayout === "v11" ? "11.2.0" : "10.4.0",
+} = {}) {
+  const home = givenHome ?? tempHome(t);
+  const env = { PATH: "somewhere", ...extraEnv };
+  if (envVar) env[envVar] = join(home, `${envVar}-home`);
+  if (bunElsewhere) Object.assign(env, { BUN_INSTALL_GLOBAL_DIR: join(home, "data", "packages"), BUN_INSTALL_BIN: join(home, "data", "commands") });
+  const root = manager === "pnpm"
+    ? (env.PNPM_HOME ?? (platform === "win32"
+      ? join(env.LOCALAPPDATA ?? join(home, "AppData", "Local"), "pnpm")
+      : platform === "darwin" ? join(home, "Library", "pnpm") : join(home, ".local", "share", "pnpm")))
+    : manager === "bun"
+      ? (env.BUN_INSTALL ?? join(home, ".bun"))
+      : (env.VOLTA_HOME ?? (platform === "win32" && voltaLocalAppData
+        ? join(env.LOCALAPPDATA ?? join(home, "AppData", "Local"), "Volta")
+        : join(home, ".volta")));
+  const nameParts = MANAGED_NAME.split("/");
+  const folder = manager === "pnpm"
+    ? (pnpmLayout === "v11"
+      ? join(root, "global", "v11", "hash-a", "node_modules", ...nameParts)
+      : join(root, "global", "5", "node_modules", ...nameParts))
+    : manager === "bun"
+      ? join(bunElsewhere ? env.BUN_INSTALL_GLOBAL_DIR : join(root, "install", "global"), "node_modules", ...nameParts)
+      : (() => {
+          const packageRoot = join(root, "tools", "image", "packages", ...nameParts);
+          return platform === "win32"
+            ? join(packageRoot, "node_modules", ...nameParts)
+            : join(packageRoot, "lib", "node_modules", ...nameParts);
+        })();
+  const folderForVersion = (next) => (folderFor ? folderFor(next, { root, folder, nameParts }) : folder);
+  let currentFolder = folder;
+  let shim;
+  const put = (next, target = folderForVersion(next)) => {
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(join(target, "package.json"), JSON.stringify({
+      name: MANAGED_NAME, version: next, bin: { claude: bin }, scripts,
+    }));
+    const file = join(target, bin);
+    fs.mkdirSync(dirname(file), { recursive: true });
+    fs.writeFileSync(file, binContent);
+    if (manager === "volta" && voltaOwner) {
+      const userFile = join(root, "tools", "user", "bins", "claude.json");
+      fs.mkdirSync(dirname(userFile), { recursive: true });
+      fs.writeFileSync(userFile, JSON.stringify({ name: "claude", package: voltaOwner, version: next }));
+    }
+    currentFolder = target;
+    if (shim) fs.writeFileSync(shim, shimText(shim, file, platform));
+  };
+
+  const suffix = platform === "win32"
+    ? (shimName ?? (manager === "pnpm" ? "claude.cmd" : "claude.exe"))
+    : (shimName ?? "claude");
+  const shimDir = manager === "pnpm"
+    ? (pnpmLayout === "v11" ? join(root, "bin") : root)
+    : bunElsewhere ? env.BUN_INSTALL_BIN : join(root, "bin");
+  if (!link) {
+    fs.mkdirSync(shimDir, { recursive: true });
+    shim = join(shimDir, suffix);
+  }
+  put(version);
+  const program = () => shim ?? join(currentFolder, bin); // a link resolves to the file in the package
+
+  const pathFolder = join(home, "tools-bin");
+  const managerName = manager === "pnpm"
+    ? (platform === "win32" ? "pnpm.exe" : "pnpm")
+    : manager === "bun"
+      ? (platform === "win32" ? "bun.exe" : "bun")
+      : (platform === "win32" ? "volta.exe" : "volta");
+  let managerProgram;
+  let ctxPath = "somewhere";
+  if (managerProgramAt === "path" || (managerProgramAt === "beside" && onPath)) {
+    fs.mkdirSync(pathFolder, { recursive: true });
+    fs.writeFileSync(join(pathFolder, managerName), "path manager\n", { mode: 0o755 });
+    ctxPath = pathFolder;
+    env.PATH = pathFolder;
+  }
+  if (managerProgramAt === "beside") {
+    const besideFolder = manager === "pnpm"
+      ? (pnpmLayout === "v11" ? join(root, "bin") : root)
+      : join(root, "bin");
+    managerProgram = join(besideFolder, managerName);
+    fs.mkdirSync(besideFolder, { recursive: true });
+    fs.writeFileSync(managerProgram, "manager\n", { mode: 0o755 });
+  } else if (managerProgramAt === "path") {
+    managerProgram = join(pathFolder, managerName);
+  }
+
+  const calls = [];
+  const installs = [];
+  const startRuns = [];
+  const viewCommands = [];
+  const reports = [];
+  let npmCalls = 0;
+  const read = (target = currentFolder) => {
+    try {
+      return JSON.parse(fs.readFileSync(join(target, "package.json"), "utf8")).version;
+    } catch {
+      return undefined;
+    }
+  };
+  const runner = async (command, args, options) => {
+    assert.ok(options?.timeout > 0);
+    calls.push({ command, args, options });
+    if (manager === "pnpm" && command === managerProgram && args[0] === "--version") return { status: 0, stdout: `${pnpmVersion}\n`, stderr: "" };
+    if (args.at(-1) === "--version") {
+      startRuns.push([command, ...args]);
+      return { status: starts(read(), installs) ? 0 : 1, stdout: "", stderr: "" };
+    }
+    if (command === process.execPath) {
+      assert.equal(args[0], "npm-cli.js");
+      npmCalls++;
+      if (args[1] === "view") {
+        return {
+          status: latest ? 0 : 1,
+          stdout: latest ? JSON.stringify({ name: MANAGED_NAME, version: latest, scripts: latestScripts }) : "",
+          stderr: "",
+        };
+      }
+      if (args[1] === "config") return { status: 0, stdout: "false\n", stderr: "" };
+      throw new Error(`Unexpected npm call: ${args.join(" ")}`);
+    }
+    const isView = (manager === "pnpm" && args[0] === "view") ||
+      (manager === "bun" && args[0] === "pm" && args[1] === "view");
+    if (isView) {
+      viewCommands.push(args);
+      assert.ok(args.includes(`${MANAGED_NAME}@latest`));
+      assert.ok(args.includes("--json"));
+      if (viewOutput !== undefined) return { status: 0, stdout: viewOutput, stderr: "" };
+      return {
+        status: latest ? 0 : 1,
+        stdout: latest ? JSON.stringify({ name: MANAGED_NAME, version: latest, scripts: latestScripts }) : "",
+        stderr: "",
+      };
+    }
+    assert.equal(command, managerProgram, "the update runs through the manager's own program");
+    if (manager !== "volta") {
+      assert.equal(args[0], "add");
+      assert.ok(args.includes("--global"));
+    } else {
+      assert.equal(args[0], "install");
+    }
+    const spec = args.find((arg) => arg.startsWith(`${MANAGED_NAME}@`));
+    assert.ok(spec, "the package version is passed");
+    const wanted = spec.slice(MANAGED_NAME.length + 1);
+    assert.match(wanted, /^\d+\.\d+\.\d+$/, "only an exact version is installed");
+    installs.push(args.slice());
+    const outcome = install(wanted, args);
+    const status = typeof outcome === "object" && outcome !== null ? outcome.status : outcome;
+    if (!noWrite && (outcome?.wrote ?? status === 0)) put(wanted);
+    return { status, stdout: "", stderr: "" };
+  };
+  const update = (extra = {}) => updateClients(["claude"], {
+    home, env, path: ctxPath, platform,
+    commandExists: () => true,
+    programPath: program,
+    findNpm: npm ? () => "npm-cli.js" : () => undefined,
+    runner,
+    report: (id, message, status) => reports.push({ id, message, status }),
+    ...extra,
+  });
+  return {
+    home, root, folder, program, managerProgram, env, update, runner, reports,
+    installs, startRuns, calls, viewCommands, read, put, npmCalls: () => npmCalls,
+  };
+}
+
+test("pnpm installs are updated through pnpm in old, v11 and linked layouts on each system", async (t) => {
+  const cases = [
+    ["Windows global/5 with a .cmd shim", { platform: "win32", pnpmLayout: "old" }],
+    ["Windows global/v11 with a .cmd shim in bin", { platform: "win32", pnpmLayout: "v11" }],
+    ["Windows resolved link in global/v11", { platform: "win32", pnpmLayout: "v11", link: true }],
+    ["macOS global/5 link", { platform: "darwin", pnpmLayout: "old", link: true }],
+    ["macOS global/v11 shell shim", { platform: "darwin", pnpmLayout: "v11" }],
+    ["Linux global/5 shell shim", { platform: "linux", pnpmLayout: "old" }],
+    ["Linux global/v11 link", { platform: "linux", pnpmLayout: "v11", link: true }],
+    ["PNPM_HOME override on Linux", { platform: "linux", pnpmLayout: "old", envVar: "PNPM_HOME" }],
+    ["a home that looks like a newer layout itself", { platform: "linux", pnpmLayout: "old", home: join(tempHome(t), "global", "v11", "somebody") }],
+  ];
+  for (const [name, options] of cases) {
+    if (options.home) fs.mkdirSync(options.home, { recursive: true });
+    const pc = managedComputer(t, { manager: "pnpm", version: "2.1.346", latest: "2.1.357", ...options });
+    const [result] = await pc.update();
+    assert.deepEqual(result, { id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." }, name);
+    assert.deepEqual(pc.installs, [["add", "--global", `${MANAGED_NAME}@2.1.357`]], name);
+    assert.equal(pc.read(), "2.1.357", name);
+    assert.ok(pc.npmCalls() >= 1, `${name}: npm looked up the newest version`);
+  }
+});
+
+test("Bun installs are updated through bun on Windows and from links or shims elsewhere", async (t) => {
+  const cases = [
+    ["Windows .exe shim", { platform: "win32" }],
+    ["Windows link in install/global", { platform: "win32", link: true }],
+    ["macOS link", { platform: "darwin", link: true }],
+    ["macOS shell shim", { platform: "darwin" }],
+    ["Linux BUN_INSTALL link", { platform: "linux", link: true, envVar: "BUN_INSTALL" }],
+  ];
+  for (const [name, options] of cases) {
+    const pc = managedComputer(t, { manager: "bun", version: "2.1.346", latest: "2.1.357", ...options });
+    const [result] = await pc.update();
+    assert.deepEqual(result, { id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." }, name);
+    assert.deepEqual(pc.installs, [["add", "--global", `${MANAGED_NAME}@2.1.357`]], name);
+    assert.equal(pc.read(), "2.1.357", name);
+  }
+});
+
+test("Volta installs are updated through volta on Windows and elsewhere", async (t) => {
+  const cases = [
+    ["Windows .exe shim", { platform: "win32" }],
+    ["Windows LOCALAPPDATA Volta", { platform: "win32", voltaLocalAppData: true }],
+    ["Windows link in the package image", { platform: "win32", link: true }],
+    ["macOS shim", { platform: "darwin" }],
+    ["Linux link in the package image", { platform: "linux", link: true }],
+    ["VOLTA_HOME override on Linux", { platform: "linux", envVar: "VOLTA_HOME" }],
+  ];
+  for (const [name, options] of cases) {
+    const pc = managedComputer(t, { manager: "volta", version: "2.1.346", latest: "2.1.357", ...options });
+    const [result] = await pc.update();
+    assert.deepEqual(result, { id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." }, name);
+    assert.deepEqual(pc.installs, [["install", `${MANAGED_NAME}@2.1.357`]], name);
+    assert.equal(pc.read(), "2.1.357", name);
+  }
+});
+
+test("a manager-installed copy that is already current starts once and installs nothing", async (t) => {
+  const cases = [
+    ["pnpm", { manager: "pnpm", platform: "win32" }],
+    ["Bun", { manager: "bun", platform: "darwin", link: true }],
+    ["Volta", { manager: "volta", platform: "linux" }],
+  ];
+  for (const [name, options] of cases) {
+    const pc = managedComputer(t, { ...options, version: "2.1.357", latest: "2.1.357" });
+    const [result] = await pc.update();
+    assert.deepEqual(result, { id: "claude", updated: true, message: "Claude Code is already up to date." }, name);
+    assert.deepEqual(pc.installs, [], name);
+    assert.equal(pc.startRuns.length, 1, name);
+    assert.equal(pc.startRuns[0].at(-1), "--version", name);
+  }
+});
+
+test("a manager that cannot be found leaves its copy alone and says why", async (t) => {
+  const cases = [
+    ["pnpm", { manager: "pnpm", platform: "win32" }],
+    ["Bun", { manager: "bun", platform: "darwin", link: true }],
+    ["Volta", { manager: "volta", platform: "linux" }],
+  ];
+  for (const [name, options] of cases) {
+    const pc = managedComputer(t, { ...options, latest: "2.1.357", managerProgramAt: "missing" });
+    const [result] = await pc.update();
+    assert.equal(result.updated, false, name);
+    assert.match(result.message, /could not be updated/, name);
+    assert.match(result.message, new RegExp(`${name} was not found`), name);
+    assert.ok(result.message.includes("https://docs.claude.com/en/docs/claude-code/overview"), name);
+    assert.deepEqual(pc.calls, [], name);
+    assert.deepEqual(pc.installs, [], name);
+    assert.equal(pc.read(), "2.1.346", name);
+  }
+});
+
+test("a manager update that leaves the old version is reported and does not install twice", async (t) => {
+  for (const [manager, options] of [
+    ["pnpm", { platform: "win32" }],
+    ["bun", { platform: "darwin", link: true }],
+    ["volta", { platform: "linux" }],
+  ]) {
+    const pc = managedComputer(t, { manager, ...options, latest: "2.1.357", install: () => 0, noWrite: true });
+    const [result] = await pc.update();
+    assert.equal(result.updated, false, manager);
+    assert.equal(result.isCostly, true, manager);
+    assert.match(result.message, /could not be updated/, manager);
+    assert.equal(pc.installs.length, 1, manager);
+    assert.equal(pc.read(), "2.1.346", manager);
+  }
+});
+
+test("a failed or broken manager update puts the version before it back with the same manager", async (t) => {
+  for (const [manager, options] of [
+    ["pnpm", { platform: "win32" }],
+    ["bun", { platform: "darwin", link: true }],
+    ["volta", { platform: "linux" }],
+  ]) {
+    const failed = managedComputer(t, {
+      manager, ...options, latest: "2.1.357", install: () => ({ status: 1, wrote: true }),
+    });
+    const [failedResult] = await failed.update();
+    assert.equal(failedResult.updated, false, `${manager} non-zero`);
+    assert.equal(failedResult.isCostly, true, `${manager} non-zero`);
+    assert.match(failedResult.message, /2\.1\.357 did not work, so the version before it was put back/, manager);
+    assert.deepEqual(
+      failed.installs.map((args) => args.find((arg) => arg.startsWith(`${MANAGED_NAME}@`))),
+      [`${MANAGED_NAME}@2.1.357`, `${MANAGED_NAME}@2.1.346`],
+      manager,
+    );
+    assert.equal(failed.read(), "2.1.346", manager);
+
+    const broken = managedComputer(t, {
+      manager, ...options, latest: "2.1.357", starts: (version) => version === "2.1.346",
+    });
+    const [brokenResult] = await broken.update();
+    assert.equal(brokenResult.updated, false, `${manager} broken`);
+    assert.equal(brokenResult.isCostly, true, `${manager} broken`);
+    assert.match(brokenResult.message, /2\.1\.357 did not work, so the version before it was put back/, manager);
+    assert.equal(broken.read(), "2.1.346", manager);
+
+    const left = managedComputer(t, { manager, ...options, latest: "2.1.357", install: () => 1 });
+    const [leftResult] = await left.update();
+    assert.equal(leftResult.updated, false, `${manager} failed`);
+    assert.equal(leftResult.isCostly, true, `${manager} failed`);
+    assert.match(leftResult.message, /could not be updated/, manager);
+    assert.equal(left.installs.length, 1, manager);
+    assert.equal(left.read(), "2.1.346", manager);
+  }
+});
+
+test("pnpm and Bun allow only the package's own install script, and Volta needs no flag", async (t) => {
+  const cases = [
+    ["pnpm", { manager: "pnpm", platform: "win32", scripts: { postinstall: "node install.cjs" } },
+      ["add", "--global", `--allow-build=${MANAGED_NAME}`, `${MANAGED_NAME}@2.1.357`]],
+    ["Bun", { manager: "bun", platform: "darwin", link: true, latestScripts: { install: "node install.cjs" } },
+      ["add", "--global", "--trust", `${MANAGED_NAME}@2.1.357`]],
+    ["Volta", { manager: "volta", platform: "linux", scripts: { postinstall: "node install.cjs" } },
+      ["install", `${MANAGED_NAME}@2.1.357`]],
+  ];
+  for (const [name, options, expected] of cases) {
+    const pc = managedComputer(t, { ...options, latest: "2.1.357" });
+    const [result] = await pc.update();
+    assert.equal(result.updated, true, name);
+    assert.deepEqual(pc.installs, [expected], name);
+    const text = JSON.stringify(pc.installs);
+    assert.equal(text.includes("*"), false, name);
+    assert.equal(text.includes("--allow-scripts"), false, name);
+  }
+  for (const manager of ["pnpm", "bun"]) {
+    const pc = managedComputer(t, { manager, platform: "win32", latest: "2.1.357" });
+    const [result] = await pc.update();
+    assert.equal(result.updated, true, manager);
+    assert.deepEqual(pc.installs, [["add", "--global", `${MANAGED_NAME}@2.1.357`]], manager);
+    assert.equal(JSON.stringify(pc.installs).includes("--allow-build"), false, manager);
+    assert.equal(JSON.stringify(pc.installs).includes("--trust"), false, manager);
+  }
+});
+
+test("pnpm and Bun look up the newest version themselves when npm is missing, and Volta says it cannot", async (t) => {
+  const pnpm = managedComputer(t, { manager: "pnpm", platform: "win32", npm: false, version: "2.1.346", latest: "2.1.357" });
+  const [pnpmResult] = await pnpm.update();
+  assert.deepEqual(pnpmResult, { id: "claude", updated: true, message: "Claude Code was updated to 2.1.357." });
+  assert.equal(pnpm.npmCalls(), 0);
+  assert.equal(pnpm.viewCommands.length, 1);
+  assert.deepEqual(pnpm.viewCommands[0].slice(0, 2), ["view", `${MANAGED_NAME}@latest`]);
+
+  const bun = managedComputer(t, { manager: "bun", platform: "darwin", link: true, npm: false, version: "2.1.346", latest: "2.1.357" });
+  const [bunResult] = await bun.update();
+  assert.equal(bunResult.updated, true);
+  assert.equal(bun.npmCalls(), 0);
+  assert.equal(bun.viewCommands.length, 1);
+  assert.deepEqual(bun.viewCommands[0].slice(0, 3), ["pm", "view", `${MANAGED_NAME}@latest`]);
+
+  const volta = managedComputer(t, { manager: "volta", platform: "linux", npm: false, version: "2.1.346", latest: "2.1.357" });
+  const [voltaResult] = await volta.update();
+  assert.equal(voltaResult.updated, false);
+  assert.match(voltaResult.message, /npm was not found/);
+  assert.match(voltaResult.message, /Volta could not look up the newest version/);
+  assert.ok(voltaResult.message.includes("https://docs.claude.com/en/docs/claude-code/overview"));
+  assert.deepEqual(volta.calls, []);
+  assert.deepEqual(volta.installs, []);
+
+  for (const raw of [
+    "not json", JSON.stringify("2.1.357"),
+    JSON.stringify({ version: "2.2.0-beta.1" }), JSON.stringify({ version: "2.1.357 --force" }),
+  ]) {
+    const pc = managedComputer(t, { manager: "pnpm", platform: "win32", npm: false, viewOutput: raw });
+    const [result] = await pc.update();
+    assert.equal(result.updated, false, raw);
+    assert.match(result.message, /pnpm could not look up the newest version/, raw);
+    assert.deepEqual(pc.installs, [], raw);
+    assert.equal(pc.viewCommands.length, 1, raw);
+  }
+  const npmFailed = managedComputer(t, { manager: "pnpm", platform: "win32", latest: null });
+  const [failed] = await npmFailed.update();
+  assert.equal(failed.updated, false);
+  assert.match(failed.message, /npm could not look up the newest version/);
+  assert.equal(npmFailed.viewCommands.length, 0);
+  assert.deepEqual(npmFailed.installs, []);
+});
+
+test("a pnpm v11 update that moves to another hash folder is read again", async (t) => {
+  const relocate = (version, { root, nameParts }) => join(
+    root, "global", "v11", version === "2.1.357" ? "hash-new" : "hash-old", "node_modules", ...nameParts,
+  );
+  const pc = managedComputer(t, {
+    manager: "pnpm", platform: "win32", pnpmLayout: "v11", version: "2.1.346", latest: "2.1.357", folderFor: relocate,
+  });
+  const [result] = await pc.update();
+  assert.equal(result.updated, true);
+  assert.equal(pc.read(), "2.1.357");
+  assert.ok(fs.existsSync(join(pc.root, "global", "v11", "hash-old", "node_modules", ...MANAGED_NAME.split("/"), "package.json")));
+  assert.deepEqual(pc.installs, [["add", "--global", `${MANAGED_NAME}@2.1.357`]]);
+
+  const broken = managedComputer(t, {
+    manager: "pnpm", platform: "win32", pnpmLayout: "v11", version: "2.1.346", latest: "2.1.357",
+    folderFor: relocate, starts: (version) => version === "2.1.346",
+  });
+  const [restored] = await broken.update();
+  assert.match(restored.message, /2\.1\.357 did not work, so the version before it was put back/);
+  assert.equal(broken.read(), "2.1.346");
+});
+
+test("manager homes and package folders with spaces are updated", async (t) => {
+  const base = tempHome(t);
+  const home = join(base, "Jane Doe");
+  fs.mkdirSync(home, { recursive: true });
+  for (const manager of ["pnpm", "bun", "volta"]) {
+    const pc = managedComputer(t, {
+      manager, platform: process.platform === "win32" ? "win32" : "linux",
+      home, version: "2.1.346", latest: "2.1.357",
+    });
+    const [result] = await pc.update();
+    assert.equal(result.updated, true, manager);
+    assert.ok(pc.root.includes("Jane Doe"), manager);
+    assert.ok(pc.folder.includes("Jane Doe"), manager);
+    assert.ok(pc.managerProgram.includes(" "), manager);
+    assert.equal(pc.installs.length, 1, manager);
+  }
+});
+
+test("a look-alike folder is not taken for a manager's global folder", async (t) => {
+  const home = tempHome(t);
+  const fakeFolder = join(home, "projects", "pnpm", "global", "5", "node_modules", ...MANAGED_NAME.split("/"));
+  fs.mkdirSync(join(fakeFolder, "bin"), { recursive: true });
+  fs.writeFileSync(join(fakeFolder, "package.json"), JSON.stringify({
+    name: MANAGED_NAME, version: "2.1.346", bin: { claude: "bin/claude.js" }, scripts: {},
+  }));
+  fs.writeFileSync(join(fakeFolder, "bin", "claude.js"), "#!/usr/bin/env node\n");
+  let runnerCalls = 0;
+  const options = {
+    home, env: { PATH: "somewhere" }, path: "somewhere", platform: "darwin",
+    commandExists: () => true,
+    fetch: async () => assert.fail("no second copy"),
+    runner: async () => {
+      runnerCalls++;
+      return { status: 0 };
+    },
+    report: () => {},
+  };
+  const [lookAlike] = await updateClients(["claude"], {
+    ...options, programPath: () => join(fakeFolder, "bin", "claude.js"),
+  });
+  assert.equal(lookAlike.updated, false);
+  assert.equal(runnerCalls, 0);
+  assert.match(lookAlike.message, /was not installed with its own installer/);
+
+  const shim = join(home, "Library", "pnpm", "bin", "claude");
+  fs.mkdirSync(dirname(shim), { recursive: true });
+  fs.writeFileSync(shim, "#!/bin/sh\n");
+  const [missingPackage] = await updateClients(["claude"], { ...options, programPath: () => shim });
+  assert.equal(missingPackage.updated, false);
+  assert.equal(runnerCalls, 0);
+  assert.match(missingPackage.message, /was not installed with its own installer/);
+
+  // A Windows shim with the right name, but a package folder that provides a different command.
+  const winHome = tempHome(t);
+  const winRoot = join(winHome, "AppData", "Local", "pnpm");
+  const winFolder = join(winRoot, "global", "5", "node_modules", ...MANAGED_NAME.split("/"));
+  fs.mkdirSync(join(winFolder, "bin"), { recursive: true });
+  fs.writeFileSync(join(winFolder, "package.json"), JSON.stringify({
+    name: MANAGED_NAME, version: "2.1.346", bin: { other: "bin/other.js" }, scripts: {},
+  }));
+  fs.writeFileSync(join(winFolder, "bin", "other.js"), "#!/usr/bin/env node\n");
+  const winShim = join(winRoot, "claude.cmd");
+  fs.writeFileSync(winShim, "@echo off\r\n");
+  const wingetCalls = [];
+  const [wrongBin] = await updateClients(["claude"], {
+    home: winHome, env: { PATH: "somewhere" }, path: "somewhere", platform: "win32",
+    commandExists: () => true, programPath: () => winShim,
+    runner: async (command) => {
+      wingetCalls.push(command);
+      return { status: 1 };
+    },
+    report: () => {},
+  });
+  assert.equal(wrongBin.updated, false);
+  assert.deepEqual(wingetCalls, ["winget"], "the shim name alone does not make it pnpm");
+});
+
+test("a dry look at a manager-installed copy starts nothing", async (t) => {
+  const cases = [
+    ["pnpm", { manager: "pnpm", platform: "win32" }, `Planned: pnpm add --global ${MANAGED_NAME}@latest for Claude Code.`],
+    ["Bun", { manager: "bun", platform: "darwin", link: true }, `Planned: bun add --global ${MANAGED_NAME}@latest for Claude Code.`],
+    ["Volta", { manager: "volta", platform: "linux" }, `Planned: volta install ${MANAGED_NAME}@latest for Claude Code.`],
+  ];
+  for (const [name, options, message] of cases) {
+    const pc = managedComputer(t, { ...options, version: "2.1.346", latest: "2.1.357" });
+    let fetched = 0;
+    const [result] = await pc.update({
+      preview: true,
+      fetch: async () => {
+        fetched++;
+        assert.fail("no download");
+      },
+    });
+    assert.deepEqual(pc.calls, [], name);
+    assert.deepEqual(pc.installs, [], name);
+    assert.equal(pc.npmCalls(), 0, name);
+    assert.equal(fetched, 0, name);
+    assert.equal(result.updated, false, name);
+    assert.equal(result.message, message, name);
+  }
+});
+
+test("the manager program is found beside its folder before PATH, and through PATH when it is not beside", async (t) => {
+  const platform = process.platform === "win32" ? "win32" : "linux";
+  for (const manager of ["pnpm", "bun", "volta"]) {
+    const beside = managedComputer(t, {
+      manager, platform, version: "2.1.346", latest: "2.1.357", onPath: true,
+    });
+    const [ok] = await beside.update();
+    assert.equal(ok.updated, true, `${manager} beside`);
+    assert.equal(beside.installs.length, 1, `${manager} beside`);
+
+    const onPath = managedComputer(t, {
+      manager, platform, version: "2.1.346", latest: "2.1.357", managerProgramAt: "path",
+    });
+    const [viaPath] = await onPath.update();
+    assert.equal(viaPath.updated, true, `${manager} path`);
+    assert.equal(onPath.installs.length, 1, `${manager} path`);
+  }
+});
+
+test("an app in use is not updated through its manager until it closes", async (t) => {
+  const pc = managedComputer(t, { manager: "pnpm", platform: "win32", version: "2.1.346", latest: "2.1.357" });
+  const dir = join(pc.home, "manager");
+  fs.mkdirSync(dir, { recursive: true });
+  const events = [];
+  await runDueClientUpdates({
+    dir, stateBase: join(pc.home, "hub"), home: pc.home, env: pc.env, path: "somewhere", platform: "win32",
+    commandExists: () => true, programPath: pc.program,
+    findNpm: () => "npm-cli.js", runner: pc.runner,
+    listClients: async () => [{ id: "claude", title: "Claude Code", installed: true, canInstall: true }],
+    listRunning: async () => ({ processes: [{ pid: 42, name: "claude", path: pc.program() }], servers: [] }),
+    report: (id, message, status) => events.push({ id, message, status }),
+  }, ["claude"]);
+  assert.deepEqual(pc.calls, []);
+  assert.equal(pc.read(), "2.1.346");
+  assert.deepEqual(lastAutoUpdate(dir).waiting, [{ id: "claude", isApp: false }]);
+  assert.ok(events.some((event) =>
+    event.id === "claude" && event.status === "info" && /is in use and gets its turn when you close it/.test(event.message)));
+});
+
+test("pnpm updates only copies that this version of it can replace, and allows a script where it can", async (t) => {
+  const scripts = { postinstall: "node install.cjs" };
+  for (const [pnpmLayout, pnpmVersion, options, expected] of [
+    ["old", "9.15.4", { scripts }, ["add", "--global", `${MANAGED_NAME}@2.1.357`]],
+    ["old", "10.2.0", {}, ["add", "--global", `${MANAGED_NAME}@2.1.357`]],
+    ["old", "10.3.9", { scripts }, null],
+    ["old", "10.4.0", { scripts }, ["add", "--global", `--allow-build=${MANAGED_NAME}`, `${MANAGED_NAME}@2.1.357`]],
+    ["old", "11.0.0", {}, null],
+    ["old", "", {}, null],
+    ["v11", "10.20.0", {}, null],
+    ["v11", "11.0.0", {}, ["add", "--global", `${MANAGED_NAME}@2.1.357`]],
+    ["v11", "12.18.0", { scripts }, ["add", "--global", `--allow-build=${MANAGED_NAME}`, `${MANAGED_NAME}@2.1.357`]], // it kept the folder
+    ["v11", "", {}, null],
+  ]) {
+    const pc = managedComputer(t, { manager: "pnpm", pnpmLayout, pnpmVersion, latest: "2.1.357", ...options });
+    const [{ updated, message }] = await pc.update();
+    assert.deepEqual([updated, pc.installs], [expected !== null, expected ? [expected] : []], `${pnpmLayout} ${pnpmVersion}`);
+    if (!expected) assert.match(message, /was left alone, because the pnpm here is not the version/);
+  }
+});
+
+test("Bun is updated in the folders that its variables name", async (t) => {
+  for (const platform of ["win32", "linux"]) {
+    const pc = managedComputer(t, { manager: "bun", platform, latest: "2.1.357", bunElsewhere: true });
+    assert.equal((await pc.update())[0].updated, true, platform);
+    const { env } = pc.calls.find(({ command }) => command === pc.managerProgram).options;
+    assert.deepEqual([env.BUN_INSTALL, env.BUN_INSTALL_GLOBAL_DIR, env.BUN_INSTALL_BIN], [pc.root, pc.env.BUN_INSTALL_GLOBAL_DIR, pc.env.BUN_INSTALL_BIN]);
+    assert.ok(env.PATH.split(delimiter).includes(pc.env.BUN_INSTALL_BIN));
+  }
+});
+
+test("the file beside a command of Bun on Windows says which package it starts", async (t) => {
+  for (const [owner, isUpdated] of [[MANAGED_NAME, true], ["@somebody/claude", false]]) {
+    const pc = managedComputer(t, { manager: "bun", latest: "2.1.357" });
+    fs.writeFileSync(pc.program(), "MZ, the same program for every command");
+    const sidecar = Buffer.from(`install\\global\\node_modules\\${owner.replace("/", "\\")}\\cli.js"\0`, "utf16le");
+    fs.writeFileSync(pc.program().replace(/exe$/, "bunx"), Buffer.concat([sidecar, Buffer.from([7])])); // an odd length
+    assert.equal((await pc.update())[0].updated, isUpdated, owner);
+    assert.equal(pc.installs.length, isUpdated ? 1 : 0, owner);
+  }
+});
+
+test("a command that another package has taken over is left alone", async (t) => {
+  const volta = managedComputer(t, { manager: "volta", platform: "linux", latest: "2.1.357", voltaOwner: "@somebody/claude" });
+  const nobody = managedComputer(t, { manager: "volta", platform: "linux", latest: "2.1.357", voltaOwner: null });
+  const pnpm = managedComputer(t, { manager: "pnpm", latest: "2.1.357" });
+  fs.writeFileSync(pnpm.program(), fs.readFileSync(pnpm.program(), "utf8").replaceAll("claude-code", "other-code"));
+  for (const pc of [volta, nobody, pnpm]) {
+    const commands = [];
+    const [result] = await pc.update({ runner: async (command) => ({ status: commands.push(command) }) });
+    assert.equal(result.updated, false);
+    assert.deepEqual(commands, pc === pnpm ? ["winget"] : []);
+  }
+});
+
+test("only the package itself is updated, not another one in its place or a link to somebody's checkout", async (t) => {
+  const pc = managedComputer(t, { manager: "bun", platform: "linux", latest: "2.1.357" });
+  const packageFile = join(pc.folder, "package.json");
+  const text = fs.readFileSync(packageFile, "utf8");
+  fs.writeFileSync(packageFile, text.replace(MANAGED_NAME, "@somebody/claude-code"));
+  assert.equal((await pc.update())[0].updated, false);
+  fs.writeFileSync(packageFile, text);
+  for (const [folder, isUpdated] of [["checkout", false], [join("store", "node_modules", "claude-code"), true]]) {
+    const linked = managedComputer(t, { manager: "bun", platform: "linux", latest: "2.1.357" });
+    const target = join(linked.home, folder);
+    fs.mkdirSync(dirname(target), { recursive: true });
+    fs.renameSync(linked.folder, target);
+    fs.symlinkSync(target, linked.folder, "junction");
+    assert.equal((await linked.update())[0].updated, isUpdated, folder);
+    assert.equal(linked.installs.length, isUpdated ? 1 : 0, folder);
+  }
+  fs.mkdirSync(join(pc.folder, ".git"));
+  assert.equal((await pc.update())[0].updated, false, "a checkout in its place");
+  assert.deepEqual([pc.calls, pc.installs], [[], []]);
+});
+
+test("a manager works on the copy that was found and outside of every project", async (t) => {
+  for (const [manager, variable] of [["pnpm", "PNPM_HOME"], ["bun", "BUN_INSTALL"], ["volta", "VOLTA_HOME"]]) {
+    for (const platform of ["win32", "linux"]) {
+      const elsewhere = { BUN_INSTALL_GLOBAL_DIR: "/elsewhere", BUN_INSTALL_BIN: "/elsewhere/bin" };
+      const pc = managedComputer(t, { manager, platform, latest: "2.1.357", env: manager === "bun" ? elsewhere : {} });
+      assert.equal((await pc.update({ path: ["tools", tempHome(t)].join(delimiter) }))[0].updated, true);
+      const { env, cwd } = pc.calls.find(({ command }) => command === pc.managerProgram).options;
+      assert.equal(env[variable], pc.root);
+      if (manager === "bun") {
+        assert.deepEqual([env.BUN_INSTALL_GLOBAL_DIR, env.BUN_INSTALL_BIN], [join(pc.root, "install", "global"), join(pc.root, "bin")]);
+      }
+      assert.ok(env.PATH.split(delimiter).includes(join(pc.root, "bin")), "the manager finds its own folder in PATH");
+      assert.equal(env.PATH.split(delimiter).includes("tools"), false, "a relative folder can lie in a project");
+      if (platform === "linux") assert.equal(cwd, "/", "a home folder can be a project");
+      else assert.match(cwd, /System32$/);
+    }
+  }
+});
+
+test("a manager that Windows starts through a .cmd file runs with Node.js, or not at all", { skip: process.platform !== "win32" && "looks through the PATH of Windows" }, async (t) => {
+  const line = (path) => `@"%~dp0\\node.exe"  "${path}" %*\r\n`;
+  for (const [name, text, isUpdated] of [
+    ["npm", line("%dp0%\\node_modules\\pnpm\\bin\\pnpm.cjs"), true],
+    ["pnpm", line("%~dp0\\node_modules\\pnpm\\bin\\pnpm.cjs"), true],
+    ["missing script", line("%~dp0\\node_modules\\pnpm\\bin\\gone.cjs"), false],
+    ["another variable", line("%APPDATA%\\pnpm.cjs"), false],
+    ["no script", "@echo off\r\n", false],
+  ]) {
+    const pc = managedComputer(t, { manager: "pnpm", latest: "2.1.357", managerProgramAt: "missing" });
+    const tools = join(pc.home, "npm global");
+    const script = join(tools, "node_modules", "pnpm", "bin", "pnpm.cjs");
+    fs.mkdirSync(dirname(script), { recursive: true });
+    fs.writeFileSync(script, "");
+    fs.writeFileSync(join(tools, "pnpm.cmd"), text);
+    const started = [];
+    const [result] = await pc.update({
+      path: tools, env: { ...pc.env, PATH: tools },
+      runner: async (command, args, options) => {
+        if (args[0] !== script) return pc.runner(command, args, options);
+        if (args[1] === "--version") return { status: 0, stdout: "10.4.0\n", stderr: "" };
+        started.push([command, ...args.slice(1, 3)]);
+        pc.put("2.1.357");
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(result.updated, isUpdated, name);
+    assert.equal(/pnpm was not found/.test(result.message), !isUpdated, `${name}: ${result.message}`);
+    assert.deepEqual(started, isUpdated ? [[process.execPath, "add", "--global"]] : [], name);
+    assert.ok(pc.calls.every(({ command }) => !/\.cmd$/i.test(command)), name);
+  }
+});
+
+test("a manager in a relative folder of PATH is not started", async (t) => {
+  const pc = managedComputer(t, { manager: "bun", platform: "linux", latest: "2.1.357", managerProgramAt: "path" });
+  const path = relative(process.cwd(), dirname(pc.managerProgram));
+  if (isAbsolute(path)) return; // another drive
+  const [result] = await pc.update({ path, env: { ...pc.env, PATH: path } });
+  assert.match(result.message, /Bun was not found/);
+  assert.ok(pc.calls.every(({ command }) => command === process.execPath), "nothing from that folder ran");
+});
+
+test("of several copies that pnpm keeps, the one that the command starts is updated, and none when that is unclear", async (t) => {
+  const pc = managedComputer(t, { manager: "pnpm", pnpmLayout: "v11", version: "2.1.346", latest: "2.1.357" });
+  const other = join(pc.root, "global", "v11", "hash-0", "node_modules", ...MANAGED_NAME.split("/"));
+  fs.cpSync(pc.folder, other, { recursive: true });
+  fs.writeFileSync(join(other, "package.json"), fs.readFileSync(join(other, "package.json"), "utf8").replace("2.1.346", "2.1.357"));
+  assert.equal((await pc.update())[0].message, "Claude Code was updated to 2.1.357.", "not the newer copy that nobody starts");
+  assert.equal(pc.installs.length, 1);
+  fs.writeFileSync(pc.program(), "@echo off\r\n");
+  const started = [];
+  await pc.update({ runner: async (command) => ({ status: started.push(command) }) });
+  assert.deepEqual(started, ["winget"], "neither of the two copies is touched");
+});
+
+test("putting the old version back counts only when it is really there and starts", async (t) => {
+  for (const manager of ["pnpm", "npm"]) {
+    const options = {
+      version: "2.1.346", latest: "2.1.357", starts: (version) => version === "2.1.346",
+    };
+    const pc = manager === "npm" ? npmComputer(t, options) : managedComputer(t, { ...options, manager });
+    const isBack = (await pc.update())[0].message;
+    assert.match(isBack, /was put back/, manager);
+    for (const [status, startsLater] of [[1, false], [1, true], [0, false], [0, true]]) {
+      const stuck = {
+        ...options, install: (version) => (version === "2.1.346" ? { status, wrote: false } : 0),
+        starts: (version, installs) => version === "2.1.346" || (startsLater && installs.length > 1),
+      };
+      const broken = manager === "npm" ? npmComputer(t, stuck) : managedComputer(t, { ...stuck, manager });
+      const [result] = await broken.update();
+      assert.deepEqual([result.updated, broken.read(), broken.installs.length], [false, "2.1.357", 2], manager);
+      assert.doesNotMatch(result.message, /was put back/, manager);
+    }
+  }
 });

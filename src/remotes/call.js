@@ -6,10 +6,10 @@
 // process tree, so the work on the other side may still go on.
 import { spawn as defaultSpawn } from "cross-spawn";
 import { programFile } from "../executable-lookup.js";
-import { utf16beText } from "../file-inspect/format.js";
 import { maskKeys } from "../progress.js";
 import { killTree, trackChild } from "../workers.js";
 import { DEFAULT_COMMAND, askArgs, remoteCommand, remoteKind } from "./command.js";
+import { utf16beText, utf16leText } from "../utf16.js";
 
 export const MAX_ANSWER_CHARS = 200000;
 export const MAX_STDERR_BYTES = 64 * 1024;
@@ -92,12 +92,12 @@ function looksUtf16le(buffer) {
 function decodeBuffer(buffer) {
   if (!buffer || buffer.length === 0) return "";
   if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return buffer.subarray(2).toString("utf16le");
+    return utf16leText(buffer.subarray(2));
   }
   if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
     return utf16beText(buffer.subarray(2));
   }
-  if (looksUtf16le(buffer)) return buffer.toString("utf16le");
+  if (looksUtf16le(buffer)) return utf16leText(buffer);
   return buffer.toString("utf8");
 }
 

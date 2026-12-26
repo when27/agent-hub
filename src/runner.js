@@ -11,13 +11,14 @@ import { createTokenCounter } from "./metrics/token-counter.js";
 import { noteEvent, toolPhrase } from "./progress.js";
 import { openLiveCall } from "./live-feed.js";
 import { helperRole } from "./helper-role.js";
-import { blockActions } from "./delegation/action-gates.js";
+import { blockActions, limitReading } from "./delegation/action-gates.js";
 import { evaluateActionGates, evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
 import { readSettings } from "./harness-hub/settings.js";
 import { startRecording } from "./history/recorder.js";
 import { copyForCall } from "./parts/origin.js";
 import { resolveRole } from "./plugins/extensions.js";
-import { privateVariables } from "./private-variables.js";
+import { codexWithoutServers } from "./codex-servers.js";
+import { hiddenVariables, hideFromHelpersError, privateVariables } from "./private-variables.js";
 import { changesForReviewer, changesOfCopy } from "./review/changes.js";
 import { workOfCall } from "./review/work.js";
 import { resolveWorkspace } from "./workspaces/overlay.js";
@@ -94,10 +95,10 @@ export function inheritedReadOnly() {
 
 /**
  * The settings for calls in this folder: the hub's own, or with those of the workspace it belongs to. A broken
- * workspaces file refuses the call, because its rules may forbid what the call is about to do.
+ * workspaces file refuses the call, because its rules may forbid what the call is about to do. `options`: see resolveWorkspace.
  */
-export function folderSettings(config, folder) {
-  const { config: settings, name, problem } = orRefuse(() => resolveWorkspace(STATE_DIR, config, folder || process.cwd()));
+export function folderSettings(config, folder, options) {
+  const { config: settings, name, problem } = orRefuse(() => resolveWorkspace(STATE_DIR, config, folder || process.cwd(), options));
   if (problem) throw new HubRefusal(`${problem} Fix it with: agent-hub workspaces list`, "workspace");
   return { config: settings, workspace: name };
 }
@@ -224,15 +225,16 @@ export async function askAgent(hubConfig, agentName, {
   prompt, skills, cwd, sessionId, fresh, scope, model, effort, alibaba, provider, profile, timeoutSec, pool, reader, readOnly,
   activity = {}, signal, allowSelfCall, panel, role, origin, blind = false, approval,
 } = {}) {
-  const { config, workspace } = folderSettings(hubConfig, cwd);
+  const isReader = Boolean(readOnly) || inheritedReadOnly() || hubConfig.agents[agentName]?.provider === "gemini";
+  const { config, workspace } = folderSettings(hubConfig, cwd, { isEditing: !isReader });
   const { role: chosenRole, note: roleNote } = pluginRole(role);
   const baseAgent = config.agents[agentName];
   const caller = currentCaller();
   const depth = currentDepth();
 
   if (!baseAgent) throw new HubRefusal(`Unknown agent "${agentName}".`);
-  const helperToolsProblem = helperToolsError(config);
-  if (helperToolsProblem) throw new HubRefusal(helperToolsProblem);
+  const settingsProblem = helperToolsError(config) ?? hideFromHelpersError(config);
+  if (settingsProblem) throw new HubRefusal(settingsProblem);
   if (alibaba !== undefined && typeof alibaba !== "boolean") throw new HubRefusal("alibaba must be true or false.");
   const dynamicCapable = Boolean(baseAgent.dynamicRoutes);
   if (!dynamicCapable && (provider !== undefined || profile !== undefined)) {
@@ -276,7 +278,7 @@ export async function askAgent(hubConfig, agentName, {
   });
   const gated = blockActions(agent, blocked, agentName);
   if (gated.problem) throw new HubRefusal(gated.problem, "action_gate");
-  agent = gated.agent;
+  agent = readOnlyCall ? limitReading(gated.agent) : gated.agent;
 
   let dynamicRoute, dynamicEffort;
   if (dynamicRequested) {
@@ -454,14 +456,18 @@ export async function askAgent(hubConfig, agentName, {
         subHelper: subHelper ? agentName : "",
       }),
       ...gated.env,
-    }, privateVariables(STATE_DIR));
+    }, [...privateVariables(STATE_DIR), ...hiddenVariables(config)]);
+
+    // Codex takes these only as arguments, and which ones depends on its settings and the folder.
+    const switchedOff = agent.responseFormat === "codex" && (readOnlyCall || blocked.some((action) => action !== "push"))
+      ? await codexWithoutServers(agent.command, { folder, env }) : [];
 
     // Cancelled while waiting for the locks: stop before anything runs (finally releases them).
     if (signal?.aborted) throw cancelledError();
 
     let args;
     if (!api && !pooled) {
-      args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall, chosenEffort, env);
+      args = buildArgs(agent, fullPrompt, session.id, chosenModel, readOnlyCall, chosenEffort, env, switchedOff);
       const length = [agent.command, ...args].reduce((n, a) => n + a.length * 2 + 3, 0); // worst-case cmd escaping
       if (agent.promptVia === "arg" && process.platform === "win32" && length > WINDOWS_CMD_LIMIT) {
         session.abandon();
@@ -549,7 +555,7 @@ export async function askAgent(hubConfig, agentName, {
         try {
           const out = await pool.run({
             agent: { ...agent, name: agentName }, cwd: folder, model: chosenModel, effort: chosenEffort, sessionId: session.id,
-            readOnly: readOnlyCall, scope: session.slot, env, prompt: fullPrompt, timeoutMs, activity, signal,
+            readOnly: readOnlyCall, scope: session.slot, env, switchedOff, prompt: fullPrompt, timeoutMs, activity, signal,
           });
           worker = { pid: out.pid, reused: out.reused };
           reply = { id: out.id, text: out.text };
@@ -675,7 +681,7 @@ export async function askAgent(hubConfig, agentName, {
   return truncate(reply.text.trim(), config.maxOutputChars);
 }
 
-export function buildArgs(agent, prompt, sessionId, model, readOnly = false, effort, helperEnv) {
+export function buildArgs(agent, prompt, sessionId, model, readOnly = false, effort, helperEnv, switchedOff = []) {
   const out = [];
   for (const arg of agent.args || []) {
     if (arg === "{session}") {
@@ -685,7 +691,7 @@ export function buildArgs(agent, prompt, sessionId, model, readOnly = false, eff
     } else if (arg === "{effort}") {
       if (effort) out.push(...effortArgs(agent, effort));
     } else if (arg === "{mode}") {
-      out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map((item) => hubArgument(item, { helperEnv })));
+      out.push(...(agent.modeArgs?.[readOnly ? "read" : "edit"] || []).map((item) => hubArgument(item, { helperEnv })), ...switchedOff);
     } else if (arg === "{prompt}") {
       out.push(prompt);
     } else {
@@ -708,9 +714,7 @@ export function stdinFor(agent, prompt) {
   return null;
 }
 
-// Progress only needs a status line, so huge events are not parsed twice (readReply parses stdout).
-const MAX_EVENT_PARSE = 256 * 1024;
-const MAX_TRACE_LINE = 4 * 1024 * 1024;
+const MAX_EVENT_CHARS = 4 * 1024 * 1024; // the last event of Claude holds its whole answer and the token numbers
 const MAX_STDOUT_CHARS = 256 * 1024 * 1024; // Node.js ends the whole hub when a string passes about 512 million characters
 const MAX_STDERR_CHARS = 64 * 1024; // only the end is ever shown
 
@@ -766,13 +770,13 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
       trace(name, line);
       if (!kind || !line.trim()) return;
       let event;
-      try { event = line.length > MAX_EVENT_PARSE ? undefined : JSON.parse(line); } catch { /* not an event */ }
+      try { event = JSON.parse(line); } catch { /* not an event */ }
       if (!event || typeof event !== "object") {
         if (activity) activity.hasUnreadEvents = true;
         return;
       }
       noteEvent(activity, kind, event);
-    }, MAX_TRACE_LINE);
+    }, MAX_EVENT_CHARS);
     child.stdout.setEncoding("utf8").on("data", (d) => {
       if (settled) return;
       if (stdout.length + d.length > MAX_STDOUT_CHARS) {

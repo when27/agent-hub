@@ -273,3 +273,30 @@ test("when the state cannot be saved, everything stops and what is on the disk s
   drivers.add(next);
   assert.equal(await news(next), "ready");
 });
+
+test("the notes and the worker prompt name sparse files and inner repositories", async () => {
+  const place = setUp({
+    files: { "app.txt": "one\n", "b/c.txt": "hidden\n" },
+    play: { "implementor api": ({ prompt, write }) => {
+      assert.match(prompt, /ordinary files, and git commands here see one project/);
+      assert.match(prompt, /1 file[^]*skip-worktree[^]*folders: b/);
+      write("api.txt", "api\n");
+      return result();
+    } },
+  });
+  git(place.project, "update-index", "--skip-worktree", "b/c.txt");
+  fs.rmSync(path.join(place.project, "b"), { recursive: true, force: true });
+  const inner = path.join(place.project, "inner");
+  fs.mkdirSync(inner);
+  git(inner, "init", "-q", "-b", "main");
+  writeFiles(inner, { "x.txt": "x\n" });
+  git(inner, "add", "-A");
+  git(inner, "commit", "-q", "-m", "inner first");
+  const { driver, parts } = await begin(place, { api: "a" });
+  assert.equal(await news(driver), "ready");
+  const notes = driver.chain.notes.join("\n");
+  assert.match(notes, /Git keeps 1 file out of the copies \(skip-worktree\)[^]*folders: b/);
+  assert.equal(listFiles(parts.api)["b/c.txt"], undefined);
+  assert.equal(listFiles(parts.api)["inner/x.txt"], "x\n");
+  assert.equal(fs.existsSync(path.join(parts.api, "inner", ".git")), false);
+});

@@ -123,9 +123,11 @@ export function removeEmptyParent(runDir) {
 
 // ---- Which step may follow which ----------------------------------------------------------------------------------
 
-export function newRun({ id, owner, project, subfolder, branch, hasFileModes, parts, createdAt }) {
+export function newRun({ id, owner, caller, project, subfolder, branch, hasFileModes, parts, createdAt }) {
   return {
-    v: 1, id, owner, project, subfolder, branch, hasFileModes, createdAt, state: "starting",
+    v: 1, id, owner, caller: typeof caller === "string" ? caller.trim().toLowerCase() : "",
+    project, subfolder, branch, hasFileModes, createdAt, state: "starting",
+    sparse: [], inner: {},
     start: null, yours: null, accepted: null,
     parts: Object.fromEntries(parts.map((name) => [name, { state: "working", rounds: 0 }])),
     candidate: null, settled: [], action: null, landing: null, count: 0,
@@ -170,9 +172,9 @@ const withPart = (run, name, changes) => (isPartName(name) ? { ...run.parts, [na
 
 /** What each event changes. An event that is not allowed now throws and changes nothing. */
 const EVENTS = {
-  started(run, { version }) {
+  started(run, { version, sparse = [], inner = {} }) {
     need(run.state === "starting", "started", "This run has started already.");
-    return { state: "open", start: version, yours: version, accepted: version };
+    return { state: "open", start: version, yours: version, accepted: version, sparse, inner };
   },
   /** From here to "merged" the folder `merged` is neither the old nor the new version. */
   merging(run, { part }) {

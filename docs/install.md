@@ -14,7 +14,8 @@ Your computer needs one of these systems:
 - macOS 13.5 or later.
 - Linux with glibc on x64 or arm64. Alpine and other musl systems are not supported.
 
-Git 2.31 or newer is optional. Only the `changed_symbols` search tool uses it. Everything else works without Git.
+Git is optional. The `changed_symbols` search tool and the review steps of the presets need Git 2.31 or newer, and
+[runs of parts](pipeline.md#runs-of-parts) need Git 2.38. Everything else works without it.
 
 ## Windows
 
@@ -110,7 +111,7 @@ AppData.
 | `~/.agent-hub/app/` | Agent Hub's source, plus `node_modules`, `local/`, `logs/`, `locks/` and `run/` |
 | `~/.agent-hub/app/native/<version>/` | The native search addon and Harness Hub window program for your system. They are downloaded from the same release (about 9 MB on Windows x64) and checked against their SHA-256. Without them, Agent Hub uses JavaScript search and the browser window |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | The terminal command. Run `~/.agent-hub/bin/agent-hub doctor` |
-| `~/.agent-hub/bin/Harness Hub.exe`, `Agent Hub Manager.exe` | The [Harness Hub app](update-manager.md#harness-hub-app) and the manager it opens, if you add it (Windows) |
+| `~/.agent-hub/bin/Harness Hub.exe`, `Agent Hub Manager.exe`; `~/Applications/Harness Hub.app`, `Agent Hub Manager.app`; `$XDG_DATA_HOME/agent-hub/app` | The [Harness Hub app](update-manager.md#harness-hub-app) and the manager it opens, if you add it (Windows, macOS or Linux) |
 | `~/.agent-hub/manager/<id>/` | State and snapshots for the update manager |
 
 ## Offline or custom Node.js

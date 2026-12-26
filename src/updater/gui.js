@@ -12,6 +12,7 @@ import { packageMarker, installedVersion } from "./source.js";
 import { isRuntimeMode } from "../runtime-mode.js";
 import { runtimeModeStatus } from "./runtime-status.js";
 import { startManagerPresence } from "./presence.js";
+import { isOwnConnection } from "./own-connection.js";
 import { appStatus, autoLaunchOn } from "./app.js";
 import { autoUpdateOn } from "./auto-update.js";
 
@@ -31,8 +32,13 @@ const STEP_NAMES = {
   terminal: "Opening terminal",
   autolaunch: "Saving automatic opening",
   autoupdate: "Saving automatic updates",
-  app: "Changing the Start menu entry",
 };
+
+function appStep(platform) {
+  if (platform === "darwin") return "Changing the Applications folder app";
+  if (platform === "linux") return "Changing the app menu entry";
+  return "Changing the Start menu entry";
+}
 
 function runFresh(options) {
   return new Promise((resolve, reject) => {
@@ -142,7 +148,7 @@ async function buildStatus(options = {}, progress = null) {
     projectsDir,
     autoLaunch: autoLaunchOn(dir),
     autoUpdate: autoUpdateOn(dir),
-    app: appStatus({ home: options.home, root: baseRoot, platform }),
+    app: appStatus({ home: options.home, root: baseRoot, platform, env }),
     runtimeMode,
     clients,
     progress: currentProgress(progress),
@@ -184,6 +190,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
     }
     if (req.url === "/key" && req.method === "POST" && req.headers.origin === origin &&
         openCode && sameToken(req.headers.authorization, "Bearer " + openCode)) {
+      if (!(options.isOwnConnection ?? isOwnConnection)(req.socket)) return reply(403); // the code stays good for our browser
       openCode = null;
       return reply(200, JSON.stringify({ key }));
     }
@@ -295,7 +302,10 @@ export async function launch(open = true, run = runFresh, print = true, options 
         if (failure) return reply(500, JSON.stringify({ error: failure, events }));
         return reply(200, JSON.stringify(events));
       }
-      progress = { step: STEP_NAMES[action] ?? "Working", started: Date.now() };
+      progress = {
+        step: action === "app" ? appStep(options.platform ?? process.platform) : STEP_NAMES[action] ?? "Working",
+        started: Date.now(),
+      };
       const payload = {
         action,
         setting,

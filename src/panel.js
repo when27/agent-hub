@@ -50,7 +50,7 @@ export async function askPanel(hubConfig, {
   // its parents hold.
   if (currentDepth() > 0) throw new HubRefusal("Panels can only be started directly, not by a helper the hub started.");
   // A workspace can switch members off and choose other models.
-  const { config } = folderSettings(hubConfig, cwd);
+  const { config } = folderSettings(hubConfig, cwd, { isEditing: false });
   const limitSec = timeoutSec ?? config.defaultTimeoutSec ?? 600;
   if (!Number.isFinite(limitSec) || limitSec <= 0 || limitSec > MAX_TIMEOUT_SEC) {
     throw new HubRefusal(`timeoutSec must be a positive finite number of seconds up to ${MAX_TIMEOUT_SEC}.`);

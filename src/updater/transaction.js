@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import { dirname, join, resolve, basename } from "node:path";
 import { randomUUID, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
@@ -33,6 +34,10 @@ export function read(file) {
     if (e.code === "ENOENT") return null;
     throw e;
   }
+}
+export function isUtf8File(file) {
+  checkPath(file);
+  return isUtf8(fs.readFileSync(file));
 }
 export function atomic(file, data, expected = undefined) {
   checkPath(file);
@@ -167,6 +172,8 @@ export class Transaction {
   /** `after` null removes the file. */
   write(file, before, after) {
     if (before === after) return;
+    // Read as text, other bytes became question marks: they would be lost now, and again on a rollback.
+    if (before !== null && !isUtf8File(file)) throw new Error("Refusing to change a file that is not UTF-8 text: " + basename(file));
     const claude = basename(file) === ".claude.json";
     const snapshot = claude ? claudeEntry(before) : before;
     const createdDirs = before === null ? missingDirectories(file) : [];
@@ -219,6 +226,8 @@ export class Transaction {
       if (item.kind === "file") {
         const current = read(item.file);
         if (digest(current) === item.original) continue;
+        if (current !== null && !isUtf8File(item.file))
+          throw new Error("Rollback paused, because this file is no longer UTF-8 text: " + basename(item.file));
         if (item.claude) {
           const entry = claudeEntry(current);
           if (isDeepStrictEqual(entry, item.before)) continue;

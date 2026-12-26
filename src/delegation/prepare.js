@@ -23,6 +23,7 @@ import { subHelperSettings } from "../sub-helper.js";
 import { blockActions } from "./action-gates.js";
 import { namedFiles, textTokens } from "./estimate.js";
 import { evaluateActionGates, evaluateDelegationPolicy } from "./policy.js";
+import { hideFromHelpersError } from "../private-variables.js";
 
 export const MAX_TIMEOUT_SEC = 5400;
 export const PREVIEW_ADVISORY = "No command was run; checks that depend on live runtime state are advisory.";
@@ -160,8 +161,8 @@ export async function prepareDelegation(config, agentName, options = {}, environ
   const inheritedRO = resolveInheritedReadOnly(opts, env);
 
   if (!baseAgent) throw new DelegationRefusal(`Unknown agent "${agentName}".`);
-  const helperToolsProblem = helperToolsError(config);
-  if (helperToolsProblem) throw new DelegationRefusal(helperToolsProblem);
+  const settingsProblem = helperToolsError(config) ?? hideFromHelpersError(config);
+  if (settingsProblem) throw new DelegationRefusal(settingsProblem);
   if (alibaba !== undefined && typeof alibaba !== "boolean") throw new DelegationRefusal("alibaba must be true or false.");
   const dynamicCapable = Boolean(baseAgent.dynamicRoutes);
   if (!dynamicCapable && (provider !== undefined || profile !== undefined)) {

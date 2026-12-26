@@ -13,7 +13,8 @@ workspace = true
 egui = "0.38.1"
 # A real terminal (ConPTY on Windows), so interactive programs work.
 portable-pty = "0.9.0"
-vt100 = "0.18.1"
+# Without `std` it keeps at most 1 KiB of a title that never ends. With it, such a title fills the memory.
+vt100 = { version = "0.18.1", default-features = false }
 
 [dev-dependencies]
 # The window brings its own fonts. Without any, every letter is 0 wide.

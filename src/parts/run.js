@@ -36,6 +36,17 @@ const PROBLEM_CHARS = 3000;
 const chainFile = (runDir) => join(runPaths(runDir).state, "chain.json");
 const mergedFolder = (runDir, run) => join(runPaths(runDir).merged, run.subfolder);
 
+/** Up to five folders of the files Git keeps out of the working tree. */
+function sparseFolders(paths) {
+  const folders = [];
+  for (const path of paths) {
+    const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+    if (!folders.includes(folder)) folders.push(folder);
+    if (folders.length === 5) break;
+  }
+  return folders;
+}
+
 /** The saved chain of a run: { v, chain, skills, review, prepared, testing }. `review` is what reviewStart found. */
 export function readChain(runDir) {
   const file = chainFile(runDir);
@@ -57,14 +68,22 @@ export function readChain(runDir) {
  * Makes the copies and the chain of a new run. `parts` is [{ name, task, files, skills }]. The caller has checked that
  * every role can be called. `canMergerTest` says whether the merger can start programs.
  */
-export async function startChain({ project, parts, workers, helpers, canMergerTest }, { context }) {
-  const started = await startRun({ project, parts: parts.map(({ name }) => name), owner: OWNER }, context);
+export async function startChain({ project, parts, workers, helpers, canMergerTest, caller }, { context }) {
+  const started = await startRun({ project, parts: parts.map(({ name }) => name), owner: OWNER, caller }, context);
   const { commands, problem } = commandsOfRun(context, readRun(started.runDir));
   const chain = newChain({ parts, workers, helpers, hasTests: Boolean(commands), canMergerTest });
-  const { secret = [], unsupported = [] } = started.leftOut;
+  const { secret = [], unsupported = [], sparse = [], missing = [], inner = 0 } = started.leftOut;
   if (problem) chain.notes.push(problem);
   if (secret.length) chain.notes.push(`Not copied, because they look like they hold keys: ${someOf(secret)}.`);
   if (unsupported.length) chain.notes.push(`Not copied, because runs do not support them: ${someOf(unsupported)}.`);
+  if (missing.length) chain.notes.push(`Not copied, because the submodule is not checked out: ${someOf(missing)}.`);
+  chain.inner = inner;
+  if (sparse.length) {
+    const folders = sparseFolders(sparse);
+    chain.sparse = { count: sparse.length, folders };
+    chain.notes.push(`Git keeps ${sparse.length} file${sparse.length === 1 ? "" : "s"} out of the copies (skip-worktree),`
+      + ` for example in folders: ${folders.join(", ")}.`);
+  }
   const skills = Object.fromEntries(parts.map((part) => [part.name, part.skills ?? []]));
   const review = await reviewStart(context.stateDir, started.project);
   writeStateFile(chainFile(started.runDir), { v: 1, chain, skills, review, prepared: null, testing: null });
@@ -75,11 +94,16 @@ export async function startChain({ project, parts, workers, helpers, canMergerTe
  * One hub's hold on a run. It lasts as long as the connection of the chat, and another chat can take over only once the
  * process behind it is gone.
  */
-async function holdDriving(runDir) {
+async function holdDriving(runDir, source) {
   const lockDir = join(runPaths(runDir).state, "driver");
-  const take = (inheritedTokens) => takeEditLock({ lockDir, folder: runDir, info: { agent: "parts" }, inheritedTokens });
+  const info = { agent: "parts", ...(source === "terminal" ? { source: "terminal" } : {}) };
+  const take = (inheritedTokens) => takeEditLock({ lockDir, folder: runDir, info, inheritedTokens });
   let lock = await take();
-  if (!lock.release) throw new PartsError("other_chat", "Another chat is working on this run. It can be taken over once that chat is closed.");
+  if (!lock.release) {
+    throw new PartsError("other_chat", lock.holder?.source === "terminal"
+      ? "A terminal is driving this run. Stop it there with Ctrl+C, then try again."
+      : "Another chat is working on this run. It can be taken over once that chat is closed.");
+  }
   let isReleased = false;
   // A lock that is two hours old counts as left behind, so it is replaced by a new one in time.
   const renew = async () => {
@@ -113,11 +137,11 @@ export class RunDriver {
   /** Why this driver may not write any more. */
   #failure;
 
-  static async open(runDir, services) {
+  static async open(runDir, services, { source } = {}) {
     const driver = new RunDriver();
     driver.runDir = canonical(runDir);
     driver.#services = { runCommand, retryMs: RETRY_MS, retryForMs: RETRY_FOR_MS, ...services };
-    driver.#release = await holdDriving(driver.runDir);
+    driver.#release = await holdDriving(driver.runDir, source);
     try {
       driver.#saved = readChain(driver.runDir);
       driver.#save({ chain: resumeChain(driver.chain) });
@@ -222,7 +246,7 @@ export class RunDriver {
     if (step.kind === "merger") await this.#removeLeftovers(entry, run); // later nobody could tell them from its own work
     const { commands } = commandsOfRun(this.#context, run);
     const call = stepCall(this.chain, step, { commands, skills: this.#saved.skills });
-    const { agent, ...route } = this.#services.routes()[call.route];
+    const { agent, ...route } = this.#services.routes(run)[call.route];
     const paths = runPaths(this.runDir);
     const cwd = step.part ? join(paths.part(step.part), run.subfolder) : mergedFolder(this.runDir, run);
     const isApi = config.agents?.[agent]?.provider === "gemini";
@@ -565,6 +589,6 @@ export async function describeRun(runDir) {
     ...(state === "ready" && proposals.length ? { simplifications: findingsText(proposals) } : {}),
     ...(state === "ready" ? { folder: mergedFolder(runDir, run), files: someOf(await changedFiles(runDir), 40) } : {}),
     helper_calls: `${chain.calls} of ${chain.callLimit}`,
-    next: NEXT[questions.length ? "asking" : state] ?? "parts_run continues it.",
+    next: `${NEXT[questions.length ? "asking" : state] ?? "parts_run continues it."} After the chat closes, the user can continue in a terminal: agent-hub parts run ${run.id}.`,
   };
 }

@@ -103,6 +103,27 @@ function addPythonResolutionCandidates(candidates, base) {
   candidates.push(`${base}/__init__.pyi`);
 }
 
+const SHELL_EXTENSIONS = new Set([".sh", ".bash", ".zsh"]);
+const POWERSHELL_EXTENSIONS = new Set([".ps1", ".psm1"]);
+
+function isShellScript(filePath) {
+  return SHELL_EXTENSIONS.has(extnameGraph(filePath).toLowerCase());
+}
+
+function isPowerShellScript(filePath) {
+  return POWERSHELL_EXTENSIONS.has(extnameGraph(filePath).toLowerCase());
+}
+
+function addScriptResolutionCandidates(candidates, importerDirectory, raw, isPowerShell) {
+  // Most scripts start the path with their own folder: "$PSScriptRoot/lib.ps1", "$(dirname "$0")/lib.sh".
+  const literal = raw.replace(/^\$(?:[\w:]+|\{[^}]*\}|\(.*\))\//, "");
+  for (const base of [joinGraphPath(importerDirectory, literal), normalizeGraphPath(literal)]) {
+    if (!base) continue;
+    candidates.push(base);
+    if (isPowerShell) candidates.push(base.replace(/(?:\.psd1)?$/i, ".psm1"), `${base}/${base.split("/").at(-1)}.psm1`);
+  }
+}
+
 export function resolveLocalImport(importerPath, specifier, fileSet) {
   const raw = String(specifier ?? "").replace(/\\/g, "/").trim();
   if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) return null;
@@ -124,6 +145,8 @@ export function resolveLocalImport(importerPath, specifier, fileSet) {
       addPythonResolutionCandidates(candidates, normalizeGraphPath(relativeBase));
       addPythonResolutionCandidates(candidates, joinGraphPath(importerDirectory, relativeBase));
     }
+  } else if (isShellScript(importerPath) || isPowerShellScript(importerPath)) {
+    addScriptResolutionCandidates(candidates, importerDirectory, raw, isPowerShellScript(importerPath));
   } else {
     const isRelative = raw.startsWith(".");
     const base = isRelative
@@ -253,6 +276,18 @@ function relationTargetMatchesQuery(target, query) {
   return targetKeyFor(target) === targetKeyFor(query);
 }
 
+/** The scripts whose functions a shell script can call: its own, and all that are loaded together with it by `source`. */
+function shellReach(graph, filePath) {
+  const loaders = new Set([filePath]);
+  for (const path of loaders) {
+    for (const entry of graph.reverseImports.get(path) ?? []) loaders.add(entry.importerPath);
+  }
+  for (const path of loaders) {
+    for (const loaded of graph.importedPathsByFile.get(path) ?? []) loaders.add(loaded);
+  }
+  return loaders;
+}
+
 export function buildGraph(files) {
   const fileMap = new Map();
   for (const rawFile of files) {
@@ -292,6 +327,7 @@ export function buildGraph(files) {
     importsByFile: new Map(),
     reverseImports: new Map(),
     importedPathsByFile: new Map(),
+    shellReachByFile: new Map(),
     resolutionCache: new Map(),
     callerCache: new Map(),
     nestedCache: new Map(),
@@ -325,7 +361,8 @@ export function buildGraph(files) {
     for (const relation of file.relations) {
       if (relation.kind !== "import") continue;
       const resolved = resolveLocalImport(filePath, relation.target, graph.filesSet);
-      const localSpecifier = relation.target.startsWith(".") || relation.target.startsWith("/");
+      const isScript = isShellScript(filePath) || isPowerShellScript(filePath);
+      const localSpecifier = /^[./]/.test(relation.target) || (isScript && relation.target.startsWith("$"));
       const entry = { importerPath: filePath, relation, target: relation.target, resolved, localSpecifier };
       imports.push(entry);
       if (resolved) {
@@ -335,9 +372,14 @@ export function buildGraph(files) {
     }
     graph.importsByFile.set(filePath, imports);
     graph.importedPathsByFile.set(filePath, importedPaths);
+  }
 
-    for (const record of file.relations) {
+  for (const filePath of filePaths) {
+    const reach = isShellScript(filePath) ? shellReach(graph, filePath) : null;
+    if (reach) graph.shellReachByFile.set(filePath, reach);
+    for (const record of fileMap.get(filePath).relations) {
       if (record.kind === "import") continue;
+      if (reach && !graph.symbolsByName.get(record.target)?.some((symbol) => reach.has(symbol.filePath))) continue; // a program
       if (record.kind === "call") {
         graph.callRecords.push(record);
         pushMapValue(graph.callsByTargetKey, targetKeyFor(record.target), record);
@@ -443,6 +485,8 @@ function getCalleeCandidates(graph, target, fromFilePath) {
   } else {
     candidates = graph.symbolsByName.get(target) ?? [];
   }
+  const reach = graph.shellReachByFile.get(fromFilePath);
+  candidates = candidates.filter(symbol => reach ? reach.has(symbol.filePath) : !isShellScript(symbol.filePath));
   const local = candidates.filter(symbol => symbol.filePath === fromFilePath);
   const remote = candidates.filter(symbol => symbol.filePath !== fromFilePath);
   const plainRemote = remote.filter(symbol => !isFileLocalNested(graph, symbol));

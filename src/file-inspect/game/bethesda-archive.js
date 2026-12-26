@@ -1,6 +1,6 @@
 // Bethesda archives: BSA (Oblivion/Skyrim) and BA2 (Fallout 4) containers.
 import { bufferReader, FormatError } from "../reader.js";
-import { MAX_ENTRY_BYTES, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
+import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
 import {
   MAX_ENTRIES, MAX_STRING_BYTES, boundedCount, chunkedReader, joinPath, tableReader,
 } from "./common.js";
@@ -134,7 +134,7 @@ function openBsaEntry(reader, entryName) {
 }
 
 function describeBsa(entry) {
-  return `${entry.path}  ${formatSize(entry.size)}${entry.compressed ? "  (compressed)" : ""}`;
+  return `${cleanName(entry.path)}  ${formatSize(entry.size)}${entry.compressed ? "  (compressed)" : ""}`;
 }
 
 export const bsaParser = {
@@ -217,7 +217,7 @@ function parseBa2(reader, notes) {
 }
 
 function describeBa2(entry) {
-  return `${entry.name}  ${formatSize(entry.unpackedSize)}${entry.compressed ? "  (compressed)" : ""}`;
+  return `${cleanName(entry.name)}  ${formatSize(entry.unpackedSize)}${entry.compressed ? "  (compressed)" : ""}`;
 }
 
 function openBa2Entry(reader, entryName) {

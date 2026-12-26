@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isBlockedSegment, isPrivateDirName, isSecretFileName, isWithinRoot, normalizeForCompare } from "../gemini-files.js";
 import { FormatError, fileReader } from "./reader.js";
-import { formatSize } from "./format.js";
+import { cleanText, formatSize } from "./format.js";
 import { gameParsers } from "./game/index.js";
 import { binaryParser, documentParsers } from "./documents/index.js";
 
@@ -33,7 +33,7 @@ function isPrivatePath(name) {
 
 /** One printable line. File content decides what stands here, so control and direction characters are taken out. */
 function clean(value, max = MAX_ROW_CHARS) {
-  const text = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, " ").trimEnd();
+  const text = cleanText(value ?? "").trimEnd();
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 

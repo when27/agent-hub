@@ -40,7 +40,7 @@ function resources(db) {
 }
 
 const SCHEMA_VERSION = "1";
-export const SYMBOL_VERSION = "9";
+export const SYMBOL_VERSION = "10";
 export const EMBEDDINGS_ENV = "AGENT_HUB_LOCAL_EMBEDDINGS";
 
 export const LARGE_PROJECT_FILE_THRESHOLD = 10000;
@@ -308,8 +308,8 @@ function ignoreFilter(rootReal, inherited = []) {
 }
 
 // A persisted row may predate a nested ignore rule, so only result candidates are checked again.
-function resultFilter(rootReal) {
-  const unignored = ignoreFilter(rootReal);
+function resultFilter(rootReal, inherited) {
+  const unignored = ignoreFilter(rootReal, inherited);
   return relPath => Boolean(verifySafeFile(rootReal, relPath)) && unignored(relPath);
 }
 
@@ -339,34 +339,38 @@ function verifySafeFile(rootReal, relPath) {
   return { fullPath, stat };
 }
 
-// Rebase parent patterns on the selected folder. Never give a helper access
-// above its assigned root or copy parent .gitignore contents into SQLite.
+/** The rules of folders above a project, for paths inside the project. */
+function inheritedRules(parentIgnores) {
+  return parentIgnores.map(({ prefix, content }) => {
+    const checker = createIgnoreChecker(content, "");
+    return { base: "", checker: { test: file => checker.test(prefix + file) } };
+  });
+}
+
+// Rebase parent patterns on the selected folder. A helper may not read above its assigned root,
+// so the index keeps these patterns for it, without the comments of those files.
 function parentScope(trustedRoot, rootReal) {
-  const rules = [];
   const parentIgnores = [];
   const ancestors = [];
-  const hash = createHash("sha256");
   const relative = path.relative(trustedRoot, rootReal);
-  if (!relative) return { rules, digest: "", parentIgnores };
+  if (!relative) return { rules: [], digest: "", parentIgnores };
   if (!isWithinRoot(trustedRoot, rootReal)) throw new Error("Project outside startup folder.");
   const parts = relative.split(path.sep);
   let dir = trustedRoot;
   for (let i = 0; i < parts.length; i++) {
     const text = readGitignore(dir, parts.slice(0, i).join("/"));
-    if (text) {
-      const prefix = parts.slice(i).join("/") + "/";
-      const checker = createIgnoreChecker(text, "");
-      ancestors.push({ base: parts.slice(0, i).join("/"), checker });
-      hash.update(JSON.stringify([prefix, text]));
-      rules.push({ base: "", checker: { test: file => checker.test(prefix + file) } });
-      parentIgnores.push({ prefix, content: text });
+    const content = (text ?? "").split(/\r?\n/).filter(line => line.trim() && !line.startsWith("#")).join("\n");
+    if (content) {
+      ancestors.push({ base: parts.slice(0, i).join("/"), checker: createIgnoreChecker(content, "") });
+      parentIgnores.push({ prefix: parts.slice(i).join("/") + "/", content });
     }
     dir = path.join(dir, parts[i]);
     if (isIgnored(parts.slice(0, i + 1).join("/"), true, ancestors)) {
       throw new Error("Project is ignored by a parent .gitignore.");
     }
   }
-  return { rules, digest: rules.length ? hash.digest("hex") : "", parentIgnores };
+  const digest = parentIgnores.length ? createHash("sha256").update(JSON.stringify(parentIgnores)).digest("hex") : "";
+  return { rules: inheritedRules(parentIgnores), digest, parentIgnores };
 }
 
 /** Whether a scanned file still has the size, times and identity stored in its files row. */
@@ -386,7 +390,6 @@ function scanSafeProjectFiles(rootReal, {
   excludeBase,
   inherited = [],
   parentIgnores,
-  admitted,
   known,
 } = {}) {
   const maxFiles = limits?.MAX_FILES ?? PROJECT_INDEX_LIMITS.MAX_FILES;
@@ -410,7 +413,6 @@ function scanSafeProjectFiles(rootReal, {
         maxPathChars: nativeLimit(maxPathChars),
         excludeBase: excludeBase || undefined,
         parentIgnores: parentIgnores?.length ? parentIgnores : undefined,
-        admitted: admitted ? [...admitted] : undefined,
       });
     } catch {
       // A failing addon gives no answer. The JavaScript walker below decides, refusals included.
@@ -571,7 +573,6 @@ function scanSafeProjectFiles(rootReal, {
         visit(entryFull, relPath, depth + 1, rules);
       } else if (lst.isFile()) {
         if (!isLocalSearchFileName(name)) continue;
-        if (admitted && !admitted.has(relPath)) continue;
         if (isIgnored(relPath, false, rules)) continue;
         const file = {
           relPath,
@@ -1835,7 +1836,7 @@ class InMemorySymbolIndex {
     if (!stale) return;
     const known = { get: relPath => cachedFileRow(this.fileCache.get(relPath)) };
     const scan = scanSafeProjectFiles(this.root, {
-      limits: this.limits, excludeBase: this.excludeBase, admitted: this.admitted, known,
+      limits: this.limits, excludeBase: this.excludeBase, ...this.parentRules, known,
     });
     const nextCache = new Map();
     const entries = [];
@@ -1911,7 +1912,7 @@ class InMemorySymbolIndex {
     }
     return buildSymbolResult(validated, ranked, this.root, validated.limit, this.limits, {
       indexed: this.entries.length,
-      indexTruncated: this.truncated || Boolean(this.admittedTruncated),
+      indexTruncated: this.truncated,
       partial: this.partial,
       unreadable: this.unreadable,
     });
@@ -2017,7 +2018,7 @@ class IndexContextBase {
    * Say which files differ from the index a query just used. Uses the same safe scan as a refresh,
    * so ignored and private paths are never named. Files the query read fresh from disk are not missing from it.
    */
-  driftNote(ctx, { inherited, parentIgnores, admitted, freshPaths, scanFiles = scanSafeProjectFiles } = {}) {
+  driftNote(ctx, { inherited, parentIgnores, freshPaths, scanFiles = scanSafeProjectFiles } = {}) {
     try {
       validateOpenMeta(ctx.db, ctx.rootReal, ctx.rootHash); // rows of another folder's index mean nothing here
       const selectFiles = "SELECT rel_path, size, mtime_ns, ctime_ns, dev, ino FROM files";
@@ -2027,7 +2028,7 @@ class IndexContextBase {
         : ctx.db.prepare(`${selectFiles} LIMIT ?`).all(maxDbFiles);
       const indexed = new Map(rows.map(row => [row.rel_path, row]));
       const scan = scanFiles(ctx.rootReal, {
-        limits: this.limits, excludeBase: this.stateIndexBase, inherited, parentIgnores, admitted, known: indexed,
+        limits: this.limits, excludeBase: this.stateIndexBase, inherited, parentIgnores, known: indexed,
       });
       const drift = { changed: [], added: [], deletedCount: 0 };
       for (const file of scan.files) {
@@ -2854,6 +2855,7 @@ class ProjectIndexManager extends IndexContextBase {
       if (embeddingsRequested) setMeta.run("chunk_version", chunkVersion);
       if (db.prepare("SELECT 1 FROM files WHERE truncated = 1 LIMIT 1").get()) truncated = true;
       setMeta.run("parent_scope", scope.digest);
+      setMeta.run("parent_rules", JSON.stringify(scope.parentIgnores));
       setMeta.run("root_dev", rootInfoNow.dev);
       setMeta.run("root_ino", rootInfoNow.ino);
       setMeta.run("root_mtime_ns", rootInfoNow.mtimeNs);
@@ -3834,13 +3836,21 @@ class HelperIndex extends IndexContextBase {
     return this.fallbackFileIndexInstance;
   }
 
+  validMeta(db) {
+    const meta = validateOpenMeta(db, this.root, this.rootHash);
+    if (metaValue(meta, "parent_scope") && !metaValue(meta, "parent_rules")) {
+      throw new Error("The project index comes from an older version. Ask a full hub connection to refresh it.");
+    }
+    return meta;
+  }
+
   async readOnlyContext() {
     if (this.closed) return { error: "helper index is closed." };
     if (this.readOnlyDb) {
       const db = this.readOnlyDb;
       const version = db.prepare("PRAGMA data_version").get().data_version;
       if (version !== this.dataVersion) {
-        this.readOnlyMeta = validateOpenMeta(db, this.root, this.rootHash);
+        this.readOnlyMeta = this.validMeta(db);
         this.vectors = null;
         this.dataVersion = version;
       }
@@ -3857,7 +3867,7 @@ class HelperIndex extends IndexContextBase {
         return this.readOnlyContext();
       }
       this.dataVersion = db.prepare("PRAGMA data_version").get().data_version;
-      const meta = validateOpenMeta(db, this.root, this.rootHash);
+      const meta = this.validMeta(db);
       this.readOnlyDb = db;
       this.readOnlyMeta = meta;
       return { ctx: { db, meta, rootReal: this.root, rootHash: this.rootHash, vectors: this.vectors } };
@@ -3867,20 +3877,10 @@ class HelperIndex extends IndexContextBase {
     }
   }
 
-  // A worker may not inspect parent folders. If the writer applied ancestor
-  // rules, restrict it to the last approved path set until the writer refreshes.
-  admittedPaths(ctx) {
-    if (!ctx || !metaValue(ctx.meta, "parent_scope")) return undefined;
-    const maxDbFiles = finiteLimit(this.limits.MAX_DB_FILES);
-    let rows = maxDbFiles === null
-      ? ctx.db.prepare("SELECT rel_path FROM files").all()
-      : ctx.db.prepare("SELECT rel_path FROM files LIMIT ?").all(maxDbFiles + 1);
-    const dbTruncated = maxDbFiles !== null && rows.length > maxDbFiles;
-    if (dbTruncated) rows = rows.slice(0, maxDbFiles);
-    const truncated = dbTruncated || pathsTruncated(ctx.meta);
-    const set = new Set(rows.map(row => row.rel_path).filter(isSafeRelativeFilePath));
-    set.truncated = truncated;
-    return set;
+  /** The ignore rules of folders above the root, as the writer saved them: a worker may not read those folders. */
+  parentRules(ctx) {
+    const parentIgnores = JSON.parse((ctx && metaValue(ctx.meta, "parent_rules")) || "[]");
+    return { parentIgnores, inherited: inheritedRules(parentIgnores) };
   }
 
   async findFiles(args) {
@@ -3892,13 +3892,13 @@ class HelperIndex extends IndexContextBase {
       if (error) return { error };
       const index = this.fallbackFileIndex();
       index.ensureFresh(validated.refresh);
-      const admitted = this.admittedPaths(ctx);
-      const paths = index.paths().filter(p => !admitted || admitted.has(p));
+      const { inherited } = this.parentRules(ctx);
+      const paths = inherited.length ? index.paths().filter(ignoreFilter(this.root, inherited)) : index.paths();
       const matched = matchFilePaths(paths, validated.query, INDEX_LIMITS.MAX_RESULT_LIMIT);
-      const matches = matched.matches.filter(resultFilter(this.root)).slice(0, validated.limit);
+      const matches = matched.matches.filter(resultFilter(this.root, inherited)).slice(0, validated.limit);
       return { ...matched, query: validated.query, matches, truncated: matches.length < matched.total,
         indexed: paths.length, unreadable: index.unreadable,
-        indexTruncated: index.stats().truncated || Boolean(admitted?.truncated) };
+        indexTruncated: index.stats().truncated };
     } catch (err) {
       return { error: err?.message || "find_files failed." };
     }
@@ -3938,8 +3938,7 @@ class HelperIndex extends IndexContextBase {
       if (error) return { error };
       const index = this.memorySymbolIndex();
       if (ctx && index.version !== this.dataVersion) {
-        index.admitted = this.admittedPaths(ctx);
-        index.admittedTruncated = Boolean(index.admitted?.truncated);
+        index.parentRules = this.parentRules(ctx);
         this.seedSymbols(index, ctx);
         index.version = this.dataVersion;
         index.builtAt = null;
@@ -3954,21 +3953,18 @@ class HelperIndex extends IndexContextBase {
     }
   }
 
-  /** A helper cannot read ignore rules above its root, so when there are any it may only name indexed files. */
   liveNameFilter(ctx) {
-    const admitted = this.admittedPaths(ctx);
-    const isAllowed = nameFilter(ctx.rootReal);
-    return admitted ? name => admitted.has(name) && isAllowed(name) : isAllowed;
+    return nameFilter(ctx.rootReal, this.parentRules(ctx).inherited);
   }
 
   helperDriftNote(ctx, folderState, freshPaths) {
-    // The admitted paths come from the index, so another version of it needs its own scan.
+    // The rules of parent folders come from the index, so another version of it needs its own scan.
     const key = `${folderState}:${this.dataVersion}`;
     const scanFiles = (root, options) => {
       if (this.driftScan?.key !== key) this.driftScan = { key, scan: scanSafeProjectFiles(root, options) };
       return this.driftScan.scan;
     };
-    return this.driftNote(ctx, { admitted: this.admittedPaths(ctx), freshPaths, scanFiles });
+    return this.driftNote(ctx, { ...this.parentRules(ctx), freshPaths, scanFiles });
   }
 
   async semanticSearch(args) {

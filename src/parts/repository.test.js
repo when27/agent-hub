@@ -125,9 +125,19 @@ test("ignore rules from outside the project hold in it and in its copies", async
 async function checkOutsideRules(t) {
   const { project, start, copyTo, save } = await newRun(t, { "a.txt": "1\n" }, {
     uncommitted: { "private.log": "x\n", "keep.me": "x\n" },
-    before: (folder) => fs.writeFileSync(path.join(folder, ".git", "info", "exclude"), "!keep.me\nlocal/\n"),
+    before: (folder) => {
+      fs.writeFileSync(path.join(folder, ".git", "info", "exclude"), "!keep.me\nlocal/\n");
+      const inner = path.join(folder, "inner");
+      write(inner, { "x.txt": "1\n", "private.log": "x\n", "keep.me": "x\n", "local/y.txt": "1\n" });
+      git(inner, "init", "-q", "-b", "main");
+      fs.mkdirSync(path.join(inner, ".git", "info"), { recursive: true });
+      fs.writeFileSync(path.join(inner, ".git", "info", "exclude"), "!private.log\n");
+      git(inner, "add", "x.txt");
+      git(inner, "commit", "-q", "-m", "inner");
+    },
   });
-  assert.deepEqual([...start.files.keys()], ["a.txt", "keep.me"]);
+  // An inner repository has the user's rules as well, and its own exclude file instead of the project's.
+  assert.deepEqual([...start.files.keys()].sort(), ["a.txt", "inner/local/y.txt", "inner/private.log", "inner/x.txt", "keep.me"]);
   assert.ok(fs.existsSync(path.join(project, "private.log")));
   const copy = await copyTo("copy");
   write(copy, { "other.log": "x\n", "local/x.txt": "x\n", "b.me": "x\n", "b.txt": "x\n" });
@@ -239,7 +249,7 @@ test("git merges what it can and names every conflict, also those without a mark
   assert.equal(git(repo, "rev-parse", "refs/kept/m1").trim(), merged.commit);
 });
 
-test("what this version cannot copy is refused, with the name in the message", async (t) => {
+test("what this version cannot read is refused, with the name in the message", async (t) => {
   const check = async (files, change, code, pattern) => {
     const { project, repo } = newProject(t, files);
     change(project);
@@ -249,14 +259,6 @@ test("what this version cannot copy is refused, with the name in the message", a
       await saveProject(repo, { ...described, ref: "refs/heads/start", message: "s" });
     }, refusal(code, pattern));
   };
-  const nested = (project) => { fs.mkdirSync(path.join(project, "inner")); git(path.join(project, "inner"), "init", "-q"); };
-  await check({ "a": "1" }, (project) => { nested(project); write(project, { "inner/x": "1" }); git(path.join(project, "inner"), "add", "."); git(path.join(project, "inner"), "commit", "-qm", "x"); }, "nested", /inner\//);
-  await check({ "a": "1" }, (project) => {
-    nested(project); write(project, { "inner/x": "1" });
-    git(path.join(project, "inner"), "add", "."); git(path.join(project, "inner"), "commit", "-qm", "x"); git(project, "add", "inner");
-  }, "submodule", /inner/);
-  await check({ "a": "1", "b/c": "1" }, (project) => git(project, "update-index", "--skip-worktree", "b/c"), "sparse", /b\/c/);
-  await check({ "a": "1", "b/c": "1" }, (project) => git(project, "config", "core.sparseCheckout", "true"), "sparse", /sparse/);
   await check({ "a": "1" }, (project) => {
     const hash = git(project, "rev-parse", "HEAD:a").trim();
     execFileSync("git", ["update-index", "--index-info"], { cwd: project, input: `100644 ${hash} 1\tx y\n100644 ${hash} 2\tx y\n` });
@@ -270,6 +272,156 @@ test("what this version cannot copy is refused, with the name in the message", a
   git(empty, "init", "-q");
   await assert.rejects(describeProject(empty), refusal("no_commit"));
   await assert.rejects(describeProject(ownTemp), /git repository/i);
+});
+
+test("inner repositories take part as ordinary files, without their .git, and a missing submodule is named", async (t) => {
+  const base = fs.mkdtempSync(path.join(ownTemp, "case-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const project = path.join(base, "my project");
+  fs.mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  write(project, { "a.txt": "1\n", ".gitmodules": "[submodule \"sub\"]\n\tpath = sub\n" });
+  const sub = path.join(project, "sub");
+  fs.mkdirSync(sub);
+  git(sub, "init", "-q", "-b", "main");
+  write(sub, { ".gitignore": "ignored.log\n", "tracked.txt": "sub tracked\n" });
+  git(sub, "add", "-A");
+  git(sub, "commit", "-q", "-m", "sub first");
+  const subCommit = git(sub, "rev-parse", "HEAD").trim();
+  const deep = path.join(sub, "deep");
+  fs.mkdirSync(deep);
+  git(deep, "init", "-q", "-b", "main");
+  write(deep, { ".gitignore": "ignored.log\n", "deep.txt": "deep\n" });
+  git(deep, "add", "-A");
+  git(deep, "commit", "-q", "-m", "deep first");
+  write(sub, { "new.txt": "sub new\n", "deep/untracked.txt": "deep new\n", "deep/ignored.log": "no\n", "ignored.log": "no\n" });
+  fs.mkdirSync(path.join(project, "sub2"));
+  git(path.join(project, "sub2"), "init", "-q", "-b", "main");
+  write(path.join(project, "sub2"), { ".gitignore": "*.log\n", "x.txt": "x\n", "drop.log": "no\n" });
+  git(path.join(project, "sub2"), "add", "-A");
+  git(path.join(project, "sub2"), "commit", "-q", "-m", "sub2 first");
+  git(project, "update-index", "--add", "--cacheinfo", `160000,${subCommit},sub`);
+  git(project, "update-index", "--add", "--cacheinfo", `160000,${subCommit},empty`);
+  git(project, "add", "a.txt", ".gitmodules");
+  git(project, "commit", "-q", "-m", "first with inner repositories");
+  const beforeGit = fingerprint(path.join(project, ".git"));
+  const gitlink = git(project, "ls-files", "--stage", "sub");
+  const described = await describeProject(project);
+  const repo = path.join(base, "repo.git");
+  createRepository(repo, described);
+  const saved = await saveProject(repo, { ...described, ref: "refs/heads/start", message: "start" });
+  const names = [...saved.files.keys()].sort();
+  for (const name of ["sub/tracked.txt", "sub/new.txt", "sub/deep/deep.txt", "sub/deep/untracked.txt", "sub2/x.txt", ".gitmodules"]) {
+    assert.ok(names.includes(name), `${name} should be copied: ${names.join(", ")}`);
+  }
+  for (const name of names) {
+    assert.equal(name.includes("/.git/") || name.endsWith("/.git") || name.endsWith(".log"), false, name);
+  }
+  assert.equal(saved.files.get("sub/tracked.txt").mode, "100644");
+  assert.deepEqual(saved.leftOut.missing, ["empty"]);
+  assert.ok(saved.leftOut.inner >= 3, String(saved.leftOut.inner));
+  assert.deepEqual(Object.keys(saved.innerHeads).sort(), ["sub", "sub/deep", "sub2"]);
+  const copy = path.join(base, "copy");
+  fs.mkdirSync(copy);
+  await writeCopy(repo, { folder: copy, to: saved.files });
+  await giveRepository(repo, { folder: copy, commit: saved.commit });
+  assert.equal(fs.existsSync(path.join(copy, "sub", ".git")), false);
+  assert.equal(fs.existsSync(path.join(copy, "sub", "deep", ".git")), false);
+  assert.equal(git(copy, "status", "--short"), "");
+  assert.equal(fingerprint(path.join(project, ".git")), beforeGit, "the user's .git is untouched");
+  assert.equal(git(project, "ls-files", "--stage", "sub"), gitlink, "the gitlink stays as it was");
+});
+
+test("too many or too deeply nested repositories are refused", async (t) => {
+  const base = fs.mkdtempSync(path.join(ownTemp, "case-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const project = path.join(base, "project");
+  fs.mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  write(project, { "a.txt": "1\n" });
+  const one = path.join(project, "one");
+  fs.mkdirSync(one);
+  git(one, "init", "-q", "-b", "main");
+  write(one, { "x.txt": "1\n" });
+  git(one, "add", "x.txt");
+  git(one, "commit", "-q", "-m", "one");
+  const two = path.join(one, "two");
+  fs.mkdirSync(two);
+  git(two, "init", "-q", "-b", "main");
+  write(two, { "y.txt": "1\n" });
+  git(two, "add", "y.txt");
+  git(two, "commit", "-q", "-m", "two");
+  git(project, "add", "a.txt");
+  git(project, "commit", "-q", "-m", "first");
+  const described = await describeProject(project);
+  const repo = path.join(base, "repo.git");
+  createRepository(repo, described);
+  const depth = PART_LIMITS.innerDepth, count = PART_LIMITS.innerCount;
+  try {
+    PART_LIMITS.innerDepth = 1;
+    await assert.rejects(saveProject(repo, { ...described, ref: "refs/heads/start", message: "s" }), refusal("too_large", /nested/));
+    PART_LIMITS.innerDepth = depth;
+    PART_LIMITS.innerCount = 1;
+    await assert.rejects(saveProject(repo, { ...described, ref: "refs/heads/start", message: "s" }), refusal("too_large", /more than 1/));
+  } finally {
+    PART_LIMITS.innerDepth = depth;
+    PART_LIMITS.innerCount = count;
+  }
+});
+
+test("a worker's .gitmodules change and .git or link tricks inside an inner folder are refused", async (t) => {
+  const { base, repo, start, copyTo, save } = await newRun(t, { "a.txt": "1\n", ".gitmodules": "[submodule \"inner\"]\n\tpath = inner\n" });
+  const copy = await copyTo("copy");
+  write(copy, { ".gitmodules": "[submodule \"changed\"]\n\tpath = inner\n" });
+  await assert.rejects(save(copy, "one"), refusal("gitmodules", /\.gitmodules/));
+  const kept = await save(copy, "one", { isTolerant: true });
+  assert.equal(kept.files.get(".gitmodules").hash, start.files.get(".gitmodules").hash);
+  assert.ok(kept.leftOut.unsupported.includes(".gitmodules"));
+  write(copy, { ".gitmodules": "[submodule \"inner\"]\n\tpath = inner\n" });
+  write(copy, { "inner/.git/hooks/pre-commit": "#!/bin/sh\n", "other/.GIT": "gitdir: elsewhere\n" });
+  const refused = await save(copy, "two").then(() => undefined, (error) => error);
+  if (refused) assert.ok(["name", "nested", "git"].includes(refused.code) || /\.git/i.test(refused.message), refused.message);
+  const tolerated = await save(copy, "two", { isTolerant: true });
+  for (const name of tolerated.files.keys()) assert.equal(/(^|\/)\.git(\/|$)/i.test(name), false, name);
+  const outside = path.join(base, "outside");
+  write(outside, { "file.txt": "outside\n" });
+  const linkCopy = await copyTo("link-copy");
+  fs.mkdirSync(path.join(linkCopy, "inner"), { recursive: true });
+  try {
+    fs.symlinkSync(outside, path.join(linkCopy, "inner", "link"), "junction");
+  } catch (error) {
+    if (error.code !== "EPERM") throw error;
+    return t.diagnostic("this system does not allow links, so the link inside an inner folder was not checked");
+  }
+  await assert.rejects(save(linkCopy, "three"), refusal("link", /inner/));
+  assert.equal(fs.readFileSync(path.join(outside, "file.txt"), "utf8"), "outside\n");
+});
+
+test("skip-worktree files are left out of the copies and named for the run", async (t) => {
+  const { project } = await newRun(t, { "a.txt": "1\n", "b/c.txt": "hidden\n", "d/e/f.txt": "hidden too\n" });
+  git(project, "update-index", "--skip-worktree", "b/c.txt", "d/e/f.txt");
+  fs.rmSync(path.join(project, "b"), { recursive: true, force: true });
+  fs.rmSync(path.join(project, "d"), { recursive: true, force: true });
+  git(project, "config", "core.sparseCheckout", "true");
+  const described = await describeProject(project);
+  assert.equal(described.root, fs.realpathSync.native(project));
+  const repo = path.join(path.dirname(project), "sparse-repo.git");
+  createRepository(repo, described);
+  const fresh = await saveProject(repo, { ...described, ref: "refs/heads/start", message: "start" });
+  assert.deepEqual([...fresh.files.keys()].sort(), ["a.txt"]);
+  assert.deepEqual(fresh.leftOut.sparse.sort(), ["b/c.txt", "d/e/f.txt"]);
+  assert.equal(git(project, "config", "--get", "core.sparseCheckout").trim(), "true");
+  assert.match(git(project, "ls-files", "-v", "b/c.txt"), /^S /);
+  const copy = path.join(path.dirname(project), "sparse-copy");
+  fs.mkdirSync(copy);
+  await writeCopy(repo, { folder: copy, to: fresh.files });
+  assert.equal(fs.existsSync(path.join(copy, "b/c.txt")), false);
+  write(copy, { "b/c.txt": "a worker made this\n" });
+  const part = await saveCopy(repo, {
+    folder: copy, base: fresh.commit, parents: [fresh.commit], hasFileModes: described.hasFileModes,
+    ref: "refs/heads/part/one", message: "one",
+  });
+  assert.ok(part.files.has("b/c.txt"), "a worker may create it; landing is what refuses it");
 });
 
 test("projects over a limit are refused, exactly from the limit on", async (t) => {

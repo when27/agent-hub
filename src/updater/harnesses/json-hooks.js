@@ -91,29 +91,32 @@ function hookExecutable({ nodeCommand, platform, shortPath }) {
 // Characters tested in cmd and Windows PowerShell with the WINDOWS_CALL line:
 // ^ is doubled by call, & can lose its PowerShell quotes, and these Unicode
 // double quotes end a PowerShell string. % ! $ ` " are already refused on Windows.
-const WINDOWS_FALLBACK_UNSAFE = /[&^\u201c\u201d\u201e]/;
+const CURLY_QUOTES = /[\u201c-\u201e]/;
+const WINDOWS_FALLBACK_UNSAFE = /[&^\u201c-\u201e]/;
 // Windows PowerShell drops the quotes of a path without a space, and cmd then ends the program's name at one of these.
 const CUTS_PROGRAM_NAME = /[;,=(]/;
 // A bare name is safe here: cmd and PowerShell both start the real one, also when the opened project has a cmd.bat.
 const WINDOWS_CALL = "cmd /d /c call";
 
-function warnWindowsFallback({ nodeCommand, script, warn }) {
-  const unsafe = new Set();
-  for (const value of [nodeCommand, script]) {
-    for (const ch of value) {
-      if (WINDOWS_FALLBACK_UNSAFE.test(ch)) unsafe.add(ch);
-    }
-  }
-  if (!nodeCommand.includes(" ")) for (const ch of nodeCommand) if (CUTS_PROGRAM_NAME.test(ch)) unsafe.add(ch);
-  if (unsafe.size === 0) return;
-  warn?.(
-    `Hook path contains characters that cmd /d /c call cannot pass safely (${[...unsafe].join(" ")}); ` +
-      "enable 8.3 names or use a path without them.",
-  );
+const POWERSHELL_CALL = /^\S+\/powershell\.exe -NoProfile -NonInteractive -EncodedCommand ([A-Za-z0-9+/=]+)$/i;
+// Every quote inside is doubled, also the curly ones that PowerShell takes for the same.
+const QUOTED = "'((?:[^'\\u2018-\\u201b]|(?:['\\u2018-\\u201b]){2})+)'";
+const ENCODED_SCRIPT = new RegExp(`^& ${QUOTED} ${QUOTED} ${HOOK_MARKER}; exit \\$LASTEXITCODE$`);
+
+function needsPowerShell(nodeCommand, script) {
+  return WINDOWS_FALLBACK_UNSAFE.test(nodeCommand + script) || (!nodeCommand.includes(" ") && CUTS_PROGRAM_NAME.test(nodeCommand));
+}
+
+/** The command as Base64, which no shell can misread. It takes half a second longer to start, so only other paths need it. */
+function powerShellCommand(nodeCommand, script) {
+  const quote = (value) => `'${value.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+  const text = `& ${quote(nodeCommand)} ${quote(script)} ${HOOK_MARKER}; exit $LASTEXITCODE`;
+  const windows = slashPath(process.env.SystemRoot || "C:\\Windows");
+  return `${windows}/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(text, "utf16le").toString("base64")}`;
 }
 
 export function buildHookHandler({
-  root, nodeCommand, client = "codex", platform = process.platform, shortPath, warn,
+  root, nodeCommand, client = "codex", platform = process.platform, shortPath,
 }) {
   validateHookInputs({ root, nodeCommand, platform });
   const script = slashPath(join(root, "bin", "skill-hook.js"));
@@ -122,7 +125,7 @@ export function buildHookHandler({
     platform,
     shortPath: shortPath ?? windowsShortPath,
   });
-  if (executable !== null) {
+  if (executable !== null && !CURLY_QUOTES.test(script)) {
     return {
       type: "command",
       command: `${executable} ${shellQuote(script, platform)} ${HOOK_MARKER}`,
@@ -132,12 +135,10 @@ export function buildHookHandler({
   if (client === "claude") {
     return { type: "command", command: nodeCommand, args: [script, HOOK_MARKER], timeout: 10 };
   }
-  warnWindowsFallback({ nodeCommand, script, warn });
-  return {
-    type: "command",
-    command: `${WINDOWS_CALL} ${shellQuote(nodeCommand, "win32")} ${shellQuote(script, "win32")} ${HOOK_MARKER}`,
-    timeout: 10,
-  };
+  const command = needsPowerShell(nodeCommand, script)
+    ? powerShellCommand(nodeCommand, script)
+    : `${WINDOWS_CALL} ${shellQuote(nodeCommand, "win32")} ${shellQuote(script, "win32")} ${HOOK_MARKER}`;
+  return { type: "command", command, timeout: 10 };
 }
 
 function tokenizeCommand(command) {
@@ -227,6 +228,11 @@ function managedScriptRoot(script, marker, { root, knownRoots = [] }) {
 }
 
 function parseManagedHookCommand(command, context) {
+  const encoded = POWERSHELL_CALL.exec(command)?.[1];
+  if (encoded) {
+    const script = ENCODED_SCRIPT.exec(Buffer.from(encoded, "base64").toString("utf16le"))?.[2];
+    return script ? managedScriptRoot(script.replace(/(['\u2018-\u201b])\1/g, "$1"), true, context) : null;
+  }
   let tokens = tokenizeCommand(command);
   if (!tokens) return null;
   if (tokens.slice(0, 4).join(" ").toLowerCase() === WINDOWS_CALL) {
@@ -405,17 +411,10 @@ function legacyHandler(handler) {
   return { ...handler, command: handler.command.slice(0, -HOOK_MARKER.length - 1) };
 }
 
-function clientHandler({ uninstall, id, report, ...input }) {
-  const warn = (message) => {
-    if (!uninstall) report?.(id, message, "warning");
-  };
-  return buildHookHandler({ ...input, client: id, warn });
-}
-
 export function createJsonHooksTransform({
   path, root, nodeCommand, knownRoots, uninstall, id, report, platform, shortPath,
 }) {
-  const sessionHandler = clientHandler({ root, nodeCommand, uninstall, id, report, platform, shortPath });
+  const sessionHandler = buildHookHandler({ root, nodeCommand, client: id, platform, shortPath });
   const stopHandler = sessionHandler; // only a hook the harness waits for can ask the agent to go on
   // Claude Code hands over the text of a background hook one prompt late, so it has to wait for this one. Codex adds the
   // text to the running turn, and every changed hook there has to be trusted again.
@@ -477,7 +476,7 @@ function normalizeAntigravity(config) {
 export function createAntigravityHooksTransform({
   path, root, nodeCommand, knownRoots, uninstall, id, report, platform, shortPath,
 }) {
-  const handler = clientHandler({ root, nodeCommand, uninstall, id, report, platform, shortPath });
+  const handler = buildHookHandler({ root, nodeCommand, client: id, platform, shortPath });
   const managedValue = antigravityValue(handler);
   const context = { root, knownRoots };
   return text => {

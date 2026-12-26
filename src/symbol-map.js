@@ -7,8 +7,14 @@ const C_LIKE_EXTENSIONS = new Set([
   ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".groovy", ".gradle", ".cs",
   ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".php", ".swift", ".dart", ".zig", ".v",
 ]);
-const HASH_EXTENSIONS = new Set([".py", ".pyi", ".rb", ".sh", ".bash", ".zsh"]);
-const POWERSHELL_EXTENSIONS = new Set([".ps1", ".psm1"]);
+const HASH_EXTENSIONS = new Set([".py", ".pyi", ".rb", ".sh", ".bash", ".zsh", ".ex", ".exs", ".r", ".pl", ".pm"]);
+const OTHER_COMMENT_STYLES = new Map([
+  ...[".ps1", ".psm1"].map((ext) => [ext, { line: ["#"], blocks: [["<#", "#>"]] }]),
+  [".nim", { line: ["#"], blocks: [["#[", "]#"]] }],
+  [".lua", { line: ["--"], blocks: [["--[[", "]]"]] }],
+  [".erl", { line: ["%"], blocks: [] }],
+  ...[".clj", ".cljs"].map((ext) => [ext, { line: [";"], blocks: [] }]),
+]);
 
 /** Split camelCase, acronyms, and snake_case into lowercase identifier words. */
 export function identifierWords(text) {
@@ -156,8 +162,7 @@ function commentStyleForPath(relPath) {
   const ext = dot > 0 ? base.slice(dot).toLowerCase() : "";
   if (C_LIKE_EXTENSIONS.has(ext)) return { line: ["//"], blocks: [["/*", "*/"]] };
   if (HASH_EXTENSIONS.has(ext)) return { line: ["#"], blocks: [] };
-  if (POWERSHELL_EXTENSIONS.has(ext)) return { line: ["#"], blocks: [["<#", "#>"]] };
-  return null;
+  return OTHER_COMMENT_STYLES.get(ext) ?? null;
 }
 
 function trimmedLine(lines, lineNo) {
@@ -186,14 +191,14 @@ function classifyCommentLine(lines, lineNo, style, block, insideBlock) {
       : { kind: "code", insideBlock: false };
   }
   if (!trimmed) return { kind: "blank", insideBlock: false };
-  if (style.line.some(marker => trimmed.startsWith(marker))) return { kind: "comment", insideBlock: false };
-  if (block && trimmed.startsWith(block[0])) {
+  if (block && trimmed.startsWith(block[0])) { // before the lines: in Lua both start with --
     const afterOpen = trimmed.slice(block[0].length);
     if (!afterOpen.includes(block[1])) return { kind: "comment", insideBlock: true };
     return afterOpen.trimEnd().endsWith(block[1])
       ? { kind: "comment", insideBlock: false }
       : { kind: "code", insideBlock: false };
   }
+  if (style.line.some(marker => trimmed.startsWith(marker))) return { kind: "comment", insideBlock: false };
   return { kind: "code", insideBlock: false };
 }
 

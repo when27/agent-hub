@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import net from "node:net";
-import { appStatus } from "./app.js";
+import { isAbsolute, join, parse } from "node:path";
+import { appLocationName, appStatus } from "./app.js";
 import { formatBytes, planCleanup } from "./cleanup.js";
 import { findLocalModelServers } from "./local-models.js";
 import { autoUpdateOn, describeAutoUpdate } from "./auto-update.js";
+import { autostartStatus } from "./autostart.js";
 import { DEFAULT_API_PORT } from "../openai-api/key.js";
+import { checkPath, isUtf8File, read, Transaction } from "./transaction.js";
 
 const TWO_GB = 2 * 1024 * 1024 * 1024;
 // What DeepSeek Harness calls the two programs. It wants a key for every provider, but they accept any.
@@ -62,6 +65,7 @@ function checkDisk(ctx) {
 
 async function checkConfig(ctx) {
   const { loadConfig, harnessHubError, helperToolsError, fallbackError } = await import("../config.js");
+  const { hideFromHelpersError } = await import("../private-variables.js");
   const { evaluateDelegationPolicy } = await import("../delegation/policy.js");
   let config;
   try {
@@ -87,7 +91,8 @@ async function checkConfig(ctx) {
       message: 'helperTools in agents.config.json is invalid. Use "all" or a list of lookup tool names, then restart your apps.',
     };
   }
-  const settingError = harnessHubError(config) ?? fallbackError(config, "readOnlyFallback") ?? fallbackError(config, "editFallback");
+  const settingError = harnessHubError(config) ?? hideFromHelpersError(config)
+    ?? fallbackError(config, "readOnlyFallback") ?? fallbackError(config, "editFallback");
   if (settingError) return { status: "warning", message: `${settingError} Fix it, then restart your apps.` };
   const policy = evaluateDelegationPolicy(config, { readOnly: false });
   if (policy?.reasonCode === "invalid_policy") {
@@ -112,14 +117,17 @@ function checkCleanup(ctx) {
 
 function checkApp(ctx) {
   const platform = ctx.platform ?? process.platform;
-  if (platform !== "win32") return null;
-  const status = appStatus({ home: ctx.home, root: ctx.root, platform });
+  const status = appStatus({ home: ctx.home, root: ctx.root, platform, env: ctx.env });
   if (!status?.supported) return null;
+  const place = appLocationName(platform);
   if (!status.installed) {
-    return { status: "info", message: "The Harness Hub app is not installed. Run agent-hub app install to add it to the Start menu." };
+    return { status: "info", message: `The Harness Hub app is not installed. Run agent-hub app install to add it to the ${place}.` };
+  }
+  if (!status.current && platform !== "win32") {
+    return { status: "warning", message: "Some files of the Harness Hub app are missing. Run agent-hub app install to put them back." };
   }
   if (!status.current) {
-    return { status: "warning", message: "The Start menu still opens the manager. Run agent-hub app install to replace it with Harness Hub." };
+    return { status: "warning", message: `The ${place} still opens the manager. Run agent-hub app install to replace it with Harness Hub.` };
   }
   return { status: "info", message: "The Harness Hub app is installed." };
 }
@@ -157,19 +165,10 @@ async function checkLocalModels(ctx) {
   });
 }
 
-/** For `doctor --provider`: the model server on this computer as a provider for a DeepSeek Harness profile. */
-export async function providerEntry(ctx) {
-  const id = String(ctx.provider).toLowerCase().replace("-", "");
-  if (!Object.hasOwn(LOCAL_PROVIDERS, id)) throw new Error("Use --provider ollama or --provider lmstudio.");
-  const { title, apiKeyEnv } = LOCAL_PROVIDERS[id];
-  const servers = await (ctx.findLocalModelServers ?? findLocalModelServers)({ env: ctx.env });
-  const server = servers.find((found) => found.title === title);
-  const again = `then run agent-hub doctor --provider ${id} again.`;
-  if (server?.state !== "running") return { status: "warning", message: `${title} does not answer on this computer. Start it, ${again}` };
-  if (!server.models.length) return { status: "warning", message: `${title} has no models. Download one with it, ${again}` };
-  return {
-    status: "info",
-    message: `# Paste this into profiles/headless/cordis.patch.yml in the folder of DeepSeek Harness (${ctx.env?.DSH_HOME || "~/.dsh"}),
+const DSH_PROFILES = Object.freeze(["desktop", "headless"]);
+
+function providerSnippet(ctx, id, title, apiKeyEnv, server) {
+  return `# Paste this into profiles/headless/cordis.patch.yml in the folder of DeepSeek Harness (${ctx.env?.DSH_HOME || "~/.dsh"}),
 # or into profiles/desktop/cordis.patch.yml for its app. Then set the variable ${apiKeyEnv} to any text:
 # ${title} does not check it, but DeepSeek Harness wants one.
 - id: llm-pi-ai
@@ -181,13 +180,234 @@ export async function providerEntry(ctx) {
         api: openai-completions
         baseURL: ${server.url}
         models:
-${[...new Set(server.models)].map((name) => `          - id: ${JSON.stringify(name)}`).join("\n")}`,
+${[...new Set(server.models)].map((name) => `          - id: ${JSON.stringify(name)}`).join("\n")}`;
+}
+
+const MAX_PROFILE_BYTES = 4 * 1024 * 1024;
+
+function providerEntryFor(id, apiKeyEnv, server) {
+  return {
+    apiKeyEnv,
+    api: "openai-completions",
+    baseURL: server.url,
+    models: [...new Set(server.models)].map((name) => ({ id: name })),
   };
+}
+
+async function addProviderResult(ctx, id, title, apiKeyEnv, server, profile, snippet) {
+  const ownFolder = ctx.env?.DSH_HOME?.trim() ? ctx.env.DSH_HOME : "";
+  // On Windows \folder is on whichever drive is the current one.
+  if (ownFolder && (!isAbsolute(ownFolder) || (process.platform === "win32" && parse(ownFolder).root.length < 3))) {
+    return {
+      status: "warning",
+      message: `Could not add the ${id} provider: DSH_HOME is "${ownFolder}", which means another folder in each place that DeepSeek Harness starts in. Set it to a full path.\n${snippet}`,
+    };
+  }
+  const dshHome = ownFolder || join(ctx.home, ".dsh");
+  const profileDir = join(dshHome, "profiles", profile);
+  const file = join(profileDir, "cordis.patch.yml");
+  let folderExists = false;
+  try {
+    folderExists = fs.statSync(profileDir).isDirectory();
+  } catch {
+    folderExists = false;
+  }
+  if (!folderExists) {
+    return {
+      status: "warning",
+      message: `DeepSeek Harness has not created the ${profile} profile yet (${profileDir}). Open DeepSeek Harness once, then run agent-hub doctor --provider ${id} --add again.\n${snippet}`,
+    };
+  }
+  const provider = providerEntryFor(id, apiKeyEnv, server);
+  let before;
+  try {
+    checkPath(file);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (stat && stat.isFile() && stat.size > MAX_PROFILE_BYTES) {
+      return {
+        status: "warning",
+        message: `Could not add the ${id} provider to ${file}: the file is larger than 4 MiB.\n${snippet}`,
+      };
+    }
+    before = read(file);
+    if (before !== null && !isUtf8File(file)) {
+      return {
+        status: "warning",
+        message: `Could not add the ${id} provider to ${file}: the file is not UTF-8 text.\n${snippet}`,
+      };
+    }
+  } catch (error) {
+    const reason = /Refusing linked/.test(error?.message ?? "")
+      ? "the file or a folder above it is a link or not a regular file"
+      : "the file could not be read";
+    return {
+      status: "warning",
+      message: `Could not add the ${id} provider to ${file}: ${reason}.\n${snippet}`,
+    };
+  }
+  // Loaded only here: it needs an npm package, and the manager also runs before those exist.
+  const { addDshProviderEntry } = await import("./harnesses/dsh-profiles.js");
+  let result;
+  try {
+    result = addDshProviderEntry(before ?? "", id, provider);
+  } catch {
+    result = { status: "refused", reason: "the file could not be read as YAML." };
+  }
+  if (result.status === "refused") {
+    const reason = result.reason.endsWith(".") ? result.reason : `${result.reason}.`;
+    return {
+      status: "warning",
+      message: `Could not add the ${id} provider to ${file}: ${reason}\n${snippet}`,
+    };
+  }
+  if (result.status === "already") {
+    return { status: "info", message: `The ${id} provider is already there in ${file}. Nothing was changed.` };
+  }
+  if (result.status === "differs") {
+    return {
+      status: "warning",
+      message: `The ${id} provider is already in ${file} with different settings. Nothing was changed. It differs, so change it by hand if you want these settings:\n${snippet}`,
+    };
+  }
+  let next = result.text;
+  if (before === null && next !== "" && !/(\r?\n)$/.test(next)) next += "\n";
+  if (Buffer.byteLength(next) > MAX_PROFILE_BYTES) {
+    return {
+      status: "warning",
+      message: `Could not add the ${id} provider to ${file}: the file would be larger than 4 MiB.\n${snippet}`,
+    };
+  }
+  if (ctx.preview) {
+    return {
+      status: "planned",
+      message: `Would add the ${id} provider to ${file}. Set the variable ${apiKeyEnv} to any text (${title} does not check it, but DeepSeek Harness wants one), then restart DeepSeek Harness and the apps that use the hub. To undo it after applying, run agent-hub rollback.\n${snippet}`,
+    };
+  }
+  fs.mkdirSync(ctx.dir, { recursive: true, mode: 0o700 });
+  const tx = new Transaction(ctx.dir);
+  if (fs.existsSync(tx.path)) throw new Error("Interrupted update. Run repair to recover first.");
+  try {
+    tx.write(file, before, next);
+    tx.commit();
+  } catch (error) {
+    try {
+      if (fs.existsSync(tx.path)) {
+        if (read(file) !== before) await tx.rollback();
+        fs.rmSync(tx.path, { force: true });
+      }
+    } catch {
+      // Leave the journal for repair if it cannot be rolled back cleanly.
+    }
+    throw error;
+  }
+  return {
+    status: "info",
+    message: `Added the ${id} provider to ${file}. Set the variable ${apiKeyEnv} to any text (${title} does not check it, but DeepSeek Harness wants one), then restart DeepSeek Harness and the apps that use the hub. To undo it, run agent-hub rollback.`,
+  };
+}
+
+/** For `doctor --provider`: the model server on this computer as a provider for a DeepSeek Harness profile. */
+export async function providerEntry(ctx) {
+  const id = String(ctx.provider).toLowerCase().replace("-", "");
+  if (!Object.hasOwn(LOCAL_PROVIDERS, id)) throw new Error("Use --provider ollama or --provider lmstudio.");
+  const profile = ctx.profile ?? "headless";
+  if (!DSH_PROFILES.includes(profile)) throw new Error("Use --profile headless or --profile desktop.");
+  const { title, apiKeyEnv } = LOCAL_PROVIDERS[id];
+  const servers = await (ctx.findLocalModelServers ?? findLocalModelServers)({ env: ctx.env });
+  const server = servers.find((found) => found.title === title);
+  const again = `then run agent-hub doctor --provider ${id} again.`;
+  if (server?.state !== "running") return { status: "warning", message: `${title} does not answer on this computer. Start it, ${again}` };
+  if (!server.models.length) return { status: "warning", message: `${title} has no models. Download one with it, ${again}` };
+  const snippet = providerSnippet(ctx, id, title, apiKeyEnv, server);
+  if (!ctx.add) return { status: "info", message: snippet };
+  return addProviderResult(ctx, id, title, apiKeyEnv, server, profile, snippet);
+}
+
+const ONEDRIVE_VARIABLES = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
+
+function isAbsolutePath(value, platform) {
+  if (typeof value !== "string" || value === "" || value.includes("\0")) return false;
+  if (platform === "win32") return /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}/.test(value);
+  return value.startsWith("/");
+}
+
+function normalizeFolderPath(value, platform) {
+  let normalized = value.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (normalized === "") normalized = "/";
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function folderInside(child, parent, platform) {
+  if (!isAbsolutePath(child, platform) || !isAbsolutePath(parent, platform)) return false;
+  const normalizedChild = normalizeFolderPath(child, platform);
+  const normalizedParent = normalizeFolderPath(parent, platform);
+  if (normalizedChild === normalizedParent) return true;
+  return normalizedChild.startsWith(normalizedParent === "/" ? "/" : normalizedParent + "/");
+}
+
+function folderNameService(name) {
+  const lower = name.toLowerCase();
+  if (lower === "onedrive" || lower.startsWith("onedrive - ")) return "OneDrive";
+  if (lower === "dropbox" || lower.startsWith("dropbox (") || lower.startsWith("dropbox - ")) return "Dropbox";
+  if (lower === "google drive" || /^googledrive-.+@/.test(lower)) return "Google Drive";
+  if (["iclouddrive", "icloud drive", "mobile documents", "cloudstorage"].includes(lower)) return "iCloud Drive";
+  if (lower === "nextcloud" || lower.startsWith("nextcloud - ")) return "Nextcloud";
+  return null;
+}
+
+function syncedServiceFor(path, env, platform) {
+  if (typeof path !== "string" || path === "" || path.includes("\0")) return null;
+  for (const name of ONEDRIVE_VARIABLES) {
+    const folder = env?.[name];
+    if (typeof folder === "string" && folder.trim() !== "" && folderInside(path, folder.trim(), platform)) {
+      return "OneDrive";
+    }
+  }
+  const segments = path.replaceAll("\\", "/").split("/").filter(Boolean);
+  for (const segment of segments.reverse()) {
+    const service = folderNameService(segment);
+    if (service) return service;
+  }
+  return null;
+}
+
+function checkSyncedFolder(ctx) {
+  const platform = ctx.platform ?? process.platform;
+  const env = ctx.env ?? process.env;
+  const found = new Map();
+  for (const [label, path] of [["hub folder", ctx.root], ["state folder", ctx.stateBase]]) {
+    const service = syncedServiceFor(path, env, platform);
+    if (!service) continue;
+    if (!found.has(service)) found.set(service, new Set());
+    found.get(service).add(label);
+  }
+  return [...found.entries()].map(([service, labels]) => {
+    const list = [...labels];
+    const where = list.length === 2
+      ? "The hub folder and the state folder are"
+      : list[0] === "hub folder" ? "The hub folder is" : "The state folder is";
+    const action = list.length === 2
+      ? "Move the clone out of it, and the state folder too."
+      : list[0] === "hub folder"
+        ? "Move the clone out of it."
+        : "Move the clone out of it or move the state folder elsewhere.";
+    return {
+      status: "warning",
+      message: `${where} inside a ${service} folder. ${service} uploads the Gemini key, project indexes and logs with the rest. ${action}`,
+    };
+  });
 }
 
 function checkAutoUpdate(ctx) {
   const text = autoUpdateOn(ctx.dir) && describeAutoUpdate(ctx.dir);
   return text ? { status: "info", message: `Automatic updates of the agent apps. ${text}` } : null;
+}
+
+function checkAutostart(ctx) {
+  const { supported, warnings } = autostartStatus({
+    platform: ctx.platform, home: ctx.home, root: ctx.root, env: ctx.env, runner: ctx.autostartRunner,
+  });
+  return supported ? warnings.map((message) => ({ status: "warning", message })) : null;
 }
 
 const CHECKS = [
@@ -205,6 +425,11 @@ const CHECKS = [
     id: "disk",
     run: checkDisk,
     warning: "The disk space check failed. Check free space on the drive with Agent Hub, or run agent-hub cleanup.",
+  },
+  {
+    id: "synced-folder",
+    run: checkSyncedFolder,
+    warning: "The synced folder check failed. Check that the hub and state folders are not in OneDrive, Dropbox, Google Drive, iCloud Drive or Nextcloud.",
   },
   {
     id: "config",
@@ -235,6 +460,11 @@ const CHECKS = [
     id: "autoupdate",
     run: checkAutoUpdate,
     warning: "The result of the last automatic update could not be read.",
+  },
+  {
+    id: "autostart",
+    run: checkAutostart,
+    warning: "The startup entry check failed. Run agent-hub serve autostart status.",
   },
 ];
 

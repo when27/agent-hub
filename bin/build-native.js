@@ -27,6 +27,7 @@ const LICENSE_NAME = /^(?:licen[cs]e|copying|notice|unlicense)/i;
 const LICENSE_DIRECTORIES = ["licenses", "fonts"];
 const BINARY_EXTENSIONS = new Set([".ttf", ".otf", ".woff", ".woff2", ".eot", ".ttc", ".otc", ".pfb"]);
 const SEPARATOR = "=".repeat(80);
+const MAX_BUILD_BYTES = 8 * 1024 ** 3; // everything built once takes about half of it
 
 function compareStrings(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -443,7 +444,39 @@ export function cargoBuildEnvironment(env = process.env) {
   };
 }
 
+function isLargerThan(folder, limit) {
+  let bytes = 0;
+  const folders = [folder];
+  while (folders.length) {
+    const current = folders.pop();
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) folders.push(path);
+      else if (entry.isFile()) bytes += fs.statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+      if (bytes > limit) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Cargo keeps every old build, which once came to 30 GB in six days. So the build folder of this checkout is emptied when it
+ * gets too large. A folder that somebody chose with CARGO_TARGET_DIR is left alone. Returns whether it was emptied.
+ */
+export function clearOldBuilds({ root = HUB_ROOT, env = process.env, limit = MAX_BUILD_BYTES, run = spawnSync } = {}) {
+  const target = join(root, "rust", "target");
+  if (env.CARGO_TARGET_DIR || !isLargerThan(target, limit)) return false;
+  console.log("Emptying rust/target, because old builds have filled it. The next build takes a few minutes longer.");
+  const { status } = run("cargo", ["clean", "--manifest-path", join(root, "rust", "Cargo.toml"), "--target-dir", target],
+    { cwd: root, stdio: "inherit", windowsHide: true });
+  if (status !== 0) console.warn("It could not be emptied completely. A program from it may still be running.");
+  return status === 0;
+}
+
 function runCargoBuild(root) {
+  clearOldBuilds({ root });
   const result = spawnSync(
     "cargo",
     ["build", "--release", "--locked", "--manifest-path", join(root, "rust", "Cargo.toml")],

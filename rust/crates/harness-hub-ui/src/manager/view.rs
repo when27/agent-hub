@@ -721,29 +721,40 @@ fn settings_page(ui: &mut egui::Ui, state: &mut ManagerState, palette: &Palette,
             }
         },
     );
-    if state.status.as_ref().is_some_and(|s| s.app_supported) {
-        let installed = state.status.as_ref().is_some_and(|s| s.app_installed);
-        card(
-            ui,
-            palette,
-            "Start menu entry",
-            "Add Harness Hub as its own app, so you can open it from the Start menu. It has a button for this manager.",
-            |ui| {
-                muted(
-                    ui,
-                    palette,
-                    "To pin it: right-click its taskbar icon and choose Pin to taskbar.",
-                );
-                let label = if installed {
-                    "Remove from Start menu"
-                } else {
-                    "Add to Start menu"
-                };
-                if secondary_button(ui, enabled, label) {
-                    state.click(ButtonId::AppToggle, now_ms);
-                }
-            },
-        );
+    if let Some(status) = state.status.as_ref().filter(|s| s.app_supported) {
+        let installed = status.app_installed;
+        let (title, description, add_label, remove_label, pin) = match status.platform.as_str() {
+            "darwin" => (
+                "Applications folder",
+                "Add Harness Hub as its own app, so you can open it from the Applications folder. It has a button for this manager.",
+                "Add to Applications folder",
+                "Remove from Applications folder",
+                None,
+            ),
+            "linux" => (
+                "App menu entry",
+                "Add Harness Hub as its own app, so you can open it from the app menu. It has a button for this manager.",
+                "Add to app menu",
+                "Remove from app menu",
+                None,
+            ),
+            _ => (
+                "Start menu entry",
+                "Add Harness Hub as its own app, so you can open it from the Start menu. It has a button for this manager.",
+                "Add to Start menu",
+                "Remove from Start menu",
+                Some("To pin it: right-click its taskbar icon and choose Pin to taskbar."),
+            ),
+        };
+        card(ui, palette, title, description, |ui| {
+            if let Some(pin) = pin {
+                muted(ui, palette, pin);
+            }
+            let label = if installed { remove_label } else { add_label };
+            if secondary_button(ui, enabled, label) {
+                state.click(ButtonId::AppToggle, now_ms);
+            }
+        });
     }
 }
 

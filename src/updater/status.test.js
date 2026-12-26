@@ -155,6 +155,7 @@ test("status reports saved runtime variant, environment precedence and safe agen
     env: {},
     now: 1000,
     isAlive: () => true,
+    processStartedAt: () => null,
     commandExists,
   });
   assert.equal(status.runtime.variant.requested, "rust");
@@ -198,6 +199,7 @@ test("status reports saved runtime variant, environment precedence and safe agen
     env: { AGENT_HUB_NATIVE: "0" },
     now: 1000,
     isAlive: () => true,
+    processStartedAt: () => null,
     commandExists,
   });
   assert.equal(forced.runtime.variant.env.nativeDisabled, true);
@@ -213,6 +215,7 @@ test("status reports saved runtime variant, environment precedence and safe agen
     env: { AGENT_HUB_STATE_DIR: envState },
     now: 1000,
     isAlive: () => true,
+    processStartedAt: () => null,
     commandExists,
   });
   assert.equal(fromEnv.runtime.variant.requested, "js");
@@ -225,6 +228,7 @@ test("status reports saved runtime variant, environment precedence and safe agen
     env: { AGENT_HUB_STATE_DIR: envState },
     now: 1000,
     isAlive: () => true,
+    processStartedAt: () => null,
     commandExists,
   });
   assert.equal(fromOption.runtime.variant.requested, "rust");
@@ -240,6 +244,7 @@ test("status reports saved runtime variant, environment precedence and safe agen
     env: { AGENT_HUB_CONFIG: customConfig },
     now: 1000,
     isAlive: () => true,
+    processStartedAt: () => null,
     commandExists: (command) => command === "custom-cli",
   });
   assert.deepEqual(custom.runtime.agents.enabled, ["custom"]);
@@ -322,6 +327,7 @@ test("status reports active full MCP servers by caller and ignores stale, dead, 
     env: {},
     now,
     isAlive,
+    processStartedAt: () => null,
     commandExists: () => false,
   });
   assert.equal(status.servers.state, "running");
@@ -343,6 +349,7 @@ test("status reports active full MCP servers by caller and ignores stale, dead, 
     env: {},
     now,
     isAlive,
+    processStartedAt: () => null,
     commandExists: () => false,
   });
   assert.equal(empty.servers.state, "stopped");
@@ -363,6 +370,7 @@ test("status classifies Harness Hub window records and never exposes tokens, por
       env: {},
       now,
       isAlive,
+      processStartedAt: () => null,
       commandExists: () => false,
     });
   assert.equal(collect().window.state, "stopped");
@@ -573,6 +581,37 @@ test("status reports multiple manager GUI instances, stale heartbeats, dead PIDs
   assert.match(human, new RegExp("pid 101"));
 });
 
+test("a process id that another program has now does not count as the window or as a running call", (t) => {
+  const rootDir = appFixture(t);
+  const home = tempDir(t, "hub-status-home-");
+  const stateBase = tempDir(t, "hub-status-state-");
+  const now = Date.now();
+  const writtenAt = now - 60_000;
+  writeWindowRecord(stateBase, { v: 2, id: "w1", state: "ready", pid: 111, port: 1, token: "x", at: writtenAt });
+  const slot = join(stateBase, "run", "222-call.json");
+  fs.writeFileSync(slot, "{}");
+  fs.utimesSync(slot, new Date(writtenAt), new Date(writtenAt));
+  const asked = [];
+  const collect = (startedAt) => {
+    asked.length = 0;
+    const status = collectHubStatus({
+      root: rootDir, home, stateBase, env: {}, now, isAlive: () => true, commandExists: () => false,
+      processStartedAt: (pid) => { asked.push(pid); return startedAt; },
+    });
+    return [status.window.state, status.inFlight.active, status.inFlight.stale];
+  };
+  assert.deepEqual(collect(writtenAt - 3_600_000), ["running", 1, 0]);
+  assert.deepEqual(asked, [111, 222]);
+  assert.deepEqual(collect(writtenAt + 1000), ["running", 1, 0], "clocks may differ a little");
+  assert.deepEqual(collect(writtenAt + 30_000), ["stale", 0, 1]);
+  assert.deepEqual(collect(null), ["running", 1, 0], "the system does not say");
+
+  const heartbeats = join(managerHome(home), "servers");
+  writeJson(join(heartbeats, "a.json"), { pid: 222, mode: "full", caller: "claude", started: now });
+  assert.deepEqual(collect(writtenAt + 30_000), ["stale", 1, 0], "the hub's own heartbeat says that 222 is it");
+  assert.deepEqual(asked, [111]);
+});
+
 test("in-flight status counts live slot files without creating directories or deleting stale slots", (t) => {
   const rootDir = appFixture(t, { config: { maxInFlight: 6, agents: {} } });
   const home = tempDir(t, "hub-status-home-");
@@ -618,6 +657,7 @@ test("in-flight status counts live slot files without creating directories or de
     env: {},
     now,
     isAlive,
+    processStartedAt: () => null,
     commandExists: () => false,
   });
   assert.equal(status.inFlight.state, "running");
@@ -641,6 +681,7 @@ test("in-flight status counts live slot files without creating directories or de
     env: {},
     now,
     isAlive,
+    processStartedAt: () => null,
     commandExists: () => false,
   });
   assert.equal(empty.inFlight.state, "stopped");
@@ -655,6 +696,7 @@ test("in-flight status counts live slot files without creating directories or de
     env: {},
     now,
     isAlive,
+    processStartedAt: () => null,
     commandExists: () => false,
   });
   assert.equal(staleOnly.inFlight.state, "stale");

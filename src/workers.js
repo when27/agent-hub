@@ -111,11 +111,11 @@ export function killTree(child) {
   } catch { /* already gone */ }
 }
 
-/** Stop this helper (one-shot or worker) with the hub if it is still running then, also when the hub is killed. */
-export function trackChild(child) {
+/** Stop this program with the hub if it is still running then. When the hub is killed, too, except for one that `isBrief`. */
+export function trackChild(child, { isBrief = false } = {}) {
   installExitHook();
   live.add(child);
-  guardHelper(child.pid);
+  if (!isBrief) guardHelper(child.pid);
   const forget = () => {
     live.delete(child);
     releaseHelper(child.pid);
@@ -189,7 +189,7 @@ function tail(text, n = TAIL) {
 }
 
 class Worker {
-  constructor({ agent, cwd, model, effort, sessionId, readOnly, env, signature, graceMs, onGone }) {
+  constructor({ agent, cwd, model, effort, sessionId, readOnly, env, switchedOff, signature, graceMs, onGone }) {
     this.name = agent.name || agent.command;
     this.kind = protocolKind(agent);
     this.signature = signature;
@@ -207,7 +207,7 @@ class Worker {
     this.exited = new Promise(resolve => { this.markExited = resolve; });
 
     this.protocol = createProtocol({
-      agent, cwd, model, effort, sessionId, readOnly, helperEnv: env,
+      agent, cwd, model, effort, sessionId, readOnly, helperEnv: env, switchedOff,
       send: obj => this.send(obj),
       done: reply => this.done(reply),
       fail: err => this.fail(err),
@@ -240,6 +240,10 @@ class Worker {
       return;
     }
     if (!event || typeof event !== "object") return;
+    if (event.modelUsage) { // Claude's running total of this process, so the call needs the one before it
+      event.modelUsageBefore = this.modelUsage;
+      this.modelUsage = event.modelUsage;
+    }
     // Loading an old dsh session replays its history first; that is not this call's work.
     if (this.protocol.inTurn?.() ?? true) noteEvent(this.activity, this.kind, event);
     try { this.protocol.receive(event); } catch (err) { this.fail(err); }
@@ -369,13 +373,14 @@ export class WorkerPool {
     this.closed = false;
   }
 
-  async run({ agent, cwd, model, effort, sessionId, readOnly = false, scope, env, prompt, timeoutMs, activity, signal }) {
+  async run({ agent, cwd, model, effort, sessionId, readOnly = false, scope, env, switchedOff = [], prompt, timeoutMs, activity, signal }) {
     if (this.closed) throw new Error("worker pool is closed.");
     if (!scope) throw new Error("worker needs a session scope.");
     const signature = JSON.stringify([
       agent.name ?? null, agent.command, agent.responseFormat ?? null, cwd,
       model ?? null, effort ?? null, Boolean(readOnly), env?.[WORKSPACE_ROOT_ENV] ?? null,
-      env?.AGENT_HUB_STATE_DIR ?? null, env?.[SUB_HELPER_ENV] ?? null,
+      env?.AGENT_HUB_STATE_DIR ?? null, env?.[SUB_HELPER_ENV] ?? null, switchedOff,
+      Object.keys(env ?? {}).sort(), // a variable that is hidden now would still be in the old process
     ]);
     let worker = this.workers.get(scope);
     if (worker?.busy) throw new Error("worker for this conversation is already busy.");
@@ -394,7 +399,7 @@ export class WorkerPool {
     if (!worker) {
       this.makeRoom();
       worker = new Worker({
-        agent, cwd, model, effort, sessionId, readOnly, env, signature, graceMs: this.graceMs,
+        agent, cwd, model, effort, sessionId, readOnly, env, switchedOff, signature, graceMs: this.graceMs,
         onGone: w => { if (this.workers.get(scope) === w) this.workers.delete(scope); },
       });
       this.workers.set(scope, worker);

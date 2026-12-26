@@ -15,8 +15,11 @@ const CLAUDE_TOOLS = ["Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
 const DSH_TOOLS = ["read", "read_image", "write", "edit", "glob", "grep", "todo_write"];
 const DSH_WEB_TOOLS = ["web_fetch", "web_search"];
+/** What a read-only helper of DeepSeek Harness gets. Its shell stays, because the sandbox of that mode keeps it from writing. */
+export const DSH_READ_TOOLS = Object.freeze(["read", "read_image", "glob", "grep", "todo_write", "skill", "bash", "pwsh", "job_output", "job_list",
+  "job_kill", ...DSH_WEB_TOOLS]);
 
-// Antigravity has only a deny list, so its other tools and MCP servers stay available.
+// Antigravity has only a deny list, so its other tools stay available. Its other MCP servers are added in agy-settings.js.
 const AGY_SHELL = ["run_command", "send_command_input", "command", "invoke_subagent"];
 const AGY_DELETE = ["delete_file"];
 const AGY_NETWORK = ["search_web", "read_url", "read_url_content", "execute_url", "open_browser_url", "browser_subagent",
@@ -37,14 +40,13 @@ export function parseActions(text) {
   return ACTION_GATES.filter((name) => names.includes(name));
 }
 
-/** The only tools a DeepSeek Harness helper gets. `hubTools` are the names of the hub's own lookup tools. */
-export function dshAllowedTools(blocked, hubTools) {
+/** The only tools of its own that a DeepSeek Harness helper gets. */
+export function dshAllowedTools(blocked) {
   return [
     ...DSH_TOOLS,
     // apply_patch can delete files.
     ...(blocked.includes("delete") ? [] : ["apply_patch"]),
     ...(blocked.includes("network") ? [] : DSH_WEB_TOOLS),
-    ...hubTools.map((name) => `mcp__agent-hub__${name}`),
   ];
 }
 
@@ -66,13 +68,9 @@ const LIMIT_OPTIONS = {
   codex: [
     /^-[aps]/, /^--(?:sandbox|profile|ask-for-approval|approve-for-me|full-auto|yolo|dangerously.*|search|enable)(?:=|$)/,
     // The value of -c or --config, also when both are one argument.
-    /^(?:-c=?|--config=)?[\s"']*(?:sandbox|approval|permission|default_permission|web_search|tools|features|profile)[^=]*=/,
+    /^(?:-c=?|--config=)?[\s"']*(?:sandbox|approval|permission|default_permission|web_search|tools|features|mcp_servers|profile)[^=]*=/,
   ],
 };
-
-function startsWith(args, prefix) {
-  return prefix.every((value, index) => args[index] === value);
-}
 
 /**
  * The arguments for the editing mode without the blocked tools, and those of them that the user can change.
@@ -92,11 +90,20 @@ function limitedModeArgs(agent, blocked) {
     return { edit: edit.map((value) => (value === "{agySettings:edit}" ? `{agySettings:edit:${list}}` : value)), own: edit };
   }
   if (agent.responseFormat === "codex" && !blocked.includes("delete")) {
-    const mode = CODEX_EDIT_MODES.find((candidate) => startsWith(edit, candidate));
+    const mode = CODEX_EDIT_MODES.find((candidate) => candidate.every((value, index) => edit[index] === value));
     const own = mode && edit.slice(mode.length);
     return mode && { edit: [...CODEX_OFFLINE, ...own], own };
   }
   return undefined;
+}
+
+/** A read-only DeepSeek Harness has only tools that read, also when the user's own options for that mode are older than this rule. */
+export function limitReading(agent) {
+  const read = agent.modeArgs?.read;
+  if (agent.responseFormat !== "dsh" || !Array.isArray(read)) return agent;
+  const last = read.lastIndexOf("--patch") + 1; // a later one wins, and they come before the options of the app
+  if (read[last] === "{dshTools:read-only}") return agent;
+  return { ...agent, modeArgs: { ...agent.modeArgs, read: read.toSpliced(last && last + 1, 0, "--patch", "{dshTools:read-only}") } };
 }
 
 /** Whether options that the user added set the same things as the limits. `own` are those of the editing mode. */

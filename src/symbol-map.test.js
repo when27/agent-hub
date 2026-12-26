@@ -376,10 +376,19 @@ test("comment linking supports Python, Ruby, shell and PowerShell and skips docs
     declarationAfterComment([{ name: "Run", line: 2, endLine: 2 }], ["# note", "function Run {}"], "a.ps1", 1, 1).name,
     "Run",
   );
-  assert.equal(
-    declarationAfterComment([{ name: "fn", line: 2, endLine: 2 }], ["// comment", "function fn() {}"], "a.lua", 1, 1),
-    null,
-  );
+  for (const [file, comment, code] of [
+    ["a.ex", ["# note"], "def run(x) do"], ["a.exs", ["# note"], "def run(x) do"], ["a.erl", ["%% note", "% more"], "run(X) ->"],
+    ["a.lua", ["-- note"], "function run()"], ["b.lua", ["--[[ a", "block", "]]"], "function run()"], ["c.lua", ["--[[ one line ]]"], "function run()"],
+    ["a.r", ["#' note"], "run <- function(x) {"], ["a.R", ["# note"], "run <- function(x) {"], ["a.pl", ["# note"], "sub run {"], ["a.pm", ["# note"], "sub run {"],
+    ["a.nim", ["## note"], "proc run() ="], ["b.nim", ["#[ a", "block ]#"], "proc run() ="], ["a.clj", [";; note"], "(defn run [])"], ["a.cljs", ["; note"], "(defn run [])"],
+  ]) {
+    const line = comment.length + 1;
+    assert.equal(declarationAfterComment([{ name: "run", line, endLine: line }], [...comment, code], file, 1, comment.length)?.name, "run", file);
+    assert.equal(declarationAfterComment([{ name: "run", line: 2, endLine: 2 }], ["x = 1", code], file, 1, 1), null, file);
+  }
+  for (const [file, comment] of [["a.lua", "// note"], ["a.erl", "# note"], ["a.clj", "# note"], ["a.txt", "# note"]]) {
+    assert.equal(declarationAfterComment([{ name: "run", line: 2, endLine: 2 }], [comment, "run"], file, 1, 1), null, file);
+  }
 });
 
 test("type braces, decorators, lazy allowed, rangeMatchesKind, 80-char label cap", () => {

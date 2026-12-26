@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Raise this together with NATIVE_API_VERSION in rust/crates/search-engine/src/lib.rs when an export changes. */
-export const NATIVE_API_VERSION = 4;
+export const NATIVE_API_VERSION = 5;
 /** Written into release packages only: the bundle of each platform with its SHA-256. */
 export const NATIVE_BUNDLES_PATH = "packaging/native-bundles.json";
 export const NATIVE_LICENSES_NAME = "LICENSES.txt";

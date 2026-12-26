@@ -42,7 +42,7 @@
       "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
-        "read": ["--permission-mode", "read-only"]
+        "read": ["--patch", "{dshTools:read-only}", "--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",
@@ -71,7 +71,7 @@
       "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:qwen4-max}", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
-        "read": ["--permission-mode", "read-only"]
+        "read": ["--patch", "{dshTools:read-only}", "--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",
@@ -95,7 +95,7 @@
       "args": ["--profile", "headless", "--patch", "{hubRoot}/dsh/headless.patch.yml", "--patch", "{hubRoot}/dsh/lean.patch.yml", "--patch", "{hubRoot}/dsh/alibaba.patch.yml", "--patch", "{dshRoute:glm-5.4}", "{effort}", "{mode}", "--json", "{session}", "-"],
       "modeArgs": {
         "edit": ["--permission-mode", "workspace-write"],
-        "read": ["--permission-mode", "read-only"]
+        "read": ["--patch", "{dshTools:read-only}", "--permission-mode", "read-only"]
       },
       "sessionArgs": ["--session-id", "{sessionId}"],
       "promptVia": "stdin",

@@ -1,11 +1,13 @@
-// PDF header and trailer facts without unpacking streams or objects.
-import { safeMatch } from "../format.js";
-import { FormatError } from "../reader.js";
+// PDF facts and page text. Text extraction lives in pdf-text.js; this file also keeps the quick trailer facts.
+import { pageOf, safeMatch } from "../format.js";
+import { FormatError, bufferReader } from "../reader.js";
+import { extractPdfText, parsePageEntry } from "./pdf-text.js";
 
 const SCAN_BYTES = 16 * 1024 * 1024;
 const HEAD_BYTES = 4096;
 const MAX_PAGE_NODES = 2000;
 const MAX_OBJECT_CHARS = 4096;
+const TEXT_ROW_CHARS = 2000;
 
 /** The largest page count of all page tree nodes. Every search is bounded, because the file decides what stands here. */
 function findPageCount(text) {
@@ -54,7 +56,7 @@ export const pdfParser = {
     });
   },
 
-  inspect(reader) {
+  inspect(reader, options = {}) {
     const partial = reader.size > SCAN_BYTES;
     let scan;
     let head;
@@ -72,19 +74,70 @@ export const pdfParser = {
     if (!text.includes("%%EOF")) throw new FormatError("The PDF ends before its end marker.");
     const versionMatch = /%PDF-(\d+\.\d+)/.exec(headText.slice(headerAt));
     const version = versionMatch ? versionMatch[1] : "unknown";
-    const encrypted = hasEncryptKey(text);
+    let encrypted = hasEncryptKey(text);
     const linearized = /\/Linearized\b/.test(headText);
-    const pages = findPageCount(text);
+    const notes = [];
+    const lists = [];
+    let textResult = null;
+    if (encrypted) {
+      notes.push("The PDF is encrypted, so the text of its pages cannot be read.");
+    } else {
+      try {
+        textResult = extractPdfText(reader, { page: null });
+        if (textResult.encrypted) {
+          encrypted = true;
+          textResult = null;
+          notes.push("The PDF is encrypted, so the text of its pages cannot be read.");
+        }
+      } catch (error) {
+        if (!(error instanceof FormatError)) throw error;
+        notes.push("The text of the pages could not be read.");
+      }
+    }
     const facts = [
       ["Version", version],
       ["Encrypted", encrypted ? "yes" : "no"],
       ["Linearized", linearized ? "yes" : "no"],
     ];
-    const notes = ["The text of a PDF needs another tool."];
-    if (pages !== null) facts.push(["Pages", String(pages)]);
-    else notes.push("The page count is not stored as plain text in this file.");
+    const pageCount = textResult?.pageCount || findPageCount(text);
+    if (pageCount) facts.push(["Pages", String(pageCount)]);
+    else notes.push("The page count could not be found.");
     if (partial) notes.push("Only the end of the file was scanned for the trailer and page count.");
     if (encrypted) notes.push("The document is encrypted; its details may need a password.");
-    return { facts, lists: [], notes };
+    if (textResult) {
+      if (textResult.pages.length > 0) {
+        const rows = [];
+        for (const page of textResult.pages) {
+          rows.push(`Page ${page.number}`);
+          for (const line of page.text.split("\n")) rows.push(line);
+        }
+        const pageOptions = { offset: options.offset ?? 0, limit: options.limit ?? 40 };
+        const list = pageOf("Text", rows, pageOptions, String);
+        list.rowChars = TEXT_ROW_CHARS;
+        lists.push(list);
+      }
+      notes.push(...textResult.notes);
+    }
+    return { facts, lists, notes };
+  },
+
+  // An entry names a page: "3", "page 3" or "Page 3".
+  openEntry(reader, entryName) {
+    const pageNumber = parsePageEntry(entryName);
+    const result = extractPdfText(reader, { page: pageNumber });
+    if (result.encrypted) throw new FormatError("The PDF is encrypted, so its text cannot be read.");
+    const page = result.pages[0];
+    if (!page) throw new FormatError("This PDF has no pages that can be read.");
+    const reasons = [];
+    if (page.missingFontMap) reasons.push("uses a font without a character map");
+    if (page.missingChars) reasons.push("has characters without a text mapping");
+    if (page.cutTruncated) reasons.push("was cut at the size limit");
+    if (page.imageUncertain) reasons.push("was not read after an inline image with no clear end");
+    let text = page.text;
+    if (reasons.length > 0) {
+      const phrase = reasons.length === 1 ? reasons[0] : `${reasons.slice(0, -1).join(", ")} and ${reasons.at(-1)}`;
+      text = `[Some text of this page ${phrase} and is missing here.]\n${text}`;
+    }
+    return { reader: bufferReader(Buffer.from(text, "utf8")) };
   },
 };

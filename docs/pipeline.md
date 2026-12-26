@@ -115,6 +115,13 @@ It's switched off until you want it. Set this in `agents.config.json` and restar
 You also need the Low or Medium preset, because its roles are the helpers of the run. The project has to be a Git
 repository with at least one commit.
 
+Checked-out submodules and other Git repositories inside the project take part as ordinary files of the project. Their
+`.git` folders stay out of the copies, so a worker sees one project, and their `.git` folders are never changed. A
+submodule that is not checked out is left out with a note. Files that Git keeps out of the working tree (skip-worktree
+in a sparse checkout) are not in the copies either; the run says how many there are and names up to five folders in its
+notes and in the workers' prompts, because tests may need them. A worker's file at such a path stops the landing with
+a clear reason and is never written. The sparse settings of your project are not changed.
+
 ### What happens to a part
 
 1. A worker builds it in its own copy of your project, so workers can't get in each other's way.
@@ -159,8 +166,23 @@ run says so before it starts, and your agent can only go on if it says on purpos
 
 Each question has a number and says which answers it understands. The other parts go on in the meantime.
 
-A run stops when the chat closes, and nothing is lost: `parts_run` picks it up again, also from another chat once the
-first one is gone. The copies lie in `.agent-hub/parts` in your home folder until `parts_end` deletes them. Old ones show up in
+A run stops when the chat closes, and nothing is lost. `parts_run` picks it up again, also from another chat once the
+first one is gone. You can also go on in a terminal:
+
+```powershell
+agent-hub parts                  # list this project's runs (--all for every project, --json for JSON)
+agent-hub parts run ID           # drive the run until it is ready or asks a question
+agent-hub parts land ID          # bring a finished run into the project; asks y/N first, or pass --yes
+agent-hub parts end ID --discard # delete the run and its copies
+```
+
+`parts run` prints a short line when the state changes. On an interactive terminal it asks each question and takes
+the number of an offered answer or a free text; otherwise it prints the question and exits with code 3. Ctrl+C stops
+it cleanly, and the run can be continued later, from a chat or here. The settings, helpers and gates are the ones of
+a chat of the project, with the caller name the run started with. Only one chat or terminal drives a run at a time:
+the lock in `state/driver` decides, and the other side says who holds it.
+
+The copies lie in `.agent-hub/parts` in your home folder until `parts_end` deletes them. Old ones show up in
 the [cleanup](update-manager.md).
 
 The [review check](#review-check) knows what a run has audited and debloated, and doesn't ask for it again. As soon as

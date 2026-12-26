@@ -1,5 +1,6 @@
 // Helpers shared by the game-file parsers.
 import { FormatError, bufferReader } from "../reader.js";
+import { utf16leText } from "../../utf16.js";
 
 export const MAX_ENTRIES = 200000;
 export const MAX_STRING_BYTES = 4096;
@@ -70,9 +71,9 @@ export function chunkedReader(reader, offset, end = reader.size, chunkBytes = TA
     bytes(length) { return Buffer.from(take(length)); },
     text(length, encoding = "utf8") {
       const part = take(length);
-      const nul = encoding === "utf16le" ? -1 : part.indexOf(0);
-      const value = part.toString(encoding, 0, nul === -1 ? part.length : nul);
-      return encoding === "utf16le" ? value.split("\0")[0] : value;
+      if (encoding === "utf16le") return utf16leText(part).split("\0")[0];
+      const nul = part.indexOf(0);
+      return part.toString(encoding, 0, nul === -1 ? part.length : nul);
     },
     cString(maxBytes = MAX_STRING_BYTES, encoding = "utf8") {
       for (;;) {

@@ -10,6 +10,8 @@ import { installedVersion, packageMarker } from "./source.js";
 import { activeServers } from "./runtime.js";
 import { readManagerPresence } from "./presence.js";
 import { commandAvailable, expandedExecutablePath } from "../executable-lookup.js";
+import { autostartStatus } from "./autostart.js";
+import { processStartedAt } from "./process-start.js";
 
 export const HUB_STATUS_SCHEMA = "agent-hub.status";
 export const HUB_STATUS_VERSION = 1;
@@ -17,6 +19,7 @@ export const GUI_STATUS_SCHEMA = "agent-hub.gui-status";
 export const GUI_STATUS_VERSION = 1;
 export const HARNESS_WINDOW_STARTING_STALE_MS = 20000;
 const DEFAULT_MAX_IN_FLIGHT = 3;
+const START_TIME_TOLERANCE_MS = 5000;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const WINDOW_RECORD_STATES = new Set(["starting", "ready", "closed", "none"]);
 
@@ -164,7 +167,25 @@ function serversStatus(managerDir, { now, isAlive, addWarning }) {
   };
 }
 
-function windowStatus(stateBase, { now, isAlive, addWarning }) {
+/**
+ * Whether the process that wrote a record still runs. A process with its id that started after the record was written is
+ * another one. `known`: ids that the hub's own heartbeat vouches for, because asking Windows takes half a second.
+ */
+function writerCheck({ isAlive, startedAt, known }) {
+  const asked = new Map();
+  return (pid, writtenAt) => {
+    try {
+      if (!isAlive(pid)) return false;
+    } catch {
+      return false;
+    }
+    if (known.has(pid) || writtenAt === undefined) return true;
+    if (!asked.has(pid)) asked.set(pid, startedAt(pid));
+    return !(asked.get(pid) > writtenAt + START_TIME_TOLERANCE_MS);
+  };
+}
+
+function windowStatus(stateBase, { now, isWriterAlive, addWarning }) {
   const recordPath = windowPaths(stateBase).record;
   const record = readAnyRecord(stateBase);
   if (record === undefined) {
@@ -189,13 +210,6 @@ function windowStatus(stateBase, { now, isAlive, addWarning }) {
     output.startedAt = new Date(at).toISOString();
     output.ageMs = Math.max(0, now - at);
   }
-  const alive = (value) => {
-    try {
-      return Boolean(isAlive(value));
-    } catch {
-      return false;
-    }
-  };
   if (rawState === "closed") {
     return { ...output, state: "stopped", reason: "The Harness Hub window was closed." };
   }
@@ -207,7 +221,7 @@ function windowStatus(stateBase, { now, isAlive, addWarning }) {
     };
   }
   if (rawState === "starting") {
-    if (pid !== undefined && !alive(pid)) {
+    if (pid !== undefined && !isWriterAlive(pid, at)) {
       return {
         ...output,
         state: "stale",
@@ -224,7 +238,7 @@ function windowStatus(stateBase, { now, isAlive, addWarning }) {
     return { ...output, state: "starting" };
   }
   if (rawState === "ready") {
-    if (pid === undefined || !alive(pid)) {
+    if (pid === undefined || !isWriterAlive(pid, at)) {
       return {
         ...output,
         state: "stale",
@@ -241,7 +255,7 @@ function windowStatus(stateBase, { now, isAlive, addWarning }) {
   };
 }
 
-function inFlightStatus(stateBase, { now, isAlive, max, addWarning }) {
+function inFlightStatus(stateBase, { now, isWriterAlive, max, addWarning }) {
   const dir = join(stateBase, "run");
   let entries;
   try {
@@ -282,14 +296,7 @@ function inFlightStatus(stateBase, { now, isAlive, max, addWarning }) {
     }
     if (!stat.isFile() || stat.isSymbolicLink()) continue;
     const pid = Number.parseInt(match[1], 10);
-    let alive = false;
-    try {
-      alive = Boolean(isAlive(pid));
-    } catch {
-      alive = false;
-    }
-    const age = now - stat.mtimeMs;
-    if (alive && age <= LOCK_MAX_AGE_MS) active++;
+    if (now - stat.mtimeMs <= LOCK_MAX_AGE_MS && isWriterAlive(pid, stat.mtimeMs)) active++;
     else stale++;
   }
   return {
@@ -299,6 +306,14 @@ function inFlightStatus(stateBase, { now, isAlive, max, addWarning }) {
     stale,
     max,
     remaining: Math.max(0, max - active),
+  };
+}
+
+function autostartSummary(options) {
+  const { supported, on, entry } = autostartStatus(options);
+  return {
+    state: supported ? (on ? "on" : "off") : "unavailable",
+    entryPresent: entry.exists, pointsToThisHub: entry.owned, nodeExists: entry.nodeExists,
   };
 }
 
@@ -359,12 +374,18 @@ export function collectHubStatus(options = {}) {
   }
   const max = maxInFlightFrom(config);
   const servers = serversStatus(managerDir, { now, isAlive, addWarning });
-  const windowInfo = windowStatus(stateBase, { now, isAlive, addWarning });
+  const isWriterAlive = writerCheck({
+    isAlive, startedAt: options.processStartedAt ?? processStartedAt, known: new Set(servers.instances.map((server) => server.pid)),
+  });
+  const windowInfo = windowStatus(stateBase, { now, isWriterAlive, addWarning });
   const managerInfo = readManagerPresence(options.home, { now, isAlive });
   for (const warning of managerInfo.warnings) addWarning(warning);
   const { state, running, stale, invalid, instances } = managerInfo;
   const manager = { state, running, stale, invalid, instances };
-  const inFlight = inFlightStatus(stateBase, { now, isAlive, max, addWarning });
+  const inFlight = inFlightStatus(stateBase, { now, isWriterAlive, max, addWarning });
+  const autostart = autostartSummary({
+    home: options.home, root: baseRoot, platform, env, runner: options.autostartRunner,
+  });
   return {
     schema: HUB_STATUS_SCHEMA,
     version: HUB_STATUS_VERSION,
@@ -383,6 +404,7 @@ export function collectHubStatus(options = {}) {
     window: windowInfo,
     manager,
     inFlight,
+    autostart,
     warnings,
   };
 }
@@ -468,6 +490,15 @@ export function formatHubStatus(status) {
         `In-flight calls: ${inFlight.active} active, ${inFlight.stale} stale (max ${inFlight.max}, ${inFlight.remaining} free)`,
       );
     }
+  }
+  if (status?.autostart) {
+    let line = `Serve autostart: ${status.autostart.state}`;
+    if (status.autostart.state === "on") {
+      if (!status.autostart.nodeExists) line += " (Node.js missing)";
+    } else if (status.autostart.entryPresent) {
+      line += status.autostart.pointsToThisHub ? " (startup entry switched off)" : " (startup entry belongs to another hub)";
+    }
+    lines.push(line);
   }
   if (status?.warnings?.length) {
     lines.push("Warnings:");

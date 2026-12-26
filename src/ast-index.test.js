@@ -77,13 +77,34 @@ test(`shell scripts are cut by function and link the calls to them, with AGENT_H
   assert.deepEqual(named(full.map((result) => result.ast)), [["greet", "name_of"], ["two"], null, ["three"]]);
   for (const result of full) assert.ok(result.passages.length > 0);
 
-  // A script that the grammar cannot read is found by lines, as before.
-  const unread = 'broken() {\n  echo "no end\n}\n';
-  assert.equal(await index.analyze("broken.sh", unread), null);
+  // In a script that the grammar cannot read, the functions are found by their lines.
+  const unread = 'broken() {\n  echo "no end\n}\nnext() {\n  greet\n}\nnext\n';
+  const read = await index.analyze("broken.sh", unread);
+  assert.deepEqual(describe(read).symbols, [["broken", "function", 1, 3], ["next", "function", 4, 6]]);
+  assert.deepEqual(describe(read).chunks, ["broken", "next", null]);
+  assert.deepEqual(Object.keys(read.symbols[0]), Object.keys((await index.analyze("a.sh", script)).symbols[0]));
   const [lines] = await index.analyzeBatchFull([{ relPath: "broken.sh", text: unread, parseAst: true, lineSymbols: true, passages: true }]);
-  assert.equal(lines.ast, null);
-  assert.deepEqual(lines.symbols.map((symbol) => symbol.name), ["broken"]);
+  assert.deepEqual(lines.symbols.map((symbol) => symbol.name), ["broken", "next"]);
   assert.ok(lines.passages.length > 0);
+});
+
+test("a shell script names the files it loads, and then keeps commands that could be functions of theirs", async (t) => {
+  const index = new AstIndex();
+  t.after(() => index.close());
+  const relationsOf = async (...lines) => (await index.analyze("a.sh", lines.join("\n"))).relations.filter(({ target }) => target !== "dirname").map(({ kind, target, caller, line }) => [kind, target, caller, line]);
+  assert.deepEqual(await relationsOf(
+    ". ./plain.sh",
+    'source "$DIR/quoted.sh"',
+    '. "$(dirname "$0")/lib/of-script.sh" --quiet',
+    'source "${BASH_SOURCE%/*}"/half-quoted.sh',
+    "load() { . inner.sh; }",
+    'source "$1"; . $FILE; source ./*.sh; . ; source',
+  ), [
+    ["import", "./plain.sh", undefined, 1], ["import", "$DIR/quoted.sh", undefined, 2], ["import", '$(dirname "$0")/lib/of-script.sh', undefined, 3],
+    ["import", "${BASH_SOURCE%/*}/half-quoted.sh", undefined, 4], ["import", "inner.sh", "load", 5],
+  ]);
+  assert.deepEqual(await relationsOf(". ./lib.sh", "log hi", "/bin/echo x", "$RUN y"), [["import", "./lib.sh", undefined, 1], ["call", "log", undefined, 2]]);
+  assert.deepEqual(await relationsOf("log hi"), []);
 });
 
 test("unsupported paths return null and language mapping covers JS/TS/TSX/Python/PowerShell/shell", async () => {

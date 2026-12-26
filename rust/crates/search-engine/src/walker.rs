@@ -7,7 +7,6 @@ use crate::filters::{is_blocked_dir_name, is_blocked_segment, is_local_search_fi
 use crate::{ParentIgnore, ScanOptions, ScanResult, ScannedFile};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -23,14 +22,13 @@ struct IgnoreRule {
     matcher: Gitignore,
 }
 
-struct Walker<'a> {
+struct Walker {
     root: PathBuf,
     max_files: Option<u64>,
     max_entries: Option<u64>,
     max_depth: u32,
     max_path_chars: Option<u64>,
     excluded: Option<PathBuf>,
-    admitted: Option<HashSet<&'a str>>,
     files: Vec<ScannedFile>,
     visited_entries: u64,
     path_chars: u64,
@@ -49,10 +47,6 @@ pub fn scan_workspace(options: &ScanOptions) -> Result<ScanResult, String> {
             inherited.push(parent_ignore_rule(parent)?);
         }
     }
-    let admitted = options
-        .admitted
-        .as_ref()
-        .map(|paths| paths.iter().map(String::as_str).collect());
     let excluded = options
         .exclude_base
         .as_deref()
@@ -66,7 +60,6 @@ pub fn scan_workspace(options: &ScanOptions) -> Result<ScanResult, String> {
         max_depth: options.max_depth.unwrap_or(DEFAULT_MAX_DEPTH),
         max_path_chars: options.max_path_chars.map(u64::from),
         excluded,
-        admitted,
         files: Vec::new(),
         visited_entries: 0,
         path_chars: 0,
@@ -90,7 +83,7 @@ pub fn scan_workspace(options: &ScanOptions) -> Result<ScanResult, String> {
     })
 }
 
-impl Walker<'_> {
+impl Walker {
     /// A folder that is there but may not be read. One that has just been deleted is no gap.
     fn count_unreadable(&mut self, error: &std::io::Error) {
         if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
@@ -248,11 +241,6 @@ impl Walker<'_> {
                 }
             } else if entry_type.is_file() {
                 if !is_local_search_file_name(&name) {
-                    continue;
-                }
-                if let Some(admitted) = &self.admitted
-                    && !admitted.contains(rel_path.as_str())
-                {
                     continue;
                 }
                 if is_ignored(&rel_path, false, rules) {
@@ -515,7 +503,6 @@ mod tests {
             max_path_chars: None,
             exclude_base: None,
             parent_ignores: None,
-            admitted: None,
         };
         configure(&mut options);
         scan_workspace(&options).expect("scan should succeed")
@@ -665,18 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn admitted_limits_files_and_sorted_output_is_deterministic() {
-        let dir = TempDir::new("walker-admitted");
-        dir.write("z.js", "z\n");
-        dir.write("a.js", "a\n");
-        dir.write("m/b.js", "b\n");
-        let result = scan(dir.path(), |options| {
-            options.admitted = Some(vec!["z.js".to_string(), "m/b.js".to_string()]);
-        });
-        assert_eq!(rel_paths(&result), vec!["m/b.js", "z.js"]);
-    }
-
-    #[test]
     fn oversized_or_non_regular_gitignore_returns_errors() {
         let dir = TempDir::new("walker-bad-gitignore");
         dir.write("a.js", "a\n");
@@ -690,7 +665,6 @@ mod tests {
             max_path_chars: None,
             exclude_base: None,
             parent_ignores: None,
-            admitted: None,
         })
         .expect_err("oversized gitignore must fail");
         assert_eq!(
@@ -708,7 +682,6 @@ mod tests {
             max_path_chars: None,
             exclude_base: None,
             parent_ignores: None,
-            admitted: None,
         })
         .expect_err("directory .gitignore must fail");
         assert_eq!(err, "refusing non-regular .gitignore in ..".to_string());
@@ -726,7 +699,6 @@ mod tests {
             max_path_chars: None,
             exclude_base: None,
             parent_ignores: None,
-            admitted: None,
         })
         .expect_err("missing root must fail");
         assert_eq!(err, WORKSPACE_UNAVAILABLE);

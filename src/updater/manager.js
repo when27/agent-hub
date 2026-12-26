@@ -12,7 +12,8 @@ import { activeServers, fingerprint, isHelperRunning, isUpdateCheckDue } from ".
 import { applyCleanup, cleanupMessage, cleanupPlanId, planCleanup } from "./cleanup.js";
 import { isRuntimeMode, readRuntimeMode, writeRuntimeMode } from "../runtime-mode.js";
 import { launchTerminal } from "./terminal.js";
-import { installApp, refreshApp, removeApp, saveAutoLaunch } from "./app.js";
+import { appLocationName, installApp, refreshApp, removeApp, saveAutoLaunch } from "./app.js";
+import { disableAutostart } from "./autostart.js";
 import { healthChecks, providerEntry } from "./checks.js";
 
 function reportCleanup(ctx, events) {
@@ -45,6 +46,12 @@ const RUNTIME_LABELS = Object.freeze({
   js: "JavaScript (browser window and JavaScript search)",
   rust: "Rust (native window and native search)",
 });
+function isPreview(options) {
+  if (options.dryRun) return true;
+  if (options.action === "check") return true;
+  if (options.action === "doctor") return !options.add;
+  return options.action === "cleanup" && options.confirmed !== true;
+}
 function context(options, events) {
   const home = realHome(options.home);
   const dir = managerHome(home);
@@ -86,10 +93,7 @@ function context(options, events) {
         options.root ||
         root,
     ),
-    preview:
-      !!options.dryRun ||
-      options.action === "doctor" ||
-      (options.action === "cleanup" && options.confirmed !== true),
+    preview: isPreview(options),
     uninstall: options.action === "uninstall",
     nodeCommand,
     projectsDir: options.projectsDir || previous.projectsDir || process.env.AGENT_HUB_PROJECTS_DIR,
@@ -113,7 +117,9 @@ export async function phase(ctx, tx) {
   // Here and not after the commit, because after an update only this part runs the new version.
   if (!ctx.preview && !ctx.uninstall && !ctx.component) {
     try {
-      await refreshApp(ctx);
+      if ((await refreshApp(ctx))?.shortcut === false) {
+        ctx.report("app", `Another program uses the name of Harness Hub in the ${appLocationName(ctx.platform)}, so its entry was left alone.`, "warning");
+      }
     } catch {
       ctx.report("app", "Could not renew the Harness Hub app. Close Harness Hub and run agent-hub repair.", "warning");
     }
@@ -151,30 +157,38 @@ function recover(ctx, tx, manual) {
 }
 async function changeApp(ctx) {
   if (!["install", "remove"].includes(ctx.setting)) throw new Error("Use app install or remove.");
+  const place = appLocationName(ctx.platform ?? process.platform);
   const install = ctx.setting === "install";
   if (ctx.preview) {
-    ctx.report("app", install ? "Would add Harness Hub to the Start menu." : "Would remove Harness Hub from the Start menu.", "planned");
+    ctx.report("app", install ? `Would add Harness Hub to the ${place}.` : `Would remove Harness Hub from the ${place}.`, "planned");
     return;
   }
   if (!install) {
-    ctx.report("app", await removeApp(ctx) ? "Removed Harness Hub from the Start menu." : "Harness Hub is not in the Start menu.");
+    ctx.report("app", await removeApp(ctx) ? `Removed Harness Hub from the ${place}.` : `Harness Hub is not in the ${place}.`);
     return;
   }
   const { exe, shortcut } = await installApp(ctx);
-  if (shortcut) ctx.report("app", "Added Harness Hub to the Start menu. To pin it, open it, right-click its taskbar icon and choose Pin to taskbar.");
-  else ctx.report("app", "Could not add the Start menu entry. Another program may already use the name Harness Hub there. Open " + exe + " instead.", "warning");
+  if (shortcut) {
+    ctx.report("app", (ctx.platform ?? process.platform) === "win32"
+      ? "Added Harness Hub to the Start menu. To pin it, open it, right-click its taskbar icon and choose Pin to taskbar."
+      : `Added Harness Hub to the ${place}.`);
+  } else {
+    ctx.report("app", `Could not add the ${place} entry. Another program may already use the name Harness Hub there. Open ` + exe + " instead.", "warning");
+  }
 }
 export async function manage(options) {
   if (!actions.includes(options.action)) throw new Error("Unknown action.");
   if (options.only && options.component && options.component !== "skills")
     throw new Error("Use --harness only with client integrations.");
+  if (options.add && options.provider === undefined)
+    throw new Error("Use --add with --provider ollama or --provider lmstudio.");
+  if (options.profile !== undefined && options.provider === undefined)
+    throw new Error("Use --profile with --provider ollama or --provider lmstudio.");
+  if (options.profile !== undefined && !["desktop", "headless"].includes(options.profile))
+    throw new Error("Use --profile headless or --profile desktop.");
   if (!options.component && Number(process.versions.node.split(".")[0]) < 24)
     throw new Error("The full manager requires Node.js 24 or newer.");
-  const preview =
-    options.dryRun ||
-    ["doctor", "check"].includes(options.action) ||
-    (options.action === "cleanup" && options.confirmed !== true);
-  const release = preview ? null : lock(managerHome(options.home));
+  const release = isPreview(options) ? null : lock(managerHome(options.home));
   try {
     return await runManager(options);
   } finally {
@@ -401,11 +415,20 @@ async function runManager(options) {
     } else await phase(ctx, tx);
     if (!ctx.preview) tx.commit();
     if (!ctx.preview && ctx.uninstall && !ctx.only && !ctx.component) {
+      const place = appLocationName(ctx.platform ?? process.platform);
       try {
         if (await removeApp(ctx))
-          ctx.report("app", "Removed Harness Hub from the Start menu.");
+          ctx.report("app", `Removed Harness Hub from the ${place}.`);
       } catch {
-        ctx.report("app", "Could not remove Harness Hub from the Start menu. Close it and run agent-hub app remove.", "warning");
+        ctx.report("app", `Could not remove Harness Hub from the ${place}. Close it and run agent-hub app remove.`, "warning");
+      }
+      try {
+        const { removed } = await disableAutostart({
+          platform: ctx.platform, home: ctx.home, env: ctx.env, root: ctx.root, runner: ctx.autostartRunner,
+        });
+        if (removed.length) ctx.report("autostart", "Removed the startup entry for agent-hub serve.");
+      } catch (error) {
+        ctx.report("autostart", `The startup entry for agent-hub serve is still there. ${error.message}`, "warning");
       }
     }
     if (!ctx.preview && ["install", "update"].includes(ctx.action) && !ctx.uninstall) {

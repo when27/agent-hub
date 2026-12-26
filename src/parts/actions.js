@@ -8,9 +8,9 @@ import { evaluateDelegationPolicy, resolveApproval } from "../delegation/policy.
 import { isWithinRoot } from "../gemini-files.js";
 import { canonical, overlaps, takeEditLock } from "../locks.js";
 import { resolveWorkspace } from "../workspaces/overlay.js";
-import { applyChanges, checkLanding, reverseChanges } from "./land.js";
+import { applyChanges, checkLanding, reverseChanges, skippedProblem } from "./land.js";
 import {
-  PartsError, compareTrees, createRepository, describeProject, emptyFolder, giveRepository, headOf, mergeVersions, openContents,
+  PartsError, compareTrees, createRepository, describeProject, emptyFolder, giveRepository, headOf, layoutOf, mergeVersions, openContents,
   readTree, requireGit, saveCopy, saveProject, setRef, someOf, writeCopy,
 } from "./repository.js";
 import {
@@ -136,7 +136,7 @@ function requireAllowed({ project, subfolder }, { config, stateDir, approval }) 
  * Makes one copy of the project per part, and one called `merged`. The copies hold the project as it is now, with
  * uncommitted changes. `owner` names the chat: only it can take the next steps.
  */
-export async function startRun({ project, parts, owner }, context) {
+export async function startRun({ project, parts, owner, caller }, context) {
   if (typeof owner !== "string" || !owner) throw new PartsError("not_owner", "A run needs an owner.");
   requirePartNames(parts);
   await requireGit();
@@ -152,7 +152,7 @@ export async function startRun({ project, parts, owner }, context) {
   const paths = runPaths(runDir);
   for (const folder of [paths.state, paths.merged, ...parts.map(paths.part)]) fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   let run = newRun({
-    id: basename(runDir), owner, project: described.root, subfolder,
+    id: basename(runDir), owner, caller, project: described.root, subfolder,
     branch: described.head.branch || described.head.commit, hasFileModes: described.hasFileModes, parts, createdAt: new Date().toISOString(),
   });
   writeRun(runDir, run);
@@ -162,7 +162,7 @@ export async function startRun({ project, parts, owner }, context) {
       root: described.root, hasFileModes: described.hasFileModes, ref: "refs/heads/start", message: "The project at the start",
     }));
     for (const folder of [paths.merged, ...parts.map(paths.part)]) await fillCopy({ run, paths }, folder, saved);
-    run = applyEvent(run, { type: "started", version: versionOf(saved) });
+    run = applyEvent(run, { type: "started", version: versionOf(saved), sparse: saved.leftOut.sparse, inner: saved.innerHeads });
     writeRun(runDir, run);
     const folderOf = (folder) => join(folder, run.subfolder);
     return {
@@ -175,6 +175,18 @@ export async function startRun({ project, parts, owner }, context) {
     removeEmptyParent(runDir);
     throw error;
   }
+}
+
+/** Stores the caller name of an older run, so that later commands choose the same helpers. */
+export function rememberCaller({ runDir }, caller) {
+  const name = typeof caller === "string" ? caller.trim().toLowerCase() : "";
+  if (!name || name === "unknown") return Promise.resolve(""); // a plain terminal: the chat that comes later knows better
+  return holdRun(canonical(runDir), () => {
+    const run = readRun(runDir);
+    if (run.caller) return run.caller;
+    writeRun(runDir, { ...run, caller: name });
+    return name;
+  });
 }
 
 // ---- Merge --------------------------------------------------------------------------------------------------------
@@ -439,11 +451,21 @@ async function writeProject(step, changes, options) {
   }
 }
 
-async function writeLanding(step, changes) {
-  const result = await writeProject(step, changes, { id: step.run.landing.id });
+async function writeLanding(step, changes, skipped) {
+  const result = await writeProject(step, changes, { id: step.run.landing.id, skipped });
   if (!result.ok) return { outcome: "stopped", stopped: result.stopped, files: changes.map((change) => change.path) };
   step.save({ type: "landed" });
   return { outcome: "landed", files: changes.map((change) => change.path) };
+}
+
+/** Refuses to land when an inner repository is on another branch or commit than at the start, as for the project. */
+function checkInnerHeads(stored = {}, current = {}) {
+  for (const [path, head] of Object.entries(stored)) {
+    if (current[path] === head) continue;
+    throw new PartsError("other_branch", current[path] === undefined
+      ? `The inner repository ${path} is not there any more. Put it back, then land.`
+      : `The inner repository ${path} is on another branch or commit than at the start (${head}). Switch back, then land.`);
+  }
 }
 
 /**
@@ -464,7 +486,10 @@ export function land({ runDir, owner }, context) {
       if ((head.branch || head.commit) !== run.branch) {
         throw new PartsError("other_branch", `The project is on another branch than at the start (${run.branch}). Switch back, then land.`);
       }
-      if (run.state === "landing") return writeLanding(step, await changesOf(paths.repo, run.landing));
+      const layout = await layoutOf(run.project);
+      checkInnerHeads(run.inner, layout.innerHeads);
+      const skipped = [...new Set([...(run.sparse ?? []), ...layout.sparse])];
+      if (run.state === "landing") return writeLanding(step, await changesOf(paths.repo, run.landing), skipped);
       const yours = await saveProject(paths.repo, {
         root: run.project, parent: run.yours.commit, hasFileModes: run.hasFileModes,
         ref: refOf(YOUR_CHANGES), message: "Your changes during the run",
@@ -472,14 +497,16 @@ export function land({ runDir, owner }, context) {
       if (yours.tree !== run.yours.tree) return { outcome: "merge", ...await openCandidate(step, { part: YOUR_CHANGES, theirs: yours }) };
       const landing = { id: randomBytes(4).toString("hex"), from: run.yours.commit, to: run.accepted.commit };
       const changes = await changesOf(paths.repo, landing);
-      const check = checkLanding({ folder: run.project, changes });
+      const blocked = skippedProblem(changes, skipped);
+      if (blocked) return { outcome: "stopped", stopped: blocked, files: changes.map((change) => change.path) };
+      const check = checkLanding({ folder: run.project, changes, skipped });
       if (!check.ok) {
         const files = check.problems.map((problem) => problem.path);
         const first = check.problems.slice(0, 3).map((problem) => `${problem.path}: ${problem.reason}`).join("; ");
         throw new PartsError("in_the_way", `Nothing was changed. ${first}`, { files, problems: check.problems });
       }
       step.save({ type: "landing", landing: { ...landing, newFolders: check.newFolders } });
-      return writeLanding(step, changes);
+      return writeLanding(step, changes, skipped);
     });
   });
 }

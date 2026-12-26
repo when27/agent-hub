@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateRawSync, gzipSync } from "node:zlib";
+import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { FormatError, bufferReader } from "../reader.js";
 import { forRounds } from "../../../dev/generated-input.js";
+import { rar4Header, u32, u64 } from "../../../dev/file-inspect-fixtures.js";
+import { encodeLzma2 } from "../../../dev/lzma-encoder.js";
 import { binaryParser, documentParsers } from "./index.js";
 
 const parserById = new Map(documentParsers.map((parser) => [parser.id, parser]));
@@ -208,11 +210,195 @@ function buildWoff() {
   return bytes;
 }
 
+function buildPdfWithText(text) {
+  const content = Buffer.from(`BT /F1 12 Tf 72 700 Td (${text}) Tj ET`, "latin1");
+  const stream = Buffer.concat([
+    Buffer.from(`<< /Length ${content.length} >>\nstream\n`, "latin1"),
+    content,
+    Buffer.from("\nendstream", "latin1"),
+  ]);
+  const objects = [
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"],
+    [4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"],
+    [5, stream],
+  ];
+  const chunks = [Buffer.from("%PDF-1.7\n", "latin1")];
+  let length = chunks[0].length;
+  const offsets = new Map();
+  for (const [num, body] of objects) {
+    const head = Buffer.from(`${num} 0 obj\n`, "latin1");
+    const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body, "latin1");
+    const tail = Buffer.from("\nendobj\n", "latin1");
+    offsets.set(num, length);
+    chunks.push(head, bytes, tail);
+    length += head.length + bytes.length + tail.length;
+  }
+  const lines = ["xref", "0 6", "0000000000 65535 f "];
+  for (let num = 1; num <= 5; num += 1) {
+    lines.push(`${String(offsets.get(num)).padStart(10, "0")} 00000 n `);
+  }
+  lines.push("trailer", "<< /Size 6 /Root 1 0 R >>", "startxref", String(length), "%%EOF");
+  return Buffer.concat([...chunks, Buffer.from(lines.join("\n") + "\n", "latin1")]);
+}
+
 function gzipWithName(data, name) {
   const raw = gzipSync(data);
   const header = Buffer.from(raw.subarray(0, 10));
   header[3] |= 0x08;
   return Buffer.concat([header, Buffer.from(`${name}\0`, "latin1"), raw.subarray(10)]);
+}
+
+function sevenZipNumber(value) {
+  if (value < 0x80) return Buffer.from([value]);
+  let extra = 1;
+  while (extra < 7 && value >= 2 ** (7 + 7 * extra)) extra += 1;
+  if (value >= 2 ** 56) {
+    const out = Buffer.alloc(9);
+    out[0] = 0xFF;
+    out.writeBigUInt64LE(BigInt(value), 1);
+    return out;
+  }
+  const high = Math.floor(value / 2 ** (8 * extra));
+  const low = value % 2 ** (8 * extra);
+  const out = Buffer.alloc(1 + extra);
+  out[0] = ((0xFF << (8 - extra)) & 0xFF) | high;
+  for (let index = 0; index < extra; index += 1) out[1 + index] = Math.floor(low / 2 ** (8 * index)) & 0xFF;
+  return out;
+}
+
+function sevenZipCoder(method, properties = Buffer.alloc(0)) {
+  const id = Buffer.from(method, "hex");
+  const hasProperties = properties.length > 0;
+  return Buffer.concat([
+    Buffer.from([id.length | (hasProperties ? 0x20 : 0)]),
+    id,
+    ...(hasProperties ? [sevenZipNumber(properties.length), properties] : []),
+  ]);
+}
+
+function sevenZipStreams({ packPos, packed, coder, unpackSize, crc }) {
+  return Buffer.concat([
+    Buffer.from([0x06]), sevenZipNumber(packPos), sevenZipNumber(1),
+    Buffer.from([0x09]), sevenZipNumber(packed.length), Buffer.from([0x00]),
+    Buffer.from([0x07, 0x0B]), sevenZipNumber(1), Buffer.from([0x00]),
+    sevenZipNumber(1), sevenZipCoder(coder.method, coder.properties),
+    Buffer.from([0x0C]), sevenZipNumber(unpackSize),
+    Buffer.from([0x0A, 1]), u32(crc), Buffer.from([0x00]),
+    Buffer.from([0x00]),
+  ]);
+}
+
+function buildSevenZip({ data = Buffer.from("hello 7z"), compress = "copy", packedHeader = false } = {}) {
+  let packed;
+  let coder;
+  if (compress === "lzma2") {
+    packed = encodeLzma2(data);
+    coder = { method: "21", properties: Buffer.from([0]) };
+  } else {
+    packed = Buffer.from(data);
+    coder = { method: "00", properties: Buffer.alloc(0) };
+  }
+  const streams = sevenZipStreams({ packPos: 0, packed, coder, unpackSize: data.length, crc: crc32(data) });
+  const name = Buffer.concat([Buffer.from([0]), Buffer.from("a.txt", "utf16le"), Buffer.from([0, 0])]);
+  const names = Buffer.concat([Buffer.from([0x11]), sevenZipNumber(name.length), name]);
+  const filesInfo = Buffer.concat([Buffer.from([0x05]), sevenZipNumber(1), names, Buffer.from([0x00])]);
+  const plainHeader = Buffer.concat([Buffer.from([0x01, 0x04]), streams, filesInfo, Buffer.from([0x00])]);
+  let packedRegion = packed;
+  let nextHeader = plainHeader;
+  if (packedHeader) {
+    const headerPacked = encodeLzma2(plainHeader);
+    const headerCoder = { method: "21", properties: Buffer.from([0]) };
+    const headerStreams = sevenZipStreams({
+      packPos: packed.length,
+      packed: headerPacked,
+      coder: headerCoder,
+      unpackSize: plainHeader.length,
+      crc: crc32(plainHeader),
+    });
+    packedRegion = Buffer.concat([packed, headerPacked]);
+    nextHeader = Buffer.concat([Buffer.from([0x17]), headerStreams]);
+  }
+  const startHeader = Buffer.concat([u64(packedRegion.length), u64(nextHeader.length), u32(crc32(nextHeader))]);
+  const signature = Buffer.concat([
+    Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04]),
+    u32(crc32(startHeader)),
+    startHeader,
+  ]);
+  return Buffer.concat([signature, packedRegion, nextHeader]);
+}
+
+function buildRar4Sample() {
+  const data = Buffer.from("hello rar");
+  const name = Buffer.from("a.txt", "latin1");
+  const main = rar4Header(0x73, 0x0010, Buffer.alloc(6));
+  const body = Buffer.alloc(25 + name.length);
+  body.writeUInt32LE(data.length, 0);
+  body.writeUInt32LE(data.length, 4);
+  body[8] = 2;
+  body.writeUInt32LE(crc32(data), 9);
+  body.writeUInt32LE(0x28210000, 13);
+  body[17] = 29;
+  body[18] = 0x30;
+  body.writeUInt16LE(name.length, 19);
+  body.writeUInt32LE(0x20, 21);
+  name.copy(body, 25);
+  return Buffer.concat([
+    Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00]),
+    main,
+    rar4Header(0x74, 0x8000, body),
+    data,
+    rar4Header(0x7B, 0x4000, Buffer.alloc(0)),
+  ]);
+}
+
+function rarVint(value) {
+  const bytes = [];
+  let remaining = value;
+  do {
+    let byte = remaining % 128;
+    remaining = Math.floor(remaining / 128);
+    if (remaining > 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (remaining > 0);
+  return Buffer.from(bytes);
+}
+
+function rar5Block(type, fields, data = Buffer.alloc(0), extra = Buffer.alloc(0)) {
+  let flags = 0;
+  if (extra.length > 0) flags |= 0x0001;
+  if (data.length > 0) flags |= 0x0002;
+  const parts = [rarVint(type), rarVint(flags)];
+  if (extra.length > 0) parts.push(rarVint(extra.length));
+  if (data.length > 0) parts.push(rarVint(data.length));
+  parts.push(fields, extra);
+  const header = Buffer.concat(parts);
+  const size = rarVint(header.length);
+  return Buffer.concat([u32(crc32(Buffer.concat([size, header]))), size, header, data]);
+}
+
+function buildRar5Sample() {
+  const data = Buffer.from("hello rar5");
+  const name = Buffer.from("a.txt", "utf8");
+  const main = rar5Block(1, rarVint(0));
+  const fields = Buffer.concat([
+    rarVint(0x0006),
+    rarVint(data.length),
+    rarVint(0x20),
+    u32(1577934246),
+    u32(crc32(data)),
+    rarVint(0),
+    rarVint(1),
+    rarVint(name.length),
+    name,
+  ]);
+  return Buffer.concat([
+    Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00]),
+    main,
+    rar5Block(2, fields, data),
+    rar5Block(5, rarVint(0)),
+  ]);
 }
 
 function buildSamples() {
@@ -229,6 +415,14 @@ function buildSamples() {
   return new Map([
     ["office", [{ name: "a.docx", bytes: docx }]],
     ["zip", [{ name: "a.zip", bytes: zip, entryName: "a.txt" }]],
+    ["7z", [
+      { name: "a.7z", bytes: buildSevenZip(), entryName: "a.txt" },
+      { name: "p.7z", bytes: buildSevenZip({ packedHeader: true }), entryName: "a.txt" },
+    ]],
+    ["rar", [
+      { name: "a.rar", bytes: buildRar4Sample(), entryName: "a.txt" },
+      { name: "b.rar", bytes: buildRar5Sample(), entryName: "a.txt" },
+    ]],
     ["tar", [{ name: "a.tar", bytes: tar, entryName: "a.txt" }]],
     ["gzip", [
       { name: "a.gz", bytes: gzipWithName(Buffer.from("hello gzip"), "a.txt"), entryName: "content" },
@@ -329,4 +523,56 @@ test("damaged samples never crash matches, inspect or openEntry", async () => {
       }
     });
   }
+});
+
+test("damaged PDFs reach the page text code without crashing or hanging", async () => {
+  const sample = buildPdfWithText("Fuzz PDF Text");
+  const parser = parserById.get("pdf");
+  let inspected = 0;
+  let reachedText = 0;
+  const rounds = await forRounds(300, (random) => {
+    const damaged = damageBytes(random, sample);
+    const result = timed("pdf text fuzz inspect", () => parser.inspect(bufferReader(damaged), { name: "a.pdf", offset: 0, limit: 20 }));
+    if (result.error) return;
+    checkReport("pdf text fuzz inspect", result.value);
+    inspected += 1;
+    const rows = result.value.lists.flatMap((list) => list.rows);
+    if (rows[0] === "Page 1" && rows.includes("Fuzz PDF Text")) reachedText += 1;
+  }, { seed: 20261226 });
+  assert.equal(rounds, Number(process.env.FUZZ_ROUNDS || 300));
+  assert.ok(inspected > 0, "no fuzz round produced a report");
+  assert.ok(reachedText > 0, "the fuzz input never reached page text extraction");
+});
+
+test("damaged 7z LZMA2 payloads reach the decoder", async () => {
+  const content = Buffer.from("the quick brown fox jumps over the lazy dog ".repeat(12));
+  const archive = buildSevenZip({ data: content, compress: "lzma2" });
+  const parser = parserById.get("7z");
+  assert.equal(parser.openEntry(bufferReader(archive), "a.txt").reader.text(0, content.length), content.toString());
+  const packedLength = bufferReader(archive).u64(12);
+  assert.ok(packedLength > 10);
+  let decoderErrors = 0;
+  await forRounds(150, (random, round) => {
+    const damaged = Buffer.from(archive);
+    const flips = 1 + random.int(3);
+    for (let index = 0; index < flips; index += 1) {
+      const at = 32 + random.int(packedLength);
+      damaged[at] ^= 1 + random.int(255);
+    }
+    let error = null;
+    let opened = null;
+    try {
+      opened = parser.openEntry(bufferReader(damaged), "a.txt").reader;
+    } catch (caught) {
+      error = caught;
+    }
+    if (error === null) {
+      assert.equal(typeof opened.size, "number", `round ${round} returned no reader`);
+    } else {
+      assert.ok(error instanceof FormatError, `round ${round} threw ${error?.name}: ${error?.message}`);
+      if (/LZMA|compressed data|CRC/i.test(error.message)) decoderErrors += 1;
+      else assert.fail(`round ${round} failed before the decoder: ${error.message}`);
+    }
+  });
+  assert.ok(decoderErrors > 0, "no damaged payload reached the LZMA2 decoder");
 });
