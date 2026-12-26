@@ -2,12 +2,13 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { win32 } from "node:path";
+import { unixMsOf } from "../process-tree.js";
 
 function defaultRun(command, args) {
   const result = spawnSync(command, args, {
     encoding: "utf8",
     windowsHide: true,
-    timeout: 10_000,
+    timeout: 30_000, // serve asks right after login, when a computer is busiest
     maxBuffer: 1024 * 1024,
     env: { ...process.env, LC_ALL: "C", LANG: "C" },
   });
@@ -17,8 +18,9 @@ function defaultRun(command, args) {
 function windowsStartTime(pid, run) {
   const base = process.env.SystemRoot || process.env.windir || "C:\\Windows";
   const powershell = win32.join(base, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -First 1; `
-    + "if ($p -and $p.CreationDate) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }";
+  // With its module named, PowerShell doesn't search every installed module for the command.
+  const script = `$p = CimCmdlets\\Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -First 1; `
+    + `if ($p -and $p.CreationDate) { ${unixMsOf("$p.CreationDate")} }`;
   let output;
   try {
     output = run(powershell, ["-NoProfile", "-NonInteractive", "-Command", script]);

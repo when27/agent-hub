@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { remainsOf } from "./helper-remains.js";
+import { listWindowsProcesses, remainsOf } from "./helper-remains.js";
 import { isAlive } from "./locks.js";
+import { processStartTime } from "./updater/process-start.js";
 
 const source = (name) => JSON.stringify(pathToFileURL(fileURLToPath(new URL(name, import.meta.url))).href);
 
@@ -67,7 +68,7 @@ test("a killed hub takes its helper and everything below it along", async (t) =>
   const { hub, guard, pids } = await startHub(t);
   assert.ok(pids.every(isAlive) && isAlive(guard));
   hub.kill("SIGKILL");
-  await waitFor(() => !pids.some(isAlive), "the helper to stop");
+  await waitFor(() => !pids.some(isAlive), "the helper to stop", 380_000); // three attempts at the list of programs, at worst
   await waitFor(() => !isAlive(guard), "the guard to end");
 });
 
@@ -79,6 +80,32 @@ test("the guard ends with the last helper and leaves other programs alone", asyn
   await waitFor(() => !pids.some(isAlive) && !isAlive(guard), "the helper and the guard to end");
   await waitFor(() => printed().includes("guard undefined"), "the hub to forget the guard");
   assert.ok(isAlive(other.pid) && isAlive(hub.pid));
+});
+
+test("only a whole list of programs counts, and it is asked for three times", () => {
+  const cut = { status: null, stdout: "4 0 1700000000000\r\n100 4 17000", error: new Error("ETIMEDOUT") };
+  const failed = { status: 1, stdout: "4 0 1700000000000\r\n" };
+  const whole = { status: 0, stdout: "4 0 1700000000000\r\n\r\n100 4 1700000000500\r\n" };
+  const rows = [{ pid: 4, parent: 0, startedAt: 1_700_000_000_000 }, { pid: 100, parent: 4, startedAt: 1_700_000_000_500 }];
+  const list = (...answers) => {
+    let asked = 0;
+    return { found: listWindowsProcesses(() => answers[asked++]), asked };
+  };
+  assert.deepEqual(list(whole), { found: rows, asked: 1 });
+  assert.deepEqual(list(cut, failed, whole), { found: rows, asked: 3 });
+  assert.deepEqual(list(cut, { status: 0, stdout: "" }, { status: null, stdout: null, error: new Error("ENOENT") }), { found: [], asked: 3 });
+});
+
+test("the list of programs and the start time also work where Windows allows only signed programs", { skip: process.platform !== "win32" }, () => {
+  const restricted = (command, args, options) => {
+    const script = args.at(-1);
+    return spawnSync(command, [...args.slice(0, -1), `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ${script}`], options);
+  };
+  const own = listWindowsProcesses(restricted).find(({ pid }) => pid === process.pid);
+  assert.equal(own?.parent, process.ppid);
+  assert.ok(Math.abs(own.startedAt - (Date.now() - process.uptime() * 1000)) < 5000, String(own.startedAt));
+  const run = (command, args) => restricted(command, args, { encoding: "utf8", windowsHide: true }).stdout;
+  assert.equal(processStartTime(process.pid, { run }), String(own.startedAt));
 });
 
 test("what is left of a helper is found by parent and time, also when its process id is in use again", () => {

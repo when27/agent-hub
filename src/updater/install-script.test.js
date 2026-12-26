@@ -719,12 +719,15 @@ test("install.ps1 never removes the lock of an installer that took over while it
       AGENT_HUB_PAYLOAD_ARCHIVE: fixture.payloadArchive,
     });
     const child = spawn(tools.powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wrapper],
-      { cwd: home, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+      { cwd: home, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
     t.after(() => child.kill());
     let printed = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (printed += chunk));
     const ended = new Promise((resolve) => child.on("close", resolve));
-    assert.ok(await waitFor(() => fs.existsSync(taken) && /Waiting for another/.test(printed), 30_000), "look " + look + ": " + printed);
+    // In an empty home, PowerShell 5.1 reads all installed modules anew. That took GitHub's computers 25 seconds, for one at a time.
+    const isWaiting = () => fs.existsSync(taken) && /Waiting for another/.test(printed);
+    await waitFor(() => isWaiting() || child.exitCode !== null, 240_000);
+    assert.ok(isWaiting(), "look " + look + ": " + printed);
     assert.equal(fs.readFileSync(lock, "utf8"), String(process.pid), "look " + look);
     fs.unlinkSync(lock);
     assert.equal(await ended, 0, printed);

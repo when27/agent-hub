@@ -24,7 +24,7 @@ function Update-Parents($found) {
   $script:startOf = $starts
   if (-not $changed) { return }
   $table = @{}
-  foreach ($row in @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)) {
+  foreach ($row in @(CimCmdlets\Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)) {
     $table[[int]$row.ProcessId] = $row
   }
   $script:parentsOf = @{}

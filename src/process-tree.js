@@ -8,6 +8,12 @@ export function windowsProgram(...parts) {
   return join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", ...parts);
 }
 
+/**
+ * PowerShell that turns a date into milliseconds since 1970. Plain arithmetic: when Windows allows only signed programs (Smart App
+ * Control), PowerShell refuses types such as DateTimeOffset.
+ */
+export const unixMsOf = (date) => `((${date}.ToUniversalTime().Ticks - ${date}.ToUniversalTime().Ticks % 10000 - 621355968000000000) / 10000)`;
+
 /** Needs the program itself alive, because Windows finds the rest through it. */
 export function stopWindowsTree(pid) {
   spawnSync(windowsProgram("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
