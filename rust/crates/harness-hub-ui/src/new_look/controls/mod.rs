@@ -1,0 +1,74 @@
+//! Buttons, switches, fields and lists of the new look, the native twin of `page/new-look/base.css`.
+//!
+//! A name tells two controls in one [`Ui`] apart, so it must differ there, or each needs its own `push_id`.
+//! They follow the `Ui`: in a disabled one they are pale and react to nothing.
+
+mod button;
+mod field;
+mod list;
+mod switch;
+#[cfg(test)]
+mod tests;
+
+pub use button::Button;
+pub use field::Field;
+pub use list::list;
+pub use switch::{SwitchKind, on_off, switch};
+
+use super::theme::Look;
+use eframe::egui::epaint::RectShape;
+use eframe::egui::{FocusDirection, Key, Rect, Response, Role, Stroke, StrokeKind, Ui, WidgetInfo};
+
+const HEIGHT: f32 = 30.0;
+const RADIUS: u8 = 6;
+const FOCUS_WIDTH: f32 = 2.0;
+
+/// Around a control that the keyboard is on.
+fn focus_ring(ui: &Ui, look: &Look, response: &Response) {
+    if response.has_focus() {
+        let stroke = Stroke::new(FOCUS_WIDTH, look.accent_line);
+        let ring = response.rect.expand(2.0);
+        ui.painter()
+            .rect_stroke(ring, RADIUS + 2, stroke, StrokeKind::Outside);
+    }
+}
+
+/// The ground and border of a field or list.
+fn field_box(ui: &Ui, look: &Look, rect: Rect, has_focus: bool, is_wrong: bool) -> RectShape {
+    let (width, color) = if has_focus {
+        (FOCUS_WIDTH, look.accent_line)
+    } else if is_wrong {
+        (1.0, look.failed)
+    } else if ui.is_enabled() && ui.rect_contains_pointer(rect) {
+        (1.0, look.fg3)
+    } else {
+        (1.0, look.strong)
+    };
+    let border = Stroke::new(width, color);
+    RectShape::new(rect, RADIUS, look.inset, border, StrokeKind::Inside)
+}
+
+/// One back or on with the arrow keys, which would otherwise leave the control for the next one.
+fn arrow_step(ui: &Ui, response: &Response) -> Option<isize> {
+    let is_pressed =
+        |keys: [Key; 2]| ui.input(|input| keys.iter().any(|&key| input.key_pressed(key)));
+    let step = if !response.has_focus() {
+        return None;
+    } else if is_pressed([Key::ArrowLeft, Key::ArrowUp]) {
+        -1
+    } else if is_pressed([Key::ArrowRight, Key::ArrowDown]) {
+        1
+    } else {
+        return None;
+    };
+    ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+    Some(step)
+}
+
+/// What screen readers say about a control with a few choices.
+fn choice_info(ui: &Ui, role: Role, name: &str, chosen: &str) -> WidgetInfo {
+    WidgetInfo {
+        current_text_value: Some(chosen.to_owned()),
+        ..WidgetInfo::labeled(role, ui.is_enabled(), name)
+    }
+}

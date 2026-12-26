@@ -6,6 +6,7 @@ pub mod client;
 mod icon;
 pub mod layout;
 pub mod manager;
+pub mod new_look;
 pub mod shell;
 pub mod state;
 pub mod theme;

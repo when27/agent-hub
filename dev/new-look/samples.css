@@ -1,0 +1,102 @@
+.sheet {
+  padding: 24px;
+}
+
+.section + .section {
+  margin-top: 28px;
+}
+
+.section-title {
+  margin: 0 0 10px;
+  color: var(--fg2);
+  font: var(--type-heading);
+}
+
+.section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.field-row {
+  align-items: flex-start;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.field,
+.list {
+  width: 210px;
+}
+
+.swatch-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 64px;
+}
+
+.swatch {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.swatch-name,
+.text-name {
+  color: var(--fg3);
+  font: var(--type-small);
+  white-space: nowrap;
+}
+
+.swatch[data-token="frame"] { background: var(--frame); }
+.swatch[data-token="canvas"] { background: var(--canvas); }
+.swatch[data-token="lit"] { background: var(--lit); }
+.swatch[data-token="card"] { background: var(--card); }
+.swatch[data-token="raised"] { background: var(--raised); }
+.swatch[data-token="inset"] { background: var(--inset); }
+.swatch[data-token="fg"] { background: var(--fg); }
+.swatch[data-token="fg2"] { background: var(--fg2); }
+.swatch[data-token="fg3"] { background: var(--fg3); }
+.swatch[data-token="line"] { background: var(--line); }
+.swatch[data-token="strong"] { background: var(--strong); }
+.swatch[data-token="accent"] { background: var(--accent); }
+.swatch[data-token="accent-hover"] { background: var(--accent-hover); }
+.swatch[data-token="on-accent"] { background: var(--on-accent); }
+.swatch[data-token="accent-line"] { background: var(--accent-line); }
+.swatch[data-token="working"] { background: var(--working); }
+.swatch[data-token="done"] { background: var(--done); }
+.swatch[data-token="failed"] { background: var(--failed); }
+.swatch[data-token="warn"] { background: var(--warn); }
+.swatch[data-token="idle"] { background: var(--idle); }
+.swatch[data-token="shadow"] { background: var(--shadow); }
+
+[data-kind="preset-name"] { font: var(--type-preset-name); }
+[data-kind="panel-title"] { font: var(--type-panel-title); }
+[data-kind="page-title"] { font: var(--type-page-title); }
+[data-kind="lead-title"] { font: var(--type-lead-title); }
+[data-kind="brand"] { font: var(--type-brand); }
+[data-kind="card-title"] { font: var(--type-card-title); }
+[data-kind="heading"] { font: var(--type-heading); }
+[data-kind="menu"] { font: var(--type-menu); }
+[data-kind="strong"] { font: var(--type-strong); }
+[data-kind="medium"] { font: var(--type-medium); }
+[data-kind="text"] { font: var(--type-text); }
+[data-kind="small"] { font: var(--type-small); }
+[data-kind="mono"] { font: var(--type-mono); }
+
+.icon-row .icon {
+  color: var(--fg2);
+  font-size: 20px;
+}

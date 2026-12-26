@@ -33,6 +33,8 @@ pub enum Mode {
     VersionOnly,
     Manager(PathBuf),
     Launcher(PathBuf),
+    /// The trial of the new look, next to today's window until it replaces it.
+    NewLook,
     HarnessHub,
 }
 
@@ -51,6 +53,9 @@ pub fn choose_mode(args: &[OsString], exe: &Path) -> Mode {
     }
     if args.len() == 1 && args[0].as_os_str() == "--window" {
         return Mode::HarnessHub;
+    }
+    if args.len() == 1 && args[0].as_os_str() == "--new-look" {
+        return Mode::NewLook;
     }
     if args.is_empty()
         && let Some(name) = exe.file_name().and_then(|name| name.to_str())

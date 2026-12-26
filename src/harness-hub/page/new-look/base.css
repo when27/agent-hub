@@ -1,0 +1,421 @@
+/* The base of the new look: colours, fonts, badges, buttons, switches and fields. Today's page does not load it.
+   The native window has the same values in rust/crates/harness-hub-ui/src/new_look/theme.rs, and a Rust test compares
+   every colour, text size and icon with this file. */
+
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: block; src: url("/page/fonts/BarlowSemiCondensed-SemiBold.ttf"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-display: block; src: url("/page/fonts/AtkinsonHyperlegibleNext.ttf"); }
+@font-face { font-family: "Atkinson Hyperlegible Mono"; font-weight: 200 800; font-display: block; src: url("/page/fonts/AtkinsonHyperlegibleMono.ttf"); }
+@font-face { font-family: "Phosphor Fill"; font-display: block; src: url("/page/fonts/Phosphor-Fill-cut.ttf"); }
+@font-face { font-family: "Phosphor Bold"; font-display: block; src: url("/page/fonts/Phosphor-Bold-cut.ttf"); }
+
+:root {
+  color-scheme: light dark;
+
+  /* Each colour is written once: light first, then dark. */
+  --frame: light-dark(#F3EAE6, #2E262A);
+  --canvas: light-dark(#E6D9D4, #251F23);
+  --lit: light-dark(#F5ECE8, #33292E);
+  --card: light-dark(#FFFDFB, #3C3238);
+  --raised: light-dark(#FFF4E6, #4A3E45);
+  --inset: light-dark(#E9DDD8, #231D21);
+  --fg: light-dark(#2A2024, #FCF4EB);
+  --fg2: light-dark(#54474C, #DCCFC9);
+  --fg3: light-dark(#6A5B61, #BDAFAB);
+  --line: light-dark(#D9CAC5, #50444A);
+  --strong: light-dark(#84737A, #9A8A91);
+  --accent: light-dark(#FFC14D, #FFC14D);
+  --accent-hover: light-dark(#FFD27D, #FFD27D);
+  --on-accent: light-dark(#2A1D08, #2A1D08);
+  --accent-line: light-dark(#8C5200, #FFC14D);
+  --working: light-dark(#00607C, #7CD3FF);
+  --done: light-dark(#2F6B23, #A0DA84);
+  --failed: light-dark(#B02A1E, #FF9584);
+  --warn: light-dark(#8F4A00, #FFB067);
+  --idle: light-dark(#5E5157, #C9BDBB);
+  --shadow: light-dark(#462D3424, #0F090C59);
+
+  /* A role's colour is only ever on its badge. */
+  --role-architect: light-dark(#43363C, #F7E7CF);
+  --role-reader: light-dark(#9DB4FF, #9DB4FF);
+  --role-planner: light-dark(#FF9EC4, #FF9EC4);
+  --role-implementor: light-dark(#5CD0B6, #5CD0B6);
+  --role-auditor: light-dark(#C5A8FF, #C5A8FF);
+  --role-test-writer: light-dark(#CDDF6B, #CDDF6B);
+  --role-merger: light-dark(#FF9F6E, #FF9F6E);
+  --role-debloater: light-dark(#A9C6D3, #A9C6D3);
+  --on-badge: light-dark(#251C20, #251C20);
+  --on-architect: light-dark(#FFF3E2, #251C20);
+
+  --font-title: "Barlow Semi Condensed", system-ui, "Segoe UI", sans-serif;
+  --font-text: "Atkinson Hyperlegible Next", system-ui, "Segoe UI", sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, Consolas, monospace;
+
+  --type-preset-name: 600 24px/26px var(--font-title);
+  --type-panel-title: 600 22px/26px var(--font-title);
+  --type-page-title: 600 21px/26px var(--font-title);
+  --type-lead-title: 600 20px/23px var(--font-title);
+  --type-brand: 600 19px/24px var(--font-title);
+  --type-card-title: 600 17.5px/21px var(--font-title);
+  --type-heading: 600 15px/20px var(--font-title);
+  --type-menu: 500 14px/20px var(--font-text);
+  --type-strong: 600 13.5px/18px var(--font-text);
+  --type-medium: 500 13.5px/18px var(--font-text);
+  --type-text: 400 13.5px/18px var(--font-text);
+  --type-small: 400 12px/16px var(--font-text);
+  --type-mono: 400 12px/16px var(--font-mono);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--frame);
+  color: var(--fg);
+  font: var(--type-text);
+}
+
+::selection { background: var(--accent); color: var(--on-accent); }
+
+.icon {
+  font-family: "Phosphor Bold";
+  font-style: normal;
+  font-weight: normal;
+  line-height: 1;
+  user-select: none;
+}
+
+/* Badges */
+
+.badge {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 5px;
+  color: var(--on-badge);
+  font-size: 17px;
+  vertical-align: middle;
+  clip-path: polygon(0 0, 100% 0, 100% 70%, 70% 100%, 0 100%);
+}
+
+.badge.is-large {
+  width: 46px;
+  height: 46px;
+  border-radius: 7px 0 0;
+  font-size: 27px;
+}
+
+.badge.is-small {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.badge[data-role="architect"] { background: var(--role-architect); color: var(--on-architect); }
+.badge[data-role="reader"] { background: var(--role-reader); }
+.badge[data-role="planner"] { background: var(--role-planner); }
+.badge[data-role="implementor"] { background: var(--role-implementor); }
+.badge[data-role="auditor"] { background: var(--role-auditor); }
+.badge[data-role="test-writer"] { background: var(--role-test-writer); }
+.badge[data-role="merger"] { background: var(--role-merger); }
+.badge[data-role="debloater"] { background: var(--role-debloater); }
+
+:is(.crew, .state)[data-status="working"] { color: var(--working); }
+:is(.crew, .state)[data-status="done"] { color: var(--done); }
+:is(.crew, .state):is([data-status="failed"], [data-status="timeout"]) { color: var(--failed); }
+:is(.crew, .state):is([data-status="cancelled"], [data-status="stopped"]) { color: var(--warn); }
+:is(.crew, .state):is([data-status="idle"], [data-status="closed"], [data-status="unknown"]) { color: var(--idle); }
+
+/* A small badge with the symbol of its state in the corner. --behind is the colour of what it lies on. */
+.crew {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  vertical-align: middle;
+}
+
+.crew > .icon {
+  position: absolute;
+  top: 14px;
+  left: 13px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--behind, var(--frame));
+  font-size: 12px;
+}
+
+/* Not an outline of the badge, whose clip-path would cut it. */
+.crew.is-picked::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--accent-line);
+  border-radius: 7px;
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: var(--type-strong);
+  white-space: nowrap;
+}
+
+.state > .icon {
+  font-size: 15px;
+}
+
+/* What all controls share. Paddings count from inside the border of 1 px, so the text is 1 px further in. */
+
+:is(.button, .on-off):focus-visible,
+.switch:has(:focus-visible) {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+:is(.button, .switch, .on-off):disabled,
+:is(.field, .list):has(:disabled) {
+  opacity: 45%;
+  pointer-events: none;
+}
+
+/* Buttons */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg2);
+  font: var(--type-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button > .icon { font-size: 17px; }
+
+.button:hover { background: var(--raised); color: var(--fg); }
+.on-raised .button:hover { background: var(--inset); }
+.button:active { background: var(--inset); }
+
+.button.is-plain { border-color: var(--strong); color: var(--fg); }
+
+.button.is-main { background: var(--accent); color: var(--on-accent); font: var(--type-strong); }
+.button.is-main:hover { background: var(--accent-hover); }
+.button.is-main:active { background: var(--accent); }
+
+.button.is-small { gap: 6px; height: 24px; padding: 0 7px; }
+.button.is-small > .icon { font-size: 16px; }
+
+.button.is-icon { width: 30px; padding: 0; }
+.button.is-icon.is-small { width: 24px; }
+
+/* One of a few: a fieldset of radio buttons, so the arrow keys and screen readers work without a script. */
+
+.switch {
+  display: inline-flex;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+}
+
+/* Both stay there for screen readers and the keyboard. */
+.switch > legend,
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+}
+
+.switch > label {
+  position: relative;
+  padding: 3px 11px;
+  border-radius: 4px;
+  color: var(--fg2);
+  font: var(--type-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.switch span {
+  display: grid;
+  justify-items: center;
+}
+
+/* The room the stronger text of the chosen one needs, so that nothing moves. */
+.switch span::after {
+  content: attr(data-text) / "";
+  height: 0;
+  overflow: hidden;
+  font: var(--type-strong);
+  visibility: hidden;
+}
+
+.switch > label:hover { color: var(--fg); }
+.switch > label:has(:checked) { background: var(--raised); color: var(--fg); font: var(--type-strong); }
+.switch.is-main > label:has(:checked) { background: var(--accent); color: var(--on-accent); }
+
+/* On or off: a checkbox. */
+
+.on-off {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border: 1px solid var(--strong);
+  border-radius: 6px;
+  background: var(--inset);
+  appearance: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+/* The knob. When on, it holds the check mark of icons.css. */
+.on-off::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--fg3);
+  color: var(--accent);
+  font: 12px/1 "Phosphor Bold";
+}
+
+.on-off:hover { border-color: var(--fg2); }
+.on-off:hover::before { background: var(--fg2); }
+.on-off:checked { border-color: var(--accent-line); background: var(--accent); }
+.on-off:checked:hover { background: var(--accent-hover); }
+.on-off:checked::before { content: "\e182" / ""; left: 18px; background: var(--on-accent); }
+
+/* Fields and lists. The input or select fills its box, so that a click anywhere in it counts. */
+
+.field,
+.list {
+  position: relative;
+  display: inline-block;
+  height: 30px;
+  border: 1px solid var(--strong);
+  border-radius: 6px;
+  background: var(--inset);
+  vertical-align: middle;
+}
+
+:is(.field, .list):hover { border-color: var(--fg3); }
+.field.is-wrong { border-color: var(--failed); }
+:is(.field, .list):has(> :is(input, select):focus) { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+.field > input,
+.list > select {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: var(--type-text);
+  appearance: none;
+  outline: none;
+}
+
+.field > input::placeholder { color: var(--fg3); opacity: 1; }
+.field > .icon { position: absolute; top: 6px; left: 9px; color: var(--fg3); font-size: 16px; pointer-events: none; }
+.field > .icon + input { padding-left: 32px; }
+
+/* Room for the button that clears it, which is there once it has text. */
+.field > input[type="search"] { padding-right: 26px; }
+.field > input[type="search"]::-webkit-search-cancel-button { display: none; }
+.field > .button { position: absolute; top: 2px; right: 2px; }
+.field > :placeholder-shown + .button { display: none; }
+
+.list > select { padding-right: 30px; text-overflow: ellipsis; cursor: pointer; }
+.list option { background: var(--raised); color: var(--fg); }
+
+/* The caret-down of icons.css. */
+.list::after {
+  content: "\e136" / "";
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  color: var(--fg2);
+  font: 14px/1 "Phosphor Bold";
+  pointer-events: none;
+}
+
+.field-error {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 0 0;
+  color: var(--failed);
+  font: var(--type-small);
+}
+
+.field-error > .icon { font-size: 14px; }
+
+/* The user's own few colours. What shows a choice by its ground alone would lose it there, so it uses them itself. */
+@media (forced-colors: active) {
+  .badge { border: 1px solid; }
+
+  .button.is-main,
+  .switch > label:has(:checked),
+  .on-off {
+    --accent: Highlight;
+    --accent-hover: Highlight;
+    --accent-line: Highlight;
+    --on-accent: HighlightText;
+    --raised: Highlight;
+    --inset: Canvas;
+    --strong: CanvasText;
+    --fg2: CanvasText;
+    --fg3: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .switch > label:has(:checked) { --fg: HighlightText; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .button,
+  .switch > label,
+  .on-off,
+  .on-off::before,
+  .field,
+  .list {
+    transition: background-color 90ms, border-color 90ms, color 90ms;
+  }
+}

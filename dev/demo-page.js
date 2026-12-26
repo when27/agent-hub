@@ -2,6 +2,7 @@
 // or for the picture in the README. It reads no real chat or setting.
 //   node dev/demo-page.js [--seconds 600]                        prints a link for any browser
 //   node dev/demo-page.js --shot docs/images/harness-hub.png     saves a picture with an invisible Edge or Chrome
+//   node dev/demo-page.js --new-look                              the sample sheet of the new look instead (plan.md)
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findBrowser } from "../src/harness-hub/browser.js";
 import { WINDOW_VERSION } from "../src/harness-hub/protocol.js";
-import { createWindowServer } from "../src/harness-hub/server.js";
+import { createWindowServer, loadPageFiles } from "../src/harness-hub/server.js";
 import { saveSettings } from "../src/harness-hub/settings.js";
 
 const { values } = parseArgs({
@@ -20,14 +21,26 @@ const { values } = parseArgs({
     seconds: { type: "string", default: "600" },
     theme: { type: "string", default: "dark" },
     shot: { type: "string" },
+    "new-look": { type: "boolean", default: false },
     width: { type: "string", default: "1300" },
     height: { type: "string", default: "830" },
   },
 });
 const stateDir = mkdtempSync(join(tmpdir(), "hub-demo-page-"));
 saveSettings(stateDir, { theme: values.theme, preset: "medium" });
+const pageDir = fileURLToPath(new URL("../src/harness-hub/page/", import.meta.url));
+
+/** The page's own files with the sample sheet as the page, so it has the real server, cookie and security rule. */
+function sampleSheet() {
+  const read = (name) => readFileSync(new URL(`new-look/${name}`, import.meta.url), "utf8");
+  const { files } = loadPageFiles(pageDir);
+  files.set("new-look/samples.css", { body: read("samples.css"), type: "text/css; charset=utf-8" });
+  return { index: read("samples.html").replace("<html", `<html data-theme="${values.theme}"`), files };
+}
+
 const hubWindow = createWindowServer({
-  pageDir: fileURLToPath(new URL("../src/harness-hub/page/", import.meta.url)),
+  pageDir,
+  pages: values["new-look"] ? sampleSheet() : undefined,
   stateDir,
   version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
   isAlive: () => true,

@@ -1,0 +1,227 @@
+//! The parts that several places of the new look share: role badges, state symbols, the crew strip and step marks.
+
+use super::paint_text;
+use super::theme::{Icon, Look, STRONG, layout, role_icon, status_icon};
+use crate::state::{Node, NodeRole, NodeStatus};
+use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{CornerRadius, Painter, Sense};
+
+/// The part of a badge's side that its cut corner takes.
+const CUT: f32 = 0.3;
+pub const CREW_BADGE: f32 = 22.0;
+/// A crew badge with the room its state symbol needs below it.
+pub const CREW_HEIGHT: f32 = 26.0;
+
+/// How the three corners of a badge that are not cut are rounded.
+#[derive(Debug, Clone, Copy)]
+pub enum Corners {
+    /// Stands alone: all three.
+    All(f32),
+    /// Sits in the top left corner of a card: only that one.
+    TopLeft(f32),
+}
+
+/// A square with its bottom right corner cut off. `symbol` is a filled icon.
+pub fn plate(
+    painter: &Painter,
+    rect: Rect,
+    corners: Corners,
+    fill: Color32,
+    symbol: Icon,
+    symbol_color: Color32,
+) {
+    let (top_left, others) = match corners {
+        Corners::All(radius) => (radius, radius),
+        Corners::TopLeft(radius) => (radius, 0.0),
+    };
+    let cut = rect.width() * CUT;
+    let mut points = Vec::new();
+    add_corner(&mut points, rect.left_top(), top_left, 180.0);
+    add_corner(&mut points, rect.right_top(), others, 270.0);
+    points.push(rect.right_bottom() - vec2(0.0, cut));
+    points.push(rect.right_bottom() - vec2(cut, 0.0));
+    add_corner(&mut points, rect.left_bottom(), others, 90.0);
+    painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
+    let size = (rect.width() * 0.58).round();
+    symbol.paint(painter, rect.center(), size, symbol_color);
+}
+
+/// Adds the points of one rounded corner, clockwise from `start_degrees` (0 is right, 90 is down).
+fn add_corner(points: &mut Vec<Pos2>, corner: Pos2, radius: f32, start_degrees: f32) {
+    if radius <= 0.0 {
+        points.push(corner);
+        return;
+    }
+    let inward = match start_degrees as i32 {
+        180 => vec2(radius, radius),
+        270 => vec2(-radius, radius),
+        _ => vec2(radius, -radius),
+    };
+    let center = corner + inward;
+    points.extend((0..=5).map(|step| {
+        let angle = (start_degrees + step as f32 * 18.0).to_radians();
+        center + radius * vec2(angle.cos(), angle.sin())
+    }));
+}
+
+pub fn role_badge(painter: &Painter, rect: Rect, corners: Corners, look: &Look, role: NodeRole) {
+    let (fill, symbol) = look.badge(role);
+    plate(painter, rect, corners, fill, role_icon(role), symbol);
+}
+
+/// The symbol of a state, centred at `center`.
+pub fn status_symbol(painter: &Painter, center: Pos2, size: f32, look: &Look, status: NodeStatus) {
+    status_icon(status).paint(painter, center, size, look.status(status));
+}
+
+/// The state as a word with a capital letter, such as "Working".
+fn state_word(node: &Node) -> String {
+    let mut letters = node.status_text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// Paints the symbol and word of a card's state so that they end at `right_top`. Returns where they begin.
+pub fn state_tag(painter: &Painter, right_top: Pos2, look: &Look, node: &Node) -> f32 {
+    const SYMBOL: f32 = 15.0;
+    const GAP: f32 = 5.0;
+    let color = look.status(node.status);
+    let word = layout(painter, &state_word(node), STRONG, color, f32::INFINITY, 1);
+    let word_left = (right_top.x - word.size().x).round();
+    paint_text(painter, pos2(word_left, right_top.y), word);
+    let symbol = pos2(
+        (word_left - GAP - SYMBOL / 2.0).round(),
+        right_top.y + STRONG.line / 2.0,
+    );
+    status_symbol(painter, symbol, SYMBOL, look, node.status);
+    word_left - GAP - SYMBOL
+}
+
+/// Model, effort and access of a card in one line, without the empty ones.
+pub fn model_line(node: &Node) -> String {
+    joined(&[&node.model, &node.effort, &node.access])
+}
+
+/// The parts that are not empty, with a dot between them.
+pub fn joined(parts: &[&str]) -> String {
+    let parts: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join(" · ")
+}
+
+/// The words a screen reader gets for a helper, such as "Reader done: Find the payment code".
+pub fn spoken(node: &Node) -> String {
+    let status = node.status_text.to_lowercase();
+    format!("{} {status}: {}", node.role.label(), node.title)
+}
+
+/// A small badge with the symbol of its state in the corner.
+pub fn crew_badge(
+    painter: &Painter,
+    rect: Rect,
+    look: &Look,
+    role: NodeRole,
+    status: NodeStatus,
+    behind: Color32,
+    is_picked: bool,
+) {
+    role_badge(painter, rect, Corners::All(4.0), look, role);
+    if is_picked {
+        painter.rect_stroke(
+            rect.expand(1.0),
+            CornerRadius::same(5),
+            Stroke::new(2.0, look.accent_line),
+            StrokeKind::Outside,
+        );
+    }
+    // On top of the outline, which would hide half of it.
+    let mark = rect.right_bottom() + vec2(-2.0, -1.0);
+    painter.circle_filled(mark, 7.0, behind);
+    status_symbol(painter, mark, 12.0, look, status);
+}
+
+/// One small badge per helper, each with its state. Returns the id of the one that was clicked.
+/// `behind` is the colour of the card below, `id_salt` keeps two strips with the same helpers apart.
+pub fn crew_strip(
+    ui: &mut Ui,
+    look: &Look,
+    at: Pos2,
+    gap: f32,
+    crew: &[&Node],
+    selected: Option<&str>,
+    behind: Color32,
+    id_salt: &str,
+) -> Option<String> {
+    let mut clicked = None;
+    for (index, node) in crew.iter().enumerate() {
+        let left = at.x + index as f32 * (CREW_BADGE + gap);
+        let rect = Rect::from_min_size(pos2(left, at.y), vec2(CREW_BADGE, CREW_BADGE));
+        let id = ui.scope_id().with((id_salt, "crew", &node.id));
+        // The state symbol reaches below the badge and belongs to it.
+        let button = Rect::from_min_max(
+            rect.min - vec2(gap / 2.0, gap / 2.0),
+            rect.max + vec2(gap / 2.0, CREW_HEIGHT - CREW_BADGE + 2.0),
+        );
+        let response = ui
+            .interact(button, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(spoken(node));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken(node)));
+        let painter = ui.painter();
+        let is_picked = selected == Some(node.id.as_str()) || response.has_focus();
+        crew_badge(
+            painter,
+            rect,
+            look,
+            node.role,
+            node.status,
+            behind,
+            is_picked,
+        );
+        if response.clicked() {
+            clicked = Some(node.id.clone());
+        }
+    }
+    clicked
+}
+
+/// One slanted mark per step, at most the six newest, the current one longer and blue.
+/// `left` is the middle of the left edge. Returns where the marks end.
+pub fn step_marks(
+    painter: &Painter,
+    left: Pos2,
+    look: &Look,
+    steps: usize,
+    is_running: bool,
+) -> f32 {
+    const HEIGHT: f32 = 5.0;
+    const SLANT: f32 = 0.9;
+    let count = steps.min(6);
+    let mut x = left.x;
+    for index in 0..count {
+        let is_current = is_running && index + 1 == count;
+        let (width, color) = if is_current {
+            (20.0, look.working)
+        } else {
+            (12.0, look.fg3)
+        };
+        let (top, bottom) = (left.y - HEIGHT / 2.0, left.y + HEIGHT / 2.0);
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(x + SLANT, top),
+                pos2(x + width + SLANT, top),
+                pos2(x + width - SLANT, bottom),
+                pos2(x - SLANT, bottom),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+        x += width + 3.0;
+    }
+    x
+}

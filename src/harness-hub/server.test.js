@@ -5,15 +5,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { applyMessage, callStatus, createState } from "./page/model.js";
-import { createWindowServer } from "./server.js";
+import { createWindowServer, loadPageFiles } from "./server.js";
 import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
 
 const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
 const APP_JS = "export const app = 1;\n";
 const APP_CSS = "body { color: #123; }\n";
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+// Bytes that are not valid UTF-8, as in every font.
+const FONT = Buffer.from([0, 1, 0, 0, 0xff, 0xfe, 0x80, 0x0d, 0x0a]);
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 async function waitFor(predicate, timeout = 5000, label = "condition") {
   const deadline = Date.now() + timeout;
@@ -32,6 +35,11 @@ function makeFiles(root) {
   writeFileSync(join(pageDir, "app.js"), APP_JS);
   writeFileSync(join(pageDir, "style.css"), APP_CSS);
   writeFileSync(join(pageDir, "app.test.js"), "throw new Error('served test file');\n");
+  mkdirSync(join(pageDir, "fonts"));
+  writeFileSync(join(pageDir, "fonts", "text.ttf"), FONT);
+  writeFileSync(join(pageDir, "fonts", "text-LICENSE.txt"), "free\n");
+  mkdirSync(join(pageDir, "other"));
+  writeFileSync(join(pageDir, "other", "app.js"), APP_JS);
   const hubRoot = join(root, "hub");
   mkdirSync(hubRoot, { recursive: true });
   writeFileSync(join(hubRoot, "package.json"), JSON.stringify({ name: "hub", version: "9.9.9" }));
@@ -219,6 +227,19 @@ test("every response has the security headers; wrong Host and unknown routes are
   assert.equal(wrongMethod.status, 403);
 });
 
+test("the real page finds every file it names, and today's page does not load the new look", () => {
+  const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
+  const { index, files } = loadPageFiles(pageDir);
+  const named = (text) => [...text.matchAll(/["'(]\/page\/([^"')]+)/g)].map((match) => match[1]);
+  const styles = [...files].filter(([name]) => name.endsWith(".css"));
+  const fromNewLook = styles.flatMap(([, { body }]) => named(body.toString("utf8")));
+  assert.equal(fromNewLook.filter((name) => name.endsWith(".ttf")).length, 5);
+  for (const name of [...named(index), ...fromNewLook]) assert.ok(files.has(name), name);
+  const today = [index, ...[...files].filter(([name]) => !name.includes("/")).map(([, { body }]) => body.toString("utf8"))];
+  assert.ok(today.length > 5);
+  for (const text of today) assert.doesNotMatch(text, /new-look|\/page\/fonts/);
+});
+
 test("open codes work once, expire, need the local page origin, and page files come from memory", async (t) => {
   const ctx = await start(t);
   const code = ctx.hubWindow.armOpen();
@@ -283,6 +304,14 @@ test("open codes work once, expire, need the local page origin, and page files c
   assert.equal(css.status, 200);
   assert.equal(css.headers.get("content-type"), "text/css; charset=utf-8");
   assert.equal(await css.text(), APP_CSS);
+  const font = await fetch(`${ctx.base}/page/fonts/text.ttf`, { headers: { Cookie: cookie } });
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get("content-type"), "font/ttf");
+  assert.deepEqual(Buffer.from(await font.arrayBuffer()), FONT);
+  assert.equal((await fetch(`${ctx.base}/page/fonts/text.ttf`)).status, 403);
+  for (const name of ["fonts/text-LICENSE.txt", "fonts", "fonts/", "other/app.js", "fonts%2ftext.ttf"]) {
+    assert.equal((await fetch(`${ctx.base}/page/${name}`, { headers: { Cookie: cookie } })).status, 404, name);
+  }
   assert.equal((await fetch(`${ctx.base}/page/app.test.js`, { headers: { Cookie: cookie } })).status, 404);
   assert.equal((await fetch(`${ctx.base}/page/../../package.json`, { headers: { Cookie: cookie } })).status, 404);
   assert.equal((await fetch(`${ctx.base}/page/none.js`, { headers: { Cookie: cookie } })).status, 404);

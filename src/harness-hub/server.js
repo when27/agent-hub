@@ -1,8 +1,8 @@
 // HTTP server and window state of the Harness Hub. Process, browser and file cleanup live elsewhere.
 import http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAlive } from "../locks.js";
 import { LIMITS, applyItem, cut, normalizeEnd, normalizeInfo } from "../live-transcript.js";
@@ -21,7 +21,7 @@ import { INVENTORY_LIMIT, appsOfChats, buildProcessInventory, mergeProcessInvent
 import { SNAPSHOT_TTL_MS, buildSnapshot, readSnapshot, removeSnapshot, writeSnapshot } from "./snapshot.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const FEED_LIMIT = 8 * 1024 * 1024;
 const SESSION_LIMIT = 64 * 1024;
 const PAGE_LIMIT = 2048;
@@ -71,21 +71,24 @@ function readPackageVersion(hubRoot) {
   }
 }
 
+const PAGE_TYPES = new Map([[".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"], [".ttf", "font/ttf"]]);
+/** The page folder itself and the folders in it that are served, by their path in it. */
+const PAGE_FOLDERS = ["", "fonts/", "new-look/"];
+
 /** The page folder is read once so an update that replaces files cannot mix versions. */
 export function loadPageFiles(pageDir) {
   const index = readFileSync(join(pageDir, "index.html"), "utf8");
   const files = new Map();
-  for (const entry of readdirSync(pageDir, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const name = entry.name;
-    if (!/^[A-Za-z0-9._-]+$/.test(name)) continue;
-    if (!/\.(?:js|css)$/i.test(name)) continue;
-    if (/\.test\.js$/i.test(name)) continue;
-    const body = readFileSync(join(pageDir, name), "utf8");
-    const type = name.toLowerCase().endsWith(".css")
-      ? "text/css; charset=utf-8"
-      : "text/javascript; charset=utf-8";
-    files.set(name, { body, type });
+  for (const folder of PAGE_FOLDERS) {
+    if (!existsSync(join(pageDir, folder))) continue;
+    for (const entry of readdirSync(join(pageDir, folder), { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (!/^[A-Za-z0-9._-]+$/.test(name)) continue;
+      const type = PAGE_TYPES.get(extname(name).toLowerCase());
+      if (!type || /\.test\.js$/i.test(name)) continue;
+      files.set(folder + name, { body: readFileSync(join(pageDir, folder, name)), type });
+    }
   }
   return { index, files };
 }

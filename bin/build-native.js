@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { parse as parseToml } from "smol-toml";
@@ -25,9 +25,40 @@ const USAGE = "Usage: node bin/build-native.js [--out DIR] [--no-build] [--insta
 const VERSION_PATTERN = /^\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?$/;
 const LICENSE_NAME = /^(?:licen[cs]e|copying|notice|unlicense)/i;
 const LICENSE_DIRECTORIES = ["licenses", "fonts"];
-const BINARY_EXTENSIONS = new Set([".ttf", ".otf", ".woff", ".woff2", ".eot", ".ttc", ".otc", ".pfb"]);
+const FONT_EXTENSIONS = new Set([".ttf", ".otf", ".woff", ".woff2", ".eot", ".ttc", ".otc", ".pfb"]);
 const SEPARATOR = "=".repeat(80);
 const MAX_BUILD_BYTES = 8 * 1024 ** 3; // everything built once takes about half of it
+/** The fonts and icons built into the window. The page serves the same files. */
+const BUNDLED_FONTS = [
+  {
+    name: "Barlow Semi Condensed",
+    license: "OFL-1.1",
+    repository: "https://github.com/jpt/barlow",
+    licenseFile: "BarlowSemiCondensed-OFL.txt",
+    fontFiles: ["BarlowSemiCondensed-SemiBold.ttf"],
+  },
+  {
+    name: "Atkinson Hyperlegible Next",
+    license: "OFL-1.1",
+    repository: "https://github.com/googlefonts/atkinson-hyperlegible-next",
+    licenseFile: "AtkinsonHyperlegibleNext-OFL.txt",
+    fontFiles: ["AtkinsonHyperlegibleNext.ttf"],
+  },
+  {
+    name: "Atkinson Hyperlegible Mono",
+    license: "OFL-1.1",
+    repository: "https://github.com/googlefonts/atkinson-hyperlegible-next-mono",
+    licenseFile: "AtkinsonHyperlegibleMono-OFL.txt",
+    fontFiles: ["AtkinsonHyperlegibleMono.ttf"],
+  },
+  {
+    name: "Phosphor Icons",
+    license: "MIT",
+    repository: "https://github.com/phosphor-icons/web",
+    licenseFile: "Phosphor-LICENSE.txt",
+    fontFiles: ["Phosphor-Fill-cut.ttf", "Phosphor-Bold-cut.ttf"],
+  },
+];
 
 function compareStrings(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -225,7 +256,7 @@ function listTextFiles(directory, prefix, result) {
     }
     if (!stat.isFile()) continue;
     const extension = entry.name.toLowerCase().replace(/^.*(\.[^.]+)$/, "$1");
-    if (BINARY_EXTENSIONS.has(extension)) continue;
+    if (FONT_EXTENSIONS.has(extension)) continue;
     if (!isTextBytes(fs.readFileSync(full))) continue;
     result.add(relative);
   }
@@ -273,6 +304,29 @@ export function readCrateLicenseFiles(crateDir, licenseFile) {
   });
 }
 
+/** The licences of the fonts and icons in BUNDLED_FONTS. A font file without an entry there stops the build. */
+function collectBundledFonts(root) {
+  const folder = join(root, "src", "harness-hub", "page", "fonts");
+  const read = (name) => {
+    const path = join(folder, name);
+    const text = isRealFile(path) ? fs.readFileSync(path, "utf8") : "";
+    if (!text.trim()) throw new Error("A bundled font or its licence is missing or empty: " + path);
+    return text;
+  };
+  const known = new Set(BUNDLED_FONTS.flatMap(({ fontFiles }) => fontFiles));
+  for (const name of known) read(name);
+  for (const name of fs.readdirSync(folder)) {
+    if (FONT_EXTENSIONS.has(extname(name).toLowerCase()) && !known.has(name))
+      throw new Error("The font " + name + " has no licence entry in BUNDLED_FONTS in bin/build-native.js.");
+  }
+  return BUNDLED_FONTS.map(({ name, license, repository, licenseFile }) => ({
+    name,
+    license,
+    repository,
+    licenseFiles: [{ path: licenseFile, text: normalizeLicenseText(read(licenseFile)) }],
+  }));
+}
+
 function repositoryText(value) {
   if (typeof value === "string" && value.trim()) return value.trim();
   if (value && typeof value === "object" && typeof value.url === "string" && value.url.trim())
@@ -298,11 +352,20 @@ function renderLicenseFiles(files, lines, seen, nextNumber) {
   }
 }
 
+function renderLicenseBlock(title, { license, repository, licenseFiles }, lines, seen, nextNumber) {
+  lines.push(SEPARATOR);
+  lines.push(title);
+  lines.push("License: " + (license?.trim() || "(none)"));
+  lines.push("Repository: " + repositoryText(repository));
+  lines.push("");
+  renderLicenseFiles(licenseFiles, lines, seen, nextNumber);
+}
+
 /**
- * Render LICENSES.txt. The hub's own licence comes first, then the external crates.
+ * Render LICENSES.txt. The hub's own licence comes first, then the bundled fonts, then the external crates.
  * Identical texts are printed once and later files refer to the same text number.
  */
-export function renderLicensesText({ hub, crates }) {
+export function renderLicensesText({ hub, fonts = [], crates }) {
   if (!hub || !Array.isArray(hub.licenseFiles))
     throw new Error("The hub licence information is missing.");
   if (!Array.isArray(crates)) throw new Error("The crate licence list is missing.");
@@ -314,6 +377,7 @@ export function renderLicensesText({ hub, crates }) {
   lines.push("Repository: " + repositoryText(hub.repository));
   lines.push("");
   renderLicenseFiles(hub.licenseFiles, lines, seen, nextNumber);
+  for (const font of fonts) renderLicenseBlock(font.name, font, lines, seen, nextNumber);
   for (const crate of crates) {
     if (typeof crate.name !== "string" || !crate.name || typeof crate.version !== "string" || !crate.version)
       throw new Error("A crate entry is missing its name or version.");
@@ -325,13 +389,7 @@ export function renderLicensesText({ hub, crates }) {
         "Crate " + crate.name + " " + crate.version + " has neither a license expression nor a license file.",
       );
     }
-    lines.push(SEPARATOR);
-    lines.push(crate.name + " " + crate.version);
-    lines.push("License: " + (expression || "(none)"));
-    lines.push("Repository: " + repositoryText(crate.repository));
-    lines.push("");
-    if (crate.licenseFiles.length > 0)
-      renderLicenseFiles(crate.licenseFiles, lines, seen, nextNumber);
+    renderLicenseBlock(crate.name + " " + crate.version, crate, lines, seen, nextNumber);
   }
   return lines.join("\n").replace(/\n+$/, "") + "\n";
 }
@@ -352,6 +410,7 @@ export function collectLicensesText(root, metadata) {
       },
     ],
   };
+  const fonts = collectBundledFonts(root);
   const crates = collectExternalCrates(metadata).map((pkg) => {
     const crateDir = dirname(pkg.manifest_path);
     const licenseFiles = readCrateLicenseFiles(crateDir, pkg.license_file);
@@ -369,7 +428,7 @@ export function collectLicensesText(root, metadata) {
       licenseFiles,
     };
   });
-  return renderLicensesText({ hub, crates });
+  return renderLicensesText({ hub, fonts, crates });
 }
 
 /** The three flat tar entries of the native bundle, with their file modes. */

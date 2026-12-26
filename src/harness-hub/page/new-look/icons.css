@@ -1,0 +1,87 @@
+/* Made by dev/cut-icons.js. The native window has the same names in rust/crates/harness-hub-ui/src/new_look/icon.rs. */
+.icon-crown,
+.icon-book,
+.icon-route,
+.icon-hammer,
+.icon-magnifier,
+.icon-flask,
+.icon-merge,
+.icon-broom,
+.icon-compass,
+.icon-checklist,
+.icon-gavel,
+.icon-working,
+.icon-done,
+.icon-failed,
+.icon-timeout,
+.icon-cancelled,
+.icon-stopped,
+.icon-closed,
+.icon-unknown,
+.icon-mark,
+.icon-pinned,
+.icon-users-open,
+.icon-terminal-open,
+.icon-scroll-open,
+.icon-gear-open,
+.icon-wrench-open {
+  font-family: "Phosphor Fill";
+}
+
+.icon-crown::before { content: "\e616"; }
+.icon-book::before { content: "\e0e6"; }
+.icon-route::before { content: "\e39c"; }
+.icon-hammer::before { content: "\e80e"; }
+.icon-magnifier::before { content: "\e30c"; }
+.icon-flask::before { content: "\e79e"; }
+.icon-merge::before { content: "\e280"; }
+.icon-broom::before { content: "\ec54"; }
+.icon-compass::before { content: "\e1c8"; }
+.icon-checklist::before { content: "\eadc"; }
+.icon-gavel::before { content: "\ea32"; }
+.icon-working::before { content: "\e12a"; }
+.icon-done::before { content: "\e184"; }
+.icon-failed::before { content: "\e4e4"; }
+.icon-timeout::before { content: "\e2b8"; }
+.icon-cancelled::before { content: "\e4f8"; }
+.icon-stopped::before { content: "\e46e"; }
+.icon-closed::before { content: "\e00c"; }
+.icon-unknown::before { content: "\e3e8"; }
+.icon-mark::before { content: "\e67c"; }
+.icon-pinned::before { content: "\e3e2"; }
+.icon-users-open::before { content: "\e68e"; }
+.icon-terminal-open::before { content: "\eae8"; }
+.icon-scroll-open::before { content: "\eb7a"; }
+.icon-gear-open::before { content: "\e272"; }
+.icon-wrench-open::before { content: "\e5d4"; }
+.icon-idle::before { content: "\e18a"; }
+.icon-tree::before { content: "\e67c"; }
+.icon-users::before { content: "\e68e"; }
+.icon-terminal::before { content: "\eae8"; }
+.icon-scroll::before { content: "\eb7a"; }
+.icon-gear::before { content: "\e272"; }
+.icon-wrench::before { content: "\e5d4"; }
+.icon-window::before { content: "\e5da"; }
+.icon-close::before { content: "\e4f6"; }
+.icon-copy::before { content: "\e1ca"; }
+.icon-check::before { content: "\e182"; }
+.icon-search::before { content: "\e30c"; }
+.icon-caret-down::before { content: "\e136"; }
+.icon-caret-left::before { content: "\e138"; }
+.icon-caret-right::before { content: "\e13a"; }
+.icon-parent::before { content: "\e08e"; }
+.icon-locate::before { content: "\e1d6"; }
+.icon-update::before { content: "\e030"; }
+.icon-sidebar::before { content: "\ec24"; }
+.icon-clear::before { content: "\e21e"; }
+.icon-arrange::before { content: "\e464"; }
+.icon-fit::before { content: "\e1d0"; }
+.icon-plus::before { content: "\e3d4"; }
+.icon-minus::before { content: "\e32a"; }
+.icon-keyboard::before { content: "\e2d8"; }
+.icon-eye::before { content: "\e220"; }
+.icon-refresh::before { content: "\e036"; }
+.icon-reset::before { content: "\e038"; }
+.icon-pin::before { content: "\e3e2"; }
+.icon-highlight::before { content: "\ec76"; }
+.icon-folder::before { content: "\e24a"; }

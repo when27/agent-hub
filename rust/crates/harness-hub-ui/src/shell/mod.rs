@@ -3,7 +3,7 @@
 mod app;
 mod changelog;
 mod inspector;
-mod logic;
+pub(crate) mod logic;
 mod presets;
 mod settings;
 mod shortcuts;

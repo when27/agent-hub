@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
 import {
   buildNativeBundle,
   cargoReleaseDir,
@@ -30,6 +31,26 @@ function makeTemp(t, name) {
 function writeFile(file, content) {
   fs.mkdirSync(join(file, ".."), { recursive: true });
   fs.writeFileSync(file, content);
+}
+
+const BUNDLED_FONT_FIXTURE = {
+  "BarlowSemiCondensed-SemiBold.ttf": Buffer.from([0, 1, 0, 0]),
+  "BarlowSemiCondensed-OFL.txt": "Barlow licence\n",
+  "AtkinsonHyperlegibleNext.ttf": Buffer.from([0, 1, 0, 0]),
+  "AtkinsonHyperlegibleNext-OFL.txt": "Atkinson Next licence\n",
+  "AtkinsonHyperlegibleMono.ttf": Buffer.from([0, 1, 0, 0]),
+  "AtkinsonHyperlegibleMono-OFL.txt": "Atkinson Mono licence\n",
+  "Phosphor-Fill-cut.ttf": Buffer.from([0, 1, 0, 0]),
+  "Phosphor-Bold-cut.ttf": Buffer.from([0, 1, 0, 0]),
+  "Phosphor-LICENSE.txt": "Phosphor licence\n",
+};
+
+function writeBundledFonts(root) {
+  const folder = join(root, "src", "harness-hub", "page", "fonts");
+  for (const [name, content] of Object.entries(BUNDLED_FONT_FIXTURE)) {
+    writeFile(join(folder, name), content);
+  }
+  return folder;
 }
 
 test("version check compares package.json with rust/Cargo.toml [workspace.package]", () => {
@@ -95,6 +116,7 @@ test("licence collection follows only normal dependencies and reads crate folder
   const root = join(base, "hub");
   writeFile(join(root, "package.json"), JSON.stringify({ name: "agent-hub", version: "0.6.0", license: "MIT" }));
   writeFile(join(root, "LICENSE"), "MIT License\n\nHub copyright\n");
+  writeBundledFonts(root);
   const crateA = join(base, "crates", "a");
   writeFile(join(crateA, "LICENSE-MIT"), "MIT text\n");
   writeFile(join(crateA, "LICENSE-APACHE"), "Apache text\n");
@@ -215,23 +237,150 @@ test("licence collection follows only normal dependencies and reads crate folder
   }));
   const text = collectLicensesText(root, filtered);
   assert.ok(text.startsWith("Agent Hub 0.6.0\nLicense: MIT\nRepository: (none)\n\nLicense text 1 (LICENSE):\nMIT License\n\nHub copyright\n"));
+  assert.ok(text.indexOf("License text 1 (LICENSE):") < text.indexOf("Barlow Semi Condensed"));
+  assert.ok(text.indexOf("Barlow Semi Condensed") < text.indexOf("Atkinson Hyperlegible Next"));
+  assert.ok(text.indexOf("Atkinson Hyperlegible Next") < text.indexOf("Atkinson Hyperlegible Mono"));
+  assert.ok(text.indexOf("Atkinson Hyperlegible Mono") < text.indexOf("Phosphor Icons"));
+  assert.ok(text.indexOf("Phosphor Icons") < text.indexOf("crate-a 1.2.0"));
+  assert.match(text, /Barlow Semi Condensed\nLicense: OFL-1\.1\nRepository: https:\/\/github\.com\/jpt\/barlow/);
+  assert.match(text, /Atkinson Hyperlegible Next\nLicense: OFL-1\.1\nRepository: https:\/\/github\.com\/googlefonts\/atkinson-hyperlegible-next/);
+  assert.match(text, /Atkinson Hyperlegible Mono\nLicense: OFL-1\.1\nRepository: https:\/\/github\.com\/googlefonts\/atkinson-hyperlegible-next-mono/);
+  assert.match(text, /Phosphor Icons\nLicense: MIT\nRepository: https:\/\/github\.com\/phosphor-icons\/web/);
+  assert.match(text, /License text 2 \(BarlowSemiCondensed-OFL\.txt\):\nBarlow licence/);
+  assert.match(text, /License text 3 \(AtkinsonHyperlegibleNext-OFL\.txt\):\nAtkinson Next licence/);
+  assert.match(text, /License text 4 \(AtkinsonHyperlegibleMono-OFL\.txt\):\nAtkinson Mono licence/);
+  assert.match(text, /License text 5 \(Phosphor-LICENSE\.txt\):\nPhosphor licence/);
   assert.ok(text.indexOf("crate-a 1.2.0") < text.indexOf("crate-b 2.0.0"));
   assert.ok(text.indexOf("crate-b 2.0.0") < text.indexOf("crate-expr 3.0.0"));
   assert.ok(text.indexOf("crate-expr 3.0.0") < text.indexOf("epaint_default_fonts 0.38.1"));
   assert.ok(!text.includes("crate-dev") && !text.includes("crate-build"), "dev and build crates must not be included");
-  assert.match(text, /License text 2 \(LICENSE-APACHE\):\nApache text/);
-  assert.match(text, /License text 3 \(LICENSE-MIT\):\nMIT text/);
-  assert.match(text, /License text 3 \(COPYING\.LESSER\): same as above/);
+  assert.match(text, /License text 6 \(LICENSE-APACHE\):\nApache text/);
+  assert.match(text, /License text 7 \(LICENSE-MIT\):\nMIT text/);
+  assert.match(text, /License text 7 \(COPYING\.LESSER\): same as above/);
   assert.match(text, /epaint_default_fonts 0\.38\.1\nLicense: \(none\)\nRepository: https:\/\/example\.test\/fonts/);
-  assert.match(text, /License text 4 \(fonts\/Hack\.txt\):\nHack licence/);
-  assert.match(text, /License text 5 \(fonts\/OFL\.txt\):\nOFL text/);
-  assert.match(text, /License text 6 \(licenses\/LICENSE-MIT\):\nAnother licence/);
+  assert.match(text, /License text 8 \(fonts\/Hack\.txt\):\nHack licence/);
+  assert.match(text, /License text 9 \(fonts\/OFL\.txt\):\nOFL text/);
+  assert.match(text, /License text 10 \(licenses\/LICENSE-MIT\):\nAnother licence/);
   assert.ok(!text.includes("Not a licence file") && !text.includes("Font.ttf"));
   assert.equal(text.split("MIT text").length - 1, 1, "identical licence text is printed once");
   assert.ok(!text.includes("\r"));
   assert.ok(text.endsWith("\n"));
   assert.ok(text.includes("crate-expr 3.0.0\nLicense: BSD-3-Clause"));
   assert.equal(text, collectLicensesText(root, filtered), "licence text must be deterministic");
+});
+
+test("bundled fonts come from the real repository font folder in the licence text", (t) => {
+  const repoRoot = fs.realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
+  const base = makeTemp(t, "hub-build-native-real-fonts-");
+  const crateDir = join(base, "crates", "crate-one");
+  writeFile(join(crateDir, "LICENSE"), "Crate licence\n");
+  const metadata = {
+    packages: [
+      { id: "ws", name: "workspace", version: "0.6.0", manifest_path: join(base, "Cargo.toml") },
+      {
+        id: "crate-one",
+        name: "crate-one",
+        version: "1.0.0",
+        license: "MIT",
+        manifest_path: join(crateDir, "Cargo.toml"),
+      },
+    ],
+    workspace_members: ["ws"],
+    resolve: {
+      nodes: [
+        { id: "ws", deps: [{ pkg: "crate-one", dep_kinds: [{ kind: null, target: null }] }] },
+        { id: "crate-one", deps: [] },
+      ],
+    },
+  };
+  const text = collectLicensesText(repoRoot, metadata);
+  const fontFolder = join(repoRoot, "src", "harness-hub", "page", "fonts");
+  const fonts = [
+    ["Barlow Semi Condensed", "OFL-1.1", "https://github.com/jpt/barlow", "BarlowSemiCondensed-OFL.txt"],
+    [
+      "Atkinson Hyperlegible Next",
+      "OFL-1.1",
+      "https://github.com/googlefonts/atkinson-hyperlegible-next",
+      "AtkinsonHyperlegibleNext-OFL.txt",
+    ],
+    [
+      "Atkinson Hyperlegible Mono",
+      "OFL-1.1",
+      "https://github.com/googlefonts/atkinson-hyperlegible-next-mono",
+      "AtkinsonHyperlegibleMono-OFL.txt",
+    ],
+    ["Phosphor Icons", "MIT", "https://github.com/phosphor-icons/web", "Phosphor-LICENSE.txt"],
+  ];
+  let previous = text.indexOf("License text 1 (LICENSE):");
+  for (const [name, license, repository, licenseFile] of fonts) {
+    const heading = name + "\nLicense: " + license + "\nRepository: " + repository + "\n\n";
+    const at = text.indexOf(heading);
+    assert.ok(at > previous, name + " must follow the hub licence and the earlier fonts");
+    previous = at;
+    assert.ok(text.includes("(" + licenseFile + "):"), name + " licence file must be named in the text");
+    const licenseText = fs
+      .readFileSync(join(fontFolder, licenseFile), "utf8")
+      .replace(/\r\n?/g, "\n")
+      .trimEnd();
+    assert.ok(text.includes(licenseText), name + " licence text must be included");
+  }
+  assert.ok(previous < text.indexOf("crate-one 1.0.0"), "bundled fonts must come before crates");
+});
+
+test("bundled fonts reject a missing folder, unknown fonts and bad table files", (t) => {
+  const emptyMetadata = { packages: [], workspace_members: [], resolve: { nodes: [] } };
+  const makeRoot = () => {
+    const base = makeTemp(t, "hub-build-native-font-errors-");
+    const root = join(base, "hub");
+    writeFile(join(root, "package.json"), JSON.stringify({ name: "agent-hub", version: "0.6.0", license: "MIT" }));
+    writeFile(join(root, "LICENSE"), "MIT License\n");
+    return { root, fonts: writeBundledFonts(root) };
+  };
+  {
+    const { root, fonts } = makeRoot();
+    fs.rmSync(fonts, { recursive: true });
+    assert.throws(() => collectLicensesText(root, emptyMetadata), /bundled font or its licence is missing or empty/);
+  }
+  for (const name of ["Extra.ttf", "Extra.otf", "Extra.woff", "Extra.woff2"]) {
+    const { root, fonts } = makeRoot();
+    writeFile(join(fonts, name), "font");
+    assert.throws(
+      () => collectLicensesText(root, emptyMetadata),
+      new RegExp(name.replace(".", "\\.")),
+      "unknown font " + name,
+    );
+  }
+  const cases = [
+    ["missing licence file", "AtkinsonHyperlegibleMono-OFL.txt", (path) => fs.rmSync(path)],
+    ["empty licence file", "AtkinsonHyperlegibleMono-OFL.txt", (path) => fs.writeFileSync(path, "")],
+    [
+      "non-regular licence file",
+      "AtkinsonHyperlegibleMono-OFL.txt",
+      (path) => {
+        fs.rmSync(path);
+        fs.mkdirSync(path);
+      },
+    ],
+    ["missing font file", "BarlowSemiCondensed-SemiBold.ttf", (path) => fs.rmSync(path)],
+    ["empty font file", "BarlowSemiCondensed-SemiBold.ttf", (path) => fs.writeFileSync(path, "")],
+    [
+      "non-regular font file",
+      "BarlowSemiCondensed-SemiBold.ttf",
+      (path) => {
+        fs.rmSync(path);
+        fs.mkdirSync(path);
+      },
+    ],
+  ];
+  for (const [label, file, mutate] of cases) {
+    const { root, fonts } = makeRoot();
+    mutate(join(fonts, file));
+    assert.throws(
+      () => collectLicensesText(root, emptyMetadata),
+      new RegExp(file.replace(".", "\\.")),
+      label,
+    );
+  }
 });
 
 test("native bundle has the right three files, modes and deterministic gzip", () => {
