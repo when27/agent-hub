@@ -142,8 +142,9 @@ anything lands, and a file that changes in the last moment is never overwritten.
 
 ### Let the hub run the tests
 
-Without a saved command, the merger runs your project's tests after every merge. It's quicker and safer when the hub does
-it, because then it sees the exit code itself. You save the commands once per project, in a terminal:
+Without a saved command, the merger runs your project's tests after every merge. It skips that only when the result is
+exactly one worker's copy and that worker already ran them. It's quicker and safer when the hub does it, because then it
+sees the exit code itself. You save the commands once per project, in a terminal:
 
 ```powershell
 agent-hub workspaces add game C:\code\game
@@ -154,8 +155,9 @@ agent-hub workspaces set game testCommand "npm test"
 `prepareCommand` is optional. It installs what a fresh copy needs, and runs again when a merge changes the list of packages.
 See [Test commands](projects-and-remotes.md#test-commands) for what the hub does and doesn't do with them.
 
-DeepSeek, Qwen and GLM can't start programs on Windows, so with such a worker you need a saved command. Without one, the
-run says so before it starts, and your agent can only go on if it says on purpose that nobody will test.
+DeepSeek, Qwen and GLM can't start programs on Windows, so with such a worker you need a saved command. While one of the
+`approvalGates` takes the shell away from helpers, nobody can test, and the hub doesn't run a saved command either. In both
+cases the run says so before it starts, and your agent can only go on if it says on purpose that nobody will test.
 
 ### When your agent is asked
 

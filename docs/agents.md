@@ -233,7 +233,7 @@ panels refuse a nonempty skill selection.
 `--model <name>`, `--provider <id>`, `--profile <desktop|headless>`, `--timeout <sec>`, `--effort <level>`,
 `--alibaba`, `--as <caller>`, `--role <role>`, `--dry-run`, `--json`. Pass `--model` with `--provider` to select a
 saved DSH route on `deepseek`. `--profile` is optional when both profiles define the pair. `panel` options:
-`--agents a,b`, `--skills a,b`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt to read it from stdin.
+`--agents a,b`, `--skills a,b`, `--role <role>`, `--cwd`, `--fresh`, `--timeout`, `--as`. Use `-` as the prompt to read it from stdin.
 On a terminal, the CLI prints progress to stderr every 15 seconds, and Ctrl+C stops the helper.
 
 To see what would run without running it, add `--dry-run` to `ask` (with `--json` for scripts). The preview shows the
@@ -294,13 +294,14 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 | Claude | `--permission-mode acceptEdits` | `--permission-mode plan --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,Bash --strict-mcp-config` |
 | Antigravity | `--mode accept-edits --settings agy/edit.settings.json` | `--mode plan --settings agy/read-only.settings.json` |
 | Codex | `--approve-for-me` (app-server: workspace-write sandbox) | `--sandbox read-only` (app-server: read-only sandbox, approvals `never`), without your own MCP servers, plugins and apps |
-| DeepSeek, Qwen, GLM | `--permission-mode workspace-write` | `--permission-mode read-only` with a fixed list of reading tools (always one-shot, see below) |
+| DeepSeek, Qwen, GLM | `--permission-mode workspace-write` | `--permission-mode read-only` with a fixed list of tools: reading, the web, and a shell that can't write (always one-shot, see below) |
 
 - Antigravity's plan mode alone does not stop writes (tested). The deny rules in
   [agy/read-only.settings.json](../agy/read-only.settings.json) do. Writes, edits and shell commands fail with
   "Matches user-configured deny rule". See [Antigravity permissions](#antigravity-permissions) for what each mode
   can read and run.
-- MCP servers that you added yourself stay out of read-only calls, because nobody can know whether their tools write.
+- MCP servers that you added yourself stay out of read-only calls, because nobody can know whether their tools write. They
+  also stay out of editing calls while the `delete` or `network` gate is closed.
   Codex, Claude, Antigravity and DeepSeek Harness helpers get only the hub's own. When Codex can't say which servers
   it has, or one that is switched on has a dot or an equals sign in its name, the call is refused and the message says what
   to do.
@@ -632,8 +633,9 @@ terminal**. There can be up to eight tabs, and each keeps its own shell, screen 
 shell and a number, or by a title that a program sets. Close one with its **x** or a middle click; a running shell asks
 first, while an ended one closes at once.
 
-Ctrl+C copies a selection, and otherwise stops the running command. Ctrl+Shift+C and Ctrl+Shift+V copy and paste, and a
-paste of several lines asks first. Ctrl+Tab and Ctrl+Shift+Tab move between tabs, Ctrl+Shift+T opens one, and
+Ctrl+C copies a selection, and otherwise stops the running command. On a Mac, Cmd+C copies and Ctrl+C always stops.
+Ctrl+Shift+C and Ctrl+Shift+V copy and paste. A paste of several lines asks first, unless the program in the terminal
+takes care of that itself. Ctrl+Tab and Ctrl+Shift+Tab move between tabs, Ctrl+Shift+T opens one, and
 Ctrl+Shift+W closes the current one. Programs keep running while you look at another page or tab, and a background tab
 shows a dot when it has new output. Programs end when the window closes. **Update** and **Restart** ask first while a
 terminal is open.

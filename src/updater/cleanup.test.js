@@ -698,8 +698,11 @@ test("what a closed Harness Hub window left behind goes after three days, but no
   };
   const old = [make(`open-${id(1)}.html`, 4), make(`profile-${id(1)}`, 4)];
   if (process.platform !== "win32") {
-    fs.symlinkSync("this-computer-4242", join(old[1], "SingletonLock"));
-    fs.utimesSync(old[1], new Date(now - 4 * HELPER_TEMP_DAY_MS), new Date(now - 4 * HELPER_TEMP_DAY_MS));
+    const lock = join(old[1], "SingletonLock");
+    const time = new Date(now - 4 * HELPER_TEMP_DAY_MS);
+    fs.symlinkSync("this-computer-4242", lock);
+    fs.lutimesSync(lock, time, time);
+    fs.utimesSync(old[1], time, time);
   }
   const kept = [make(`profile-${id(2)}`, 2), make("profile-mine", 9), make("open-notes.html", 9), make(`profile-${id(3)}`, 9), make(`open-${id(3)}.html`, 9)];
   const record = (value) => write(join(folder, "window.json"), value);

@@ -170,8 +170,8 @@ test("an autostart serve records its pid and start time until it stops cleanly",
     config, stateDir, cwd: folder, stdout: out, stderr: err, signal: controller.signal,
     autostart: true, root, getStartTime: () => "1700000000000",
   });
-  await waitFor(() => /Press Ctrl\+C/.test(out.text), "startup banner");
   const recordPath = join(root, "local", "serve-autostart.json");
+  await waitFor(() => existsSync(recordPath), "the record, which comes after the startup banner");
   assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), {
     v: 1, pid: process.pid, startTime: "1700000000000", port: Number(/127\.0\.0\.1:(\d+)/.exec(out.text)[1]), cwd: folder,
   });

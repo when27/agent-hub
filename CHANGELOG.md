@@ -6,17 +6,19 @@ What's new in each version of Agent Hub, newest first.
 
 This version can take the walking off your agent: it splits a task once, and the hub passes every part through audit, merge
 and tests by itself. It also makes it quicker to tidy up the canvas in Harness Hub, and shows what your helpers cost you in
-tokens. And we went through the list of [known gaps](docs/known-gaps.md) and closed everything that code can close: the
-Harness Hub app now comes to macOS and Linux, `agent-hub serve` can start with your computer, your agents can read PDFs,
-and read-only really means read-only.
+tokens. And we went through the list of [known gaps](docs/known-gaps.md) and closed what we could: the Harness Hub app now
+comes to macOS and Linux, `agent-hub serve` can start with your computer, your agents can read PDFs, and read-only really
+means read-only.
 
 ### New
 
 - [Runs of parts](docs/pipeline.md#runs-of-parts): several workers build at the same time, each in its own copy of your
   project. Whatever is finished goes through the auditor, its fixes and the merge on its own, one part at a time, and the
   debloater looks at the whole at the end. Your agent answers questions, checks the result and brings it into your project
-  as uncommitted changes. It's switched off: set `"workerChain": { "enabled": true }` in `agents.config.json` to try it. For small parts your agent
-  is quicker without it, see [our comparison](docs/pipeline.md#is-it-worth-switching-on).
+  as uncommitted changes. It's switched off: set `"workerChain": { "enabled": true }` in `agents.config.json` to try it. For
+  small parts your agent is quicker without it, see [our comparison](docs/pipeline.md#is-it-worth-switching-on).
+- `agent-hub parts` lists your runs of parts, and you can continue, land or end one in a terminal, without a chat. Runs also
+  work with submodules, with other repositories inside the project, and with a sparse checkout.
 - You can save how a project is tested, with `agent-hub workspaces set NAME testCommand "npm test"`. The hub then runs the
   tests of such a run itself. Only you can save a command, in a terminal. See
   [Test commands](docs/projects-and-remotes.md#test-commands).
@@ -46,9 +48,8 @@ and read-only really means read-only.
   choose how many lines it keeps, up to 20,000, and more programs understand your mouse in it. See
   [the terminal](docs/agents.md#the-terminal).
 - Your agents can read the text of a PDF, page by page, also with Greek, Cyrillic and mathematical letters. They can look into
-  7-Zip archives too. Of RAR archives they see the list of files, and those that were stored without compression. See [the file types](docs/file-parsers.md).
-- `agent-hub parts` lists your runs of parts, and you can continue, land or end one in a terminal, without a chat. Runs also work
-  with submodules now, with other repositories inside the project, and with a sparse checkout.
+  7-Zip archives too. Of RAR archives they see the list of files, and those that were stored without compression. See
+  [the file types](docs/file-parsers.md).
 - Search now finds the functions in your shell scripts and who calls them. Before, a script was only cut into pieces of 48
   lines. It also follows the files that a shell or PowerShell script loads, still finds the functions of a script with a mistake in
   it, and connects comments to the code below them in more languages.
@@ -63,14 +64,13 @@ and read-only really means read-only.
 - The [review check](docs/pipeline.md#review-check) asks more calmly. It now tells your agent first that it can skip the
   review when you said so, and only then which calls to make. When it asks hasn't changed.
 - Helpers no longer see the secrets of your connections and web hooks, which the hub used to pass on with the rest of its
-  environment.
+  environment. Only an agent's own key, such as `OPENAI_API_KEY`, stays visible to it.
 - A read-only helper no longer gets the MCP servers that you added to Codex, Antigravity or DeepSeek Harness, because nobody can
   know whether their tools write. The same goes for editing helpers whose `delete` or `network` gate is closed. See
   [Read-only calls](docs/agents.md#read-only-calls).
 - Agent apps that you installed with pnpm, Bun or Volta are kept up to date now, with that same manager. Before, they were left
   alone.
 - An editing call that starts above one of your workspaces now follows the gates of that workspace too.
-- A test command in a run of parts now gets your proxy settings, so it can load packages behind a company proxy.
 - A web hook request can start its job only once, also after a restart of `serve`. So GitHub's **Redeliver** button does nothing
   for a delivery that already worked. Use `agent-hub triggers test NAME` instead.
 
@@ -88,9 +88,7 @@ and read-only really means read-only.
 - Launchers or installers started at the same moment could rarely install at once, mostly after an installation that had
   crashed. Now one goes first and the others wait.
 - When the hub was killed, for example in Task Manager, its helpers kept running and using your quota. They're stopped now.
-- A program that a test command left running in a run of parts is now stopped on Windows too.
-- Skill hooks work on Windows with every folder name, also when it has an apostrophe, spaces, `&` or `^`.
-- `agent-hub stats` counts the tokens of the subagents that Claude starts itself, and those of very long answers.
+- Skill hooks work on Windows when a folder name has an apostrophe, spaces, `&` or `^` in it.
 - When a `.gitignore` above your project counted, helpers weren't told about files that are new since the last index. They are
   now.
 - `agent-hub cleanup` also finds the temporary browser profile that a killed Harness Hub window left behind.
@@ -100,7 +98,7 @@ and read-only really means read-only.
   that something is missing.
 - Search sees the calls inside `$( ... )` in PowerShell strings.
 - The notes of a blind review could lie inside your project before all of them were in, when the project was the hub's own
-  folder. They always wait outside it now.
+  folder. They wait outside it now.
 - The manager's key no longer appears in the address that your browser is started with, where other accounts on the same
   computer could see it.
 
