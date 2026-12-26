@@ -11,6 +11,8 @@ mod controls;
 mod demo;
 mod icon;
 mod panel;
+#[cfg(test)]
+mod pictures;
 mod samples;
 mod shortcuts;
 mod sidebar;

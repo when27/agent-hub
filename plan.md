@@ -348,6 +348,8 @@ Not started. This is where to pick it up:
 - `npm test` and `npm run check:rust`.
 - Look at the new look with made-up data: `cargo run -p harness-hub-ui -- --new-look` in `rust/`, and `node dev/demo-page.js --new-look`
   (`--helpers 30`, `--select cart` for the details of a card, `--width`, `--height`, `--theme light` and `--shot FILE` for a picture).
+- `node dev/native-pictures.js "wide 1240x740" "help 900x700, click Shortcuts"` draws the native window without opening it, also after
+  clicks, keys and drags.
 - `node dev/demo-page.js --new-look --check` measures the page's bars and cards at many sizes. Run it with `--helpers` 1, 5 and 30.
 - Look at today's window, too, which must not have changed: `node dev/demo-page.js` and `node rust/dev/demo-window.mjs`.
 - Dark and light, at 480 × 320, 900 × 650, 1180 × 760 and 1920 × 1080, with 1, 5 and 30 helpers, long titles and 40 steps. Once in
