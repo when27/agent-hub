@@ -100,11 +100,11 @@ impl Benchmark {
 pub struct ShellApp {
     pub(super) benchmark: Option<Benchmark>,
     client: ClientHandle,
-    state: SyncedState,
+    pub(crate) state: SyncedState,
     settings: SettingsTracker,
-    view: ViewModel,
+    pub(crate) view: ViewModel,
     bounds: BoundsReporter,
-    canvas: Canvas,
+    pub(crate) canvas: Canvas,
     inspector: InspectorState,
     navigation: Option<(u64, String)>,
     page_saves: std::collections::HashSet<u64>,
@@ -113,13 +113,13 @@ pub struct ShellApp {
     terminal_confirm_focus: bool,
     /// Starts true so the note only appears after a stream really dropped.
     connected: bool,
-    open_failed: Option<String>,
+    pub(crate) open_failed: Option<String>,
     server_closing: bool,
     close_sent: bool,
     focus_requested: bool,
     shortcuts: super::shortcuts::Dialog,
-    sidebar: Mode,
-    page: View,
+    pub(crate) sidebar: Mode,
+    pub(crate) page: View,
     data: PageData,
     sidebar_folding: logic::SidebarFolding,
     pending_center_on: Option<String>,
@@ -132,6 +132,8 @@ pub struct ShellApp {
     last_normal_bounds: Option<WindowBounds>,
     applied_preference: Option<HubTheme>,
     applied_theme: Option<(HubTheme, egui::Theme)>,
+    /// Sets what egui's own widgets look like, today's or the new ones.
+    pub(crate) set_visuals: fn(&egui::Context, egui::Theme),
     resolved_theme: egui::Theme,
     applied_always_on_top: Option<bool>,
     /// Always-on-top is only re-applied once the server sent its settings; before that the startup
@@ -182,6 +184,7 @@ impl ShellApp {
             last_normal_bounds: None,
             applied_preference: None,
             applied_theme: None,
+            set_visuals: |ctx, theme| style::apply_visuals(ctx, style::palette_for(theme), theme),
             resolved_theme: egui::Theme::Dark,
             applied_always_on_top: Some(always_on_top),
             settings_ready: false,
@@ -190,7 +193,7 @@ impl ShellApp {
         }
     }
 
-    pub(super) fn handle_event(&mut self, event: ClientEvent, now_ms: f64) {
+    pub(crate) fn handle_event(&mut self, event: ClientEvent, now_ms: f64) {
         match event {
             ClientEvent::Response { request, result } => self.response(request, result, now_ms),
             ClientEvent::Connected => {
@@ -292,7 +295,7 @@ impl ShellApp {
 
     /// A line at the bottom of the window about something the user just did. It goes away by itself
     /// unless `stays` is set.
-    fn show_note(&mut self, text: impl Into<String>, stays: bool, now_ms: f64) {
+    pub(crate) fn show_note(&mut self, text: impl Into<String>, stays: bool, now_ms: f64) {
         self.note = Some(ActionNote {
             text: text.into(),
             hide_at_ms: (!stays).then_some(now_ms + NOTE_MS),
@@ -330,11 +333,11 @@ impl ShellApp {
     }
 
     /// The Show mode on screen: the latest choice, else what the server says.
-    pub(super) fn shown_mode(&self) -> ShowMode {
+    pub(crate) fn shown_mode(&self) -> ShowMode {
         self.settings.show(self.state.visible().settings.show)
     }
 
-    pub(super) fn choose_show(&mut self, mode: ShowMode) {
+    pub(crate) fn choose_show(&mut self, mode: ShowMode) {
         if mode != self.shown_mode() {
             self.choose_setting("show", serde_json::to_value(mode));
         }
@@ -356,7 +359,7 @@ impl ShellApp {
         });
     }
 
-    fn save_patch(&mut self, patch: Value) {
+    pub(crate) fn save_patch(&mut self, patch: Value) {
         if let Some(show) = patch.get("show").and_then(Value::as_str) {
             self.choose_show(match show {
                 "active" => ShowMode::Active,
@@ -373,7 +376,7 @@ impl ShellApp {
         self.client.send(ClientCommand::SaveSettings { id, patch });
     }
 
-    fn navigate(&mut self, page: View) {
+    pub(crate) fn navigate(&mut self, page: View) {
         if page != View::Canvas {
             self.canvas.close_menu(false);
         }
@@ -390,7 +393,7 @@ impl ShellApp {
         }
     }
 
-    pub(super) fn request(&mut self, request: Request) {
+    pub(crate) fn request(&mut self, request: Request) {
         if matches!(request, Request::Update | Request::Restart) {
             if self.terminal_confirm.is_some() {
                 return;
@@ -629,7 +632,29 @@ impl ShellApp {
         }
     }
 
-    fn apply_canvas_choice(&mut self, choice: CanvasChoice, now_ms: f64) {
+    /// Does what the user did on the canvas. Returns whether that was anything.
+    pub(crate) fn apply_canvas_actions(
+        &mut self,
+        actions: Vec<CanvasAction>,
+        ctx: &egui::Context,
+        now_ms: f64,
+    ) -> bool {
+        let is_any = !actions.is_empty();
+        for action in actions {
+            match action {
+                CanvasAction::Select(id) => self.view.select(id),
+                CanvasAction::ToggleCollapse(id) => self.view.toggle_collapse(&id),
+                CanvasAction::ClearSelection => self.view.clear_selection(),
+                CanvasAction::CardMenu { node_id, choice } => {
+                    self.apply_card_choice(&node_id, choice, ctx, now_ms);
+                }
+                CanvasAction::CanvasMenu(choice) => self.apply_canvas_choice(choice, now_ms),
+            }
+        }
+        is_any
+    }
+
+    pub(crate) fn apply_canvas_choice(&mut self, choice: CanvasChoice, now_ms: f64) {
         let all_trees = || self.state.visible().visible_trees(ShowMode::All, now_ms);
         match choice {
             CanvasChoice::Reopen => {
@@ -743,7 +768,8 @@ impl ShellApp {
             groups: &groups,
             needs_focus: menu.needs_focus,
         };
-        match crate::canvas::menu_popup::show(ui, palette, &popup) {
+        let style = crate::canvas::menu_popup::MenuStyle::today(palette);
+        match crate::canvas::menu_popup::show(ui, &style, &popup) {
             crate::canvas::menu_popup::MenuOutcome::Open => {
                 if let Some(open) = &mut self.program_menu {
                     open.needs_focus = false;
@@ -860,9 +886,26 @@ impl ShellApp {
     }
 
     /// The card is back, so its note would be wrong.
-    fn hide_closed_note(&mut self) {
+    pub(crate) fn hide_closed_note(&mut self) {
         self.note
             .take_if(|note| [CLOSED_NOTE, ALL_CLOSED_NOTE].contains(&note.text.as_str()));
+    }
+
+    /// The new look has one place for all it says, so what failed goes there like a note: the newest one is shown.
+    pub(crate) fn errors_to_note(&mut self, now_ms: f64) {
+        let (status, error) = (self.status_message.take(), self.data.error.take());
+        if let Some(message) = status.or(error) {
+            self.show_note(message, false, now_ms);
+        }
+    }
+
+    /// What the top bar of the new look says, and when that goes away: an answer to what the user just did, or that the
+    /// connection is lost.
+    pub(crate) fn note_now(&self) -> Option<(&str, Option<f64>)> {
+        if let Some(note) = &self.note {
+            return Some((&note.text, note.hide_at_ms));
+        }
+        (!self.connected).then_some(("Connection lost. Trying again…", None))
     }
 
     fn hide_old_note(&mut self, now_ms: f64) {
@@ -933,7 +976,7 @@ impl ShellApp {
         let key = (setting, resolved);
         if self.applied_theme != Some(key) {
             self.applied_theme = Some(key);
-            style::apply_visuals(ctx, style::palette_for(resolved), resolved);
+            (self.set_visuals)(ctx, resolved);
         }
     }
 
@@ -954,7 +997,7 @@ impl ShellApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
     }
 
-    pub(super) fn sync_title(&mut self, ctx: &egui::Context) {
+    pub(crate) fn sync_title(&mut self, ctx: &egui::Context) {
         let running = self.state.visible().running_helpers();
         if self.title_running == running {
             return;
@@ -964,8 +1007,26 @@ impl ShellApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.terminal_confirm.is_some() {
+        let Some(actions) = self.read_window_keys(ctx) else {
             return;
+        };
+        if self.shortcuts.is_open() {
+            if actions.clear_selection || actions.shortcuts {
+                self.shortcuts.close(ctx);
+            }
+            return;
+        }
+        if actions.shortcuts {
+            self.shortcuts.open(ctx);
+            return;
+        }
+        self.apply_keys(ctx, actions);
+    }
+
+    /// The keys that were pressed for the window, unless an open menu, a question or the terminal takes them.
+    pub(crate) fn read_window_keys(&mut self, ctx: &egui::Context) -> Option<KeyActions> {
+        if self.terminal_confirm.is_some() {
+            return None;
         }
         let terminal_focused = self.terminal_has_focus();
         let has_canvas_menu =
@@ -986,25 +1047,20 @@ impl ShellApp {
                 ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
                 ctx.request_repaint();
             }
-            return;
+            return None;
         }
         let actions = read_keys_for(ctx, terminal_focused);
         if terminal_focused {
             if actions.terminal {
                 self.toggle_terminal();
             }
-            return;
+            return None;
         }
-        if self.shortcuts.is_open() {
-            if actions.clear_selection || actions.shortcuts {
-                self.shortcuts.close(ctx);
-            }
-            return;
-        }
-        if actions.shortcuts {
-            self.shortcuts.open(ctx);
-            return;
-        }
+        Some(actions)
+    }
+
+    /// Does what the keys ask for, apart from the dialog with the shortcuts.
+    pub(crate) fn apply_keys(&mut self, ctx: &egui::Context, actions: KeyActions) {
         if actions.terminal {
             self.toggle_terminal();
             return;
@@ -1065,10 +1121,14 @@ impl ShellApp {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
-        let wall_ms = logic::now_unix_ms();
-        let viewport = ctx.input(|input| input.viewport().clone());
-        let clock_ms = ctx.input(|input| input.time) * 1000.0;
+        self.follow_hub(ctx, logic::now_unix_ms());
+        self.sync_title(ctx);
+        self.handle_keys(ctx);
+        self.look_after_window(ctx);
+    }
 
+    /// Takes in what the hub sent, and what of that concerns the window itself.
+    pub(crate) fn follow_hub(&mut self, ctx: &egui::Context, wall_ms: f64) {
         while let Ok(event) = self.client.events.try_recv() {
             self.handle_event(event, wall_ms);
         }
@@ -1096,8 +1156,12 @@ impl ShellApp {
 
         self.apply_theme(ctx);
         self.apply_window_level(ctx);
-        self.sync_title(ctx);
-        self.handle_keys(ctx);
+    }
+
+    /// Tells the hub where the window is, and closes it properly.
+    pub(crate) fn look_after_window(&mut self, ctx: &egui::Context) {
+        let viewport = ctx.input(|input| input.viewport().clone());
+        let clock_ms = ctx.input(|input| input.time) * 1000.0;
         // Also while another page is shown: a program stops when nobody reads its output.
         self.terminal.read_output(ctx);
 
@@ -1117,6 +1181,15 @@ impl ShellApp {
             self.terminal.stop();
             self.flush_bounds();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    /// Closes the program that runs in the terminal and tells the hub what it does not know yet.
+    pub(crate) fn finish(&mut self) {
+        self.terminal.stop();
+        if !self.server_closing {
+            self.flush_bounds();
+            self.client.finish(EXIT_FLUSH_LIMIT);
         }
     }
 
@@ -1273,19 +1346,10 @@ impl ShellApp {
             }
             return;
         }
+        self.follow_selection(now_ms);
         let mut inspector_action = InspectorAction::default();
         let selected = self.view.selected().map(str::to_owned);
         if let Some(id) = selected.as_deref() {
-            // Inspector navigation, unlike the canvas, includes filtered, collapsed and closed helpers.
-            let key = (self.view.revision(), id.to_owned());
-            if self.navigation.as_ref() != Some(&key) {
-                self.inspector.set_navigation(
-                    self.state.visible(),
-                    &self.state.visible().visible_trees(ShowMode::All, now_ms),
-                    id,
-                );
-                self.navigation = Some(key);
-            }
             if let Some(call_id) = id.strip_prefix("call:") {
                 if let Some(call) = self.state.visible().call(call_id) {
                     let target = InspectorTarget::Helper { id, call };
@@ -1315,9 +1379,6 @@ impl ShellApp {
                 inspector_action =
                     inspector::panel(ui, palette, target, now_ms, &mut self.inspector);
             }
-        } else {
-            self.navigation = None;
-            self.inspector.close();
         }
 
         use hub_protocol::PresetId;
@@ -1328,30 +1389,7 @@ impl ShellApp {
             None => "",
         };
         self.canvas.set_status(self.view.stats, preset);
-        let canvas_actions = {
-            let (state, marks) = (self.state.visible(), self.view.marks());
-            let canvas_menu_options =
-                || cards::canvas_menu_options(&state.visible_trees(ShowMode::All, now_ms), marks);
-            let canvas_input = CanvasInput {
-                trees: self.view.trees(),
-                hidden_counts: self.view.hidden_counts(),
-                selected: selected.as_deref(),
-                palette,
-                show_minimap: state.settings.minimap,
-                now_ms,
-                marks,
-                canvas_menu_options: &canvas_menu_options,
-            };
-            let canvas = &mut self.canvas;
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(palette.bg_canvas)
-                        .inner_margin(egui::Margin::ZERO),
-                )
-                .show(ui, |ui| canvas.show(ui, &canvas_input))
-                .inner
-        };
+        let canvas_actions = self.show_canvas(ui, palette, selected.as_deref(), now_ms);
 
         if self.canvas.take_shortcuts() {
             self.shortcuts.open(ui.ctx());
@@ -1376,18 +1414,7 @@ impl ShellApp {
                 needs_repaint = true;
             }
         }
-        for action in canvas_actions {
-            match action {
-                CanvasAction::Select(id) => self.view.select(id),
-                CanvasAction::ToggleCollapse(id) => self.view.toggle_collapse(&id),
-                CanvasAction::ClearSelection => self.view.clear_selection(),
-                CanvasAction::CardMenu { node_id, choice } => {
-                    self.apply_card_choice(&node_id, choice, ui.ctx(), now_ms);
-                }
-                CanvasAction::CanvasMenu(choice) => self.apply_canvas_choice(choice, now_ms),
-            }
-            needs_repaint = true;
-        }
+        needs_repaint |= self.apply_canvas_actions(canvas_actions, ui.ctx(), now_ms);
         if let Some(mode) = toolbar_action.show
             && mode != show
         {
@@ -1438,7 +1465,58 @@ impl ShellApp {
         }
     }
 
-    fn draw_open_failed(&mut self, ui: &mut egui::Ui, palette: &Palette, reason: &str) {
+    /// Finds what the keys for the card before and after the selected one lead to.
+    pub(crate) fn follow_selection(&mut self, now_ms: f64) {
+        let Some(id) = self.view.selected() else {
+            self.navigation = None;
+            self.inspector.close();
+            return;
+        };
+        // Inspector navigation, unlike the canvas, includes filtered, collapsed and closed helpers.
+        let key = (self.view.revision(), id.to_owned());
+        if self.navigation.as_ref() != Some(&key) {
+            self.inspector.set_navigation(
+                self.state.visible(),
+                &self.state.visible().visible_trees(ShowMode::All, now_ms),
+                id,
+            );
+            self.navigation = Some(key);
+        }
+    }
+
+    /// The canvas in all the room that is left. Returns what the user did there.
+    pub(crate) fn show_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        selected: Option<&str>,
+        now_ms: f64,
+    ) -> Vec<CanvasAction> {
+        let (state, marks) = (self.state.visible(), self.view.marks());
+        let canvas_menu_options =
+            || cards::canvas_menu_options(&state.visible_trees(ShowMode::All, now_ms), marks);
+        let canvas_input = CanvasInput {
+            trees: self.view.trees(),
+            hidden_counts: self.view.hidden_counts(),
+            selected,
+            palette,
+            show_minimap: state.settings.minimap,
+            now_ms,
+            marks,
+            canvas_menu_options: &canvas_menu_options,
+        };
+        let canvas = &mut self.canvas;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.bg_canvas)
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(ui, |ui| canvas.show(ui, &canvas_input))
+            .inner
+    }
+
+    pub(crate) fn draw_open_failed(&mut self, ui: &mut egui::Ui, palette: &Palette, reason: &str) {
         if open_failed_screen(ui, palette, reason) {
             self.server_closing = true;
             self.close_sent = true;
@@ -1514,12 +1592,12 @@ impl ShellApp {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct KeyActions {
-    pub(super) search: bool,
+pub(crate) struct KeyActions {
+    pub(crate) search: bool,
     pub(super) sibling: Option<bool>,
     pub(super) presets: bool,
-    pub(super) shortcuts: bool,
-    pub(super) clear_selection: bool,
+    pub(crate) shortcuts: bool,
+    pub(crate) clear_selection: bool,
     pub(super) toggle_sidebar: bool,
     pub(super) fit: bool,
     pub(super) arrange: bool,
@@ -1692,11 +1770,7 @@ impl eframe::App for ShellApp {
     }
 
     fn on_exit(&mut self) {
-        self.terminal.stop();
-        if !self.server_closing {
-            self.flush_bounds();
-            self.client.finish(EXIT_FLUSH_LIMIT);
-        }
+        self.finish();
     }
 }
 

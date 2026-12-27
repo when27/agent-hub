@@ -6,6 +6,7 @@
 //   node dev/demo-page.js --new-look --check                      measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
 // --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --new-look --shot a.png --helpers 30
+// --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -28,6 +29,7 @@ const { values } = parseArgs({
     samples: { type: "boolean", default: false },
     helpers: { type: "string", default: "4" },
     select: { type: "string" },
+    run: { type: "string" },
     check: { type: "boolean", default: false },
     width: { type: "string", default: "1300" },
     height: { type: "string", default: "830" },
@@ -75,10 +77,21 @@ async function post(path, body) {
 
 const at = Date.now();
 const minutes = (count) => at - count * 60_000;
-const pids = { app: 5120, claude: 5204, cart: 7001, payment: 7002, audit: 7003 };
+const pids = { app: 5120, claude: 5204, cart: 7001, payment: 7002, audit: 7003, codex: 7100 };
 const shop = "C:/work/web-shop";
 const origin = { harness: "claude", id: "shop", pid: pids.claude };
-await post("/session", { session: { ...origin, at: minutes(7), event: "prompt", folder: shop, model: "Opus", effort: "high", prompt: "Add a checkout page with saved cards." } });
+await post("/session", {
+  session: {
+    ...origin,
+    at: minutes(7),
+    event: "prompt",
+    folder: shop,
+    model: "Opus",
+    effort: "high",
+    prompt: "Add a checkout page with saved cards.",
+    review: { audit: "done", debloat: "skipped" },
+  },
+});
 
 const helper = (id, started, info, steps, rest) => ({
   id, reset: true, info: { caller: "claude", folder: shop, origin, started: minutes(started), ...info },
@@ -96,14 +109,55 @@ const calls = [
     ["git diff", "read src/payments/tokens.js"], { doing: "Checking how cards are stored" }),
 ];
 const ROLES = ["reader", "implementor", "planner", "auditor", "test-writer", "merger", "debloater"];
-const ENDS = [undefined, "done", "failed", "timeout"];
+const STATES = [undefined, "done", "failed", "timeout", "cancelled", "stopped"];
+const LONG_TITLE = "Rewrite the checkout validation, saved-card recovery and payment retry flow so every failed card can be entered again";
 const wanted = Number(values.helpers);
 for (let number = calls.length; number < wanted; number += 1) {
-  const status = ENDS[number % ENDS.length];
-  calls.push(helper(`more-${number}`, 3, { agent: "deepseek", role: ROLES[number % ROLES.length], model: "DeepSeek", effort: "high", title: `Look after part ${number}`, prompt: "Read the cart." },
-    ["read src/cart/cart.js"], status ? { end: { status, at: minutes(1), answer: "" } } : { doing: "Reading the cart" }));
+  const status = STATES[(number - 4) % STATES.length];
+  const folder = number === 11 ? "C:/work/shared-ui" : shop;
+  const title = number === 12 ? LONG_TITLE : `Look after part ${number}`;
+  const steps = number === 10
+    ? Array.from({ length: 40 }, (_, index) => `read module ${index + 1}`)
+    : ["read src/cart/cart.js"];
+  const end = status
+    ? { status, at: minutes(1), answer: "", ...(status === "failed" ? { error: "Two tests no longer pass" } : {}) }
+    : undefined;
+  calls.push(helper(`more-${number}`, 3, {
+    agent: "deepseek",
+    role: ROLES[number % ROLES.length],
+    model: "DeepSeek",
+    effort: "high",
+    folder,
+    title,
+    prompt: "Read the cart.",
+  }, steps, end ? { end } : { doing: "Reading the cart" }));
 }
-await post("/feed", { hub: "demo", pid: pids.claude, calls: calls.slice(0, wanted) });
+
+// A second, small chat for the idle state and a finished helper; only with more than 4 helpers asked for.
+const extraCalls = [];
+if (wanted > 4) {
+  const codexFolder = "C:/work/docs";
+  const codexOrigin = { harness: "codex", id: "docs", pid: pids.codex };
+  await post("/session", {
+    session: { ...codexOrigin, at: minutes(24), event: "prompt", folder: codexFolder, model: "GPT", effort: "medium", prompt: "Tidy the release notes." },
+  });
+  await post("/session", {
+    session: { ...codexOrigin, at: minutes(22), event: "stop", folder: codexFolder, model: "GPT", effort: "medium" },
+  });
+  extraCalls.push(helper("docs-writer", 21, {
+    caller: "codex",
+    folder: codexFolder,
+    origin: codexOrigin,
+    agent: "codex",
+    role: "implementor",
+    readOnly: false,
+    model: "GPT",
+    effort: "medium",
+    title: "Update the release notes",
+  }, ["read CHANGELOG.md", "edit docs/release-notes.md"], { end: { status: "done", at: minutes(20), answer: "Release notes updated." } }));
+}
+const sentCalls = [...calls.slice(0, wanted), ...extraCalls];
+await post("/feed", { hub: "demo", pid: pids.claude, calls: sentCalls });
 
 const program = (pid, parents, name, path, window = false) => ({ pid, parents, name, path, window });
 hubWindow.setProcesses([
@@ -112,6 +166,7 @@ hubWindow.setProcesses([
   program(pids.cart, [pids.claude, pids.app, 1], "dsh", "C:\\dsh\\dsh.exe"),
   program(pids.payment, [pids.claude, pids.app, 1], "dsh", "C:\\dsh\\dsh.exe"),
   program(pids.audit, [pids.claude, pids.app, 1], "codex", "C:\\codex\\codex.exe"),
+  program(pids.codex, [1], "codex", "C:\\codex\\codex.exe"),
   program(8100, [1], "Cursor", "C:\\Cursor\\Cursor.exe", true),
 ]);
 
@@ -136,10 +191,15 @@ const waitForCards = async (run) => {
 
 async function takePicture(file) {
   await withPage(link, { ...size, scale: 1.5 }, async ({ send, run }) => {
-    await sleep(2500);
+    if (!values.samples) await waitForCards(run);
+    await sleep(1500);
     if (values.select) { // opens the details of a helper, such as "cart"
       await run(`document.querySelector('[data-node-id="call:${values.select}"]').click()`);
       await sleep(1200);
+    }
+    if (values.run) {
+      await run(values.run);
+      await sleep(600);
     }
     const { data } = await send("Page.captureScreenshot", { format: "png" });
     writeFileSync(file, Buffer.from(data, "base64"));
@@ -156,7 +216,7 @@ async function check() {
     return checkFrame(page);
   });
   for (const problem of [...errors, ...problems]) console.log(problem);
-  console.log(`${checked} sizes and states with ${wanted} helpers, ${problems.length + errors.length} problems`);
+  console.log(`${checked} sizes and states with ${sentCalls.length} helpers, ${problems.length + errors.length} problems`);
   if (problems.length + errors.length > 0) process.exitCode = 1;
 }
 

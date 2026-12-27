@@ -1,7 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ROLES } from "../model.js";
-import { countText, crewShown, filterChoices, ROLE_ICONS, sidebarFor, SIDEBAR_STATES } from "./frame-model.js";
+import { canvasMenu, nodeMenu, programMenu } from "../menu.js";
+import {
+  countText,
+  crewShown,
+  filterChoices,
+  MENU_SIGNS,
+  menuSigns,
+  ROLE_ICONS,
+  sidebarFor,
+  SIDEBAR_STATES,
+  stepMarks,
+  zoomStep,
+} from "./frame-model.js";
 
 const helper = (id, status, rest) => ({ id, role: "reader", status, running: status === "working", ...rest });
 const ids = (nodes) => nodes.map((node) => node.id).join(" ");
@@ -45,7 +57,64 @@ test("one card is not cards", () => {
   assert.deepEqual([0, 1, 2].map(countText), ["0 cards", "1 card", "2 cards"]);
 });
 
+test("step marks keep the six newest and mark only the last one as current while running", () => {
+  assert.deepEqual(stepMarks(0, true), []);
+  assert.deepEqual(stepMarks(1, true), [true]);
+  assert.deepEqual(stepMarks(1, false), [false]);
+  assert.deepEqual(stepMarks(6, true), [false, false, false, false, false, true]);
+  assert.deepEqual(stepMarks(6, false), [false, false, false, false, false, false]);
+  assert.deepEqual(stepMarks(40, true), [false, false, false, false, false, true]);
+  assert.deepEqual(stepMarks(40, false), [false, false, false, false, false, false]);
+  assert.deepEqual(stepMarks(-2, true), []);
+  assert.deepEqual(stepMarks(Number.NaN, true), []);
+  assert.deepEqual(stepMarks(undefined, true), []);
+  assert.deepEqual(stepMarks(Number.POSITIVE_INFINITY, true), []);
+  assert.deepEqual(stepMarks(5.9, true), [false, false, false, false, true]);
+  assert.deepEqual(stepMarks(1, undefined), [false]);
+});
+
+test("zoom detail changes at 0.7 and 0.4", () => {
+  assert.equal(zoomStep(1), "near");
+  assert.equal(zoomStep(0.7), "near");
+  assert.equal(zoomStep(0.6999), "middle");
+  assert.equal(zoomStep(0.4), "middle");
+  assert.equal(zoomStep(0.3999), "far");
+  assert.equal(zoomStep(0), "far");
+  assert.equal(zoomStep(Number.NaN), "far");
+  assert.equal(zoomStep(-0.4), "far");
+  assert.equal(zoomStep(undefined), "far");
+  assert.equal(zoomStep(null), "far");
+  assert.equal(zoomStep(Number.POSITIVE_INFINITY), "near");
+});
+
 test("a narrow window folds the full sidebar, a wide one unfolds it, and a hidden one stays hidden", () => {
   assert.deepEqual(SIDEBAR_STATES.map((state) => sidebarFor(state, true)), ["icons", "icons", "hidden"]);
   assert.deepEqual(SIDEBAR_STATES.map((state) => sidebarFor(state, false)), ["expanded", "expanded", "hidden"]);
+});
+
+test("every menu entry the page produces has an icon, and only Show gets a plus", () => {
+  const session = { id: "session:a", kind: "session", folderFull: "/repo", session: { harness: "claude" } };
+  const call = { id: "call:x", kind: "call", folderFull: "/repo", call: { info: { agent: "codex" } } };
+  const entries = [
+    ...nodeMenu({ ...session, runsIn: { pid: 42 } }, { hasChildren: true, isMoved: true, color: "yellow" }),
+    ...nodeMenu(session, { isCollapsed: true, hasChildren: true, isPinned: true }),
+    ...nodeMenu(call),
+    ...programMenu({ pid: 42, harness: "codex" }),
+    ...canvasMenu({
+      closedCount: 2,
+      finishedRoles: [...ROLES],
+      hasClosedChats: true,
+      canCloseAll: true,
+    }),
+  ].flat();
+  assert.deepEqual([...new Set(entries.map((entry) => entry.id))].sort(), Object.keys(MENU_SIGNS).sort());
+  for (const entry of entries) {
+    const sign = menuSigns(entry);
+    assert.equal(typeof sign.icon, "string", `${entry.id} needs an icon`);
+    assert.ok(sign.icon.length > 0, `${entry.id} has an empty icon`);
+    assert.equal(typeof sign.key, "string", `${entry.id} needs a key string`);
+  }
+  assert.deepEqual(menuSigns({ id: "collapse", label: "Show helpers" }), { icon: "plus", key: "" });
+  assert.deepEqual(menuSigns({ id: "collapse", label: "Hide helpers" }), { icon: "minus", key: "" });
+  assert.deepEqual(menuSigns({ id: "reopen", label: "Show closed card" }), { icon: "refresh", key: "" });
 });

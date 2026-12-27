@@ -124,7 +124,7 @@ fn paint_head(ui: &mut Ui, look: &Look, node: &Node, head: Rect) -> bool {
     let close_at = head.right_center() - vec2(CLOSE_MARGIN + close_size.x, close_size.y / 2.0);
     let state_right = close_at.x - CLOSE_GAP;
     let text = head.left_top() + vec2(HEAD_TEXT_X, ROLE_Y);
-    let state_left = state_tag(&painter, pos2(state_right, text.y), look, node);
+    let state_left = state_tag(&painter, pos2(state_right, text.y), look, node, STRONG);
     let width = state_left - text.x;
     let role = layout(&painter, node.role.label(), STRONG, look.fg, width, 1);
     paint_text(&painter, text, role);

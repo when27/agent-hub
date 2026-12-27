@@ -2,7 +2,9 @@
 //! `src/harness-hub/page/new-look/base.css`, and a test compares the two.
 
 use super::icon;
+use crate::state::cards::CardColor;
 use crate::state::{NodeRole, NodeStatus};
+use crate::theme::Palette;
 use eframe::egui::{self, Color32, FontFamily, FontId, Stroke};
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily, VariationCoords};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -39,6 +41,9 @@ pub struct Look {
     pub failed: Color32,
     pub warn: Color32,
     pub idle: Color32,
+    /// Two of the four colours that a card can be highlighted with. The other two are `done` and `working`.
+    pub mark_yellow: Color32,
+    pub mark_pink: Color32,
     pub shadow: Color32,
     architect: Color32,
     architect_symbol: Color32,
@@ -72,6 +77,8 @@ pub const DARK: Look = Look {
     failed: rgb(0xFF9584),
     warn: rgb(0xFFB067),
     idle: rgb(0xC9BDBB),
+    mark_yellow: rgb(0xF2D64B),
+    mark_pink: rgb(0xFF8FC0),
     shadow: Color32::from_rgba_premultiplied(5, 3, 4, 89),
     architect: rgb(0xF7E7CF),
     architect_symbol: BADGE_SYMBOL,
@@ -98,6 +105,8 @@ pub const LIGHT: Look = Look {
     failed: rgb(0xB02A1E),
     warn: rgb(0x8F4A00),
     idle: rgb(0x5E5157),
+    mark_yellow: rgb(0xC79A00),
+    mark_pink: rgb(0xB8326F),
     shadow: Color32::from_rgba_premultiplied(10, 6, 7, 36),
     architect: rgb(0x43363C),
     architect_symbol: rgb(0xFFF3E2),
@@ -112,7 +121,7 @@ impl Look {
     }
 
     /// Every colour with the name it has in the page, except those of the badges.
-    pub fn tokens(&self) -> [(&'static str, Color32); 21] {
+    pub fn tokens(&self) -> [(&'static str, Color32); 23] {
         [
             ("frame", self.frame),
             ("canvas", self.canvas),
@@ -134,6 +143,8 @@ impl Look {
             ("failed", self.failed),
             ("warn", self.warn),
             ("idle", self.idle),
+            ("mark-yellow", self.mark_yellow),
+            ("mark-pink", self.mark_pink),
             ("shadow", self.shadow),
         ]
     }
@@ -149,6 +160,71 @@ impl Look {
     }
 
     /// The fill of a role's badge and the colour of its symbol.
+    /// The colour of a highlight that the user gave a card.
+    pub fn mark(&self, color: CardColor) -> Color32 {
+        match color {
+            CardColor::Yellow => self.mark_yellow,
+            CardColor::Green => self.done,
+            CardColor::Blue => self.working,
+            CardColor::Pink => self.mark_pink,
+        }
+    }
+
+    /// `ground` with a highlight over it.
+    pub fn tinted(&self, ground: Color32, color: CardColor) -> Color32 {
+        ground.lerp_to_gamma(self.mark(color), 0.18)
+    }
+
+    /// The same colours for the parts that today's window and the new look share, such as the right-click menu.
+    pub fn palette(&self) -> Palette {
+        let badge = |role| self.badge(role).0;
+        Palette {
+            bg: self.frame,
+            bg_canvas: self.canvas,
+            dot: self.canvas,
+            surface: self.raised,
+            surface_subtle: self.card,
+            surface_hover: self.inset,
+            surface_active: self.strong,
+            fg: self.fg,
+            fg_muted: self.fg2,
+            fg_faint: self.fg3,
+            border: self.line,
+            border_strong: self.strong,
+            edge: self.strong,
+            edge_active: self.working,
+            accent: self.accent_line,
+            accent_hover: self.accent_hover,
+            accent_fg: self.on_accent,
+            accent_soft: self.inset,
+            role_architect: badge(NodeRole::Architect),
+            role_reader: badge(NodeRole::Reader),
+            role_planner: badge(NodeRole::Planner),
+            role_implementor: badge(NodeRole::Implementor),
+            role_auditor: badge(NodeRole::Auditor),
+            role_test_writer: badge(NodeRole::TestWriter),
+            role_merger: badge(NodeRole::Merger),
+            role_debloater: badge(NodeRole::Debloater),
+            role_process: self.idle,
+            status_working: self.working,
+            status_done: self.done,
+            status_failed: self.failed,
+            status_failed_bg: self.card,
+            status_failed_border: self.failed,
+            status_warn: self.warn,
+            status_warn_bg: self.card,
+            status_warn_border: self.warn,
+            status_idle: self.idle,
+            status_idle_bg: self.card,
+            status_closed: self.idle,
+            mark_yellow: self.mark(CardColor::Yellow),
+            mark_green: self.mark(CardColor::Green),
+            mark_blue: self.mark(CardColor::Blue),
+            mark_pink: self.mark(CardColor::Pink),
+            code_bg: self.inset,
+        }
+    }
+
     pub fn badge(&self, role: NodeRole) -> (Color32, Color32) {
         let fill = match role {
             NodeRole::Architect => return (self.architect, self.architect_symbol),
@@ -274,8 +350,14 @@ pub struct TextKind {
     pub line: f32,
 }
 
-const fn kind(face: Face, size: f32, line: f32) -> TextKind {
+pub const fn kind(face: Face, size: f32, line: f32) -> TextKind {
     TextKind { face, size, line }
+}
+
+impl TextKind {
+    pub fn zoomed(self, scale: f32) -> Self {
+        kind(self.face, self.size * scale, self.line * scale)
+    }
 }
 
 pub const PRESET_NAME: TextKind = kind(Face::Title, 24.0, 26.0);
@@ -323,8 +405,30 @@ pub fn layout(
     job.wrap = TextWrapping {
         max_width: width.max(1.0),
         max_rows: rows,
+        // Else a long file name would be left out as a whole.
+        break_anywhere: rows == 1,
         ..Default::default()
     };
+    painter.layout_job(job)
+}
+
+/// [`layout`] for a card that is zoomed by `scale`. The lines break as they do at 100%, so that zooming never moves a word,
+/// and the letters are drawn in their real size, so that they stay sharp. `width` counts at 100%.
+pub fn layout_zoomed(
+    painter: &Painter,
+    text: &str,
+    kind: TextKind,
+    color: Color32,
+    width: f32,
+    rows: usize,
+    scale: f32,
+) -> Arc<Galley> {
+    let galley = layout(painter, text, kind, color, width, rows);
+    if scale == 1.0 {
+        return galley;
+    }
+    let lines: Vec<String> = galley.rows.iter().map(|row| row.text()).collect();
+    let job = LayoutJob::single_section(lines.join("\n"), format(kind.zoomed(scale), color));
     painter.layout_job(job)
 }
 

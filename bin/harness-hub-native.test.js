@@ -270,6 +270,17 @@ test("auto renderer starts the native window with stdin startup data and closes 
   assert.ok(closed.sessions.some((session) => session.harness === "claude" && session.id === "native-chat"));
 });
 
+test("the native window is asked for the new look too", async (t) => {
+  const fx = setup(t);
+  mkdirSync(join(fx.pageDir, "new-look"));
+  writeFileSync(join(fx.pageDir, "new-look", "index.html"), INDEX);
+  const bin = fx.spawnBin(randomUUID(), { AGENT_HUB_WINDOW_NEW_LOOK: "1" });
+  const log = await fx.waitForLog((value) => value.lines?.includes("synced"), "native connect");
+  assert.deepEqual(log.argv, ["--window", "--new-look"]);
+  process.kill(log.pid, "SIGKILL");
+  await waitFor(() => bin.exit !== null, 10000, "the window process to exit after the native window closed");
+});
+
 for (const mode of ["fail", "after-open", "no-graphics"]) {
   test(`a native window that cannot show itself falls back to the browser (${mode})`, async (t) => {
     const bounds = { x: 5, y: 15, w: 960, h: 640 };

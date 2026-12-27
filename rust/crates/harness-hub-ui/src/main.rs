@@ -26,7 +26,8 @@ fn main() -> ExitCode {
         harness_hub_ui::manager::Mode::Manager(file) => harness_hub_ui::manager::run(file),
         harness_hub_ui::manager::Mode::Launcher(file) => harness_hub_ui::manager::launch(file),
         harness_hub_ui::manager::Mode::NewLook => harness_hub_ui::new_look::run(),
-        harness_hub_ui::manager::Mode::HarnessHub => harness_hub_ui::shell::run(),
+        harness_hub_ui::manager::Mode::NewHarnessHub => harness_hub_ui::shell::run(true),
+        harness_hub_ui::manager::Mode::HarnessHub => harness_hub_ui::shell::run(false),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

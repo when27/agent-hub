@@ -1,7 +1,10 @@
 use super::*;
 use crate::manager::{self, choose_mode};
+use crate::state::HubState;
+use crate::state::cards::{CanvasChoice, MenuId, MenuItem};
 use crate::state::{NodeRole, NodeStatus};
 use egui::{Rect, Shape, pos2};
+use hub_protocol::StreamMessage;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -18,6 +21,8 @@ fn only_its_own_argument_opens_the_new_look() {
     for exe in ["harness-hub-ui.exe", "Harness Hub.exe"] {
         assert_eq!(mode(&["--new-look"], exe), manager::Mode::NewLook);
         assert_eq!(mode(&["--window"], exe), manager::Mode::HarnessHub);
+        let both = mode(&["--window", "--new-look"], exe);
+        assert_eq!(both, manager::Mode::NewHarnessHub);
         assert_eq!(
             mode(&["--new-look", "extra"], exe),
             manager::Mode::HarnessHub
@@ -26,9 +31,13 @@ fn only_its_own_argument_opens_the_new_look() {
     assert_eq!(mode(&[], "harness-hub-ui.exe"), manager::Mode::HarnessHub);
 }
 
+pub(super) fn made_up_state() -> HubState {
+    Window::trial(NOW).app.state.visible().clone()
+}
+
 #[test]
 fn the_made_up_data_gives_three_cards_and_two_chats() {
-    let state = demo::made_up_state(NOW);
+    let state = made_up_state();
     let (chats, trees) = (state.chats(NOW), state.canvas_trees(ShowMode::All, NOW));
     let teams = teams(&chats, &trees);
     let titles: Vec<_> = teams.iter().map(|team| team.lead.title.as_str()).collect();
@@ -58,7 +67,8 @@ fn the_made_up_data_gives_three_cards_and_two_chats() {
 pub(super) fn context(theme: egui::Theme) -> egui::Context {
     let ctx = egui::Context::default();
     init(&ctx);
-    ctx.set_theme(theme);
+    // The trial follows the system, which says nothing in a test.
+    ctx.options_mut(|options| options.fallback_theme = theme);
     ctx
 }
 
@@ -67,15 +77,28 @@ struct Painted {
     copied: Vec<String>,
     /// The canvas, and everything that is drawn on it.
     canvas: Option<(Rect, Rect)>,
+    /// Whether the minimap was drawn.
+    minimap: bool,
 }
 
 /// Runs one frame, returning every text with the part of it that is visible, and any copied text.
 fn painted(
-    trial: &mut Trial,
+    trial: &mut Window,
     ctx: &egui::Context,
     size: egui::Vec2,
     events: Vec<egui::Event>,
     native_scale: Option<f32>,
+) -> Painted {
+    painted_at(trial, ctx, size, events, native_scale, NOW)
+}
+
+fn painted_at(
+    trial: &mut Window,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+    native_scale: Option<f32>,
+    now_ms: f64,
 ) -> Painted {
     let mut input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
@@ -89,7 +112,18 @@ fn painted(
             .expect("the default input has the root viewport")
             .native_pixels_per_point = Some(scale);
     }
-    let output = ctx.run_ui(input, |ui| trial.show(ui, NOW));
+    let output = ctx.run_ui(input, |ui| {
+        trial.tick(ui.ctx(), now_ms);
+        trial.show(ui, now_ms);
+    });
+    let minimap = output.shapes.iter().any(|clipped| {
+        matches!(
+            &clipped.shape,
+            Shape::Rect(rect)
+                if (rect.rect.width() - crate::canvas::minimap::MAP_W as f32).abs() < 0.01
+                    && (rect.rect.height() - crate::canvas::minimap::MAP_H as f32).abs() < 0.01
+        )
+    });
     let copied = output
         .platform_output
         .commands
@@ -119,10 +153,9 @@ fn painted(
         .filter_map(|clipped| match &clipped.shape {
             Shape::Text(text) => {
                 let rect = text.galley.rect.translate(text.pos.to_vec2());
-                Some((
-                    text.galley.job.text.clone(),
-                    rect.intersect(clipped.clip_rect),
-                ))
+                // A zoomed card draws each line of its title where the line was at 100%.
+                let words: Vec<_> = text.galley.job.text.split_whitespace().collect();
+                Some((words.join(" "), rect.intersect(clipped.clip_rect)))
             }
             _ => None,
         })
@@ -132,17 +165,29 @@ fn painted(
         texts,
         copied,
         canvas,
+        minimap,
     }
 }
 
 /// Runs one frame and returns every text it painted, with the part of it that is visible.
 fn frame(
-    trial: &mut Trial,
+    trial: &mut Window,
     ctx: &egui::Context,
     size: egui::Vec2,
     events: Vec<egui::Event>,
 ) -> Vec<(String, Rect)> {
     painted(trial, ctx, size, events, None).texts
+}
+
+/// Runs one frame at a chosen time, so a test can let the double-click wait pass.
+fn frame_at(
+    trial: &mut Window,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+    now_ms: f64,
+) -> Vec<(String, Rect)> {
+    painted_at(trial, ctx, size, events, None, now_ms).texts
 }
 
 pub(super) fn key(key: egui::Key) -> Vec<egui::Event> {
@@ -175,6 +220,42 @@ pub(super) fn click(at: Pos2) -> Vec<egui::Event> {
     vec![egui::Event::PointerMoved(at), button(true), button(false)]
 }
 
+fn press(at: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// A click like a person's, which goes down in one frame and up in a later one: only then does egui also offer the
+/// press to whatever can be dragged below. Returns what the last frame painted.
+fn click_at(
+    trial: &mut Window,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    at: Pos2,
+) -> Vec<(String, Rect)> {
+    let button = egui::PointerButton::Primary;
+    let down = vec![egui::Event::PointerMoved(at), press(at, button, true)];
+    frame(trial, ctx, size, down);
+    frame(trial, ctx, size, vec![press(at, button, false)])
+}
+
+/// Drags the canvas background, which ends auto-fit and moves the view by the pointer's travel.
+fn drag_canvas(trial: &mut Window, ctx: &egui::Context, size: egui::Vec2, from: Pos2, to: Pos2) {
+    let button = egui::PointerButton::Primary;
+    frame(
+        trial,
+        ctx,
+        size,
+        vec![egui::Event::PointerMoved(from), press(from, button, true)],
+    );
+    frame(trial, ctx, size, vec![egui::Event::PointerMoved(to)]);
+    frame(trial, ctx, size, vec![press(to, button, false)]);
+}
+
 /// The visible part of the first `wanted` text left (`true`) or right of the sidebar's edge.
 fn find(texts: &[(String, Rect)], wanted: &str, in_sidebar: bool) -> Rect {
     texts
@@ -186,6 +267,24 @@ fn find(texts: &[(String, Rect)], wanted: &str, in_sidebar: bool) -> Rect {
         .unwrap_or_else(|| panic!("{wanted:?} is not visibly painted"))
 }
 
+/// So large that the cards show everything, also their crew strips.
+const ROOMY: egui::Vec2 = egui::Vec2::new(1900.0, 1100.0);
+
+/// The middle of a badge in the crew strip of the first chat's card.
+fn crew_badge(texts: &[(String, Rect)], icon: theme::Icon) -> Pos2 {
+    let title = find(texts, "Add a checkout page with saved cards", false);
+    let is_in_strip = |rect: &Rect| {
+        title.x_range().expand(20.0).contains(rect.center().x)
+            && (title.bottom()..title.bottom() + 70.0).contains(&rect.center().y)
+    };
+    texts
+        .iter()
+        .find(|(text, rect)| text == icon.glyph && is_in_strip(rect))
+        .expect("the badge is in the strip")
+        .1
+        .center()
+}
+
 /// Where a visible text is.
 fn place(texts: &[(String, Rect)], wanted: &str, in_sidebar: bool) -> Pos2 {
     find(texts, wanted, in_sidebar).center()
@@ -195,6 +294,13 @@ fn shows(texts: &[(String, Rect)], wanted: &str, within: impl Fn(&Rect) -> bool)
     texts
         .iter()
         .any(|(text, rect)| text == wanted && rect.is_positive() && within(rect))
+}
+
+/// Whether a visible text lies on the canvas, not in the sidebar or the details panel beside it.
+fn shows_on_canvas(texts: &[(String, Rect)], wanted: &str, size: egui::Vec2) -> bool {
+    shows(texts, wanted, |rect| {
+        rect.left() >= SIDEBAR_WIDTH && rect.right() <= panel_left(size)
+    })
 }
 
 /// Where the details panel starts: beside the canvas, and in its place in a narrow window.
@@ -306,7 +412,7 @@ fn page_and_window_have_the_same_text_sizes() {
 #[test]
 fn page_and_window_have_the_same_icons_and_the_fonts_hold_them() {
     let ctx = context(egui::Theme::Dark);
-    frame(&mut Trial::new(NOW), &ctx, WIDE, Vec::new());
+    frame(&mut Window::trial(NOW), &ctx, WIDE, Vec::new());
     let (filled, rules) = ICONS_CSS
         .split_once('}')
         .expect("the list of filled icons comes first");
@@ -332,6 +438,32 @@ fn page_and_window_have_the_same_icons_and_the_fonts_hold_them() {
         let code = u32::from(icon.glyph.chars().next().expect("an icon has a glyph"));
         let content = format!("content: \"\\{code:x}\" / \"\";");
         assert!(rest.trim_start().starts_with(&content), "{rule}");
+    }
+}
+
+#[test]
+fn page_and_window_list_the_same_shortcuts() {
+    const PAGE: &str = include_str!("../../../../../src/harness-hub/page/new-look/index.html");
+    let rows: Vec<_> = PAGE
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("<div><dt>")?
+                .split_once("</dt><dd>")
+        })
+        .map(|(what, keys)| {
+            let keys = keys.split("<kbd>").skip(1);
+            let keys = keys.filter_map(|key| Some(key.split_once("</kbd>")?.0));
+            (what.replace("&amp;", "&"), keys.collect::<Vec<_>>())
+        })
+        .collect();
+    let here = shortcuts::ROWS.map(|(what, keys)| (what.to_owned(), keys.to_vec()));
+    assert_eq!(rows, here);
+    let ctx = context(egui::Theme::Dark);
+    frame(&mut Window::trial(NOW), &ctx, WIDE, Vec::new());
+    let face = theme::Face::Mono.at(theme::MONO.size);
+    for key in here.iter().flat_map(|(_, keys)| keys) {
+        assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&face, key)), "{key}");
     }
 }
 
@@ -385,20 +517,20 @@ fn text_can_be_read_on_every_ground() {
 #[test]
 fn a_click_on_a_card_a_chat_or_a_crew_badge_opens_its_details() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
 
     let card = place(&texts, "Find the payment code", false);
-    frame(&mut trial, &ctx, WIDE, click(card));
-    assert_eq!(trial.selected.as_deref(), Some("call:reader"));
+    click_at(&mut trial, &ctx, WIDE, card);
+    assert_eq!(trial.app.view.selected(), Some("call:reader"));
 
     let crew_badge = place(&texts, icon::HAMMER.glyph, true);
-    frame(&mut trial, &ctx, WIDE, click(crew_badge));
-    assert_eq!(trial.selected.as_deref(), Some("call:form"));
+    click_at(&mut trial, &ctx, WIDE, crew_badge);
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
 
     let chat = place(&texts, "Tidy the release notes", true);
-    frame(&mut trial, &ctx, WIDE, click(chat));
-    assert_eq!(trial.selected.as_deref(), Some("session:codex:docs"));
+    click_at(&mut trial, &ctx, WIDE, chat);
+    assert_eq!(trial.app.view.selected(), Some("session:codex:docs"));
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     place(&texts, "Check the code examples", false);
 }
@@ -406,12 +538,12 @@ fn a_click_on_a_card_a_chat_or_a_crew_badge_opens_its_details() {
 #[test]
 fn escape_closes_the_details_and_keeps_the_chat() {
     let ctx = context(egui::Theme::Light);
-    let mut trial = Trial::new(NOW);
-    trial.selected = Some("call:plan".to_owned());
+    let mut trial = Window::trial(NOW);
+    trial.app.view.select("call:plan");
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(texts.iter().any(|(text, _)| text == "Asked by"));
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
-    assert_eq!(trial.selected, None);
+    assert_eq!(trial.app.view.selected(), None);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(!texts.iter().any(|(text, _)| text == "Asked by"));
     place(&texts, "Sort the notes by topic", false);
@@ -421,9 +553,9 @@ fn escape_closes_the_details_and_keeps_the_chat() {
 fn every_card_draws_without_panic_in_a_tiny_window() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let ctx = context(theme);
-        let mut trial = Trial::new(NOW);
+        let mut trial = Window::trial(NOW);
         for (id, _) in CARD_TITLES {
-            trial.selected = Some(id.to_owned());
+            trial.app.view.select(id);
             frame(&mut trial, &ctx, egui::vec2(60.0, 40.0), Vec::new());
         }
     }
@@ -440,9 +572,9 @@ fn the_title_of_every_card_is_visible_from_480_points_width() {
             egui::vec2(1920.0, 1080.0),
         ] {
             let ctx = context(theme);
-            let mut trial = Trial::new(NOW);
+            let mut trial = Window::trial(NOW);
             for (id, title) in CARD_TITLES {
-                trial.selected = Some(id.to_owned());
+                trial.app.view.select(id);
                 let texts = frame(&mut trial, &ctx, size, Vec::new());
                 let edge = panel_left(size);
                 assert!(
@@ -466,7 +598,7 @@ fn the_title_of_every_card_is_visible_from_480_points_width() {
 #[test]
 fn a_low_window_keeps_the_menu_free() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let texts = frame(&mut trial, &ctx, egui::vec2(1000.0, 320.0), Vec::new());
     place(&texts, "Manage Agent Hub", true);
     assert!(!texts.iter().any(|(text, _)| text == "Other AI programs"));
@@ -476,7 +608,7 @@ fn a_low_window_keeps_the_menu_free() {
 fn scrolled_steps_stay_below_the_head_of_the_details() {
     const HEAD_BOTTOM: f32 = BARS_BOTTOM + 52.0;
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     // So low that the first steps scroll out at the top.
     let size = egui::vec2(1240.0, BARS_BOTTOM + 160.0 + bars::STATUS_HEIGHT);
     let over_panel = pos2(size.x - PANEL_WIDTH / 2.0, BARS_BOTTOM + 110.0);
@@ -511,18 +643,19 @@ fn scrolled_steps_stay_below_the_head_of_the_details() {
 #[test]
 fn t_toggles_between_dark_and_light() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     frame(&mut trial, &ctx, WIDE, Vec::new());
     assert_eq!(ctx.theme(), egui::Theme::Dark);
 
+    // The theme comes back as the hub's answer in the next frame.
     frame(&mut trial, &ctx, WIDE, key(egui::Key::T));
-    assert_eq!(ctx.theme(), egui::Theme::Light);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert_eq!(ctx.theme(), egui::Theme::Light);
     place(&texts, "Find the payment code", false);
 
     frame(&mut trial, &ctx, WIDE, key(egui::Key::T));
-    assert_eq!(ctx.theme(), egui::Theme::Dark);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert_eq!(ctx.theme(), egui::Theme::Dark);
     place(&texts, "Find the payment code", false);
 }
 
@@ -530,11 +663,11 @@ fn t_toggles_between_dark_and_light() {
 fn s_shows_the_samples_and_letters_typed_there_stay_letters() {
     let ctx = context(egui::Theme::Dark);
     let size = egui::vec2(1240.0, 1420.0);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let sheet = frame(&mut trial, &ctx, size, key(egui::Key::S));
     assert!(!shows(&sheet, "Chats", |_| true));
     let field = find(&sheet, "checkout", false).center();
-    frame(&mut trial, &ctx, size, click(field));
+    click_at(&mut trial, &ctx, size, field);
     let mut typed = key(egui::Key::T);
     typed.push(egui::Event::Text("t".to_owned()));
     typed.extend(key(egui::Key::S));
@@ -542,7 +675,7 @@ fn s_shows_the_samples_and_letters_typed_there_stay_letters() {
     let sheet = frame(&mut trial, &ctx, size, typed);
     assert!(sheet.iter().any(|(text, _)| text.contains("ts")));
     assert_eq!(ctx.theme(), egui::Theme::Dark);
-    frame(&mut trial, &ctx, size, click(Pos2::new(5.0, 5.0)));
+    click_at(&mut trial, &ctx, size, Pos2::new(5.0, 5.0));
     let canvas = frame(&mut trial, &ctx, size, key(egui::Key::S));
     assert!(shows(&canvas, "Chats", |_| true));
 }
@@ -551,7 +684,7 @@ fn s_shows_the_samples_and_letters_typed_there_stay_letters() {
 fn ctrl_and_a_digit_set_the_scale_on_the_following_frames() {
     for native_scale in [None, Some(1.25)] {
         let ctx = context(egui::Theme::Dark);
-        let mut trial = Trial::new(NOW);
+        let mut trial = Window::trial(NOW);
         let texts = painted(&mut trial, &ctx, WIDE, Vec::new(), native_scale).texts;
         place(&texts, "Find the payment code", false);
         for (digit, expected) in [
@@ -567,7 +700,8 @@ fn ctrl_and_a_digit_set_the_scale_on_the_following_frames() {
                 expected,
                 "native scale {native_scale:?}"
             );
-            place(&texts, "Find the payment code", false);
+            // Not the title of a card: a larger scale leaves less room, and small cards have none.
+            place(&texts, "Canvas", false);
         }
     }
 }
@@ -575,27 +709,16 @@ fn ctrl_and_a_digit_set_the_scale_on_the_following_frames() {
 #[test]
 fn a_click_on_the_architects_crew_badge_shows_its_helper() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = Some("session:claude:shop".to_owned());
-    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
-    // The first one below the bars is on the architect's card, which is drawn before those of its helpers.
-    let is_on_canvas = |rect: &Rect| {
-        rect.left() >= SIDEBAR_WIDTH
-            && rect.right() <= WIDE.x - PANEL_WIDTH
-            && rect.top() >= BARS_BOTTOM
-    };
-    let hammer = texts
-        .iter()
-        .find(|(text, rect)| text == icon::HAMMER.glyph && is_on_canvas(rect))
-        .expect("the hammer is on the canvas")
-        .1;
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    let hammer = crew_badge(&texts, icon::HAMMER);
 
-    frame(&mut trial, &ctx, WIDE, click(hammer.center()));
-    assert_eq!(trial.selected.as_deref(), Some("call:form"));
-    assert_ne!(trial.selected.as_deref(), Some("session:claude:shop"));
+    click_at(&mut trial, &ctx, ROOMY, hammer);
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
 
-    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
-    let edge = panel_left(WIDE);
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    let edge = panel_left(ROOMY);
     assert!(
         shows(&texts, "Asked by", |rect| rect.left() >= edge),
         "the details panel does not show the helper content"
@@ -603,10 +726,158 @@ fn a_click_on_the_architects_crew_badge_shows_its_helper() {
 }
 
 #[test]
+fn a_press_on_a_crew_badge_never_drags_its_card() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    let hammer = crew_badge(&texts, icon::HAMMER);
+    let button = egui::PointerButton::Primary;
+    let away = hammer + egui::vec2(60.0, 90.0);
+
+    frame(
+        &mut trial,
+        &ctx,
+        ROOMY,
+        vec![
+            egui::Event::PointerMoved(hammer),
+            press(hammer, button, true),
+        ],
+    );
+    frame(
+        &mut trial,
+        &ctx,
+        ROOMY,
+        vec![egui::Event::PointerMoved(away)],
+    );
+    let texts = frame(&mut trial, &ctx, ROOMY, vec![press(away, button, false)]);
+    assert_eq!(crew_badge(&texts, icon::HAMMER), hammer);
+    assert_eq!(trial.app.view.selected(), None);
+}
+
+#[test]
+fn a_right_click_on_a_crew_badge_opens_the_menu_of_its_card() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    let hammer = crew_badge(&texts, icon::HAMMER);
+    let button = egui::PointerButton::Secondary;
+
+    frame(
+        &mut trial,
+        &ctx,
+        ROOMY,
+        vec![
+            egui::Event::PointerMoved(hammer),
+            press(hammer, button, true),
+        ],
+    );
+    frame(&mut trial, &ctx, ROOMY, vec![press(hammer, button, false)]);
+    assert!(trial.app.canvas.menu_open());
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    place(&texts, "Hide helpers", false);
+}
+
+#[test]
+fn escape_and_tab_close_a_cards_menu_and_give_the_card_the_keyboard_back() {
+    for closing in [
+        key(egui::Key::Escape),
+        key(egui::Key::Tab),
+        key_with(egui::Key::Tab, egui::Modifiers::SHIFT),
+    ] {
+        let ctx = context(egui::Theme::Dark);
+        let mut trial = Window::trial(NOW);
+        let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+        click_at(
+            &mut trial,
+            &ctx,
+            WIDE,
+            place(&texts, "Find the payment code", false),
+        );
+        frame(&mut trial, &ctx, WIDE, Vec::new());
+        let card = ctx.memory(|memory| memory.focused());
+        assert!(card.is_some(), "a clicked card has the keyboard");
+        frame(
+            &mut trial,
+            &ctx,
+            WIDE,
+            key_with(egui::Key::F10, egui::Modifiers::SHIFT),
+        );
+        frame(&mut trial, &ctx, WIDE, Vec::new());
+        assert!(trial.app.canvas.menu_open());
+        assert_ne!(ctx.memory(|memory| memory.focused()), card);
+
+        frame(&mut trial, &ctx, WIDE, closing.clone());
+        frame(&mut trial, &ctx, WIDE, Vec::new());
+        assert!(!trial.app.canvas.menu_open(), "{closing:?}");
+        assert_eq!(ctx.memory(|memory| memory.focused()), card, "{closing:?}");
+        assert_eq!(
+            trial.app.view.selected(),
+            Some("call:reader"),
+            "{closing:?}"
+        );
+    }
+}
+
+#[test]
+fn a_menu_does_not_outlive_the_canvas_when_the_details_cover_it() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    click_at(
+        &mut trial,
+        &ctx,
+        WIDE,
+        place(&texts, "Find the payment code", false),
+    );
+    frame(
+        &mut trial,
+        &ctx,
+        WIDE,
+        key_with(egui::Key::F10, egui::Modifiers::SHIFT),
+    );
+    assert!(trial.app.canvas.menu_open());
+
+    frame(
+        &mut trial,
+        &ctx,
+        egui::vec2(COVER_BELOW - 1.0, 600.0),
+        Vec::new(),
+    );
+    assert!(!trial.app.canvas.menu_open());
+}
+
+#[test]
+fn the_top_bar_says_the_newest_thing_and_at_last_that_the_connection_is_lost() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    let failed = |message: &str| crate::client::ClientEvent::Response {
+        request: crate::client::Request::Manager,
+        result: Err(message.to_owned()),
+    };
+    trial
+        .app
+        .handle_event(failed("The manager did not start."), NOW);
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    place(&texts, "The manager did not start.", false);
+
+    trial.app.show_note("Copied.", false, NOW);
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    place(&texts, "Copied.", false);
+
+    let lost = crate::client::ClientEvent::Disconnected { retry_in_ms: 1000 };
+    trial.app.handle_event(lost, NOW);
+    trial.app.follow_hub(&ctx, NOW + 60_000.0);
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    place(&texts, "Connection lost. Trying again…", false);
+}
+
+#[test]
 fn a_click_below_a_sidebar_badge_still_selects_the_helper() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = Some("call:reader".to_owned());
+    let mut trial = Window::trial(NOW);
+    trial.app.view.select("call:reader");
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let hammer = find(&texts, icon::HAMMER.glyph, true);
     let badge_top = hammer.center().y - badge::CREW_BADGE / 2.0;
@@ -615,24 +886,24 @@ fn a_click_below_a_sidebar_badge_still_selects_the_helper() {
         badge_top + 25.0,
     );
 
-    frame(&mut trial, &ctx, WIDE, click(at));
-    assert_eq!(trial.selected.as_deref(), Some("call:form"));
-    assert_ne!(trial.selected.as_deref(), Some("session:claude:shop"));
+    click_at(&mut trial, &ctx, WIDE, at);
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
+    assert_ne!(trial.app.view.selected(), Some("session:claude:shop"));
 }
 
 #[test]
 fn the_close_button_closes_the_details_and_a_card_click_opens_it_again() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let close = place(&texts, icon::CLOSE.glyph, false);
-    frame(&mut trial, &ctx, WIDE, click(close));
-    assert_eq!(trial.selected, None);
+    click_at(&mut trial, &ctx, WIDE, close);
+    assert_eq!(trial.app.view.selected(), None);
 
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let card = place(&texts, "Find the payment code", false);
-    frame(&mut trial, &ctx, WIDE, click(card));
-    assert_eq!(trial.selected.as_deref(), Some("call:reader"));
+    click_at(&mut trial, &ctx, WIDE, card);
+    assert_eq!(trial.app.view.selected(), Some("call:reader"));
 
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let edge = panel_left(WIDE);
@@ -645,7 +916,7 @@ fn the_close_button_closes_the_details_and_a_card_click_opens_it_again() {
 #[test]
 fn the_sidebar_chat_titles_stay_visible_from_480_to_740() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let mut missing = Vec::new();
     for height in (480..=740).step_by(20) {
         let size = egui::vec2(WIDE.x, height as f32);
@@ -688,8 +959,9 @@ fn copy_button_at(texts: &[(String, Rect)], heading: &str, size: egui::Vec2) -> 
 #[test]
 fn the_copy_buttons_put_their_section_on_the_clipboard() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    let call = trial.state.call("form").expect("the form call exists");
+    let mut trial = Window::trial(NOW);
+    let state = trial.app.state.visible();
+    let call = state.call("form").expect("the form call exists");
     let expected_steps = call
         .items
         .iter()
@@ -708,6 +980,11 @@ fn the_copy_buttons_put_their_section_on_the_clipboard() {
     let at = copy_button_at(&texts, "Prompt", WIDE);
     let copied = painted(&mut trial, &ctx, WIDE, click(at), None).copied;
     assert_eq!(copied, vec![expected_prompt]);
+}
+
+fn add_helpers(trial: &mut Window) {
+    let more = demo::more_helpers(trial.app.state.visible(), NOW);
+    trial.hear(more, NOW);
 }
 
 const SIZES: [egui::Vec2; 12] = [
@@ -730,15 +1007,18 @@ fn no_bar_covers_a_card_at_any_size_with_the_details_open_or_closed() {
     for more in [0, 6] {
         for size in SIZES {
             for mode in [Mode::Expanded, Mode::Icons, Mode::Hidden] {
-                for selected in [None, Some(demo::FIRST_SELECTED.to_owned())] {
+                for selected in [None, Some(demo::FIRST_SELECTED)] {
                     let ctx = context(egui::Theme::Dark);
-                    let mut trial = Trial::new(NOW);
+                    let mut trial = Window::trial(NOW);
                     for _ in 0..more {
-                        demo::add_helpers(&mut trial.state, NOW);
+                        add_helpers(&mut trial);
                     }
-                    trial.selected = selected.clone();
+                    match selected {
+                        Some(id) => trial.app.view.select(id),
+                        None => trial.app.view.clear_selection(),
+                    }
                     trial.was_narrow = size.x < FOLD_BELOW;
-                    trial.sidebar = mode;
+                    trial.app.sidebar = mode;
                     let case = format!("{size:?}, {mode:?}, {selected:?}, {more} times more");
                     painted(&mut trial, &ctx, size, Vec::new(), None);
                     let canvas = painted(&mut trial, &ctx, size, Vec::new(), None).canvas;
@@ -771,19 +1051,19 @@ fn no_bar_covers_a_card_at_any_size_with_the_details_open_or_closed() {
 #[test]
 fn a_narrow_window_folds_the_sidebar_once_and_a_wide_one_opens_it_again() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    let mode_at = |trial: &mut Trial, width: f32| {
+    let mut trial = Window::trial(NOW);
+    let mode_at = |trial: &mut Window, width: f32| {
         frame(trial, &ctx, egui::vec2(width, 700.0), Vec::new());
-        trial.sidebar
+        trial.app.sidebar
     };
     assert_eq!(mode_at(&mut trial, 960.0), Mode::Expanded);
     assert_eq!(mode_at(&mut trial, 959.0), Mode::Icons);
-    trial.sidebar = Mode::Expanded;
+    trial.app.sidebar = Mode::Expanded;
     assert_eq!(mode_at(&mut trial, 900.0), Mode::Expanded, "folded twice");
     assert_eq!(mode_at(&mut trial, 1000.0), Mode::Expanded);
     assert_eq!(mode_at(&mut trial, 500.0), Mode::Icons);
     assert_eq!(mode_at(&mut trial, 1000.0), Mode::Expanded);
-    trial.sidebar = Mode::Hidden;
+    trial.app.sidebar = Mode::Hidden;
     assert_eq!(mode_at(&mut trial, 500.0), Mode::Hidden);
     assert_eq!(mode_at(&mut trial, 1000.0), Mode::Hidden);
 }
@@ -791,36 +1071,40 @@ fn a_narrow_window_folds_the_sidebar_once_and_a_wide_one_opens_it_again() {
 #[test]
 fn buttons_and_ctrl_b_lead_through_all_three_sidebars() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let fold = place(&texts, icon::SIDEBAR.glyph, true);
-    frame(&mut trial, &ctx, WIDE, click(fold));
-    assert_eq!(trial.sidebar, Mode::Icons);
-    let mut folded = Trial::new(NOW);
-    folded.sidebar = Mode::Icons;
+    click_at(&mut trial, &ctx, WIDE, fold);
+    assert_eq!(trial.app.sidebar, Mode::Icons);
+    let mut folded = Window::trial(NOW);
+    folded.app.sidebar = Mode::Icons;
     let texts = frame(&mut folded, &ctx, WIDE, Vec::new());
     let open = place(&texts, icon::SIDEBAR.glyph, true);
-    frame(&mut folded, &ctx, WIDE, click(open));
-    assert_eq!(folded.sidebar, Mode::Expanded, "not hidden, its next state");
+    click_at(&mut folded, &ctx, WIDE, open);
+    assert_eq!(
+        folded.app.sidebar,
+        Mode::Expanded,
+        "not hidden, its next state"
+    );
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let hide = place(&texts, icon::CARET_LEFT.glyph, true);
-    frame(&mut trial, &ctx, WIDE, click(hide));
-    assert_eq!(trial.sidebar, Mode::Hidden);
+    click_at(&mut trial, &ctx, WIDE, hide);
+    assert_eq!(trial.app.sidebar, Mode::Hidden);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     let show = place(&texts, icon::SIDEBAR.glyph, true);
-    frame(&mut trial, &ctx, WIDE, click(show));
-    assert_eq!(trial.sidebar, Mode::Expanded);
+    click_at(&mut trial, &ctx, WIDE, show);
+    assert_eq!(trial.app.sidebar, Mode::Expanded);
     for expected in [Mode::Icons, Mode::Hidden, Mode::Expanded] {
         let keys = key_with(egui::Key::B, egui::Modifiers::COMMAND);
         frame(&mut trial, &ctx, WIDE, keys);
-        assert_eq!(trial.sidebar, expected);
+        assert_eq!(trial.app.sidebar, expected);
     }
 }
 
 #[test]
 fn the_folded_sidebar_still_opens_pages_and_chats() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let size = egui::vec2(900.0, 650.0);
     let texts = frame(&mut trial, &ctx, size, Vec::new());
     assert!(!shows(&texts, "Chats", |_| true));
@@ -831,12 +1115,12 @@ fn the_folded_sidebar_still_opens_pages_and_chats() {
         })
         .collect();
     assert_eq!(crowns.len(), 2, "one badge for each chat");
-    frame(&mut trial, &ctx, size, click(crowns[1].1.center()));
-    assert_eq!(trial.selected.as_deref(), Some("session:codex:docs"));
+    click_at(&mut trial, &ctx, size, crowns[1].1.center());
+    assert_eq!(trial.app.view.selected(), Some("session:codex:docs"));
 
     let settings = place(&texts, icon::GEAR.glyph, true);
-    frame(&mut trial, &ctx, size, click(settings));
-    assert!(trial.page == Page::Settings);
+    click_at(&mut trial, &ctx, size, settings);
+    assert!(trial.app.page == Page::Settings);
     let texts = frame(&mut trial, &ctx, size, Vec::new());
     assert!(shows(&texts, "Settings isn't in the new look yet", |_| {
         true
@@ -850,7 +1134,7 @@ fn the_folded_sidebar_still_opens_pages_and_chats() {
 #[test]
 fn a_slash_starts_a_search_and_escape_ends_it_before_the_details() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     frame(&mut trial, &ctx, WIDE, Vec::new());
     let mut slash = key(egui::Key::Slash);
     slash.insert(1, egui::Event::Text("/".to_owned()));
@@ -861,58 +1145,61 @@ fn a_slash_starts_a_search_and_escape_ends_it_before_the_details() {
     assert_eq!(trial.query, "payment");
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(
-        shows(&texts, "2 of 3 cards", |_| true),
+        shows(&texts, "2 of 6 cards", |_| true),
         "the count of matches"
     );
 
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
     assert_eq!(trial.query, "");
-    assert_eq!(trial.selected.as_deref(), Some(demo::FIRST_SELECTED));
+    assert_eq!(trial.app.view.selected(), Some(demo::FIRST_SELECTED));
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
-    assert_eq!(trial.selected, None);
+    assert_eq!(trial.app.view.selected(), None);
 }
 
 #[test]
 fn enter_in_the_search_opens_the_first_card_that_fits() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     trial.focus_search = true;
     frame(&mut trial, &ctx, WIDE, Vec::new());
     let typed = vec![egui::Event::Text("payment code".to_owned())];
     frame(&mut trial, &ctx, WIDE, typed);
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Enter));
-    assert_eq!(trial.selected.as_deref(), Some("call:reader"));
+    assert_eq!(trial.app.view.selected(), Some("call:reader"));
 }
 
 #[test]
 fn zooming_ends_auto_fit_and_fitting_starts_it_again() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = None;
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
     frame(&mut trial, &ctx, WIDE, Vec::new());
-    assert_eq!(trial.view.zoom_percent(), 100);
+    let fitted = trial.app.canvas.zoom_percent();
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Minus));
-    assert!(!trial.view.is_following);
-    assert_eq!(trial.view.zoom_percent(), 83);
+    assert!(!trial.app.canvas.is_following());
+    let smaller = trial.app.canvas.zoom_percent();
+    let expected = f64::from(fitted) / ZOOM_STEP;
+    assert!((f64::from(smaller) - expected).abs() <= 1.0, "{smaller}%");
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
-    assert!(shows(&texts, "83%", |rect| rect.bottom() < bars::TOP_HEIGHT));
+    let percent = format!("{smaller}%");
+    assert!(shows(&texts, &percent, |rect| rect.bottom() < bars::TOP_HEIGHT));
     assert!(shows(&texts, "Auto-fit off", |_| true));
     frame(&mut trial, &ctx, egui::vec2(700.0, 500.0), Vec::new());
     assert_eq!(
-        trial.view.zoom_percent(),
-        83,
+        trial.app.canvas.zoom_percent(),
+        smaller,
         "a smaller window must not zoom"
     );
     frame(&mut trial, &ctx, WIDE, key(egui::Key::F));
-    assert!(trial.view.is_following);
-    assert_eq!(trial.view.zoom_percent(), 100);
+    assert!(trial.app.canvas.is_following());
+    assert_eq!(trial.app.canvas.zoom_percent(), fitted);
 }
 
 #[test]
 fn what_is_shown_changes_the_canvas_but_not_the_chats() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = None;
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Num2));
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(!shows(&texts, "Find the payment code", |_| true));
@@ -925,7 +1212,7 @@ fn what_is_shown_changes_the_canvas_but_not_the_chats() {
     assert!(shows(&texts, "Find the payment code", |_| true));
 
     let clear = place(&texts, icon::CLEAR.glyph, false);
-    frame(&mut trial, &ctx, WIDE, click(clear));
+    click_at(&mut trial, &ctx, WIDE, clear);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(!shows(&texts, "Find the payment code", |_| true));
     assert!(shows(&texts, "Build the checkout form", |_| true));
@@ -934,7 +1221,7 @@ fn what_is_shown_changes_the_canvas_but_not_the_chats() {
 #[test]
 fn the_shortcuts_open_with_their_key_and_close_before_the_details() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let is_open = |texts: &[(String, Rect)]| shows(texts, "Keyboard shortcuts", |_| true);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(!is_open(&texts));
@@ -944,21 +1231,21 @@ fn the_shortcuts_open_with_their_key_and_close_before_the_details() {
     assert!(is_open(&texts));
     frame(&mut trial, &ctx, WIDE, key(egui::Key::P));
     assert!(
-        trial.page == Page::Canvas,
+        trial.app.page == Page::Canvas,
         "a key reached the window behind"
     );
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
     frame(&mut trial, &ctx, WIDE, Vec::new());
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     assert!(!is_open(&texts));
-    assert_eq!(trial.selected.as_deref(), Some(demo::FIRST_SELECTED));
+    assert_eq!(trial.app.view.selected(), Some(demo::FIRST_SELECTED));
 }
 
 #[test]
 fn the_keyboard_stays_in_the_shortcuts_dialog_and_comes_back() {
     use egui::Key;
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let mut press = |keys: &[Key]| {
         for &one in keys {
             frame(&mut trial, &ctx, WIDE, key(one));
@@ -967,7 +1254,7 @@ fn the_keyboard_stays_in_the_shortcuts_dialog_and_comes_back() {
             frame(&mut trial, &ctx, WIDE, Vec::new());
         }
         let focused = ctx.memory(|memory| memory.focused());
-        (trial.shortcuts.is_open(), trial.page, focused)
+        (trial.shortcuts.is_open(), trial.app.page, focused)
     };
     // The button that folds the sidebar, Canvas, and then the page that Enter would open.
     let (_, _, behind) = press(&[Key::Tab, Key::Tab, Key::Tab]);
@@ -988,7 +1275,7 @@ fn the_keyboard_stays_in_the_shortcuts_dialog_and_comes_back() {
 #[test]
 fn a_typed_question_mark_opens_the_shortcuts_only_outside_the_search_field() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     frame(&mut trial, &ctx, WIDE, Vec::new());
     frame(
         &mut trial,
@@ -1021,18 +1308,18 @@ fn a_typed_question_mark_opens_the_shortcuts_only_outside_the_search_field() {
 #[test]
 fn shift_and_2_does_not_change_what_is_shown() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = None;
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     place(&texts, "Find the payment code", false);
-    let mode = trial.state.settings.show;
+    let mode = trial.app.shown_mode();
     frame(
         &mut trial,
         &ctx,
         WIDE,
         key_with(egui::Key::Num2, egui::Modifiers::SHIFT),
     );
-    assert_eq!(trial.state.settings.show, mode);
+    assert_eq!(trial.app.shown_mode(), mode);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
     place(&texts, "Find the payment code", false);
     place(&texts, "Build the checkout form", false);
@@ -1041,43 +1328,27 @@ fn shift_and_2_does_not_change_what_is_shown() {
 #[test]
 fn a_dropped_selected_card_clears_the_selection_and_keeps_the_chat() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
-    assert_eq!(trial.selected.as_deref(), Some("call:form"));
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
     place(&texts, "Add a checkout page with saved cards", false);
-    let dropped = trial.state.apply(
-        hub_protocol::StreamMessage::Drop(vec!["form".to_owned()]),
-        0.0,
-    );
-    assert!(dropped.changed);
+    trial.hear(vec![StreamMessage::Drop(vec!["form".to_owned()])], NOW);
     let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
-    assert_eq!(trial.selected, None);
+    assert_eq!(trial.app.view.selected(), None);
     place(&texts, "Add a checkout page with saved cards", false);
     place(&texts, "Find the payment code", false);
     assert!(!shows(&texts, "Build the checkout form", |_| true));
 }
 
 #[test]
-fn a_chat_that_is_gone_shows_the_first_chat() {
-    let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = None;
-    trial.open_chat = Some("gone".to_owned());
-    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
-    assert_eq!(trial.selected, None);
-    place(&texts, "Add a checkout page with saved cards", false);
-    assert!(!shows(&texts, "Nothing to show right now", |_| true));
-}
-
-#[test]
 fn moving_the_canvas_ends_auto_fit_without_a_change_of_zoom() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.selected = None;
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
     let Painted { texts, canvas, .. } = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
     let (canvas, _) = canvas.expect("the canvas is painted");
     assert!(shows(&texts, "Auto-fit on", |_| true));
-    let zoom = trial.view.zoom_percent();
+    let zoom = trial.app.canvas.zoom_percent();
     let start = canvas.left_top() + egui::vec2(8.0, 8.0);
     let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
         pos,
@@ -1093,8 +1364,15 @@ fn moving_the_canvas_ends_auto_fit_without_a_change_of_zoom() {
     );
     let end = start + egui::vec2(40.0, 24.0);
     frame(&mut trial, &ctx, WIDE, vec![egui::Event::PointerMoved(end)]);
-    assert!(!trial.view.is_following, "moving the canvas ends auto-fit");
-    assert_eq!(trial.view.zoom_percent(), zoom, "moving the canvas zooms");
+    assert!(
+        !trial.app.canvas.is_following(),
+        "moving the canvas ends auto-fit"
+    );
+    assert_eq!(
+        trial.app.canvas.zoom_percent(),
+        zoom,
+        "moving the canvas zooms"
+    );
     let texts = frame(&mut trial, &ctx, WIDE, vec![button(end, false)]);
     assert!(shows(&texts, "Auto-fit off", |_| true));
 }
@@ -1102,8 +1380,8 @@ fn moving_the_canvas_ends_auto_fit_without_a_change_of_zoom() {
 #[test]
 fn the_update_button_stays_below_the_manager_row_at_every_height() {
     let ctx = context(egui::Theme::Dark);
-    let mut trial = Trial::new(NOW);
-    trial.state.update = Some(hub_protocol::UpdateStatus {
+    let mut trial = Window::trial(NOW);
+    let update = hub_protocol::UpdateStatus {
         available: true,
         current_version: "0.9.0".to_owned(),
         latest_version: Some("0.10.0".to_owned()),
@@ -1113,9 +1391,10 @@ fn the_update_button_stays_below_the_manager_row_at_every_height() {
         checked_at: Some(NOW),
         message: String::new(),
         warning: None,
-    });
+    };
+    trial.hear(vec![StreamMessage::Update(Some(update))], NOW);
     for mode in [Mode::Expanded, Mode::Icons] {
-        trial.sidebar = mode;
+        trial.app.sidebar = mode;
         for height in (320..=760).step_by(4) {
             let size = egui::vec2(WIDE.x, height as f32);
             let texts = frame(&mut trial, &ctx, size, Vec::new());
@@ -1149,7 +1428,7 @@ fn the_update_button_stays_below_the_manager_row_at_every_height() {
 const FRAME: &str = include_str!("../../../../fixtures/frame.json");
 
 #[test]
-fn a_crew_strip_shows_the_same_helpers_as_the_page() {
+fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
     #[derive(serde::Deserialize)]
     struct Helper {
         id: String,
@@ -1167,9 +1446,17 @@ fn a_crew_strip_shows_the_same_helpers_as_the_page() {
     struct Frame {
         crews: Vec<Case>,
         filters: Vec<String>,
+        signs: Vec<Sign>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Sign {
+        id: String,
+        label: String,
+        icon: String,
+        key: String,
     }
     let frame: Frame = serde_json::from_str(FRAME).expect("the fixture is readable");
-    let trees = demo::made_up_state(NOW).canvas_trees(ShowMode::All, NOW);
+    let trees = made_up_state().canvas_trees(ShowMode::All, NOW);
     assert!(frame.crews.len() >= 200);
     for case in &frame.crews {
         let nodes: Vec<Node> = case
@@ -1194,4 +1481,483 @@ fn a_crew_strip_shows_the_same_helpers_as_the_page() {
     }
     let filters = bars::FILTERS.map(FilterPill::label);
     assert_eq!(filters.as_slice(), frame.filters);
+    let menu_ids = [
+        MenuId::Open,
+        MenuId::Collapse,
+        MenuId::Pin,
+        MenuId::Reset,
+        MenuId::Highlight,
+        MenuId::Copy,
+        MenuId::CopyText,
+        MenuId::Update,
+        MenuId::Close,
+        MenuId::Reopen,
+        MenuId::Arrange,
+        MenuId::Fit,
+        MenuId::Clear,
+        MenuId::ClearRole,
+        MenuId::ClearChats,
+        MenuId::CloseAll,
+    ];
+    assert_eq!(frame.signs.len(), menu_ids.len() + 1, "two for collapse");
+    for sign in &frame.signs {
+        let is_it = |id: &MenuId| serde_json::to_value(id).unwrap() == sign.id;
+        let id = menu_ids.into_iter().find(is_it);
+        let here = canvas::menu_signs(&MenuItem {
+            id: id.expect("the window has this entry"),
+            label: sign.label.clone(),
+            hint: None,
+            value: None,
+            colors: None,
+            color: None,
+        });
+        let same_name = |(name, _): &&(&str, theme::Icon)| *name == sign.icon;
+        let (_, icon) = icon::ALL.iter().find(same_name).expect("a known icon");
+        assert_eq!(
+            (here.icon.glyph, here.key),
+            (icon.glyph, sign.key.as_str()),
+            "{}",
+            sign.id
+        );
+    }
+}
+
+#[test]
+fn a_click_on_a_folded_away_helpers_crew_badge_selects_it_and_unfolds_its_chat() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    trial.app.view.toggle_collapse("session:claude:shop");
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    assert_eq!(
+        trial.app.view.hidden_counts().get("session:claude:shop"),
+        Some(&2)
+    );
+    assert!(!shows_on_canvas(&texts, "Build the checkout form", ROOMY));
+    // The strip still shows both helpers while the chat is folded.
+    let hammer = crew_badge(&texts, icon::HAMMER);
+    let _book = crew_badge(&texts, icon::BOOK);
+
+    click_at(&mut trial, &ctx, ROOMY, hammer);
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    assert!(
+        trial.app.view.hidden_counts().is_empty(),
+        "the chat did not unfold"
+    );
+    assert!(
+        shows_on_canvas(&texts, "Build the checkout form", ROOMY),
+        "the helper card is not back on the canvas"
+    );
+}
+
+#[test]
+fn a_click_on_the_selected_helpers_crew_badge_brings_its_card_into_view() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
+    let drawn = painted(&mut trial, &ctx, ROOMY, Vec::new(), None);
+    let canvas = drawn.canvas.expect("the canvas is painted").0;
+    let start = canvas.left_top() + egui::vec2(8.0, 8.0);
+    let mut texts = drawn.texts;
+    let mut left_view = false;
+    for _ in 0..16 {
+        drag_canvas(
+            &mut trial,
+            &ctx,
+            ROOMY,
+            start,
+            start + egui::vec2(0.0, 60.0),
+        );
+        texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+        if !shows_on_canvas(&texts, "Build the checkout form", ROOMY) {
+            left_view = true;
+            break;
+        }
+    }
+    assert!(left_view, "the helper card never left the view");
+    assert!(
+        !trial.app.canvas.is_following(),
+        "panning turns auto-fit off"
+    );
+    assert!(
+        shows_on_canvas(&texts, "Add a checkout page with saved cards", ROOMY),
+        "the chat with the crew strip is still in view"
+    );
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
+    let hammer = crew_badge(&texts, icon::HAMMER);
+
+    click_at(&mut trial, &ctx, ROOMY, hammer);
+    assert_eq!(trial.app.view.selected(), Some("call:form"));
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    assert!(
+        shows_on_canvas(&texts, "Build the checkout form", ROOMY),
+        "the selected card is not back in view"
+    );
+    assert!(!trial.app.canvas.is_following());
+}
+
+#[test]
+fn the_minimap_shows_only_when_the_setting_is_on_and_cards_are_out_of_view() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    let drawn = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
+    assert!(!drawn.minimap, "everything fits, so there is no minimap");
+    assert!(shows(
+        &drawn.texts,
+        "Add a checkout page with saved cards",
+        |rect| { rect.left() >= SIDEBAR_WIDTH && rect.top() > BARS_BOTTOM }
+    ));
+    let canvas = drawn.canvas.expect("the canvas is painted").0;
+    let from = canvas.left_top() + egui::vec2(8.0, 8.0);
+    drag_canvas(&mut trial, &ctx, WIDE, from, from + egui::vec2(120.0, 90.0));
+    assert!(!trial.app.canvas.is_following());
+    let drawn = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
+    assert!(
+        drawn.minimap,
+        "cards are outside the view and the setting is on"
+    );
+
+    let setting = |on: bool| {
+        StreamMessage::from_value(
+            &serde_json::json!({"type": "settings", "settings": {"minimap": on}}),
+            NOW,
+        )
+        .expect("a settings message")
+    };
+    trial.hear(vec![setting(false)], NOW);
+    let drawn = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
+    assert!(!drawn.minimap, "the setting is off");
+    assert!(!trial.app.canvas.is_following(), "the view stayed panned");
+    trial.hear(vec![setting(true)], NOW);
+    let drawn = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
+    assert!(drawn.minimap, "the setting is on again");
+}
+
+#[test]
+fn opening_and_closing_the_details_fits_the_cards_again_with_auto_fit_on() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    let size = egui::vec2(1000.0, 800.0);
+    trial.app.view.clear_selection();
+    frame(&mut trial, &ctx, size, Vec::new());
+    let without_details = trial.app.canvas.zoom_percent();
+    assert!(trial.app.canvas.is_following());
+    let texts = frame(&mut trial, &ctx, size, Vec::new());
+    click_at(
+        &mut trial,
+        &ctx,
+        size,
+        place(&texts, "Find the payment code", false),
+    );
+    assert_eq!(trial.app.view.selected(), Some("call:reader"));
+    // A second click may follow, so the card stays under the pointer for as long as that counts as a double-click.
+    frame_at(&mut trial, &ctx, size, Vec::new(), NOW + 100.0);
+    assert_eq!(trial.app.canvas.zoom_percent(), without_details);
+    frame_at(&mut trial, &ctx, size, Vec::new(), NOW + 500.0);
+    assert!(trial.app.canvas.is_following());
+    let with_details = trial.app.canvas.zoom_percent();
+    assert!(
+        with_details < without_details,
+        "the details take room beside the canvas: {with_details} vs {without_details}"
+    );
+
+    frame_at(&mut trial, &ctx, size, key(egui::Key::Escape), NOW + 500.0);
+    assert_eq!(trial.app.view.selected(), None);
+    frame_at(&mut trial, &ctx, size, Vec::new(), NOW + 510.0);
+    assert!(trial.app.canvas.is_following());
+    assert_eq!(
+        trial.app.canvas.zoom_percent(),
+        without_details,
+        "closing the details fits the wider canvas again"
+    );
+}
+
+#[test]
+fn there_is_no_minimap_with_auto_fit_on_even_when_the_cards_cannot_fit() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    for _ in 0..6 {
+        frame(&mut trial, &ctx, WIDE, key(egui::Key::N));
+    }
+    let size = egui::vec2(480.0, 200.0);
+    frame(&mut trial, &ctx, size, Vec::new());
+    let drawn = painted(&mut trial, &ctx, size, Vec::new(), None);
+    assert!(trial.app.canvas.is_following());
+    assert!(!drawn.minimap);
+
+    trial.app.canvas.set_following(false);
+    let drawn = painted(&mut trial, &ctx, size, Vec::new(), None);
+    assert!(drawn.minimap, "the same cards have one without auto-fit");
+}
+
+#[test]
+fn a_question_mark_closes_the_open_shortcuts_dialog_without_opening_it_again() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    frame(&mut trial, &ctx, WIDE, Vec::new());
+    frame(&mut trial, &ctx, WIDE, key(egui::Key::Questionmark));
+    frame(&mut trial, &ctx, WIDE, Vec::new());
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(shows(&texts, "Keyboard shortcuts", |_| true));
+    assert!(trial.shortcuts.is_open());
+
+    frame(&mut trial, &ctx, WIDE, key(egui::Key::Questionmark));
+    assert!(!trial.shortcuts.is_open(), "? closed the dialog");
+    frame(&mut trial, &ctx, WIDE, Vec::new());
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(
+        !shows(&texts, "Keyboard shortcuts", |_| true),
+        "the same press opened the dialog again"
+    );
+    assert!(!trial.shortcuts.is_open());
+}
+
+const LOOK_PAGE: &str = include_str!("../../../../../src/harness-hub/page/new-look/index.html");
+
+#[test]
+fn the_empty_canvas_offers_the_pages_presets_and_saves_the_one_clicked() {
+    let page: Vec<(&str, &str)> = LOOK_PAGE
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix(
+                "<button type=\"button\" class=\"button is-plain\" data-empty-preset=\"",
+            )?;
+            let (preset, rest) = rest.split_once("\">")?;
+            let (label, _) = rest.split_once("</button>")?;
+            Some((preset, label))
+        })
+        .collect();
+    assert_eq!(
+        page.as_slice(),
+        &canvas::EMPTY_PRESETS[..],
+        "the page and the window offer different presets"
+    );
+
+    let ctx = context(egui::Theme::Dark);
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut trial = Window::new(ShellApp::new(handle, None, None, false));
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(shows(&texts, canvas::NO_CHATS_TEXT.0, |_| true));
+    for (_, label) in canvas::EMPTY_PRESETS {
+        assert!(shows(&texts, label, |_| true), "{label} is missing");
+    }
+    click_at(
+        &mut trial,
+        &ctx,
+        WIDE,
+        place(&texts, canvas::EMPTY_PRESETS[1].1, false),
+    );
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let crate::client::ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    assert_eq!(
+        patches,
+        vec![serde_json::json!({ "preset": canvas::EMPTY_PRESETS[1].0 })]
+    );
+}
+
+#[test]
+fn closing_all_cards_hides_the_empty_presets() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.apply_canvas_choice(CanvasChoice::CloseAll, NOW);
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(shows(
+        &texts,
+        crate::state::cards::CLOSED_CARDS_TEXT.0,
+        |_| true
+    ));
+    for (_, label) in canvas::EMPTY_PRESETS {
+        assert!(
+            !shows(&texts, label, |_| true),
+            "{label} is shown although cards are only closed"
+        );
+    }
+}
+
+#[test]
+fn zoom_steps_and_step_marks_are_the_same_as_on_the_page() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Frame {
+        zoom_steps: Vec<ZoomCase>,
+        step_marks: Vec<StepCase>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ZoomCase {
+        scale: f32,
+        step: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct StepCase {
+        steps: usize,
+        running: bool,
+        marks: Vec<bool>,
+    }
+    let fixture: Frame = serde_json::from_str(FRAME).expect("the fixture is readable");
+    assert!(fixture.zoom_steps.len() >= 6);
+    for case in &fixture.zoom_steps {
+        let here = match card::Detail::at(case.scale) {
+            card::Detail::Near => "near",
+            card::Detail::Middle => "middle",
+            card::Detail::Far => "far",
+        };
+        assert_eq!(here, case.step, "at zoom {}", case.scale);
+    }
+    assert!(fixture.step_marks.len() >= 8);
+    let ctx = context(egui::Theme::Dark);
+    let look = Look::of(egui::Theme::Dark);
+    for case in &fixture.step_marks {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 120.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            badge::step_marks(
+                ui.painter(),
+                pos2(40.0, 60.0),
+                look,
+                case.steps,
+                case.running,
+                1.0,
+            );
+        });
+        let marks: Vec<bool> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Path(path) => Some(path.fill == look.working),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        assert_eq!(
+            marks, case.marks,
+            "steps {}, running {}",
+            case.steps, case.running
+        );
+    }
+}
+
+#[test]
+fn the_fold_button_is_not_offered_when_zoomed_far_out() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.app.view.clear_selection();
+    trial.app.view.toggle_collapse("session:claude:shop");
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    assert!(trial.app.canvas.zoom_percent() >= 70);
+    assert!(
+        shows(&texts, "+2", |_| true),
+        "the fold button shows the hidden helpers"
+    );
+
+    while trial.app.canvas.zoom_percent() >= 65 {
+        frame(&mut trial, &ctx, ROOMY, key(egui::Key::Minus));
+    }
+    let zoom = trial.app.canvas.zoom_percent();
+    assert!((40..70).contains(&zoom), "middle zoom is {zoom}%");
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    assert!(
+        shows(&texts, "+2", |_| true),
+        "the fold button is offered at middle zoom"
+    );
+
+    while trial.app.canvas.zoom_percent() >= 40 {
+        frame(&mut trial, &ctx, ROOMY, key(egui::Key::Minus));
+    }
+    assert!(trial.app.canvas.zoom_percent() < 40);
+    let texts = frame(&mut trial, &ctx, ROOMY, Vec::new());
+    assert!(
+        !shows(&texts, "+2", |_| true),
+        "the fold button is offered while zoomed far out"
+    );
+    assert!(
+        shows(&texts, icon::CROWN.glyph, |rect| {
+            rect.left() >= SIDEBAR_WIDTH && rect.top() > BARS_BOTTOM
+        }),
+        "the cards are still drawn at this zoom"
+    );
+    assert!(
+        !shows(&texts, "Add a checkout page with saved cards", |rect| {
+            rect.left() >= SIDEBAR_WIDTH && rect.top() > BARS_BOTTOM
+        }),
+        "far zoom draws only the badges"
+    );
+}
+
+/// Runs the window's tick for one frame and returns the window titles it asked for.
+fn tick_titles(window: &mut Window, ctx: &egui::Context, now_ms: f64) -> Vec<String> {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        window.tick(ui.ctx(), now_ms);
+    });
+    let titles = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| {
+            viewport
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::ViewportCommand::Title(title) => Some(title.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    titles
+}
+
+#[test]
+fn the_window_title_follows_a_hub_message_in_the_same_frame_outside_the_trial() {
+    let ctx = context(egui::Theme::Dark);
+    let (mut handle, _commands) = crate::client::test_handle();
+    let (events, incoming) = std::sync::mpsc::channel();
+    handle.events = incoming;
+    let mut window = Window::new(ShellApp::new(handle, None, None, false));
+    let message = |value: serde_json::Value| {
+        StreamMessage::from_value(&value, NOW).expect("a valid stream message")
+    };
+    let send = |event: crate::client::ClientEvent| events.send(event).expect("the channel is open");
+    send(crate::client::ClientEvent::Message(Box::new(message(
+        serde_json::json!({"type": "hello", "version": "0.6.0", "platform": "win32", "canPin": true, "settings": {}}),
+    ))));
+    send(crate::client::ClientEvent::Message(Box::new(
+        StreamMessage::Synced,
+    )));
+    send(crate::client::ClientEvent::Message(Box::new(message(
+        serde_json::json!({
+            "type": "change",
+            "change": {
+                "id": "c1",
+                "info": {
+                    "caller": "claude", "agent": "deepseek", "title": "Job",
+                    "folder": "/a/b", "started": 6000, "session": "claude:s1", "role": "implementor"
+                }
+            }
+        }),
+    ))));
+    assert_eq!(
+        tick_titles(&mut window, &ctx, NOW),
+        vec!["1 · Harness Hub".to_owned()]
+    );
+    assert!(tick_titles(&mut window, &ctx, NOW + 1.0).is_empty());
+
+    let mut trial = Window::trial(NOW);
+    assert!(trial.app.state.visible().running_helpers() > 0);
+    assert!(
+        tick_titles(&mut trial, &ctx, NOW).is_empty(),
+        "the trial does not change the window title"
+    );
 }

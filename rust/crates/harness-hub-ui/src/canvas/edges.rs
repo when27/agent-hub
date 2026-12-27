@@ -3,12 +3,40 @@
 use crate::canvas::paint::world_to_screen;
 use crate::layout::{Edge, PathSegment, Transform, arrow_points, rounded_segments};
 use crate::theme::Palette;
-use eframe::egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 const CORNER_R: f64 = 8.0;
 const BEZIER_STEPS: usize = 8;
-/// One step of the CSS `steps(11)` dash flow over 2.2 s; shared with the repaint scheduler.
+/// One step of the CSS dash flow, in which the dashes move by 2 px; shared with the repaint scheduler.
 pub const DASH_STEP_MS: f64 = 200.0;
+
+/// How the lines look, in points at 100%.
+pub struct EdgeStyle {
+    pub color: Color32,
+    /// The dashes to a helper at work.
+    pub active: Color32,
+    pub width: f64,
+    pub active_width: f64,
+    /// Whole numbers, so that the flow of the dashes has no jump where it starts again.
+    pub dash: f64,
+    pub gap: f64,
+    pub has_arrows: bool,
+}
+
+impl EdgeStyle {
+    /// Today's look, like `.edge-path` in `page/app.css`.
+    pub fn today(palette: &Palette) -> Self {
+        Self {
+            color: palette.edge,
+            active: palette.edge_active,
+            width: 1.5,
+            active_width: 1.75,
+            dash: 6.0,
+            gap: 5.0,
+            has_arrows: true,
+        }
+    }
+}
 
 fn push_point(points: &mut Vec<Pos2>, p: Pos2) {
     if !(p.x.is_finite() && p.y.is_finite()) {
@@ -131,7 +159,7 @@ pub fn draw_edges(
     view_min: Pos2,
     transform: Transform,
     edges: &[Edge],
-    palette: &Palette,
+    style: &EdgeStyle,
     now_ms: f64,
 ) -> bool {
     let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
@@ -145,7 +173,11 @@ pub fn draw_edges(
             if edge.running != running_pass {
                 continue;
             }
-            let width = if edge.running { 1.75 } else { 1.5 } * scale;
+            let (width, color) = if edge.running {
+                (style.active_width * scale, style.active)
+            } else {
+                (style.width * scale, style.color)
+            };
             if !edge_visible(edge, view_min, transform, view_rect, width as f32) {
                 continue;
             }
@@ -153,41 +185,30 @@ pub fn draw_edges(
             if polyline.len() < 2 {
                 continue;
             }
-            let arrow_stroke = Stroke::new(
-                1.5 * scale as f32,
-                if edge.running {
-                    palette.edge_active
-                } else {
-                    palette.edge
-                },
-            );
+            let stroke = Stroke::new(width as f32, color);
             if edge.running {
                 drew_running = true;
-                let dash = (6.0 * scale).max(0.05) as f32;
-                let gap = (5.0 * scale).max(0.05) as f32;
-                // Matches the CSS 2.2 s `steps(11)` flow: a 2 px world jump every DASH_STEP_MS.
+                let dash = (style.dash * scale).max(0.05) as f32;
+                let gap = (style.gap * scale).max(0.05) as f32;
+                // Matches the CSS `steps()` flow: a 2 px world jump every DASH_STEP_MS.
+                let period = style.dash + style.gap;
                 let phase_ms = if now_ms.is_finite() {
                     now_ms.max(0.0)
                 } else {
                     0.0
                 };
-                let step = (phase_ms / DASH_STEP_MS).floor().rem_euclid(11.0);
-                let offset = (2.0 * step % 11.0 * scale) as f32;
-                let shapes = Shape::dashed_line_with_offset(
-                    &polyline,
-                    Stroke::new(1.75 * scale as f32, palette.edge_active),
-                    &[dash],
-                    &[gap],
-                    offset,
-                );
+                let step = (phase_ms / DASH_STEP_MS).floor().rem_euclid(period);
+                let offset = (2.0 * step % period * scale) as f32;
+                let shapes =
+                    Shape::dashed_line_with_offset(&polyline, stroke, &[dash], &[gap], offset);
                 painter.extend(shapes);
             } else {
-                painter.add(Shape::line(
-                    polyline,
-                    Stroke::new(1.5 * scale as f32, palette.edge),
-                ));
+                painter.add(Shape::line(polyline, stroke));
             }
-            draw_arrow(painter, edge, view_min, transform, arrow_stroke);
+            if style.has_arrows {
+                let stroke = Stroke::new((style.width * scale) as f32, color);
+                draw_arrow(painter, edge, view_min, transform, stroke);
+            }
         }
     }
     drew_running

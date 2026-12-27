@@ -580,7 +580,21 @@ function frameFixture() {
     return { crew, most, selected, shown: frame.crewShown(crew, most, selected).map((node) => Number(node.id)) };
   });
   const everyRole = model.ROLES.map((role) => ({ role, status: "failed", subtitle: "panel" }));
-  return { crews, filters: frame.filterChoices(everyRole, "all").map((choice) => choice.label) };
+  const signs = Object.keys(frame.MENU_SIGNS)
+    .flatMap((id) => (id === "collapse" ? ["Show helpers", "Hide helpers"] : ["Do it"]).map((label) => ({ id, label })))
+    .map((item) => ({ ...item, ...frame.menuSigns(item) }));
+  const zoomSteps = [0, 0.3999, 0.4, 0.4001, 0.6999, 0.7, 0.7001, 1]
+    .map((scale) => ({ scale, step: frame.zoomStep(scale) }));
+  const stepMarks = [0, 1, 5, 40].flatMap((steps) => [false, true].map((running) => ({
+    steps, running, marks: frame.stepMarks(steps, running),
+  })));
+  return {
+    crews,
+    filters: frame.filterChoices(everyRole, "all").map((choice) => choice.label),
+    signs,
+    zoomSteps,
+    stepMarks,
+  };
 }
 
 export const FIXTURES = {

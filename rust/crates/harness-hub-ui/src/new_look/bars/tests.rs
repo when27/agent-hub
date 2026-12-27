@@ -1,5 +1,5 @@
 use super::super::icon;
-use super::super::tests::{click, context, key};
+use super::super::tests::{click, context, key, made_up_state};
 use super::super::theme::Look;
 use super::filter::choices;
 use super::*;
@@ -104,7 +104,7 @@ fn run_ui<R>(
 }
 
 fn demo_trees() -> Vec<Tree> {
-    super::super::demo::made_up_state(NOW).canvas_trees(ShowMode::All, NOW)
+    made_up_state().canvas_trees(ShowMode::All, NOW)
 }
 
 #[derive(Clone, Copy)]

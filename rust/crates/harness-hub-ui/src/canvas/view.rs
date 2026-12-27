@@ -335,6 +335,10 @@ pub enum Gesture {
     Collapse {
         node_id: String,
     },
+    /// On the badge of a helper in the crew strip of a chat's card.
+    Crew {
+        node_id: String,
+    },
     Minimap {
         /// Last pointer position already applied to the view, so a still pointer does not pan.
         last: Point,

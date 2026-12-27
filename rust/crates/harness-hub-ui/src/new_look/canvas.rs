@@ -1,187 +1,127 @@
-//! The trial's canvas: the architect of one chat above its helpers, which can be moved and zoomed.
-//!
-//! It shows where the bars leave room for cards. The lines between the cards, dragging and folding come with the real
-//! canvas in step 4 of the plan.
+//! What the canvas of the new look draws around its cards. [`crate::canvas`] does the rest.
 
-use super::theme::Look;
-use super::{Team, card};
-use crate::canvas::filter::FilterResult;
-use eframe::egui::{self, Painter, Pos2, Rect, Ui, Vec2, pos2, vec2};
+use super::controls::Button;
+use super::icon;
+use super::theme::{Icon, Look, MENU, PAGE_TITLE, SMALL, TEXT, layout};
+use crate::canvas::edges::EdgeStyle;
+use crate::canvas::menu_popup::{MenuSigns, MenuStyle};
+use crate::canvas::minimap::MinimapStyle;
+use crate::state::cards::{MenuId, MenuItem};
+use crate::theme::Palette;
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shadow, Ui, pos2, vec2};
 
-/// Around the cards when they are fitted to the window.
+/// The presets that an empty canvas offers, as in the page.
+pub const EMPTY_PRESETS: [(&str, &str); 3] = [
+    ("low", "Low (up to 2 workers)"),
+    ("medium", "Medium (up to 6 workers)"),
+    ("high", "High (blind review)"),
+];
+const PRESET_GAP: f32 = 8.0;
+
+/// Around the text of an empty canvas.
 const MARGIN: f32 = 20.0;
-/// Between two cards, and between the architect and its helpers.
-const CARD_GAP: f32 = 16.0;
-const ROW_GAP: f32 = 48.0;
-const MIN_ZOOM: f32 = 0.25;
-const MAX_ZOOM: f32 = 2.0;
-/// Fitting may go lower than a person can zoom out, so that many helpers still fit.
-const MIN_FIT: f32 = 0.04;
-const ZOOM_STEP: f32 = 1.2;
-/// Cards that the search or filter leaves out stay where they are, but pale.
-const LEFT_OUT: f32 = 0.25;
 
-/// Which part of the canvas the window shows.
-pub struct View {
-    /// The point of the canvas in the middle of the window.
-    center: Pos2,
-    zoom: f32,
-    /// Whether the cards are fitted to the window on every change. Moving or zooming by hand ends that.
-    pub is_following: bool,
-}
+/// The title and the sentence of an empty canvas.
+pub const NO_CHATS_TEXT: (&str, &str) = (
+    "Waiting for a chat",
+    "Send a prompt in Claude Code, Codex, Antigravity or DeepSeek Harness, and its team shows up here.",
+);
+pub const NOTHING_SHOWN_TEXT: (&str, &str) = (
+    "Nothing to show right now",
+    "Choose All at the top to see everything.",
+);
 
-impl View {
-    pub fn new() -> Self {
-        Self {
-            center: Pos2::ZERO,
-            zoom: 1.0,
-            is_following: true,
-        }
-    }
-
-    pub fn zoom_percent(&self) -> i32 {
-        (self.zoom * 100.0).round() as i32
-    }
-
-    pub fn zoom_in(&mut self) {
-        self.zoom_to(self.zoom * ZOOM_STEP);
-    }
-
-    pub fn zoom_out(&mut self) {
-        self.zoom_to(self.zoom / ZOOM_STEP);
-    }
-
-    pub fn zoom_to(&mut self, zoom: f32) {
-        // Zooming out from a fit below the limit must not zoom in.
-        self.zoom = zoom.clamp(MIN_ZOOM.min(self.zoom), MAX_ZOOM);
-        self.is_following = false;
-    }
-
-    fn fit(&mut self, content: Rect, room: Vec2) {
-        self.center = content.center();
-        self.zoom = fit_zoom(content.size(), room);
+pub fn line_style(look: &Look) -> EdgeStyle {
+    EdgeStyle {
+        color: look.strong,
+        active: look.working,
+        width: 2.5,
+        active_width: 2.5,
+        dash: 9.0,
+        gap: 6.0,
+        has_arrows: false,
     }
 }
 
-fn fit_zoom(content: Vec2, room: Vec2) -> f32 {
-    let room = room - Vec2::splat(2.0 * MARGIN);
-    (room.x / content.x)
-        .min(room.y / content.y)
-        .clamp(MIN_FIT, 1.0)
+pub fn minimap_style(look: &Look) -> MinimapStyle {
+    MinimapStyle {
+        ground: look.card,
+        border: look.line,
+        radius: 8,
+        card: (look.strong, Color32::TRANSPARENT),
+        running: (look.working, Color32::TRANSPARENT),
+        view: look.fg2,
+    }
 }
 
-/// Shows the cards of `team` that `shown` names. Returns the id of the one that was clicked.
-pub fn show(
+/// `palette` is [`Look::palette`].
+pub fn menu_style<'a>(look: &Look, palette: &'a Palette) -> MenuStyle<'a> {
+    MenuStyle {
+        palette,
+        border: palette.border,
+        text: palette.fg_muted,
+        radius: 8,
+        padding: vec2(8.0, 4.0),
+        row_height: 32.0,
+        label: MENU.face.at(MENU.size),
+        hint: SMALL.face.at(SMALL.size),
+        shadow: Shadow {
+            offset: [0, 3],
+            blur: 0,
+            spread: 0,
+            color: look.shadow,
+        },
+        separator: Some(palette.border),
+        swatch_ring: Some(look.accent_line),
+        signs: Some(menu_signs),
+    }
+}
+
+pub fn menu_signs(item: &MenuItem) -> MenuSigns {
+    let (icon, key): (Icon, &str) = match item.id {
+        MenuId::Open => (icon::EYE, "Enter"),
+        MenuId::Collapse if item.label.starts_with("Show") => (icon::PLUS, ""),
+        MenuId::Collapse => (icon::MINUS, ""),
+        MenuId::Pin => (icon::PIN, ""),
+        MenuId::Reset => (icon::RESET, ""),
+        MenuId::Highlight => (icon::HIGHLIGHT, ""),
+        MenuId::Copy | MenuId::CopyText => (icon::COPY, ""),
+        MenuId::Update => (icon::UPDATE, ""),
+        MenuId::Close | MenuId::CloseAll => (icon::CLOSE, ""),
+        MenuId::Reopen => (icon::REFRESH, ""),
+        MenuId::Arrange => (icon::ARRANGE, "A"),
+        MenuId::Fit => (icon::FIT, "F"),
+        MenuId::Clear | MenuId::ClearRole | MenuId::ClearChats => (icon::CLEAR, ""),
+    };
+    MenuSigns { icon, key }
+}
+
+/// What the canvas says instead of cards, and below it the `presets` to choose from. Returns the one that was clicked.
+pub fn show_note(
     ui: &mut Ui,
     look: &Look,
-    team: &Team<'_>,
-    shown: &FilterResult,
-    selected: Option<&str>,
-    view: &mut View,
-    now_ms: f64,
-) -> Option<String> {
-    let room = ui.available_size();
-    let mut cards = vec![card::Card {
-        node: team.lead,
-        crew: &team.crew[..],
-        selected,
-    }];
-    cards.extend(team.crew.iter().map(|&node| card::Card {
-        node,
-        crew: &[],
-        selected,
-    }));
-    let sizes: Vec<Vec2> = cards
-        .iter()
-        .map(|one| card::size(ui.painter(), one))
-        .collect();
-    let places = arrange(&sizes, room);
-    let content = places
-        .iter()
-        .copied()
-        .reduce(Rect::union)
-        .expect("the architect is always there");
-    if view.is_following {
-        view.fit(content, room);
-    }
-    let mut part = Rect::from_center_size(view.center, room / view.zoom);
-    let scene = egui::Scene::new().zoom_range(MIN_ZOOM.min(view.zoom)..=MAX_ZOOM);
-    let output = scene.show(ui, &mut part, |ui| {
-        let mut clicked = None;
-        for (card, place) in cards.iter().zip(&places) {
-            let is_left_out = !shown.matches.contains(&card.node.id);
-            let one = ui.scope(|ui| {
-                if is_left_out {
-                    ui.set_opacity(LEFT_OUT);
-                }
-                card::show(ui, look, place.min, card, now_ms)
-            });
-            clicked = clicked.or(one.inner);
-        }
-        clicked
-    });
-    if output.response.changed() && part.is_positive() {
-        view.center = part.center();
-        view.zoom = room.x / part.width();
-        view.is_following = false;
-    }
-    output.inner
-}
-
-/// The architect on top, its helpers in as many rows as show them largest in `room`.
-fn arrange(sizes: &[Vec2], room: Vec2) -> Vec<Rect> {
-    let mut best = None;
-    let mut best_zoom = 0.0;
-    for columns in column_counts(sizes.len() - 1) {
-        let places = rows(sizes, columns);
-        let size = places
-            .iter()
-            .copied()
-            .reduce(Rect::union)
-            .map_or(Vec2::ZERO, |all| all.size());
-        let zoom = fit_zoom(size, room);
-        if zoom > best_zoom {
-            (best, best_zoom) = (Some(places), zoom);
-        }
-    }
-    best.unwrap_or_else(|| rows(sizes, 1))
-}
-
-/// The smallest number of columns for each possible number of rows, largest first. More columns with as many rows are
-/// wider and hardly lower, and trying them all would take a noticeable time with thousands of helpers.
-fn column_counts(helpers: usize) -> Vec<usize> {
-    let mut counts: Vec<usize> = (1..=helpers).map(|rows| helpers.div_ceil(rows)).collect();
-    counts.dedup();
-    counts
-}
-
-fn rows(sizes: &[Vec2], columns: usize) -> Vec<Rect> {
-    let lead = sizes[0];
-    let mut places = vec![Rect::from_min_size(
-        pos2(-(lead.x / 2.0).round(), 0.0),
-        lead,
-    )];
-    let mut top = lead.y + ROW_GAP;
-    for row in sizes[1..].chunks(columns) {
-        let width = row.iter().map(|size| size.x + CARD_GAP).sum::<f32>() - CARD_GAP;
-        let mut left = -(width / 2.0).round();
-        for &size in row {
-            places.push(Rect::from_min_size(pos2(left, top), size));
-            left += size.x + CARD_GAP;
-        }
-        top += row.iter().map(|size| size.y).fold(0.0, f32::max) + CARD_GAP;
-    }
-    places
-}
-
-/// What the canvas says instead of cards.
-pub fn show_note(ui: &mut Ui, look: &Look, title: &str, body: &str) {
-    use super::theme::{PAGE_TITLE, TEXT, layout};
+    title: &str,
+    body: &str,
+    presets: &[(&'static str, &'static str)],
+) -> Option<&'static str> {
     let area = ui.max_rect();
-    let width = (area.width() - 2.0 * MARGIN).min(420.0);
+    let room = (area.width() - 2.0 * MARGIN).max(0.0);
+    let width = room.min(360.0);
     let title = layout(ui.painter(), title, PAGE_TITLE, look.fg, width, 2);
     let body = layout(ui.painter(), body, TEXT, look.fg2, width, 4);
-    let height = title.size().y + 6.0 + body.size().y;
+    let mut rows: Vec<(f32, Vec<_>)> = Vec::new();
+    for (preset, label) in presets {
+        let size = Button::plain(label).size(ui);
+        match rows.last_mut() {
+            Some((used, row)) if *used + PRESET_GAP + size.x <= room => {
+                *used += PRESET_GAP + size.x;
+                row.push((*preset, *label, size));
+            }
+            _ => rows.push((size.x, vec![(*preset, *label, size)])),
+        }
+    }
+    let presets_height: f32 = rows.iter().map(|(_, row)| row[0].2.y + PRESET_GAP).sum();
+    let height = title.size().y + 6.0 + body.size().y + presets_height;
     let mut top = area.center().y - height / 2.0;
     for text in [title, body] {
         let size = text.size();
@@ -193,6 +133,20 @@ pub fn show_note(ui: &mut Ui, look: &Look, title: &str, body: &str) {
         super::paint_text(ui.painter(), at, text);
         top += size.y + 6.0;
     }
+    top += 10.0;
+    let mut chosen = None;
+    for (used, row) in rows {
+        let mut left = area.center().x - used / 2.0;
+        for (preset, label, size) in &row {
+            let button = Button::plain(label).show_at(ui, look, pos2(left, top).round());
+            if button.clicked() {
+                chosen = Some(*preset);
+            }
+            left += size.x + PRESET_GAP;
+        }
+        top += row[0].2.y + PRESET_GAP;
+    }
+    chosen
 }
 
 /// One soft light from above the middle: `lit` there, `canvas` at the edges.
@@ -209,43 +163,4 @@ pub fn paint_light(painter: &Painter, area: Rect, look: &Look) {
         mesh.add_triangle(0, edge + 1, (edge + 1) % EDGES + 1);
     }
     painter.add(egui::Shape::mesh(mesh));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn zoom_of(places: &[Rect], room: Vec2) -> f32 {
-        let all = places.iter().copied().reduce(Rect::union).unwrap();
-        fit_zoom(all.size(), room)
-    }
-
-    #[test]
-    fn the_cards_are_about_as_large_as_any_number_of_columns_allows() {
-        for helpers in 0..=40 {
-            let mut sizes = vec![vec2(300.0, 220.0)];
-            sizes.extend((0..helpers).map(|index| vec2(264.0, 134.0 + (index % 3) as f32 * 16.0)));
-            for room in [vec2(260.0, 200.0), vec2(700.0, 500.0), vec2(1900.0, 900.0)] {
-                let best = (1..=helpers.max(1))
-                    .map(|columns| zoom_of(&rows(&sizes, columns), room))
-                    .fold(0.0, f32::max);
-                let zoom = zoom_of(&arrange(&sizes, room), room);
-                assert!(
-                    zoom >= best * 0.95,
-                    "{zoom} not {best}: {helpers} in {room}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn thousands_of_helpers_need_only_a_few_tries() {
-        assert!(column_counts(0).is_empty());
-        assert_eq!(column_counts(5), [5, 3, 2, 1]);
-        assert!(column_counts(10_000).len() <= 200);
-        assert_eq!(
-            arrange(&vec![vec2(264.0, 134.0); 10_001], vec2(900.0, 600.0)).len(),
-            10_001
-        );
-    }
 }

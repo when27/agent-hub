@@ -263,6 +263,15 @@ pub fn node_opacity(flags: NodePaintFlags) -> f32 {
     }
 }
 
+/// What the collapse button of a node does, for its tooltip and for screen readers.
+pub fn collapse_title(collapsed: bool, hidden: usize, child_count: usize) -> String {
+    if collapsed {
+        format!("Expand {hidden} hidden {}", helper_word(hidden))
+    } else {
+        format!("Collapse {child_count} {}", helper_word(child_count))
+    }
+}
+
 /// Measure and place the collapse button of a node in screen space.
 pub fn build_collapse_button(
     painter: &Painter,
@@ -284,11 +293,7 @@ pub fn build_collapse_button(
     } else {
         "▾".to_string()
     };
-    let title = if collapsed {
-        format!("Expand {} hidden {}", hidden, helper_word(hidden))
-    } else {
-        format!("Collapse {} {}", child_count, helper_word(child_count))
-    };
+    let title = collapse_title(collapsed, hidden, child_count);
     let font = FontId::monospace(10.0 * scale);
     let galley = painter.layout_no_wrap(label.clone(), font, palette.fg_muted);
     let width = galley.size().x + 14.0 * scale;

@@ -33,8 +33,10 @@ pub enum Mode {
     VersionOnly,
     Manager(PathBuf),
     Launcher(PathBuf),
-    /// The trial of the new look, next to today's window until it replaces it.
+    /// The trial of the new look with made-up data.
     NewLook,
+    /// The window in the new look, next to today's until it replaces it.
+    NewHarnessHub,
     HarnessHub,
 }
 
@@ -53,6 +55,9 @@ pub fn choose_mode(args: &[OsString], exe: &Path) -> Mode {
     }
     if args.len() == 1 && args[0].as_os_str() == "--window" {
         return Mode::HarnessHub;
+    }
+    if args == ["--window", "--new-look"] {
+        return Mode::NewHarnessHub;
     }
     if args.len() == 1 && args[0].as_os_str() == "--new-look" {
         return Mode::NewLook;

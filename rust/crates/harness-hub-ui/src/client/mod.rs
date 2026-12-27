@@ -279,7 +279,10 @@ fn start_with_config(
 }
 
 #[cfg(test)]
-pub(crate) fn test_handle() -> (ClientHandle, UnboundedReceiver<ClientCommand>) {
+pub(crate) use offline_handle as test_handle;
+
+/// A handle without a hub: nothing arrives, and the commands can be read from the second value.
+pub(crate) fn offline_handle() -> (ClientHandle, UnboundedReceiver<ClientCommand>) {
     let (_events_tx, events) = std::sync::mpsc::channel();
     let (commands, commands_rx) = tokio::sync::mpsc::unbounded_channel();
     let (_finished_tx, finished) = std::sync::mpsc::channel();

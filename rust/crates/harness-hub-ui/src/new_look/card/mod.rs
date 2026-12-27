@@ -1,46 +1,61 @@
 //! One card of the canvas: who works on what, how it goes, and which program runs it.
+//!
+//! All measures are in the card's own units, which are points at 100%. The page draws the same card with
+//! `page/new-look/team-canvas.js` and `canvas.css`.
 
-use super::badge::{
-    CREW_HEIGHT, Corners, crew_strip, model_line, role_badge, spoken, state_tag, step_marks,
-};
-use super::paint_text;
-use super::theme::{CARD_TITLE, LEAD_TITLE, Look, MONO, SMALL, STRONG, TEXT, layout};
+mod far;
+mod near;
+
+use super::badge::{self, CREW_BADGE, CREW_HEIGHT};
+use super::theme::{CARD_TITLE, Icon, LEAD_TITLE, Look, TextKind, layout, layout_zoomed};
+use super::{icon, paint_text};
+use crate::canvas::node::{CollapseButton, NodePaintFlags, collapse_title};
 use crate::state::{Node, NodeRole, NodeStatus};
 use eframe::egui::{
-    Color32, CornerRadius, CursorIcon, Galley, Painter, Pos2, Rect, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use std::sync::Arc;
 
 const WIDTH_ARCHITECT: f32 = 300.0;
 const WIDTH_HELPER: f32 = 264.0;
-const CORNER_RADIUS: u8 = 8;
-const BADGE_SIZE: f32 = 46.0;
+const CORNER_RADIUS: f32 = 8.0;
 const BADGE_RADIUS: f32 = 7.0;
 const PAD_X: f32 = 12.0;
-const HEAD_TEXT_X: f32 = 56.0;
-const ROLE_Y: f32 = 6.0;
-const META_Y: f32 = 23.0;
-const STATE_RIGHT: f32 = 11.0;
 const TITLE_Y: f32 = 55.0;
+const STATE_RIGHT: f32 = 11.0;
+const LINE_GAP: f32 = 3.0;
+const SMALL_ROW: f32 = 16.0;
+const DOING_ROW: f32 = 18.0;
 const CREW_GAP: f32 = 9.0;
 const CREW_MOST: usize = 8;
-const CREW_TOP_GAP: f32 = 9.0;
-const DOING_GAP: f32 = 3.0;
-const STEP_GAP: f32 = 8.0;
-const STEP_ROW_HEIGHT: f32 = 16.0;
+const STEPS_GAP: f32 = 8.0;
 const BELOW_STEPS: f32 = 10.0;
-const STEP_MARKS_GAP: f32 = 6.0;
-const PROGRAM_LINE_HEIGHT: f32 = 1.0;
-const PROGRAM_ROW_HEIGHT: f32 = 26.0;
-const PROGRAM_GAP: f32 = 6.0;
+/// The line above the program and the program itself.
+pub const PROGRAM_ROW: f32 = 27.0;
 const SHADOW_OFFSET: f32 = 3.0;
-const SELECT_OUTLINE_OFFSET: f32 = 1.0;
-const SELECT_OUTLINE_WIDTH: f32 = 3.0;
-const SELECT_OUTLINE_RADIUS: u8 = 9;
-const FOCUS_OUTLINE_OFFSET: f32 = 3.0;
-const FOCUS_OUTLINE_WIDTH: f32 = 1.5;
-const FOCUS_OUTLINE_RADIUS: u8 = 11;
+const COLLAPSE_HEIGHT: f32 = 20.0;
+const COLLAPSE_MIN_WIDTH: f32 = 24.0;
+/// How much of a card shows through while the filter looks for others.
+const DIMMED: f32 = 0.35;
+
+/// How much of a card can still be read at a zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    Near,
+    /// Badge, title and state.
+    Middle,
+    /// Only the badge with its state.
+    Far,
+}
+
+impl Detail {
+    pub fn at(scale: f32) -> Self {
+        match scale {
+            _ if scale >= 0.7 => Self::Near,
+            _ if scale >= 0.4 => Self::Middle,
+            _ => Self::Far,
+        }
+    }
+}
 
 pub struct Card<'a> {
     pub node: &'a Node,
@@ -48,337 +63,309 @@ pub struct Card<'a> {
     pub crew: &'a [&'a Node],
     /// The id of the card that is selected anywhere in the window.
     pub selected: Option<&'a str>,
+    /// The helper whose badge in the crew strip has the keyboard.
+    pub focused_crew: Option<&'a str>,
 }
 
-/// The laid-out texts and row positions that both [`size`] and [`show`] use.
-struct Parts {
-    width: f32,
-    height: f32,
-    title: Arc<Galley>,
-    crew_y: Option<f32>,
-    doing: Option<TextRow>,
-    steps_y: f32,
-    steps_label: Arc<Galley>,
-    time: Arc<Galley>,
-    program: Option<ProgramParts>,
+/// What decides how tall a card is, besides its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rows {
+    folder: bool,
+    crew: bool,
+    doing: bool,
+    review: bool,
+    program: bool,
 }
 
-struct TextRow {
-    galley: Arc<Galley>,
-    y: f32,
-}
-
-struct ProgramParts {
-    name: Arc<Galley>,
-    pid: Option<Arc<Galley>>,
-    line_y: f32,
-    row_y: f32,
-}
-
-impl Parts {
-    fn new(painter: &Painter, look: &Look, card: &Card<'_>, time: &str) -> Self {
-        let node = card.node;
-        let status = node.status;
-        let is_architect = node.role == NodeRole::Architect;
-        let width = if is_architect {
-            WIDTH_ARCHITECT
-        } else {
-            WIDTH_HELPER
-        };
-
-        let title_kind = if is_architect { LEAD_TITLE } else { CARD_TITLE };
-        let title_rows = if is_architect { 3 } else { 2 };
-        let title_color = match status {
-            NodeStatus::Idle | NodeStatus::Closed => look.fg2,
-            _ => look.fg,
-        };
-        let title = layout(
-            painter,
-            &node.title,
-            title_kind,
-            title_color,
-            width - 2.0 * PAD_X,
-            title_rows,
-        );
-        let mut y = TITLE_Y + title.size().y;
-
-        let crew_y = if card.crew.is_empty() {
-            None
-        } else {
-            y += CREW_TOP_GAP;
-            let top = y;
-            y += CREW_HEIGHT;
-            Some(top)
-        };
-
-        // Without a step, the state gives its own word as the step. The head of the card says that already.
-        let doing = if node.doing.trim().is_empty() || node.doing == node.status_text {
-            None
-        } else {
-            y += DOING_GAP;
-            let top = y;
-            let color = match status {
-                NodeStatus::Failed | NodeStatus::Timeout => look.failed,
-                _ => look.fg2,
-            };
-            let galley = layout(painter, &node.doing, TEXT, color, width - 2.0 * PAD_X, 1);
-            y += galley.size().y;
-            Some(TextRow { galley, y: top })
-        };
-
-        let steps_y = y + STEP_GAP;
-        y = steps_y + STEP_ROW_HEIGHT + BELOW_STEPS;
-
-        let steps_label = layout(
-            painter,
-            &node.steps_label,
-            SMALL,
-            look.fg3,
-            f32::INFINITY,
-            1,
-        );
-        let time = layout(painter, time, MONO, look.fg3, f32::INFINITY, 1);
-
-        let program = program_texts(painter, look, node, width).map(|(name, pid)| {
-            let line_y = y;
-            let row_y = line_y + PROGRAM_LINE_HEIGHT;
-            y = row_y + PROGRAM_ROW_HEIGHT;
-            ProgramParts {
-                name,
-                pid,
-                line_y,
-                row_y,
-            }
-        });
-
+impl Rows {
+    pub fn of(node: &Node, has_crew: bool) -> Self {
         Self {
-            width,
-            height: y,
-            title,
-            crew_y,
-            doing,
-            steps_y,
-            steps_label,
-            time,
-            program,
+            folder: !folder_of(node).is_empty(),
+            crew: has_crew,
+            // Without a step, the state gives its own word as the step. The head of the card says that already.
+            doing: !node.doing.trim().is_empty() && node.doing != node.status_text,
+            review: !review_of(node).is_empty(),
+            program: node
+                .runs_in
+                .as_ref()
+                .is_some_and(|program| !program.text.trim().is_empty()),
         }
     }
 }
 
-/// How much room the card needs.
-pub fn size(painter: &Painter, card: &Card<'_>) -> Vec2 {
-    let look = Look::of(painter.ctx().theme());
-    let parts = Parts::new(painter, look, card, "");
-    vec2(parts.width, parts.height)
-}
-
-/// Paints the card with its top left corner at `at`. Returns the id of the card or crew badge that was clicked.
-pub fn show(ui: &mut Ui, look: &Look, at: Pos2, card: &Card<'_>, now_ms: f64) -> Option<String> {
-    let node = card.node;
-    let time = crate::state::format_elapsed(node.started_at, node.ended_at, now_ms);
-    let parts = Parts::new(ui.painter(), look, card, &time);
-    let rect = Rect::from_min_size(at, vec2(parts.width, parts.height));
-    let is_selected = card.selected == Some(node.id.as_str());
-    let id = ui.scope_id().with(("card", node.id.as_str()));
-    let response = ui
-        .interact(rect, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, spoken(node)));
-
-    let fill = if is_selected || response.hovered() {
-        look.raised
-    } else {
-        look.card
-    };
-    {
-        let painter = ui.painter();
-        paint_shell(painter, look, rect, node, fill);
-        paint_head(painter, look, rect, node);
-        paint_body(painter, look, rect, node, &parts);
-    }
-
-    let crew_clicked = if let Some(y) = parts.crew_y {
-        crew_strip(
-            ui,
-            look,
-            pos2(rect.left() + PAD_X, rect.top() + y),
-            CREW_GAP,
-            card.crew,
-            CREW_MOST,
-            card.selected,
-            fill,
-            "card",
-        )
-    } else {
-        None
-    };
-
-    paint_outline(ui.painter(), look, rect, is_selected, response.has_focus());
-
-    if let Some(id) = crew_clicked {
-        return Some(id);
-    }
-    response.clicked().then(|| node.id.clone())
-}
-
-fn paint_shell(painter: &Painter, look: &Look, rect: Rect, node: &Node, fill: Color32) {
-    if !matches!(
-        node.status,
-        NodeStatus::Done | NodeStatus::Idle | NodeStatus::Closed
-    ) {
-        painter.rect_filled(
-            rect.translate(vec2(0.0, SHADOW_OFFSET)),
-            CornerRadius::same(CORNER_RADIUS),
-            look.shadow,
-        );
-    }
-    painter.rect_filled(rect, CornerRadius::same(CORNER_RADIUS), fill);
-    let border = match node.status {
-        NodeStatus::Failed | NodeStatus::Timeout => look.failed,
-        _ => look.line,
-    };
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(CORNER_RADIUS),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-    role_badge(
-        painter,
-        Rect::from_min_size(rect.left_top(), vec2(BADGE_SIZE, BADGE_SIZE)),
-        Corners::TopLeft(BADGE_RADIUS),
-        look,
-        node.role,
-    );
-}
-
-fn paint_head(painter: &Painter, look: &Look, rect: Rect, node: &Node) {
-    let text = rect.left_top() + vec2(HEAD_TEXT_X, ROLE_Y);
-    let state_left = state_tag(
-        painter,
-        pos2(rect.right() - STATE_RIGHT, text.y),
-        look,
-        node,
-    );
-    let role = layout(
-        painter,
-        node.role.label(),
-        STRONG,
-        look.fg,
-        state_left - text.x,
-        1,
-    );
-    paint_text(painter, text, role);
-    let width = rect.right() - PAD_X - text.x;
-    let model = layout(painter, &model_line(node), SMALL, look.fg3, width, 1);
-    paint_text(painter, pos2(text.x, rect.top() + META_Y), model);
-}
-
-fn paint_body(painter: &Painter, look: &Look, rect: Rect, node: &Node, parts: &Parts) {
-    paint_text(
-        painter,
-        pos2(rect.left() + PAD_X, rect.top() + TITLE_Y),
-        parts.title.clone(),
-    );
-    if let Some(doing) = &parts.doing {
-        paint_text(
-            painter,
-            pos2(rect.left() + PAD_X, rect.top() + doing.y),
-            doing.galley.clone(),
-        );
-    }
-    paint_steps(painter, look, rect, node, parts);
-    paint_program(painter, look, rect, parts);
-}
-
-fn paint_steps(painter: &Painter, look: &Look, rect: Rect, node: &Node, parts: &Parts) {
-    let top = rect.top() + parts.steps_y;
-    let marks_end = step_marks(
-        painter,
-        pos2(rect.left() + PAD_X, top + STEP_ROW_HEIGHT / 2.0),
-        look,
-        // The cast turns negative numbers and NaN into 0.
-        node.steps as usize,
-        node.running,
-    );
-    paint_text(
-        painter,
-        pos2(marks_end + STEP_MARKS_GAP, top),
-        parts.steps_label.clone(),
-    );
-    let time_x = (rect.right() - PAD_X - parts.time.size().x).round();
-    paint_text(painter, pos2(time_x, top), parts.time.clone());
-}
-
-fn paint_program(painter: &Painter, look: &Look, rect: Rect, parts: &Parts) {
-    let Some(program) = &parts.program else {
-        return;
-    };
-    let line = Rect::from_min_size(
-        pos2(rect.left(), rect.top() + program.line_y),
-        vec2(parts.width, PROGRAM_LINE_HEIGHT),
-    );
-    painter.rect_filled(line, CornerRadius::ZERO, look.line);
-    let name_y = centered_text_y(rect.top() + program.row_y, &program.name);
-    paint_text(
-        painter,
-        pos2(rect.left() + PAD_X, name_y),
-        program.name.clone(),
-    );
-    if let Some(pid) = &program.pid {
-        let pid_x = (rect.right() - PAD_X - pid.size().x).round();
-        let pid_y = centered_text_y(rect.top() + program.row_y, pid);
-        paint_text(painter, pos2(pid_x, pid_y), pid.clone());
+/// Where a chat works, or a helper that works elsewhere than its chat.
+fn folder_of(node: &Node) -> &str {
+    match node.role {
+        NodeRole::Architect => node.subtitle.trim(),
+        _ => node.own_folder.trim(),
     }
 }
 
-fn paint_outline(painter: &Painter, look: &Look, rect: Rect, is_selected: bool, has_focus: bool) {
-    if is_selected {
-        painter.rect_stroke(
-            rect.expand(SELECT_OUTLINE_OFFSET),
-            CornerRadius::same(SELECT_OUTLINE_RADIUS),
-            Stroke::new(SELECT_OUTLINE_WIDTH, look.accent_line),
-            StrokeKind::Outside,
-        );
-    } else if has_focus {
-        painter.rect_stroke(
-            rect.expand(FOCUS_OUTLINE_OFFSET),
-            CornerRadius::same(FOCUS_OUTLINE_RADIUS),
-            Stroke::new(FOCUS_OUTLINE_WIDTH, look.accent_line),
+fn review_of(node: &Node) -> &str {
+    node.review_label.as_deref().unwrap_or("").trim()
+}
+
+fn width_of(node: &Node) -> f32 {
+    match node.role {
+        NodeRole::Architect => WIDTH_ARCHITECT,
+        _ => WIDTH_HELPER,
+    }
+}
+
+/// The text of the title and how many lines of it are shown.
+fn title_kind(node: &Node) -> (TextKind, usize) {
+    match node.role {
+        NodeRole::Architect => (LEAD_TITLE, 3),
+        _ => (CARD_TITLE, 2),
+    }
+}
+
+fn title_color(look: &Look, node: &Node) -> Color32 {
+    match node.status {
+        NodeStatus::Idle | NodeStatus::Closed => look.fg2,
+        _ => look.fg,
+    }
+}
+
+fn has_failed(node: &Node) -> bool {
+    matches!(node.status, NodeStatus::Failed | NodeStatus::Timeout)
+}
+
+/// Where each row of a card starts.
+#[derive(Debug, Default, PartialEq)]
+struct Places {
+    folder: Option<f32>,
+    crew: Option<f32>,
+    doing: Option<f32>,
+    review: Option<f32>,
+    steps: f32,
+    program: Option<f32>,
+    height: f32,
+}
+
+impl Places {
+    fn of(painter: &Painter, node: &Node, rows: Rows) -> Self {
+        let (kind, most) = title_kind(node);
+        let width = width_of(node) - 2.0 * PAD_X;
+        let title = layout(painter, &node.title, kind, Color32::WHITE, width, most);
+        // Not the height of the laid-out text, which is rounded to pixels.
+        let mut y = TITLE_Y + title.rows.len().max(1) as f32 * kind.line;
+        let mut row = |is_there: bool, gap: f32, height: f32| {
+            is_there.then(|| {
+                let top = y + gap;
+                y = top + height;
+                top
+            })
+        };
+        let folder = row(rows.folder, LINE_GAP, SMALL_ROW);
+        let crew = row(rows.crew, CREW_GAP, CREW_HEIGHT);
+        let doing = row(rows.doing, LINE_GAP, DOING_ROW);
+        let review = row(rows.review, LINE_GAP, SMALL_ROW);
+        let steps = y + STEPS_GAP;
+        let bottom = steps + SMALL_ROW + BELOW_STEPS;
+        Self {
+            folder,
+            crew,
+            doing,
+            review,
+            steps,
+            program: rows.program.then_some(bottom),
+            height: bottom + if rows.program { PROGRAM_ROW } else { 0.0 },
+        }
+    }
+}
+
+/// How much room a card needs at 100%.
+pub fn size(painter: &Painter, node: &Node, rows: Rows) -> Vec2 {
+    vec2(
+        width_of(node),
+        Places::of(painter, node, rows).height.ceil(),
+    )
+}
+
+/// The canvas that a card is painted on, with the card's own units: `at` is its top left corner.
+struct Sheet<'a> {
+    painter: &'a Painter,
+    look: &'a Look,
+    at: Pos2,
+    scale: f32,
+}
+
+impl Sheet<'_> {
+    fn pos(&self, x: f32, y: f32) -> Pos2 {
+        self.at + self.scale * vec2(x, y)
+    }
+
+    fn rect(&self, x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect::from_min_size(self.pos(x, y), self.scale * vec2(width, height))
+    }
+
+    fn icon(&self, icon: Icon, center: (f32, f32), size: f32, color: Color32) {
+        let center = self.pos(center.0, center.1);
+        icon.paint(self.painter, center, size * self.scale, color);
+    }
+
+    /// Paints text in at most `rows` lines of `width`. Returns how wide it got.
+    fn text(
+        &self,
+        at: (f32, f32),
+        text: &str,
+        kind: TextKind,
+        color: Color32,
+        width: f32,
+        rows: usize,
+    ) -> f32 {
+        let painter = self.painter;
+        let galley = layout_zoomed(painter, text, kind, color, width, rows, self.scale);
+        let painted = galley.size().x / self.scale;
+        paint_text(painter, self.pos(at.0, at.1), galley);
+        painted
+    }
+
+    /// Paints one line of text that ends at `right`. Returns where it begins.
+    fn text_before(&self, right: f32, y: f32, text: &str, kind: TextKind, color: Color32) -> f32 {
+        let painter = self.painter;
+        let galley = layout_zoomed(painter, text, kind, color, f32::INFINITY, 1, self.scale);
+        let left = right - galley.size().x / self.scale;
+        paint_text(painter, self.pos(left, y), galley);
+        left
+    }
+
+    /// An outline of `width` that leaves `gap` around `rect`, and stays visible however small the card is.
+    fn outline(&self, rect: Rect, radius: f32, gap: f32, width: f32) {
+        self.painter.rect_stroke(
+            rect.expand(gap * self.scale),
+            CornerRadius::from((radius + gap) * self.scale),
+            Stroke::new((width * self.scale).max(1.25), self.look.accent_line),
             StrokeKind::Outside,
         );
     }
 }
 
-fn centered_text_y(row_top: f32, text: &Galley) -> f32 {
-    (row_top + (PROGRAM_ROW_HEIGHT - text.size().y) / 2.0).round()
-}
-
-/// The program's name and process id.
-fn program_texts(
+/// Paints a card into `rect`, which is its place on the screen at `scale`.
+pub fn paint(
     painter: &Painter,
     look: &Look,
-    node: &Node,
-    width: f32,
-) -> Option<(Arc<Galley>, Option<Arc<Galley>>)> {
-    let runs = node.runs_in.as_ref()?;
-    if runs.text.trim().is_empty() {
+    rect: Rect,
+    scale: f32,
+    card: &Card<'_>,
+    flags: NodePaintFlags,
+    now_ms: f64,
+) {
+    let mut painter = painter.clone();
+    if flags.dimmed && !flags.selected {
+        painter.multiply_opacity(DIMMED);
+    }
+    let sheet = Sheet {
+        painter: &painter,
+        look,
+        at: rect.min,
+        scale,
+    };
+    let size = rect.size() / scale;
+    match Detail::at(scale) {
+        Detail::Near => near::paint(&sheet, size, card, flags, now_ms),
+        Detail::Middle => far::paint_middle(&sheet, size, card.node, flags),
+        Detail::Far => far::paint_badge(&sheet, size, card.node, flags),
+    }
+}
+
+/// The badges of the crew strip, each with the area that takes the pointer. Empty when the card is too small for them.
+pub fn crew_buttons<'a>(
+    painter: &Painter,
+    rect: Rect,
+    scale: f32,
+    card: &Card<'a>,
+) -> Vec<(&'a Node, Rect)> {
+    if Detail::at(scale) != Detail::Near || card.crew.is_empty() {
+        return Vec::new();
+    }
+    let rows = Rows::of(card.node, true);
+    let Some(top) = Places::of(painter, card.node, rows).crew else {
+        return Vec::new();
+    };
+    let place = |index: usize| {
+        let left = PAD_X + index as f32 * (CREW_BADGE + CREW_GAP) - CREW_GAP / 2.0;
+        // The state symbol reaches below the badge and belongs to it.
+        let size = vec2(CREW_BADGE + CREW_GAP, CREW_HEIGHT + CREW_GAP / 2.0);
+        Rect::from_min_size(
+            rect.min + scale * vec2(left, top - CREW_GAP / 2.0),
+            scale * size,
+        )
+    };
+    let shown = badge::crew_shown(card.crew, CREW_MOST, card.selected);
+    let numbered = shown.into_iter().enumerate();
+    numbered.map(|(index, node)| (node, place(index))).collect()
+}
+
+/// The button that hides or shows the helpers below a card. It sits on the card's lower edge, where the lines leave.
+pub fn collapse_button(
+    painter: &Painter,
+    rect: Rect,
+    scale: f32,
+    is_collapsed: bool,
+    hidden: usize,
+    children: usize,
+) -> Option<CollapseButton> {
+    if (!is_collapsed && children == 0) || Detail::at(scale) == Detail::Far {
         return None;
     }
-    let name_text = match runs.pid {
-        Some(pid) => runs
-            .text
-            .strip_suffix(&format!(" · {pid}"))
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(runs.text.as_str()),
-        None => runs.text.as_str(),
+    let label = if is_collapsed {
+        format!("+{hidden}")
+    } else {
+        String::new()
     };
-    let pid = runs
-        .pid
-        .map(|pid| layout(painter, &pid.to_string(), MONO, look.fg3, f32::INFINITY, 1));
-    let pid_width = pid.as_ref().map_or(0.0, |galley| galley.size().x);
-    let gap = if pid.is_some() { PROGRAM_GAP } else { 0.0 };
-    let name_width = (width - 2.0 * PAD_X - pid_width - gap).max(1.0);
-    let name = layout(painter, name_text, SMALL, look.fg3, name_width, 1);
-    Some((name, pid))
+    let text = layout(
+        painter,
+        &label,
+        near::COLLAPSE_TEXT,
+        Color32::WHITE,
+        f32::INFINITY,
+        1,
+    );
+    let width = (text.size().x + 14.0).max(COLLAPSE_MIN_WIDTH);
+    let draw_rect = Rect::from_center_size(
+        pos2(rect.center().x, rect.bottom()),
+        scale * vec2(width, COLLAPSE_HEIGHT),
+    );
+    let hit_size = draw_rect.size().max(vec2(20.0, 20.0));
+    Some(CollapseButton {
+        label,
+        title: collapse_title(is_collapsed, hidden, children),
+        draw_rect,
+        hit_rect: Rect::from_center_size(draw_rect.center(), hit_size),
+    })
+}
+
+pub fn paint_collapse_button(
+    painter: &Painter,
+    look: &Look,
+    scale: f32,
+    button: &CollapseButton,
+    flags: NodePaintFlags,
+) {
+    let mut painter = painter.clone();
+    if flags.dimmed && !flags.selected {
+        painter.multiply_opacity(DIMMED);
+    }
+    let rect = button.draw_rect;
+    let radius = CornerRadius::from(rect.height() / 2.0);
+    let (ground, color) = match flags.collapse_hovered {
+        true => (look.inset, look.fg),
+        false => (look.raised, look.fg2),
+    };
+    let border = Stroke::new(scale, look.strong);
+    painter.rect(rect, radius, ground, border, StrokeKind::Inside);
+    if button.label.is_empty() {
+        icon::MINUS.paint(&painter, rect.center(), 11.0 * scale, color);
+    } else {
+        let kind = near::COLLAPSE_TEXT.zoomed(scale);
+        let text = layout(&painter, &button.label, kind, color, f32::INFINITY, 1);
+        paint_text(&painter, rect.center() - text.size() / 2.0, text);
+    }
+    if flags.collapse_focused {
+        let ring = Stroke::new((1.5 * scale).max(1.25), look.accent_line);
+        let radius = CornerRadius::from(rect.height() / 2.0 + 2.0 * scale);
+        painter.rect_stroke(rect.expand(2.0 * scale), radius, ring, StrokeKind::Outside);
+    }
 }

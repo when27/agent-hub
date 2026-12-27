@@ -1,6 +1,6 @@
 //! The window around the canvas: start-up, toolbar, chat list, inspector and closing.
 
-mod app;
+pub(crate) mod app;
 mod changelog;
 mod inspector;
 pub(crate) mod logic;
@@ -10,12 +10,12 @@ mod shortcuts;
 pub(crate) mod sidebar;
 pub(crate) mod style;
 mod terminal;
-mod toolbar;
+pub(crate) mod toolbar;
 
 #[cfg(test)]
 mod tests;
 
-use crate::client;
+use crate::{client, new_look};
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::{egui, wgpu};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,7 +24,7 @@ const WINDOW_TITLE: &str = "Harness Hub";
 const APP_ID: &str = "agent-hub-harness-hub";
 
 /// Read the start-up line from stdin, connect and show the window until it closes.
-pub fn run() -> Result<(), String> {
+pub fn run(has_new_look: bool) -> Result<(), String> {
     let benchmark = std::env::var_os("AGENT_HUB_WINDOW_BENCH")
         .filter(|v| v == "1")
         .map(|_| std::time::Instant::now());
@@ -76,6 +76,7 @@ pub fn run() -> Result<(), String> {
                     always_on_top,
                     benchmark,
                     &wake_ctx,
+                    has_new_look,
                 ))
             }),
         );
@@ -111,6 +112,7 @@ fn create_app(
     always_on_top: bool,
     benchmark: Option<std::time::Instant>,
     wake_ctx: &OnceLock<egui::Context>,
+    has_new_look: bool,
 ) -> Box<dyn eframe::App> {
     if let Some(start) = benchmark {
         eprintln!("graphics ready: {} ms", start.elapsed().as_millis());
@@ -118,7 +120,11 @@ fn create_app(
     let ctx = cc.egui_ctx.clone();
     let _ = wake_ctx.set(ctx.clone());
     ctx.request_repaint();
-    style::init(&ctx);
+    if has_new_look {
+        new_look::init(&ctx);
+    } else {
+        style::init(&ctx);
+    }
     let (chrome_w, chrome_h, monitors, primary, scale_factor) = match cc.winit_window() {
         Some(window) => {
             let outer = window.outer_size();
@@ -194,6 +200,9 @@ fn create_app(
     }
 
     let mut app = app::ShellApp::new(handle, pending_inner_size, pending_position, always_on_top);
+    if has_new_look {
+        return Box::new(new_look::Window::new(app));
+    }
     app.benchmark = benchmark.map(app::Benchmark::new);
     Box::new(app)
 }

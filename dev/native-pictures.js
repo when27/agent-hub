@@ -5,6 +5,7 @@
 //   click NAME | click X Y       NAME is what a screen reader says, or a part of it. A wrong one prints all names.
 //   menu NAME | menu X Y         a right-click
 //   hover NAME | hover X Y
+//   focus NAME                   gives it the keyboard
 //   drag X Y X Y                 from the first point to the second, both in points of the window
 //   key Tab | key Ctrl+B         Escape, ArrowDown, 1, N and other names of egui's Key
 //   type TEXT                    without a comma. / and ? are typed, too: "find 1240x740, type /, type payment"

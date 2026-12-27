@@ -41,6 +41,43 @@ export function filterChoices(nodes, chosen) {
 
 export const countText = (count) => `${count} ${count === 1 ? "card" : "cards"}`;
 
+/** The step marks of a card: at most the six newest, with the last one marked current while the node runs. */
+export function stepMarks(steps, isRunning) {
+  const count = Number.isFinite(steps) ? Math.min(6, Math.max(0, Math.floor(steps))) : 0;
+  return Array.from({ length: count }, (_, index) => Boolean(isRunning) && index === count - 1);
+}
+
+/** How much detail a card shows at this zoom: near from 0.7, middle from 0.4 up to 0.7, far below 0.4. */
+export function zoomStep(scale) {
+  if (!(scale >= 0.4)) return "far";
+  return scale >= 0.7 ? "near" : "middle";
+}
+
+/** The icon of each entry of the right-click menu, and the key that does the same. */
+export const MENU_SIGNS = Object.freeze({
+  open: ["eye", "Enter"],
+  collapse: ["minus", ""],
+  pin: ["pin", ""],
+  reset: ["reset", ""],
+  highlight: ["highlight", ""],
+  copy: ["copy", ""],
+  "copy-text": ["copy", ""],
+  update: ["update", ""],
+  close: ["close", ""],
+  reopen: ["refresh", ""],
+  arrange: ["arrange", "A"],
+  fit: ["fit", "F"],
+  clear: ["clear", ""],
+  "clear-role": ["clear", ""],
+  "clear-chats": ["clear", ""],
+  "close-all": ["close", ""],
+});
+
+export function menuSigns({ id, label }) {
+  const [icon, key] = MENU_SIGNS[id];
+  return { icon: id === "collapse" && label.startsWith("Show") ? "plus" : icon, key };
+}
+
 /** The sidebar when the window gets narrow or wide: the full one folds, and a folded one opens again. */
 export function sidebarFor(current, isNarrow) {
   if (isNarrow) return current === "expanded" ? "icons" : current;

@@ -1,8 +1,8 @@
 //! Pictures of the window, drawn without opening it. `node dev/native-pictures.js` runs this and explains the steps.
 
-use super::{Trial, init};
+use super::{Window, init};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
-use egui_kittest::{Harness, kittest::NodeT};
+use egui_kittest::{Harness, Node, kittest::NodeT};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ fn play(line: &str) -> (&str, Harness<'static>) {
         .filter(|size: &[f32; 2]| size.iter().all(|side| *side >= 1.0))
         .unwrap_or_else(|| panic!("{size:?} is not a size"));
 
-    let mut trial = Trial::new(NOW);
+    let mut trial = Window::trial(NOW);
     let mut harness = Harness::builder()
         .with_size(vec2(width, height))
         .with_pixels_per_point(SCALE)
@@ -53,6 +53,7 @@ fn play(line: &str) -> (&str, Harness<'static>) {
         .build_ui(move |ui| {
             // The kit leaves a margin around what it is given.
             let whole = egui::UiBuilder::new().max_rect(ui.ctx().content_rect());
+            trial.tick(ui.ctx(), NOW);
             trial.show(&mut ui.new_child(whole), NOW);
         });
     harness.run();
@@ -69,6 +70,7 @@ fn take(harness: &mut Harness<'_>, step: &str) {
         "click" => click(harness, value, PointerButton::Primary),
         "menu" => click(harness, value, PointerButton::Secondary),
         "hover" => harness.hover_at(place_of(harness, value)),
+        "focus" => called(harness, value).focus(),
         "drag" => {
             let [from_x, from_y, to_x, to_y] =
                 numbers(value, ' ').unwrap_or_else(|| panic!("{step:?} needs four numbers"));
@@ -110,28 +112,36 @@ fn click(harness: &mut Harness<'_>, what: &str, button: PointerButton) {
     }
 }
 
-/// The middle of what a screen reader calls `what`, or of the first one with it in its name, or the point `x y`.
+/// The middle of what is [`called`] `what`, or the point `x y`.
 fn place_of(harness: &Harness<'_>, what: &str) -> Pos2 {
-    if let Some([x, y]) = numbers(what, ' ') {
-        return pos2(x, y);
+    match numbers(what, ' ') {
+        Some([x, y]) => pos2(x, y),
+        None => called(harness, what).rect().center(),
     }
+}
+
+/// What a screen reader calls `what`, or the first one with it in its name.
+fn called<'a>(harness: &'a Harness<'_>, what: &str) -> Node<'a> {
     assert!(!what.is_empty(), "a step does not say what it is for");
     let wanted = what.to_lowercase();
-    let named: Vec<(String, Pos2)> = harness
+    let named: Vec<(String, Node<'a>)> = harness
         .root()
         .children_recursive()
         // A list that is open has a name, but no place of its own.
         .filter(|node| node.accesskit_node().has_bounds())
-        .filter_map(|node| Some((node.accesskit_node().label()?, node.rect().center())))
+        .filter_map(|node| Some((node.accesskit_node().label()?, node)))
         .collect();
-    let is_same = |(name, _): &&(String, Pos2)| name.to_lowercase() == wanted;
-    let has_it = |(name, _): &&(String, Pos2)| name.to_lowercase().contains(&wanted);
-    let found = named.iter().find(is_same).or(named.iter().find(has_it));
-    let Some(&(_, at)) = found else {
+    let is_same = |(name, _): &(String, Node<'a>)| name.to_lowercase() == wanted;
+    let has_it = |(name, _): &(String, Node<'a>)| name.to_lowercase().contains(&wanted);
+    let found = named
+        .iter()
+        .position(is_same)
+        .or(named.iter().position(has_it));
+    let Some(found) = found else {
         let names: Vec<&String> = named.iter().map(|(name, _)| name).collect();
         panic!("nothing is called {what:?}. There is: {names:#?}");
     };
-    at
+    named.into_iter().nth(found).expect("it was just found").1
 }
 
 fn numbers<const COUNT: usize>(text: &str, between: char) -> Option<[f32; COUNT]> {
@@ -154,6 +164,8 @@ fn shows(line: &str, name: &str) -> bool {
 fn steps_reach_the_window() {
     let (dialog, fold) = ("Close shortcuts", "Fold the sidebar (Ctrl+B)");
     let free = "Auto-fit the cards to the window, off";
+    // From the card of the first chat to the first badge in its crew strip.
+    let badge = "a 1900x1100, key Escape, focus Architect Add a checkout, key Tab";
     for (line, name, expected) in [
         ("a 900x700", dialog, false),
         ("a 900x700, click shortcuts", dialog, true),
@@ -165,6 +177,9 @@ fn steps_reach_the_window() {
         ("a 1240x740, key Ctrl+B", fold, false),
         ("a 1240x740, click 700 600", free, false),
         ("a 1240x740, drag 300 200 420 260", free, true),
+        (badge, "Close details", false),
+        (&format!("{badge}, key Enter"), "Copy answer", true),
+        (&format!("{badge}, key Shift+F10"), "Hide helpers", true),
     ] {
         assert_eq!(shows(line, name), expected, "{name:?} after {line:?}");
     }

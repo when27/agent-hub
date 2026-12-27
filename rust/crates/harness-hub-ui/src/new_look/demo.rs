@@ -1,24 +1,89 @@
-//! Made-up chats, helpers and programs for the trial. They go through the real [`HubState`] as the messages the hub
-//! sends, so the new look reads the same data it will get from a live hub.
+//! Made-up chats, helpers and programs for the trial, and a stand-in for the hub that sends them. They are the messages
+//! of a real hub, so the trial goes the same way as a live window.
 
+use crate::client::{ClientCommand, ClientEvent, ClientHandle, Request, offline_handle};
 use crate::state::HubState;
 use hub_protocol::StreamMessage;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 /// The helper that is selected when the trial opens.
 pub const FIRST_SELECTED: &str = "call:form";
 
-pub fn made_up_state(now_ms: f64) -> HubState {
-    let mut state = HubState::default();
-    for message in messages(now_ms) {
-        let message = StreamMessage::from_value(&message, now_ms)
-            .expect("the made-up messages below have every field they need");
-        state.apply(message, now_ms);
-    }
-    state
+/// Answers what the window asks, the way the hub would.
+pub struct Hub {
+    asked: UnboundedReceiver<ClientCommand>,
+    /// How often settings were saved.
+    settings_rev: u64,
 }
 
-fn messages(now_ms: f64) -> Vec<Value> {
+impl Hub {
+    pub fn new() -> (Self, ClientHandle) {
+        let (client, asked) = offline_handle();
+        let hub = Self {
+            asked,
+            settings_rev: 0,
+        };
+        (hub, client)
+    }
+
+    /// The answers to everything the window asked since the last time. `state` is what it knows.
+    pub fn answers(&mut self, state: &HubState) -> Vec<ClientEvent> {
+        let mut answers = Vec::new();
+        while let Ok(command) = self.asked.try_recv() {
+            let is_over = |id: &String| state.call(id).is_some_and(|call| call.end.is_some());
+            let drop = |ids: Vec<String>| ClientEvent::Message(Box::new(StreamMessage::Drop(ids)));
+            answers.push(match command {
+                ClientCommand::SaveSettings { id, patch } => {
+                    self.settings_rev += 1;
+                    ClientEvent::SettingSaved {
+                        id,
+                        rev: Some(self.settings_rev),
+                        settings: Some(patch),
+                    }
+                }
+                ClientCommand::ClearFinished(keep) => {
+                    let all = state.calls().iter().map(|call| call.id.clone());
+                    drop(all.filter(|id| is_over(id) && !keep.contains(id)).collect())
+                }
+                ClientCommand::ClearHelpers(only) => {
+                    drop(only.into_iter().filter(is_over).collect())
+                }
+                ClientCommand::Request(request) => ClientEvent::Response {
+                    request,
+                    result: refusal(request).map_or_else(|| Ok(json!({})), |text| Err(text.into())),
+                },
+                ClientCommand::ReportBounds(_) | ClientCommand::Shutdown { .. } => continue,
+            });
+        }
+        answers
+    }
+}
+
+/// What the trial says about something that only a real hub can do.
+fn refusal(request: Request) -> Option<&'static str> {
+    match request {
+        Request::Manager => Some("The trial doesn't open the manager"),
+        Request::Update | Request::ClientUpdate(_) => Some("The trial doesn't install updates"),
+        Request::Restart => Some("The trial has no hub to restart"),
+        Request::Models(_) | Request::Pipeline | Request::CheckUpdate | Request::Changelog => None,
+    }
+}
+
+fn read(messages: Vec<Value>, now_ms: f64) -> Vec<StreamMessage> {
+    let read = |message| {
+        StreamMessage::from_value(message, now_ms)
+            .expect("the made-up messages below have every field they need")
+    };
+    messages.iter().map(read).collect()
+}
+
+/// What the hub sends when the trial opens.
+pub fn first_messages(now_ms: f64) -> Vec<StreamMessage> {
+    read(chats_and_programs(now_ms), now_ms)
+}
+
+fn chats_and_programs(now_ms: f64) -> Vec<Value> {
     let ago = |seconds: f64| now_ms - seconds * 1000.0;
     let tool = |key: &str, text: &str, state: &str| json!({ "key": key, "kind": "tool", "text": text, "state": state });
     vec![
@@ -31,6 +96,7 @@ fn messages(now_ms: f64) -> Vec<Value> {
             "key": "codex:docs", "harness": "codex", "model": "GPT", "effort": "medium",
             "folder": "C:/work/docs", "status": "idle", "turn": 1, "turnAt": ago(400.0),
             "startedAt": ago(400.0), "updatedAt": ago(90.0), "prompt": "Tidy the release notes",
+            "review": { "audit": "done", "debloat": "missing" },
         }}),
         json!({ "type": "change", "change": { "id": "reader",
             "info": { "caller": "claude", "session": "claude:shop", "agent": "antigravity", "role": "reader",
@@ -104,8 +170,12 @@ fn docs_helper(
     }})
 }
 
-/// Five more helpers with every state, to see the window with a big team.
-pub fn add_helpers(state: &mut HubState, now_ms: f64) {
+/// More helpers for the first chat, to see the window with a big team. The first ones bring every state and the most a
+/// card can hold.
+pub fn more_helpers(state: &HubState, now_ms: f64) -> Vec<StreamMessage> {
+    if state.call("long").is_none() {
+        return read(every_state(now_ms), now_ms);
+    }
     const ROLES: [&str; 7] = [
         "reader",
         "implementor",
@@ -116,25 +186,91 @@ pub fn add_helpers(state: &mut HubState, now_ms: f64) {
         "debloater",
     ];
     const STATES: [&str; 4] = ["running", "done", "failed", "timeout"];
-    let trees = state.canvas_trees(hub_protocol::ShowMode::All, now_ms);
-    let made = trees.iter().map(|tree| tree.nodes.len()).sum::<usize>();
-    for number in made..made + 5 {
+    let made = state.calls().len();
+    let helper = |number: usize| {
+        let id = format!("more-{number}");
+        let title = format!("Look after part {number}");
+        let role = ROLES[number % ROLES.len()];
+        let mut change = shop_helper(&id, role, &title, "Reading the cart", 1, now_ms - 60_000.0);
         let status = STATES[number % STATES.len()];
-        let mut change = json!({ "id": format!("more-{number}"),
-            "info": { "caller": "claude", "session": "claude:shop", "agent": "deepseek", "role": ROLES[number % ROLES.len()],
-                "model": "DeepSeek", "effort": "high", "folder": "C:/work/web-shop",
-                "started": now_ms - 60_000.0, "title": format!("Look after part {number}") },
-            "doing": "Reading the cart",
-            "items": [{ "key": "1", "kind": "tool", "text": "read src/cart/cart.js", "state": "done" }],
-        });
         if status != "running" {
             change["end"] = json!({ "status": status, "at": now_ms });
         }
-        let message = json!({ "type": "change", "change": change });
-        let message = StreamMessage::from_value(&message, now_ms);
-        state.apply(
-            message.expect("the message has every field it needs"),
-            now_ms,
-        );
-    }
+        change
+    };
+    let changes = (made..made + 5).map(helper).map(as_message).collect();
+    read(changes, now_ms)
+}
+
+fn every_state(now_ms: f64) -> Vec<Value> {
+    let ago = |seconds: f64| now_ms - seconds * 1000.0;
+    let mut elsewhere = shop_helper(
+        "elsewhere",
+        "merger",
+        "Move the buttons to the shared parts",
+        "Waiting for the other folder",
+        6,
+        ago(200.0),
+    );
+    elsewhere["info"]["folder"] = json!("C:/work/shared-ui");
+    elsewhere["end"] = json!({ "status": "timeout", "at": ago(20.0) });
+    let mut failed = shop_helper(
+        "tests",
+        "test-writer",
+        "Test the saved cards",
+        "",
+        9,
+        ago(180.0),
+    );
+    failed["end"] =
+        json!({ "status": "failed", "at": ago(30.0), "error": "Two tests no longer pass" });
+    let mut cancelled = shop_helper(
+        "compare",
+        "planner",
+        "Compare two payment providers",
+        "Reading their price lists",
+        2,
+        ago(170.0),
+    );
+    cancelled["end"] = json!({ "status": "cancelled", "at": ago(110.0) });
+    let mut stopped = shop_helper("refunds", "auditor", "Check the refunds", "", 0, ago(160.0));
+    stopped["end"] = json!({ "status": "stopped", "at": ago(150.0) });
+    let long = shop_helper(
+        "long",
+        "debloater",
+        "Take out everything the old checkout needed and the new one does not, one file after the other",
+        "Reading src/checkout/old/validate-card-number.js",
+        40,
+        ago(240.0),
+    );
+    let mut messages: Vec<Value> = [long, failed, elsewhere, cancelled, stopped]
+        .map(as_message)
+        .into();
+    messages.push(json!({ "type": "session", "session": {
+        "key": "antigravity:poster", "harness": "antigravity", "model": "Gemini",
+        "folder": "C:/work/poster", "status": "closed", "turn": 1, "turnAt": ago(900.0),
+        "startedAt": ago(900.0), "updatedAt": ago(600.0), "prompt": "Draw a poster for the summer sale",
+    }}));
+    messages
+}
+
+fn as_message(change: Value) -> Value {
+    json!({ "type": "change", "change": change })
+}
+
+fn shop_helper(
+    id: &str,
+    role: &str,
+    title: &str,
+    doing: &str,
+    steps: usize,
+    started: f64,
+) -> Value {
+    let step = |number: usize| json!({ "key": number.to_string(), "kind": "tool", "text": format!("read src/cart/part-{number}.js"), "state": "done" });
+    json!({ "id": id,
+        "info": { "caller": "claude", "session": "claude:shop", "agent": "deepseek", "role": role,
+            "model": "DeepSeek", "effort": "high", "folder": "C:/work/web-shop", "started": started, "title": title },
+        "doing": doing,
+        "items": (1..=steps).map(step).collect::<Vec<_>>(),
+    })
 }

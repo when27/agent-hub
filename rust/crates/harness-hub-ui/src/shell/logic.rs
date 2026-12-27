@@ -8,6 +8,7 @@ use hub_protocol::{EndStatus, ItemState, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read};
+use std::rc::Rc;
 
 pub const DEFAULT_WIDTH: f64 = 1180.0;
 pub const DEFAULT_HEIGHT: f64 = 760.0;
@@ -439,6 +440,7 @@ pub struct ViewModel {
     cache_key: Option<(u64, ShowMode, u64, u64)>,
     trees: Vec<Tree>,
     hidden_counts: HashMap<String, usize>,
+    unfolded: Rc<Vec<Tree>>,
     chats: Vec<Chat>,
     programs: Vec<OtherProgram>,
     pub stats: crate::state::CanvasStats,
@@ -550,6 +552,33 @@ impl ViewModel {
         removed
     }
 
+    /// Puts a card back on the canvas that was closed, or that is folded away or closed with one above it. `trees`
+    /// holds every card. Returns whether one was closed.
+    pub fn bring_back(&mut self, id: &str, trees: &[Tree]) -> bool {
+        let nodes: HashMap<&str, &Node> = trees
+            .iter()
+            .flat_map(|tree| &tree.nodes)
+            .map(|node| (node.id.as_str(), node))
+            .collect();
+        let mut was_closed = false;
+        let mut was_folded = false;
+        let mut next = Some(id);
+        // A chain of parents is never longer than the number of cards, also when it leads in a circle.
+        for step in 0..=nodes.len() {
+            let Some(id) = next else { break };
+            was_closed |= self.marks.closed.remove(id).is_some();
+            was_folded |= step > 0 && self.collapsed.remove(id);
+            next = nodes.get(id).and_then(|node| node.parent_id.as_deref());
+        }
+        if was_closed {
+            self.marks_revision = self.marks_revision.wrapping_add(1);
+        }
+        if was_folded {
+            self.collapsed_revision = self.collapsed_revision.wrapping_add(1);
+        }
+        was_closed
+    }
+
     pub fn pinned_call_ids(&self) -> Vec<String> {
         self.marks.pinned_call_ids()
     }
@@ -591,6 +620,11 @@ impl ViewModel {
             }
             self.trees = filtered;
             self.hidden_counts = hidden_counts;
+            self.unfolded = if self.collapsed.is_empty() {
+                Rc::default()
+            } else {
+                Rc::new(cards::hide_closed_cards(&visible, &self.marks.closed))
+            };
             self.stats = state.stats(&self.trees);
             self.cache_key = Some(key);
             #[cfg(test)]
@@ -606,6 +640,11 @@ impl ViewModel {
 
     pub fn hidden_counts(&self) -> &HashMap<String, usize> {
         &self.hidden_counts
+    }
+
+    /// The trees with the helpers that folded cards hide. Empty while no card is folded.
+    pub fn unfolded(&self) -> &Rc<Vec<Tree>> {
+        &self.unfolded
     }
 
     pub fn chats(&self) -> &[Chat] {

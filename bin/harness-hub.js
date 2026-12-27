@@ -72,7 +72,7 @@ function parseArgs(argv) {
 }
 
 const argv = process.argv.slice(2);
-/** The new look in the browser, until it replaces today's window (`plan.md`). The window and its restarts inherit it. */
+/** The new look, until it replaces today's window (`plan.md`). The window and its restarts inherit it. */
 const NEW_LOOK_ENV = "AGENT_HUB_WINDOW_NEW_LOOK";
 if (argv.length === 0 || (argv.length === 1 && argv[0] === "--new-look")) {
   const stateDir = resolve(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
@@ -321,7 +321,7 @@ const linuxDisplay = process.platform !== "linux" || Boolean(process.env.DISPLAY
 const browserPath = browserOverride ?? (testContext ? undefined : findBrowser({ platform: process.platform, env: process.env }));
 let renderer = "auto";
 try { renderer = harnessHubSettings(loadConfig()).renderer; } catch { /* the default renderer still works */ }
-let nativeBinary = linuxDisplay && !hasNewLook
+let nativeBinary = linuxDisplay
   ? chooseNativeUi({ renderer, env: process.env, platform: process.platform, stateDir })
   : undefined;
 if (nativeBinary && !testContext && !process.env.AGENT_HUB_NATIVE_UI?.trim()) nativeBinary = appWindowProgram() ?? nativeBinary;
@@ -616,6 +616,7 @@ function startNative() {
       code: hubWindow.armOpen(),
       bounds: savedBounds,
       alwaysOnTop: hubWindow.settings().alwaysOnTop === true,
+      hasNewLook,
       env: process.env,
       allowInTest: Boolean(process.env.AGENT_HUB_NATIVE_UI),
     });

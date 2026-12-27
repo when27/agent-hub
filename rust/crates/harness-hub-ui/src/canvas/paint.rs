@@ -98,14 +98,13 @@ pub fn draw_guides(
     view_min: Pos2,
     transform: Transform,
     guides: &[Guide],
-    palette: &Palette,
+    accent: egui::Color32,
 ) {
     let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
         transform.scale
     } else {
         1.0
     };
-    let accent = palette.accent;
     for guide in guides {
         let vertical = guide.orientation == GuideOrientation::X;
         let (ax, ay, bx, by) = if vertical {

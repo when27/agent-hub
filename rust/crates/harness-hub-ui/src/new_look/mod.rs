@@ -1,12 +1,13 @@
 //! The new look of the Harness Hub window, built next to today's until it can replace it (`plan.md`).
 //!
-//! For now it is a trial with made-up data: the sidebar, the bars, the cards of one chat and the details panel. Only
-//! `harness-hub-ui --new-look` opens it. It reads the same [`HubState`] as today's window.
+//! [`Window`] draws the new sidebar, bars, canvas and details around the parts of today's window that show nothing:
+//! the connection, the settings and what is selected, pinned or closed. `--window --new-look` opens it with the real
+//! hub, and `--new-look` alone opens a trial with made-up data.
 
-mod badge;
+pub(crate) mod badge;
 mod bars;
-mod canvas;
-mod card;
+pub(crate) mod canvas;
+pub(crate) mod card;
 mod controls;
 mod demo;
 mod icon;
@@ -18,16 +19,23 @@ mod shortcuts;
 mod sidebar;
 #[cfg(test)]
 mod tests;
-mod theme;
+pub(crate) mod theme;
 
-use crate::canvas::collect_canvas_stats;
 use crate::canvas::filter::{FilterPill, FilterResult};
+use crate::canvas::{Canvas, CanvasAction};
+use crate::client::Request;
+use crate::shell::app::ShellApp;
+use crate::shell::logic::now_unix_ms;
 use crate::shell::sidebar::{Mode, View as Page};
-use crate::state::{Chat, HubState, Node, Tree};
+use crate::shell::toolbar::ZOOM_STEP;
+use crate::state::cards::{CLOSED_CARDS_TEXT, CanvasChoice};
+use crate::state::{Chat, Node, Tree};
 use bars::{Action, FilterBar, StatusBar, TopBar};
 use eframe::egui::{self, Color32, Pos2, Ui};
 use hub_protocol::ShowMode;
+use serde_json::json;
 use sidebar::Sidebar;
+use std::rc::Rc;
 use std::time::Duration;
 use theme::Look;
 
@@ -46,7 +54,7 @@ const PANEL_MAX_WIDTH: f32 = 560.0;
 /// What the details leave of the canvas.
 const CANVAS_MIN_WIDTH: f32 = 240.0;
 
-/// One chat with its architect and helpers, the way the sidebar and the canvas show it.
+/// One chat with its architect and helpers, the way the sidebar and the details show it.
 pub struct Team<'a> {
     pub chat: &'a Chat,
     pub lead: &'a Node,
@@ -64,7 +72,7 @@ pub fn run() -> Result<(), String> {
         };
         let launch = Box::new(|cc: &eframe::CreationContext<'_>| {
             init(&cc.egui_ctx);
-            Ok(Box::new(Trial::new(crate::shell::logic::now_unix_ms())) as Box<dyn eframe::App>)
+            Ok(Box::new(Window::trial(now_unix_ms())) as Box<dyn eframe::App>)
         });
         if eframe::run_native(TITLE, options, launch).is_ok() {
             return Ok(());
@@ -73,7 +81,8 @@ pub fn run() -> Result<(), String> {
     Err("Could not open the window.".to_string())
 }
 
-fn init(ctx: &egui::Context) {
+/// Sets up the fonts and egui's own widgets.
+pub(crate) fn init(ctx: &egui::Context) {
     crate::shell::style::init(ctx);
     theme::install_fonts(ctx);
     ctx.set_theme(egui::ThemePreference::System);
@@ -82,52 +91,94 @@ fn init(ctx: &egui::Context) {
     }
 }
 
-struct Trial {
-    state: HubState,
-    /// The id of the card that the details panel shows.
-    selected: Option<String>,
-    /// The key of the chat whose cards are on the canvas. The first one stands in for one that is gone.
-    open_chat: Option<String>,
-    page: Page,
-    sidebar: Mode,
-    /// Whether the window was too narrow for the full sidebar in the last frame.
-    was_narrow: bool,
+/// Every chat with all of its cards, whatever the canvas shows.
+#[derive(Default)]
+struct AllChats {
+    /// The [`revision`](crate::shell::logic::ViewModel::revision) of the state they were read from.
+    revision: Option<u64>,
+    chats: Vec<Chat>,
+    trees: Vec<Tree>,
+}
+
+pub struct Window {
+    app: ShellApp,
+    all: Rc<AllChats>,
     query: String,
     filter: FilterPill,
-    view: canvas::View,
+    /// Whether the window was too narrow for the full sidebar in the last frame.
+    was_narrow: bool,
     /// Moves the keyboard to the search field in the next frame.
     focus_search: bool,
     /// Whether the keyboard was in a text field in the last frame. Escape has already left it when it arrives here.
     was_typing: bool,
     shortcuts: shortcuts::Dialog,
-    /// A short answer in the top bar, and when it goes away.
-    note: Option<(String, f64)>,
-    /// The sample sheet, while it covers the window.
+    /// Stands in for the hub, in the trial.
+    trial: Option<demo::Hub>,
+    /// The sample sheet, while it covers the trial's window.
     samples: Option<samples::Samples>,
 }
 
-impl Trial {
-    fn new(now_ms: f64) -> Self {
+impl Window {
+    /// The new look around `app`, which keeps the connection to the hub. The context needs [`init`].
+    pub fn new(mut app: ShellApp) -> Self {
+        app.canvas = Canvas::in_new_look();
+        app.set_visuals = theme::apply_visuals;
         Self {
-            state: demo::made_up_state(now_ms),
-            selected: Some(demo::FIRST_SELECTED.to_owned()),
-            open_chat: None,
-            page: Page::Canvas,
-            sidebar: Mode::Expanded,
-            was_narrow: false,
+            app,
+            all: Rc::default(),
             query: String::new(),
             filter: FilterPill::All,
-            view: canvas::View::new(),
+            was_narrow: false,
             focus_search: false,
             was_typing: false,
             shortcuts: shortcuts::Dialog::default(),
-            note: None,
+            trial: None,
             samples: None,
         }
     }
 
+    /// The window with made-up chats and no hub behind it.
+    fn trial(now_ms: f64) -> Self {
+        let (hub, client) = demo::Hub::new();
+        let mut window = Self::new(ShellApp::new(client, None, None, false));
+        window.trial = Some(hub);
+        window.hear(demo::first_messages(now_ms), now_ms);
+        window.app.view.select(demo::FIRST_SELECTED);
+        window
+    }
+
+    /// Takes in messages as if they came from the hub.
+    fn hear(&mut self, messages: Vec<hub_protocol::StreamMessage>, now_ms: f64) {
+        for message in messages {
+            let event = crate::client::ClientEvent::Message(Box::new(message));
+            self.app.handle_event(event, now_ms);
+        }
+    }
+
+    /// What has to happen before a frame, also for a window that nobody sees.
+    fn tick(&mut self, ctx: &egui::Context, now_ms: f64) {
+        if let Some(hub) = &mut self.trial {
+            for answer in hub.answers(self.app.state.visible()) {
+                self.app.handle_event(answer, now_ms);
+            }
+        }
+        let page = self.app.page;
+        self.app.follow_hub(ctx, now_ms);
+        // An update that failed opens today's Settings, where its reason is. Here the top bar says it.
+        self.app.page = page;
+        self.app.errors_to_note(now_ms);
+        if self.trial.is_none() {
+            self.app.sync_title(ctx);
+        }
+        self.app.look_after_window(ctx);
+    }
+
     fn show(&mut self, ui: &mut Ui, now_ms: f64) {
         let look = Look::of(ui.ctx().theme());
+        if let Some(reason) = self.app.open_failed.clone() {
+            self.app.draw_open_failed(ui, &look.palette(), &reason);
+            return;
+        }
         self.shortcuts.show(ui.ctx(), look);
         self.handle_keys(ui.ctx(), now_ms);
         if let Some(samples) = &mut self.samples {
@@ -147,7 +198,7 @@ impl Trial {
         let is_narrow = window_width < FOLD_BELOW;
         if is_narrow != self.was_narrow {
             self.was_narrow = is_narrow;
-            self.sidebar = match (self.sidebar, is_narrow) {
+            self.app.sidebar = match (self.app.sidebar, is_narrow) {
                 (Mode::Expanded, true) => Mode::Icons,
                 (Mode::Icons, false) => Mode::Expanded,
                 (mode, _) => mode,
@@ -155,61 +206,67 @@ impl Trial {
         }
     }
 
+    fn read_all_chats(&mut self, now_ms: f64) {
+        let revision = Some(self.app.view.revision());
+        if self.all.revision != revision {
+            let state = self.app.state.visible();
+            self.all = Rc::new(AllChats {
+                revision,
+                chats: state.chats(now_ms),
+                trees: state.canvas_trees(ShowMode::All, now_ms),
+            });
+        }
+    }
+
     fn show_window(&mut self, ui: &mut Ui, look: &Look, now_ms: f64) {
         let window_width = ui.max_rect().width();
-        let chats = self.state.chats(now_ms);
-        let all = self.state.canvas_trees(ShowMode::All, now_ms);
-        let teams = teams(&chats, &all);
-        let is_selected = |node: &&Node| Some(node.id.as_str()) == self.selected.as_deref();
-        let chosen = teams.iter().enumerate().find_map(|(index, team)| {
+        self.read_all_chats(now_ms);
+        let all = Rc::clone(&self.all);
+        let show = self.app.shown_mode();
+        let app = &mut self.app;
+        app.view.start_frame(app.state.visible(), show, now_ms);
+        app.follow_selection(now_ms);
+        let teams = teams(&all.chats, &all.trees);
+        let is_selected = |node: &&Node| Some(node.id.as_str()) == app.view.selected();
+        let chosen = teams.iter().find_map(|team| {
             let mut nodes = std::iter::once(team.lead).chain(team.crew.iter().copied());
-            Some((index, nodes.find(is_selected)?))
+            Some((team, nodes.find(is_selected)?))
         });
-        if let Some((index, _)) = chosen {
-            self.open_chat = Some(teams[index].chat.key.clone());
-        } else {
-            self.selected = None; // its card is gone
-        }
-        let is_open = |team: &&Team<'_>| Some(&team.chat.key) == self.open_chat.as_ref();
-        let open = teams.iter().find(is_open).or(teams.first());
-        let mut shown = self.state.canvas_trees(self.state.settings.show, now_ms);
-        shown.retain(|tree| open.is_some_and(|team| team.chat.key == tree.key));
 
         let from_sidebar = self.show_sidebar(ui, look, &teams);
         let mut action = self.show_top_bar(ui, look, window_width, now_ms);
-        let mut clicked = None;
         let mut found = FilterResult::default();
-        if self.page == Page::Canvas {
+        if self.app.page == Page::Canvas {
             let asked;
-            (asked, found) = self.show_canvas_bars(ui, look, &shown, window_width);
+            (asked, found) = self.show_canvas_bars(ui, look, window_width);
             action = action.or(asked);
             let covers = window_width < COVER_BELOW;
-            let is_closed = chosen.is_some_and(|(index, node)| {
-                self.show_details(ui, look, node, &teams[index], covers, now_ms)
+            let is_closed = chosen.is_some_and(|(team, node)| {
+                self.show_details(ui, look, node, team, covers, now_ms)
             });
             if chosen.is_none() || !covers {
-                clicked = self.show_canvas(ui, look, &chats, &shown, &found, now_ms);
+                self.show_canvas(ui, look, found.clone(), now_ms);
+            } else {
+                self.app.canvas.close_menu(false);
             }
             if is_closed {
-                self.selected = None;
+                self.app.view.clear_selection();
+                ui.ctx().request_repaint();
             }
         } else {
-            let title = format!("{} isn't in the new look yet", self.page.title());
+            let title = format!("{} isn't in the new look yet", self.app.page.title());
             let body = "This page comes with a later step. Today's window still has it.";
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(look.frame))
-                .show(ui, |ui| canvas::show_note(ui, look, &title, body));
+                .show(ui, |ui| canvas::show_note(ui, look, &title, body, &[]));
         }
 
-        if clicked.is_some() {
-            self.selected = clicked;
-        }
         if let Some(action) = action {
-            self.apply(action, &found);
+            self.apply(action, &found, now_ms);
             ui.ctx().request_repaint();
         }
         if let Some(action) = from_sidebar {
-            self.apply_sidebar(action, now_ms);
+            self.apply_sidebar(action);
             ui.ctx().request_repaint();
         }
     }
@@ -220,27 +277,28 @@ impl Trial {
         look: &Look,
         teams: &[Team<'_>],
     ) -> Option<sidebar::Action> {
-        let width = match self.sidebar {
+        let mode = self.app.sidebar;
+        let width = match mode {
             Mode::Expanded => sidebar::WIDTH,
             Mode::Icons => sidebar::FOLDED_WIDTH,
             Mode::Hidden => return None,
         };
-        let programs = self.state.other_programs();
-        let update = self.state.update.as_ref().filter(|update| update.available);
+        let state = self.app.state.visible();
+        let update = state.update.as_ref().filter(|update| update.available);
         let sidebar = Sidebar {
             teams,
-            programs: &programs,
-            processes_state: self.state.processes_state,
-            view: self.page,
-            selected: self.selected.as_deref(),
+            programs: self.app.view.programs(),
+            processes_state: state.processes_state,
+            view: self.app.page,
+            selected: self.app.view.selected(),
             update: update.and_then(|update| update.latest_version.as_deref()),
         };
-        egui::Panel::left(("new_look_sidebar", self.sidebar == Mode::Icons))
+        egui::Panel::left(("new_look_sidebar", mode == Mode::Icons))
             .exact_size(width)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(look.frame))
-            .show(ui, |ui| match self.sidebar {
+            .show(ui, |ui| match mode {
                 Mode::Icons => sidebar.show_folded(ui, look),
                 _ => sidebar.show(ui, look),
             })
@@ -248,27 +306,26 @@ impl Trial {
     }
 
     fn show_top_bar(
-        &mut self,
+        &self,
         ui: &mut Ui,
         look: &Look,
         window_width: f32,
         now_ms: f64,
     ) -> Option<Action> {
-        if self
-            .note
-            .as_ref()
-            .is_some_and(|&(_, until)| until <= now_ms)
-        {
-            self.note = None;
+        let note = self.app.note_now();
+        if let Some((_, Some(until_ms))) = note {
+            let seconds = (until_ms - now_ms).clamp(0.0, 60_000.0) / 1000.0;
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(seconds));
         }
         let bar = TopBar {
-            title: self.page.title(),
-            is_canvas: self.page == Page::Canvas,
-            has_sidebar_button: self.sidebar != Mode::Expanded,
-            preset: self.state.settings.preset,
-            show: self.state.settings.show,
-            zoom_percent: self.view.zoom_percent(),
-            note: self.note.as_ref().map(|(text, _)| text.as_str()),
+            title: self.app.page.title(),
+            is_canvas: self.app.page == Page::Canvas,
+            has_sidebar_button: self.app.sidebar != Mode::Expanded,
+            preset: self.app.state.visible().settings.preset,
+            show: self.app.shown_mode(),
+            zoom_percent: self.app.canvas.zoom_percent(),
+            note: note.map(|(text, _)| text),
             window_width,
         };
         show_bar(
@@ -284,19 +341,18 @@ impl Trial {
         &mut self,
         ui: &mut Ui,
         look: &Look,
-        shown: &[Tree],
         window_width: f32,
     ) -> (Option<Action>, FilterResult) {
         let filter = FilterBar {
-            trees: shown,
+            trees: self.app.view.trees(),
             query: &mut self.query,
             chosen: self.filter,
             focus_search: std::mem::take(&mut self.focus_search),
             window_width,
         };
         let status = StatusBar {
-            stats: collect_canvas_stats(shown),
-            is_following: self.view.is_following,
+            stats: self.app.view.stats,
+            is_following: self.app.canvas.is_following(),
         };
         let (filtered, found) = show_bar(
             ui,
@@ -325,8 +381,12 @@ impl Trial {
         covers: bool,
         now_ms: f64,
     ) -> bool {
-        let call = node.call_id.as_deref().and_then(|id| self.state.call(id));
+        let state = self.app.state.visible();
+        let call = node.call_id.as_deref().and_then(|id| state.call(id));
         let frame = egui::Frame::new().fill(look.frame);
+        if node.running {
+            ui.ctx().request_repaint_after(Duration::from_secs(1)); // its time counts up
+        }
         let show = |ui: &mut Ui| panel::show(ui, look, node, call, team, now_ms);
         if covers {
             let covering = egui::CentralPanel::default().frame(frame);
@@ -343,196 +403,170 @@ impl Trial {
             .inner
     }
 
-    fn show_canvas(
-        &mut self,
-        ui: &mut Ui,
-        look: &Look,
-        chats: &[Chat],
-        shown: &[Tree],
-        found: &FilterResult,
-        now_ms: f64,
-    ) -> Option<String> {
-        let status = |view: &canvas::View| (view.zoom_percent(), view.is_following);
-        let before = status(&self.view);
-        let clicked = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(look.canvas))
-            .show(ui, |ui| {
-                canvas::paint_light(ui.painter(), ui.max_rect(), look);
-                let selected = self.selected.as_deref();
-                match teams(chats, shown).first() {
-                    Some(team) => {
-                        let view = &mut self.view;
-                        canvas::show(ui, look, team, found, selected, view, now_ms)
-                    }
-                    None => {
-                        let body = "Choose All at the top to see everything.";
-                        canvas::show_note(ui, look, "Nothing to show right now", body);
-                        None
-                    }
-                }
-            })
-            .inner;
-        if status(&self.view) != before {
-            // The bars are there already, with the old values.
-            ui.ctx().request_repaint();
+    fn show_canvas(&mut self, ui: &mut Ui, look: &Look, found: FilterResult, now_ms: f64) {
+        let ctx = ui.ctx().clone();
+        let area = ui.available_rect_before_wrap();
+        let app = &mut self.app;
+        app.canvas.set_filter_result(found);
+        app.canvas.set_unfolded(Rc::clone(app.view.unfolded()));
+        app.canvas
+            .set_keys_suppressed(self.shortcuts.is_open() || egui::Popup::is_any_open(&ctx));
+        let status = |canvas: &Canvas| (canvas.zoom_percent(), canvas.is_following());
+        let before = status(&app.canvas);
+        let selected = app.view.selected().map(str::to_owned);
+        let actions = app.show_canvas(ui, &look.palette(), selected.as_deref(), now_ms);
+        for action in &actions {
+            // A crew badge can stand for a helper that is folded away.
+            if let CanvasAction::Select(id) = action {
+                app.view.bring_back(id, &self.all.trees);
+            }
         }
-        clicked
+        let is_changed = app.apply_canvas_actions(actions, &ctx, now_ms);
+        if is_changed || status(&app.canvas) != before {
+            // The bars are there already, with the old values.
+            ctx.request_repaint();
+        }
+        if app.view.trees().is_empty() {
+            let presets = &canvas::EMPTY_PRESETS[..];
+            let ((title, body), presets) = if self.all.trees.is_empty() {
+                (canvas::NO_CHATS_TEXT, presets)
+            } else if !app.view.marks().closed.is_empty() {
+                (CLOSED_CARDS_TEXT, &[][..])
+            } else {
+                (canvas::NOTHING_SHOWN_TEXT, presets)
+            };
+            let place = egui::UiBuilder::new().max_rect(area);
+            let mut place = ui.new_child(place);
+            if let Some(preset) = canvas::show_note(&mut place, look, title, body, presets) {
+                app.save_patch(json!({ "preset": preset }));
+            }
+        }
     }
 
-    fn apply(&mut self, action: Action, found: &FilterResult) {
+    fn apply(&mut self, action: Action, found: &FilterResult, now_ms: f64) {
+        let app = &mut self.app;
         match action {
-            Action::ShowSidebar => self.sidebar = Mode::Expanded,
-            Action::Preset(preset) => self.state.settings.preset = preset,
-            Action::Show(show) => {
-                self.state.settings.show = show;
-                self.view.is_following = true;
-            }
-            Action::ClearFinished => self.clear_finished(),
-            Action::Arrange | Action::Fit => self.view.is_following = true,
-            Action::ZoomOut => self.view.zoom_out(),
-            Action::ZoomIn => self.view.zoom_in(),
-            Action::ResetZoom => self.view.zoom_to(1.0),
+            Action::ShowSidebar => app.sidebar = Mode::Expanded,
+            Action::Preset(preset) => app.save_patch(json!({ "preset": preset })),
+            Action::Show(show) => app.choose_show(show),
+            Action::ClearFinished => app.apply_canvas_choice(CanvasChoice::Clear, now_ms),
+            Action::Arrange => app.apply_canvas_choice(CanvasChoice::Arrange, now_ms),
+            Action::Fit => app.canvas.fit(),
+            Action::ZoomOut => app.canvas.zoom_by(1.0 / ZOOM_STEP),
+            Action::ZoomIn => app.canvas.zoom_by(ZOOM_STEP),
+            Action::ResetZoom => app.canvas.reset_zoom(),
             Action::Filter(filter) => self.filter = filter,
             Action::OpenFirstMatch => {
                 if let Some(first) = found.ids.first() {
-                    self.selected = Some(first.clone());
+                    app.view.select(first);
+                    app.canvas.locate(first);
                 }
             }
-            Action::AutoFit(is_on) => self.view.is_following = is_on,
+            Action::AutoFit(is_on) => app.canvas.set_following(is_on),
             Action::Shortcuts => self.shortcuts.open(),
         }
     }
 
-    fn apply_sidebar(&mut self, action: sidebar::Action, now_ms: f64) {
+    fn apply_sidebar(&mut self, action: sidebar::Action) {
+        let app = &mut self.app;
         match action {
-            sidebar::Action::Fold(mode) => self.sidebar = mode,
-            sidebar::Action::Open(page) => self.page = page,
-            sidebar::Action::Manager => {
-                self.tell("The trial doesn't open the manager", now_ms);
-            }
-            sidebar::Action::Update => self.tell("The trial doesn't install updates", now_ms),
+            sidebar::Action::Fold(mode) => app.sidebar = mode,
+            sidebar::Action::Open(page) => app.navigate(page),
+            sidebar::Action::Manager => app.request(Request::Manager),
+            sidebar::Action::Update => app.request(Request::Update),
             sidebar::Action::Select(id) => {
-                self.page = Page::Canvas;
-                self.selected = Some(id);
+                if app.view.bring_back(&id, &self.all.trees) {
+                    app.hide_closed_note();
+                }
+                app.navigate(Page::Canvas);
+                app.view.select(id);
+                app.canvas.reveal_selected();
             }
         }
-    }
-
-    fn tell(&mut self, text: &str, now_ms: f64) {
-        const SHOWN_FOR_MS: f64 = 4000.0;
-        self.note = Some((text.to_owned(), now_ms + SHOWN_FOR_MS));
-    }
-
-    /// The helpers that are done leave the canvas. In the real window the hub does this.
-    fn clear_finished(&mut self) {
-        let trees = self.state.canvas_trees(ShowMode::All, 0.0);
-        let finished = trees
-            .iter()
-            .flat_map(|tree| &tree.nodes)
-            .filter(|node| !node.running)
-            .filter_map(|node| node.call_id.clone())
-            .collect();
-        self.state
-            .apply(hub_protocol::StreamMessage::Drop(finished), 0.0);
-        self.view.is_following = true;
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context, now_ms: f64) {
-        use egui::Key;
-        if self.shortcuts.is_open() || egui::Popup::is_any_open(ctx) {
+        if self.shortcuts.is_open() {
+            let keys = self.app.read_window_keys(ctx);
+            if keys.is_some_and(|keys| keys.shortcuts) {
+                self.shortcuts.close();
+                ctx.request_repaint();
+            }
             return;
         }
-        const DIGITS: [Key; 4] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3];
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        if self.samples.is_none() {
+            let Some(mut keys) = self.app.read_window_keys(ctx) else {
+                return;
+            };
+            if keys.shortcuts {
+                self.shortcuts.open();
+                return;
+            }
+            if keys.clear_selection && self.was_typing {
+                self.query.clear();
+                keys.clear_selection = false;
+            }
+            self.focus_search |= std::mem::take(&mut keys.search) && self.app.page == Page::Canvas;
+            self.app.apply_keys(ctx, keys);
+        }
+        if self.trial.is_some() {
+            self.handle_trial_keys(ctx, now_ms);
+        }
+    }
+
+    fn handle_trial_keys(&mut self, ctx: &egui::Context, now_ms: f64) {
+        use egui::Key;
         // Ctrl counts as it was when the key went down, not as it is at the end of the frame.
         let pressed = |wanted: Key, with_command: bool| {
             ctx.input(|input| {
                 input.events.iter().any(|event| {
                     matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
-                        if *key == wanted && modifiers.command == with_command && !modifiers.alt
-                            && !(modifiers.shift && DIGITS.contains(key)))
+                        if *key == wanted && modifiers.command == with_command && !modifiers.alt)
                 })
             })
         };
-        if pressed(Key::B, true) {
-            self.sidebar = self.sidebar.next();
-        }
         for (key, scale) in [(Key::Num1, 1.0), (Key::Num2, 1.25), (Key::Num3, 1.5)] {
             if pressed(key, true) {
                 ctx.set_pixels_per_point(scale);
             }
         }
-        let is_pressed = |key| pressed(key, false);
-        if is_pressed(Key::Escape) {
-            if self.was_typing {
-                self.query.clear();
-            } else {
-                self.selected = None;
-            }
-        }
         if ctx.text_edit_focused() {
             return;
         }
-        if is_pressed(Key::T) {
-            ctx.set_theme(match ctx.theme() {
-                egui::Theme::Dark => egui::ThemePreference::Light,
-                egui::Theme::Light => egui::ThemePreference::Dark,
-            });
+        if pressed(Key::T, false) {
+            let theme = match ctx.theme() {
+                egui::Theme::Dark => "light",
+                egui::Theme::Light => "dark",
+            };
+            self.app.save_patch(json!({ "theme": theme }));
         }
-        if is_pressed(Key::S) {
+        if pressed(Key::S, false) {
             self.samples = match self.samples {
                 Some(_) => None,
                 None => Some(samples::Samples::default()),
             };
         }
-        if is_pressed(Key::N) {
-            demo::add_helpers(&mut self.state, now_ms);
-        }
-        if is_pressed(Key::P) {
-            self.page = Page::Presets;
-        }
-        // On some keyboards it only arrives as a letter.
-        let is_question =
-            |event: &egui::Event| matches!(event, egui::Event::Text(text) if text == "?");
-        if is_pressed(Key::Questionmark) || ctx.input(|input| input.events.iter().any(is_question))
-        {
-            self.apply(Action::Shortcuts, &FilterResult::default());
-        }
-        if self.page != Page::Canvas || self.samples.is_some() {
-            return;
-        }
-        // The key must not arrive as a letter in the field that it opens.
-        let slash = |input: &mut egui::InputState| {
-            let is_slash =
-                |event: &egui::Event| matches!(event, egui::Event::Text(text) if text == "/");
-            let count = input.events.len();
-            input.events.retain(|event| !is_slash(event));
-            input.events.len() < count
-        };
-        if ctx.input_mut(slash) {
-            self.focus_search = true;
-        }
-        for (keys, action) in [
-            (&[Key::Num0][..], Action::ResetZoom),
-            (&[Key::Num1], Action::Show(ShowMode::Task)),
-            (&[Key::Num2], Action::Show(ShowMode::Active)),
-            (&[Key::Num3], Action::Show(ShowMode::All)),
-            (&[Key::F], Action::Fit),
-            (&[Key::A], Action::Arrange),
-            (&[Key::Plus, Key::Equals], Action::ZoomIn),
-            (&[Key::Minus], Action::ZoomOut),
-        ] {
-            if keys.iter().any(|&key| is_pressed(key)) {
-                self.apply(action, &FilterResult::default());
-            }
+        if pressed(Key::N, false) {
+            let more = demo::more_helpers(self.app.state.visible(), now_ms);
+            self.hear(more, now_ms);
         }
     }
 }
 
-impl eframe::App for Trial {
+impl eframe::App for Window {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx, now_unix_ms());
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.show(ui, crate::shell::logic::now_unix_ms());
-        // The running times count up.
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        self.show(ui, now_unix_ms());
+    }
+
+    fn on_exit(&mut self) {
+        self.app.finish();
     }
 }
 

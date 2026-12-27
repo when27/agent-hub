@@ -16,8 +16,8 @@ const KEY_HEIGHT: f32 = 22.0;
 const KEY_SIDE: f32 = 7.0;
 const KEY_GAP: f32 = 4.0;
 
-/// What works in the trial. The keys that move and open cards come with the canvas.
-const ROWS: [(&str, &[&str]); 11] = [
+/// The same as in the page's dialog.
+pub const ROWS: [(&str, &[&str]); 17] = [
     ("Find a card", &["/"]),
     ("Fit the cards to the window", &["F"]),
     ("Arrange the cards", &["A"]),
@@ -28,7 +28,19 @@ const ROWS: [(&str, &[&str]); 11] = [
     ("Show everything", &["3"]),
     ("Open Presets & Pipeline", &["P"]),
     ("Fold, hide or show the sidebar", &["Ctrl", "B"]),
+    ("Previous or next card in the details", &["[", "]"]),
     ("Close this, a search or the details", &["Esc"]),
+    ("Open the card you're on", &["Enter"]),
+    (
+        "Move the card you're on, faster with Shift",
+        &["↑", "↓", "←", "→"],
+    ),
+    ("Move a card in steps of 20", &["Shift", "drag"]),
+    ("Move a card without lining it up", &["Alt", "drag"]),
+    (
+        "Pin, colour, update or close a card",
+        &["right-click", "Shift", "F10"],
+    ),
 ];
 
 /// The keyboard moves into the dialog when it opens, and back when it closes.
@@ -43,6 +55,10 @@ impl Dialog {
     pub fn open(&mut self) {
         self.is_new = !self.is_open;
         self.is_open = true;
+    }
+
+    pub fn close(&mut self) {
+        self.is_open = false;
     }
 
     pub fn is_open(&self) -> bool {
@@ -89,6 +105,7 @@ fn show(ctx: &Context, look: &Look, is_new: bool) -> bool {
         let room = window - Vec2::splat(2.0 * PADDING + 24.0);
         let width = WIDTH.min(room.x).max(0.0);
         ui.set_width(width);
+        ui.set_max_height(room.y.max(0.0)); // else egui stops at 400
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let (head, heading) = ui.allocate_exact_size(vec2(width, PAGE_TITLE.line), Sense::hover());
         heading.widget_info(|| WidgetInfo::labeled(Role::Heading, true, TITLE));

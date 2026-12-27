@@ -27,7 +27,7 @@ export function makeBadge(role) {
 }
 
 /** A small badge with the state in its corner. */
-function fillCrewBadge(el, role, status, isPicked) {
+export function fillCrewBadge(el, role, status, isPicked) {
   el.classList.add("crew");
   el.classList.toggle("is-picked", isPicked);
   el.dataset.status = status;

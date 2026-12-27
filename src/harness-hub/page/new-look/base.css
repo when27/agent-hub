@@ -32,6 +32,8 @@
   --failed: light-dark(#B02A1E, #FF9584);
   --warn: light-dark(#8F4A00, #FFB067);
   --idle: light-dark(#5E5157, #C9BDBB);
+  --mark-yellow: light-dark(#C79A00, #F2D64B);
+  --mark-pink: light-dark(#B8326F, #FF8FC0);
   --shadow: light-dark(#462D3424, #0F090C59);
 
   /* A role's colour is only ever on its badge. */

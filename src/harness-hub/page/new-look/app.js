@@ -1,9 +1,8 @@
 // The page of the new look: live messages, the frame around the canvas, the menus and the keyboard. It shares the model,
 // the canvas and the details with today's page (../app.js), which it replaces in the last step of plan.md.
-import { CanvasController } from "../canvas.js";
 import { canvasMenuOptions, cardAndAbove, closableCards, closeCard, createCardMarks, helpersToClear, isClosedChat } from "../cards.js";
 import { InspectorController, nodeMarkdown } from "../inspector.js";
-import { ContextMenu, canvasMenu, nodeMenu } from "../menu.js";
+import { canvasMenu, nodeMenu } from "../menu.js";
 import {
   applyMessage,
   collectCanvasStats,
@@ -22,6 +21,8 @@ import { OtherProgramsList } from "../programs.js";
 import { FilterBar, StatusBar, TopBar } from "./bars.js";
 import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
 import { byId, ChatList } from "./sidebar.js";
+import { TeamCanvas } from "./team-canvas.js";
+import { TeamMenu } from "./team-menu.js";
 
 const PAGE_TITLES = {
   canvas: "Canvas",
@@ -49,7 +50,7 @@ const shortcuts = byId("shortcuts");
 const state = createState();
 const collapsedIds = new Set();
 const marks = createCardMarks();
-const contextMenu = new ContextMenu();
+const contextMenu = new TeamMenu();
 let activePage = "canvas";
 let sidebarState = "expanded";
 let matches = [];
@@ -112,16 +113,20 @@ const filterBar = new FilterBar({
   },
 });
 const statusBar = new StatusBar();
+
+/** A click on a chat or a crew badge selects the card, shows it and opens its details. */
+function selectFromList(nodeId) {
+  bringBack(nodeId);
+  setPage("canvas");
+  flushRender();
+  openDetails(nodeId);
+  canvas.reveal(nodeId);
+}
+
 const chatList = new ChatList({
   listEl: byId("chats-list"),
   countEl: byId("chats-count"),
-  onSelect: (nodeId) => {
-    bringBack(nodeId);
-    setPage("canvas");
-    flushRender();
-    openDetails(nodeId);
-    canvas.reveal(nodeId);
-  },
+  onSelect: selectFromList,
 });
 
 const inspector = new InspectorController({
@@ -163,7 +168,7 @@ const programsList = new OtherProgramsList({
   onMenuChoice: chooseShared,
 });
 
-const canvas = new CanvasController({
+const canvas = new TeamCanvas({
   viewport: byId("canvas-viewport"),
   gridSvg: byId("canvas-grid"),
   guidesSvg: byId("canvas-guides"),
@@ -185,6 +190,7 @@ const canvas = new CanvasController({
   onToggleCollapse: toggleCollapsed,
   onFollowChange: renderView,
   onOpenMenu: openMenu,
+  onSelectCrew: selectFromList,
   marks,
 });
 
@@ -192,7 +198,7 @@ const canvas = new CanvasController({
 function renderView() {
   const isFollowing = canvas.isFollowing();
   statusBar.showFollowing(isFollowing);
-  canvas.setMinimapVisible(state.settings.minimap && !isFollowing);
+  canvas.setMinimapVisible(state.settings.minimap);
 }
 
 /** With auto-fit on, the cards also fit beside the details. Not at once: a double-click must find its card where it was. */
@@ -439,7 +445,8 @@ function flushRender() {
   const trees = getCanvasTrees(state, state.settings.show, collapsedIds, marks);
   const nodes = trees.flatMap((tree) => tree.nodes);
   matches = findMatches(nodes);
-  canvas.update(trees);
+  // The crew strip of a chat also shows the helpers that are folded away.
+  canvas.update(trees, collapsedIds.size > 0 ? getCanvasTrees(state, state.settings.show, null, marks) : trees);
   canvas.setFilterMatch(filterBar.isActive ? new Set(matches) : null);
 
   topBar.render(state.settings);

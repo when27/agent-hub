@@ -157,6 +157,32 @@ fn finite_egui_rect(rect: EguiRect) -> bool {
         && rect.max.y.is_finite()
 }
 
+/// How the small map looks.
+pub struct MinimapStyle {
+    pub ground: Color32,
+    pub border: Color32,
+    pub radius: u8,
+    /// The fill and border of a card, and of one at work.
+    pub card: (Color32, Color32),
+    pub running: (Color32, Color32),
+    /// The frame around what the canvas shows.
+    pub view: Color32,
+}
+
+impl MinimapStyle {
+    /// Today's look, like `.minimap` in `page/app.css`.
+    pub fn today(palette: &Palette) -> Self {
+        Self {
+            ground: palette.surface,
+            border: palette.border_strong,
+            radius: 6,
+            card: (palette.surface_active, palette.border_strong),
+            running: (palette.accent_soft, palette.accent),
+            view: palette.accent,
+        }
+    }
+}
+
 pub fn draw_minimap(
     painter: &Painter,
     rect: EguiRect,
@@ -165,7 +191,7 @@ pub fn draw_minimap(
     transform: Transform,
     view_w: f64,
     view_h: f64,
-    palette: &Palette,
+    style: &MinimapStyle,
     running_ids: &HashSet<String>,
 ) {
     if !rect.is_positive() || !finite_egui_rect(rect) {
@@ -174,8 +200,8 @@ pub fn draw_minimap(
     if !rect.intersects(painter.clip_rect()) {
         return;
     }
-    let radius = 6u8;
-    painter.rect_filled(rect, egui::CornerRadius::same(radius), palette.surface);
+    let radius = egui::CornerRadius::same(style.radius);
+    painter.rect_filled(rect, radius, style.ground);
     let content = painter.with_clip_rect(rect.shrink(1.0));
     let meta = minimap_meta(bounds, transform, view_w, view_h);
     if meta.map_scale.is_finite() && meta.map_scale > 0.0 {
@@ -189,16 +215,10 @@ pub fn draw_minimap(
             if !node_rect.is_positive() || !finite_egui_rect(node_rect) {
                 continue;
             }
-            let running = running_ids.contains(id);
-            let fill = if running {
-                palette.accent_soft
+            let (fill, stroke_color) = if running_ids.contains(id) {
+                style.running
             } else {
-                palette.surface_active
-            };
-            let stroke_color = if running {
-                palette.accent
-            } else {
-                palette.border_strong
+                style.card
             };
             content.rect(
                 node_rect,
@@ -218,15 +238,15 @@ pub fn draw_minimap(
                 viewport_rect,
                 2.0,
                 Color32::TRANSPARENT,
-                Stroke::new(1.5, palette.accent),
+                Stroke::new(1.5, style.view),
                 StrokeKind::Middle,
             );
         }
     }
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(radius),
-        Stroke::new(1.0, palette.border_strong),
+        radius,
+        Stroke::new(1.0, style.border),
         StrokeKind::Inside,
     );
 }

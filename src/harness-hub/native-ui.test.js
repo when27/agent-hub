@@ -286,13 +286,13 @@ test("launchNativeUi passes the startup line on stdin and never on the command l
   const child2 = { pid: 7, stdin: { on() {}, end() {} }, unref() {}, once() {} };
   launchNativeUi({
     binary: "/opt/fake/harness-hub-ui", port: 1, code: "b".repeat(32),
-    testContext: true, allowInTest: true, platform: "win32", env: {},
+    testContext: true, allowInTest: true, platform: "win32", env: {}, hasNewLook: true,
     spawnImpl(command, args, options) { second.push({ command, args, options }); return child2; },
   });
   assert.equal(second.length, 1);
   assert.equal(second[0].options.windowsHide, true, "a fake Windows console window stays hidden in tests");
   assert.equal(second[0].options.detached, false);
-  assert.deepEqual(second[0].args, ["--window"]);
+  assert.deepEqual(second[0].args, ["--window", "--new-look"]);
 });
 
 test("closeNativeUi accepts missing or incomplete handles", () => {

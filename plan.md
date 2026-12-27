@@ -311,25 +311,32 @@ Today's files, which show what the new look has to do. The new code goes into `p
   icons, the arrow below the icons hides it, and the button in the top bar always brings the full one back. Ctrl+B goes round all three.
 - **Crew badges** have a limit: five in the sidebar, eight on a card, then "+22". The selected helper gets a place first, then failed ones,
   then those at work, then the newest. `rust/fixtures/frame.json` checks that both windows choose the same ones.
-- **The browser page is a real one now,** with your real chats: `node bin/harness-hub.js --new-look` opens it. Close Harness Hub first. Its
-  cards, details and right-click menu work, but still have today's structure in the new colours. Its other pages say that they
-  aren't there yet. That changes with steps 4 to 6.
-- **The native window is still a trial with made-up chats.** Its pages say that they aren't there yet. N adds more helpers, and the
-  scaling moved to Ctrl+1, 2 and 3, because 1, 2 and 3 now choose what is shown, as on the page.
+- **The browser page is a real one,** with your real chats. Its other pages say that they aren't there yet. That changes with steps 5
+  and 6.
+- **In the native window's trial** with made-up chats, N adds more helpers, and Ctrl+1, 2 and 3 set the scaling.
 
-### Next: step 4, the canvas
+**The canvas (step 4),** for both windows:
 
-Not started. This is where to pick it up:
+- **Both show your real chats.** Close Harness Hub and run `npm run window -- --new-look`. It opens the native window if the installed
+  program knows the new look, and today's window if it doesn't. `npm run build:native -- --install` builds one that knows it.
+- **The cards** have everything from [Cards](#cards): the big badge, state, folder, crew strip, latest step, review line, steps, time and
+  program. Below 70% they turn into badge, state and title, and below 40% into the badge alone.
+- **The crew strip** stays when a chat's helpers are folded away. A click on a badge opens that helper, and unfolds it if it has to.
+- **The lines** are square with round corners, and dashes run along those to helpers at work.
+- **The minimap** only shows up when Auto-fit is off and some cards are out of view.
+- **The right-click menu** has an icon for each entry, and the key that does the same.
+- **Opening the details** fits the cards into what is left, so none hides behind them. With Auto-fit off, the canvas only moves if the
+  card you open would be out of sight.
+- **Everything the window has to say** is in the top bar, and the newest message wins. "Connection lost" waits until there is nothing newer.
+- **One canvas, two looks:** the native window draws today's cards and the new ones with the same code for places, dragging and keys
+  (`Skin` in `canvas/mod.rs`). The page does the same with `team-canvas.js` on top of today's `canvas.js`. So a fix helps both.
+- **Today's window hasn't changed.** All 25,326 shapes that it draws in a long series of clicks, drags and menus were compared with the
+  version before this step, and they look the same.
 
-- **What to build:** the cards as described under [Cards](#cards), with every state, the zoomed-out card, lines, minimap and the
-  right-click menu, in both windows.
-- **Native window:** it has the new cards already, but no lines between them, no folder line, no minimap and no menu. Dragging cards is
-  missing, too. `new_look/canvas.rs` places them in rows for now; the real places come from `layout/mod.rs`.
-- **It also needs your real chats.** Today's window gets them in `shell/app.rs`. Connect the new one in this step, so that you can try it with
-  real work from then on.
-- **Browser page:** the cards come from today's `canvas.js`, with the colours in `page/new-look/canvas.css`. The minimap is hidden while Auto-fit is
-  on, because then you see everything anyway.
-- **Done when** every state in the table above can be seen in the demo, in both themes.
+### Next: step 5, Presets & Pipeline
+
+Not started. Today's page is in `views.js`, and in `shell/presets/` for the native window. Steps 5 and 6 touch different files, so they can also be
+done side by side.
 
 ### Things to watch out for
 
@@ -337,7 +344,8 @@ Not started. This is where to pick it up:
 - The new fonts don't cover every script. Cyrillic, Chinese, Greek and emoji come from the fonts of the system. In the native window such
   letters aren't bold in titles; in the page they are.
 - Names tell controls apart: two with the same name in one part of the window need their own `push_id`.
-- The page measures its cards, but the native window has one fixed width for all of them. It needs the architect's own width.
+- In egui, a button on a card that can be dragged gets the click, but the card gets the drag. Give the button its own `Gesture`, and
+  test it with a press and a release in two frames (`click_at` in `new_look/tests.rs`). In one frame, everything looks fine.
 - The card size is in `layout.js`, `layout/mod.rs`, `app.css` and about 28 lines of tests. Change them together, and then run
   `node rust/fixtures/generate.mjs`.
 - Many native tests look for exact texts and positions. Change a test only where the plan changes the behaviour, and say which.

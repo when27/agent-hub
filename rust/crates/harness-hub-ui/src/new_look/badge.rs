@@ -1,7 +1,7 @@
 //! The parts that several places of the new look share: role badges, state symbols, the crew strip and step marks.
 
 use super::paint_text;
-use super::theme::{Icon, Look, SMALL, STRONG, layout, role_icon, status_icon};
+use super::theme::{Icon, Look, SMALL, STRONG, TextKind, layout, role_icon, status_icon};
 use crate::state::{Node, NodeRole, NodeStatus};
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui::{CornerRadius, Painter, Sense};
@@ -75,7 +75,7 @@ pub fn status_symbol(painter: &Painter, center: Pos2, size: f32, look: &Look, st
 }
 
 /// The state as a word with a capital letter, such as "Working".
-fn state_word(node: &Node) -> String {
+pub fn state_word(node: &Node) -> String {
     let mut letters = node.status_text.chars();
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
@@ -84,19 +84,25 @@ fn state_word(node: &Node) -> String {
 }
 
 /// Paints the symbol and word of a card's state so that they end at `right_top`. Returns where they begin.
-pub fn state_tag(painter: &Painter, right_top: Pos2, look: &Look, node: &Node) -> f32 {
-    const SYMBOL: f32 = 15.0;
-    const GAP: f32 = 5.0;
+pub fn state_tag(
+    painter: &Painter,
+    right_top: Pos2,
+    look: &Look,
+    node: &Node,
+    kind: TextKind,
+) -> f32 {
+    let symbol_size = kind.size * 15.0 / STRONG.size;
+    let gap = kind.size * 5.0 / STRONG.size;
     let color = look.status(node.status);
-    let word = layout(painter, &state_word(node), STRONG, color, f32::INFINITY, 1);
+    let word = layout(painter, &state_word(node), kind, color, f32::INFINITY, 1);
     let word_left = (right_top.x - word.size().x).round();
     paint_text(painter, pos2(word_left, right_top.y), word);
     let symbol = pos2(
-        (word_left - GAP - SYMBOL / 2.0).round(),
-        right_top.y + STRONG.line / 2.0,
+        (word_left - gap - symbol_size / 2.0).round(),
+        right_top.y + kind.line / 2.0,
     );
-    status_symbol(painter, symbol, SYMBOL, look, node.status);
-    word_left - GAP - SYMBOL
+    status_symbol(painter, symbol, symbol_size, look, node.status);
+    word_left - gap - symbol_size
 }
 
 /// Model, effort and access of a card in one line, without the empty ones.
@@ -120,7 +126,7 @@ pub fn spoken(node: &Node) -> String {
     format!("{} {status}: {}", node.role.label(), node.title)
 }
 
-/// A small badge with the symbol of its state in the corner.
+/// A small badge with the symbol of its state in the corner. All of it grows with `rect`.
 pub fn crew_badge(
     painter: &Painter,
     rect: Rect,
@@ -130,19 +136,20 @@ pub fn crew_badge(
     behind: Color32,
     is_picked: bool,
 ) {
-    role_badge(painter, rect, Corners::All(4.0), look, role);
+    let scale = rect.width() / CREW_BADGE;
+    role_badge(painter, rect, Corners::All(4.0 * scale), look, role);
     if is_picked {
         painter.rect_stroke(
-            rect.expand(1.0),
-            CornerRadius::same(5),
-            Stroke::new(2.0, look.accent_line),
+            rect.expand(scale),
+            CornerRadius::from(5.0 * scale),
+            Stroke::new(2.0 * scale, look.accent_line),
             StrokeKind::Outside,
         );
     }
     // On top of the outline, which would hide half of it.
-    let mark = rect.right_bottom() + vec2(-2.0, -1.0);
-    painter.circle_filled(mark, 7.0, behind);
-    status_symbol(painter, mark, 12.0, look, status);
+    let mark = rect.right_bottom() + scale * vec2(-2.0, -1.0);
+    painter.circle_filled(mark, 7.0 * scale, behind);
+    status_symbol(painter, mark, 12.0 * scale, look, status);
 }
 
 /// The helpers that a strip with room for `most` shows, in their own order. The selected one gets a place first, then
@@ -232,37 +239,37 @@ pub fn crew_strip(
 }
 
 /// One slanted mark per step, at most the six newest, the current one longer and blue.
-/// `left` is the middle of the left edge. Returns where the marks end.
+/// `left` is the middle of the left edge. Returns where the marks end, with the gap behind them.
 pub fn step_marks(
     painter: &Painter,
     left: Pos2,
     look: &Look,
     steps: usize,
     is_running: bool,
+    scale: f32,
 ) -> f32 {
-    const HEIGHT: f32 = 5.0;
-    const SLANT: f32 = 0.9;
+    let (height, slant) = (5.0 * scale, 0.9 * scale);
     let count = steps.min(6);
     let mut x = left.x;
     for index in 0..count {
         let is_current = is_running && index + 1 == count;
         let (width, color) = if is_current {
-            (20.0, look.working)
+            (20.0 * scale, look.working)
         } else {
-            (12.0, look.fg3)
+            (12.0 * scale, look.fg3)
         };
-        let (top, bottom) = (left.y - HEIGHT / 2.0, left.y + HEIGHT / 2.0);
+        let (top, bottom) = (left.y - height / 2.0, left.y + height / 2.0);
         painter.add(Shape::convex_polygon(
             vec![
-                pos2(x + SLANT, top),
-                pos2(x + width + SLANT, top),
-                pos2(x + width - SLANT, bottom),
-                pos2(x - SLANT, bottom),
+                pos2(x + slant, top),
+                pos2(x + width + slant, top),
+                pos2(x + width - slant, bottom),
+                pos2(x - slant, bottom),
             ],
             color,
             Stroke::NONE,
         ));
-        x += width + 3.0;
+        x += width + 3.0 * scale;
     }
     x
 }

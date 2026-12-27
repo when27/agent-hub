@@ -1,9 +1,9 @@
 //! The pan and zoom canvas with the agent trees: a port of `page/canvas.js`.
 
-mod edges;
+pub(crate) mod edges;
 pub(crate) mod filter;
 pub(crate) mod menu_popup;
-mod minimap;
+pub(crate) mod minimap;
 pub(crate) mod node;
 mod overlays;
 mod paint;
@@ -16,15 +16,17 @@ use crate::layout::{
     Rect, Size, compute_alignment_guides, compute_bounds, compute_edges, compute_layout,
     fit_around_covers, zoom_at_point,
 };
+use crate::new_look::card;
+use crate::new_look::theme::Look;
 use crate::state::cards::{
     self, CanvasChoice, CanvasMenuOptions, CardChoice, CardMarks, CardMenuState, MenuId, MenuItem,
 };
-use crate::state::{CanvasStats, Node, Tree};
+use crate::state::{CanvasStats, Node, NodeRole, Tree};
 use crate::theme::Palette;
 use eframe::egui;
-use menu_popup::{MenuOutcome, MenuPopup};
-pub(crate) use overlays::collect_canvas_stats;
+use menu_popup::{MenuOutcome, MenuPopup, MenuStyle};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -89,6 +91,23 @@ fn action_for_item(item: &MenuItem, card_id: Option<String>) -> Option<CanvasAct
     Some(CanvasAction::CardMenu { node_id, choice })
 }
 
+/// Who draws the cards and what lies around them. Everything else about the canvas is the same in both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Skin {
+    /// Today's look, with the filter bar and the status line on the canvas.
+    #[default]
+    Today,
+    /// The new look, whose bars are beside the canvas.
+    New,
+}
+
+/// What a card's size depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardRows {
+    Today(node::CardRows),
+    New(card::Rows),
+}
+
 struct NodeInfo<'a> {
     node: &'a Node,
     screen_rect: egui::Rect,
@@ -100,6 +119,14 @@ struct VisibleNode<'a> {
     info: NodeInfo<'a>,
     node_response: egui::Response,
     collapse_response: Option<egui::Response>,
+    crew: Vec<CrewBadge>,
+}
+
+/// A badge in the crew strip of a chat's card: a button that leads to its helper.
+struct CrewBadge {
+    helper_id: String,
+    name: String,
+    response: egui::Response,
 }
 
 struct ClickRecord {
@@ -209,11 +236,15 @@ fn raw_wheel_zoom(input: &egui::InputState, line_scroll_speed: f32) -> f64 {
 /// View and drag state that outlives a frame.
 #[derive(Default)]
 pub struct Canvas {
+    skin: Skin,
+    unfolded: Rc<Vec<Tree>>,
+    /// The cards have to be fitted again, but not while a second click may follow the first.
+    refit_pending: bool,
     view: view::ViewState,
     layout_trees: Vec<LayoutTree>,
     sizes: HashMap<String, Size>,
     /// Title and rows of each card when it was measured.
-    measured: HashMap<String, (String, node::CardRows)>,
+    measured: HashMap<String, (String, CardRows)>,
     last_style: Option<Arc<egui::Style>>,
     last_pixels_per_point: Option<f32>,
     tree_keys: Vec<(String, Vec<String>)>,
@@ -257,9 +288,18 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    /// The same canvas in the new look. Its search, filter and status bars are the window's.
+    pub fn in_new_look() -> Self {
+        Self {
+            skin: Skin::New,
+            ..Default::default()
+        }
+    }
+
     /// Draw into all the space left in `ui` and return what the user did.
     pub fn show(&mut self, ui: &mut egui::Ui, input: &CanvasInput<'_>) -> Vec<CanvasAction> {
         let mut actions: Vec<CanvasAction> = Vec::new();
+        let unfolded = Rc::clone(&self.unfolded);
         let now_ms = if input.now_ms.is_finite() {
             input.now_ms
         } else {
@@ -314,11 +354,13 @@ impl Canvas {
             }
         });
 
+        let is_new = self.skin == Skin::New;
+        let look = Look::of(ui.ctx().theme());
         self.has_selection = input.selected.is_some();
         let measure_painter = ui.painter().clone();
         let tree_changes = self.sync_trees(input, ui.ctx(), &measure_painter);
         let view_changed = self.view.set_size(view_w, view_h);
-        if view_changed {
+        if view_changed && !is_new {
             self.view.covered_top = self.filter_bar_bottom(ui.ctx(), view_rect, input);
         }
         let node_dragging = matches!(&self.gesture, view::Gesture::Node { .. });
@@ -336,7 +378,8 @@ impl Canvas {
             self.clear_guides();
         }
 
-        let has_minimap = input.show_minimap && !self.positions.is_empty();
+        // The new look only shows the map while cards are out of view, so it never covers fitted ones.
+        let has_minimap = !is_new && input.show_minimap && !self.positions.is_empty();
         let minimap_changed = has_minimap != self.view.has_minimap;
         self.view.has_minimap = has_minimap;
 
@@ -385,18 +428,25 @@ impl Canvas {
                     self.view.view_w,
                     self.view.view_h,
                 );
+            let is_revealed = selected_changed && selected_rect.is_some();
+            if is_new && self.view.following && (is_revealed || view_changed) {
+                // The details opened or closed beside the canvas, and all cards also fit there.
+                self.refit_pending = has_content;
+            }
             if view::should_fit(
                 has_content,
                 self.view.following,
-                input.selected.is_some(),
+                input.selected.is_some() && !is_new,
                 node_dragging,
                 tree_changes.node_ids_changed,
                 outside,
-                view_changed || minimap_changed,
-            ) {
+                (view_changed && !is_new) || minimap_changed,
+            ) && !self.refit_pending
+            {
                 self.apply_fit_now();
             }
         }
+        self.refit_when_settled(ui.ctx(), now_ms);
 
         let painter = ui.painter().with_clip_rect(view_rect);
 
@@ -439,7 +489,7 @@ impl Canvas {
                     && !covered_by_area_above(ui, pointer_pos)
                     && !self.pointer_over_overlay(pointer_pos)
             });
-            let minimap_rect_opt = if input.show_minimap && !self.positions.is_empty() {
+            let minimap_rect_opt = if self.shows_minimap(input) {
                 Some(minimap::minimap_rect(view_rect))
             } else {
                 None
@@ -487,6 +537,15 @@ impl Canvas {
             let mut visible_nodes: Vec<VisibleNode<'_>> = Vec::new();
             let mut all_responses: Vec<(String, egui::Response, Option<egui::Response>)> =
                 Vec::new();
+            let crews: HashMap<&str, Vec<&Node>> = input
+                .trees
+                .iter()
+                .map(|tree| (tree.key.as_str(), crew_of(self.skin, &unfolded, tree)))
+                .collect();
+            let crew_of_card = |node: &Node| match node.role {
+                NodeRole::Architect => crews.get(node.session_key.as_str()),
+                _ => None,
+            };
             if scale_ok {
                 for tree in input.trees {
                     for node in &tree.nodes {
@@ -516,11 +575,12 @@ impl Canvas {
                         });
                         let mut collapse: Option<node::CollapseButton> = None;
                         let mut collapse_response: Option<egui::Response> = None;
+                        let mut crew_badges = Vec::new();
                         if visible {
                             let collapsed = input.hidden_counts.contains_key(&node.id);
                             let hidden = input.hidden_counts.get(&node.id).copied().unwrap_or(0);
                             let child_count = self.child_counts.get(&node.id).copied().unwrap_or(0);
-                            collapse = node::build_collapse_button(
+                            collapse = self.collapse_button(
                                 &painter,
                                 screen_rect,
                                 scale_f,
@@ -529,6 +589,21 @@ impl Canvas {
                                 child_count,
                                 input.palette,
                             );
+                            if node.role == NodeRole::Architect {
+                                let card = card::Card {
+                                    node,
+                                    crew: crew_of_card(node).map_or(&[], Vec::as_slice),
+                                    selected: input.selected,
+                                    focused_crew: None,
+                                };
+                                let place = CrewPlace {
+                                    painter: &painter,
+                                    card: screen_rect,
+                                    scale: scale_f,
+                                    within: interaction_rect,
+                                };
+                                crew_badges = interact_crew(ui, &place, &card);
+                            }
                             if let Some(button) = &collapse {
                                 let button_id =
                                     ui.make_persistent_id(("canvas-collapse", node.id.as_str()));
@@ -560,6 +635,7 @@ impl Canvas {
                                 },
                                 node_response,
                                 collapse_response,
+                                crew: crew_badges,
                             });
                         }
                     }
@@ -643,6 +719,14 @@ impl Canvas {
                 }
             }
 
+            for badge in visible_nodes.iter().flat_map(|node| &node.crew) {
+                // By a key or a screen reader; `handle_pointer` follows the pointer.
+                let is_pointer = badge.response.clicked_by(egui::PointerButton::Primary);
+                if badge.response.clicked() && !is_pointer {
+                    self.open_from_crew(&badge.helper_id, &mut actions);
+                }
+            }
+
             if self.layout_dirty {
                 self.recompute_layout();
             }
@@ -655,29 +739,31 @@ impl Canvas {
             }
 
             self.overlay_hits = overlays::OverlayHits::default();
-            let stats = self
-                .canvas_stats
-                .unwrap_or_else(|| overlays::collect_canvas_stats(input.trees));
-            let empty_text = if self.positions.is_empty() {
+            let empty_text = if self.positions.is_empty() && !is_new {
                 let has_closed_cards = !input.marks.closed.is_empty();
                 self.show_empty(ui.ctx(), view_rect, input.palette, has_closed_cards)
             } else {
                 None
             };
-            let escape_clear_selection =
-                self.show_filter_bar(ui.ctx(), view_rect, input.palette, input.trees);
-            if escape_clear_selection {
-                actions.push(CanvasAction::ClearSelection);
-            }
-            self.show_hud(ui.ctx(), view_rect, input.palette, &stats);
-            if self.pending_search_enter {
-                self.pending_search_enter = false;
-                if let Some(first) = self.filter_result.ids.first().cloned() {
-                    self.locate(&first);
-                    actions.push(CanvasAction::Select(first));
+            if !is_new {
+                let escape_clear_selection =
+                    self.show_filter_bar(ui.ctx(), view_rect, input.palette, input.trees);
+                if escape_clear_selection {
+                    actions.push(CanvasAction::ClearSelection);
                 }
+                let stats = self
+                    .canvas_stats
+                    .unwrap_or_else(|| overlays::collect_canvas_stats(input.trees));
+                self.show_hud(ui.ctx(), view_rect, input.palette, &stats);
+                if self.pending_search_enter {
+                    self.pending_search_enter = false;
+                    if let Some(first) = self.filter_result.ids.first().cloned() {
+                        self.locate(&first);
+                        actions.push(CanvasAction::Select(first));
+                    }
+                }
+                self.capture_shortcuts(ui.ctx());
             }
-            self.capture_shortcuts(ui.ctx());
 
             let canvas_layer_ok = snapshot.pointer_pos.is_some_and(|pointer_pos| {
                 ui.rect_contains_pointer(view_rect)
@@ -696,12 +782,24 @@ impl Canvas {
                         .as_ref()
                         .is_some_and(|response| response.contains_pointer());
                     hover_flags.insert(visible.info.node.id.clone(), (hovered, collapse_hovered));
-                    if hovered
+                    for badge in &visible.crew {
+                        let _ = badge.response.clone().on_hover_text(&badge.name);
+                    }
+                    if hovered && is_new && card::Detail::at(scale_f) != card::Detail::Near {
+                        let node = visible.info.node;
+                        let role = node.role.label();
+                        let state = crate::new_look::badge::state_word(node);
+                        let text = format!("{}\n{role}, {state}", node.title);
+                        let _ = visible.node_response.clone().on_hover_text_at_pointer(text);
+                    } else if hovered
                         && let Some(pointer) = snapshot.pointer_pos
                         && let Some(program) = &visible.info.node.runs_in
                         && !program.hint.is_empty()
                     {
-                        let band = RUNS_IN_BAND_H * scale_f;
+                        let band = match self.skin {
+                            Skin::Today => RUNS_IN_BAND_H,
+                            Skin::New => card::PROGRAM_ROW,
+                        } * scale_f;
                         let top = (visible.info.screen_rect.bottom() - band)
                             .max(visible.info.screen_rect.top());
                         let runs_in_rect = egui::Rect::from_min_max(
@@ -755,7 +853,19 @@ impl Canvas {
                             .as_ref()
                             .is_some_and(|response| response.has_focus())
                 })
-                .map(|(id, _, _)| id.clone());
+                .map(|(id, _, _)| id.clone())
+                .or_else(|| {
+                    let has_focus = |badge: &CrewBadge| badge.response.has_focus();
+                    let node = visible_nodes
+                        .iter()
+                        .find(|node| node.crew.iter().any(has_focus))?;
+                    Some(node.info.node.id.clone())
+                });
+            let focused_crew = visible_nodes
+                .iter()
+                .flat_map(|node| &node.crew)
+                .find(|badge| badge.response.has_focus())
+                .map(|badge| badge.helper_id.clone());
             let after_drag = matches!(
                 self.gesture,
                 view::Gesture::Node { moved: true, .. } | view::Gesture::Pan { moved: true, .. }
@@ -768,6 +878,10 @@ impl Canvas {
                                 .collapse_response
                                 .as_ref()
                                 .is_some_and(|response| response.secondary_clicked())
+                            || node
+                                .crew
+                                .iter()
+                                .any(|badge| badge.response.secondary_clicked())
                     });
                     if let Some(node) = clicked_node {
                         let click_pos = node
@@ -830,13 +944,16 @@ impl Canvas {
             }
 
             painter.rect_filled(view_rect, 0.0, input.palette.bg_canvas);
-            paint::draw_grid(
-                &painter,
-                view_rect,
-                view_min,
-                self.view.transform,
-                input.palette,
-            );
+            match self.skin {
+                Skin::Today => paint::draw_grid(
+                    &painter,
+                    view_rect,
+                    view_min,
+                    self.view.transform,
+                    input.palette,
+                ),
+                Skin::New => crate::new_look::canvas::paint_light(&painter, view_rect, look),
+            }
             if let Some(text) = empty_text {
                 text.draw(&painter, input.palette);
             }
@@ -850,13 +967,17 @@ impl Canvas {
                 view_rect,
             );
             if !self.positions.is_empty() {
+                let style = match self.skin {
+                    Skin::Today => edges::EdgeStyle::today(input.palette),
+                    Skin::New => crate::new_look::canvas::line_style(look),
+                };
                 drew_running = edges::draw_edges(
                     &painter,
                     view_rect,
                     view_min,
                     self.view.transform,
                     &self.edges,
-                    input.palette,
+                    &style,
                     now_ms,
                 );
             }
@@ -926,11 +1047,33 @@ impl Canvas {
                     pinned: input.marks.pinned.contains(info.node.id.as_str()),
                     highlight: input.marks.colors.get(info.node.id.as_str()).copied(),
                 };
+                let scale = self.view.transform.scale as f32;
+                if is_new {
+                    let card = card::Card {
+                        node: info.node,
+                        crew: crew_of_card(info.node).map_or(&[], Vec::as_slice),
+                        selected: input.selected,
+                        focused_crew: focused_crew.as_deref(),
+                    };
+                    card::paint(
+                        &painter,
+                        look,
+                        info.screen_rect,
+                        scale,
+                        &card,
+                        flags,
+                        now_ms,
+                    );
+                    if let Some(button) = &info.collapse {
+                        card::paint_collapse_button(&painter, look, scale, button, flags);
+                    }
+                    continue;
+                }
                 node::draw_node(
                     &painter,
                     view_rect,
                     info.screen_rect,
-                    self.view.transform.scale as f32,
+                    scale,
                     info.node,
                     input.palette,
                     now_ms,
@@ -944,10 +1087,14 @@ impl Canvas {
                 view_min,
                 self.view.transform,
                 &self.guides,
-                input.palette,
+                input.palette.accent,
             );
 
             if let Some(minimap_rect) = minimap_rect_opt {
+                let style = match self.skin {
+                    Skin::Today => minimap::MinimapStyle::today(input.palette),
+                    Skin::New => crate::new_look::canvas::minimap_style(look),
+                };
                 minimap::draw_minimap(
                     &painter,
                     minimap_rect,
@@ -956,7 +1103,7 @@ impl Canvas {
                     self.view.transform,
                     self.view.view_w,
                     self.view.view_h,
-                    input.palette,
+                    &style,
                     &self.running_ids,
                 );
             }
@@ -1011,6 +1158,92 @@ impl Canvas {
         }
 
         actions
+    }
+
+    /// Whether the small map is on the canvas now.
+    fn shows_minimap(&self, input: &CanvasInput<'_>) -> bool {
+        if !input.show_minimap || self.positions.is_empty() {
+            return false;
+        }
+        self.skin == Skin::Today
+            || (!self.view.following
+                && view::is_bounds_outside_viewport(
+                    &self.bounds,
+                    self.view.transform,
+                    self.view.view_w,
+                    self.view.view_h,
+                ))
+    }
+
+    /// Fits the cards after the details opened or closed, but only once a second click can no longer come: a
+    /// double-click must find its card where it was.
+    fn refit_when_settled(&mut self, ctx: &egui::Context, now_ms: f64) {
+        if !self.refit_pending || !matches!(self.gesture, view::Gesture::None) {
+            return;
+        }
+        let waited = self
+            .last_click
+            .as_ref()
+            .map_or(f64::INFINITY, |click| now_ms - click.time_ms);
+        if (0.0..DOUBLE_CLICK_MS).contains(&waited) {
+            let seconds = (DOUBLE_CLICK_MS - waited) / 1000.0;
+            ctx.request_repaint_after(Duration::from_secs_f64(seconds));
+            return;
+        }
+        self.refit_pending = false;
+        if self.view.following && self.can_apply_requests() {
+            self.apply_fit_now();
+        }
+    }
+
+    fn collapse_button(
+        &self,
+        painter: &egui::Painter,
+        card: egui::Rect,
+        scale: f32,
+        is_collapsed: bool,
+        hidden: usize,
+        children: usize,
+        palette: &Palette,
+    ) -> Option<node::CollapseButton> {
+        match self.skin {
+            Skin::Today => node::build_collapse_button(
+                painter,
+                card,
+                scale,
+                is_collapsed,
+                hidden,
+                children,
+                palette,
+            ),
+            Skin::New => {
+                card::collapse_button(painter, card, scale, is_collapsed, hidden, children)
+            }
+        }
+    }
+
+    /// The trees with the helpers that folded cards hide, for the crew strips. Empty while no card is folded.
+    pub fn set_unfolded(&mut self, unfolded: Rc<Vec<Tree>>) {
+        self.unfolded = unfolded;
+    }
+
+    /// Which cards the search and filter of the window's own bars leave in.
+    pub fn set_filter_result(&mut self, result: filter::FilterResult) {
+        self.filter_result = result;
+    }
+
+    /// Whether the view moves by itself to keep every tree visible.
+    pub fn is_following(&self) -> bool {
+        self.view.following
+    }
+
+    /// Switching it on fits at once.
+    pub fn set_following(&mut self, is_on: bool) {
+        if is_on {
+            self.fit();
+        } else {
+            self.view.following = false;
+        }
     }
 
     /// Fit all trees and follow them from now on.
@@ -1124,12 +1357,23 @@ impl Canvas {
         let popup = MenuPopup {
             id: egui::Id::unique(("canvas-context-menu", open_menu.generation)),
             pos: open_menu.pos,
-            width: if has_hint { 272.0 } else { 196.0 },
+            width: match (self.skin, has_hint) {
+                (Skin::Today, true) => 272.0,
+                (Skin::Today, false) => 196.0,
+                (Skin::New, true) => 300.0,
+                (Skin::New, false) => 240.0,
+            },
             label: accessible,
             groups: &groups,
             needs_focus: open_menu.needs_focus,
         };
-        match menu_popup::show(ui, input.palette, &popup) {
+        let style = match self.skin {
+            Skin::Today => MenuStyle::today(input.palette),
+            Skin::New => {
+                crate::new_look::canvas::menu_style(Look::of(ui.ctx().theme()), input.palette)
+            }
+        };
+        match menu_popup::show(ui, &style, &popup) {
             MenuOutcome::Open => {
                 if let Some(menu) = &mut self.menu {
                     menu.needs_focus = false;
@@ -1177,12 +1421,6 @@ impl Canvas {
     #[cfg(test)]
     pub fn placed_at(&self, id: &str) -> Option<Point> {
         self.placed.get(id).copied()
-    }
-
-    /// Whether the view moves by itself to keep every tree visible.
-    #[cfg(test)]
-    fn is_following(&self) -> bool {
-        self.view.following
     }
 
     /// Update the active preset pill. An empty or `none` preset shows `No preset`; `low`,
@@ -1237,6 +1475,11 @@ impl Canvas {
             return;
         }
         self.apply_locate_now(id);
+    }
+
+    /// Brings the selected node into view in the next frame, also when it was selected before.
+    pub fn reveal_selected(&mut self) {
+        self.view.last_selected = None;
     }
 
     /// Forget a node's dragged position and put it back where the layout wants it.
@@ -1324,9 +1567,16 @@ impl Canvas {
         let mut next_sizes: HashMap<String, Size> = HashMap::new();
         let mut live_ids: HashSet<String> = HashSet::new();
         for tree in input.trees {
+            let has_crew = !crew_of(self.skin, &self.unfolded, tree).is_empty();
             for node in &tree.nodes {
                 live_ids.insert(node.id.clone());
-                let rows = node::CardRows::of(node);
+                let rows = match self.skin {
+                    Skin::Today => CardRows::Today(node::CardRows::of(node)),
+                    Skin::New => {
+                        let has_crew = has_crew && node.role == NodeRole::Architect;
+                        CardRows::New(card::Rows::of(node, has_crew))
+                    }
+                };
                 let unchanged = !remeasure_all
                     && self
                         .measured
@@ -1336,7 +1586,16 @@ impl Canvas {
                 let size = known.unwrap_or_else(|| {
                     self.measured
                         .insert(node.id.clone(), (node.title.clone(), rows));
-                    node::measure_size(painter, node)
+                    match rows {
+                        CardRows::Today(_) => node::measure_size(painter, node),
+                        CardRows::New(rows) => {
+                            let size = card::size(painter, node, rows);
+                            Size {
+                                w: f64::from(size.x),
+                                h: f64::from(size.y),
+                            }
+                        }
+                    }
                 });
                 next_sizes.insert(node.id.clone(), size);
             }
@@ -1630,7 +1889,7 @@ impl Canvas {
                 let collapsed = hidden_counts.contains_key(&node.id);
                 let hidden = hidden_counts.get(&node.id).copied().unwrap_or(0);
                 let child_count = self.child_counts.get(&node.id).copied().unwrap_or(0);
-                let collapse = node::build_collapse_button(
+                let collapse = self.collapse_button(
                     painter,
                     screen_rect,
                     scale,
@@ -1673,6 +1932,12 @@ impl Canvas {
             self.view.view_h,
             self.view.transform.scale,
         );
+    }
+
+    /// Selects the helper of a crew badge and shows its card, also when it is selected already.
+    fn open_from_crew(&mut self, helper_id: &str, actions: &mut Vec<CanvasAction>) {
+        actions.push(CanvasAction::Select(helper_id.to_owned()));
+        self.reveal_selected();
     }
 
     fn register_click(&mut self, node_id: &str, pos: Point, time_ms: f64) {
@@ -1746,6 +2011,15 @@ impl Canvas {
                             .map(|_| node.info.node.id.clone())
                     }) {
                         self.gesture = view::Gesture::Collapse { node_id };
+                    } else if let Some(badge) = visible
+                        .iter()
+                        .flat_map(|node| &node.crew)
+                        .find(|badge| owns_press(&badge.response))
+                    {
+                        // egui also gives this press to the card below, which can be dragged.
+                        self.gesture = view::Gesture::Crew {
+                            node_id: badge.helper_id.clone(),
+                        };
                     } else if let Some(node_id) = visible
                         .iter()
                         .find(|node| owns_press(&node.node_response))
@@ -1917,6 +2191,21 @@ impl Canvas {
                     gesture = view::Gesture::None;
                 }
             }
+            view::Gesture::Crew { node_id } => {
+                if frame.primary_released
+                    && let Some(pos) = frame.pos.map(pos2_from_point)
+                    && visible
+                        .iter()
+                        .flat_map(|node| &node.crew)
+                        .any(|it| it.helper_id == *node_id && it.response.rect.contains(pos))
+                {
+                    let helper_id = std::mem::take(node_id);
+                    self.open_from_crew(&helper_id, actions);
+                }
+                if frame.primary_released || !frame.primary_down {
+                    gesture = view::Gesture::None;
+                }
+            }
             view::Gesture::Minimap { last } => {
                 if let Some(minimap_rect) = minimap_rect
                     && let Some(pos) = frame.pos
@@ -1933,6 +2222,46 @@ impl Canvas {
         }
         self.gesture = gesture;
     }
+}
+
+/// The helpers that the new look shows on the card of their chat, also while they are folded away.
+fn crew_of<'a>(skin: Skin, unfolded: &'a [Tree], tree: &'a Tree) -> Vec<&'a Node> {
+    if skin == Skin::Today {
+        return Vec::new();
+    }
+    let whole = unfolded.iter().find(|whole| whole.key == tree.key);
+    let is_helper = |node: &&Node| node.role != NodeRole::Architect;
+    let nodes = &whole.unwrap_or(tree).nodes;
+    nodes.iter().filter(is_helper).collect()
+}
+
+/// Where the crew strip of a chat's card is.
+struct CrewPlace<'a> {
+    painter: &'a egui::Painter,
+    card: egui::Rect,
+    scale: f32,
+    /// The part of the canvas that takes the pointer.
+    within: egui::Rect,
+}
+
+fn interact_crew(ui: &egui::Ui, place: &CrewPlace<'_>, card: &card::Card<'_>) -> Vec<CrewBadge> {
+    let mut badges = Vec::new();
+    for (node, rect) in card::crew_buttons(place.painter, place.card, place.scale, card) {
+        let rect = rect.intersect(place.within);
+        if !rect.is_positive() {
+            continue;
+        }
+        let id = ui.make_persistent_id(("canvas-crew", node.id.as_str()));
+        let name = crate::new_look::badge::spoken(node);
+        let response = ui.interact(rect, id, egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
+        badges.push(CrewBadge {
+            helper_id: node.id.clone(),
+            name,
+            response,
+        });
+    }
+    badges
 }
 
 fn safe_extent(value: f32) -> f32 {
