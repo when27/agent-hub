@@ -28,7 +28,7 @@ impl Hub {
     }
 
     /// The answers to everything the window asked since the last time. `state` is what it knows.
-    pub fn answers(&mut self, state: &HubState) -> Vec<ClientEvent> {
+    pub fn answers(&mut self, state: &HubState, now_ms: f64) -> Vec<ClientEvent> {
         let mut answers = Vec::new();
         while let Ok(command) = self.asked.try_recv() {
             let is_over = |id: &String| state.call(id).is_some_and(|call| call.end.is_some());
@@ -51,13 +51,38 @@ impl Hub {
                 }
                 ClientCommand::Request(request) => ClientEvent::Response {
                     request,
-                    result: refusal(request).map_or_else(|| Ok(json!({})), |text| Err(text.into())),
+                    result: match request {
+                        Request::Models(_) => Ok(models_and_runs(now_ms)["models"].take()),
+                        Request::Pipeline => Ok(models_and_runs(now_ms)["pipeline"].take()),
+                        _ => {
+                            refusal(request).map_or_else(|| Ok(json!({})), |text| Err(text.into()))
+                        }
+                    },
                 },
                 ClientCommand::ReportBounds(_) | ClientCommand::Shutdown { .. } => continue,
             });
         }
         answers
     }
+}
+
+/// What the Presets & Pipeline page asks for, the same as in the page's demo (`dev/demo-teams.js`).
+fn models_and_runs(now_ms: f64) -> Value {
+    let mut answers: Value = serde_json::from_str(include_str!("demo-presets.json"))
+        .expect("the made-up answers are JSON");
+    let lock = |worker: &str, path: &str| json!({ "worker": worker, "paths": [path], "expiresAt": now_ms + 590_000.0 });
+    for run in answers["pipeline"]["runs"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        run["locks"] = json!([
+            lock("worker_01", "src/cart"),
+            lock("worker_02", "src/payment"),
+            lock("worker_03", "src/account"),
+        ]);
+    }
+    answers
 }
 
 /// What the trial says about something that only a real hub can do.

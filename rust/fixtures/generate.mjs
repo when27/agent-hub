@@ -1,5 +1,5 @@
 // Writes the expected results the Rust port must match, by running the page's own JavaScript.
-// Run `node rust/fixtures/generate.mjs` after changing layout.js, model.js, cards.js, menu.js or new-look/frame-model.js in src/harness-hub/page.
+// Run `node rust/fixtures/generate.mjs` after changing layout.js, model.js, cards.js, menu.js, new-look/frame-model.js or new-look/presets-model.js in src/harness-hub/page.
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import * as cards from "../../src/harness-hub/page/cards.js";
 import * as menu from "../../src/harness-hub/page/menu.js";
 import * as model from "../../src/harness-hub/page/model.js";
 import * as frame from "../../src/harness-hub/page/new-look/frame-model.js";
+import * as teams from "../../src/harness-hub/page/new-look/presets-model.js";
 
 export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
 const here = dirname(fileURLToPath(import.meta.url));
@@ -597,11 +598,47 @@ function frameFixture() {
   };
 }
 
+/** What the Presets & Pipeline page of the new look says for each preset and for runs in all kinds of states. */
+function presetsFixture() {
+  const presets = teams.PRESET_TEXTS.map(({ id, name, text }) => {
+    const { rows, others } = teams.teamTable(id);
+    const withDefaults = (row) => ({ ...row, models: row.models.map(([key, label]) => ({ key, label, default: teams.defaultModel(id, key) })) });
+    const team = teams.presetTeam(id);
+    return {
+      id,
+      name,
+      text,
+      team,
+      sentence: teams.teamSentence(team),
+      titles: teams.tableTitles(id),
+      rows: rows.map(withDefaults),
+      others: others.map(withDefaults),
+    };
+  });
+  const slots = (states) => ["glm", "qwen", "neon", "opus"].map((slot, index) => ({ slot, model: slot, ...states[index] }));
+  const inHand = { status: "locked", locked: true, findingCount: null, blockingCount: null };
+  const missing = { status: "pending", locked: false, findingCount: null, blockingCount: null };
+  const found = (findingCount, blockingCount) => ({ status: "locked", locked: true, findingCount, blockingCount });
+  const sealed = { unlocked: false, lockedCount: 2, slots: slots([inHand, missing, inHand, missing]) };
+  const open = { unlocked: true, lockedCount: 4, slots: slots([found(0, 0), found(1, 0), found(3, 2), found(12, 1)]) };
+  const settings = { presetBillboardQwen: { agent: "qwen", model: "qwen4-max", effort: "high" } };
+  const stages = ["plan", "implement", "compile", "billboard", "reconcile", "debloat", "verify_push", "ready_to_push", "escalated", "odd"];
+  const runs = [
+    ...stages.map((stage) => ({ stage, status: "active", patchCycle: 0, debloat: "pending", billboard: sealed })),
+    { stage: "reconcile", status: "failed", patchCycle: 1, debloat: "pending", billboard: open, verdict: "Approved after two fixes." },
+    { stage: "verify_push", status: "active", patchCycle: 2, debloat: null, billboard: open, verdict: null },
+    { stage: "escalated", status: "escalated", escalated: true, patchCycle: 2, debloat: "done", billboard: open, verdict: null },
+    { stage: "billboard", status: "active", patchCycle: 3, debloat: "pending" },
+  ].map((run) => ({ run, steps: teams.pipelineSteps(run), note: teams.runNote(run), reviews: teams.reviewState(run, settings) }));
+  return { presets, settings, runs };
+}
+
 export const FIXTURES = {
   "layout.json": layoutFixture,
   "model.json": modelFixture,
   "cards.json": cardsFixture,
   "frame.json": frameFixture,
+  "presets.json": presetsFixture,
 };
 export const toText = (value) => JSON.stringify(value) + "\n";
 

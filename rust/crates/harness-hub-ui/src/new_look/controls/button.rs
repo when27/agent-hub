@@ -1,5 +1,6 @@
 //! A button with an icon, a word or both.
 
+use super::super::icon;
 use super::super::theme::{Icon, Look, MEDIUM, STRONG, layout};
 use super::{RADIUS, focus_ring};
 use eframe::egui::{
@@ -35,6 +36,8 @@ const SMALL: Measures = Measures {
     gap: 6.0,
 };
 
+const ARROW_SIZE: f32 = 15.0;
+
 pub struct Button<'a> {
     kind: Kind,
     text: &'a str,
@@ -42,6 +45,7 @@ pub struct Button<'a> {
     icon: Option<Icon>,
     measures: Measures,
     is_on_raised: bool,
+    opens_list: bool,
     /// What it is called inside, and the longest text it must have room for.
     changing: Option<(&'a str, &'a str)>,
 }
@@ -55,6 +59,7 @@ impl<'a> Button<'a> {
             icon: None,
             measures: NORMAL,
             is_on_raised: false,
+            opens_list: false,
             changing: None,
         }
     }
@@ -104,6 +109,14 @@ impl<'a> Button<'a> {
         }
     }
 
+    /// With a small arrow behind its text, for the [`open_list`](super::open_list) below it.
+    pub fn opening_list(self) -> Self {
+        Self {
+            opens_list: true,
+            ..self
+        }
+    }
+
     /// Its text or name changes while it stays the same button: it keeps the keyboard under `id`, and its width
     /// is always that of the `longest` text.
     pub fn changing(self, id: &'a str, longest: &'a str) -> Self {
@@ -128,13 +141,24 @@ impl<'a> Button<'a> {
             return Vec2::splat(measures.height);
         }
         let longest = self.changing.map_or(self.text, |(_, longest)| longest);
-        let width = 2.0 * measures.side + self.icon_room() + self.word(ui, longest).size().x;
+        let width = 2.0 * measures.side
+            + self.icon_room()
+            + self.word(ui, longest).size().x
+            + self.arrow_room();
         vec2(width, measures.height)
     }
 
     fn icon_room(&self) -> f32 {
         self.icon
             .map_or(0.0, |_| self.measures.icon + self.measures.gap)
+    }
+
+    fn arrow_room(&self) -> f32 {
+        if self.opens_list {
+            self.measures.gap + ARROW_SIZE
+        } else {
+            0.0
+        }
     }
 
     /// Takes its room from the layout.
@@ -179,7 +203,12 @@ impl<'a> Button<'a> {
 
         let middle = rect.center().round();
         let word = self.word(ui, self.text);
-        let left = rect.center().x - (self.icon_room() + word.size().x) / 2.0;
+        let content = self.icon_room() + word.size().x + self.arrow_room();
+        let left = rect.center().x - content / 2.0;
+        if self.opens_list {
+            let center = pos2(left + content - ARROW_SIZE / 2.0, middle.y);
+            icon::CARET_DOWN.paint(ui.painter(), center.round(), ARROW_SIZE, color);
+        }
         if let Some(icon) = self.icon {
             let center = match self.text {
                 "" => middle,

@@ -37,6 +37,8 @@ pub enum Action {
     /// The full sidebar, not only its icons.
     ShowSidebar,
     Preset(Option<PresetId>),
+    /// The place of a ready-made team in the list of them.
+    Template(usize),
     Show(ShowMode),
     ClearFinished,
     Arrange,

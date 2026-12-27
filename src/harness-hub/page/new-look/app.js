@@ -7,7 +7,7 @@ import {
   applyMessage,
   collectCanvasStats,
   countRunningHelpers,
-  createChoiceSaver,
+  createSettingsSaver,
   createSettingsSaveQueue,
   createState,
   getCanvasTrees,
@@ -18,8 +18,10 @@ import {
   syncCardMarks,
 } from "../model.js";
 import { OtherProgramsList } from "../programs.js";
+import { tickLockCountdowns } from "../views.js";
 import { FilterBar, StatusBar, TopBar } from "./bars.js";
 import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
+import { PresetsPage } from "./presets.js";
 import { byId, ChatList } from "./sidebar.js";
 import { TeamCanvas } from "./team-canvas.js";
 import { TeamMenu } from "./team-menu.js";
@@ -48,6 +50,7 @@ const managerBtn = byId("open-manager");
 const shortcuts = byId("shortcuts");
 
 const state = createState();
+let templates = [];
 const collapsedIds = new Set();
 const marks = createCardMarks();
 const contextMenu = new TeamMenu();
@@ -83,15 +86,15 @@ const saveQueue = createSettingsSaveQueue({
   },
   onReject: (message) => showNote(message),
 });
-const saveChoice = createChoiceSaver({ queue: saveQueue, settings: state.settings, onChange: scheduleRender });
+const saveSettings = createSettingsSaver({ queue: saveQueue, settings: state.settings, onChange: scheduleRender });
 
 function choosePreset(value) {
   const preset = value || null;
-  if (preset !== state.settings.preset) void saveChoice("preset", preset);
+  if (preset !== state.settings.preset) void saveSettings({ preset });
 }
 
 function chooseShow(value) {
-  if (value !== state.settings.show) void saveChoice("show", value);
+  if (value !== state.settings.show) void saveSettings({ show: value });
 }
 
 function post(path, body) {
@@ -113,6 +116,12 @@ const filterBar = new FilterBar({
   },
 });
 const statusBar = new StatusBar();
+const presetsPage = new PresetsPage({
+  onPreset: choosePreset,
+  onSave: (values) => void saveSettings(values),
+  onRefreshModels: () => void loadModels(true),
+  onRefreshRuns: () => void loadPipeline(),
+});
 
 /** A click on a chat or a crew badge selects the card, shows it and opens its details. */
 function selectFromList(nodeId) {
@@ -302,6 +311,40 @@ function chooseForCanvas({ id: action, value }) {
 
 // Notes and requests
 
+async function getJson(path) {
+  const response = await fetch(path, { cache: "no-store" });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) throw new Error(data?.error || `Harness Hub answered HTTP ${response.status}.`);
+  return data;
+}
+
+/** The models of all agents. The hub remembers them for a while, unless `isFresh` asks for new ones. */
+async function loadModels(isFresh) {
+  if (state.models.loading) return;
+  Object.assign(state.models, { loading: true, error: null });
+  scheduleRender();
+  try {
+    const { workers, auditors, agents, generatedAt } = await getJson(isFresh ? "/models?refresh=1" : "/models");
+    Object.assign(state.models, { workers, auditors, agents, generatedAt: Number.isFinite(generatedAt) ? generatedAt : Date.now() });
+  } catch (error) {
+    state.models.error = error.message;
+  }
+  state.models.loading = false;
+  scheduleRender();
+}
+
+/** The runs of High and the templates. */
+async function loadPipeline() {
+  try {
+    const { runs, templates: found } = await getJson("/pipeline");
+    applyMessage(state, { type: "pipeline", runs });
+    templates = Array.isArray(found) ? found : [];
+    scheduleRender();
+  } catch (error) {
+    showNote(`Could not load the pipeline: ${error.message}`);
+  }
+}
+
 /** A line in the top bar about something the user just did. It goes away by itself unless `stays` is set. */
 function showNote(text, { stays = false } = {}) {
   clearTimeout(noteTimer);
@@ -458,6 +501,7 @@ function flushRender() {
   for (const button of document.querySelectorAll("[data-empty-preset]")) {
     button.setAttribute("aria-pressed", String(button.dataset.emptyPreset === state.settings.preset));
   }
+  if (activePage === "presets") presetsPage.render({ settings: state.settings, models: state.models, pipeline: state.pipeline, templates });
   renderUpdateButton();
   inspector.render(state);
   if (!inspector.nodeId) canvas.setSelected(null); // what it showed is gone
@@ -476,13 +520,18 @@ function setPage(page) {
   app.dataset.page = page;
   byId("page-title").textContent = PAGE_TITLES[page];
   byId("canvas-page").classList.toggle("hidden", page !== "canvas");
-  byId("later-page").classList.toggle("hidden", page === "canvas");
+  byId("presets-page").classList.toggle("hidden", page !== "presets");
+  byId("later-page").classList.toggle("hidden", page === "canvas" || page === "presets");
   byId("later-title").textContent = `${PAGE_TITLES[page]} isn't in the new look yet`;
   for (const row of document.querySelectorAll(".page-row[data-page]")) {
     if (row.dataset.page === page) row.setAttribute("aria-current", "page");
     else row.removeAttribute("aria-current");
   }
-  if (page === "canvas") scheduleRender(); // cards that came while the canvas was hidden have not been measured
+  scheduleRender(); // a page that was hidden has not been drawn, and its cards have not been measured
+  if (page === "presets") {
+    void loadPipeline();
+    if (state.models.generatedAt === null) void loadModels(false);
+  }
 }
 
 function setSidebar(next) {
@@ -687,6 +736,7 @@ new ResizeObserver(scheduleRefit).observe(byId("canvas-viewport"));
 setInterval(() => {
   canvas.tickTimers();
   inspector.tick();
+  tickLockCountdowns(presetsPage.root);
 }, 1000);
 setInterval(reportBounds, BOUNDS_INTERVAL_MS);
 if (window.location.pathname === "/open") window.history.replaceState(null, "", "/");

@@ -4,7 +4,7 @@ pub(crate) mod app;
 mod changelog;
 mod inspector;
 pub(crate) mod logic;
-mod presets;
+pub(crate) mod presets;
 mod settings;
 mod shortcuts;
 pub(crate) mod sidebar;

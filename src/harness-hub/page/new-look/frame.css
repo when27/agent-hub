@@ -243,6 +243,9 @@
 #show-list,
 #role-list,
 .app:not([data-page="canvas"]) .for-canvas { display: none; }
+/* The four teams on that page are its preset switch. */
+.app:not([data-page="presets"]) .for-presets,
+.app[data-page="presets"] :is(#preset-switch, #preset-list) { display: none; }
 
 .filter-bar > .field { width: 210px; }
 .filter-bar .field > input { font: var(--type-text); }

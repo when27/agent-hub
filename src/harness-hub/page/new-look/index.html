@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/page/new-look/icons.css" />
   <link rel="stylesheet" href="/page/new-look/canvas.css" />
   <link rel="stylesheet" href="/page/new-look/panel.css" />
+  <link rel="stylesheet" href="/page/new-look/presets.css" />
   <link rel="stylesheet" href="/page/new-look/frame.css" />
 </head>
 <body>
@@ -51,6 +52,8 @@
         <h1 id="page-title" class="page-title">Canvas</h1>
         <span id="note" class="note hidden"></span>
         <div class="bar-space"></div>
+
+        <button id="templates-btn" class="button is-plain for-presets hidden" type="button" title="Ready-made teams with their models" aria-haspopup="menu">Templates<i class="icon icon-caret-down" aria-hidden="true"></i></button>
 
         <fieldset id="preset-switch" class="switch is-main">
           <legend>Preset</legend>
@@ -163,6 +166,8 @@
           <button id="shortcuts-btn" class="button is-small" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><i class="icon icon-keyboard" aria-hidden="true"></i><span class="word">Shortcuts</span></button>
         </footer>
       </main>
+
+      <main id="presets-page" class="presets-page hidden" aria-labelledby="page-title"></main>
 
       <main id="later-page" class="later-page hidden">
         <h2 id="later-title"></h2>

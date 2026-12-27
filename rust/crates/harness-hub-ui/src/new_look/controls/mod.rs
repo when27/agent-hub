@@ -12,7 +12,7 @@ mod tests;
 
 pub use button::Button;
 pub use field::Field;
-pub use list::list;
+pub use list::{Row, list, list_id, list_of_rows, open_list};
 pub use switch::{SwitchKind, on_off, switch, switch_width};
 
 use super::theme::Look;

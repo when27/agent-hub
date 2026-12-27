@@ -787,6 +787,30 @@ impl ShellApp {
         }
     }
 
+    pub(crate) fn apply_presets_action(&mut self, action: super::presets::Action) {
+        if let Some(patch) = action.patch {
+            self.save_patch(patch);
+        }
+        if action.refresh_models {
+            self.request(Request::Models(true));
+        }
+        if action.refresh_pipeline {
+            self.request(Request::Pipeline);
+        }
+    }
+
+    /// What the Presets & Pipeline page of the new look shows.
+    pub(crate) fn preset_facts(&self, now_ms: f64) -> crate::new_look::presets::Facts<'_> {
+        crate::new_look::presets::Facts {
+            settings: &self.state.visible().settings,
+            models: self.data.models.as_ref(),
+            is_loading_models: self.data.loading_models,
+            models_error: self.data.models_error.as_deref(),
+            pipeline: self.data.pipeline.as_ref(),
+            now_ms,
+        }
+    }
+
     fn draw_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         if self.page == View::Terminal {
             self.draw_terminal_page(ui, palette);
@@ -809,15 +833,7 @@ impl ShellApp {
                     data.models_error.as_deref(),
                     data.presets_error.as_deref(),
                 );
-                if let Some(patch) = action.patch {
-                    self.save_patch(patch);
-                }
-                if action.refresh_models {
-                    self.request(Request::Models(true));
-                }
-                if action.refresh_pipeline {
-                    self.request(Request::Pipeline);
-                }
+                self.apply_presets_action(action);
             }
             View::Settings => {
                 use super::settings::Action;
@@ -894,7 +910,8 @@ impl ShellApp {
     /// The new look has one place for all it says, so what failed goes there like a note: the newest one is shown.
     pub(crate) fn errors_to_note(&mut self, now_ms: f64) {
         let (status, error) = (self.status_message.take(), self.data.error.take());
-        if let Some(message) = status.or(error) {
+        let of_presets = self.data.presets_error.take();
+        if let Some(message) = status.or(error).or(of_presets) {
             self.show_note(message, false, now_ms);
         }
     }

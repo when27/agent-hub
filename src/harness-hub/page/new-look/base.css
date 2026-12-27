@@ -122,14 +122,14 @@ body {
   font-size: 13px;
 }
 
-.badge[data-role="architect"] { background: var(--role-architect); color: var(--on-architect); }
+.badge:is([data-role="architect"], [data-role="orchestrator"]) { background: var(--role-architect); color: var(--on-architect); }
 .badge[data-role="reader"] { background: var(--role-reader); }
 .badge[data-role="planner"] { background: var(--role-planner); }
 .badge[data-role="implementor"] { background: var(--role-implementor); }
-.badge[data-role="auditor"] { background: var(--role-auditor); }
+.badge:is([data-role="auditor"], [data-role="judge"]) { background: var(--role-auditor); }
 .badge[data-role="test-writer"] { background: var(--role-test-writer); }
 .badge[data-role="merger"] { background: var(--role-merger); }
-.badge[data-role="debloater"] { background: var(--role-debloater); }
+.badge:is([data-role="debloater"], [data-role="compiler"]) { background: var(--role-debloater); }
 
 :is(.crew, .state)[data-status="working"] { color: var(--working); }
 :is(.crew, .state)[data-status="done"] { color: var(--done); }
@@ -190,7 +190,7 @@ body {
 }
 
 :is(.button, .switch, .on-off):disabled,
-:is(.field, .list):has(:disabled) {
+:is(.field, .list):has(> :disabled) {
   opacity: 45%;
   pointer-events: none;
 }

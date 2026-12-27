@@ -146,6 +146,7 @@ fn render_top(
             is_canvas: spec.is_canvas,
             has_sidebar_button: spec.has_sidebar_button,
             preset: spec.preset,
+            templates: None,
             show: spec.show,
             zoom_percent: spec.zoom_percent,
             note: spec.note,

@@ -5,6 +5,7 @@
 //   node dev/demo-page.js --new-look                              the page of the new look instead (plan.md)
 //   node dev/demo-page.js --new-look --check                      measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
+// --page presets opens that page first, --preset high sets the preset (none, low, medium or high)
 // --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --new-look --shot a.png --helpers 30
 // --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,6 +19,7 @@ import { WINDOW_VERSION } from "../src/harness-hub/protocol.js";
 import { createWindowServer, loadPageFiles, NEW_LOOK_INDEX } from "../src/harness-hub/server.js";
 import { saveSettings } from "../src/harness-hub/settings.js";
 import { withPage } from "./demo-browser.js";
+import { DEMO_MODELS, makeDemoRuns } from "./demo-teams.js";
 import { checkFrame } from "./new-look/frame-check.js";
 
 const { values } = parseArgs({
@@ -30,13 +32,15 @@ const { values } = parseArgs({
     helpers: { type: "string", default: "4" },
     select: { type: "string" },
     run: { type: "string" },
+    page: { type: "string" },
+    preset: { type: "string", default: "medium" },
     check: { type: "boolean", default: false },
     width: { type: "string", default: "1300" },
     height: { type: "string", default: "830" },
   },
 });
 const stateDir = mkdtempSync(join(tmpdir(), "hub-demo-page-"));
-saveSettings(stateDir, { theme: values.theme, preset: "medium" });
+saveSettings(stateDir, { theme: values.theme, preset: values.preset === "none" ? null : values.preset });
 const pageDir = fileURLToPath(new URL("../src/harness-hub/page/", import.meta.url));
 
 /** The page's own files with the sample sheet as the page, so it has the real server, cookie and security rule. */
@@ -58,6 +62,8 @@ const hubWindow = createWindowServer({
   stateDir,
   version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
   isAlive: () => true,
+  projectRoots: [await makeDemoRuns(stateDir)],
+  discoverModels: async () => ({ ...DEMO_MODELS, generatedAt: Date.now() }),
   onClientUpdate: async () => {
     await sleep(1500);
     return { ok: true, message: "This is a demo, so nothing was updated." };
@@ -193,11 +199,17 @@ async function takePicture(file) {
   await withPage(link, { ...size, scale: 1.5 }, async ({ send, run }) => {
     if (!values.samples) await waitForCards(run);
     await sleep(1500);
+    if (values.page) {
+      await run(`document.querySelector('.page-row[data-page="${values.page}"], .nav-item[data-view="${values.page}"]').click()`);
+      await sleep(500);
+    }
     if (values.select) { // opens the details of a helper, such as "cart"
       await run(`document.querySelector('[data-node-id="call:${values.select}"]').click()`);
       await sleep(1200);
     }
     if (values.run) {
+      // Taking the picture sends the page these two events, and they would close an open menu.
+      await run(`for (const name of ["resize", "blur"]) window.addEventListener(name, (event) => event.stopImmediatePropagation(), true)`);
       await run(values.run);
       await sleep(600);
     }

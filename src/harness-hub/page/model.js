@@ -861,23 +861,36 @@ export function createSettingsSaveQueue({ send, onApply, onReject } = {}) {
 }
 
 /**
- * Show a choice at once and save it. When saving fails, go back to what the server has: not simply to the
- * choice before, because that one may have failed too.
+ * Show settings at once and save them together. When saving fails, go back to what the server has: not simply to the
+ * values before, because those may have failed too.
  */
-export function createChoiceSaver({ queue, settings, onChange }) {
+export function createSettingsSaver({ queue, settings, onChange }) {
   const confirmed = new Map();
-  return async function saveChoice(key, value) {
-    if (!queue.isPending(key)) confirmed.set(key, settings[key]);
-    settings[key] = value;
-    onChange();
-    const result = await queue.save({ [key]: value });
-    if (result.ok) {
-      confirmed.set(key, value);
-    } else if (!result.stale) {
-      settings[key] = confirmed.get(key);
-      onChange();
+  return async function saveSettings(values) {
+    const entries = Object.entries(values);
+    for (const [key] of entries) {
+      if (!queue.isPending(key)) confirmed.set(key, settings[key]);
     }
+    Object.assign(settings, values);
+    onChange();
+    const saving = queue.save(values);
+    const revisions = new Map(entries.map(([key]) => [key, queue.revisionFor(key)]));
+    const { ok } = await saving;
+    if (ok) {
+      for (const [key, value] of entries) confirmed.set(key, value);
+      return;
+    }
+    // A value that was changed again since then is up to the newer save.
+    const failed = entries.map(([key]) => key).filter((key) => queue.revisionFor(key) === revisions.get(key));
+    for (const key of failed) settings[key] = confirmed.get(key);
+    if (failed.length > 0) onChange();
   };
+}
+
+/** The same for one setting. */
+export function createChoiceSaver(parts) {
+  const saveSettings = createSettingsSaver(parts);
+  return (key, value) => saveSettings({ [key]: value });
 }
 
 export function callStatus(call) {

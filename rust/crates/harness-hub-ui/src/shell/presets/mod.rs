@@ -494,15 +494,22 @@ fn preset_value(id: Option<PresetId>) -> Value {
 
 /// Ready-made settings: a template sets the preset and every role model in one save.
 #[derive(Deserialize)]
-struct PresetTemplate {
+pub(crate) struct PresetTemplate {
     id: String,
-    title: String,
-    summary: String,
-    settings: Value,
+    pub(crate) title: String,
+    pub(crate) summary: String,
+    pub(crate) settings: Value,
+}
+
+impl PresetTemplate {
+    /// Merging tells whether anything would change.
+    pub(crate) fn is_in_use(&self, settings: &HubSettings) -> bool {
+        !settings.clone().merge(&self.settings)
+    }
 }
 
 /// None of them when the hub is older or sends something else.
-fn parse_templates(pipeline: Option<&Value>) -> Vec<PresetTemplate> {
+pub(crate) fn parse_templates(pipeline: Option<&Value>) -> Vec<PresetTemplate> {
     pipeline
         .and_then(|pipeline| pipeline.get("templates"))
         .and_then(|templates| Vec::deserialize(templates).ok())
@@ -546,8 +553,7 @@ fn show_template_section(
             .size(12.0)
             .color(palette.fg_muted);
         ui.add(egui::Label::new(summary).wrap());
-        // Merging tells whether anything would change.
-        let is_in_use = !settings.clone().merge(&chosen.settings);
+        let is_in_use = chosen.is_in_use(settings);
         let label = if is_in_use { "In use" } else { "Use template" };
         let button = egui::Button::new(RichText::new(label).size(11.5));
         if ui.add_enabled(!is_in_use && !page.saving, button).clicked() {
@@ -1399,30 +1405,30 @@ fn render_models_meta(
 // Model catalog
 
 #[derive(Debug, Clone, PartialEq)]
-struct ModelOption {
+pub(crate) struct ModelOption {
     base: RoleOverride,
-    efforts: Vec<String>,
-    effort_default: String,
-    text: String,
-    key: String,
+    pub(crate) efforts: Vec<String>,
+    pub(crate) effort_default: String,
+    pub(crate) text: String,
+    pub(crate) key: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct ModelGroup {
-    agent: String,
+pub(crate) struct ModelGroup {
+    pub(crate) agent: String,
     label: String,
-    option_indices: Vec<usize>,
+    pub(crate) option_indices: Vec<usize>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
-struct ModelCatalog {
-    workers: Vec<ModelOption>,
-    auditors: Vec<ModelOption>,
-    worker_groups: Vec<ModelGroup>,
-    auditor_groups: Vec<ModelGroup>,
+pub(crate) struct ModelCatalog {
+    pub(crate) workers: Vec<ModelOption>,
+    pub(crate) auditors: Vec<ModelOption>,
+    pub(crate) worker_groups: Vec<ModelGroup>,
+    pub(crate) auditor_groups: Vec<ModelGroup>,
 }
 
-fn parse_model_catalog(models: Option<&Value>) -> ModelCatalog {
+pub(crate) fn parse_model_catalog(models: Option<&Value>) -> ModelCatalog {
     let object = models.and_then(Value::as_object);
     let titles = agent_title_map(models);
     let workers = normalize_model_options(object.and_then(|value| value.get("workers")));
@@ -1437,7 +1443,7 @@ fn parse_model_catalog(models: Option<&Value>) -> ModelCatalog {
     }
 }
 
-fn agent_title_map(models: Option<&Value>) -> HashMap<String, String> {
+pub(crate) fn agent_title_map(models: Option<&Value>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for (agent, title) in [
         ("claude", "Claude Code"),
@@ -1663,7 +1669,7 @@ fn group_title(agent: &str, title: Option<&str>) -> String {
     }
 }
 
-fn override_base_key(value: &RoleOverride) -> String {
+pub(crate) fn override_base_key(value: &RoleOverride) -> String {
     let key_parts = [
         Value::String(value.agent.clone()),
         Value::String(value.model.clone().unwrap_or_default()),
@@ -1682,7 +1688,10 @@ fn profile_name(profile: Option<Profile>) -> &'static str {
     }
 }
 
-fn override_from_option(option: &ModelOption, effort: Option<&str>) -> Option<RoleOverride> {
+pub(crate) fn override_from_option(
+    option: &ModelOption,
+    effort: Option<&str>,
+) -> Option<RoleOverride> {
     let mut next = option.base.clone();
     next.effort = effort.map(str::to_owned);
     let serialized = serde_json::to_value(&next).ok()?;
@@ -1867,10 +1876,10 @@ const GUARDRAILS: [(&str, &str); 4] = [
 ];
 
 #[derive(Debug)]
-struct PipelineRunRef<'a> {
-    key: String,
-    id: String,
-    run: &'a Value,
+pub(crate) struct PipelineRunRef<'a> {
+    pub(crate) key: String,
+    pub(crate) id: String,
+    pub(crate) run: &'a Value,
 }
 
 fn show_pipeline_section(
@@ -1964,7 +1973,7 @@ fn show_pipeline_section(
     }
 }
 
-fn collect_pipeline_runs(pipeline: Option<&Value>) -> Vec<PipelineRunRef<'_>> {
+pub(crate) fn collect_pipeline_runs(pipeline: Option<&Value>) -> Vec<PipelineRunRef<'_>> {
     let values: Vec<&Value> = match pipeline {
         Some(Value::Array(items)) => items.iter().collect(),
         Some(Value::Object(record)) => record
@@ -2244,17 +2253,17 @@ fn stage_state_label(state: StageState) -> &'static str {
 // Locks
 
 #[derive(Debug, Clone, PartialEq)]
-struct LockTtl {
-    expired: bool,
-    text: String,
+pub(crate) struct LockTtl {
+    pub(crate) expired: bool,
+    pub(crate) text: String,
     expires_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct FolderLock {
-    worker: String,
-    paths: Vec<String>,
-    ttl: LockTtl,
+pub(crate) struct FolderLock {
+    pub(crate) worker: String,
+    pub(crate) paths: Vec<String>,
+    pub(crate) ttl: LockTtl,
 }
 
 fn render_locks(ui: &mut egui::Ui, palette: &Palette, run_id: &str, locks: &[FolderLock]) {
@@ -2481,7 +2490,7 @@ fn describe_lock_ttl(lock: &Map<String, Value>, now_ms: f64) -> LockTtl {
     }
 }
 
-fn normalize_locks(raw: Option<&Value>, now_ms: f64) -> Vec<FolderLock> {
+pub(crate) fn normalize_locks(raw: Option<&Value>, now_ms: f64) -> Vec<FolderLock> {
     let mut locks = Vec::new();
     let Some(raw) = raw else {
         return locks;
@@ -2586,23 +2595,23 @@ fn push_lock(
 // Blind billboard
 
 #[derive(Debug, Clone, PartialEq)]
-struct BillboardSlot {
-    name: String,
-    locked: bool,
-    findings: u64,
-    blocking: u64,
-    verdict: String,
+pub(crate) struct BillboardSlot {
+    pub(crate) name: String,
+    pub(crate) locked: bool,
+    pub(crate) findings: u64,
+    pub(crate) blocking: u64,
+    pub(crate) verdict: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct BillboardView {
-    expected: Vec<String>,
-    slots: Vec<BillboardSlot>,
-    locked_count: usize,
-    unlocked: bool,
-    findings: u64,
-    blocking: u64,
-    verdict: String,
+pub(crate) struct BillboardView {
+    pub(crate) expected: Vec<String>,
+    pub(crate) slots: Vec<BillboardSlot>,
+    pub(crate) locked_count: usize,
+    pub(crate) unlocked: bool,
+    pub(crate) findings: u64,
+    pub(crate) blocking: u64,
+    pub(crate) verdict: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2662,7 +2671,7 @@ fn billboard_slot_aliases(item: &Value) -> Vec<String> {
     aliases
 }
 
-fn resolve_billboard(run: Option<&Value>, settings: &HubSettings) -> BillboardView {
+pub(crate) fn resolve_billboard(run: Option<&Value>, settings: &HubSettings) -> BillboardView {
     let specs = billboard_slot_specs(settings);
     let expected: Vec<String> = specs.iter().map(|spec| spec.label.clone()).collect();
     let run_object = run.and_then(Value::as_object);
@@ -3543,7 +3552,7 @@ fn finite_number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|number| number.is_finite())
 }
 
-fn js_truthy(value: &Value) -> bool {
+pub(crate) fn js_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(boolean) => *boolean,
@@ -3569,7 +3578,7 @@ fn js_number_string(number: f64) -> String {
     }
 }
 
-fn value_to_js_string(value: &Value) -> String {
+pub(crate) fn value_to_js_string(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
         Value::Bool(boolean) => boolean.to_string(),

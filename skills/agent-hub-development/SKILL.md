@@ -23,7 +23,7 @@
 - After a change run `npm run check:rust` (format, clippy and tests), then `npm run build:native -- --install` to use it in this checkout. Both empty `rust/target` when old builds have filled it; Cargo never does. Build only in that folder, and tell helpers so: private target folders have filled the disk.
 - The search addon must give the same results as the JavaScript code, which stays as the fallback. Change both together, test with `AGENT_HUB_NATIVE=0` and `=1`, put `#[napi(catch_unwind)]` on every export, and raise `NATIVE_API_VERSION` in `src/native-files.js` and `rust/crates/search-engine/src/lib.rs` when an export changes.
 - `rust/crates/hub-terminal` is the Terminal page (`portable-pty`, `vt100`): shell output is untrusted, so keep its size limits, the cleaned environment in `env.rs` and the fuzz test (`FUZZ_ROUNDS`, default 300). Closing must never block the window: the shell is killed first and its output drained on another thread. Only the native window has it, and nothing outside the window may reach it.
-- The native window mirrors `src/harness-hub/page/`, and the page's JavaScript is right when they differ. Change both, run `node rust/fixtures/generate.mjs` after changing `layout.js`, `model.js`, `cards.js` or `menu.js` there, then the Rust suite. Report only results you actually ran.
+- The native window mirrors `src/harness-hub/page/`, and the page's JavaScript is right when they differ. Change both, run `node rust/fixtures/generate.mjs` after changing `layout.js`, `model.js`, `cards.js`, `menu.js`, `new-look/frame-model.js` or `new-look/presets-model.js` there, then the Rust suite. Report only results you actually ran.
 
 ## MCP tools, search and index
 

@@ -19,19 +19,19 @@ export function makeIcon(name) {
   return icon;
 }
 
-export function makeBadge(role) {
-  const badge = make("span", "badge is-small");
+export function makeBadge(role, size = "is-small") {
+  const badge = make("span", `badge ${size}`.trim());
   badge.dataset.role = role;
   badge.append(makeIcon(ROLE_ICONS[role] ?? "unknown"));
   return badge;
 }
 
 /** A small badge with the state in its corner. */
-export function fillCrewBadge(el, role, status, isPicked) {
+export function fillCrewBadge(el, role, status, isPicked, size) {
   el.classList.add("crew");
   el.classList.toggle("is-picked", isPicked);
   el.dataset.status = status;
-  el.append(makeBadge(role), makeIcon(status));
+  el.append(makeBadge(role, size), makeIcon(status));
   return el;
 }
 

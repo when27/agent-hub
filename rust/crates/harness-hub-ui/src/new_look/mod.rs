@@ -14,6 +14,7 @@ mod icon;
 mod panel;
 #[cfg(test)]
 mod pictures;
+pub(crate) mod presets;
 mod samples;
 mod shortcuts;
 mod sidebar;
@@ -26,11 +27,13 @@ use crate::canvas::{Canvas, CanvasAction};
 use crate::client::Request;
 use crate::shell::app::ShellApp;
 use crate::shell::logic::now_unix_ms;
+use crate::shell::presets::{PresetTemplate, parse_templates};
 use crate::shell::sidebar::{Mode, View as Page};
 use crate::shell::toolbar::ZOOM_STEP;
 use crate::state::cards::{CLOSED_CARDS_TEXT, CanvasChoice};
 use crate::state::{Chat, Node, Tree};
 use bars::{Action, FilterBar, StatusBar, TopBar};
+use controls::Row;
 use eframe::egui::{self, Color32, Pos2, Ui};
 use hub_protocol::ShowMode;
 use serde_json::json;
@@ -112,6 +115,7 @@ pub struct Window {
     /// Whether the keyboard was in a text field in the last frame. Escape has already left it when it arrives here.
     was_typing: bool,
     shortcuts: shortcuts::Dialog,
+    presets: presets::Page,
     /// Stands in for the hub, in the trial.
     trial: Option<demo::Hub>,
     /// The sample sheet, while it covers the trial's window.
@@ -132,6 +136,7 @@ impl Window {
             focus_search: false,
             was_typing: false,
             shortcuts: shortcuts::Dialog::default(),
+            presets: presets::Page::default(),
             trial: None,
             samples: None,
         }
@@ -158,7 +163,7 @@ impl Window {
     /// What has to happen before a frame, also for a window that nobody sees.
     fn tick(&mut self, ctx: &egui::Context, now_ms: f64) {
         if let Some(hub) = &mut self.trial {
-            for answer in hub.answers(self.app.state.visible()) {
+            for answer in hub.answers(self.app.state.visible(), now_ms) {
                 self.app.handle_event(answer, now_ms);
             }
         }
@@ -234,7 +239,11 @@ impl Window {
         });
 
         let from_sidebar = self.show_sidebar(ui, look, &teams);
-        let mut action = self.show_top_bar(ui, look, window_width, now_ms);
+        let templates = match self.app.page {
+            Page::Presets => parse_templates(self.app.preset_facts(now_ms).pipeline),
+            _ => Vec::new(),
+        };
+        let mut action = self.show_top_bar(ui, look, window_width, &templates, now_ms);
         let mut found = FilterResult::default();
         if self.app.page == Page::Canvas {
             let asked;
@@ -253,6 +262,13 @@ impl Window {
                 self.app.view.clear_selection();
                 ui.ctx().request_repaint();
             }
+        } else if self.app.page == Page::Presets {
+            let facts = self.app.preset_facts(now_ms);
+            let asked = egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(look.frame))
+                .show(ui, |ui| self.presets.show(ui, look, &facts))
+                .inner;
+            self.app.apply_presets_action(asked);
         } else {
             let title = format!("{} isn't in the new look yet", self.app.page.title());
             let body = "This page comes with a later step. Today's window still has it.";
@@ -310,6 +326,7 @@ impl Window {
         ui: &mut Ui,
         look: &Look,
         window_width: f32,
+        templates: &[PresetTemplate],
         now_ms: f64,
     ) -> Option<Action> {
         let note = self.app.note_now();
@@ -318,11 +335,20 @@ impl Window {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(seconds));
         }
+        let settings = &self.app.state.visible().settings;
+        let rows: Vec<Row<'_>> = templates
+            .iter()
+            .map(|template| Row::Explained(&template.title, &template.summary))
+            .collect();
+        let in_use = templates
+            .iter()
+            .position(|template| template.is_in_use(settings));
         let bar = TopBar {
             title: self.app.page.title(),
             is_canvas: self.app.page == Page::Canvas,
             has_sidebar_button: self.app.sidebar != Mode::Expanded,
-            preset: self.app.state.visible().settings.preset,
+            preset: settings.preset,
+            templates: (self.app.page == Page::Presets).then_some((&rows, in_use)),
             show: self.app.shown_mode(),
             zoom_percent: self.app.canvas.zoom_percent(),
             note: note.map(|(text, _)| text),
@@ -448,6 +474,12 @@ impl Window {
         match action {
             Action::ShowSidebar => app.sidebar = Mode::Expanded,
             Action::Preset(preset) => app.save_patch(json!({ "preset": preset })),
+            Action::Template(place) => {
+                let templates = parse_templates(app.preset_facts(now_ms).pipeline);
+                if let Some(template) = templates.into_iter().nth(place) {
+                    app.save_patch(template.settings);
+                }
+            }
             Action::Show(show) => app.choose_show(show),
             Action::ClearFinished => app.apply_canvas_choice(CanvasChoice::Clear, now_ms),
             Action::Arrange => app.apply_canvas_choice(CanvasChoice::Arrange, now_ms),

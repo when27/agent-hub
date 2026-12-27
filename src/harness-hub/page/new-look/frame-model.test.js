@@ -19,7 +19,7 @@ const helper = (id, status, rest) => ({ id, role: "reader", status, running: sta
 const ids = (nodes) => nodes.map((node) => node.id).join(" ");
 
 test("every role has an icon", () => {
-  assert.deepEqual(Object.keys(ROLE_ICONS).sort(), ["architect", ...ROLES].sort());
+  assert.deepEqual(Object.keys(ROLE_ICONS).sort(), ["architect", ...ROLES, "orchestrator", "compiler", "judge"].sort());
 });
 
 test("a crew strip gives places to the selected helper, then failed ones, those at work and the newest", () => {

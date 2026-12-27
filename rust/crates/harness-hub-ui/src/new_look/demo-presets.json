@@ -1,0 +1,40 @@
+{
+  "models": {
+    "workers": [
+      {"agent":"claude","label":"Claude Code — Opus","efforts":["low","medium","high","xhigh"],"effortDefault":"high","model":"opus"},
+      {"agent":"claude","label":"Claude Code — Sonnet","efforts":["low","medium","high","xhigh"],"effortDefault":"high","model":"sonnet"},
+      {"agent":"codex","label":"OpenAI Codex — GPT-6.3 Astra","efforts":["low","medium","high","xhigh"],"effortDefault":"medium","model":"gpt-6.3-astra"},
+      {"agent":"deepseek","label":"DeepSeek Harness — DeepSeek Flash","efforts":["low","high","max"],"effortDefault":"high","model":"deepseek-flash"},
+      {"agent":"deepseek","label":"DeepSeek Harness — DeepSeek Flash (Alibaba)","efforts":["low","medium","high","max"],"effortDefault":"high","alibaba":true}
+    ],
+    "auditors": [
+      {"agent":"claude","label":"Claude Code — Opus","efforts":["low","medium","high","xhigh"],"effortDefault":"high","model":"opus"},
+      {"agent":"claude","label":"Claude Code — Sonnet","efforts":["low","medium","high","xhigh"],"effortDefault":"high","model":"sonnet"},
+      {"agent":"codex","label":"OpenAI Codex — GPT-6.3 Astra","efforts":["low","medium","high","xhigh"],"effortDefault":"medium","model":"gpt-6.3-astra"},
+      {"agent":"deepseek","label":"DeepSeek Harness — DeepSeek Flash","efforts":["low","high","max"],"effortDefault":"high","model":"deepseek-flash"},
+      {"agent":"deepseek","label":"DeepSeek Harness — DeepSeek Flash (Alibaba)","efforts":["low","medium","high","max"],"effortDefault":"high","alibaba":true},
+      {"agent":"antigravity","label":"Google Antigravity — Gemini Neon High","efforts":["high"],"model":"gemini-neon-high"},
+      {"agent":"gemini","label":"Gemini API — Gemini Helium","efforts":["low","medium","high"],"model":"gemini-helium"}
+    ],
+    "agents": [
+      {"agent":"claude","title":"Claude Code","source":"built-in","fallback":false,"count":2},
+      {"agent":"codex","title":"OpenAI Codex","source":"cli","fallback":false,"count":1},
+      {"agent":"deepseek","title":"DeepSeek Harness","source":"cli","fallback":false,"count":2},
+      {"agent":"antigravity","title":"Google Antigravity","source":"cli","fallback":false,"count":1},
+      {"agent":"gemini","title":"Gemini API","source":"api","fallback":false,"count":1}
+    ]
+  },
+  "pipeline": {
+    "runs": [
+      {"key":"work/web-shop:run_02","id":"run_02","folder":"work/web-shop","stage":"billboard","status":"active","patchCycle":0,"escalated":false,"billboard":{"unlocked":false,"lockedCount":2,"slots":[{"slot":"glm","model":"GLM-5.4","locked":true,"findingCount":null,"blockingCount":null},{"slot":"qwen","model":"Qwen4-Max","locked":false,"findingCount":null,"blockingCount":null},{"slot":"opus","model":"Opus (xhigh)","locked":true,"findingCount":null,"blockingCount":null},{"slot":"neon","model":"Neon (high)","locked":false,"findingCount":null,"blockingCount":null}]},"verdict":null,"debloat":"pending"},
+      {"key":"work/web-shop:run_01","id":"run_01","folder":"work/web-shop","stage":"reconcile","status":"active","patchCycle":0,"escalated":false,"billboard":{"unlocked":true,"lockedCount":4,"slots":[{"slot":"glm","model":"GLM-5.4","locked":true,"findingCount":0,"blockingCount":0},{"slot":"qwen","model":"Qwen4-Max","locked":true,"findingCount":1,"blockingCount":0},{"slot":"opus","model":"Opus (xhigh)","locked":true,"findingCount":2,"blockingCount":1},{"slot":"neon","model":"Neon (high)","locked":true,"findingCount":2,"blockingCount":0}]},"verdict":{"summary":"One real problem: an empty cart breaks the total. It gets fixed first."},"debloat":"pending"}
+    ],
+    "templates": [
+      {"id":"standard-medium","title":"Standard (medium)","summary":"For everyday changes: the medium preset with its default models and up to 6 DeepSeek workers on Alibaba.","settings":{"preset":"medium","presetWorker":null,"presetReader":null,"presetAuditor":null,"presetOrchestrator":null,"presetArchitect":null,"presetCompiler":null,"presetBillboardGlm":null,"presetBillboardQwen":null,"presetBillboardOpus":null,"presetBillboardNeon":null,"presetTestWriter":null,"presetDebloater":null}},
+      {"id":"small-change","title":"Small change (low)","summary":"For small, clearly described edits: the low preset with up to 2 DeepSeek workers on Alibaba at low effort.","settings":{"preset":"low","presetWorker":{"agent":"deepseek","effort":"low","alibaba":true},"presetReader":null,"presetAuditor":null,"presetOrchestrator":null,"presetArchitect":null,"presetCompiler":null,"presetBillboardGlm":null,"presetBillboardQwen":null,"presetBillboardOpus":null,"presetBillboardNeon":null,"presetTestWriter":null,"presetDebloater":null}},
+      {"id":"no-gemini-api","title":"No Gemini API","summary":"The medium preset without the paid Gemini API: Antigravity reads the code with Helium instead.","settings":{"preset":"medium","presetWorker":null,"presetReader":{"agent":"antigravity","model":"gemini-helium-high","effort":"high"},"presetAuditor":null,"presetOrchestrator":null,"presetArchitect":null,"presetCompiler":null,"presetBillboardGlm":null,"presetBillboardQwen":null,"presetBillboardOpus":null,"presetBillboardNeon":null,"presetTestWriter":null,"presetDebloater":null}},
+      {"id":"no-alibaba","title":"No Alibaba","summary":"The medium preset with DeepSeek's own service for the workers and the debloater, when you have no Alibaba key.","settings":{"preset":"medium","presetWorker":{"agent":"deepseek","effort":"high"},"presetReader":null,"presetAuditor":null,"presetOrchestrator":null,"presetArchitect":null,"presetCompiler":null,"presetBillboardGlm":null,"presetBillboardQwen":null,"presetBillboardOpus":null,"presetBillboardNeon":null,"presetTestWriter":null,"presetDebloater":{"agent":"deepseek","effort":"low"}}},
+      {"id":"thorough-review","title":"Thorough review (high)","summary":"For large or risky changes: the high preset with four independent reviewers and a final judge. Uses the most quota.","settings":{"preset":"high","presetWorker":null,"presetReader":null,"presetAuditor":null,"presetOrchestrator":null,"presetArchitect":null,"presetCompiler":null,"presetBillboardGlm":null,"presetBillboardQwen":null,"presetBillboardOpus":null,"presetBillboardNeon":null,"presetTestWriter":null,"presetDebloater":null}}
+    ]
+  }
+}

@@ -25,7 +25,7 @@ fn pictures() {
 }
 
 /// Take the steps of `line`, which is `NAME WIDTHxHEIGHT, step, step`. It needs no graphics device until the picture.
-fn play(line: &str) -> (&str, Harness<'static>) {
+pub(super) fn play(line: &str) -> (&str, Harness<'static>) {
     let mut parts = line.split(',').map(str::trim);
     let (name, size) = parts
         .next()
@@ -64,7 +64,7 @@ fn play(line: &str) -> (&str, Harness<'static>) {
     (name, harness)
 }
 
-fn take(harness: &mut Harness<'_>, step: &str) {
+pub(super) fn take(harness: &mut Harness<'_>, step: &str) {
     let (what, value) = step.split_once(' ').unwrap_or((step, ""));
     match what {
         "click" => click(harness, value, PointerButton::Primary),

@@ -79,6 +79,54 @@ function findProblems() {
   return [...new Set(problems)];
 }
 
+/** Runs in the page: opens Presets & Pipeline with every model list on it, two of them with an effort. */
+async function openPresets() {
+  const until = async (isTrue) => {
+    for (let frame = 0; frame < 300 && !isTrue(); frame += 1) await new Promise(requestAnimationFrame);
+  };
+  document.querySelector('.page-row[data-page="presets"]').click();
+  const list = (role) => document.querySelector(`select[aria-label="${role}: model"]`);
+  await until(() => list("Implementor")?.options.length > 3);
+  const high = [...document.querySelectorAll(".team-card")].at(-1);
+  high.click();
+  await until(() => high.getAttribute("aria-pressed") === "true");
+  document.querySelector(".team-others").open = true;
+  for (const role of ["Implementor", "Reviewer 1"]) {
+    list(role).selectedIndex = 4;
+    list(role).dispatchEvent(new Event("change"));
+  }
+  await until(() => document.querySelectorAll(".model-choice > .button:not(.hidden)").length === 2);
+}
+
+/** Runs in the page. Returns what is wrong with Presets & Pipeline, in words. */
+function findPresetProblems() {
+  const problems = [];
+  const page = document.getElementById("presets-page");
+  const isSeen = (el) => el.checkVisibility() && !el.matches(".sr-only, .sr-only *");
+  const nameOf = (el) => el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.className;
+  if (page.scrollWidth > page.clientWidth) problems.push(`the page is too narrow by ${page.scrollWidth - page.clientWidth}`);
+  const parts = [...page.querySelectorAll(".presets-body *")].filter((el) => isSeen(el) && !el.matches("option, optgroup, .crew *"));
+  for (const part of parts) {
+    const a = part.getBoundingClientRect();
+    const b = part.parentElement.getBoundingClientRect();
+    if (a.right > b.right + 0.5 || a.left < b.left - 0.5) problems.push(`${nameOf(part)} sticks out of ${nameOf(part.parentElement)}`);
+    const next = part.nextElementSibling;
+    if (!next || !isSeen(next)) continue;
+    const c = next.getBoundingClientRect();
+    const width = Math.min(a.right, c.right) - Math.max(a.left, c.left);
+    const height = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
+    if (width > 0.6 && height > 0.6) problems.push(`${nameOf(part)} overlaps ${nameOf(next)}`);
+  }
+  const lists = parts.filter((el) => el.matches(".is-model > select"));
+  if (lists.length !== 12) problems.push(`there are ${lists.length} model lists, not 12`);
+  for (const list of lists) if (list.clientWidth < 150) problems.push(`${nameOf(list)} is only ${list.clientWidth} wide`);
+  const bar = document.querySelector(".top-bar");
+  if (bar.scrollWidth > bar.clientWidth) problems.push("the top bar is too narrow");
+  if (!isSeen(document.getElementById("templates-btn"))) problems.push("the templates are missing");
+  if (["preset-switch", "preset-list"].some((id) => isSeen(document.getElementById(id)))) problems.push("the preset is there twice");
+  return [...new Set(problems)];
+}
+
 /** Returns how many sizes and states were measured, and every problem with its size and state. */
 export async function checkFrame({ send, run }) {
   const problems = [];
@@ -92,6 +140,15 @@ export async function checkFrame({ send, run }) {
         const state = `${width}x${height}, sidebar ${sidebar}, details ${isOpen ? "open" : "closed"}`;
         for (const problem of await run(`(${findProblems})()`)) problems.push(`${state}: ${problem}`);
       }
+    }
+  }
+  await run(`(${openPresets})()`);
+  for (const [width, height] of SIZES) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    for (const sidebar of ["expanded", "icons", "hidden"]) {
+      await run(`(${prepare})("${sidebar}", false, false)`);
+      checked += 1;
+      for (const problem of await run(`(${findPresetProblems})()`)) problems.push(`Presets, ${width}x${height}, sidebar ${sidebar}: ${problem}`);
     }
   }
   return { checked, problems };

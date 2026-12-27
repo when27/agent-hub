@@ -13,6 +13,9 @@ export const ROLE_ICONS = Object.freeze({
   "test-writer": "flask",
   merger: "merge",
   debloater: "broom",
+  orchestrator: "compass", // the last three only work in the pipeline
+  compiler: "checklist",
+  judge: "gavel",
 });
 
 const hasFailed = (node) => node.status === "failed" || node.status === "timeout";

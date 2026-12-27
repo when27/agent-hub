@@ -14,6 +14,7 @@ import {
   countRunningForSession,
   countRunningHelpers,
   createChoiceSaver,
+  createSettingsSaver,
   createSettingsSaveQueue,
   createState,
   filterTreesWithCollapse,
@@ -1531,6 +1532,96 @@ it("a choice that cannot be saved goes back to what the server has", async () =>
     assert.deepEqual(shown.slice(0, 2), ["active", "all"], "both choices are shown before the server answers");
     assert.equal(shown.at(-1), expected);
   }
+});
+
+describe("createSettingsSaver", () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((res) => { resolve = res; });
+    return { promise, resolve };
+  };
+  const setup = (initial) => {
+    const settings = { ...initial };
+    const calls = [];
+    const changes = [];
+    const queue = createSettingsSaveQueue({
+      send: (body) => {
+        const pending = deferred();
+        calls.push({ body, ...pending });
+        return pending.promise;
+      },
+    });
+    const saveSettings = createSettingsSaver({
+      queue,
+      settings,
+      onChange: () => changes.push({ ...settings }),
+    });
+    return { settings, calls, changes, saveSettings };
+  };
+
+  it("shows several values at once and puts all of them back when the save fails", async () => {
+    const { settings, calls, changes, saveSettings } = setup({ open: "prompt", theme: "system", minimap: true });
+    const saving = saveSettings({ open: "helpers", theme: "dark" });
+    assert.deepEqual(settings, { open: "helpers", theme: "dark", minimap: true });
+    assert.deepEqual(changes, [{ open: "helpers", theme: "dark", minimap: true }]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].body, { open: "helpers", theme: "dark" });
+    calls[0].resolve({ ok: false, status: 500, data: { error: "disk full" } });
+    await saving;
+    assert.deepEqual(settings, { open: "prompt", theme: "system", minimap: true });
+    assert.equal(changes.length, 2);
+    assert.deepEqual(changes.at(-1), { open: "prompt", theme: "system", minimap: true });
+  });
+
+  it("puts everything back to the server's value when a single save and a later save of several keys both fail", async () => {
+    const { settings, calls, saveSettings } = setup({ preset: "medium", theme: "system", minimap: true });
+    const first = saveSettings({ preset: "low" });
+    assert.equal(calls.length, 1, "only the first save is in flight");
+    assert.deepEqual(calls[0].body, { preset: "low" });
+    const second = saveSettings({ preset: "high", theme: "dark" });
+    assert.equal(calls.length, 1, "the second save waits for the first");
+    assert.deepEqual(settings, { preset: "high", theme: "dark", minimap: true });
+
+    calls[0].resolve({ ok: false, status: 500, data: { error: "first failed" } });
+    await first;
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].body, { preset: "high", theme: "dark" });
+    assert.deepEqual(settings, { preset: "high", theme: "dark", minimap: true }, "the newer choices stay shown while in flight");
+    calls[1].resolve({ ok: false, status: 500, data: { error: "second failed" } });
+    await second;
+    assert.deepEqual(settings, { preset: "medium", theme: "system", minimap: true });
+  });
+
+  it("does not undo a newer save of one key when an older save of several fails", async () => {
+    const { settings, calls, saveSettings } = setup({ preset: "medium", theme: "system" });
+    const older = saveSettings({ preset: "low", theme: "dark" });
+    const newer = saveSettings({ preset: "high" });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(settings, { preset: "high", theme: "dark" });
+    calls[0].resolve({ ok: false, status: 500, data: { error: "older failed" } });
+    await older;
+    assert.deepEqual(settings, { preset: "high", theme: "system" });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].body, { preset: "high" });
+    calls[1].resolve({ ok: true, status: 200, data: {} });
+    await newer;
+    assert.deepEqual(settings, { preset: "high", theme: "system" });
+  });
+
+  it("remembers a successful save as the value to go back to when a later overlapping save fails", async () => {
+    const { settings, calls, saveSettings } = setup({ preset: "medium", theme: "system" });
+    const first = saveSettings({ preset: "low" });
+    const second = saveSettings({ preset: "high", theme: "dark" });
+    assert.equal(calls.length, 1);
+    calls[0].resolve({ ok: true, status: 200, data: {} });
+    await first;
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].body, { preset: "high", theme: "dark" });
+    assert.deepEqual(settings, { preset: "high", theme: "dark" });
+    calls[1].resolve({ ok: false, status: 500, data: { error: "second failed" } });
+    await second;
+    assert.deepEqual(settings, { preset: "low", theme: "system" });
+  });
 });
 
 describe("chat review state", () => {

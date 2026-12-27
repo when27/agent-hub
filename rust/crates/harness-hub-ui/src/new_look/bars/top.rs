@@ -1,6 +1,9 @@
-//! The top bar of the canvas: the page title, a note, the preset, what is shown, three buttons and zoom.
+//! The top bar: the page title, a note, the preset or its templates, and on the canvas what is shown, three buttons and
+//! zoom.
 
-use super::super::controls::{Button, HEIGHT, SwitchKind, list, switch, switch_width};
+use super::super::controls::{
+    Button, HEIGHT, Row, SwitchKind, list, open_list, switch, switch_width,
+};
 use super::super::theme::{Icon, Look, MEDIUM, PAGE_TITLE, layout};
 use super::super::{icon, paint_text};
 use super::{Action, BUTTON_GAP, NARROW_BAR, paint_edge, side_of};
@@ -17,6 +20,7 @@ const NOTE_MIN_ROOM: f32 = 16.0;
 const NOTE_FULL_ROOM: f32 = 60.0;
 const PRESET_LIST_WIDTH: f32 = 96.0;
 const SHOW_LIST_WIDTH: f32 = 124.0;
+const TEMPLATES_WIDTH: f32 = 348.0;
 const LONGEST_ZOOM: &str = "400%";
 
 const PRESET_CHOICES: [&str; 4] = ["None", "Low", "Medium", "High"];
@@ -68,7 +72,6 @@ fn fit(w: f32, window_width: f32) -> Shape {
     }
 }
 
-/// The top bar of the canvas.
 pub struct TopBar<'a> {
     pub title: &'a str,
     /// The canvas has controls of its own, the other pages only have the preset.
@@ -76,6 +79,8 @@ pub struct TopBar<'a> {
     /// While the sidebar is folded or hidden; the full one has its own button.
     pub has_sidebar_button: bool,
     pub preset: Option<PresetId>,
+    /// On the page with the teams, whose cards are its preset switch: the ready-made ones, and which one is in use.
+    pub templates: Option<(&'a [Row<'a>], Option<usize>)>,
     pub show: ShowMode,
     pub zoom_percent: i32,
     /// Something that needs saying, such as a lost connection.
@@ -98,7 +103,13 @@ impl TopBar<'_> {
         } else {
             shape.page_preset_switch
         };
-        let preset_w = if preset_is_switch {
+        let templates_button = Button::plain("Templates").opening_list();
+        let preset_w = if let Some((templates, _)) = self.templates {
+            match templates {
+                [] => 0.0,
+                _ => templates_button.size(ui).x,
+            }
+        } else if preset_is_switch {
             switch_width(ui, &PRESET_CHOICES)
         } else {
             PRESET_LIST_WIDTH
@@ -234,7 +245,9 @@ impl TopBar<'_> {
         right_ui.shrink_clip_rect(bar);
 
         let preset_chosen = place_of(&PRESETS, &self.preset);
-        let picked = if preset_is_switch {
+        let picked = if let Some((templates, in_use)) = self.templates {
+            show_templates(&mut right_ui, look, templates_button, templates, in_use)
+        } else if preset_is_switch {
             switch(
                 &mut right_ui,
                 look,
@@ -313,6 +326,35 @@ impl TopBar<'_> {
         }
         action
     }
+}
+
+fn show_templates(
+    ui: &mut Ui,
+    look: &Look,
+    button: Button<'_>,
+    templates: &[Row<'_>],
+    in_use: Option<usize>,
+) -> Option<Action> {
+    if templates.is_empty() {
+        return None;
+    }
+    let button = button
+        .show(ui, look)
+        .on_hover_text("Ready-made teams with their models");
+    let window = ui.ctx().content_rect();
+    let width = TEMPLATES_WIDTH.min(window.width() - 16.0).max(100.0);
+    let height = (window.bottom() - button.rect.bottom() - 24.0).max(100.0);
+    open_list(
+        ui,
+        look,
+        &button,
+        "Templates",
+        templates,
+        in_use,
+        width,
+        height,
+    )
+    .map(Action::Template)
 }
 
 fn place_of<T: PartialEq>(all: &[T], one: &T) -> usize {

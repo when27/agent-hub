@@ -757,7 +757,7 @@ export function tickLockCountdowns(root) {
   }
 }
 
-function normalizeLocks(raw) {
+export function normalizeLocks(raw) {
   const locks = [];
   const push = (entry, fallbackWorker) => {
     if (typeof entry === "string") entry = { path: entry };
@@ -834,7 +834,7 @@ function billboardSlotSpecs(settings) {
   });
 }
 
-function resolveBillboard(run, settings = {}) {
+export function resolveBillboard(run, settings = {}) {
   const specs = billboardSlotSpecs(settings);
   const expected = specs.map((spec) => spec.label);
   const raw = run?.billboard ?? run?.blindBillboard ?? run?.blind_billboard ?? run?.billboardBoard ?? null;
@@ -940,7 +940,7 @@ const ROLE_AGENT_TITLES = Object.freeze({
   glm: "GLM",
 });
 
-function agentTitleMap(models) {
+export function agentTitleMap(models) {
   const map = { ...ROLE_AGENT_TITLES };
   const list = Array.isArray(models?.agents) ? models.agents : [];
   for (const entry of list) {
@@ -957,7 +957,7 @@ function agentTitleMap(models) {
   return map;
 }
 
-function overrideBaseKey(base) {
+export function overrideBaseKey(base) {
   return JSON.stringify([
     typeof base?.agent === "string" ? base.agent : "",
     typeof base?.model === "string" ? base.model : "",
@@ -1007,7 +1007,7 @@ function normalizeModelOption(raw, inheritedAgent = "") {
   return option;
 }
 
-function normalizeModelOptions(rawList) {
+export function normalizeModelOptions(rawList) {
   const options = [];
   const seen = new Set();
   const expand = (entry, inheritedAgent = "") => {
@@ -1026,7 +1026,7 @@ function normalizeModelOptions(rawList) {
   return options;
 }
 
-function groupModelOptions(options) {
+export function groupModelOptions(options) {
   const groups = new Map();
   for (const option of options) {
     let group = groups.get(option.agent);
@@ -1039,7 +1039,7 @@ function groupModelOptions(options) {
   return [...groups.values()];
 }
 
-function modelOptionText(option) {
+export function modelOptionText(option) {
   let text = option.label;
   if (!text) {
     if (option.provider && option.model) text = `${option.provider}/${option.model}`;
@@ -1067,7 +1067,7 @@ function fallbackOptionForOverride(saved) {
   };
 }
 
-function overrideFromOption(option, effort) {
+export function overrideFromOption(option, effort) {
   if (option.saved && option.override) {
     const copy = { ...option.override };
     if (effort) copy.effort = effort;
