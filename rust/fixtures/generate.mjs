@@ -591,8 +591,22 @@ function frameFixture() {
   const stepMarks = [0, 1, 5, 40].flatMap((steps) => [false, true].map((running) => ({
     steps, running, marks: frame.stepMarks(steps, running),
   })));
+  const teams = Array.from({ length: 200 }, () => {
+    const status = ["idle", "idle", "idle", "closed", "working"][Math.floor(random() * 5)];
+    const chat = { status, startedAt: 100, steps: Math.floor(random() * 5) };
+    const crew = Array.from({ length: Math.floor(random() * 4) }, () => ({
+      status: random() < 0.75 ? "done" : statuses[Math.floor(random() * statuses.length)],
+      startedAt: 99 + Math.floor(random() * 4),
+    }));
+    return { chat, crew, isDone: frame.isTeamDone(chat, crew) };
+  });
+  const joins = ["session", "call"].flatMap((kind) => [-1, 0, 4999, 5000].map((ageMs) => (
+    { kind, ageMs, hasJustJoined: frame.hasJustJoined({ kind, startedAt: 10_000 - ageMs }, 10_000) }
+  )));
   return {
     crews,
+    teams,
+    joins,
     filters: frame.filterChoices(everyRole, "all").map((choice) => choice.label),
     signs,
     zoomSteps,

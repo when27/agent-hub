@@ -37,8 +37,9 @@ function connect(url, onEvent) {
  */
 export async function withPage(link, { width, height, scale = 1, onEvent = () => {} }, use) {
   const profile = mkdtempSync(join(tmpdir(), "hub-demo-browser-"));
+  // Extensions that belong to every profile on a computer open tabs of their own. The page is hidden then and gets no frames.
   const browser = spawn(findBrowser(), [
-    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", `--force-device-scale-factor=${scale}`, "about:blank",
+    "--headless=new", "--disable-extensions", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", `--force-device-scale-factor=${scale}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   const exited = new Promise((done) => browser.once("exit", done));
   try {

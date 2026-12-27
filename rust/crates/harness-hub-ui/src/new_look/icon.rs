@@ -21,6 +21,7 @@ pub const CANCELLED: Icon = Icon::fill("\u{e4f8}");
 pub const STOPPED: Icon = Icon::fill("\u{e46e}");
 pub const CLOSED: Icon = Icon::fill("\u{e00c}");
 pub const UNKNOWN: Icon = Icon::fill("\u{e3e8}");
+pub const SPARK: Icon = Icon::fill("\u{e6a2}");
 pub const MARK: Icon = Icon::fill("\u{e67c}");
 pub const PINNED: Icon = Icon::fill("\u{e3e2}");
 pub const USERS_OPEN: Icon = Icon::fill("\u{e68e}");
@@ -62,7 +63,7 @@ pub const FOLDER: Icon = Icon::bold("\u{e24a}");
 pub const LATEST: Icon = Icon::bold("\u{e03e}");
 
 /// Every icon with its name.
-pub const ALL: [(&str, Icon); 58] = [
+pub const ALL: [(&str, Icon); 59] = [
     ("crown", CROWN),
     ("book", BOOK),
     ("route", ROUTE),
@@ -82,6 +83,7 @@ pub const ALL: [(&str, Icon); 58] = [
     ("stopped", STOPPED),
     ("closed", CLOSED),
     ("unknown", UNKNOWN),
+    ("spark", SPARK),
     ("mark", MARK),
     ("pinned", PINNED),
     ("users-open", USERS_OPEN),

@@ -5,10 +5,11 @@ mod tests;
 
 use super::controls::{Button, focus_ring};
 use super::theme::{Look, MEDIUM, STRONG, layout};
-use super::{icon, paint_text};
+use super::{icon, motion, paint_text};
 use crate::shell::app::ShellApp;
 use eframe::egui::{
-    CornerRadius, CursorIcon, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2,
+    vec2,
 };
 use hub_terminal::{TabAction, TabFacts};
 
@@ -97,14 +98,13 @@ fn show_tab(
         .interact(place, ui.make_persistent_id("tab"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, tab.is_active, tab.name));
-    let (kind, ground, color) = match (tab.is_active, response.hovered()) {
-        (true, _) => (STRONG, Some(look.raised), look.fg),
-        (false, true) => (MEDIUM, None, look.fg),
-        (false, false) => (MEDIUM, None, look.fg2),
+    let (kind, ground, color) = if tab.is_active {
+        (STRONG, look.raised, look.fg)
+    } else {
+        let color = motion::hover(&response, look.fg2, look.fg);
+        (MEDIUM, Color32::TRANSPARENT, color)
     };
-    if let Some(ground) = ground {
-        ui.painter().rect_filled(place, INNER_RADIUS, ground);
-    }
+    ui.painter().rect_filled(place, INNER_RADIUS, ground);
     focus_ring(ui, look, &response);
     if tab.has_new_output && !tab.is_active {
         let center = place.left_center() + vec2(DOT_ROOM / 2.0 - 0.5, 0.0);

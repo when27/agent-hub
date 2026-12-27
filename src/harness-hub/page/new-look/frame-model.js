@@ -31,6 +31,18 @@ export function crewShown(crew, most, selectedId) {
   return places.slice(0, most).map(({ place }) => place).sort((a, b) => a - b).map((place) => crew[place]);
 }
 
+/** Whether this helper has only just started, so that its line and badge may come in. An older one was merely out of sight. */
+export const hasJustJoined = (node, nowMs) => node.kind !== "session" && nowMs - node.startedAt < 5000;
+
+/**
+ * Whether everybody is done: the chat rests, and each helper since your last prompt finished without a failure. A chat's
+ * node starts with that prompt. Without a prompt, its steps are 0: then nobody knows whether the chat still works.
+ */
+export function isTeamDone(chat, crew) {
+  const team = crew.filter((helper) => helper.startedAt >= chat.startedAt);
+  return chat.status === "idle" && chat.steps > 0 && team.length > 0 && team.every((helper) => helper.status === "done");
+}
+
 /** The choices of the filter bar with their number of cards: all, each role and state that is there, and the chosen one. */
 export function filterChoices(nodes, chosen) {
   const count = (isIt) => nodes.filter(isIt).length;

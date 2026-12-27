@@ -278,6 +278,7 @@ export function createState() {
     update: null,
     agentApps: "",
     settings: { ...DEFAULT_SETTINGS },
+    hubSettings: { rev: 0, settings: {} }, // the newest ones that the hub sent
     openHarnesses: null,
     processes: [],
     processesState: "loading",
@@ -313,6 +314,17 @@ export function mergeSettings(target, incoming) {
     }
   }
   return changed;
+}
+
+/**
+ * Take in the settings of the hub, from a message or from the answer to a save. Those come over different connections, so an
+ * older one can arrive last. Then the newest one still counts.
+ */
+function takeHubSettings(state, { settings, settingsRev }) {
+  if (!isPlainObject(settings)) return false;
+  const rev = Number.isSafeInteger(settingsRev) ? settingsRev : state.hubSettings.rev;
+  if (rev >= state.hubSettings.rev) state.hubSettings = { rev, settings };
+  return mergeSettings(state.settings, state.hubSettings.settings);
 }
 
 /** Short label for a role override, e.g. "GPT-6.3 Astra (high)" or "deepseek (alibaba, max)". */
@@ -724,6 +736,15 @@ export function otherPrograms(state) {
     || compare(a.name, b.name) || (a.pid ?? 0) - (b.pid ?? 0) || compare(a.id, b.id));
 }
 
+/** The same as applyMessage, but a choice that is still on its way to the hub stays: older settings must not undo it. */
+export function applyHubMessage(state, message, isPending) {
+  if (!message?.settings) return applyMessage(state, message);
+  const pending = Object.entries(state.settings).filter(([key]) => isPending(key));
+  const result = applyMessage(state, message);
+  Object.assign(state.settings, Object.fromEntries(pending));
+  return result;
+}
+
 /**
  * Serialized settings save queue.
  *
@@ -861,29 +882,25 @@ export function createSettingsSaveQueue({ send, onApply, onReject } = {}) {
 }
 
 /**
- * Show settings at once and save them together. When saving fails, go back to what the server has: not simply to the
- * values before, because those may have failed too.
+ * Show settings at once and save them together. When saving fails, go back to what the hub has: not simply to the values
+ * before, because those may have failed too, or another window may have changed them since.
  */
-export function createSettingsSaver({ queue, settings, onChange }) {
-  const confirmed = new Map();
+export function createSettingsSaver({ queue, state, onChange }) {
   return async function saveSettings(values) {
-    const entries = Object.entries(values);
-    for (const [key] of entries) {
-      if (!queue.isPending(key)) confirmed.set(key, settings[key]);
-    }
-    Object.assign(settings, values);
+    Object.assign(state.settings, values);
     onChange();
     const saving = queue.save(values);
-    const revisions = new Map(entries.map(([key]) => [key, queue.revisionFor(key)]));
-    const { ok } = await saving;
+    const revisions = Object.keys(values).map((key) => [key, queue.revisionFor(key)]);
+    const { ok, data } = await saving;
     if (ok) {
-      for (const [key, value] of entries) confirmed.set(key, value);
-      return;
+      // Also while a newer choice waits: the answer says what the hub has now.
+      applyHubMessage(state, { ...data, type: "settings" }, queue.isPending);
+    } else {
+      // A value that was changed again since then is up to the newer save.
+      const failed = revisions.filter(([key, revision]) => queue.revisionFor(key) === revision);
+      mergeSettings(state.settings, Object.fromEntries(failed.map(([key]) => [key, state.hubSettings.settings[key]])));
     }
-    // A value that was changed again since then is up to the newer save.
-    const failed = entries.map(([key]) => key).filter((key) => queue.revisionFor(key) === revisions.get(key));
-    for (const key of failed) settings[key] = confirmed.get(key);
-    if (failed.length > 0) onChange();
+    onChange();
   };
 }
 
@@ -1211,7 +1228,8 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
       if (Object.hasOwn(msg, "update")) {
         state.update = normalizeUpdateStatus(msg.update);
       }
-      mergeSettings(state.settings, msg.settings);
+      state.hubSettings = { rev: 0, settings: {} }; // a hub that restarted counts from 0 again
+      takeHubSettings(state, msg);
       // Every chat and call follows: what is not sent again after a reconnect no longer exists.
       state.sessions.clear();
       state.calls.clear();
@@ -1283,8 +1301,7 @@ export function applyMessage(state, msg, nowMs = Date.now()) {
       return { changed: dropped, kind: "drop", ids };
     }
     case "settings": {
-      const changed = mergeSettings(state.settings, msg.settings);
-      return { changed, kind: "settings" };
+      return { changed: takeHubSettings(state, msg), kind: "settings" };
     }
     case "pipeline": {
       if (!Array.isArray(msg.runs)) return { changed: false, kind: "pipeline" };

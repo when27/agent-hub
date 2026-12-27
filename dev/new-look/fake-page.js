@@ -21,6 +21,7 @@ export class FakeElement {
     this.attributes = new Map();
     this.listeners = new Map();
     this.classes = new Set();
+    this.moves = [];
     this.chosen = "";
     this.style = makeStyle();
     this.title = "";
@@ -44,6 +45,7 @@ export class FakeElement {
     };
   }
 
+  get lastElementChild() { return this.children.findLast((child) => typeof child === "object") ?? null; }
   get tagName() { return this.tag.toUpperCase(); }
   get parentNode() { return this.parent; }
   get className() { return [...this.classes].join(" "); }
@@ -106,6 +108,9 @@ export class FakeElement {
   removeEventListener(type, listener) {
     this.listeners.set(type, (this.listeners.get(type) ?? []).filter((other) => other !== listener));
   }
+  /** What was asked to move is in `moves`. */
+  animate(frames, options) { this.moves.push({ frames, options }); }
+  getTotalLength() { return 120; }
   setPointerCapture() {}
   getBoundingClientRect() { return { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 }; }
   focus() { document.activeElement = this; }
@@ -165,7 +170,7 @@ export function useFakePage() {
       createTextNode: (text) => text,
       getElementById: (id) => elements.get(id) ?? null,
     };
-    globalThis.window = { innerWidth: 1000, innerHeight: 800, addEventListener() {} };
+    globalThis.window = { innerWidth: 1000, innerHeight: 800, addEventListener() {}, matchMedia: () => ({ matches: false }) };
   });
   afterEach(() => {
     for (const name of ["document", "window"]) {

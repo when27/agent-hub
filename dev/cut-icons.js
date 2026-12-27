@@ -14,7 +14,7 @@ const ICONS = {
     crown: "crown-simple", book: "book-open", route: "path", hammer: "", magnifier: "magnifying-glass", flask: "", merge: "git-merge", broom: "",
     compass: "", checklist: "list-checks", gavel: "",
     working: "caret-double-right", done: "check-circle", failed: "warning-octagon", timeout: "hourglass-medium", cancelled: "x-circle",
-    stopped: "stop-circle", closed: "archive", unknown: "question",
+    stopped: "stop-circle", closed: "archive", unknown: "question", spark: "sparkle",
     mark: "tree-structure", pinned: "push-pin",
     // The open page in the sidebar. The canvas has the mark.
     "users-open": "users-three", "terminal-open": "terminal-window", "scroll-open": "scroll", "gear-open": "gear-six", "wrench-open": "wrench",

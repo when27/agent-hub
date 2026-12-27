@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { FakeElement, dispatch, useFakePage, walk } from "../../../../dev/new-look/fake-page.js";
 import { ROLE_OVERRIDE_SETTINGS } from "../model.js";
+import { CHOOSE_MS } from "./motion.js";
 import { PresetsPage } from "./presets.js";
 
 const elements = useFakePage();
@@ -127,4 +128,41 @@ test("no templates hides the template button", () => {
   assert.equal(templatesButton.classList.contains("hidden"), true);
   page.render(facts({}, { templates: [{ title: "Team A", summary: "", settings: { preset: "low" } }] }));
   assert.equal(templatesButton.classList.contains("hidden"), false);
+});
+
+const moving = (root) => walk(root).filter((element) => element.moves.length > 0);
+
+test("choosing a preset moves the outline over and lines up the badges of its team", () => {
+  const { page, root } = setupPage();
+  page.render(facts());
+  const [, low, medium] = root.querySelectorAll(".team-card");
+  low.getBoundingClientRect = () => ({ left: 100, top: 40 });
+  medium.getBoundingClientRect = () => ({ left: 300, top: 70 });
+  assert.equal(moving(root).length, 0, "the first drawing");
+
+  page.render(facts({ preset: "medium" }));
+  const badges = medium.querySelectorAll(".badge");
+  assert.equal(badges.length, 5);
+  assert.deepEqual(moving(root), [medium, ...badges]);
+  const [outline] = medium.moves;
+  assert.deepEqual(outline.frames, [{ transform: "translate(-200px, -30px)" }, { transform: "none" }]);
+  assert.equal(outline.options.pseudoElement, "::after");
+  assert.equal(outline.options.duration, CHOOSE_MS);
+  assert.deepEqual(badges.map((badge) => badge.moves[0].options.delay), [0, 25, 50, 75, 100]);
+  assert.deepEqual([...new Set(badges.map((badge) => badge.moves[0].options.duration))], [100]);
+});
+
+test("only a preset that changes in front of the user moves", () => {
+  const { page, root } = setupPage();
+  page.render(facts());
+  page.render(facts({}, { models: models({ generatedAt: 2 }) }));
+  page.leave();
+  page.render(facts({ preset: "high" }));
+  assert.equal(root.querySelectorAll(".team-card")[3].getAttribute("aria-pressed"), "true");
+  page.leave();
+  page.render(facts({ preset: "high" }));
+  assert.equal(moving(root).length, 0);
+
+  page.render(facts({ preset: "medium" }));
+  assert.notEqual(moving(root).length, 0);
 });

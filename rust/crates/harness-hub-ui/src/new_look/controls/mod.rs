@@ -15,6 +15,7 @@ pub use field::Field;
 pub use list::{Row, list, list_id, list_of_rows, open_list};
 pub use switch::{SwitchKind, on_off, switch, switch_width};
 
+use super::motion;
 use super::theme::Look;
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{FocusDirection, Key, Rect, Response, Role, Stroke, StrokeKind, Ui, WidgetInfo};
@@ -34,16 +35,16 @@ pub(super) fn focus_ring(ui: &Ui, look: &Look, response: &Response) {
 }
 
 /// The ground and border of a field or list.
-fn field_box(ui: &Ui, look: &Look, rect: Rect, has_focus: bool, is_wrong: bool) -> RectShape {
-    let (width, color) = if has_focus {
-        (FOCUS_WIDTH, look.accent_line)
+fn field_box(ui: &Ui, look: &Look, rect: Rect, response: &Response, is_wrong: bool) -> RectShape {
+    let is_hovered = ui.is_enabled() && ui.rect_contains_pointer(rect);
+    let (width, plain, lit) = if response.has_focus() {
+        (FOCUS_WIDTH, look.accent_line, look.accent_line)
     } else if is_wrong {
-        (1.0, look.failed)
-    } else if ui.is_enabled() && ui.rect_contains_pointer(rect) {
-        (1.0, look.fg3)
+        (1.0, look.failed, look.failed)
     } else {
-        (1.0, look.strong)
+        (1.0, look.strong, look.fg3)
     };
+    let color = motion::tone(ui.ctx(), response.id, is_hovered, plain, lit);
     let border = Stroke::new(width, color);
     RectShape::new(rect, RADIUS, look.inset, border, StrokeKind::Inside)
 }

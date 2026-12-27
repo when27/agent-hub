@@ -152,6 +152,12 @@ pub fn crew_badge(
     behind: Color32,
     is_picked: bool,
 ) {
+    picked_badge(painter, rect, look, role, is_picked);
+    state_mark(painter, rect, look, status, behind, 1.0);
+}
+
+/// A small badge without its state, with an outline when it is picked.
+pub fn picked_badge(painter: &Painter, rect: Rect, look: &Look, role: NodeRole, is_picked: bool) {
     let scale = rect.width() / CREW_BADGE;
     role_badge(painter, rect, Corners::All(4.0 * scale), look, role);
     if is_picked {
@@ -162,10 +168,24 @@ pub fn crew_badge(
             StrokeKind::Outside,
         );
     }
-    // On top of the outline, which would hide half of it.
+}
+
+/// The state in the corner of the small badge in `rect`, on top of its outline, which would hide half of it. `part` is
+/// how much of its size it has.
+pub fn state_mark(
+    painter: &Painter,
+    rect: Rect,
+    look: &Look,
+    status: NodeStatus,
+    behind: Color32,
+    part: f32,
+) {
+    let scale = rect.width() / CREW_BADGE;
     let mark = rect.right_bottom() + scale * vec2(-2.0, -1.0);
-    painter.circle_filled(mark, 7.0 * scale, behind);
-    status_symbol(painter, mark, 12.0 * scale, look, status);
+    if part * scale * 12.0 >= 1.0 {
+        painter.circle_filled(mark, 7.0 * scale * part, behind);
+        status_symbol(painter, mark, 12.0 * scale * part, look, status);
+    }
 }
 
 /// The helpers that a strip with room for `most` shows, in their own order. The selected one gets a place first, then
@@ -181,6 +201,26 @@ pub fn crew_shown<'a>(crew: &[&'a Node], most: usize, selected: Option<&str>) ->
     places.truncate(most);
     places.sort_unstable();
     places.into_iter().map(|place| crew[place]).collect()
+}
+
+/// Whether this helper has only just started, so that its line and badge may come in. An older one was merely out of
+/// sight.
+pub fn has_just_joined(node: &Node, now_ms: f64) -> bool {
+    node.role != NodeRole::Architect && now_ms - node.started_at < 5000.0
+}
+
+/// Whether everybody is done: the chat rests, and each helper since your last prompt finished without a failure. A
+/// chat's node starts with that prompt. Without a prompt, its steps are 0: then nobody knows whether the chat still
+/// works.
+pub fn is_team_done(chat: &Node, crew: &[&Node]) -> bool {
+    let mut team = crew
+        .iter()
+        .filter(|helper| helper.started_at >= chat.started_at)
+        .peekable();
+    chat.status == NodeStatus::Idle
+        && chat.steps > 0.0
+        && team.peek().is_some()
+        && team.all(|helper| helper.status == NodeStatus::Done)
 }
 
 /// One small badge per helper, each with its state, at most `most` and then how many more there are. Returns the id of

@@ -91,6 +91,25 @@ fn polyline_for_edge(edge: &Edge, view_min: Pos2, transform: Transform) -> Vec<P
     points
 }
 
+/// Leaves the first `part` of a line.
+fn cut(points: &mut Vec<Pos2>, part: f32) {
+    let length: f32 = points
+        .windows(2)
+        .map(|ends| ends[0].distance(ends[1]))
+        .sum();
+    let mut rest = part * length;
+    for end in 1..points.len() {
+        let (from, to) = (points[end - 1], points[end]);
+        let piece = from.distance(to);
+        if piece >= rest {
+            points[end] = from + (to - from) * (rest / piece.max(f32::EPSILON));
+            points.truncate(end + 1);
+            return;
+        }
+        rest -= piece;
+    }
+}
+
 fn edge_visible(
     edge: &Edge,
     view_min: Pos2,
@@ -152,7 +171,8 @@ fn draw_arrow(
     painter.line_segment([t, b], stroke);
 }
 
-/// Draw all edges and report whether a running edge was visible (so the window keeps animating).
+/// Draw all edges and report whether a running edge was visible (so the window keeps animating). `drawn` says how much of
+/// an edge is there already, from 0 to 1; it has no dashes before it is complete.
 pub fn draw_edges(
     painter: &Painter,
     view_rect: Rect,
@@ -161,6 +181,7 @@ pub fn draw_edges(
     edges: &[Edge],
     style: &EdgeStyle,
     now_ms: f64,
+    drawn: impl Fn(&Edge) -> f32,
 ) -> bool {
     let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
         transform.scale
@@ -181,13 +202,17 @@ pub fn draw_edges(
             if !edge_visible(edge, view_min, transform, view_rect, width as f32) {
                 continue;
             }
-            let polyline = polyline_for_edge(edge, view_min, transform);
+            let mut polyline = polyline_for_edge(edge, view_min, transform);
             if polyline.len() < 2 {
                 continue;
             }
             let stroke = Stroke::new(width as f32, color);
-            if edge.running {
-                drew_running = true;
+            let part = drawn(edge);
+            if part < 1.0 {
+                cut(&mut polyline, part);
+            }
+            drew_running |= edge.running;
+            if edge.running && part >= 1.0 {
                 let dash = (style.dash * scale).max(0.05) as f32;
                 let gap = (style.gap * scale).max(0.05) as f32;
                 // Matches the CSS `steps()` flow: a 2 px world jump every DASH_STEP_MS.

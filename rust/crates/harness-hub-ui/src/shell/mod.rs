@@ -122,6 +122,7 @@ fn create_app(
     ctx.request_repaint();
     if has_new_look {
         new_look::init(&ctx);
+        new_look::motion::follow_system(&ctx);
     } else {
         style::init(&ctx);
     }

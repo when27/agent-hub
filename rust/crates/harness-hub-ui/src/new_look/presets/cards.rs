@@ -2,11 +2,12 @@
 
 use super::super::badge::{Corners, plate};
 use super::super::theme::{Look, PRESET_NAME, STRONG, TEXT, layout};
-use super::super::{icon, paint_text};
+use super::super::{icon, motion, paint_text};
 use super::Room;
 use super::model::{PRESET_TEXTS, PresetText, TeamMember, preset_team, team_sentence};
 use eframe::egui::{
-    CursorIcon, Galley, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    CursorIcon, Galley, Painter, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
 };
 use hub_protocol::PresetId;
 use std::sync::Arc;
@@ -23,6 +24,16 @@ const BADGE_GAP: f32 = 6.0;
 const COUNT_GAP: f32 = 5.0;
 const AFTER_COUNT: f32 = 3.0;
 const IN_USE_ICON: f32 = 15.0;
+/// When a preset was just chosen, its badges come one after another from a little further left.
+const LAST_BADGE_MS: f32 = motion::CHOOSE_MS - BADGE_MS;
+const BADGE_MS: f32 = 100.0;
+const BADGE_WAY: f32 = 10.0;
+
+fn paint_outline(painter: &Painter, look: &Look, place: Rect, gap: f32, width: f32) {
+    let stroke = Stroke::new(width, look.accent_line);
+    let radius = RADIUS + gap as u8;
+    painter.rect_stroke(place.expand(gap), radius, stroke, StrokeKind::Outside);
+}
 
 struct Card {
     preset: PresetText,
@@ -71,8 +82,15 @@ impl Card {
         TOP + words + TEAM_GAP + self.badges_height() + SIDE
     }
 
-    /// Returns whether it was clicked.
-    fn show(self, ui: &mut Ui, look: &Look, place: Rect, is_chosen: bool) -> bool {
+    /// Without the outline of the chosen one. `chosen_ms` is the time since this one was chosen.
+    fn show(
+        self,
+        ui: &mut Ui,
+        look: &Look,
+        place: Rect,
+        is_chosen: bool,
+        chosen_ms: f32,
+    ) -> Response {
         let id = ui.make_persistent_id(("team", self.preset.name));
         let response = ui
             .interact(place, id, Sense::click())
@@ -85,23 +103,12 @@ impl Card {
 
         let painter = ui.painter();
         painter.rect_filled(place.translate(vec2(0.0, 3.0)), RADIUS, look.shadow);
-        let ground = if is_chosen || response.hovered() {
-            look.raised
-        } else {
-            look.card
-        };
+        let plain = if is_chosen { look.raised } else { look.card };
+        let ground = motion::hover(&response, plain, look.raised);
         let border = Stroke::new(1.0, look.line);
         painter.rect(place, RADIUS, ground, border, StrokeKind::Inside);
-        let outline = |gap: f32, width: f32| {
-            let stroke = Stroke::new(width, look.accent_line);
-            let radius = RADIUS + gap as u8;
-            painter.rect_stroke(place.expand(gap), radius, stroke, StrokeKind::Outside);
-        };
-        match (is_chosen, response.has_focus()) {
-            (true, true) => outline(3.0, 3.0),
-            (true, false) => outline(1.0, 3.0),
-            (false, true) => outline(3.0, 2.0),
-            (false, false) => {}
+        if response.has_focus() && !is_chosen {
+            paint_outline(painter, look, place, 3.0, 2.0);
         }
 
         let at = place.min + vec2(SIDE, TOP);
@@ -126,18 +133,31 @@ impl Card {
         );
 
         let first = pos2(at.x, place.bottom() - SIDE - self.badges_height());
-        for (member, (left, row, count)) in self.team.iter().zip(self.badges) {
+        let badges = self.badges.len();
+        for (index, (member, (left, row, count))) in self.team.iter().zip(self.badges).enumerate() {
             let corner = first + vec2(left, row as f32 * (BADGE + BADGE_GAP));
             let badge = Rect::from_min_size(corner, vec2(BADGE, BADGE));
             let (fill, symbol) = look.badge(member.badge.node_role());
             let sign = member.badge.icon();
-            plate(painter, badge, BADGE_CORNERS, fill, sign, symbol);
+            let start = motion::turn_ms(index, badges, LAST_BADGE_MS);
+            let part = motion::part(chosen_ms, start, BADGE_MS);
+            let way = vec2((part - 1.0) * BADGE_WAY, 0.0);
+            let mut badge_painter = painter.clone();
+            badge_painter.multiply_opacity(part);
+            plate(
+                &badge_painter,
+                badge.translate(way),
+                BADGE_CORNERS,
+                fill,
+                sign,
+                symbol,
+            );
             if let Some(count) = count {
                 let at = badge.right_center() + vec2(COUNT_GAP, -count.size().y / 2.0);
                 paint_text(painter, at.round(), count);
             }
         }
-        response.clicked()
+        response
     }
 }
 
@@ -155,6 +175,10 @@ pub fn show(
     };
     let all = ui.available_width();
     let width = (all - (columns as f32 - 1.0) * gap) / columns as f32;
+    let id = ui.make_persistent_id("chosen preset");
+    let change = motion::change(ui.ctx(), id, chosen, motion::CHOOSE_MS);
+    let chosen_ms = change.as_ref().map_or(f32::INFINITY, |change| change.ms);
+    let (mut outline_from, mut outline_to) = (None, None);
     let mut picked = None;
     for (index, row) in PRESET_TEXTS.chunks(columns).enumerate() {
         if index > 0 {
@@ -168,10 +192,23 @@ pub fn show(
             let left = (place.left() + column as f32 * (width + gap)).round();
             let place = Rect::from_min_size(pos2(left, place.top()), vec2(width.floor(), height));
             let id = card.preset.id;
-            if card.show(ui, look, place, id == chosen) && id != chosen {
+            let is_chosen = id == chosen;
+            let card_ms = if is_chosen { chosen_ms } else { f32::INFINITY };
+            let response = card.show(ui, look, place, is_chosen, card_ms);
+            if response.clicked() && !is_chosen {
                 picked = Some(id);
             }
+            if is_chosen {
+                outline_to = Some((place, if response.has_focus() { 3.0 } else { 1.0 }));
+            } else if change.as_ref().is_some_and(|change| change.before == id) {
+                outline_from = Some(place);
+            }
         }
+    }
+    if let Some((place, gap)) = outline_to {
+        let part = motion::part(chosen_ms, 0.0, motion::CHOOSE_MS);
+        let place = outline_from.map_or(place, |from| from.lerp_towards(&place, part));
+        paint_outline(ui.painter(), look, place, gap, 3.0);
     }
     picked
 }

@@ -8,6 +8,7 @@
 .team-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 
 .team-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -22,10 +23,19 @@
   box-shadow: 0 3px 0 var(--shadow);
   cursor: pointer;
 }
-.team-card:hover { background: var(--raised); }
-.team-card[aria-pressed="true"] { background: var(--raised); outline: 3px solid var(--accent-line); outline-offset: 1px; }
+.team-card:is(:hover, [aria-pressed="true"]) { background: var(--raised); }
+.team-card[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: -5px; /* 1px border + 1px gap + 3px line */
+  border: 3px solid var(--accent-line);
+  border-radius: 12px;
+  z-index: 1;
+  pointer-events: none;
+}
 .team-card:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 3px; }
-.team-card[aria-pressed="true"]:focus-visible { outline-width: 3px; }
+.team-card[aria-pressed="true"]:focus-visible { outline: none; }
+.team-card[aria-pressed="true"]:focus-visible::after { inset: -7px; border-radius: 14px; }
 
 .team-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--fg); }
 .team-name { font: var(--type-preset-name); }
@@ -136,5 +146,6 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .team-card { transition: background-color 90ms; }
+  .team-card,
+  .team-others > summary { transition: background-color 90ms, color 90ms; }
 }

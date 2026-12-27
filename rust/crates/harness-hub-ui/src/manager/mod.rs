@@ -233,6 +233,7 @@ fn create_app(
     ctx.set_theme(egui::ThemePreference::System);
     ctx.request_repaint();
     crate::new_look::init(&ctx);
+    crate::new_look::motion::follow_system(&ctx);
     Box::new(ManagerApp {
         resources,
         applied_theme: None,

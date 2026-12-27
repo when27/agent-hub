@@ -4,6 +4,7 @@ import { canvasMenuOptions, cardAndAbove, closableCards, closeCard, createCardMa
 import { nodeMarkdown } from "../inspector.js";
 import { canvasMenu, nodeMenu } from "../menu.js";
 import {
+  applyHubMessage,
   applyMessage,
   collectCanvasStats,
   countRunningHelpers,
@@ -14,7 +15,6 @@ import {
   getVisibleTrees,
   harnessLabel,
   matchesNodeFilter,
-  mergeSettings,
   syncCardMarks,
 } from "../model.js";
 import { OtherProgramsList } from "../programs.js";
@@ -83,15 +83,9 @@ const saveQueue = createSettingsSaveQueue({
     const response = await post("/settings", body);
     return { ok: response.ok, status: response.status, data: await response.json().catch(() => ({})) };
   },
-  onApply: (values, { latest, data }) => {
-    Object.assign(state.settings, values);
-    const saved = data?.settings;
-    if (latest && saved && typeof saved === "object" && !Array.isArray(saved)) mergeSettings(state.settings, saved);
-    scheduleRender();
-  },
   onReject: (message) => showNote(message),
 });
-const saveSettings = createSettingsSaver({ queue: saveQueue, settings: state.settings, onChange: scheduleRender });
+const saveSettings = createSettingsSaver({ queue: saveQueue, state, onChange: scheduleRender });
 
 function choosePreset(value) {
   const preset = value || null;
@@ -579,6 +573,8 @@ function setPage(page) {
   if (page === "presets") {
     void loadPipeline();
     if (state.models.generatedAt === null) void loadModels(false);
+  } else {
+    presetsPage.leave();
   }
   if (page === "changelog" && !changelog.markdown) void loadChangelog();
 }
@@ -606,16 +602,11 @@ function closeWindow() {
 }
 
 function handleMessage(message) {
-  // An older snapshot of the hub must not undo a choice that is still on its way to it.
-  const pending = message?.type === "hello" || message?.type === "settings"
-    ? Object.entries(state.settings).filter(([key]) => saveQueue.isPending(key))
-    : [];
-  const result = applyMessage(state, message);
+  const result = applyHubMessage(state, message, saveQueue.isPending);
   if (result.kind === "close") {
     closeWindow();
     return;
   }
-  Object.assign(state.settings, Object.fromEntries(pending));
   // Until everything has arrived again, the old picture stays: drawing half of it would close the details and move the cards.
   if (result.kind === "hello") {
     syncing = true;

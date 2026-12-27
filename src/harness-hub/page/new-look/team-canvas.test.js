@@ -1,93 +1,9 @@
-import test, { afterEach, beforeEach } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
+import { dispatch, FakeElement, useFakePage } from "../../../../dev/new-look/fake-page.js";
 import { TeamCanvas } from "./team-canvas.js";
 
-// Everything TeamCanvas touches on a page, kept small: text is only ever a string child, as textContent makes it.
-class FakeElement {
-  constructor(tag) {
-    this.tag = tag;
-    this.parent = null;
-    this.children = [];
-    this.dataset = {};
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this._classes = new Set();
-    const element = this;
-    this.classList = {
-      add(...names) { for (const name of names) element._classes.add(name); },
-      remove(...names) { for (const name of names) element._classes.delete(name); },
-      toggle(name, force) {
-        const on = force === undefined ? !element._classes.has(name) : Boolean(force);
-        if (on) element._classes.add(name);
-        else element._classes.delete(name);
-        return on;
-      },
-      contains(name) { return element._classes.has(name); },
-    };
-  }
-  get className() { return [...this._classes].join(" "); }
-  set className(value) {
-    this._classes = new Set(String(value ?? "").split(/\s+/).filter(Boolean));
-  }
-  get textContent() {
-    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
-  }
-  set textContent(value) {
-    const text = String(value ?? "");
-    this.children = text === "" ? [] : [text];
-  }
-  appendChild(child) {
-    if (child && typeof child === "object") child.parent = this;
-    this.children.push(child);
-    return child;
-  }
-  append(...nodes) { for (const node of nodes) this.appendChild(node); }
-  replaceChildren(...nodes) {
-    this.children = [];
-    for (const node of nodes) this.appendChild(node);
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-  hasAttribute(name) { return this.attributes.has(name); }
-  removeAttribute(name) { this.attributes.delete(name); }
-  addEventListener(type, fn) {
-    if (!this.listeners.has(type)) this.listeners.set(type, []);
-    this.listeners.get(type).push(fn);
-  }
-  contains(node) {
-    for (let current = node; current; current = current.parent) if (current === this) return true;
-    return false;
-  }
-}
-
-function dispatch(target, type, props = {}) {
-  const event = {
-    type,
-    target,
-    currentTarget: null,
-    defaultPrevented: false,
-    stopped: false,
-    preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { this.stopped = true; },
-    ...props,
-  };
-  for (let node = target; node; node = node.parent ?? null) {
-    event.currentTarget = node;
-    for (const fn of [...(node.listeners.get(type) ?? [])]) fn.call(node, event);
-    if (event.stopped) break;
-  }
-  return event;
-}
-
-let realDocument;
-beforeEach(() => {
-  realDocument = globalThis.document;
-  globalThis.document = { activeElement: null, createElement: (tag) => new FakeElement(tag) };
-});
-afterEach(() => {
-  if (realDocument === undefined) delete globalThis.document;
-  else globalThis.document = realDocument;
-});
+useFakePage();
 
 const chat = (id, rest = {}) => ({
   id, kind: "session", role: "architect", title: "A chat", subtitle: "C:/work/repo", folderFull: "C:/work/repo",

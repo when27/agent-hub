@@ -1,17 +1,18 @@
 //! The whole card, from 70% up.
 
 use super::super::badge::{
-    self, CREW_BADGE, Corners, crew_badge, joined, role_badge, state_tag, state_word, step_marks,
+    self, CREW_BADGE, Corners, joined, picked_badge, state_mark, state_tag, state_word, step_marks,
 };
-use super::super::icon;
 use super::super::theme::{MONO, SMALL, STRONG, TEXT, TextKind};
+use super::super::{icon, motion};
 use super::{
-    CORNER_RADIUS, CREW_GAP, CREW_MOST, Card, PAD_X, PROGRAM_ROW, Places, Rows, SHADOW_OFFSET,
-    STATE_RIGHT, Sheet, TITLE_Y, folder_of, has_failed, review_of, title_color, title_kind,
+    CHECK_MS, CORNER_RADIUS, CREW_GAP, CREW_MOST, Card, LAST_CHECK_MS, Moves, PAD_X, PROGRAM_ROW,
+    Places, Rows, SHADOW_OFFSET, STATE_RIGHT, Sheet, TITLE_Y, folder_of, has_failed, review_of,
+    title_color, title_kind,
 };
 use crate::canvas::node::NodePaintFlags;
 use crate::state::{Node, NodeStatus, format_elapsed};
-use eframe::egui::{Color32, CornerRadius, Stroke, StrokeKind, Vec2, vec2};
+use eframe::egui::{Color32, CornerRadius, Id, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 const BADGE_SIZE: f32 = 46.0;
 const HEAD_TEXT_X: f32 = 56.0;
@@ -23,13 +24,21 @@ const ICON_GAP: f32 = 5.0;
 const STEP_MARKS_GAP: f32 = 6.0;
 pub const COLLAPSE_TEXT: TextKind = MONO;
 
-pub fn paint(sheet: &Sheet<'_>, size: Vec2, card: &Card<'_>, flags: NodePaintFlags, now_ms: f64) {
+/// Returns the place of the badge and the colour behind it, like the other two sizes of a card.
+pub fn paint(
+    sheet: &Sheet<'_>,
+    size: Vec2,
+    card: &Card<'_>,
+    flags: NodePaintFlags,
+    moves: Moves,
+    now_ms: f64,
+) -> (Rect, Color32) {
     let (look, node) = (sheet.look, card.node);
     let places = Places::of(sheet.painter, node, Rows::of(node, !card.crew.is_empty()));
-    let ground = paint_shell(sheet, size, node, flags);
+    let ground = paint_shell(sheet, size, node, flags, moves);
     let badge = sheet.rect(0.0, 0.0, BADGE_SIZE, BADGE_SIZE);
     let corners = Corners::TopLeft(super::BADGE_RADIUS * sheet.scale);
-    role_badge(sheet.painter, badge, corners, look, node.role);
+    sheet.badge(badge, corners, node.role, moves);
     paint_head(sheet, size.x, node, flags.pinned);
 
     let width = size.x - 2.0 * PAD_X;
@@ -41,7 +50,7 @@ pub fn paint(sheet: &Sheet<'_>, size: Vec2, card: &Card<'_>, flags: NodePaintFla
         paint_small_row(sheet, y, symbol, folder_of(node), width, look.fg3);
     }
     if let Some(y) = places.crew {
-        paint_crew(sheet, y, card, ground);
+        paint_crew(sheet, y, card, ground, moves.done_ms);
     }
     if let Some(y) = places.doing {
         let color = if has_failed(node) {
@@ -61,10 +70,17 @@ pub fn paint(sheet: &Sheet<'_>, size: Vec2, card: &Card<'_>, flags: NodePaintFla
     if let Some(y) = places.program {
         paint_program(sheet, y, size.x, node);
     }
+    (badge, ground)
 }
 
 /// The ground of a card with its shadow, border and outline. Returns the colour of the ground.
-pub fn paint_shell(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintFlags) -> Color32 {
+pub fn paint_shell(
+    sheet: &Sheet<'_>,
+    size: Vec2,
+    node: &Node,
+    flags: NodePaintFlags,
+    moves: Moves,
+) -> Color32 {
     let (look, painter, scale) = (sheet.look, sheet.painter, sheet.scale);
     let rect = sheet.rect(0.0, 0.0, size.x, size.y);
     let radius = CornerRadius::from(CORNER_RADIUS * scale);
@@ -76,11 +92,13 @@ pub fn paint_shell(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintF
         let below = rect.translate(vec2(0.0, SHADOW_OFFSET * scale));
         painter.rect_filled(below, radius, look.shadow);
     }
-    let plain = if flags.selected || flags.hovered {
+    let plain = if flags.selected {
         look.raised
     } else {
         look.card
     };
+    let id = Id::unique(("card", node.id.as_str()));
+    let plain = motion::tone(painter.ctx(), id, flags.hovered, plain, look.raised);
     let ground = flags
         .highlight
         .map_or(plain, |color| look.tinted(plain, color));
@@ -94,7 +112,7 @@ pub fn paint_shell(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintF
     let border = Stroke::new(scale, border);
     painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
     if flags.selected {
-        sheet.outline(rect, CORNER_RADIUS, 1.0, 3.0);
+        sheet.outline(rect, CORNER_RADIUS, moves.outline_gap(1.0, 3.0), 3.0);
     } else if flags.keyboard_focused {
         sheet.outline(rect, CORNER_RADIUS, 3.0, 1.5);
     }
@@ -142,23 +160,28 @@ fn paint_small_row(
     sheet.text(at, text, SMALL, color, width - indent, 1);
 }
 
-fn paint_crew(sheet: &Sheet<'_>, y: f32, card: &Card<'_>, ground: Color32) {
+fn paint_crew(sheet: &Sheet<'_>, y: f32, card: &Card<'_>, ground: Color32, done_ms: f32) {
     let look = sheet.look;
     let shown = badge::crew_shown(card.crew, CREW_MOST, card.selected);
     let left = |index: usize| PAD_X + index as f32 * (CREW_BADGE + CREW_GAP);
+    let is_done = |node: &Node| node.status == NodeStatus::Done;
+    let checks = shown.iter().filter(|node| is_done(node)).count();
+    let mut turn = 0;
     for (index, node) in shown.iter().enumerate() {
         let rect = sheet.rect(left(index), y, CREW_BADGE, CREW_BADGE);
         let id = Some(node.id.as_str());
         let is_picked = id == card.selected || id == card.focused_crew;
-        crew_badge(
-            sheet.painter,
-            rect,
-            look,
-            node.role,
-            node.status,
-            ground,
-            is_picked,
-        );
+        picked_badge(sheet.painter, rect, look, node.role, is_picked);
+        let mut part = 1.0;
+        if is_done(node) {
+            part = motion::pop(
+                done_ms,
+                motion::turn_ms(turn, checks, LAST_CHECK_MS),
+                CHECK_MS,
+            );
+            turn += 1;
+        }
+        state_mark(sheet.painter, rect, look, node.status, ground, part);
     }
     let hidden = card.crew.len() - shown.len();
     if hidden > 0 {

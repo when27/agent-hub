@@ -11,7 +11,7 @@ use super::controls::{Button, focus_ring};
 use super::theme::{
     HEADING, Icon, Look, MEDIUM, PANEL_TITLE, SMALL, STRONG, TEXT, TextKind, format, layout,
 };
-use super::{icon, paint_text};
+use super::{icon, motion, paint_text};
 use crate::state::Call;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
@@ -434,11 +434,7 @@ fn show_fact(ui: &mut Ui, look: &Look, place: Rect, fact: &Fact, key: (usize, us
     response.widget_info(|| WidgetInfo::labeled(role, true, &spoken));
     if is_link {
         response = response.on_hover_cursor(CursorIcon::PointingHand);
-        let color = if response.hovered() {
-            look.fg
-        } else {
-            look.strong
-        };
+        let color = motion::hover(&response, look.strong, look.fg);
         let y = words.bottom().round() - 1.5;
         ui.painter()
             .hline(words.x_range(), y, Stroke::new(1.0, color));
@@ -601,11 +597,9 @@ fn show_link(ui: &mut Ui, look: &Look, width: f32, link: &Link) -> bool {
         .on_hover_cursor(CursorIcon::PointingHand);
     let spoken = format!("{}, {}, {}", link.title, link.detail, link.word);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
-    let is_lit = response.hovered();
-    if is_lit {
-        ui.painter()
-            .rect_filled(ground, CornerRadius::same(RADIUS), look.raised);
-    }
+    let fill = motion::hover(&response, Color32::TRANSPARENT, look.raised);
+    ui.painter()
+        .rect_filled(ground, CornerRadius::same(RADIUS), fill);
     focus_ring(ui, look, &response);
 
     let painter = ui.painter();
@@ -615,7 +609,7 @@ fn show_link(ui: &mut Ui, look: &Look, width: f32, link: &Link) -> bool {
         row.left(),
         (row.center().y - LINK_BADGE / 2.0 - 1.0).round(),
     );
-    let behind = if is_lit { look.raised } else { look.frame };
+    let behind = motion::hover(&response, look.frame, look.raised);
     let badge = Rect::from_min_size(badge_at, Vec2::splat(LINK_BADGE));
     crew_badge(painter, badge, look, link.role, link.status, behind, false);
     let word = layout(painter, &link.word, SMALL, look.fg2, f32::INFINITY, 1);

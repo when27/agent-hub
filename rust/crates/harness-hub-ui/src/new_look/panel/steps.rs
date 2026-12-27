@@ -3,7 +3,7 @@
 use super::super::badge::status_symbol;
 use super::super::controls::{Button, Field, focus_ring, list};
 use super::super::theme::{Look, MEDIUM, MONO, SMALL, TEXT, layout};
-use super::super::{icon, paint_text};
+use super::super::{icon, motion, paint_text};
 use super::model::{SEARCH_FROM, STEP_KINDS, Step, steps, steps_count, steps_note};
 use super::{
     Action, RADIUS, ROW_INSET, SECTION_GAP, show_heading_with, show_written, thin_line, written,
@@ -296,11 +296,7 @@ fn show_thinking(ui: &mut Ui, look: &Look, step: &Step<'_>, is_open: bool) -> Re
     let open = is_open;
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, "Thinking"));
     focus_ring(ui, look, &response);
-    let color = if response.hovered() {
-        look.fg
-    } else {
-        look.fg2
-    };
+    let color = motion::hover(&response, look.fg2, look.fg);
     let word = layout(ui.painter(), "Thinking", MEDIUM, color, f32::INFINITY, 1);
     let word_right = place.left() + word.size().x;
     let top = (line.center().y - word.size().y / 2.0).round();

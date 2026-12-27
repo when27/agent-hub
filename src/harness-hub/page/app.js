@@ -5,6 +5,7 @@ import { InspectorController, nodeMarkdown } from "./inspector.js";
 import { ContextMenu, canvasMenu, nodeMenu } from "./menu.js";
 import {
   OPERATION_PRESETS,
+  applyHubMessage,
   applyMessage,
   collectCanvasStats,
   countRunningHelpers,
@@ -156,26 +157,9 @@ dom.canvasSearchClear.appendChild(createIcon("close"));
 dom.inspectorCloseBtn.appendChild(createIcon("close"));
 dom.shortcutsCloseBtn.appendChild(createIcon("close"));
 
-/** Keep local values for keys with a pending save; an older server snapshot must not undo them. */
-function snapshotPendingSettings() {
-  const saved = new Map();
-  for (const key of Object.keys(state.settings)) {
-    if (saveQueue.isPending(key)) saved.set(key, state.settings[key]);
-  }
-  return saved;
-}
-
 function applySavedSettings(values, meta) {
   Object.assign(state.settings, values);
-  if (
-    meta.latest
-    && meta.data
-    && typeof meta.data.settings === "object"
-    && meta.data.settings !== null
-    && !Array.isArray(meta.data.settings)
-  ) {
-    mergeSettings(state.settings, meta.data.settings);
-  }
+  applyHubMessage(state, { ...meta.data, type: "settings" }, saveQueue.isPending);
   scheduleRender();
   if (activeView === "settings") renderSettingsIfActive(true);
   if (activeView === "presets") renderPresetsIfNeeded(true);
@@ -201,7 +185,7 @@ const saveQueue = createSettingsSaveQueue({
     dom.liveRegion.textContent = message;
   },
 });
-const saveChoice = createChoiceSaver({ queue: saveQueue, settings: state.settings, onChange: scheduleRender });
+const saveChoice = createChoiceSaver({ queue: saveQueue, state, onChange: scheduleRender });
 
 const inspector = new InspectorController({
   panelEl: dom.inspectorEl,
@@ -1119,17 +1103,10 @@ function closeWindow() {
 }
 
 function handleMessage(msg) {
-  const pendingBefore = msg && (msg.type === "hello" || msg.type === "settings")
-    ? snapshotPendingSettings()
-    : null;
-  const result = applyMessage(state, msg);
+  const result = applyHubMessage(state, msg, saveQueue.isPending);
   if (result.kind === "close") {
     closeWindow();
     return;
-  }
-  // An older server snapshot must not undo a local choice that is still on its way to the server.
-  if (pendingBefore) {
-    for (const [key, value] of pendingBefore) state.settings[key] = value;
   }
   // Until everything has arrived again, the old picture stays: drawing half of it would close the
   // inspector and move the trees.

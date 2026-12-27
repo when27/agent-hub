@@ -488,8 +488,9 @@
 @media (prefers-reduced-motion: no-preference) {
   .panel-step-thinking,
   .panel-link,
+  .panel-jump,
   .panel-fact-link {
-    transition: background-color 90ms, border-color 90ms, color 90ms;
+    transition: background-color 90ms, border-color 90ms, color 90ms, text-decoration-color 90ms;
   }
   .panel-edge::after { transition: background-color 90ms, width 90ms; }
 }

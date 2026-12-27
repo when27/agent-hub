@@ -16,8 +16,8 @@ use crate::layout::{
     Rect, Size, compute_alignment_guides, compute_bounds, compute_edges, compute_layout,
     fit_around_covers, zoom_at_point,
 };
-use crate::new_look::card;
 use crate::new_look::theme::Look;
+use crate::new_look::{badge::has_just_joined, card, motion};
 use crate::state::cards::{
     self, CanvasChoice, CanvasMenuOptions, CardChoice, CardMarks, CardMenuState, MenuId, MenuItem,
 };
@@ -238,6 +238,8 @@ fn raw_wheel_zoom(input: &egui::InputState, line_scroll_speed: f32) -> f64 {
 pub struct Canvas {
     skin: Skin,
     unfolded: Rc<Vec<Tree>>,
+    /// The helpers whose line and badge are coming in, each with the time of egui's clock when they joined.
+    joined: HashMap<String, f64>,
     /// The cards have to be fitted again, but not while a second click may follow the first.
     refit_pending: bool,
     view: view::ViewState,
@@ -358,7 +360,15 @@ impl Canvas {
         let look = Look::of(ui.ctx().theme());
         self.has_selection = input.selected.is_some();
         let measure_painter = ui.painter().clone();
-        let tree_changes = self.sync_trees(input, ui.ctx(), &measure_painter);
+        let tree_changes = self.sync_trees(input, ui.ctx(), &measure_painter, now_ms);
+        let has_motion = is_new && !motion::is_reduced(ui.ctx());
+        let time = ui.input(|input| input.time);
+        let joined_ms = |since: f64| ((time - since) * 1000.0) as f32;
+        self.joined
+            .retain(|_, since| has_motion && joined_ms(*since) < motion::JOIN_MS);
+        if !self.joined.is_empty() {
+            ui.ctx().request_repaint();
+        }
         let view_changed = self.view.set_size(view_w, view_h);
         if view_changed && !is_new {
             self.view.covered_top = self.filter_bar_bottom(ui.ctx(), view_rect, input);
@@ -594,6 +604,7 @@ impl Canvas {
                                     crew: crew_of_card(node).map_or(&[], Vec::as_slice),
                                     selected: input.selected,
                                     focused_crew: None,
+                                    joined_ms: f32::INFINITY,
                                 };
                                 let place = CrewPlace {
                                     painter: &painter,
@@ -977,7 +988,12 @@ impl Canvas {
                     self.view.transform,
                     &self.edges,
                     &style,
-                    now_ms,
+                    if is_new && !has_motion { 0.0 } else { now_ms },
+                    |edge| {
+                        self.joined.get(&edge.child_id).map_or(1.0, |since| {
+                            motion::part(joined_ms(*since), 0.0, motion::JOIN_LINE_MS)
+                        })
+                    },
                 );
             }
 
@@ -1053,6 +1069,10 @@ impl Canvas {
                         crew: crew_of_card(info.node).map_or(&[], Vec::as_slice),
                         selected: input.selected,
                         focused_crew: focused_crew.as_deref(),
+                        joined_ms: self
+                            .joined
+                            .get(&info.node.id)
+                            .map_or(f32::INFINITY, |since| joined_ms(*since)),
                     };
                     card::paint(
                         &painter,
@@ -1064,7 +1084,9 @@ impl Canvas {
                         now_ms,
                     );
                     if let Some(button) = &info.collapse {
-                        card::paint_collapse_button(&painter, look, scale, button, flags);
+                        card::paint_collapse_button(
+                            &painter, look, scale, info.node, button, flags,
+                        );
                     }
                     continue;
                 }
@@ -1136,7 +1158,7 @@ impl Canvas {
         self.show_context_menu(ui, input, &mut actions);
 
         let ctx = ui.ctx();
-        if drew_running {
+        if drew_running && (has_motion || !is_new) {
             let wait_ms = dash_repaint_wait_ms(now_ms);
             ctx.request_repaint_after(Duration::from_secs_f64(wait_ms / 1000.0));
         } else if running_time_visible {
@@ -1555,6 +1577,7 @@ impl Canvas {
         input: &CanvasInput<'_>,
         ctx: &egui::Context,
         painter: &egui::Painter,
+        now_ms: f64,
     ) -> TreeChanges {
         let style = ctx.global_style();
         let pixels_per_point = ctx.pixels_per_point();
@@ -1609,6 +1632,14 @@ impl Canvas {
             || next_sizes != self.sizes;
         if !changed {
             return TreeChanges::default();
+        }
+        if self.skin == Skin::New && !self.sizes.is_empty() {
+            let time = ctx.input(|input| input.time);
+            let nodes = input.trees.iter().flat_map(|tree| &tree.nodes);
+            let joined = nodes
+                .filter(|node| !self.sizes.contains_key(&node.id) && has_just_joined(node, now_ms));
+            self.joined
+                .extend(joined.map(|node| (node.id.clone(), time)));
         }
         self.sizes = next_sizes;
         self.tree_keys = input

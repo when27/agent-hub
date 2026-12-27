@@ -115,7 +115,7 @@ impl<'a> Field<'a> {
             }
         }
         let is_wrong = error.is_some();
-        let shape = field_box(ui, look, rect, response.has_focus(), is_wrong);
+        let shape = field_box(ui, look, rect, &response, is_wrong);
         ui.painter().set(ground, shape);
         if let Some(error) = error {
             let at = rect.left_bottom() + vec2(0.0, ABOVE_ERROR);

@@ -1579,10 +1579,12 @@ dependencies = [
  "egui_system_font_provider",
  "hub-protocol",
  "hub-terminal",
+ "objc2-app-kit 0.3.2",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "windows",
 ]
 
 [[package]]

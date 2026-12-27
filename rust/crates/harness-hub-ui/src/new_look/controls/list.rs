@@ -1,7 +1,7 @@
 //! A field that opens a list of choices, and the open list itself, which a button can have, too.
 
 use super::super::theme::{Icon, Look, SMALL, STRONG, TEXT, layout};
-use super::super::{icon, paint_text};
+use super::super::{icon, motion, paint_text};
 use super::{HEIGHT, arrow_step, choice_info, field_box};
 use eframe::egui::{
     Align, Color32, CursorIcon, Frame, Id, Key, Layout, Painter, PointerButton, Popup,
@@ -64,7 +64,7 @@ pub fn list_of_rows(
     let now = rows.iter().filter_map(choice_of).nth(chosen);
     let now = now.unwrap_or_default();
     response.widget_info(|| choice_info(ui, Role::ComboBox, name, now));
-    let shape = field_box(ui, look, rect, response.has_focus(), false);
+    let shape = field_box(ui, look, rect, &response, false);
     ui.painter().add(shape);
     let caret = Some((icon::CARET_DOWN, look.fg2));
     paint_choice(ui.painter(), look, rect, now, false, caret);
@@ -237,9 +237,13 @@ impl Shown<'_> {
         if index == self.marked && self.has_moved {
             ui.scroll_to_rect(place, None);
         }
-        if index == self.marked || response.hovered() {
-            ui.painter().rect_filled(place, 4, look.inset);
-        }
+        let plain = if index == self.marked {
+            look.inset
+        } else {
+            Color32::TRANSPARENT
+        };
+        let ground = motion::hover(&response, plain, look.inset);
+        ui.painter().rect_filled(place, 4, ground);
         let check = is_chosen.then_some((icon::CHECK, look.fg));
         match words {
             None => paint_choice(ui.painter(), look, place, choice, is_chosen, check),

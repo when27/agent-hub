@@ -12,6 +12,9 @@ pub(crate) mod changelog;
 pub(crate) mod controls;
 mod demo;
 pub(crate) mod icon;
+pub(crate) mod motion;
+#[cfg(test)]
+mod motion_tests;
 pub(crate) mod page;
 mod panel;
 #[cfg(test)]
@@ -80,6 +83,7 @@ pub fn run() -> Result<(), String> {
         };
         let launch = Box::new(|cc: &eframe::CreationContext<'_>| {
             init(&cc.egui_ctx);
+            motion::follow_system(&cc.egui_ctx);
             Ok(Box::new(Window::trial(now_unix_ms())) as Box<dyn eframe::App>)
         });
         if eframe::run_native(TITLE, options, launch).is_ok() {
@@ -647,6 +651,10 @@ impl Window {
         if pressed(Key::N, false) {
             let more = demo::more_helpers(self.app.state.visible(), now_ms);
             self.hear(more, now_ms);
+        }
+        if pressed(Key::E, false) {
+            let next = demo::next_moment(self.app.state.visible(), now_ms);
+            self.hear(next, now_ms);
         }
     }
 }

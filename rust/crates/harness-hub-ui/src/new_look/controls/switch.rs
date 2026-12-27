@@ -1,7 +1,7 @@
 //! A switch between a few choices, and an on/off switch.
 
-use super::super::icon;
 use super::super::theme::{Look, MEDIUM, STRONG, layout};
+use super::super::{icon, motion};
 use super::{HEIGHT, RADIUS, arrow_step, choice_info, focus_ring};
 use eframe::egui::{
     Color32, CursorIcon, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -82,8 +82,10 @@ pub fn switch(
             picked = Some(index);
         }
         let (ground, color) = match kind {
-            _ if !is_chosen && response.hovered() => (Color32::TRANSPARENT, look.fg),
-            _ if !is_chosen => (Color32::TRANSPARENT, look.fg2),
+            _ if !is_chosen => {
+                let color = motion::hover(&response, look.fg2, look.fg);
+                (Color32::TRANSPARENT, color)
+            }
             SwitchKind::Main => (look.accent, look.on_accent),
             SwitchKind::Normal => (look.raised, look.fg),
         };
@@ -104,11 +106,13 @@ pub fn on_off(ui: &mut Ui, look: &Look, name: &str, is_on: bool) -> Option<bool>
         .on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), is_on, name));
 
-    let (ground, border, knob) = match (is_on, response.hovered()) {
-        (true, false) => (look.accent, look.accent_line, look.on_accent),
-        (true, true) => (look.accent_hover, look.accent_line, look.on_accent),
-        (false, false) => (look.inset, look.strong, look.fg3),
-        (false, true) => (look.inset, look.fg2, look.fg2),
+    let tone = |plain, lit| motion::hover(&response, plain, lit);
+    let (ground, border, knob) = if is_on {
+        let ground = tone(look.accent, look.accent_hover);
+        (ground, look.accent_line, look.on_accent)
+    } else {
+        let (border, knob) = (tone(look.strong, look.fg2), tone(look.fg3, look.fg2));
+        (look.inset, border, knob)
     };
     let border = Stroke::new(1.0, border);
     ui.painter()

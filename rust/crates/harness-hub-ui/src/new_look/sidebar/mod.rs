@@ -6,14 +6,14 @@ use super::badge::{self, CREW_BADGE, CREW_HEIGHT, Corners};
 use super::controls::{Button, HEIGHT, focus_ring};
 use super::page::paint_chosen_mark;
 use super::theme::{BRAND, HEADING, Icon, Look, MENU, MONO, SMALL, STRONG, layout};
-use super::{Team, icon, paint_text};
+use super::{Team, icon, motion, paint_text};
 use crate::canvas::menu_popup::menu_key;
 use crate::shell::app::ProgramMenuRequest;
 use crate::shell::sidebar::{Mode, View, program_row_id};
 use crate::state::{NodeStatus, OtherProgram, other_programs_message};
 use eframe::egui::{
-    self, Align, CornerRadius, CursorIcon, Galley, Layout, Painter, Rect, Role, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Galley, Layout, Painter, Rect, Role, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use hub_protocol::ProcessState;
 use std::sync::Arc;
@@ -337,24 +337,25 @@ fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool)
             response = response.on_hover_text(name);
         }
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_current, name));
-        let is_hovered = response.hovered();
         focus_ring(ui, look, &response);
         if response.clicked() {
             chosen = Some(action);
         }
         let painter = ui.painter();
-        if is_current || is_hovered {
-            painter.rect_filled(row, CornerRadius::same(6), look.raised);
-        }
+        let (ground, color) = if is_current {
+            (look.raised, look.fg)
+        } else {
+            let ground = motion::hover(&response, Color32::TRANSPARENT, look.raised);
+            (ground, motion::hover(&response, look.fg2, look.fg))
+        };
+        painter.rect_filled(row, CornerRadius::same(6), ground);
         if is_current {
             paint_chosen_mark(painter, look, area.left(), 4.0, row);
         }
-        let (symbol, text_color, icon_color) = if is_current {
-            (open_symbol, look.fg, look.accent_line)
-        } else if is_hovered {
-            (idle_symbol, look.fg, look.fg)
+        let (symbol, icon_color) = if is_current {
+            (open_symbol, look.accent_line)
         } else {
-            (idle_symbol, look.fg2, look.fg2)
+            (idle_symbol, color)
         };
         let center_y = row.center().y.round();
         if is_folded {
@@ -366,7 +367,7 @@ fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool)
         symbol.paint(painter, center, ICON_SIZE, icon_color);
         let name_left = row.left() + 38.0;
         let name_width = (row.right() - name_left).max(1.0);
-        let name = layout(painter, name, MENU, text_color, name_width, 1);
+        let name = layout(painter, name, MENU, color, name_width, 1);
         let name_y = (row.center().y - name.size().y / 2.0).round();
         paint_text(painter, pos2(name_left, name_y), name);
     }
@@ -407,9 +408,8 @@ fn show_program_row(
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, &spoken));
     let painter = ui.painter();
     let ground = row.expand2(vec2(0.0, -1.0));
-    if response.hovered() {
-        painter.rect_filled(ground, CornerRadius::same(6), look.raised);
-    }
+    let fill = motion::hover(&response, Color32::TRANSPARENT, look.raised);
+    painter.rect_filled(ground, CornerRadius::same(6), fill);
     if is_selected || response.has_focus() {
         let ring = Stroke::new(2.0, look.accent_line);
         painter.rect_stroke(ground, CornerRadius::same(6), ring, StrokeKind::Inside);
@@ -560,18 +560,16 @@ fn show_chat_box(
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let is_hovered = box_response.hovered() || ui.rect_contains_pointer(rect);
-    let fill = if is_hovered {
-        Some(look.raised)
-    } else if team.chat.running > 0 {
-        Some(look.card)
+    let tone = |plain| motion::tone(ui.ctx(), box_response.id, is_hovered, plain, look.raised);
+    let (fill, behind) = if team.chat.running > 0 {
+        (look.card, look.card)
     } else {
-        None
+        (Color32::TRANSPARENT, look.frame)
     };
+    let (fill, behind) = (tone(fill), tone(behind));
 
     let painter = ui.painter();
-    if let Some(fill) = fill {
-        painter.rect_filled(rect, CornerRadius::same(6), fill);
-    }
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
     painter.rect_stroke(
         rect,
         CornerRadius::same(6),
@@ -607,7 +605,6 @@ fn show_chat_box(
         )
     });
 
-    let behind = fill.unwrap_or(look.frame);
     let crew_clicked = if team.crew.is_empty() {
         None
     } else {

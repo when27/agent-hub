@@ -5,6 +5,7 @@ import { ContextMenu } from "../menu.js";
 import { isTemplateInUse, pipelineRunKey, ROLE_OVERRIDE_SETTINGS } from "../model.js";
 import { normalizeLocks } from "../views.js";
 import { List, makeButton } from "./controls.js";
+import { CHOOSE_MS, move, turnMs } from "./motion.js";
 import {
   changedCount,
   chooseEffort,
@@ -113,11 +114,15 @@ class Templates {
   }
 }
 
+/** When the last badge of a chosen team starts to come in. */
+const LAST_BADGE_MS = 100;
+
 export class PresetsPage {
   /** `onPreset(id)`, `onSave(settings)`; `onRefreshModels()` and `onRefreshRuns()` return when they are done. */
   constructor({ onPreset, onSave, onRefreshModels, onRefreshRuns }) {
     this.root = byId("presets-page");
     this.drawn = "";
+    this.isInView = false;
     this.onSave = (values) => {
       this.drawn = ""; // the list shows the choice already, also when it can't be saved
       onSave(values);
@@ -210,20 +215,40 @@ export class PresetsPage {
     const { settings, models, pipeline, templates } = facts;
     const chosen = ["preset", ...ROLE_OVERRIDE_SETTINGS].map((key) => settings[key] ?? null);
     const drawn = JSON.stringify([chosen, models.loading, models.error, models.generatedAt, pipeline.runs, templates]);
+    const wasInView = this.isInView;
+    this.isInView = true;
     if (drawn === this.drawn) return;
     this.drawn = drawn;
     this.templates.render(templates, settings);
-    this.renderTeam(settings, models);
+    this.renderTeam(settings, models, wasInView);
     this.renderPipeline(pipeline, settings);
   }
 
-  renderTeam(settings, models) {
+  /** The page is hidden again. What changes until it opens must not move then. */
+  leave() {
+    this.isInView = false;
+  }
+
+  /** The outline moves over from the last choice, and the badges of the new one line up. */
+  showChoice(last, chosen) {
+    const [from, to] = [last, chosen].map((card) => card.el.getBoundingClientRect());
+    const start = `translate(${from.left - to.left}px, ${from.top - to.top}px)`;
+    move(chosen.el, [{ transform: start }, { transform: "none" }], { lengthMs: CHOOSE_MS, pseudoElement: "::after" });
+    const badges = chosen.el.querySelectorAll(".badge");
+    badges.forEach((badge, index) => {
+      const frames = [{ transform: "translateX(-10px)", opacity: 0 }, { transform: "none", opacity: 1 }];
+      move(badge, frames, { startMs: turnMs(index, badges.length, LAST_BADGE_MS), lengthMs: CHOOSE_MS - LAST_BADGE_MS });
+    });
+  }
+
+  renderTeam(settings, models, wasInView) {
     const presetId = settings.preset ?? null;
     for (const { id, el, inUse } of this.cards) {
       el.setAttribute("aria-pressed", String(id === presetId));
       inUse.classList.toggle("hidden", id !== presetId);
     }
     if (presetId !== this.presetId) {
+      if (wasInView) this.showChoice(...[this.presetId, presetId].map((id) => this.cards.find((card) => card.id === id)));
       this.presetId = presetId;
       this.fillTables(presetId);
     }

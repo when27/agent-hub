@@ -6,13 +6,13 @@
 mod far;
 mod near;
 
-use super::badge::{self, CREW_BADGE, CREW_HEIGHT};
+use super::badge::{self, CREW_BADGE, CREW_HEIGHT, Corners, is_team_done, role_badge};
 use super::theme::{CARD_TITLE, Icon, LEAD_TITLE, Look, TextKind, layout, layout_zoomed};
-use super::{icon, paint_text};
+use super::{icon, motion, paint_text};
 use crate::canvas::node::{CollapseButton, NodePaintFlags, collapse_title};
 use crate::state::{Node, NodeRole, NodeStatus};
 use eframe::egui::{
-    Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Color32, CornerRadius, Id, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
 const WIDTH_ARCHITECT: f32 = 300.0;
@@ -34,6 +34,14 @@ pub const PROGRAM_ROW: f32 = 27.0;
 const SHADOW_OFFSET: f32 = 3.0;
 const COLLAPSE_HEIGHT: f32 = 20.0;
 const COLLAPSE_MIN_WIDTH: f32 = 24.0;
+/// The spark on a crown, as parts of the badge's side.
+const SPARK_CENTER: Vec2 = vec2(0.89, 0.19);
+const SPARK_GROUND: f32 = 0.36;
+const SPARK_SIZE: f32 = 0.28;
+/// When everybody is done, the checks come one after another, and the spark after them.
+const LAST_CHECK_MS: f32 = 70.0;
+const CHECK_MS: f32 = 80.0;
+const SPARK_MS: f32 = LAST_CHECK_MS + CHECK_MS;
 /// How much of a card shows through while the filter looks for others.
 const DIMMED: f32 = 0.35;
 
@@ -65,6 +73,37 @@ pub struct Card<'a> {
     pub selected: Option<&'a str>,
     /// The helper whose badge in the crew strip has the keyboard.
     pub focused_crew: Option<&'a str>,
+    /// The time since this helper joined, or infinity when that is over.
+    pub joined_ms: f32,
+}
+
+/// The times since a card joined, was selected or got its team done in front of the user, or infinity when that is over.
+#[derive(Clone, Copy)]
+struct Moves {
+    joined_ms: f32,
+    selected_ms: f32,
+    done_ms: f32,
+}
+
+impl Moves {
+    fn of(painter: &Painter, card: &Card<'_>, is_selected: bool, is_done: bool) -> Self {
+        let id = Id::unique(("card", card.node.id.as_str()));
+        let since = |what: &str, is_true: bool, length_ms: f32| {
+            let length_ms = if is_true { length_ms } else { 0.0 };
+            let change = motion::change(painter.ctx(), id.with(what), is_true, length_ms);
+            change.map_or(f32::INFINITY, |change| change.ms)
+        };
+        Self {
+            joined_ms: card.joined_ms,
+            selected_ms: since("selected", is_selected, motion::SELECT_MS),
+            done_ms: since("done", is_done, motion::DONE_MS),
+        }
+    }
+
+    /// The gap of the outline around a selected card, which closes in from `further` away.
+    fn outline_gap(&self, gap: f32, further: f32) -> f32 {
+        gap + further * (1.0 - motion::part(self.selected_ms, 0.0, motion::SELECT_MS))
+    }
 }
 
 /// What decides how tall a card is, besides its title.
@@ -231,6 +270,29 @@ impl Sheet<'_> {
         left
     }
 
+    /// The badge of a card's role. That of a helper who has just joined pops in after its line.
+    fn badge(&self, rect: Rect, corners: Corners, role: NodeRole, moves: Moves) {
+        let (start, end) = (motion::JOIN_LINE_MS, motion::JOIN_MS);
+        let size = motion::pop(moves.joined_ms, start, end - start) * rect.size();
+        if size.x >= 2.0 {
+            let rect = Rect::from_center_size(rect.center(), size);
+            role_badge(self.painter, rect, corners, self.look, role);
+        }
+    }
+
+    /// The spark on the crown when everybody is done, last of all. `behind` is the colour of what the badge lies on.
+    fn spark(&self, badge: Rect, behind: Color32, moves: Moves) {
+        let start = SPARK_MS;
+        let size = motion::pop(moves.done_ms, start, motion::DONE_MS - start) * badge.width();
+        if size >= 2.0 {
+            let center = badge.min + SPARK_CENTER * badge.size();
+            self.painter
+                .circle_filled(center, 0.5 * SPARK_GROUND * size, behind);
+            let color = self.look.accent_line;
+            icon::SPARK.paint(self.painter, center, SPARK_SIZE * size, color);
+        }
+    }
+
     /// An outline of `width` that leaves `gap` around `rect`, and stays visible however small the card is.
     fn outline(&self, rect: Rect, radius: f32, gap: f32, width: f32) {
         self.painter.rect_stroke(
@@ -263,10 +325,15 @@ pub fn paint(
         scale,
     };
     let size = rect.size() / scale;
-    match Detail::at(scale) {
-        Detail::Near => near::paint(&sheet, size, card, flags, now_ms),
-        Detail::Middle => far::paint_middle(&sheet, size, card.node, flags),
-        Detail::Far => far::paint_badge(&sheet, size, card.node, flags),
+    let is_done = is_team_done(card.node, card.crew);
+    let moves = Moves::of(&painter, card, flags.selected, is_done);
+    let (badge, behind) = match Detail::at(scale) {
+        Detail::Near => near::paint(&sheet, size, card, flags, moves, now_ms),
+        Detail::Middle => far::paint_middle(&sheet, size, card.node, flags, moves),
+        Detail::Far => far::paint_badge(&sheet, size, card.node, flags, moves),
+    };
+    if is_done {
+        sheet.spark(badge, behind, moves);
     }
 }
 
@@ -341,6 +408,7 @@ pub fn paint_collapse_button(
     painter: &Painter,
     look: &Look,
     scale: f32,
+    node: &Node,
     button: &CollapseButton,
     flags: NodePaintFlags,
 ) {
@@ -350,10 +418,10 @@ pub fn paint_collapse_button(
     }
     let rect = button.draw_rect;
     let radius = CornerRadius::from(rect.height() / 2.0);
-    let (ground, color) = match flags.collapse_hovered {
-        true => (look.inset, look.fg),
-        false => (look.raised, look.fg2),
-    };
+    let id = Id::unique(("collapse", node.id.as_str()));
+    let tone = |plain, lit| motion::tone(painter.ctx(), id, flags.collapse_hovered, plain, lit);
+    let ground = tone(look.raised, look.inset);
+    let color = tone(look.fg2, look.fg);
     let border = Stroke::new(scale, look.strong);
     painter.rect(rect, radius, ground, border, StrokeKind::Inside);
     if button.label.is_empty() {

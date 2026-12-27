@@ -3,7 +3,7 @@
 use super::super::badge::{Corners, role_badge};
 use super::super::controls::{Field, HEIGHT, RADIUS, arrow_step, choice_info, focus_ring, list};
 use super::super::theme::{Icon, Look, MEDIUM, SMALL, STRONG, layout};
-use super::super::{icon, paint_text};
+use super::super::{icon, motion, paint_text};
 use super::{Action, paint_edge, side_of};
 use crate::canvas::filter::{FilterPill, FilterResult, evaluate, matches_node};
 use crate::state::{NodeRole, Tree};
@@ -292,14 +292,13 @@ fn show_filters(
         if is_chosen {
             ui.painter().rect_filled(place, RADIUS, look.raised);
         }
-        paint_filter(
-            ui.painter(),
-            look,
-            place,
-            item,
-            is_chosen,
-            response.hovered(),
-        );
+        let (plain, lit) = match item.pill {
+            FilterPill::Failed => (look.failed, look.failed),
+            _ if is_chosen => (look.fg, look.fg),
+            _ => (look.fg2, look.fg),
+        };
+        let color = motion::hover(&response, plain, lit);
+        paint_filter(ui.painter(), look, place, item, is_chosen, color);
     }
     picked
         .filter(|&index| index != chosen_index && index < items.len())
@@ -312,7 +311,7 @@ fn paint_filter(
     place: Rect,
     item: &FilterItem,
     is_chosen: bool,
-    is_hovered: bool,
+    color: Color32,
 ) {
     let marker_left = (place.left() + FILTER_SIDE).round();
     if let Some(mark) = item.mark {
@@ -330,11 +329,6 @@ fn paint_filter(
             }
         }
     }
-    let color = match item.pill {
-        FilterPill::Failed => look.failed,
-        _ if is_chosen || is_hovered => look.fg,
-        _ => look.fg2,
-    };
     let kind = if is_chosen { STRONG } else { MEDIUM };
     let word = layout(
         painter,

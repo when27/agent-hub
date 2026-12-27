@@ -1,7 +1,7 @@
 //! A button with an icon, a word or both.
 
-use super::super::icon;
 use super::super::theme::{Icon, Look, MEDIUM, STRONG, layout};
+use super::super::{icon, motion};
 use super::{RADIUS, focus_ring};
 use eframe::egui::{
     Color32, CursorIcon, Galley, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -193,17 +193,17 @@ impl<'a> Button<'a> {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.name));
 
         let is_pressed = response.is_pointer_button_down_on();
-        let is_lit = response.hovered() || is_pressed;
-        let ground = match self.kind {
-            Kind::Main if is_lit && !is_pressed => look.accent_hover,
-            Kind::Main => look.accent,
-            _ if !is_lit => Color32::TRANSPARENT,
-            _ if is_pressed || self.is_on_raised => look.inset,
-            _ => look.raised,
+        let (plain_ground, lit_ground) = match self.kind {
+            Kind::Main if is_pressed => (look.accent, look.accent),
+            Kind::Main => (look.accent, look.accent_hover),
+            _ if is_pressed => (look.inset, look.inset),
+            _ if self.is_on_raised => (Color32::TRANSPARENT, look.inset),
+            _ => (Color32::TRANSPARENT, look.raised),
         };
+        let ground = motion::hover(&response, plain_ground, lit_ground);
         let color = match self.kind {
             Kind::Main => look.on_accent,
-            Kind::Quiet if !is_lit => look.fg2,
+            Kind::Quiet if !is_pressed => motion::hover(&response, look.fg2, look.fg),
             Kind::Plain | Kind::Quiet => look.fg,
         };
         let border = match self.kind {

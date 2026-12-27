@@ -5,13 +5,14 @@ mod article;
 mod tests;
 
 use super::controls::{Button, arrow_step, focus_ring, list};
+use super::motion;
 use super::page;
 use super::paint_text;
 use super::theme::{Look, MONO, SMALL, STRONG, TEXT, layout};
 use crate::shell::changelog::markdown::{Block, Inline, ParsedChangelog, leading_version};
 use eframe::egui::{
-    self, Align, CornerRadius, CursorIcon, Layout, Margin, Rect, Role, ScrollArea, Sense, Ui,
-    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Layout, Margin, Rect, Role, ScrollArea, Sense,
+    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use serde_json::Value;
 
@@ -373,9 +374,14 @@ fn show_version_rows(
             WidgetInfo::selected(Role::ListBoxOption, ui.is_enabled(), is_chosen, &name)
         });
         focus_ring(ui, look, &response);
+        let plain = if is_chosen {
+            look.raised
+        } else {
+            Color32::TRANSPARENT
+        };
+        let ground = motion::hover(&response, plain, look.raised);
         if ui.is_rect_visible(rect) {
-            let is_lit = response.hovered();
-            paint_version_row(ui.painter(), look, view, rect, is_chosen, is_lit);
+            paint_version_row(ui.painter(), look, view, rect, is_chosen, ground);
         }
         if response.clicked() {
             response.request_focus();
@@ -427,11 +433,9 @@ fn paint_version_row(
     view: &VersionView<'_>,
     rect: Rect,
     is_chosen: bool,
-    is_hovered: bool,
+    ground: Color32,
 ) {
-    if is_chosen || is_hovered {
-        painter.rect_filled(rect, CornerRadius::same(ROW_RADIUS), look.raised);
-    }
+    painter.rect_filled(rect, CornerRadius::same(ROW_RADIUS), ground);
     if is_chosen {
         page::paint_chosen_mark(painter, look, rect.left(), 3.0, rect);
     }

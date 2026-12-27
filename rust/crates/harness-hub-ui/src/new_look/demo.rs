@@ -2,8 +2,8 @@
 //! of a real hub, so the trial goes the same way as a live window.
 
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, Request, offline_handle};
-use crate::state::HubState;
-use hub_protocol::StreamMessage;
+use crate::state::{HubState, NodeStatus};
+use hub_protocol::{ShowMode, StreamMessage};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -126,11 +126,11 @@ fn chats_and_programs(now_ms: f64) -> Vec<Value> {
     let tool = |key: &str, text: &str, state: &str| json!({ "key": key, "kind": "tool", "text": text, "state": state });
     vec![
         json!({ "type": "hello", "v": 2, "version": VERSION, "platform": "win32", "canPin": true, "settings": {} }),
-        json!({ "type": "session", "session": {
-            "key": "claude:shop", "harness": "claude", "model": "Opus", "effort": "high",
-            "folder": "C:/work/web-shop", "status": "working", "turn": 1, "turnAt": ago(435.0),
-            "startedAt": ago(435.0), "updatedAt": ago(5.0), "prompt": "Add a checkout page with saved cards",
-        }}),
+        shop_chat(
+            "working",
+            "Add a checkout page with saved cards",
+            ago(435.0),
+        ),
         json!({ "type": "session", "session": {
             "key": "codex:docs", "harness": "codex", "model": "GPT", "effort": "medium",
             "folder": "C:/work/docs", "status": "idle", "turn": 1, "turnAt": ago(400.0),
@@ -198,6 +198,14 @@ fn chats_and_programs(now_ms: f64) -> Vec<Value> {
     ]
 }
 
+fn shop_chat(status: &str, prompt: &str, turn_at: f64) -> Value {
+    json!({ "type": "session", "session": {
+        "key": "claude:shop", "harness": "claude", "model": "Opus", "effort": "high",
+        "folder": "C:/work/web-shop", "status": status, "turn": 1, "turnAt": turn_at,
+        "startedAt": turn_at, "updatedAt": turn_at, "prompt": prompt,
+    }})
+}
+
 fn docs_helper(
     id: &str,
     role: &str,
@@ -245,6 +253,27 @@ pub fn more_helpers(state: &HubState, now_ms: f64) -> Vec<StreamMessage> {
     };
     let changes = (made..made + 5).map(helper).map(as_message).collect();
     read(changes, now_ms)
+}
+
+/// Everybody in the first chat finishes. If they have, it gets its next prompt, and a helper joins for it.
+pub fn next_moment(state: &HubState, now_ms: f64) -> Vec<StreamMessage> {
+    let trees = state.visible_trees(ShowMode::All, now_ms);
+    let shop = trees.iter().find(|tree| tree.key == "claude:shop");
+    let chat = shop.and_then(|tree| tree.nodes.first());
+    let messages = if let Some(chat) = chat.filter(|chat| chat.status == NodeStatus::Working) {
+        let end = json!({ "status": "done", "at": now_ms, "answer": "Finished." });
+        let at_work = state.calls().iter().filter(|call| call.end.is_none());
+        let ends = at_work.map(|call| as_message(json!({ "id": call.id, "end": end })));
+        ends.chain([shop_chat("idle", &chat.prompt, chat.started_at)])
+            .collect()
+    } else {
+        let id = format!("next-{}", state.calls().len());
+        let title = "Look for mistakes in the checkout";
+        let helper = shop_helper(&id, "auditor", title, "Reading the changes", 1, now_ms);
+        let chat = shop_chat("working", "Check the new page once more", now_ms);
+        vec![chat, as_message(helper)]
+    };
+    read(messages, now_ms)
 }
 
 fn every_state(now_ms: f64) -> Vec<Value> {

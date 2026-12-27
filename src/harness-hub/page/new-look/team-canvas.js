@@ -2,16 +2,27 @@
 // today's CanvasController (../canvas.js), which keeps the drag, selection, layout and lines.
 import { CanvasController } from "../canvas.js";
 import { formatElapsed, isPanelMember, roleLabel } from "../model.js";
-import { crewShown, ROLE_ICONS, stepMarks, zoomStep } from "./frame-model.js";
+import { crewShown, hasJustJoined, isTeamDone, ROLE_ICONS, stepMarks, zoomStep } from "./frame-model.js";
+import { DONE_MS, JOIN_LINE_MS, JOIN_MS, move, popIn, turnMs } from "./motion.js";
 import { fillCrewBadge, make, makeBadge, makeIcon } from "./sidebar.js";
 
 const CREW_MOST = 8;
+/** Everybody is done: the last check starts and how long each one takes, then the spark starts. */
+const LAST_CHECK_MS = 70;
+const CHECK_MS = 80;
+const SPARK_MS = LAST_CHECK_MS + CHECK_MS;
 
 function createBadge(...classes) {
   const badge = makeBadge("unknown");
   badge.classList.remove("is-small");
   badge.classList.add(...classes);
   return badge;
+}
+
+function createSpark() {
+  const spark = makeIcon("spark");
+  spark.classList.add("card-spark", "hidden");
+  return spark;
 }
 
 function setBadgeRole(badge, role) {
@@ -75,9 +86,27 @@ export class TeamCanvas extends CanvasController {
   /** `unfolded` holds the same trees with the helpers that folded cards hide. */
   update(trees, unfolded = trees) {
     this.crewByNode = new Map(unfolded.map(({ rootId, nodes }) => [rootId, nodes.filter((node) => node.id !== rootId)]));
+    const before = new Set(this.nodeEls.keys());
     super.update(trees);
+    if (before.size > 0) this.showJoined(before);
     this.fitZoomedCards();
     this.syncMinimapVisibility();
+  }
+
+  /** The helpers that joined since the canvas had the cards `before`: first comes the line, then the badge. */
+  showJoined(before) {
+    const now = Date.now();
+    for (const node of this.nodeMap.values()) {
+      if (before.has(node.id) || !hasJustJoined(node, now)) continue;
+      const path = this.edgeEls.get(`${node.parentId}->${node.id}`)?.path;
+      if (path) {
+        const length = path.getTotalLength();
+        const frames = [`0 ${length}`, `${length} 0`].map((strokeDasharray) => ({ strokeDasharray, strokeDashoffset: 0 }));
+        move(path, frames, { lengthMs: JOIN_LINE_MS });
+      }
+      const { badge, middleBadge, farBadge } = this.nodeEls.get(node.id);
+      for (const each of [badge, middleBadge, farBadge]) popIn(each, JOIN_LINE_MS, JOIN_MS - JOIN_LINE_MS);
+    }
   }
 
   updateEmptyVisibility() {
@@ -168,6 +197,7 @@ export class TeamCanvas extends CanvasController {
 
     const content = make("div", "card-content");
     const badge = createBadge("is-large", "card-badge");
+    const spark = createSpark();
 
     const roleRow = make("div", "card-role-row");
     const roleName = make("span", "card-role");
@@ -205,25 +235,27 @@ export class TeamCanvas extends CanvasController {
     const runsPid = make("span", "card-runs-pid hidden");
     runsIn.append(runsName, runsShared, runsPid);
 
-    content.append(badge, roleRow, meta, body, runsIn);
+    content.append(badge, spark, roleRow, meta, body, runsIn);
 
     const middle = make("div", "card-zoom card-middle");
     middle.setAttribute("aria-hidden", "true");
     const middleBadge = createBadge("is-large", "card-zoom-badge");
+    const middleSpark = createSpark();
     const middleState = make("span", "state card-zoom-state");
     const middleStateWord = make("span");
     middleState.append(makeIcon("unknown"), middleStateWord);
     const middleTitle = make("div", "card-zoom-title");
-    middle.append(middleBadge, middleState, middleTitle);
+    middle.append(middleBadge, middleSpark, middleState, middleTitle);
 
     const far = make("div", "card-zoom card-far");
     far.setAttribute("aria-hidden", "true");
     const farBox = make("div", "card-far-box");
     const farMark = make("div", "card-far-mark hidden");
     const farBadge = createBadge("card-far-square");
+    const farSpark = createSpark();
     const farState = make("span", "state card-far-state");
     farState.append(makeIcon("unknown"));
-    farBox.append(farMark, farBadge, farState);
+    farBox.append(farMark, farBadge, farSpark, farState);
     far.append(farBox);
 
     const collapseBtn = make("button", "uml-collapse-btn hidden");
@@ -236,6 +268,7 @@ export class TeamCanvas extends CanvasController {
     return {
       el,
       badge,
+      spark,
       roleName,
       pin,
       state,
@@ -257,12 +290,15 @@ export class TeamCanvas extends CanvasController {
       runsPid,
       collapseBtn,
       middleBadge,
+      middleSpark,
       middleState,
       middleStateWord,
       middleTitle,
       farMark,
       farBadge,
+      farSpark,
       farState,
+      wasDone: null,
       lastStatus: null,
       lastRole: null,
       lastMarks: "",
@@ -339,6 +375,16 @@ export class TeamCanvas extends CanvasController {
     setTitle(entry.folder, node.folderFull || "");
 
     this.drawCrew(entry, node);
+
+    const isDone = isTeamDone(node, this.crewByNode.get(node.id) ?? []);
+    const sparks = [entry.spark, entry.middleSpark, entry.farSpark];
+    for (const spark of sparks) spark.classList.toggle("hidden", !isDone);
+    if (isDone && entry.wasDone === false) {
+      const crew = [...entry.crew.querySelectorAll("button")].filter((helper) => helper.dataset.status === "done");
+      crew.forEach((helper, index) => popIn(helper.lastElementChild, turnMs(index, crew.length, LAST_CHECK_MS), CHECK_MS));
+      for (const spark of sparks) popIn(spark, SPARK_MS, DONE_MS - SPARK_MS);
+    }
+    entry.wasDone = isDone;
 
     const doing = node.doing && node.doing !== node.statusText ? node.doing : "";
     entry.doing.classList.toggle("hidden", !doing);

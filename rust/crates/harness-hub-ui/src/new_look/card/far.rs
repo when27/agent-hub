@@ -1,11 +1,11 @@
 //! A card that is too small to read: first only its badge, title and state, then only the badge.
 
-use super::super::badge::{Corners, role_badge, state_tag, state_word, status_symbol};
+use super::super::badge::{Corners, state_tag, state_word, status_symbol};
 use super::super::theme::{Face, TextKind, kind};
-use super::{BADGE_RADIUS, PAD_X, STATE_RIGHT, Sheet, near, title_color};
+use super::{BADGE_RADIUS, Moves, PAD_X, STATE_RIGHT, Sheet, near, title_color};
 use crate::canvas::node::NodePaintFlags;
 use crate::state::{Node, NodeRole};
-use eframe::egui::{CornerRadius, Vec2};
+use eframe::egui::{Color32, CornerRadius, Rect, Vec2};
 
 const BADGE_SIZE: f32 = 60.0;
 const TITLE_Y: f32 = 66.0;
@@ -21,12 +21,18 @@ const SYMBOL_GROUND: f32 = 0.44;
 const SYMBOL_SIZE: f32 = 0.36;
 const ALONE_RADIUS: f32 = 0.12;
 
-pub fn paint_middle(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintFlags) {
+pub fn paint_middle(
+    sheet: &Sheet<'_>,
+    size: Vec2,
+    node: &Node,
+    flags: NodePaintFlags,
+    moves: Moves,
+) -> (Rect, Color32) {
     let (look, scale) = (sheet.look, sheet.scale);
-    near::paint_shell(sheet, size, node, flags);
+    let ground = near::paint_shell(sheet, size, node, flags, moves);
     let badge = sheet.rect(0.0, 0.0, BADGE_SIZE, BADGE_SIZE);
     let corners = Corners::TopLeft(BADGE_RADIUS * scale);
-    role_badge(sheet.painter, badge, corners, look, node.role);
+    sheet.badge(badge, corners, node.role, moves);
     let state_y = (BADGE_SIZE - STATE.line) / 2.0;
     let state_at = sheet.pos(size.x - STATE_RIGHT, state_y);
     state_tag(
@@ -46,9 +52,16 @@ pub fn paint_middle(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaint
     let color = title_color(look, node);
     let width = size.x - 2.0 * PAD_X;
     sheet.text((PAD_X, TITLE_Y), &node.title, kind, color, width, rows);
+    (badge, ground)
 }
 
-pub fn paint_badge(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintFlags) {
+pub fn paint_badge(
+    sheet: &Sheet<'_>,
+    size: Vec2,
+    node: &Node,
+    flags: NodePaintFlags,
+    moves: Moves,
+) -> (Rect, Color32) {
     let (look, scale) = (sheet.look, sheet.scale);
     let side = size.x.min(size.y);
     let badge = sheet.rect((size.x - side) / 2.0, 0.0, side, side);
@@ -59,15 +72,16 @@ pub fn paint_badge(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintF
         sheet.painter.rect_filled(ground, radius, look.mark(color));
     }
     let corners = Corners::All(radius * scale);
-    role_badge(sheet.painter, badge, corners, look, node.role);
+    sheet.badge(badge, corners, node.role, moves);
     let center = badge.min + SYMBOL_CENTER * badge.size();
     let ground = SYMBOL_GROUND * badge.width() / 2.0;
     sheet.painter.circle_filled(center, ground, look.canvas);
     let symbol = SYMBOL_SIZE * badge.width();
     status_symbol(sheet.painter, center, symbol, look, node.status);
     if flags.selected {
-        sheet.outline(badge, radius, 4.0, 8.0);
+        sheet.outline(badge, radius, moves.outline_gap(4.0, 10.0), 8.0);
     } else if flags.keyboard_focused {
         sheet.outline(badge, radius, 8.0, 5.0);
     }
+    (badge, look.canvas)
 }

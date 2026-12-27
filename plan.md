@@ -1,6 +1,6 @@
 # Harness Hub redesign
 
-Plan of 2026-12-25. Steps 1 to 6 are built, and you've said yes to the trial. Step 7 is next, and [its handoff](#next-step-7-motion)
+Plan of 2026-12-25. Steps 1 to 7 are built, and you've said yes to the trial. Step 8 is next, and [its handoff](#next-step-8-guides)
 says where to start. Today's window stays as it is until the new one works.
 
 The goal: a window that looks warm, professional and fun, like the team screen of a big-budget game, and no longer like something
@@ -119,7 +119,7 @@ Use Barlow for task names from 17 px up only. Below that, letters such as "Ti" r
 Atkinson.
 
 **Icons** come from Phosphor (MIT licence): filled ones for badges and states, bold ones for controls. The full set is about 450 KB per
-style, and we use 58 icons. `dev/cut-icons.js` cuts those out into two small fonts of a few KB, which both windows use.
+style, and we use 59 icons. `dev/cut-icons.js` cuts those out into two small fonts of a few KB, which both windows use.
 
 ## Shape and depth
 
@@ -233,8 +233,9 @@ Short, and only when something happens. Only the working line keeps moving.
 | **Everybody is done** | The checks appear along the crew strip, and the crown gets a small gold spark | 250 ms, once |
 | Working line | Dashes move in steps of 200 ms, as now | while visible |
 
-The spark stays until your next prompt. It only appears when no helper failed. With reduced motion, everything changes at once and
-the dashes stand still. Failures, clocks and text never animate, and the canvas never moves by itself unless Auto-fit is on.
+The spark stays until your next prompt. It only appears when no helper failed and the chat itself rests, so you see it once per prompt. With
+reduced motion, everything changes at once and the dashes stand still. Failures, clocks and text never animate, and the canvas never moves
+by itself unless Auto-fit is on.
 
 ## Building it
 
@@ -313,7 +314,8 @@ Today's files, which show what the new look has to do. The new code goes into `p
   then those at work, then the newest. `rust/fixtures/frame.json` checks that both windows choose the same ones.
 - **The browser page is a real one,** with your real chats. Its other pages say that they aren't there yet. That changes with steps 5
   and 6.
-- **In the native window's trial** with made-up chats, N adds more helpers, and Ctrl+1, 2 and 3 set the scaling.
+- **In the native window's trial** with made-up chats, N adds more helpers, E lets everybody finish and then sends the next prompt,
+  and Ctrl+1, 2 and 3 set the scaling.
 
 **The canvas (step 4),** for both windows:
 
@@ -364,25 +366,42 @@ Today's files, which show what the new look has to do. The new code goes into `p
   `rust/fixtures/panel.json` and `settings.json` check that both say the same.
 - **Fixed on the way:** the text that a zoomed-out card shows under the pointer flickered in the native window, and took clicks from the card.
 
-### Next: step 7, motion
+**Motion (step 7),** for both windows:
 
-Not started. **It's done when a window with working helpers uses no more of the processor than before step 1.** What should move, and for how
-long, is in [Motion](#motion).
+- **Everything in [the table](#motion) moves,** and only when it changes in front of you. What was out of sight, or is there when the window opens,
+  is simply in its place.
+- **The window still rests.** With 12 helpers at work, the new look uses about 3% of one processor core (2.7 and 3.6 in two runs, 3.0 and 3.7 before
+  motion), and today's window 5 to 7%. A test makes sure that every movement ends and the window asks for no more frames then.
+- **Less motion:** both follow the setting of your system. The native window asks for it once, when it starts: Windows and macOS directly, and on
+  Linux through `gsettings`. Only Windows was tried. For the other two, the code compiles.
+- **A helper has just joined** if it started less than 5 seconds ago and the canvas already had cards. So unfolding a chat moves nothing.
+- **No spark** for a closed chat, or for one that the hub only knows through its helpers, because then nobody knows whether it still works.
+- The page's movements are in `motion.js` and the style sheets, the window's in `new_look/motion.rs`. `rust/fixtures/frame.json` checks that both agree
+  on who has just joined and when a team is done.
+- **Fixed on the way, in today's page too:** a setting could jump back to its old value for a moment when two were saved at almost the same time. And
+  when saving failed, the page went back to its own old value, even if another window had changed it since.
 
-| What is there now | Where |
+### Next: step 8, guides
+
+Not started. **It's done when the guides, the change log, the README picture and the development skill describe the new window.** Until step 9,
+today's window is still the one that opens, so publish these texts together with the switch, not before.
+
+| What | Where |
 | --- | --- |
-| Colours change in 90 ms on the page, unless your system asks for less motion | The `prefers-reduced-motion` blocks in `new-look/*.css` |
-| Colours change at once in the native window | `controls/` and the parts that paint their own hover |
-| The dashes of a working line move in steps of 200 ms in both | `canvas.css` (`edgeFlow`), `canvas/edges.rs` and `dash_repaint_wait_ms` in `canvas/mod.rs` |
-
-Start with the measurement: `node rust/dev/demo-window.mjs --release --new-look` keeps the native window open with working helpers for a minute, and
-the same command without `--new-look` shows today's to compare with. In egui, everything that moves asks for the next frame. So let it ask only
-until it has arrived, or the window never rests again.
+| What you see and can do in the window | The Harness Hub part of `docs/agents.md`, and `docs/pipeline.md` for Presets & Pipeline |
+| The manager's new look | `docs/update-manager.md` |
+| The picture in the README | `docs/images/harness-hub.png`, made with `node dev/demo-page.js --new-look --shot FILE` |
+| What is new | `CHANGELOG.md` under `## Unreleased`. The two fixes from step 7 belong there as well |
+| Where the code is, and how to try it | `docs/development.md` and `skills/agent-hub-development/SKILL.md` |
 
 ### Things to watch out for
 
 - In a browser window that is hidden or covered, the page gets no animation frames, so it looks as if a change did nothing. Taking a
-  picture gives it one.
+  picture gives it one. Extensions that are installed for every profile did the same to the invisible browser: they opened tabs in front of
+  the page. So `dev/demo-browser.js` starts it without extensions.
+- In egui, a movement needs the time of its own clock (`input.time`), and egui adds one more frame to the last one you asked for. Tests have to
+  set `RawInput.time` (`new_look/motion_tests.rs`).
+- A test can't see what lies on top of what on the page. The spark was hidden behind the badge while all tests passed. Look at a picture.
 - In egui, plain text reaches a screen reader as a value and a control as a name. Tests that look for a text need both (`spoken` in
   `new_look/pictures.rs`).
 - egui drops the keyboard's place when a button disappears. Give it to the control that stays. In the first frame without the button,

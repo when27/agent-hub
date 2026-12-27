@@ -96,6 +96,8 @@ async function openPresets() {
     list(role).dispatchEvent(new Event("change"));
   }
   await until(() => document.querySelectorAll(".model-choice > .button:not(.hidden)").length === 2);
+  // A badge that pops in is too large for a moment.
+  await Promise.allSettled(document.getElementById("presets-page").getAnimations({ subtree: true }).map((movement) => movement.finished));
 }
 
 /** Runs in the page: opens the Changelog or Settings, or the details of a helper, and waits until they are there. */

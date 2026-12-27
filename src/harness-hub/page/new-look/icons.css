@@ -18,6 +18,7 @@
 .icon-stopped,
 .icon-closed,
 .icon-unknown,
+.icon-spark,
 .icon-mark,
 .icon-pinned,
 .icon-users-open,
@@ -47,6 +48,7 @@
 .icon-stopped::before { content: "\e46e"; }
 .icon-closed::before { content: "\e00c"; }
 .icon-unknown::before { content: "\e3e8"; }
+.icon-spark::before { content: "\e6a2"; }
 .icon-mark::before { content: "\e67c"; }
 .icon-pinned::before { content: "\e3e2"; }
 .icon-users-open::before { content: "\e68e"; }

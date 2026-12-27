@@ -5,6 +5,7 @@ import { closeCard, createCardMarks } from "./cards.js";
 import {
   DEFAULT_SETTINGS,
   OPERATION_PRESETS,
+  applyHubMessage,
   applyMessage,
   buildCallNode,
   buildSessionNode,
@@ -1514,6 +1515,28 @@ describe("isTemplateInUse", () => {
   });
 });
 
+/** A page with these settings and its hub: `send` gives the hub's answer when `isSaved` says so. */
+function pageAndHub(settings, isSaved) {
+  const state = { settings: { ...settings }, hubSettings: { rev: 0, settings: { ...settings } } };
+  let hub = { ...state.hubSettings, settings: { ...settings } };
+  const store = (values) => { hub = { rev: hub.rev + 1, settings: { ...hub.settings, ...values } }; };
+  const message = () => ({ type: "settings", settings: hub.settings, settingsRev: hub.rev });
+  const queue = createSettingsSaveQueue({
+    send: async (body) => {
+      const result = await isSaved(body);
+      if (result.ok) store(body);
+      return result.ok ? { ...result, data: message() } : result;
+    },
+    onApply: (values, { data }) => applyHubMessage(state, data, queue.isPending),
+  });
+  /** Another window changes something, and this page hears of it. */
+  const changeElsewhere = (values) => {
+    store(values);
+    applyHubMessage(state, message(), queue.isPending);
+  };
+  return { state, queue, changeElsewhere };
+}
+
 it("a choice that cannot be saved goes back to what the server has", async () => {
   // Each case: how the server answers the choices "active" and "all", made one right after the other.
   for (const [answers, expected] of [
@@ -1523,10 +1546,10 @@ it("a choice that cannot be saved goes back to what the server has", async () =>
     [[false, false], "task"],
   ]) {
     const waiting = [...answers];
-    const settings = { show: "task", other: 1 };
-    const queue = createSettingsSaveQueue({ send: async () => ({ ok: waiting.shift(), status: 200, data: {} }) });
+    const { state, queue } = pageAndHub({ show: "task", other: 1 }, async () => ({ ok: waiting.shift(), status: 200, data: {} }));
+    const { settings } = state;
     const shown = [];
-    const saveChoice = createChoiceSaver({ queue, settings, onChange: () => shown.push(settings.show) });
+    const saveChoice = createChoiceSaver({ queue, state, onChange: () => shown.push(settings.show) });
     await Promise.all([saveChoice("show", "active"), saveChoice("show", "all")]);
     assert.deepEqual(settings, { show: expected, other: 1 }, String(answers));
     assert.deepEqual(shown.slice(0, 2), ["active", "all"], "both choices are shown before the server answers");
@@ -1541,22 +1564,16 @@ describe("createSettingsSaver", () => {
     return { promise, resolve };
   };
   const setup = (initial) => {
-    const settings = { ...initial };
     const calls = [];
     const changes = [];
-    const queue = createSettingsSaveQueue({
-      send: (body) => {
-        const pending = deferred();
-        calls.push({ body, ...pending });
-        return pending.promise;
-      },
+    const { state, queue, changeElsewhere } = pageAndHub(initial, (body) => {
+      const pending = deferred();
+      calls.push({ body, ...pending });
+      return pending.promise;
     });
-    const saveSettings = createSettingsSaver({
-      queue,
-      settings,
-      onChange: () => changes.push({ ...settings }),
-    });
-    return { settings, calls, changes, saveSettings };
+    const { settings } = state;
+    const saveSettings = createSettingsSaver({ queue, state, onChange: () => changes.push({ ...settings }) });
+    return { settings, calls, changes, saveSettings, changeElsewhere };
   };
 
   it("shows several values at once and puts all of them back when the save fails", async () => {
@@ -1608,6 +1625,16 @@ describe("createSettingsSaver", () => {
     assert.deepEqual(settings, { preset: "high", theme: "system" });
   });
 
+  it("goes back to what another window saved meanwhile, not to its own old value", async () => {
+    const { settings, calls, saveSettings, changeElsewhere } = setup({ preset: "medium", theme: "system" });
+    const saving = saveSettings({ theme: "dark" });
+    changeElsewhere({ theme: "light", preset: "low" });
+    assert.deepEqual(settings, { preset: "low", theme: "dark" }, "the choice stays shown until its save has failed");
+    calls[0].resolve({ ok: false, status: 500, data: { error: "disk full" } });
+    await saving;
+    assert.deepEqual(settings, { preset: "low", theme: "light" });
+  });
+
   it("remembers a successful save as the value to go back to when a later overlapping save fails", async () => {
     const { settings, calls, saveSettings } = setup({ preset: "medium", theme: "system" });
     const first = saveSettings({ preset: "low" });
@@ -1621,6 +1648,56 @@ describe("createSettingsSaver", () => {
     calls[1].resolve({ ok: false, status: 500, data: { error: "second failed" } });
     await second;
     assert.deepEqual(settings, { preset: "low", theme: "system" });
+  });
+});
+
+describe("settings of the hub", () => {
+  const settingsOf = (settingsRev, settings) => ({ type: "settings", settings, settingsRev });
+  const shown = ({ settings }) => [settings.theme, settings.show];
+
+  it("does not show an old value again when an older message arrives after the answer to a save", () => {
+    const state = createState();
+    applyMessage(state, { type: "hello", settings: { theme: "dark", show: "task" }, settingsRev: 3 });
+    applyMessage(state, settingsOf(5, { theme: "light", show: "all" }));
+    const late = applyMessage(state, settingsOf(4, { theme: "light", show: "task" }));
+    assert.deepEqual(late, { changed: false, kind: "settings" });
+    assert.deepEqual(shown(state), ["light", "all"]);
+    applyMessage(state, settingsOf(5, { theme: "light", show: "all" }));
+    assert.deepEqual(shown(state), ["light", "all"]);
+    applyMessage(state, settingsOf(6, { theme: "dark", show: "all" }));
+    assert.deepEqual(shown(state), ["dark", "all"]);
+  });
+
+  it("keeps a choice that is being saved, and then shows what another window saved after it", () => {
+    const state = createState();
+    const pending = new Set(["theme"]);
+    const isPending = (key) => pending.has(key);
+    applyMessage(state, { type: "hello", settings: { theme: "system", show: "task" }, settingsRev: 0 });
+    state.settings.theme = "dark"; // saved as number 1, while another window saves number 2
+    applyHubMessage(state, settingsOf(2, { theme: "light", show: "all" }), isPending);
+    assert.deepEqual(shown(state), ["dark", "all"]);
+    pending.clear();
+    applyHubMessage(state, settingsOf(1, { theme: "dark", show: "task" }), isPending);
+    assert.deepEqual(shown(state), ["light", "all"], "the late answer brings the newest settings, not its own");
+  });
+
+  it("starts counting again with a hub that restarted, and takes messages without a number", () => {
+    const state = createState();
+    applyMessage(state, settingsOf(9, { theme: "dark" }));
+    applyMessage(state, { type: "hello", settings: { theme: "light" }, settingsRev: 0 });
+    assert.equal(state.settings.theme, "light");
+    applyMessage(state, settingsOf(1, { theme: "system" }));
+    assert.equal(state.settings.theme, "system");
+    applyMessage(state, { type: "settings", settings: { theme: "dark" } });
+    assert.equal(state.settings.theme, "dark");
+  });
+
+  it("keeps the saved value when an answer has no settings in it", () => {
+    const state = createState();
+    applyMessage(state, { type: "hello", settings: { theme: "light" }, settingsRev: 0 });
+    state.settings.theme = "dark";
+    applyHubMessage(state, { type: "settings" }, () => false);
+    assert.equal(state.settings.theme, "dark");
   });
 });
 

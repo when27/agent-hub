@@ -1444,8 +1444,32 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
         shown: Vec<usize>,
     }
     #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Member {
+        status: String,
+        started_at: f64,
+        #[serde(default)]
+        steps: f64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Team {
+        chat: Member,
+        crew: Vec<Member>,
+        is_done: bool,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Join {
+        kind: String,
+        age_ms: f64,
+        has_just_joined: bool,
+    }
+    #[derive(serde::Deserialize)]
     struct Frame {
         crews: Vec<Case>,
+        teams: Vec<Team>,
+        joins: Vec<Join>,
         filters: Vec<String>,
         signs: Vec<Sign>,
     }
@@ -1458,6 +1482,17 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
     }
     let frame: Frame = serde_json::from_str(FRAME).expect("the fixture is readable");
     let trees = made_up_state().canvas_trees(ShowMode::All, NOW);
+    let status_of = |name: &str| match name {
+        "failed" => NodeStatus::Failed,
+        "timeout" => NodeStatus::Timeout,
+        "working" => NodeStatus::Working,
+        "cancelled" => NodeStatus::Cancelled,
+        "stopped" => NodeStatus::Stopped,
+        "idle" => NodeStatus::Idle,
+        "closed" => NodeStatus::Closed,
+        "done" => NodeStatus::Done,
+        _ => NodeStatus::Unknown,
+    };
     assert!(frame.crews.len() >= 200);
     for case in &frame.crews {
         let nodes: Vec<Node> = case
@@ -1465,12 +1500,7 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
             .iter()
             .map(|helper| Node {
                 id: helper.id.clone(),
-                status: match helper.status.as_str() {
-                    "failed" => NodeStatus::Failed,
-                    "timeout" => NodeStatus::Timeout,
-                    "working" => NodeStatus::Working,
-                    _ => NodeStatus::Done,
-                },
+                status: status_of(&helper.status),
                 running: helper.running,
                 ..trees[0].nodes[0].clone()
             })
@@ -1479,6 +1509,32 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
         let shown = badge::crew_shown(&crew, case.most, case.selected.as_deref());
         let shown: Vec<usize> = shown.iter().map(|node| node.id.parse().unwrap()).collect();
         assert_eq!(shown, case.shown, "most {}, {:?}", case.most, case.selected);
+    }
+    let member = |member: &Member| Node {
+        status: status_of(&member.status),
+        started_at: member.started_at,
+        steps: member.steps,
+        ..trees[0].nodes[0].clone()
+    };
+    assert!(frame.teams.iter().filter(|team| team.is_done).count() >= 20);
+    for (index, team) in frame.teams.iter().enumerate() {
+        let nodes: Vec<Node> = team.crew.iter().map(member).collect();
+        let crew: Vec<&Node> = nodes.iter().collect();
+        let is_done = badge::is_team_done(&member(&team.chat), &crew);
+        assert_eq!(is_done, team.is_done, "team {index}");
+    }
+    assert_eq!(frame.joins.len(), 8);
+    for join in &frame.joins {
+        let node = Node {
+            role: match join.kind.as_str() {
+                "session" => NodeRole::Architect,
+                _ => NodeRole::Reader,
+            },
+            started_at: 10_000.0 - join.age_ms,
+            ..trees[0].nodes[0].clone()
+        };
+        let has_just_joined = badge::has_just_joined(&node, 10_000.0);
+        assert_eq!(has_just_joined, join.has_just_joined, "{} ms", join.age_ms);
     }
     let filters = bars::FILTERS.map(FilterPill::label);
     assert_eq!(filters.as_slice(), frame.filters);
