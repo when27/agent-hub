@@ -371,11 +371,13 @@ pub const MENU: TextKind = kind(Face::Medium, 14.0, 20.0);
 pub const STRONG: TextKind = kind(Face::Strong, 13.5, 18.0);
 pub const MEDIUM: TextKind = kind(Face::Medium, 13.5, 18.0);
 pub const TEXT: TextKind = kind(Face::Text, 13.5, 18.0);
+/// For longer reading, such as the change log.
+pub const READING: TextKind = kind(Face::Text, 14.5, 22.0);
 pub const SMALL: TextKind = kind(Face::Text, 12.0, 16.0);
 pub const MONO: TextKind = kind(Face::Mono, 12.0, 16.0);
 
 /// Every text size with the name it has in the page.
-pub const TYPE: [(&str, TextKind); 13] = [
+pub const TYPE: [(&str, TextKind); 14] = [
     ("preset-name", PRESET_NAME),
     ("panel-title", PANEL_TITLE),
     ("page-title", PAGE_TITLE),
@@ -387,6 +389,7 @@ pub const TYPE: [(&str, TextKind); 13] = [
     ("strong", STRONG),
     ("medium", MEDIUM),
     ("text", TEXT),
+    ("reading", READING),
     ("small", SMALL),
     ("mono", MONO),
 ];

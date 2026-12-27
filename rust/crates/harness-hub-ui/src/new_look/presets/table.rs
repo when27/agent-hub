@@ -9,7 +9,8 @@ use super::model::{
     Catalog, ModelChoice, TeamModel, TeamRow, changed_count, choose_effort, choose_model,
     model_catalog, model_choice, models_note, table_titles, team_table,
 };
-use super::{Facts, HEAD_GAP, Room, child, refresh_button, show_head, show_lead, show_text, speak};
+use super::page::{HEAD_GAP, child, show_head, show_lead, show_text, speak};
+use super::{Facts, Room, refresh_button};
 use crate::shell::presets::Action;
 use eframe::egui::{Color32, Galley, Pos2, Rect, Ui, pos2, vec2};
 use hub_protocol::{RoleKey, RoleOverride};

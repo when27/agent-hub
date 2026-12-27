@@ -4,6 +4,7 @@
 import { ContextMenu } from "../menu.js";
 import { isTemplateInUse, pipelineRunKey, ROLE_OVERRIDE_SETTINGS } from "../model.js";
 import { normalizeLocks } from "../views.js";
+import { List, makeButton } from "./controls.js";
 import {
   changedCount,
   chooseEffort,
@@ -24,64 +25,11 @@ import { byId, fillCrewBadge, make, makeBadge, makeIcon } from "./sidebar.js";
 
 const STEP_WORDS = { done: "Done", working: "Working", failed: "Failed", waiting: "Not yet" };
 
-function makeButton(className, icon, text) {
-  const button = make("button", `button ${className}`.trim());
-  button.type = "button";
-  button.append(makeIcon(icon));
-  if (text) button.append(make("span", "", text));
-  return button;
-}
-
 /** A part of the page that screen readers see as a table, laid out in rows that can break in a narrow window. */
 function makeCell(role, className, text) {
   const cell = make("div", className, text);
   cell.setAttribute("role", role);
   return cell;
-}
-
-/** A list. While `isInUse`, it may be open, and new choices would close it. It calls `onLeave` when that is over. */
-class List {
-  constructor(className, label, onChoose, onLeave) {
-    this.el = make("div", `list ${className}`);
-    this.select = make("select");
-    this.select.setAttribute("aria-label", label);
-    this.isInUse = false;
-    for (const type of ["pointerdown", "keydown"]) this.select.addEventListener(type, () => { this.isInUse = true; });
-    this.select.addEventListener("change", () => {
-      this.isInUse = false;
-      onChoose(this.select.value);
-    });
-    this.select.addEventListener("blur", () => {
-      this.isInUse = false;
-      onLeave();
-    });
-    this.el.append(this.select);
-    this.drawn = "";
-  }
-
-  /** Each entry is a choice { value, text, isOff } or a group { label, options }. */
-  show(entries, value) {
-    const text = JSON.stringify(entries);
-    if (text !== this.drawn) {
-      this.drawn = text;
-      this.select.replaceChildren(...entries.map((entry) => this.makeEntry(entry)));
-    }
-    this.select.value = value;
-    this.el.title = this.select.selectedOptions[0]?.textContent ?? "";
-  }
-
-  makeEntry({ value, text, isOff = false, label, options }) {
-    if (options) {
-      const group = make("optgroup");
-      group.label = label;
-      group.append(...options.map((option) => this.makeEntry(option)));
-      return group;
-    }
-    const option = make("option", "", text);
-    option.value = value;
-    option.disabled = isOff;
-    return option;
-  }
 }
 
 /** Who does a job: a list of models, and once one is chosen, its effort and the way back to the default. */
@@ -185,7 +133,7 @@ export class PresetsPage {
     cards.setAttribute("aria-label", "Preset");
     cards.append(...this.cards.map((card) => card.el));
 
-    const body = make("div", "presets-body");
+    const body = make("div", "page-body presets-body");
     body.append(cards, ...this.makeTable(onRefreshModels), ...this.makePipeline(onRefreshRuns));
     this.root.append(body);
   }

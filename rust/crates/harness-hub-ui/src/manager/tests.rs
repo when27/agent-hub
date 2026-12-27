@@ -1514,7 +1514,7 @@ fn running_line_closes_the_window_and_drops_the_handles() {
 
 fn app_context(dark: bool) -> egui::Context {
     let ctx = egui::Context::default();
-    crate::shell::style::init(&ctx);
+    crate::new_look::init(&ctx);
     ctx.set_theme(if dark {
         egui::ThemePreference::Dark
     } else {
@@ -1525,7 +1525,7 @@ fn app_context(dark: bool) -> egui::Context {
     } else {
         egui::Theme::Light
     };
-    crate::shell::style::apply_visuals(&ctx, crate::shell::style::palette_for(theme), theme);
+    crate::new_look::theme::apply_visuals(&ctx, theme);
     ctx
 }
 struct FrameText {
@@ -1552,8 +1552,9 @@ fn collect_frame(shape: &egui::Shape, clip: egui::Rect, frame: &mut Frame) {
             }
         }
         egui::Shape::LineSegment { points, .. } => {
-            if (points[0].y - points[1].y).abs() < 0.5 && (points[0].x - points[1].x).abs() > 300.0
-            {
+            let is_flat = (points[0].y - points[1].y).abs() < 0.5;
+            let is_seen = clip.y_range().contains(points[0].y);
+            if is_flat && is_seen && (points[0].x - points[1].x).abs() > 300.0 {
                 frame.bottom_lines.push(points[0].y);
             }
         }
@@ -1579,7 +1580,7 @@ fn render_detailed(
     } else {
         egui::Theme::Light
     };
-    let palette = crate::shell::style::palette_for(theme);
+    let look = crate::new_look::theme::Look::of(theme);
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -1590,7 +1591,7 @@ fn render_detailed(
         events,
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ui| view::show(ui, state, palette, time * 1000.0));
+    let output = ctx.run_ui(input, |ui| view::show(ui, state, look, time * 1000.0));
     let mut frame = Frame::default();
     for clipped in &output.shapes {
         collect_frame(&clipped.shape, clipped.clip_rect, &mut frame);
@@ -2008,11 +2009,90 @@ fn view_busy_shows_progress_panel_without_a_separator() {
         "progress panel line: {:?}",
         frame.thin_wide_rects
     );
+    // The parts of a page have lines between them, but none may lie at the edge of the panel.
+    let words = frame
+        .texts
+        .iter()
+        .find(|text| text.text.starts_with("Checking installation"));
+    let panel_top = words.expect("the panel says what it does").rect.top() - 8.0;
     assert!(
-        frame.bottom_lines.iter().all(|&y| y < 210.0),
-        "bottom separator: {:?}",
+        frame.bottom_lines.iter().all(|&y| y < panel_top - 3.0),
+        "bottom separator at {panel_top}: {:?}",
         frame.bottom_lines
     );
+}
+
+/// The manager with an installation and the results of a look at it, for `new_look/pictures.rs`.
+pub(crate) fn sample(ui: &mut egui::Ui, state: &mut Option<ManagerState>) {
+    let state = state.get_or_insert_with(|| {
+        let mut state = idle_state();
+        assert!(state.click(ButtonId::Doctor, 0.0));
+        let call = last_call(&mut state);
+        let results = json!([
+            {"id": "claude", "status": "ok", "message": "Connected. Its hooks are in place."},
+            {"id": "gemini", "status": "warning", "message": "Its settings have an older entry. Choose Repair to renew it."},
+            {"id": "agent-hub", "status": "available", "message": "Version 0.12.0 is available."},
+        ]);
+        reply_ok(&mut state, 1.0, call, results);
+        settle_refresh(&mut state, 2.0);
+        state
+    });
+    let look = crate::new_look::theme::Look::of(ui.ctx().theme());
+    super::view::show(ui, state, look, 0.0);
+}
+
+/// A button far down on a page has its result at the top.
+#[test]
+fn the_results_come_into_view_when_the_action_ends() {
+    let ctx = app_context(false);
+    let mut state = idle_state();
+    state.page = Page::Settings;
+    let seen = |frame: &Frame, wanted: &str| {
+        let is_seen = |text: &&FrameText| text.text == wanted && text.clip.contains_rect(text.rect);
+        frame.texts.iter().any(|text| is_seen(&text))
+    };
+    let top = "Choose how Agent Hub behaves and where it opens a terminal.";
+    let mut time = 0.0;
+    let mut draw = |state: &mut ManagerState, events: Vec<egui::Event>| {
+        time += 0.1;
+        render_detailed(&ctx, state, false, 700.0, 420.0, time, events)
+    };
+    let wheel = || {
+        vec![
+            egui::Event::PointerMoved(egui::pos2(400.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -300.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]
+    };
+    let mut frame = draw(&mut state, Vec::new());
+    for _ in 0..40 {
+        if seen(&frame, "Open terminal") {
+            break;
+        }
+        frame = draw(&mut state, wheel());
+    }
+    // The wheel comes to rest before anyone can click.
+    for _ in 0..10 {
+        frame = draw(&mut state, Vec::new());
+    }
+    assert!(!seen(&frame, top), "the page did not scroll");
+
+    assert!(state.click(ButtonId::Terminal, 0.0));
+    let call = last_call(&mut state);
+    draw(&mut state, Vec::new());
+    let results =
+        json!([{"id": "terminal", "status": "ok", "message": "Opened a terminal window."}]);
+    reply_ok(&mut state, 1.0, call, results);
+    settle_refresh(&mut state, 2.0);
+    for _ in 0..40 {
+        frame = draw(&mut state, Vec::new());
+    }
+    assert!(seen(&frame, "Terminal opened"), "the result is out of view");
 }
 
 #[test]
@@ -2090,4 +2170,177 @@ fn key_is_not_in_any_state_reply_or_event_debug() {
     let transport = client::redact_answer(Err(format!("Failed with {KEY}")), KEY)
         .expect_err("redacted transport error");
     assert_eq!(transport, "Failed with [hidden]");
+}
+
+#[test]
+fn view_new_look_pages_and_dialogs_draw_at_every_size_in_both_themes() {
+    fn next_steps_state() -> ManagerState {
+        let mut state = ready_state_with(status_json(true));
+        state.set_selected("codex", true);
+        assert!(state.click(ButtonId::SetupSubmit, 0.0));
+        let call = call_for(&mut state, ButtonId::Confirm, 1.0);
+        reply_ok(
+            &mut state,
+            2.0,
+            call,
+            json!([{"id":"setup","message":"Done","status":"info"}]),
+        );
+        assert!(!state.show_next_steps());
+        let refresh = last_call(&mut state);
+        reply_ok(&mut state, 3.0, refresh, status_json(false));
+        assert!(state.show_next_steps());
+        state
+    }
+
+    let sizes = [(480.0, 320.0), (700.0, 500.0), (1100.0, 760.0)];
+    for dark in [false, true] {
+        for (width, height) in sizes {
+            for page in [
+                Page::Overview,
+                Page::Agents,
+                Page::Maintenance,
+                Page::Settings,
+            ] {
+                let mut state = idle_state();
+                state.page = page;
+                let ctx = app_context(dark);
+                let mut draw = frame_runner(&ctx, dark, width, height);
+                let _ = draw(&mut state, Vec::new());
+                let _ = draw(&mut state, Vec::new());
+            }
+            for mut state in [ready_state_with(status_json(true)), next_steps_state()] {
+                let ctx = app_context(dark);
+                let mut draw = frame_runner(&ctx, dark, width, height);
+                let _ = draw(&mut state, Vec::new());
+                let _ = draw(&mut state, Vec::new());
+            }
+            let mut confirm = idle_state();
+            assert!(confirm.click(ButtonId::Ask(ConfirmKind::Update), 0.0));
+            let ctx = app_context(dark);
+            let mut draw = frame_runner(&ctx, dark, width, height);
+            let _ = draw(&mut confirm, Vec::new());
+            let _ = draw(&mut confirm, Vec::new());
+            let mut cleanup = idle_state();
+            cleanup.dialog = Some(Dialog::Cleanup(super::state::CleanupQuestion {
+                plan_id: "d".repeat(64),
+                items: vec![super::state::Event {
+                    id: "cleanup".to_string(),
+                    message: "Old runtime files".to_string(),
+                    status: "planned".to_string(),
+                    plan_id: Some("d".repeat(64)),
+                }],
+            }));
+            let ctx = app_context(dark);
+            let mut draw = frame_runner(&ctx, dark, width, height);
+            let _ = draw(&mut cleanup, Vec::new());
+            let _ = draw(&mut cleanup, Vec::new());
+        }
+    }
+}
+
+#[test]
+fn view_new_look_results_come_above_the_parts() {
+    for dark in [false, true] {
+        let ctx = app_context(dark);
+        let mut state = idle_state();
+        state.page = Page::Maintenance;
+        state.error = Some("Something went wrong.".to_string());
+        state.results_title = "Review warnings".to_string();
+        state.events = vec![super::state::Event {
+            id: "cleanup".to_string(),
+            message: "Old runtime files".to_string(),
+            status: "warning".to_string(),
+            plan_id: None,
+        }];
+        let mut draw = frame_runner(&ctx, dark, 900.0, 900.0);
+        let _ = draw(&mut state, Vec::new());
+        let positions = draw(&mut state, Vec::new());
+        let find = |needle: &str| {
+            positions
+                .iter()
+                .find(|(text, _)| text == needle)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("missing {needle:?}"))
+        };
+        let part_top = find("Update").top();
+        for above in [
+            "Something went wrong.",
+            "Review warnings",
+            "Old runtime files",
+        ] {
+            assert!(
+                find(above).bottom() <= part_top,
+                "{above:?} must be above the parts"
+            );
+        }
+    }
+}
+
+#[test]
+fn view_new_look_overview_lists_installed_agents_before_diagnostics() {
+    let ctx = app_context(false);
+    let mut state = idle_state();
+    let positions = render_frame(&ctx, &mut state, false, 900.0, 900.0, 0.0, Vec::new());
+    let top_of = |needle: &str| {
+        positions
+            .iter()
+            .find(|(text, _)| text == needle)
+            .map(|(_, rect)| rect.top())
+            .unwrap_or_else(|| panic!("missing {needle:?}"))
+    };
+    assert!(top_of("Installed agents") < top_of("Diagnostics and updates"));
+}
+
+#[test]
+fn screen_readers_hear_the_header_progress_and_chosen_page_wide_and_narrow() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::NodeT;
+
+    let spoken = |harness: &Harness<'_>| -> Vec<String> {
+        harness
+            .root()
+            .children_recursive()
+            .filter_map(|node| {
+                let access = node.accesskit_node();
+                access.label().or_else(|| access.value())
+            })
+            .collect()
+    };
+    for (width, height) in [(900.0, 680.0), (560.0, 420.0)] {
+        let mut state = idle_state();
+        state.page = Page::Settings;
+        state.update_available = true;
+        assert!(state.click(ButtonId::Doctor, 0.0));
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, height))
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(crate::new_look::init)
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let look = crate::new_look::theme::Look::of(ui.ctx().theme());
+                view::show(ui, &mut state, look, 0.0);
+            });
+        harness.run();
+        let texts = spoken(&harness);
+        let case = format!("{width}x{height}: {texts:?}");
+        for wanted in ["Agent Hub Manager", "Version 0.7.1", "Update available"] {
+            assert!(
+                texts.iter().any(|text| text == wanted),
+                "{wanted:?} is missing at {case}"
+            );
+        }
+        let progress =
+            "Checking installation · 0:00. You can close this window; the action keeps running.";
+        assert!(
+            texts.iter().any(|text| text == progress),
+            "the progress is missing at {case}"
+        );
+        let chosen = harness.root().children_recursive().any(|node| {
+            let access = node.accesskit_node();
+            access.role() == egui::accesskit::Role::Button
+                && access.label().as_deref() == Some("Settings")
+                && access.toggled() == Some(egui::accesskit::Toggled::True)
+        });
+        assert!(chosen, "the chosen page is not spoken at {case}");
+    }
 }

@@ -514,7 +514,7 @@ fn other_programs_panel(
         });
 }
 
-pub(super) fn program_row_id(program_id: &str) -> egui::Id {
+pub(crate) fn program_row_id(program_id: &str) -> egui::Id {
     egui::Id::unique(("program-row", program_id))
 }
 

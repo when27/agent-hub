@@ -215,10 +215,21 @@
 .canvas-empty {
   position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
   align-items: center; justify-content: center; padding: 24px; text-align: center; pointer-events: none;
+  container: empty / size;
 }
+.empty-team { flex: none; width: 120px; height: 108px; margin-bottom: 14px; fill: none; stroke: var(--strong); stroke-width: 2; }
+.empty-line { stroke: var(--line); }
 .empty-title { margin: 0 0 6px; font: var(--type-page-title); color: var(--fg); }
 .empty-body { margin: 0; max-width: 360px; font: var(--type-text); color: var(--fg2); }
 .empty-presets { pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+
+/* In a low window the words come first; the top bar has the presets, too. The native window has the same limits. */
+@container empty (max-height: 339.98px) {
+  .empty-team { display: none; }
+}
+@container empty (max-height: 239.98px) {
+  .empty-presets { display: none; }
+}
 
 /* Minimap */
 

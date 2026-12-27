@@ -317,6 +317,10 @@ impl ManagerState {
             .collect()
     }
 
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
     pub(crate) fn progress_text(&self, now_ms: f64) -> Option<String> {
         let busy = self.busy.as_ref()?;
         let step = if busy.step.is_empty() {

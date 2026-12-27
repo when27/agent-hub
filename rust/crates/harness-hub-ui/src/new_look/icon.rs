@@ -59,9 +59,10 @@ pub const RESET: Icon = Icon::bold("\u{e038}");
 pub const PIN: Icon = Icon::bold("\u{e3e2}");
 pub const HIGHLIGHT: Icon = Icon::bold("\u{ec76}");
 pub const FOLDER: Icon = Icon::bold("\u{e24a}");
+pub const LATEST: Icon = Icon::bold("\u{e03e}");
 
 /// Every icon with its name.
-pub const ALL: [(&str, Icon); 57] = [
+pub const ALL: [(&str, Icon); 58] = [
     ("crown", CROWN),
     ("book", BOOK),
     ("route", ROUTE),
@@ -119,4 +120,5 @@ pub const ALL: [(&str, Icon); 57] = [
     ("pin", PIN),
     ("highlight", HIGHLIGHT),
     ("folder", FOLDER),
+    ("latest", LATEST),
 ];

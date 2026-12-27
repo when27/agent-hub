@@ -1,6 +1,6 @@
 # Harness Hub redesign
 
-Plan of 2026-12-25. Steps 1 to 5 are built, and you've said yes to the trial. Step 6 is next, and [its handoff](#next-step-6-everything-else)
+Plan of 2026-12-25. Steps 1 to 6 are built, and you've said yes to the trial. Step 7 is next, and [its handoff](#next-step-7-motion)
 says where to start. Today's window stays as it is until the new one works.
 
 The goal: a window that looks warm, professional and fun, like the team screen of a big-budget game, and no longer like something
@@ -119,7 +119,7 @@ Use Barlow for task names from 17 px up only. Below that, letters such as "Ti" r
 Atkinson.
 
 **Icons** come from Phosphor (MIT licence): filled ones for badges and states, bold ones for controls. The full set is about 450 KB per
-style, and we use 57 icons. `dev/cut-icons.js` cuts those out into two small fonts of a few KB, which both windows use.
+style, and we use 58 icons. `dev/cut-icons.js` cuts those out into two small fonts of a few KB, which both windows use.
 
 ## Shape and depth
 
@@ -347,43 +347,48 @@ Today's files, which show what the new look has to do. The new code goes into `p
 - **A list that is open stays as it is** when the hub reports something new. The page catches up when you leave the list.
 - The rules are in `presets-model.js` and `presets/model.rs`. `rust/fixtures/presets.json` checks that both say the same.
 
-### Next: step 6, everything else
+**Everything else (step 6),** for both windows:
 
-Not started. **It's done when no old colour or style is left in either version.** How the parts should look is in
-[Details panel](#details-panel), [Lines, minimap, empty canvas](#lines-minimap-empty-canvas) and [Everything else](#everything-else).
+- **Details panel:** badge, role, model and state at the top, with buttons for the card above, the previous and the next one. Below that the
+  title, which stays while you scroll, the facts in two columns, and then Prompt, Steps and Answer, each with its own Copy. You can find
+  steps by word or kind, and open one thought or all of them. While a helper works, the panel stays at the newest step until you scroll away.
+  A click on a program in the sidebar shows its details, too.
+- **Settings:** one column, all controls equally wide, and no preset. In a narrow window, lists and buttons go below their text.
+- **Changelog:** the versions on the left and one of them on the right, starting with the one you have. In a narrow window, the versions are a list.
+- **Terminal,** only in the native window: tabs like the switches in the top bar, in as many rows as they need. Keys go to the terminal while you
+  type in it. A restart that would end its programs asks first, and starts on Cancel.
+- **Empty canvas:** three empty badges, one sentence and the four presets. A very low window leaves the presets out.
+- **Manager:** new colours, type and buttons in both. The state comes first, and an action that ends brings its result into view. This is the one
+  part that you already see in today's version, because the manager has no second look.
+- The words and rules of the panel and Settings are in `panel-model.js` and `settings-model.js`, and in a `model.rs` next to each native part.
+  `rust/fixtures/panel.json` and `settings.json` check that both say the same.
+- **Fixed on the way:** the text that a zoomed-out card shows under the pointer flickered in the native window, and took clicks from the card.
 
-The parts touch different files, so they can be done side by side. This order brings the most first:
+### Next: step 7, motion
 
-| Part | What is there now | What to do |
-| --- | --- | --- |
-| **Details panel, page** | Today's `inspector.js` with the new colours (`new-look/panel.css`). It still shows `«Implementor»`, six buttons with words and boxes around the steps | Give it the look that the native one has. Keep everything it can do: filter and search steps, thinking, links to parent and helpers, copy, size |
-| **Details panel, native** | `new_look/panel/mod.rs` from the trial has the right look, but only head, facts, prompt, steps and answer | Add what `shell/inspector/mod.rs` can do and it can't: parent, previous, next and locate, copy all, step filters, thinking, the helpers and programs it names, staying at the newest step |
-| **Settings** | "Settings isn't in the new look yet" in both | One column of 760 px. Today's are `renderSettingsView` in `views.js` and `shell/settings/`. Leave out the preset |
-| **Changelog** | The same sentence | `loadChangelogView` and `renderMarkdownToDom` in `views.js`, `shell/changelog/` |
-| **Terminal** | Native window only, the same sentence | `shell/terminal.rs` and `shell/app.rs` (`draw_terminal_page`). Only the tabs change. Ctrl+B and other keys must keep going to the terminal while you type in it |
-| **Empty canvas** | Works in both, with a title, a sentence and three plain buttons | The three empty badge outlines, and all four presets |
-| **Manager** | Today's look | `manager/view.rs` and `src/updater/manager.html`. The page keeps the system font. Both must stay the same in actions and texts, then run `npm run build:manager` |
+Not started. **It's done when a window with working helpers uses no more of the processor than before step 1.** What should move, and for how
+long, is in [Motion](#motion).
 
-What you can build on:
+| What is there now | Where |
+| --- | --- |
+| Colours change in 90 ms on the page, unless your system asks for less motion | The `prefers-reduced-motion` blocks in `new-look/*.css` |
+| Colours change at once in the native window | `controls/` and the parts that paint their own hover |
+| The dashes of a working line move in steps of 200 ms in both | `canvas.css` (`edgeFlow`), `canvas/edges.rs` and `dash_repaint_wait_ms` in `canvas/mod.rs` |
 
-- **Page:** `make`, `makeBadge` and `makeIcon` in `sidebar.js`, and the `List` in `presets.js`, which waits while it's open. Move it to a file
-  of its own as soon as Settings needs it. A page is a `<main>` in `new-look/index.html` with its own class and style sheet, and `setPage` in
-  `app.js` shows it. Save through `saveSettings` there: it shows the choice at once and takes it back when saving fails.
-- **Native:** `controls/` has buttons, switches, on/off switches, fields and lists, also with headings (`Row`) or opened by a button
-  (`open_list`). The Presets page shows the pattern: `ShellApp` gives the facts, the page returns what was asked for, and
-  `ShellApp` does it (`preset_facts` and `apply_presets_action` in `shell/app.rs`). `show_text`, `show_head` and `follow_keyboard` in
-  `presets/mod.rs` are useful for Settings, too.
-- `errors_to_note` in `shell/app.rs` brings errors of a page into the top bar. When a page gets its own place for them, change it there.
-- In the native trial, `new_look/demo.rs` answers in place of the hub. Settings and Changelog need made-up answers there, and `dev/demo-page.js` already
-  opens any page with `--page settings`.
+Start with the measurement: `node rust/dev/demo-window.mjs --release --new-look` keeps the native window open with working helpers for a minute, and
+the same command without `--new-look` shows today's to compare with. In egui, everything that moves asks for the next frame. So let it ask only
+until it has arrived, or the window never rests again.
 
 ### Things to watch out for
 
 - In a browser window that is hidden or covered, the page gets no animation frames, so it looks as if a change did nothing. Taking a
   picture gives it one.
 - In egui, plain text reaches a screen reader as a value and a control as a name. Tests that look for a text need both (`spoken` in
-  `new_look/presets/page_tests.rs`).
-- egui drops the keyboard's place when a button disappears. Give it to the control that stays, in the same frame.
+  `new_look/pictures.rs`).
+- egui drops the keyboard's place when a button disappears. Give it to the control that stays. In the first frame without the button,
+  `focused()` still names it, so remember the button's id and compare (`new_look/panel/mod.rs`).
+- A text that hangs on the pointer counts as an area above everything in egui. Code that asks what lies above a card has to leave it out,
+  or the text flickers and swallows clicks (`covered_by_area_above` in `canvas/mod.rs`).
 - egui fills only convex shapes. The badge is one, but most icons aren't, which is why the icons are a font.
 - The new fonts don't cover every script. Cyrillic, Chinese, Greek and emoji come from the fonts of the system. In the native window such
   letters aren't bold in titles; in the page they are.
@@ -399,11 +404,11 @@ What you can build on:
 
 - `npm test` and `npm run check:rust`.
 - Look at the new look with made-up data: `cargo run -p harness-hub-ui -- --new-look` in `rust/`, and `node dev/demo-page.js --new-look`
-  (`--helpers 30`, `--select cart` for the details of a card, `--page presets`, `--preset high`, `--width`, `--height`, `--theme light` and
+  (`--helpers 30`, `--select cart` for the details of a card, `--empty` for no chats, `--page presets`, `--preset high`, `--width`, `--height`, `--theme light` and
   `--shot FILE` for a picture).
 - `node dev/native-pictures.js "wide 1240x740" "help 900x700, click Shortcuts"` draws the native window without opening it, also after
-  clicks, keys and drags.
-- `node dev/demo-page.js --new-look --check` measures the page's bars, cards and Presets page at many sizes. Run it with `--helpers` 1, 5
+  clicks, keys and drags. After the size you can write `light`, `empty` for no chats, or `manager` for the manager.
+- `node dev/demo-page.js --new-look --check` measures the page's bars, cards, details and other pages at many sizes. Run it with `--helpers` 1, 5
   and 30, and add each new page to it (`dev/new-look/frame-check.js`).
 - Look at today's window, too, which must not have changed: `node dev/demo-page.js` and `node rust/dev/demo-window.mjs`.
 - Dark and light, at 480 × 320, 900 × 650, 1180 × 760 and 1920 × 1080, with 1, 5 and 30 helpers, long titles and 40 steps. Once in

@@ -1,0 +1,18 @@
+/* What the pages beside the canvas share: how they scroll, and the headings of their parts. The native window has the same
+   sizes in rust/crates/harness-hub-ui/src/new_look/page.rs. */
+
+.page { flex: 1; min-height: 0; overflow-y: auto; container: page / inline-size; scrollbar-width: thin; scrollbar-color: var(--strong) transparent; }
+.page-body { padding: 22px 26px 40px; }
+
+.section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 30px; margin-top: 26px; }
+.section-head:first-child { margin-top: 0; }
+.section-head > .list { max-width: 100%; }
+.section-head > h2 { flex: 1 1 auto; margin: 0; font: var(--type-lead-title); }
+.section-lead { margin: 2px 0 0; color: var(--fg3); }
+.section-note { margin: 6px 0 0; color: var(--fg2); }
+:is(.section-lead, .section-note):empty { display: none; }
+.section-note.is-error { color: var(--failed); }
+
+@container page (max-width: 619.98px) {
+  .page-body { padding: 14px 12px 28px; }
+}

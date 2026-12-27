@@ -1,0 +1,53 @@
+/* The Settings page of the new look. The native window follows the same sizes in new_look/settings/. */
+
+.settings-body { max-width: 760px; }
+
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  align-items: center;
+  column-gap: 24px;
+  min-height: 56px;
+  padding: 10px 0;
+}
+.setting + .setting { border-top: 1px solid var(--line); }
+
+.setting-text { min-width: 0; }
+.setting-label { display: block; color: var(--fg); font: var(--type-strong); }
+.setting-hint { margin: 2px 0 0; color: var(--fg3); font: var(--type-text); }
+
+.setting-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 0 0;
+  color: var(--fg2);
+  font: var(--type-text);
+  overflow-wrap: anywhere;
+}
+.setting-status > .icon { flex: none; font-size: 15px; }
+.setting-status[data-state="working"] { color: var(--working); }
+.setting-status[data-state="warning"] { color: var(--warn); }
+.setting-status[data-state="done"] { color: var(--done); }
+.setting-status[data-state="ready"] { color: var(--fg); font: var(--type-strong); }
+
+.setting-control {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 240px;
+  min-width: 0;
+}
+.setting-control > .list { width: 100%; }
+.setting-control > .button { width: 100%; }
+.setting-control > .on-off { align-self: flex-end; }
+
+@container page (max-width: 559.98px) {
+  .setting { grid-template-columns: minmax(0, 1fr); align-items: start; row-gap: 8px; }
+  .setting-control { width: 100%; }
+  /* An on-off switch stays beside its label. */
+  .setting:has(> .setting-control > .on-off) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
+  .setting:has(> .setting-control > .on-off) .setting-control { width: auto; }
+  .setting:has(> .setting-control > .on-off) :is(.setting-text, .setting-control) { grid-row: 1; }
+}

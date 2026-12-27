@@ -5,8 +5,9 @@
 //   node dev/demo-page.js --new-look                              the page of the new look instead (plan.md)
 //   node dev/demo-page.js --new-look --check                      measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
-// --page presets opens that page first, --preset high sets the preset (none, low, medium or high)
+// --page presets (or changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
 // --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --new-look --shot a.png --helpers 30
+// --empty shows it as it is before the first chat
 // --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -35,6 +36,7 @@ const { values } = parseArgs({
     page: { type: "string" },
     preset: { type: "string", default: "medium" },
     check: { type: "boolean", default: false },
+    empty: { type: "boolean", default: false },
     width: { type: "string", default: "1300" },
     height: { type: "string", default: "830" },
   },
@@ -86,7 +88,7 @@ const minutes = (count) => at - count * 60_000;
 const pids = { app: 5120, claude: 5204, cart: 7001, payment: 7002, audit: 7003, codex: 7100 };
 const shop = "C:/work/web-shop";
 const origin = { harness: "claude", id: "shop", pid: pids.claude };
-await post("/session", {
+if (!values.empty) await post("/session", {
   session: {
     ...origin,
     at: minutes(7),
@@ -99,16 +101,31 @@ await post("/session", {
   },
 });
 
+/** A step is a tool's text, or an object with more than that: its kind, how it ended or what it said. */
 const helper = (id, started, info, steps, rest) => ({
   id, reset: true, info: { caller: "claude", folder: shop, origin, started: minutes(started), ...info },
-  items: steps.map((text, index) => ({ key: `x${index}`, kind: "tool", text, state: rest.end || index < steps.length - 1 ? "done" : "running" })), ...rest,
+  items: steps.map((step, index) => ({
+    key: `x${index}`,
+    kind: "tool",
+    state: rest.end || index < steps.length - 1 ? "done" : "running",
+    ...(typeof step === "string" ? { text: step } : step),
+  })),
+  ...rest,
 });
 const calls = [
   helper("reader", 6, { agent: "antigravity", role: "reader", readOnly: true, model: "Gemini", effort: "medium", title: "Find the payment code", prompt: "Where does the shop handle payments?" },
     ["search payment provider", "read src/orders/order.js", "read src/api/routes.js"],
     { end: { status: "done", at: minutes(5), answer: "Payments start in src/orders/order.js, in submitOrder. Nothing stores cards yet." } }),
   helper("cart", 4, { agent: "deepseek", role: "implementor", model: "DeepSeek", effort: "high", title: "Build the checkout form", pid: pids.cart, prompt: "Build the checkout form in src/checkout/." },
-    ["read src/cart/cart.js", "write src/checkout/form.js", "edit src/checkout/form.css"], { doing: "Styling the card fields" }),
+    [
+      "read src/cart/cart.js",
+      { kind: "thinking", text: "The cart keeps the name and the address already.\nSo the form only asks for the card, and for a name when it differs." },
+      "write src/checkout/form.js",
+      { text: "npm test checkout", state: "failed", detail: "1 of 8 failed: the field for the expiry date has no label" },
+      { kind: "text", text: "One test found a field without a label. I'm adding it." },
+      "edit src/checkout/form.js",
+      "edit src/checkout/form.css",
+    ], { doing: "Styling the card fields" }),
   helper("payment", 4, { agent: "deepseek", role: "implementor", model: "DeepSeek", effort: "high", title: "Save cards safely", pid: pids.payment, prompt: "Store saved cards as provider tokens in src/payments/." },
     ["read src/payments/provider.js", "edit src/payments/tokens.js", "npm test payments"], { doing: "Running the payment tests" }),
   helper("audit", 1, { agent: "codex", role: "auditor", readOnly: true, model: "GPT", effort: "high", title: "Review the changes", pid: pids.audit, prompt: "Review the diff for mistakes." },
@@ -141,7 +158,7 @@ for (let number = calls.length; number < wanted; number += 1) {
 
 // A second, small chat for the idle state and a finished helper; only with more than 4 helpers asked for.
 const extraCalls = [];
-if (wanted > 4) {
+if (wanted > 4 && !values.empty) {
   const codexFolder = "C:/work/docs";
   const codexOrigin = { harness: "codex", id: "docs", pid: pids.codex };
   await post("/session", {
@@ -162,7 +179,7 @@ if (wanted > 4) {
     title: "Update the release notes",
   }, ["read CHANGELOG.md", "edit docs/release-notes.md"], { end: { status: "done", at: minutes(20), answer: "Release notes updated." } }));
 }
-const sentCalls = [...calls.slice(0, wanted), ...extraCalls];
+const sentCalls = values.empty ? [] : [...calls.slice(0, wanted), ...extraCalls];
 await post("/feed", { hub: "demo", pid: pids.claude, calls: sentCalls });
 
 const program = (pid, parents, name, path, window = false) => ({ pid, parents, name, path, window });
@@ -189,7 +206,10 @@ const size = { width: Number(values.width), height: Number(values.height) };
 
 const waitForCards = async (run) => {
   const deadline = Date.now() + 15_000;
-  while (!(await run("document.querySelectorAll('.uml-node').length > 0").catch(() => false))) {
+  const isReady = values.empty
+    ? "document.getElementById('canvas-empty').checkVisibility()"
+    : "document.querySelectorAll('.uml-node').length > 0";
+  while (!(await run(isReady).catch(() => false))) {
     if (Date.now() > deadline) throw new Error("The page shows no cards.");
     await sleep(50);
   }

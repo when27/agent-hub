@@ -962,12 +962,15 @@ fn the_copy_buttons_put_their_section_on_the_clipboard() {
     let mut trial = Window::trial(NOW);
     let state = trial.app.state.visible();
     let call = state.call("form").expect("the form call exists");
-    let expected_steps = call
+    let lines = call
         .items
         .iter()
-        .map(|item| item.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+        .flat_map(|item| [&item.text, &item.detail]);
+    let lines: Vec<&str> = lines
+        .map(String::as_str)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let expected_steps = lines.join("\n");
     let expected_prompt = call.info.prompt.clone();
     assert!(expected_steps.lines().count() > 1);
 
@@ -1122,9 +1125,7 @@ fn the_folded_sidebar_still_opens_pages_and_chats() {
     click_at(&mut trial, &ctx, size, settings);
     assert!(trial.app.page == Page::Settings);
     let texts = frame(&mut trial, &ctx, size, Vec::new());
-    assert!(shows(&texts, "Settings isn't in the new look yet", |_| {
-        true
-    }));
+    assert!(shows(&texts, "Open the window", |_| { true }));
     let has_canvas_parts = texts.iter().any(|(text, _)| {
         text == "Find a card (/)" || text == "Auto-fit on" || text == "Find the payment code"
     });
@@ -1717,6 +1718,12 @@ fn a_question_mark_closes_the_open_shortcuts_dialog_without_opening_it_again() {
 
 const LOOK_PAGE: &str = include_str!("../../../../../src/harness-hub/page/new-look/index.html");
 
+/// Where a text is on the canvas. The preset switch in the top bar has some of the same words.
+fn below_the_bars(texts: &[(String, Rect)], wanted: &str) -> Option<Pos2> {
+    let is_it = |(text, at): &&(String, Rect)| text == wanted && at.top() > 100.0;
+    texts.iter().find(is_it).map(|(_, at)| at.center())
+}
+
 #[test]
 fn the_empty_canvas_offers_the_pages_presets_and_saves_the_one_clicked() {
     let page: Vec<(&str, &str)> = LOOK_PAGE
@@ -1730,9 +1737,14 @@ fn the_empty_canvas_offers_the_pages_presets_and_saves_the_one_clicked() {
             Some((preset, label))
         })
         .collect();
+    let saved_as = |preset| json!(preset).as_str().unwrap_or_default().to_owned();
+    let window = canvas::EMPTY_PRESETS.map(|(preset, label)| (saved_as(preset), label));
+    let window: Vec<_> = window
+        .iter()
+        .map(|(id, label)| (id.as_str(), *label))
+        .collect();
     assert_eq!(
-        page.as_slice(),
-        &canvas::EMPTY_PRESETS[..],
+        page, window,
         "the page and the window offer different presets"
     );
 
@@ -1744,22 +1756,20 @@ fn the_empty_canvas_offers_the_pages_presets_and_saves_the_one_clicked() {
     for (_, label) in canvas::EMPTY_PRESETS {
         assert!(shows(&texts, label, |_| true), "{label} is missing");
     }
-    click_at(
-        &mut trial,
-        &ctx,
-        WIDE,
-        place(&texts, canvas::EMPTY_PRESETS[1].1, false),
-    );
+    for (_, label) in canvas::EMPTY_PRESETS.iter().rev() {
+        let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+        let at = below_the_bars(&texts, label).unwrap_or_else(|| panic!("{label} is missing"));
+        click_at(&mut trial, &ctx, WIDE, at);
+    }
     let mut patches = Vec::new();
     while let Ok(command) = commands.try_recv() {
         if let crate::client::ClientCommand::SaveSettings { patch, .. } = command {
             patches.push(patch);
         }
     }
-    assert_eq!(
-        patches,
-        vec![serde_json::json!({ "preset": canvas::EMPTY_PRESETS[1].0 })]
-    );
+    let wanted = ["high", "medium", "low"].map(|preset| json!({ "preset": preset }));
+    let wanted = wanted.into_iter().chain([json!({ "preset": null })]);
+    assert_eq!(patches, wanted.collect::<Vec<_>>());
 }
 
 #[test]
@@ -1775,7 +1785,7 @@ fn closing_all_cards_hides_the_empty_presets() {
     ));
     for (_, label) in canvas::EMPTY_PRESETS {
         assert!(
-            !shows(&texts, label, |_| true),
+            below_the_bars(&texts, label).is_none(),
             "{label} is shown although cards are only closed"
         );
     }
@@ -1960,4 +1970,270 @@ fn the_window_title_follows_a_hub_message_in_the_same_frame_outside_the_trial() 
         tick_titles(&mut trial, &ctx, NOW).is_empty(),
         "the trial does not change the window title"
     );
+}
+
+#[derive(Clone, Copy)]
+struct RunningTerminal {
+    has_focus: bool,
+}
+
+impl crate::shell::terminal::TerminalView for RunningTerminal {
+    fn read_output(&mut self, _ctx: &egui::Context) {}
+    fn show(&mut self, _ui: &mut egui::Ui, _colors: &hub_terminal::TerminalColors) {}
+    fn has_focus(&self) -> bool {
+        self.has_focus
+    }
+    fn is_running(&self) -> bool {
+        true
+    }
+    fn stop(&mut self) {}
+}
+
+#[test]
+fn a_restart_with_an_open_terminal_asks_first() {
+    let question = crate::shell::app::TERMINAL_QUESTION;
+    let ctx = context(egui::Theme::Dark);
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut window = Window::new(ShellApp::new(handle, None, None, false));
+    let terminal = RunningTerminal { has_focus: false };
+    window.app.test_set_terminal(Box::new(terminal));
+    window.app.navigate(Page::Settings);
+    let size = egui::vec2(1240.0, 940.0);
+    let mut restarts = || {
+        let sent = std::iter::from_fn(|| commands.try_recv().ok());
+        sent.filter(|command| {
+            matches!(
+                command,
+                crate::client::ClientCommand::Request(Request::Restart)
+            )
+        })
+        .count()
+    };
+
+    // The keyboard starts on Cancel, so Enter changes nothing.
+    let texts = frame(&mut window, &ctx, size, Vec::new());
+    click_at(&mut window, &ctx, size, place(&texts, "Restart", false));
+    frame(&mut window, &ctx, size, Vec::new());
+    let texts = frame(&mut window, &ctx, size, Vec::new());
+    assert!(shows(&texts, question, |_| true));
+    assert_eq!(restarts(), 0);
+    frame(&mut window, &ctx, size, key(egui::Key::Enter));
+    let texts = frame(&mut window, &ctx, size, Vec::new());
+    assert!(!shows(&texts, question, |_| true));
+    assert_eq!(restarts(), 0);
+
+    click_at(&mut window, &ctx, size, place(&texts, "Restart", false));
+    frame(&mut window, &ctx, size, Vec::new());
+    let texts = frame(&mut window, &ctx, size, Vec::new());
+    click_at(&mut window, &ctx, size, place(&texts, "Continue", false));
+    let texts = frame(&mut window, &ctx, size, Vec::new());
+    assert!(!shows(&texts, question, |_| true));
+    assert_eq!(restarts(), 1);
+}
+
+#[test]
+fn keys_go_to_the_terminal_while_you_type_in_it() {
+    for (has_focus, expected) in [
+        (true, crate::shell::sidebar::Mode::Expanded),
+        (false, crate::shell::sidebar::Mode::Icons),
+    ] {
+        let ctx = context(egui::Theme::Dark);
+        let mut trial = Window::trial(NOW);
+        trial
+            .app
+            .test_set_terminal(Box::new(RunningTerminal { has_focus }));
+        trial.app.navigate(Page::Terminal);
+        frame(&mut trial, &ctx, WIDE, Vec::new());
+        assert_eq!(trial.app.sidebar, crate::shell::sidebar::Mode::Expanded);
+        for sent in [
+            key_with(egui::Key::B, egui::Modifiers::COMMAND),
+            vec![egui::Event::Text("?".to_owned())],
+        ] {
+            frame(&mut trial, &ctx, WIDE, sent);
+            frame(&mut trial, &ctx, WIDE, Vec::new());
+        }
+        assert_eq!(
+            trial.app.sidebar, expected,
+            "with the keyboard: {has_focus}"
+        );
+        assert_eq!(trial.shortcuts.is_open(), !has_focus);
+    }
+}
+
+#[test]
+fn the_details_stay_where_the_user_scrolled_when_more_steps_arrive() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    let size = egui::vec2(1240.0, 420.0);
+    frame(&mut trial, &ctx, size, Vec::new());
+    let texts = frame(&mut trial, &ctx, size, Vec::new());
+    assert!(
+        shows(&texts, "edit src/checkout/form.css", |_| true),
+        "the details do not start at the newest step"
+    );
+    assert!(!shows(&texts, "Jump to the latest", |_| true));
+
+    let over_panel = pos2(size.x - PANEL_WIDTH / 2.0, BARS_BOTTOM + 120.0);
+    for _ in 0..8 {
+        let events = vec![
+            egui::Event::PointerMoved(over_panel),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 120.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        frame(&mut trial, &ctx, size, events);
+    }
+    // The wheel comes to rest before anyone clicks.
+    for _ in 0..40 {
+        frame(&mut trial, &ctx, size, Vec::new());
+    }
+    let texts = frame(&mut trial, &ctx, size, Vec::new());
+    assert!(
+        shows(&texts, "Jump to the latest", |_| true),
+        "there is no jump button after scrolling up"
+    );
+    let anchor = "Prompt";
+    assert!(
+        shows(&texts, anchor, |_| true),
+        "the top of the details did not come into view"
+    );
+    let before = find(&texts, anchor, false);
+
+    let message = StreamMessage::from_value(
+        &json!({"type": "change", "change": {"id": "form", "items": [
+            {"key": "6", "kind": "tool", "text": "run the new tests", "state": "running"}
+        ]}}),
+        NOW,
+    )
+    .expect("a valid change");
+    trial.app.state.apply(message, NOW);
+    let texts = frame(&mut trial, &ctx, size, Vec::new());
+    assert!(shows(&texts, "Jump to the latest", |_| true));
+    let after = find(&texts, anchor, false);
+    assert!(
+        (after.top() - before.top()).abs() < 0.01,
+        "a new step moved the view: {before:?} -> {after:?}"
+    );
+    assert!(!shows(&texts, "run the new tests", |_| true));
+
+    let at = place(&texts, "Jump to the latest", false);
+    click_at(&mut trial, &ctx, size, at);
+    let mut texts = Vec::new();
+    for _ in 0..4 {
+        texts = frame(&mut trial, &ctx, size, Vec::new());
+    }
+    assert!(
+        shows(&texts, "run the new tests", |_| true),
+        "the newest step is not in view after the jump"
+    );
+    assert!(
+        !shows(&texts, "Jump to the latest", |_| true),
+        "the jump button stayed at the end"
+    );
+}
+
+#[test]
+fn settings_shows_a_new_show_choice_at_once_and_takes_the_old_one_back() {
+    let ctx = context(egui::Theme::Dark);
+    let (mut handle, mut commands) = crate::client::test_handle();
+    let (events, incoming) = std::sync::mpsc::channel();
+    handle.events = incoming;
+    let mut window = Window::new(ShellApp::new(handle, None, None, false));
+    let send = |value: serde_json::Value| {
+        let message = StreamMessage::from_value(&value, NOW).expect("a valid message");
+        events
+            .send(crate::client::ClientEvent::Message(Box::new(message)))
+            .expect("the window listens");
+    };
+    send(json!({
+        "type": "hello",
+        "version": "0.10.0",
+        "platform": "win32",
+        "canPin": true,
+        "settings": {"show": "task"},
+    }));
+    send(json!({"type": "synced"}));
+    window.app.navigate(Page::Settings);
+    let size = egui::vec2(1240.0, 900.0);
+    let texts = frame(&mut window, &ctx, size, Vec::new());
+    assert!(shows(&texts, "Current task", |_| true));
+
+    let choose = |window: &mut Window, from: &str, to: &str| {
+        let texts = frame(window, &ctx, size, Vec::new());
+        let at = place(&texts, from, false);
+        click_at(window, &ctx, size, at);
+        let texts = frame(window, &ctx, size, Vec::new());
+        let at = place(&texts, to, false);
+        click_at(window, &ctx, size, at);
+        frame(window, &ctx, size, Vec::new())
+    };
+    let texts = choose(&mut window, "Current task", "Running");
+    assert!(shows(&texts, "Running", |_| true));
+    assert_eq!(window.app.shown_mode(), ShowMode::Active);
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let crate::client::ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    assert_eq!(patches, vec![json!({"show": "active"})]);
+
+    let texts = choose(&mut window, "Running", "Current task");
+    assert!(shows(&texts, "Current task", |_| true));
+    assert_eq!(window.app.shown_mode(), ShowMode::Task);
+    let mut patches = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        if let crate::client::ClientCommand::SaveSettings { patch, .. } = command {
+            patches.push(patch);
+        }
+    }
+    assert_eq!(patches, vec![json!({"show": "task"})]);
+}
+
+#[test]
+fn escape_in_a_text_field_of_another_page_leaves_the_canvas_search_alone() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.query = "payment".to_owned();
+    trial.app.navigate(Page::Terminal);
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    let folder = find(&texts, "Folder", false);
+    click_at(
+        &mut trial,
+        &ctx,
+        WIDE,
+        pos2(folder.right() + 60.0, folder.center().y),
+    );
+    frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(
+        ctx.text_edit_focused(),
+        "the Folder field did not take the keyboard"
+    );
+    frame(
+        &mut trial,
+        &ctx,
+        WIDE,
+        vec![egui::Event::Text("x".to_owned())],
+    );
+    assert!(ctx.text_edit_focused());
+    frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
+    assert_eq!(
+        trial.query, "payment",
+        "Escape in another page's field cleared the canvas search"
+    );
+
+    trial.app.navigate(Page::Canvas);
+    trial.focus_search = true;
+    frame(&mut trial, &ctx, WIDE, Vec::new());
+    frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(
+        ctx.text_edit_focused(),
+        "the canvas search did not take the keyboard"
+    );
+    frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
+    assert_eq!(trial.query, "", "Escape did not clear the canvas search");
 }

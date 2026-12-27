@@ -1,153 +1,10 @@
-import test, { afterEach, beforeEach } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
+import { FakeElement, dispatch, useFakePage, walk } from "../../../../dev/new-look/fake-page.js";
 import { ROLE_OVERRIDE_SETTINGS } from "../model.js";
 import { PresetsPage } from "./presets.js";
 
-// Only what PresetsPage, its lists and its template menu touch on a page, kept small.
-class FakeElement {
-  constructor(tag) {
-    this.tag = tag;
-    this.parent = null;
-    this.children = [];
-    this.dataset = {};
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this._classes = new Set();
-    this._value = "";
-    this.style = {};
-    this.title = "";
-    this.type = "";
-    this.disabled = false;
-    this.tabIndex = -1;
-    this.offsetWidth = 0;
-    this.offsetHeight = 0;
-    const element = this;
-    this.classList = {
-      add(...names) { for (const name of names) element._classes.add(name); },
-      remove(...names) { for (const name of names) element._classes.delete(name); },
-      toggle(name, force) {
-        const on = force === undefined ? !element._classes.has(name) : Boolean(force);
-        if (on) element._classes.add(name);
-        else element._classes.delete(name);
-        return on;
-      },
-      contains(name) { return element._classes.has(name); },
-    };
-  }
-  get className() { return [...this._classes].join(" "); }
-  set className(value) {
-    this._classes = new Set(String(value ?? "").split(/\s+/).filter(Boolean));
-  }
-  get textContent() {
-    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
-  }
-  set textContent(value) {
-    const text = String(value ?? "");
-    this.children = text === "" ? [] : [text];
-  }
-  get value() { return this._value; }
-  set value(next) { this._value = next === null || next === undefined ? "" : String(next); }
-  get selectedOptions() {
-    const options = [];
-    const visit = (node) => {
-      if (node.tag === "option") options.push(node);
-      else for (const child of node.children) if (typeof child === "object") visit(child);
-    };
-    visit(this);
-    return options.filter((option) => option.value === this._value);
-  }
-  appendChild(child) {
-    if (child && typeof child === "object") child.parent = this;
-    this.children.push(child);
-    return child;
-  }
-  append(...nodes) { for (const node of nodes) this.appendChild(node); }
-  prepend(child) {
-    if (child && typeof child === "object") child.parent = this;
-    this.children.unshift(child);
-  }
-  replaceChildren(...nodes) {
-    this.children = [];
-    for (const node of nodes) this.appendChild(node);
-  }
-  remove() {
-    if (!this.parent) return;
-    const index = this.parent.children.indexOf(this);
-    if (index >= 0) this.parent.children.splice(index, 1);
-    this.parent = null;
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-  hasAttribute(name) { return this.attributes.has(name); }
-  removeAttribute(name) { this.attributes.delete(name); }
-  addEventListener(type, fn) {
-    if (!this.listeners.has(type)) this.listeners.set(type, []);
-    this.listeners.get(type).push(fn);
-  }
-  contains(node) {
-    for (let current = node; current; current = current.parent) if (current === this) return true;
-    return false;
-  }
-  focus() { document.activeElement = this; }
-  getBoundingClientRect() { return { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 }; }
-  querySelectorAll(selector) {
-    const found = [];
-    const visit = (node) => {
-      for (const child of node.children) {
-        if (typeof child !== "object") continue;
-        if (child.tag === selector) found.push(child);
-        visit(child);
-      }
-    };
-    visit(this);
-    return found;
-  }
-}
-
-function dispatch(target, type, props = {}) {
-  const event = {
-    type,
-    target,
-    currentTarget: null,
-    detail: 1,
-    defaultPrevented: false,
-    stopped: false,
-    preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { this.stopped = true; },
-    ...props,
-  };
-  for (let node = target; node; node = node.parent ?? null) {
-    event.currentTarget = node;
-    for (const fn of [...(node.listeners.get(type) ?? [])]) fn.call(node, event);
-    if (event.stopped) break;
-  }
-  return event;
-}
-
-let realDocument;
-let realWindow;
-let doc;
-let elements;
-beforeEach(() => {
-  realDocument = globalThis.document;
-  realWindow = globalThis.window;
-  elements = new Map();
-  doc = {
-    activeElement: null,
-    body: new FakeElement("body"),
-    addEventListener() {},
-    createElement: (tag) => new FakeElement(tag),
-    getElementById: (id) => elements.get(id) ?? null,
-  };
-  globalThis.document = doc;
-  globalThis.window = { innerWidth: 1000, innerHeight: 800, addEventListener() {} };
-});
-afterEach(() => {
-  if (realDocument === undefined) delete globalThis.document;
-  else globalThis.document = realDocument;
-  if (realWindow === undefined) delete globalThis.window;
-  else globalThis.window = realWindow;
-});
+const elements = useFakePage();
 
 const models = (parts = {}) => ({
   loading: false,
@@ -176,19 +33,6 @@ function setupPage({ onPreset = () => {}, onSave = () => {}, onRefreshModels = (
   elements.set("templates-btn", templatesButton);
   const page = new PresetsPage({ onPreset, onSave, onRefreshModels, onRefreshRuns });
   return { page, root, templatesButton };
-}
-
-function walk(root) {
-  const found = [];
-  const visit = (node) => {
-    for (const child of node.children) {
-      if (typeof child !== "object") continue;
-      found.push(child);
-      visit(child);
-    }
-  };
-  visit(root);
-  return found;
 }
 
 const byLabel = (root, label) => walk(root).find((el) => el.getAttribute("aria-label") === label);
@@ -269,12 +113,12 @@ test("choosing a template saves its settings", () => {
   }));
   assert.equal(templatesButton.classList.contains("hidden"), false);
   dispatch(templatesButton, "click");
-  const item = walk(doc.body).find((el) => el.tag === "button" && el.textContent.includes("Team A"));
+  const item = walk(document.body).find((el) => el.tag === "button" && el.textContent.includes("Team A"));
   assert.ok(item, "the template menu is open");
   dispatch(item, "click");
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0], templateSettings);
-  assert.equal(doc.body.children.length, 0, "choosing closes the menu");
+  assert.equal(document.body.children.length, 0, "choosing closes the menu");
 });
 
 test("no templates hides the template button", () => {

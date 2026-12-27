@@ -481,9 +481,8 @@ impl Canvas {
             // Response flags come from egui's hit test on the previous pass's widget rects:
             // `is_pointer_button_down_on` (plus `clicked` for a same-pass press+release) decides
             // which widget owns a press, and `contains_pointer` drives hover and wheel. Higher
-            // area layers (tooltips, menus, popups) are rejected separately by
-            // `rect_contains_pointer` and `covered_by_area_above`, because non-interactable
-            // tooltips are skipped by egui's own layer lookup.
+            // area layers (menus, popups) are rejected separately by `rect_contains_pointer` and
+            // `covered_by_area_above`, because egui's own layer lookup skips non-interactable ones.
             let canvas_layer_ok = snapshot.pointer_pos.is_some_and(|pointer_pos| {
                 ui.rect_contains_pointer(view_rect)
                     && !covered_by_area_above(ui, pointer_pos)
@@ -1418,7 +1417,7 @@ impl Canvas {
         self.positions.get(id)
     }
 
-    #[cfg(test)]
+    /// Where the user put a card.
     pub fn placed_at(&self, id: &str) -> Option<Point> {
         self.placed.get(id).copied()
     }
@@ -2321,9 +2320,9 @@ fn owns_press(response: &egui::Response) -> bool {
     response.is_pointer_button_down_on() || response.clicked()
 }
 
-/// True when a visible egui area (window, menu, popup, or even a non-interactive tooltip) above
-/// the background layer covers `pos`. `Memory::layer_id_at` skips non-interactable tooltips, so
-/// the area rectangles are checked directly as well.
+/// True when a visible egui area (window, menu or popup, interactive or not) above the background
+/// layer covers `pos`. A tooltip doesn't count: a card's own may lie on the pointer, and would
+/// take the hover from the card that shows it, frame by frame.
 fn covered_by_area_above(ui: &egui::Ui, pos: egui::Pos2) -> bool {
     let own_layer = ui.layer_id();
     ui.ctx().memory(|memory| {
@@ -2334,7 +2333,7 @@ fn covered_by_area_above(ui: &egui::Ui, pos: egui::Pos2) -> bool {
                 above_own = true;
                 continue;
             }
-            if !above_own || !areas.is_visible(&layer) {
+            if !above_own || layer.order == egui::Order::Tooltip || !areas.is_visible(&layer) {
                 continue;
             }
             if let Some(rect) = memory.area_rect(layer.id)

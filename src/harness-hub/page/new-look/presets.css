@@ -1,8 +1,7 @@
 /* The Presets & Pipeline page of the new look. The native window follows the same sizes in
    rust/crates/harness-hub-ui/src/new_look/presets/. */
 
-.presets-page { flex: 1; min-height: 0; overflow-y: auto; container: presets / inline-size; }
-.presets-body { max-width: 1120px; padding: 22px 26px 40px; }
+.presets-body { max-width: 1120px; }
 
 /* The four teams */
 
@@ -36,16 +35,6 @@
 .team-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 14px; }
 .team-member { display: flex; align-items: center; gap: 5px; }
 .team-member > span:last-child:not(.badge) { margin-right: 3px; }
-
-/* Headings of the two parts below */
-
-.section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 30px; margin-top: 26px; }
-.section-head > .list { max-width: 100%; }
-.section-head > h2 { flex: 1 1 auto; margin: 0; font: var(--type-lead-title); }
-.section-lead { margin: 2px 0 0; color: var(--fg3); }
-.section-note { margin: 6px 0 0; color: var(--fg2); }
-:is(.section-lead, .section-note):empty { display: none; }
-.section-note.is-error { color: var(--failed); }
 
 /* Who does what */
 
@@ -115,7 +104,7 @@
 
 /* Narrow windows */
 
-@container presets (max-width: 899.98px) {
+@container page (max-width: 899.98px) {
   .team-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .team-card { min-height: 140px; }
   .team-row,
@@ -124,8 +113,7 @@
   .team-row.is-head { display: none; }
   .run-parts { grid-template-columns: minmax(0, 1fr); }
 }
-@container presets (max-width: 619.98px) {
-  .presets-body { padding: 14px 12px 28px; }
+@container page (max-width: 619.98px) {
   .team-row,
   .team-others .team-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding: 10px 0; }
   .team-count { grid-area: 1 / 2; }
@@ -136,7 +124,7 @@
   .run-steps > li:not(:last-child)::before { top: 34px; bottom: -14px; right: auto; left: 14px; width: 2px; height: auto; }
   .run-step-name { margin-top: 0; }
 }
-@container presets (max-width: 459.98px) {
+@container page (max-width: 459.98px) {
   .team-cards { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .team-card { min-height: 0; }
   .model-choice { flex-wrap: wrap; }

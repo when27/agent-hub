@@ -85,3 +85,4 @@
 .icon-pin::before { content: "\e3e2"; }
 .icon-highlight::before { content: "\ec76"; }
 .icon-folder::before { content: "\e24a"; }
+.icon-latest::before { content: "\e03e"; }

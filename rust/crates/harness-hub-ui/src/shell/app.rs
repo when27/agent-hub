@@ -7,6 +7,7 @@ use super::sidebar::{self, Mode, SidebarAction, View};
 use super::style;
 use super::terminal::{self, TerminalView};
 use super::toolbar::{self, ToolbarView};
+use crate::canvas::menu_popup::MenuStyle;
 use crate::canvas::{Canvas, CanvasAction, CanvasInput};
 use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
@@ -15,7 +16,7 @@ use crate::state::{AppliedKind, SyncedState};
 use crate::theme::Palette;
 use eframe::egui;
 use hub_protocol::{ShowMode, StreamMessage, Theme as HubTheme, harness_label};
-use hub_terminal::TerminalPanel;
+use hub_terminal::{DrawTabs, TerminalPanel};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -33,11 +34,17 @@ struct ActionNote {
 
 #[derive(Debug, Clone)]
 struct ProgramMenu {
-    id: String,
-    pos: egui::Pos2,
-    needs_focus: bool,
+    asked: ProgramMenuRequest,
     generation: u64,
     window_size: egui::Vec2,
+}
+
+/// The user wants the menu of the program `id`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProgramMenuRequest {
+    pub(crate) id: String,
+    pub(crate) pos: egui::Pos2,
+    pub(crate) from_keyboard: bool,
 }
 
 #[derive(Default)]
@@ -612,15 +619,8 @@ impl ShellApp {
             }
             CardChoice::ResetPosition => self.canvas.reset_position(node_id),
             CardChoice::Highlight(color) => self.view.set_highlight(node_id, color),
-            CardChoice::CopySummary => {
-                let markdown = inspector::node_markdown(self.state.visible(), node_id, now_ms);
-                ctx.copy_text(markdown);
-                self.show_note("Copied.", false, now_ms);
-            }
-            CardChoice::CopyText(value) => {
-                ctx.copy_text(value);
-                self.show_note("Copied.", false, now_ms);
-            }
+            CardChoice::CopySummary => self.copy_summary(node_id, ctx, now_ms),
+            CardChoice::CopyText(value) => self.copy(value, ctx, now_ms),
             CardChoice::Update(app) => {
                 self.show_note(format!("Updating {}…", harness_label(app)), true, now_ms);
                 self.request(Request::ClientUpdate(app));
@@ -630,6 +630,25 @@ impl ShellApp {
                 self.show_note(CLOSED_NOTE, false, now_ms);
             }
         }
+    }
+
+    pub(crate) fn copy(&mut self, text: String, ctx: &egui::Context, now_ms: f64) {
+        ctx.copy_text(text);
+        self.show_note("Copied.", false, now_ms);
+    }
+
+    /// Copies everything about a card as Markdown.
+    pub(crate) fn copy_summary(&mut self, node_id: &str, ctx: &egui::Context, now_ms: f64) {
+        let markdown = inspector::node_markdown(self.state.visible(), node_id, now_ms);
+        self.copy(markdown, ctx, now_ms);
+    }
+
+    /// Gives a moved card its own place back.
+    pub(crate) fn put_back(&mut self, node_id: &str) {
+        if self.view.marks().pinned.contains(node_id) {
+            self.view.toggle_pin(node_id);
+        }
+        self.canvas.reset_position(node_id);
     }
 
     /// Does what the user did on the canvas. Returns whether that was anything.
@@ -696,7 +715,7 @@ impl ShellApp {
             && return_focus
         {
             ctx.memory_mut(|memory| {
-                memory.request_focus(sidebar::program_row_id(&menu.id));
+                memory.request_focus(sidebar::program_row_id(&menu.asked.id));
             });
         }
     }
@@ -710,10 +729,7 @@ impl ShellApp {
     ) {
         match item.id {
             MenuId::Open => self.open_program(program_id),
-            MenuId::CopyText => {
-                ctx.copy_text(item.value.unwrap_or_default());
-                self.show_note("Copied.", false, now_ms);
-            }
+            MenuId::CopyText => self.copy(item.value.unwrap_or_default(), ctx, now_ms),
             MenuId::Update => {
                 if let Some(harness) = item
                     .value
@@ -732,7 +748,25 @@ impl ShellApp {
         }
     }
 
-    fn show_program_menu(&mut self, ui: &egui::Ui, palette: &Palette, now_ms: f64) {
+    /// Opens the right-click menu of a program in the sidebar.
+    pub(crate) fn open_program_menu(&mut self, ctx: &egui::Context, asked: ProgramMenuRequest) {
+        self.canvas.close_menu(false);
+        if !asked.from_keyboard {
+            ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        }
+        self.program_menu_generation = self.program_menu_generation.wrapping_add(1);
+        self.program_menu = Some(ProgramMenu {
+            asked,
+            generation: self.program_menu_generation,
+            window_size: ctx.content_rect().size(),
+        });
+    }
+
+    pub(crate) fn show_program_menu(&mut self, ui: &egui::Ui, style: &MenuStyle<'_>, now_ms: f64) {
         let Some(menu) = self.program_menu.clone() else {
             return;
         };
@@ -753,7 +787,7 @@ impl ShellApp {
             .view
             .programs()
             .iter()
-            .find(|program| program.id == menu.id)
+            .find(|program| program.id == menu.asked.id)
         else {
             self.program_menu = None;
             return;
@@ -762,17 +796,16 @@ impl ShellApp {
         let label = format!("{} menu", program.name);
         let popup = crate::canvas::menu_popup::MenuPopup {
             id: egui::Id::unique(("program-menu", menu.generation)),
-            pos: menu.pos,
+            pos: menu.asked.pos,
             width: 220.0,
             label,
             groups: &groups,
-            needs_focus: menu.needs_focus,
+            needs_focus: menu.asked.from_keyboard,
         };
-        let style = crate::canvas::menu_popup::MenuStyle::today(palette);
-        match crate::canvas::menu_popup::show(ui, &style, &popup) {
+        match crate::canvas::menu_popup::show(ui, style, &popup) {
             crate::canvas::menu_popup::MenuOutcome::Open => {
                 if let Some(open) = &mut self.program_menu {
-                    open.needs_focus = false;
+                    open.asked.from_keyboard = false; // it has the focus now
                 }
             }
             crate::canvas::menu_popup::MenuOutcome::Closed => {
@@ -781,7 +814,7 @@ impl ShellApp {
             }
             crate::canvas::menu_popup::MenuOutcome::Picked(item) => {
                 self.close_program_menu(ui.ctx(), true);
-                self.apply_program_choice(&menu.id, item, ui.ctx(), now_ms);
+                self.apply_program_choice(&menu.asked.id, item, ui.ctx(), now_ms);
                 ui.ctx().request_repaint();
             }
         }
@@ -811,9 +844,45 @@ impl ShellApp {
         }
     }
 
+    pub(crate) fn apply_settings_action(&mut self, action: super::settings::Action) {
+        use super::settings::Action;
+        match action {
+            Action::None => {}
+            Action::Patch(patch) => self.save_patch(patch),
+            Action::Check => self.request(Request::CheckUpdate),
+            Action::Update => self.request(Request::Update),
+            Action::Restart => self.request(Request::Restart),
+        }
+    }
+
+    /// What the Settings page of the new look shows.
+    pub(crate) fn settings_facts(&self) -> crate::new_look::settings::Facts<'_> {
+        let state = self.state.visible();
+        let mut settings = state.settings.clone();
+        settings.show = self.shown_mode(); // at once, as in the top bar
+        crate::new_look::settings::Facts {
+            settings,
+            can_pin: state.can_pin,
+            version: &state.version,
+            update: state.update.as_ref(),
+            agent_apps: &state.agent_apps,
+            busy: self.data.busy,
+        }
+    }
+
+    /// What the Changelog page of the new look shows.
+    pub(crate) fn changelog_facts(&self) -> crate::new_look::changelog::Facts<'_> {
+        crate::new_look::changelog::Facts {
+            log: self.data.changelog.as_ref(),
+            version: &self.state.visible().version,
+            is_loading: self.data.loading_changelog,
+            error: self.data.changelog_error.as_deref(),
+        }
+    }
+
     fn draw_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         if self.page == View::Terminal {
-            self.draw_terminal_page(ui, palette);
+            self.draw_terminal_page(ui, palette, None);
             return;
         }
         let state = self.state.visible();
@@ -836,8 +905,7 @@ impl ShellApp {
                 self.apply_presets_action(action);
             }
             View::Settings => {
-                use super::settings::Action;
-                match data.settings_page.show(
+                let action = data.settings_page.show(
                     ui,
                     palette,
                     &state.settings,
@@ -847,13 +915,8 @@ impl ShellApp {
                     state.update.as_ref(),
                     data.busy,
                     data.error.as_deref(),
-                ) {
-                    Action::None => {}
-                    Action::Patch(patch) => self.save_patch(patch),
-                    Action::Check => self.request(Request::CheckUpdate),
-                    Action::Update => self.request(Request::Update),
-                    Action::Restart => self.request(Request::Restart),
-                }
+                );
+                self.apply_settings_action(action);
             }
             View::Changelog => {
                 if let Some(log) = &data.changelog {
@@ -889,7 +952,13 @@ impl ShellApp {
         }
     }
 
-    fn draw_terminal_page(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+    /// With `tabs`, the window draws the tabs itself.
+    pub(crate) fn draw_terminal_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        tabs: Option<DrawTabs<'_>>,
+    ) {
         let colors = terminal::colors(palette);
         let terminal = &mut self.terminal;
         egui::Frame::new()
@@ -897,7 +966,10 @@ impl ShellApp {
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                terminal.show(ui, &colors);
+                match tabs {
+                    Some(draw) => terminal.show_with(ui, &colors, draw),
+                    None => terminal.show(ui, &colors),
+                }
             });
     }
 
@@ -1212,12 +1284,8 @@ impl ShellApp {
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let terminal_focused = self.terminal_has_focus();
-        self.canvas.set_keys_suppressed(
-            self.shortcuts.is_open()
-                || terminal_focused
-                || self.terminal_confirm.is_some()
-                || self.program_menu.is_some(),
-        );
+        self.canvas
+            .set_keys_suppressed(self.shortcuts.is_open() || terminal_focused || self.is_asking());
         if self.sidebar_folding.observe(ui.max_rect().width()) && self.sidebar == Mode::Expanded {
             self.sidebar = Mode::Icons;
         }
@@ -1327,28 +1395,18 @@ impl ShellApp {
             ui.ctx().request_repaint();
         }
         if let Some((id, pos)) = sidebar_action.program_menu {
-            self.canvas.close_menu(false);
-            if !sidebar_action.program_menu_from_keyboard {
-                ui.ctx().memory_mut(|memory| {
-                    if let Some(focused) = memory.focused() {
-                        memory.surrender_focus(focused);
-                    }
-                });
-            }
-            self.program_menu_generation = self.program_menu_generation.wrapping_add(1);
-            self.program_menu = Some(ProgramMenu {
+            let asked = ProgramMenuRequest {
                 id,
                 pos,
-                needs_focus: sidebar_action.program_menu_from_keyboard,
-                generation: self.program_menu_generation,
-                window_size: ui.ctx().content_rect().size(),
-            });
+                from_keyboard: sidebar_action.program_menu_from_keyboard,
+            };
+            self.open_program_menu(ui.ctx(), asked);
             ui.ctx().request_repaint();
         }
         if let Some(preset) = toolbar_action.preset {
             self.save_patch(json!({"preset":preset}));
         }
-        self.show_program_menu(ui, palette, now_ms);
+        self.show_program_menu(ui, &MenuStyle::today(palette), now_ms);
         if self.page != View::Canvas {
             if self.page == View::Terminal {
                 egui::CentralPanel::default()
@@ -1424,10 +1482,7 @@ impl ShellApp {
                 needs_repaint = true;
             }
             if inspector_action.reset_position {
-                if self.view.marks().pinned.contains(id) {
-                    self.view.toggle_pin(id);
-                }
-                self.canvas.reset_position(id);
+                self.put_back(id);
                 needs_repaint = true;
             }
         }
@@ -1542,7 +1597,18 @@ impl ShellApp {
         }
     }
 
-    fn confirm_terminal_request(&mut self, proceed: bool) {
+    /// Whether a question or a menu of the window has to be closed first.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.terminal_confirm.is_some() || self.program_menu.is_some()
+    }
+
+    /// Whether the user has to say if the terminal may end, and whether that question is new.
+    pub(crate) fn terminal_question(&mut self) -> Option<bool> {
+        let is_new = std::mem::take(&mut self.terminal_confirm_focus);
+        self.terminal_confirm.is_some().then_some(is_new)
+    }
+
+    pub(crate) fn confirm_terminal_request(&mut self, proceed: bool) {
         let Some(request) = self.terminal_confirm.take() else {
             return;
         };
@@ -1553,10 +1619,9 @@ impl ShellApp {
     }
 
     fn show_terminal_confirm(&mut self, ctx: &egui::Context, palette: &Palette) {
-        if self.terminal_confirm.is_none() {
+        let Some(focus) = self.terminal_question() else {
             return;
-        }
-        let focus = std::mem::take(&mut self.terminal_confirm_focus);
+        };
         let mut choice: Option<bool> = None;
         let response = egui::Modal::new(egui::Id::unique("terminal_confirm"))
             .frame(
@@ -1570,11 +1635,9 @@ impl ShellApp {
                 ui.set_max_width(420.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(
-                            "The terminal is still open. Its programs end when Harness Hub restarts.",
-                        )
-                        .size(13.0)
-                        .color(palette.fg),
+                        egui::RichText::new(TERMINAL_QUESTION)
+                            .size(13.0)
+                            .color(palette.fg),
                     )
                     .wrap(),
                 );
@@ -1607,6 +1670,9 @@ impl ShellApp {
         }
     }
 }
+
+pub(crate) const TERMINAL_QUESTION: &str =
+    "The terminal is still open. Its programs end when Harness Hub restarts.";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct KeyActions {
@@ -1828,7 +1894,7 @@ impl ShellApp {
         self.navigate(page);
     }
 
-    pub(super) fn test_set_terminal(&mut self, terminal: Box<dyn TerminalView>) {
+    pub(crate) fn test_set_terminal(&mut self, terminal: Box<dyn TerminalView>) {
         self.terminal = terminal;
     }
 

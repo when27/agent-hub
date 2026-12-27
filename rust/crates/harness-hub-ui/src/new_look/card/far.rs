@@ -1,6 +1,6 @@
 //! A card that is too small to read: first only its badge, title and state, then only the badge.
 
-use super::super::badge::{Corners, role_badge, state_tag, status_symbol};
+use super::super::badge::{Corners, role_badge, state_tag, state_word, status_symbol};
 use super::super::theme::{Face, TextKind, kind};
 use super::{BADGE_RADIUS, PAD_X, STATE_RIGHT, Sheet, near, title_color};
 use crate::canvas::node::NodePaintFlags;
@@ -29,7 +29,14 @@ pub fn paint_middle(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaint
     role_badge(sheet.painter, badge, corners, look, node.role);
     let state_y = (BADGE_SIZE - STATE.line) / 2.0;
     let state_at = sheet.pos(size.x - STATE_RIGHT, state_y);
-    state_tag(sheet.painter, state_at, look, node, STATE.zoomed(scale));
+    state_tag(
+        sheet.painter,
+        state_at,
+        look,
+        node.status,
+        &state_word(node),
+        STATE.zoomed(scale),
+    );
 
     let kind = match node.role {
         NodeRole::Architect => LEAD,

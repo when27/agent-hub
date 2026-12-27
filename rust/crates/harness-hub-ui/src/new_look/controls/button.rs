@@ -48,6 +48,7 @@ pub struct Button<'a> {
     opens_list: bool,
     /// What it is called inside, and the longest text it must have room for.
     changing: Option<(&'a str, &'a str)>,
+    width: Option<f32>,
 }
 
 impl<'a> Button<'a> {
@@ -61,6 +62,7 @@ impl<'a> Button<'a> {
             is_on_raised: false,
             opens_list: false,
             changing: None,
+            width: None,
         }
     }
 
@@ -126,6 +128,14 @@ impl<'a> Button<'a> {
         }
     }
 
+    /// As wide as the controls above and below it.
+    pub fn wide(self, width: f32) -> Self {
+        Self {
+            width: Some(width),
+            ..self
+        }
+    }
+
     fn word(&self, ui: &Ui, text: &str) -> Arc<Galley> {
         let kind = match self.kind {
             Kind::Main => STRONG,
@@ -139,6 +149,9 @@ impl<'a> Button<'a> {
         let measures = &self.measures;
         if self.text.is_empty() {
             return Vec2::splat(measures.height);
+        }
+        if let Some(width) = self.width {
+            return vec2(width, measures.height);
         }
         let longest = self.changing.map_or(self.text, |(_, longest)| longest);
         let width = 2.0 * measures.side

@@ -1,5 +1,5 @@
 // Writes the expected results the Rust port must match, by running the page's own JavaScript.
-// Run `node rust/fixtures/generate.mjs` after changing layout.js, model.js, cards.js, menu.js, new-look/frame-model.js or new-look/presets-model.js in src/harness-hub/page.
+// Run `node rust/fixtures/generate.mjs` after changing layout.js, model.js, cards.js, menu.js, or a new-look/*-model.js in src/harness-hub/page.
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,9 @@ import * as cards from "../../src/harness-hub/page/cards.js";
 import * as menu from "../../src/harness-hub/page/menu.js";
 import * as model from "../../src/harness-hub/page/model.js";
 import * as frame from "../../src/harness-hub/page/new-look/frame-model.js";
+import * as panel from "../../src/harness-hub/page/new-look/panel-model.js";
 import * as teams from "../../src/harness-hub/page/new-look/presets-model.js";
+import * as settingsPage from "../../src/harness-hub/page/new-look/settings-model.js";
 
 export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
 const here = dirname(fileURLToPath(import.meta.url));
@@ -633,12 +635,124 @@ function presetsFixture() {
   return { presets, settings, runs };
 }
 
+const PANEL_STREAMS = (() => {
+  const chat = (key, rest = {}) => ({
+    type: "session",
+    session: {
+      key, harness: key.split(":")[0], model: "Opus", effort: "high", folder: "C:\\work\\web-shop\\main", status: "working", turn: 3,
+      turnAt: FIXED_NOW - 435_000, startedAt: FIXED_NOW - 900_000, updatedAt: FIXED_NOW - 5000, prompt: "Add a checkout page\nwith saved cards.", ...rest,
+    },
+  });
+  const step = (key, kind, text, rest = {}) => ({ key, kind, text, ...rest });
+  const helper = (id, info, rest = {}) => ({
+    type: "change",
+    change: {
+      id, reset: true,
+      info: { caller: "claude", session: "claude:shop", agent: "deepseek", folder: "C:\\work\\web-shop\\main", started: FIXED_NOW - 255_000, ...info },
+      ...rest,
+    },
+  });
+  const over = (status, rest = {}) => ({ status, at: FIXED_NOW - 60_000, ...rest });
+  const program = (id, rest = {}) => ({ id, pid: null, harness: "claude", name: "", source: "mcp", status: "working", description: "", ...rest });
+  return {
+    shop: [
+      { type: "hello", v: 2, version: "0.11.0", platform: "win32", settings: {} },
+      chat("claude:shop", { review: { audit: "done", debloat: "missing" } }),
+      chat("codex:docs", { status: "idle", turn: 1, model: "", effort: "", prompt: "" }),
+      chat("antigravity:old", { status: "closed", turn: 0, folder: "" }),
+      helper("reader", { role: "reader", readOnly: true, model: "Gemini", effort: "medium", title: "Find the payment code", prompt: "Where are payments?" }, {
+        items: [
+          step("1", "tool", "search payment", { state: "done", detail: "3 files" }),
+          step("2", "thinking", "It must be in Orders."),
+          step("3", "text", "  In src/orders. "),
+        ],
+        end: over("done", { answer: "In src/orders." }),
+      }),
+      helper("form", { role: "implementor", readOnly: false, model: "DeepSeek", effort: "high", title: "Build the form", prompt: "Build it." }, {
+        doing: "Styling",
+        items: [
+          step("1", "tool", "npm test", { state: "failed", detail: "Exit code 1" }),
+          step("2", "error", "No answer from the model", { detail: "HTTP 500" }),
+          step("3", "tool", "", { state: "running" }),
+        ],
+      }),
+      helper("below", { parent: "form", agent: "codex", readOnly: false }, { items: [step("1", "tool", "edit a.js", { state: "running" })], end: over("timeout") }),
+      helper("panel-a", { panel: "p1", title: "First opinion" }, { items: [], end: over("failed", { error: "Two tests failed\nand more" }) }),
+      helper("panel-b", { panel: "p1", title: "Second opinion", caller: "" }, { items: [], end: over("cancelled", { answer: "Half an answer", error: "Stopped by you" }) }),
+      helper("lost", { session: "codex:unknown", caller: "codex", title: "Without its chat" }),
+      {
+        type: "processes", state: "ready",
+        processes: [
+          program("mcp:5204", { pid: 5204, chats: ["claude:shop", "antigravity:old"], calls: ["reader"] }),
+          program("mcp:7001", { pid: 7001, harness: "deepseek", chats: [], calls: ["form", "gone"] }),
+          program("session:codex:docs", { harness: "codex", status: "idle", chats: ["codex:docs"], calls: [] }),
+          program("foreign:8100", { pid: 8100, harness: "cursor", name: "Cursor", source: "foreign", status: "unknown", chats: [], calls: [] }),
+          program("unknown:1", { pid: 1, harness: "unknown", source: "unknown", status: "idle", description: "Reads the notes", chats: [], calls: [] }),
+        ],
+      },
+      { type: "synced" },
+    ],
+  };
+})();
+
+/** What the details panel of the new look says about every card and program. */
+function panelFixture() {
+  const streams = Object.entries(PANEL_STREAMS).map(([name, messages]) => {
+    const state = model.createState();
+    for (const message of messages) model.applyMessage(state, message, FIXED_NOW);
+    const ids = [
+      ...model.getVisibleTrees(state, "all").flatMap((tree) => tree.nodes.map((node) => node.id)),
+      ...state.processes.map(({ id }) => model.processNodeId(id)),
+      "call:gone",
+      "session:gone",
+      "process:gone",
+    ];
+    const steps = [...state.calls.values()].map((call) => {
+      const rows = panel.stepRows(call);
+      const searches = [["", "all"], ["", "tool"], ["", "thinking"], ["", "error"], [" FILES ", "all"], ["exit", "tool"], ["exit", "thinking"]];
+      return {
+        id: call.id,
+        rows,
+        found: searches.map(([query, kind]) => ({ query, kind, keys: rows.filter((row) => panel.stepMatches(row, query, kind)).map(({ key }) => key) })),
+      };
+    });
+    return { name, messages, contents: ids.map((id) => ({ id, content: panel.panelContent(state, id, FIXED_NOW) })), steps };
+  });
+  const notes = [[0, 0, false], [0, 0, true], [0, 4, true], [2, 4, false], [4, 4, true]]
+    .map(([shown, all, isOver]) => ({ shown, all, isOver, count: panel.stepsCount(shown, all), note: panel.stepsNote(shown, all, isOver) }));
+  return { now: FIXED_NOW, kinds: panel.STEP_KINDS, searchFrom: panel.SEARCH_FROM, streams, notes };
+}
+
+/** What the Settings page of the new look says, for every state of an update. */
+function settingsFixture() {
+  const updates = [
+    null,
+    { currentVersion: "0.11.0" },
+    { currentVersion: "0.11.0", checkedAt: FIXED_NOW, available: false },
+    { currentVersion: "0.11.0", checkedAt: FIXED_NOW, available: false, message: "This is a copy from Git." },
+    { currentVersion: "0.11.0", checkedAt: FIXED_NOW, available: false, warning: "GitHub did not answer.", message: "Not shown" },
+    { currentVersion: "0.11.0", checkedAt: FIXED_NOW, available: true, latestVersion: "0.12.0", latestTag: "v0.12.0" },
+    { currentVersion: "0.11.0", checkedAt: FIXED_NOW, available: true, latestTag: "v0.12.0-beta", warning: "You changed files of the hub." },
+    { checkedAt: FIXED_NOW, available: true },
+  ];
+  const facts = updates.flatMap((update) => ["", "check", "update", "restart"].map((busy) => ({ update, version: "0.10.9", agentApps: "", busy })));
+  facts.push({ update: null, version: "", agentApps: "All 4 agent apps are up to date.", busy: "" });
+  return {
+    sections: settingsPage.settingSections(true),
+    withoutPin: settingsPage.settingSections(false),
+    updatesTitle: settingsPage.UPDATES_TITLE,
+    updates: facts.map((one) => ({ facts: one, rows: settingsPage.updateRows(one) })),
+  };
+}
+
 export const FIXTURES = {
   "layout.json": layoutFixture,
   "model.json": modelFixture,
   "cards.json": cardsFixture,
   "frame.json": frameFixture,
   "presets.json": presetsFixture,
+  "panel.json": panelFixture,
+  "settings.json": settingsFixture,
 };
 export const toText = (value) => JSON.stringify(value) + "\n";
 

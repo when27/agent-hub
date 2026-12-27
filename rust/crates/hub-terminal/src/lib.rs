@@ -52,6 +52,25 @@ pub struct TerminalColors {
     pub error: Color32,
 }
 
+/// What a tab says, for a window that draws the tabs in its own style.
+pub struct TabFacts<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    pub is_active: bool,
+    pub has_new_output: bool,
+}
+
+/// What the user did with the tabs.
+pub enum TabAction {
+    /// Shows the tab at this place.
+    Select(usize),
+    /// Closes the tab with this id.
+    Close(u64),
+}
+
+/// Draws the tabs and returns what the user did with them.
+pub type DrawTabs<'a> = &'a dyn Fn(&mut Ui, &[TabFacts<'_>]) -> Option<TabAction>;
+
 /// What programs ask the terminal about itself, the urxvt mouse mode vt100 does not know, and the
 /// title the program sets.
 #[derive(Default)]
@@ -634,9 +653,14 @@ impl TerminalPanel {
 
     /// Draws the terminal in the space `ui` has left.
     pub fn show(&mut self, ui: &mut Ui, colors: &TerminalColors) {
+        self.show_with(ui, colors, &|ui, tabs| draw_tabs(ui, colors, tabs));
+    }
+
+    /// [`show`](Self::show) with other tabs.
+    pub fn show_with(&mut self, ui: &mut Ui, colors: &TerminalColors, draw: DrawTabs<'_>) {
         let mut take_focus = self.show_toolbar(ui, colors);
         take_focus |= self.show_paste_question(ui, colors);
-        take_focus |= self.show_tabs(ui, colors);
+        take_focus |= self.show_tabs(ui, draw);
         if take_focus {
             ignore_typing(ui);
         }
@@ -781,8 +805,8 @@ impl TerminalPanel {
                 if ui.add_enabled(has_tabs, Button::new("Clear")).clicked() {
                     clear = true;
                 }
-                ui.colored_label(colors.muted, "Scrollback");
-                egui::ComboBox::from_id_salt("terminal-scrollback")
+                let label = ui.colored_label(colors.muted, "Scrollback");
+                let list = egui::ComboBox::from_id_salt("terminal-scrollback")
                     .width(96.0)
                     .selected_text(scrollback_label(*scrollback_lines))
                     .show_ui(ui, |ui| {
@@ -799,6 +823,7 @@ impl TerminalPanel {
                             }
                         }
                     });
+                list.response.labelled_by(label.id);
                 ui.colored_label(colors.muted, state);
             });
         }
@@ -877,70 +902,69 @@ impl TerminalPanel {
         false
     }
 
-    fn show_tabs(&mut self, ui: &mut Ui, colors: &TerminalColors) -> bool {
-        let mut selected = None;
-        let mut request_close = None;
-        let active = self.active;
-        {
-            let tabs = &self.tabs;
-            ui.horizontal_wrapped(|ui| {
-                for (index, tab) in tabs.iter().enumerate() {
-                    let name = tab.display_name();
-                    let is_active = index == active;
-                    let show_dot = tab.has_new_output && !is_active;
-                    let id = tab.id;
-                    // A tab is drawn as one piece, so egui does not move it to the next row by itself.
-                    let font = TextStyle::Button.resolve(ui.style());
-                    let text = ui
-                        .painter()
-                        .layout_no_wrap(name.to_owned(), font, Color32::WHITE);
-                    let label_width = (text.size().x + 2.0 * ui.spacing().button_padding.x)
-                        .min(MAX_TAB_LABEL_WIDTH);
-                    if ui.available_size_before_wrap().x < label_width + TAB_CONTROLS_WIDTH {
-                        ui.end_row();
+    fn show_tabs(&mut self, ui: &mut Ui, draw: DrawTabs<'_>) -> bool {
+        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| TabFacts {
+            id: tab.id,
+            name: tab.display_name(),
+            is_active: index == self.active,
+            has_new_output: tab.has_new_output,
+        });
+        match draw(ui, &tabs.collect::<Vec<_>>()) {
+            Some(TabAction::Select(index)) => {
+                self.select_tab(index) && ui.input(|input| input.pointer.any_click())
+            }
+            Some(TabAction::Close(id)) => self.request_close(id),
+            None => false,
+        }
+    }
+}
+
+/// The tabs in the style of egui's own buttons.
+fn draw_tabs(ui: &mut Ui, colors: &TerminalColors, tabs: &[TabFacts<'_>]) -> Option<TabAction> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        for (index, tab) in tabs.iter().enumerate() {
+            let show_dot = tab.has_new_output && !tab.is_active;
+            // A tab is drawn as one piece, so egui does not move it to the next row by itself.
+            let font = TextStyle::Button.resolve(ui.style());
+            let text = ui
+                .painter()
+                .layout_no_wrap(tab.name.to_owned(), font, Color32::WHITE);
+            let label_width =
+                (text.size().x + 2.0 * ui.spacing().button_padding.x).min(MAX_TAB_LABEL_WIDTH);
+            if ui.available_size_before_wrap().x < label_width + TAB_CONTROLS_WIDTH {
+                ui.end_row();
+            }
+            ui.push_id(tab.id, |ui| {
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                    if show_dot {
+                        ui.painter().circle_filled(dot.center(), 2.5, colors.accent);
                     }
-                    ui.push_id(id, |ui| {
-                        ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                            if show_dot {
-                                ui.painter().circle_filled(dot.center(), 2.5, colors.accent);
-                            }
-                            let height = ui.spacing().interact_size.y;
-                            let label = ui
-                                .add_sized(
-                                    vec2(label_width, height),
-                                    Button::selectable(is_active, name).truncate(),
-                                )
-                                .on_hover_text(name);
-                            if label.clicked() {
-                                selected = Some(index);
-                            }
-                            if label.middle_clicked() {
-                                request_close = Some(id);
-                            }
-                            let close = ui
-                                .add(Button::new("x").small())
-                                .on_hover_text("Close terminal");
-                            if close.clicked() || close.middle_clicked() {
-                                request_close = Some(id);
-                            }
-                        });
-                    });
-                }
+                    let height = ui.spacing().interact_size.y;
+                    let label = ui
+                        .add_sized(
+                            vec2(label_width, height),
+                            Button::selectable(tab.is_active, tab.name).truncate(),
+                        )
+                        .on_hover_text(tab.name);
+                    if label.clicked() {
+                        action = Some(TabAction::Select(index));
+                    }
+                    if label.middle_clicked() {
+                        action = Some(TabAction::Close(tab.id));
+                    }
+                    let close = ui
+                        .add(Button::new("x").small())
+                        .on_hover_text("Close terminal");
+                    if close.clicked() || close.middle_clicked() {
+                        action = Some(TabAction::Close(tab.id));
+                    }
+                });
             });
         }
-        let mut take_focus = false;
-        if let Some(index) = selected
-            && self.select_tab(index)
-            && ui.input(|input| input.pointer.any_click())
-        {
-            take_focus = true;
-        }
-        if let Some(id) = request_close {
-            take_focus |= self.request_close(id);
-        }
-        take_focus
-    }
+    });
+    action
 }
 
 impl Terminal {

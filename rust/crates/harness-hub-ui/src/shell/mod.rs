@@ -1,15 +1,15 @@
 //! The window around the canvas: start-up, toolbar, chat list, inspector and closing.
 
 pub(crate) mod app;
-mod changelog;
+pub(crate) mod changelog;
 mod inspector;
 pub(crate) mod logic;
 pub(crate) mod presets;
-mod settings;
+pub(crate) mod settings;
 mod shortcuts;
 pub(crate) mod sidebar;
 pub(crate) mod style;
-mod terminal;
+pub(crate) mod terminal;
 pub(crate) mod toolbar;
 
 #[cfg(test)]

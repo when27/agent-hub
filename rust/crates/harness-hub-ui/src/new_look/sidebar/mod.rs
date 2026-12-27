@@ -4,9 +4,12 @@
 
 use super::badge::{self, CREW_BADGE, CREW_HEIGHT, Corners};
 use super::controls::{Button, HEIGHT, focus_ring};
+use super::page::paint_chosen_mark;
 use super::theme::{BRAND, HEADING, Icon, Look, MENU, MONO, SMALL, STRONG, layout};
 use super::{Team, icon, paint_text};
-use crate::shell::sidebar::{Mode, View};
+use crate::canvas::menu_popup::menu_key;
+use crate::shell::app::ProgramMenuRequest;
+use crate::shell::sidebar::{Mode, View, program_row_id};
 use crate::state::{NodeStatus, OtherProgram, other_programs_message};
 use eframe::egui::{
     self, Align, CornerRadius, CursorIcon, Galley, Layout, Painter, Rect, Role, Sense, Stroke,
@@ -64,14 +67,16 @@ pub struct Sidebar<'a> {
 }
 
 /// What was chosen or pressed in the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Fold(Mode),
     Open(View),
     Manager,
     Update,
-    /// Shows the card with this id and its details.
+    /// Shows the details of the card or program with this id.
     Select(String),
+    /// Opens the right-click menu of a program.
+    Menu(ProgramMenuRequest),
 }
 
 struct BoxLayout {
@@ -90,7 +95,7 @@ impl Sidebar<'_> {
 
         let chats_heading_top = pages_bottom(area) + PAGES_GAP;
         let chats_top = chats_heading_top + HEADING.line + HEADING_GAP;
-        let (lower_top, updated) = self.show_bottom(ui, look, area, chats_top + LIST_MIN_HEIGHT);
+        let (lower_top, asked) = self.show_bottom(ui, look, area, chats_top + LIST_MIN_HEIGHT);
         if chats_top <= lower_top {
             let count = Some(self.teams.len());
             paint_heading(ui, look, area, "Chats", count, chats_heading_top);
@@ -101,10 +106,7 @@ impl Sidebar<'_> {
             pos2(area.right(), list_bottom),
         );
         let selected = show_chats(ui, look, self.teams, area, list, self.selected);
-        folded
-            .or(opened)
-            .or(updated)
-            .or(selected.map(Action::Select))
+        folded.or(opened).or(asked).or(selected.map(Action::Select))
     }
 
     /// The same in a narrow strip: icons with tooltips.
@@ -210,14 +212,14 @@ impl Sidebar<'_> {
             1,
         );
         let mut top = (area.bottom() - FOOTER_BOTTOM_GAP - version.size().y).round();
-        let mut updated = None;
+        let mut action = None;
         if let Some(new_version) = self.update {
             let name = update_text(new_version);
             let button = Button::plain(&name).with_icon(icon::UPDATE);
             let at = pos2(area.left() + 12.0, top - UPDATE_GAP - button.size(ui).y);
             // An update stays in reach in a low window, too.
             if button.show_at(ui, look, at).clicked() {
-                updated = Some(Action::Update);
+                action = Some(Action::Update);
             }
             paint_text(ui.painter(), pos2(area.left() + 12.0, top), version);
             top = at.y;
@@ -237,14 +239,14 @@ impl Sidebar<'_> {
         let block_height = HEADING.line + HEADING_GAP + rows_height;
         let heading_top = (top - HEADING_GAP - block_height).round();
         if heading_top < highest {
-            return (top, updated);
+            return (top, action);
         }
         let count = Some(self.programs.len()).filter(|&count| count > 0);
         paint_heading(ui, look, area, "Other AI programs", count, heading_top);
         let rows_top = heading_top + HEADING.line + HEADING_GAP;
         if self.programs.is_empty() {
             paint_text(ui.painter(), pos2(area.left() + 12.0, rows_top), note);
-            return (heading_top, updated);
+            return (heading_top, action);
         }
         let list = Rect::from_min_size(
             pos2(area.left(), rows_top),
@@ -260,10 +262,12 @@ impl Sidebar<'_> {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for program in self.programs {
                     let (_, row) = ui.allocate_space(vec2(list.width(), PROGRAM_ROW_HEIGHT));
-                    paint_program_row(ui, look, area, program, row.top());
+                    let is_selected = self.selected == Some(program.id.as_str());
+                    let asked = show_program_row(ui, look, area, program, row.top(), is_selected);
+                    action = asked.or(action.take());
                 }
             });
-        (heading_top, updated)
+        (heading_top, action)
     }
 }
 
@@ -343,20 +347,7 @@ fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool)
             painter.rect_filled(row, CornerRadius::same(6), look.raised);
         }
         if is_current {
-            let bar = Rect::from_min_max(
-                pos2(area.left(), row.top() + 5.0),
-                pos2(area.left() + 4.0, row.bottom() - 5.0),
-            );
-            painter.rect_filled(
-                bar,
-                CornerRadius {
-                    nw: 0,
-                    ne: 3,
-                    sw: 0,
-                    se: 3,
-                },
-                look.accent_line,
-            );
+            paint_chosen_mark(painter, look, area.left(), 4.0, row);
         }
         let (symbol, text_color, icon_color) = if is_current {
             (open_symbol, look.fg, look.accent_line)
@@ -395,16 +386,34 @@ fn paint_heading(ui: &Ui, look: &Look, area: Rect, title: &str, count: Option<us
     }
 }
 
-fn paint_program_row(ui: &Ui, look: &Look, area: Rect, program: &OtherProgram, row_top: f32) {
+fn show_program_row(
+    ui: &Ui,
+    look: &Look,
+    area: Rect,
+    program: &OtherProgram,
+    row_top: f32,
+    is_selected: bool,
+) -> Option<Action> {
     let row = Rect::from_min_size(
         pos2(area.left() + 10.0, row_top),
         vec2((area.width() - 20.0).max(0.0), PROGRAM_ROW_HEIGHT),
     );
-    let id = ui.scope_id().with(("sidebar-program", program.id.as_str()));
-    let _ = ui
-        .interact(row, id, Sense::hover())
+    let response = ui
+        .interact(row, program_row_id(&program.id), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(program.hint.clone());
+    let pid = program.pid.map_or(String::new(), |pid| pid.to_string());
+    let spoken = badge::joined(&[&program.name, &pid]);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, &spoken));
     let painter = ui.painter();
+    let ground = row.expand2(vec2(0.0, -1.0));
+    if response.hovered() {
+        painter.rect_filled(ground, CornerRadius::same(6), look.raised);
+    }
+    if is_selected || response.has_focus() {
+        let ring = Stroke::new(2.0, look.accent_line);
+        painter.rect_stroke(ground, CornerRadius::same(6), ring, StrokeKind::Inside);
+    }
     let center_y = (row_top + PROGRAM_ROW_HEIGHT / 2.0).round();
     let center = pos2(area.left() + 12.0 + ICON_SIZE / 2.0, center_y);
     icon::WINDOW.paint(painter, center, ICON_SIZE, look.fg2);
@@ -435,6 +444,24 @@ fn paint_program_row(ui: &Ui, look: &Look, area: Rect, program: &OtherProgram, r
     );
     let name_y = (center_y - name.size().y / 2.0).round();
     paint_text(painter, pos2(name_left, name_y), name);
+
+    let menu = |pos, from_keyboard| {
+        Action::Menu(ProgramMenuRequest {
+            id: program.id.clone(),
+            pos,
+            from_keyboard,
+        })
+    };
+    if response.clicked() {
+        Some(Action::Select(program.id.clone()))
+    } else if response.secondary_clicked() {
+        let pos = response.interact_pointer_pos();
+        Some(menu(pos.unwrap_or(row.center()), false))
+    } else if response.has_focus() && ui.input(menu_key) {
+        Some(menu(pos2(name_left, row.bottom()), true))
+    } else {
+        None
+    }
 }
 
 fn show_chats(

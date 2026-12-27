@@ -1,7 +1,7 @@
 //! The whole card, from 70% up.
 
 use super::super::badge::{
-    self, CREW_BADGE, Corners, crew_badge, joined, role_badge, state_tag, step_marks,
+    self, CREW_BADGE, Corners, crew_badge, joined, role_badge, state_tag, state_word, step_marks,
 };
 use super::super::icon;
 use super::super::theme::{MONO, SMALL, STRONG, TEXT, TextKind};
@@ -104,7 +104,14 @@ pub fn paint_shell(sheet: &Sheet<'_>, size: Vec2, node: &Node, flags: NodePaintF
 fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool) {
     let (look, scale) = (sheet.look, sheet.scale);
     let right = sheet.pos(width - STATE_RIGHT, ROLE_Y);
-    let state_left = state_tag(sheet.painter, right, look, node, STRONG.zoomed(scale));
+    let state_left = state_tag(
+        sheet.painter,
+        right,
+        look,
+        node.status,
+        &state_word(node),
+        STRONG.zoomed(scale),
+    );
     let pin_room = if is_pinned { ICON_GAP + PIN_SIZE } else { 0.0 };
     let room = (state_left - sheet.at.x) / scale - HEAD_TEXT_X - ICON_GAP - pin_room;
     let role = node.role.label();

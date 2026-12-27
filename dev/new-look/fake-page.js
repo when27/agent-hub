@@ -1,0 +1,177 @@
+// A made-up page for the tests of page/new-look, with only what those files touch. Where it matters it is as strict as a
+// browser: an element that is moved or removed loses the keyboard.
+import { afterEach, beforeEach } from "node:test";
+
+function makeStyle() {
+  const values = new Map();
+  return {
+    setProperty(name, value) { values.set(name, String(value)); },
+    getPropertyValue(name) { return values.get(name) ?? ""; },
+    removeProperty(name) { values.delete(name); },
+  };
+}
+
+export class FakeElement {
+  constructor(tag) {
+    this.tag = tag;
+    this.id = "";
+    this.parent = null;
+    this.children = [];
+    this.dataset = {};
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.classes = new Set();
+    this.chosen = "";
+    this.style = makeStyle();
+    this.title = "";
+    this.type = "";
+    this.checked = false;
+    this.disabled = false;
+    this.tabIndex = -1;
+    this.scrollTop = this.scrollHeight = this.clientHeight = 0;
+    this.offsetWidth = this.offsetHeight = 0;
+    const { classes } = this;
+    this.classList = {
+      add(...names) { for (const name of names) classes.add(name); },
+      remove(...names) { for (const name of names) classes.delete(name); },
+      toggle(name, force) {
+        const on = force === undefined ? !classes.has(name) : Boolean(force);
+        if (on) classes.add(name);
+        else classes.delete(name);
+        return on;
+      },
+      contains(name) { return classes.has(name); },
+    };
+  }
+
+  get tagName() { return this.tag.toUpperCase(); }
+  get parentNode() { return this.parent; }
+  get className() { return [...this.classes].join(" "); }
+  set className(value) {
+    this.classes.clear();
+    this.classList.add(...String(value ?? "").split(/\s+/).filter(Boolean));
+  }
+  get textContent() {
+    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
+  }
+  set textContent(value) {
+    const text = String(value ?? "");
+    this.replaceChildren(...(text === "" ? [] : [text]));
+  }
+  get value() { return this.chosen; }
+  set value(next) { this.chosen = String(next ?? ""); }
+  get selectedOptions() { return this.querySelectorAll("option").filter((option) => option.value === this.chosen); }
+
+  insertAt(index, node) {
+    if (typeof node === "object") node.parent = this;
+    this.children.splice(index, 0, node);
+  }
+  appendChild(node) {
+    if (typeof node === "object") node.remove();
+    this.insertAt(this.children.length, node);
+    return node;
+  }
+  append(...nodes) { for (const node of nodes) this.appendChild(node); }
+  prepend(node) { this.insertBefore(node, this.children[0]); }
+  insertBefore(node, reference) {
+    if (node === reference) return node;
+    if (typeof node === "object") node.remove();
+    const index = this.children.indexOf(reference);
+    this.insertAt(index < 0 ? this.children.length : index, node);
+    return node;
+  }
+  replaceChildren(...nodes) {
+    for (const child of [...this.children]) if (typeof child === "object") child.remove();
+    this.children = [];
+    this.append(...nodes);
+  }
+  replaceWith(next) {
+    this.parent.insertBefore(next, this);
+    this.remove();
+  }
+  remove() {
+    if (!this.parent) return;
+    if (this.contains(document.activeElement)) document.activeElement = null;
+    this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = null;
+  }
+
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  hasAttribute(name) { return this.attributes.has(name); }
+  removeAttribute(name) { this.attributes.delete(name); }
+  addEventListener(type, listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((other) => other !== listener));
+  }
+  setPointerCapture() {}
+  getBoundingClientRect() { return { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 }; }
+  focus() { document.activeElement = this; }
+
+  contains(node) {
+    for (let current = node; current; current = current.parent) if (current === this) return true;
+    return false;
+  }
+  /** Only `tag` and `.class`. */
+  matches(selector) {
+    return selector.startsWith(".") ? this.classes.has(selector.slice(1)) : this.tag === selector;
+  }
+  querySelectorAll(selector) { return walk(this).filter((element) => element.matches(selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+/** Every element inside `root`, in the order of the page. */
+export function walk(root) {
+  const inside = root.children.filter((child) => typeof child === "object");
+  return inside.flatMap((child) => [child, ...walk(child)]);
+}
+
+/** Sends an event to `target` and from there up, as a browser does. */
+export function dispatch(target, type, props = {}) {
+  const event = {
+    type,
+    target,
+    currentTarget: null,
+    detail: 1,
+    button: 0,
+    pointerId: 1,
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.stopped = true; },
+    ...props,
+  };
+  for (let node = target; node && !event.stopped; node = node.parent) {
+    event.currentTarget = node;
+    for (const listener of node.listeners.get(type) ?? []) listener.call(node, event);
+  }
+  return event;
+}
+
+/** Gives each test of a file an empty page. Returns what `getElementById` finds, by id. */
+export function useFakePage() {
+  const elements = new Map();
+  const real = {};
+  beforeEach(() => {
+    elements.clear();
+    for (const name of ["document", "window"]) real[name] = globalThis[name];
+    globalThis.document = {
+      activeElement: null,
+      body: new FakeElement("body"),
+      addEventListener() {},
+      createElement: (tag) => new FakeElement(tag),
+      createTextNode: (text) => text,
+      getElementById: (id) => elements.get(id) ?? null,
+    };
+    globalThis.window = { innerWidth: 1000, innerHeight: 800, addEventListener() {} };
+  });
+  afterEach(() => {
+    for (const name of ["document", "window"]) {
+      if (real[name] === undefined) delete globalThis[name];
+      else globalThis[name] = real[name];
+    }
+  });
+  return elements;
+}

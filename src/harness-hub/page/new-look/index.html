@@ -8,7 +8,10 @@
   <link rel="stylesheet" href="/page/new-look/icons.css" />
   <link rel="stylesheet" href="/page/new-look/canvas.css" />
   <link rel="stylesheet" href="/page/new-look/panel.css" />
+  <link rel="stylesheet" href="/page/new-look/pages.css" />
   <link rel="stylesheet" href="/page/new-look/presets.css" />
+  <link rel="stylesheet" href="/page/new-look/settings.css" />
+  <link rel="stylesheet" href="/page/new-look/changelog.css" />
   <link rel="stylesheet" href="/page/new-look/frame.css" />
 </head>
 <body>
@@ -122,9 +125,16 @@
             </div>
 
             <div id="canvas-empty" class="canvas-empty">
+              <svg class="empty-team" viewBox="0 0 120 108" aria-hidden="true">
+                <path class="empty-line" d="M60 48v12M30 76V60h60v16" />
+                <path d="M44 2h32a7 7 0 0 1 7 7v23L69 46H44a7 7 0 0 1-7-7V9a7 7 0 0 1 7-7z" />
+                <path d="M19 76h22a4 4 0 0 1 4 4v17l-9 9H19a4 4 0 0 1-4-4V80a4 4 0 0 1 4-4z" />
+                <path d="M79 76h22a4 4 0 0 1 4 4v17l-9 9H79a4 4 0 0 1-4-4V80a4 4 0 0 1 4-4z" />
+              </svg>
               <h2 class="empty-title">Waiting for a chat</h2>
               <p class="empty-body">Send a prompt in Claude Code, Codex, Antigravity or DeepSeek Harness, and its team shows up here.</p>
               <div id="empty-presets" class="empty-presets" role="group" aria-label="Preset">
+                <button type="button" class="button is-plain" data-empty-preset="">None</button>
                 <button type="button" class="button is-plain" data-empty-preset="low">Low (up to 2 workers)</button>
                 <button type="button" class="button is-plain" data-empty-preset="medium">Medium (up to 6 workers)</button>
                 <button type="button" class="button is-plain" data-empty-preset="high">High (blind review)</button>
@@ -136,26 +146,7 @@
             </div>
           </div>
 
-          <aside id="inspector" class="inspector hidden" aria-label="Details">
-            <div id="inspector-resize-handle" class="inspector-resize-handle" role="separator" aria-orientation="vertical" aria-label="Width of the details"></div>
-            <div class="inspector-head">
-              <div class="inspector-head-text">
-                <div id="inspector-role" class="inspector-role"></div>
-                <div id="inspector-title" class="inspector-title"></div>
-              </div>
-              <button id="inspector-close-btn" class="button is-icon" type="button" title="Close the details (Esc)" aria-label="Close the details"><i class="icon icon-close" aria-hidden="true"></i></button>
-            </div>
-            <div id="inspector-toolbar" class="inspector-toolbar" role="toolbar" aria-label="Go to other cards">
-              <button type="button" class="insp-tool-btn" data-inspector-action="parent" title="Open the card above" disabled>Above</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="prev" title="Previous card ([)" disabled>Previous</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="next" title="Next card (])" disabled>Next</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="locate" title="Show this card in the middle" disabled>Show card</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="reset-pos" title="Put this card back where it belongs" disabled>Put back</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="copy-md" title="Copy these details as Markdown" disabled>Copy all</button>
-            </div>
-            <div id="inspector-scroll" class="inspector-scroll"></div>
-            <button id="inspector-jump-btn" class="jump-btn hidden" type="button">Jump to the latest</button>
-          </aside>
+          <aside id="inspector" class="panel hidden" aria-label="Details"></aside>
         </div>
 
         <footer class="status-bar" aria-label="Status">
@@ -167,12 +158,9 @@
         </footer>
       </main>
 
-      <main id="presets-page" class="presets-page hidden" aria-labelledby="page-title"></main>
-
-      <main id="later-page" class="later-page hidden">
-        <h2 id="later-title"></h2>
-        <p>This page comes with a later step. Today's window still has it.</p>
-      </main>
+      <main id="presets-page" class="page hidden" aria-labelledby="page-title"></main>
+      <main id="changelog-page" class="page hidden" aria-labelledby="page-title"></main>
+      <main id="settings-page" class="page hidden" aria-labelledby="page-title"></main>
     </div>
 
     <dialog id="shortcuts" class="shortcuts" aria-labelledby="shortcuts-title">

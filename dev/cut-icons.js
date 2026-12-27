@@ -26,7 +26,7 @@ const ICONS = {
     close: "x", copy: "", check: "", search: "magnifying-glass", "caret-down": "", "caret-left": "", "caret-right": "",
     parent: "arrow-up", locate: "crosshair", update: "arrow-circle-up", sidebar: "sidebar-simple", clear: "eraser", arrange: "squares-four",
     fit: "corners-out", plus: "", minus: "", keyboard: "", eye: "", refresh: "arrow-clockwise", reset: "arrow-counter-clockwise",
-    pin: "push-pin", highlight: "highlighter", folder: "",
+    pin: "push-pin", highlight: "highlighter", folder: "", latest: "arrow-down",
   },
 };
 

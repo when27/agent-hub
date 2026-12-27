@@ -93,6 +93,7 @@
 [data-kind="strong"] { font: var(--type-strong); }
 [data-kind="medium"] { font: var(--type-medium); }
 [data-kind="text"] { font: var(--type-text); }
+[data-kind="reading"] { font: var(--type-reading); }
 [data-kind="small"] { font: var(--type-small); }
 [data-kind="mono"] { font: var(--type-mono); }
 

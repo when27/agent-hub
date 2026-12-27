@@ -6,7 +6,7 @@ mod state;
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use eframe::egui;
 use process::{LineEvent, ProcessEvent, ProcessHandle, Ready};
@@ -232,7 +232,7 @@ fn create_app(
     let _ = wake_ctx.set(ctx.clone());
     ctx.set_theme(egui::ThemePreference::System);
     ctx.request_repaint();
-    crate::shell::style::init(&ctx);
+    crate::new_look::init(&ctx);
     Box::new(ManagerApp {
         resources,
         applied_theme: None,
@@ -249,7 +249,7 @@ impl ManagerApp {
         let theme = ctx.theme();
         if self.applied_theme != Some(theme) {
             self.applied_theme = Some(theme);
-            crate::shell::style::apply_visuals(ctx, crate::shell::style::palette_for(theme), theme);
+            crate::new_look::theme::apply_visuals(ctx, theme);
         }
     }
 
@@ -320,8 +320,8 @@ impl eframe::App for ManagerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.apply_theme(ui.ctx());
         let now_ms = ui.input(|input| input.time) * 1000.0;
-        let palette = crate::shell::style::palette_for(ui.ctx().theme());
-        view::show(ui, &mut self.resources.state, palette, now_ms);
+        let look = crate::new_look::theme::Look::of(ui.ctx().theme());
+        view::show(ui, &mut self.resources.state, look, now_ms);
         self.send_requests();
         if let Some(delay) = self.resources.state.repaint_after(now_ms) {
             ui.ctx().request_repaint_after(delay);

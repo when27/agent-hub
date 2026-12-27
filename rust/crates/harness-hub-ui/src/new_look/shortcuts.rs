@@ -10,7 +10,7 @@ use eframe::egui::{
 
 const TITLE: &str = "Keyboard shortcuts";
 const WIDTH: f32 = 420.0;
-const PADDING: f32 = 18.0;
+pub const PADDING: f32 = 18.0;
 const ROW_HEIGHT: f32 = 30.0;
 const KEY_HEIGHT: f32 = 22.0;
 const KEY_SIDE: f32 = 7.0;
@@ -85,10 +85,9 @@ impl Dialog {
     }
 }
 
-/// Returns true when it was closed.
-fn show(ctx: &Context, look: &Look, is_new: bool) -> bool {
-    let window = ctx.content_rect().size();
-    let modal = Modal::new(Id::unique("new_look_shortcuts")).frame(
+/// An empty dialog over the window.
+pub fn dialog(look: &Look, name: &str) -> Modal {
+    Modal::new(Id::unique(name)).frame(
         Frame::new()
             .fill(look.card)
             .stroke(Stroke::new(1.0, look.line))
@@ -100,8 +99,13 @@ fn show(ctx: &Context, look: &Look, is_new: bool) -> bool {
                 spread: 0,
                 color: look.shadow,
             }),
-    );
-    let response = modal.show(ctx, |ui| {
+    )
+}
+
+/// Returns true when it was closed.
+fn show(ctx: &Context, look: &Look, is_new: bool) -> bool {
+    let window = ctx.content_rect().size();
+    let response = dialog(look, "new_look_shortcuts").show(ctx, |ui| {
         let room = window - Vec2::splat(2.0 * PADDING + 24.0);
         let width = WIDTH.min(room.x).max(0.0);
         ui.set_width(width);

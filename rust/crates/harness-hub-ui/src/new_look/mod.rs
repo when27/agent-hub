@@ -8,16 +8,21 @@ pub(crate) mod badge;
 mod bars;
 pub(crate) mod canvas;
 pub(crate) mod card;
-mod controls;
+pub(crate) mod changelog;
+pub(crate) mod controls;
 mod demo;
-mod icon;
+pub(crate) mod icon;
+pub(crate) mod page;
 mod panel;
 #[cfg(test)]
 mod pictures;
 pub(crate) mod presets;
+mod question;
 mod samples;
-mod shortcuts;
+pub(crate) mod settings;
+pub(crate) mod shortcuts;
 mod sidebar;
+mod terminal;
 #[cfg(test)]
 mod tests;
 pub(crate) mod theme;
@@ -31,7 +36,7 @@ use crate::shell::presets::{PresetTemplate, parse_templates};
 use crate::shell::sidebar::{Mode, View as Page};
 use crate::shell::toolbar::ZOOM_STEP;
 use crate::state::cards::{CLOSED_CARDS_TEXT, CanvasChoice};
-use crate::state::{Chat, Node, Tree};
+use crate::state::{Chat, Node, NodeStatus, Tree};
 use bars::{Action, FilterBar, StatusBar, TopBar};
 use controls::Row;
 use eframe::egui::{self, Color32, Pos2, Ui};
@@ -115,7 +120,10 @@ pub struct Window {
     /// Whether the keyboard was in a text field in the last frame. Escape has already left it when it arrives here.
     was_typing: bool,
     shortcuts: shortcuts::Dialog,
+    details: panel::Panel,
     presets: presets::Page,
+    settings: settings::Page,
+    changelog: changelog::Page,
     /// Stands in for the hub, in the trial.
     trial: Option<demo::Hub>,
     /// The sample sheet, while it covers the trial's window.
@@ -136,7 +144,10 @@ impl Window {
             focus_search: false,
             was_typing: false,
             shortcuts: shortcuts::Dialog::default(),
+            details: panel::Panel::default(),
             presets: presets::Page::default(),
+            settings: settings::Page::default(),
+            changelog: changelog::Page::default(),
             trial: None,
             samples: None,
         }
@@ -180,8 +191,9 @@ impl Window {
 
     fn show(&mut self, ui: &mut Ui, now_ms: f64) {
         let look = Look::of(ui.ctx().theme());
+        let palette = look.palette();
         if let Some(reason) = self.app.open_failed.clone() {
-            self.app.draw_open_failed(ui, &look.palette(), &reason);
+            self.app.draw_open_failed(ui, &palette, &reason);
             return;
         }
         self.shortcuts.show(ui.ctx(), look);
@@ -195,6 +207,9 @@ impl Window {
         }
         self.fold_sidebar(ui.max_rect().width());
         self.show_window(ui, look, now_ms);
+        let menu = canvas::menu_style(look, &palette);
+        self.app.show_program_menu(ui, &menu, now_ms);
+        question::show(ui.ctx(), look, &mut self.app);
         self.was_typing = ui.ctx().text_edit_focused();
     }
 
@@ -232,11 +247,13 @@ impl Window {
         app.view.start_frame(app.state.visible(), show, now_ms);
         app.follow_selection(now_ms);
         let teams = teams(&all.chats, &all.trees);
-        let is_selected = |node: &&Node| Some(node.id.as_str()) == app.view.selected();
-        let chosen = teams.iter().find_map(|team| {
-            let mut nodes = std::iter::once(team.lead).chain(team.crew.iter().copied());
-            Some((team, nodes.find(is_selected)?))
+        let chosen = app.view.selected().map(str::to_owned).and_then(|id| {
+            let content = panel::model::content(app.state.visible(), &all.trees, &id, now_ms)?;
+            Some((id, content))
         });
+        if chosen.is_none() {
+            self.details.close();
+        }
 
         let from_sidebar = self.show_sidebar(ui, look, &teams);
         let templates = match self.app.page {
@@ -245,36 +262,52 @@ impl Window {
         };
         let mut action = self.show_top_bar(ui, look, window_width, &templates, now_ms);
         let mut found = FilterResult::default();
-        if self.app.page == Page::Canvas {
-            let asked;
-            (asked, found) = self.show_canvas_bars(ui, look, window_width);
-            action = action.or(asked);
-            let covers = window_width < COVER_BELOW;
-            let is_closed = chosen.is_some_and(|(team, node)| {
-                self.show_details(ui, look, node, team, covers, now_ms)
-            });
-            if chosen.is_none() || !covers {
-                self.show_canvas(ui, look, found.clone(), now_ms);
-            } else {
-                self.app.canvas.close_menu(false);
+        let page = egui::CentralPanel::default().frame(egui::Frame::new().fill(look.frame));
+        match self.app.page {
+            Page::Canvas => {
+                let asked;
+                (asked, found) = self.show_canvas_bars(ui, look, window_width);
+                action = action.or(asked);
+                let covers = window_width < COVER_BELOW;
+                let from_details = chosen
+                    .as_ref()
+                    .and_then(|(id, content)| self.show_details(ui, look, id, content, covers));
+                if chosen.is_none() || !covers {
+                    self.show_canvas(ui, look, found.clone(), now_ms);
+                } else {
+                    self.app.canvas.close_menu(false);
+                }
+                if let Some((asked, (id, _))) = from_details.zip(chosen) {
+                    self.apply_details(asked, &id, ui.ctx(), now_ms);
+                    ui.ctx().request_repaint();
+                }
             }
-            if is_closed {
-                self.app.view.clear_selection();
-                ui.ctx().request_repaint();
+            Page::Presets => {
+                let facts = self.app.preset_facts(now_ms);
+                let asked = page
+                    .show(ui, |ui| self.presets.show(ui, look, &facts))
+                    .inner;
+                self.app.apply_presets_action(asked);
             }
-        } else if self.app.page == Page::Presets {
-            let facts = self.app.preset_facts(now_ms);
-            let asked = egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(look.frame))
-                .show(ui, |ui| self.presets.show(ui, look, &facts))
-                .inner;
-            self.app.apply_presets_action(asked);
-        } else {
-            let title = format!("{} isn't in the new look yet", self.app.page.title());
-            let body = "This page comes with a later step. Today's window still has it.";
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(look.frame))
-                .show(ui, |ui| canvas::show_note(ui, look, &title, body, &[]));
+            Page::Settings => {
+                let facts = self.app.settings_facts();
+                let asked = page
+                    .show(ui, |ui| self.settings.show(ui, look, &facts))
+                    .inner;
+                self.app.apply_settings_action(asked);
+            }
+            Page::Changelog => {
+                let facts = self.app.changelog_facts();
+                let wants_again = page
+                    .show(ui, |ui| self.changelog.show(ui, look, &facts))
+                    .inner;
+                if wants_again {
+                    self.app.request(Request::Changelog);
+                }
+            }
+            Page::Terminal => {
+                page.show(ui, |ui| terminal::show(ui, look, &mut self.app));
+            }
         }
 
         if let Some(action) = action {
@@ -282,7 +315,7 @@ impl Window {
             ui.ctx().request_repaint();
         }
         if let Some(action) = from_sidebar {
-            self.apply_sidebar(action);
+            self.apply_sidebar(action, ui.ctx());
             ui.ctx().request_repaint();
         }
     }
@@ -397,23 +430,28 @@ impl Window {
         (filtered.or(asked), found)
     }
 
-    /// The details of the selected card, beside the canvas or in its place. Returns whether they were closed.
+    /// The details of the selected card or program, beside the canvas or in its place.
     fn show_details(
-        &self,
+        &mut self,
         ui: &mut Ui,
         look: &Look,
-        node: &Node,
-        team: &Team<'_>,
+        id: &str,
+        content: &panel::model::Content,
         covers: bool,
-        now_ms: f64,
-    ) -> bool {
+    ) -> Option<panel::Action> {
         let state = self.app.state.visible();
-        let call = node.call_id.as_deref().and_then(|id| state.call(id));
-        let frame = egui::Frame::new().fill(look.frame);
-        if node.running {
+        let facts = panel::Facts {
+            id,
+            content,
+            call: id.strip_prefix("call:").and_then(|id| state.call(id)),
+            is_moved: self.app.canvas.placed_at(id).is_some(),
+        };
+        if content.status == NodeStatus::Working {
             ui.ctx().request_repaint_after(Duration::from_secs(1)); // its time counts up
         }
-        let show = |ui: &mut Ui| panel::show(ui, look, node, call, team, now_ms);
+        let frame = egui::Frame::new().fill(look.frame);
+        let details = &mut self.details;
+        let show = |ui: &mut Ui| details.show(ui, look, &facts);
         if covers {
             let covering = egui::CentralPanel::default().frame(frame);
             return covering.show(ui, show).inner;
@@ -429,14 +467,41 @@ impl Window {
             .inner
     }
 
+    /// Does what the user asked for in the details of `id`.
+    fn apply_details(&mut self, action: panel::Action, id: &str, ctx: &egui::Context, now_ms: f64) {
+        match action {
+            panel::Action::Close => self.app.view.clear_selection(),
+            panel::Action::Open(other) => self.open(other),
+            panel::Action::Locate => {
+                self.open(id.to_owned());
+                self.app.canvas.locate(id);
+            }
+            panel::Action::PutBack => self.app.put_back(id),
+            panel::Action::CopyAll => self.app.copy_summary(id, ctx, now_ms),
+            panel::Action::Copy(text) => self.app.copy(text, ctx, now_ms),
+        }
+    }
+
+    /// Shows the details of a card or program, and the card itself when it was folded away or closed.
+    fn open(&mut self, id: String) {
+        let app = &mut self.app;
+        if app.view.bring_back(&id, &self.all.trees) {
+            app.hide_closed_note();
+        }
+        app.navigate(Page::Canvas);
+        app.view.select(id);
+        app.canvas.reveal_selected();
+    }
+
     fn show_canvas(&mut self, ui: &mut Ui, look: &Look, found: FilterResult, now_ms: f64) {
         let ctx = ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
         let app = &mut self.app;
         app.canvas.set_filter_result(found);
         app.canvas.set_unfolded(Rc::clone(app.view.unfolded()));
-        app.canvas
-            .set_keys_suppressed(self.shortcuts.is_open() || egui::Popup::is_any_open(&ctx));
+        app.canvas.set_keys_suppressed(
+            self.shortcuts.is_open() || app.is_asking() || egui::Popup::is_any_open(&ctx),
+        );
         let status = |canvas: &Canvas| (canvas.zoom_percent(), canvas.is_following());
         let before = status(&app.canvas);
         let selected = app.view.selected().map(str::to_owned);
@@ -463,7 +528,9 @@ impl Window {
             };
             let place = egui::UiBuilder::new().max_rect(area);
             let mut place = ui.new_child(place);
-            if let Some(preset) = canvas::show_note(&mut place, look, title, body, presets) {
+            let chosen = app.state.visible().settings.preset;
+            let clicked = canvas::show_note(&mut place, look, title, body, presets, chosen);
+            if let Some(preset) = clicked {
                 app.save_patch(json!({ "preset": preset }));
             }
         }
@@ -499,21 +566,15 @@ impl Window {
         }
     }
 
-    fn apply_sidebar(&mut self, action: sidebar::Action) {
+    fn apply_sidebar(&mut self, action: sidebar::Action, ctx: &egui::Context) {
         let app = &mut self.app;
         match action {
             sidebar::Action::Fold(mode) => app.sidebar = mode,
             sidebar::Action::Open(page) => app.navigate(page),
             sidebar::Action::Manager => app.request(Request::Manager),
             sidebar::Action::Update => app.request(Request::Update),
-            sidebar::Action::Select(id) => {
-                if app.view.bring_back(&id, &self.all.trees) {
-                    app.hide_closed_note();
-                }
-                app.navigate(Page::Canvas);
-                app.view.select(id);
-                app.canvas.reveal_selected();
-            }
+            sidebar::Action::Select(id) => self.open(id),
+            sidebar::Action::Menu(menu) => app.open_program_menu(ctx, menu),
         }
     }
 
@@ -538,7 +599,9 @@ impl Window {
                 return;
             }
             if keys.clear_selection && self.was_typing {
-                self.query.clear();
+                if self.app.page == Page::Canvas && !self.details.end_search() {
+                    self.query.clear();
+                }
                 keys.clear_selection = false;
             }
             self.focus_search |= std::mem::take(&mut keys.search) && self.app.page == Page::Canvas;
@@ -634,6 +697,6 @@ fn teams<'a>(chats: &'a [Chat], trees: &'a [Tree]) -> Vec<Team<'a>> {
 }
 
 /// Paints text whose first line starts at `at`.
-fn paint_text(painter: &egui::Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>) {
+pub(crate) fn paint_text(painter: &egui::Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>) {
     painter.galley(at, galley, Color32::PLACEHOLDER);
 }

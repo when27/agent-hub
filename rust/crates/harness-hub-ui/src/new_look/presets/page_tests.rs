@@ -1,6 +1,6 @@
 //! The page in the window: that everything can be set, also with the keyboard only, and that it fits everywhere.
 
-use super::super::pictures::{play, take};
+use super::super::pictures::{focused, play, spoken, take_all, value_of};
 use super::super::theme::Look;
 use super::model::{PRESET_TEXTS, team_table};
 use super::{Facts, Page};
@@ -14,40 +14,6 @@ use std::rc::Rc;
 
 const OPEN: &str = "click Presets & Pipeline";
 
-/// What a screen reader gets: the name of each control with its value and place, or a text.
-fn spoken(harness: &Harness<'_>) -> Vec<(String, String, Rect)> {
-    let nodes = harness.root().children_recursive();
-    let nodes = nodes.filter(|node| node.accesskit_node().has_bounds());
-    let read = |node: egui_kittest::Node<'_>| {
-        let access = node.accesskit_node();
-        let (name, value) = (access.label(), access.value());
-        match name {
-            Some(name) => Some((name, value.unwrap_or_default(), node.rect())),
-            None => Some((value?, String::new(), node.rect())), // plain text has no name
-        }
-    };
-    nodes.filter_map(read).collect()
-}
-
-fn value_of(harness: &Harness<'_>, name: &str) -> Option<String> {
-    let mut all = spoken(harness).into_iter();
-    all.find(|(label, ..)| label == name)
-        .map(|(_, value, _)| value)
-}
-
-fn steps(harness: &mut Harness<'_>, line: &str) {
-    for step in line.split(',').map(str::trim) {
-        take(harness, step);
-        harness.run();
-    }
-}
-
-fn focused(harness: &Harness<'_>) -> Option<String> {
-    let mut nodes = harness.root().children_recursive();
-    let node = nodes.find(|node| node.accesskit_node().is_focused())?;
-    node.accesskit_node().label()
-}
-
 #[test]
 fn all_twelve_models_can_be_set_and_reset_with_the_keyboard_in_every_preset() {
     for (id, name) in PRESET_TEXTS.map(|preset| (preset.id, preset.name)) {
@@ -55,7 +21,7 @@ fn all_twelve_models_can_be_set_and_reset_with_the_keyboard_in_every_preset() {
         let team = team_table(id);
         if id.is_some() {
             let fold = super::model::table_titles(id).others;
-            steps(&mut harness, &format!("focus {fold}, key Enter"));
+            take_all(&mut harness, &format!("focus {fold}, key Enter"));
         }
         let models = team.rows.iter().chain(&team.others);
         let labels: Vec<_> = models
@@ -66,7 +32,7 @@ fn all_twelve_models_can_be_set_and_reset_with_the_keyboard_in_every_preset() {
             let list = format!("{label}: model");
             let default = value_of(&harness, &list).unwrap_or_else(|| panic!("{list} in {name}"));
             assert!(default.starts_with("Default: "), "{list} in {name}");
-            steps(
+            take_all(
                 &mut harness,
                 &format!("focus {list}, key ArrowDown, key ArrowDown, key Enter"),
             );
@@ -75,7 +41,7 @@ fn all_twelve_models_can_be_set_and_reset_with_the_keyboard_in_every_preset() {
             assert_eq!(focused(&harness).as_ref(), Some(&list), "{name}");
 
             let reset = format!("{label}: back to the default");
-            steps(&mut harness, &format!("focus {reset}, key Enter"));
+            take_all(&mut harness, &format!("focus {reset}, key Enter"));
             assert_eq!(value_of(&harness, &list), Some(default), "{list} in {name}");
             assert_eq!(value_of(&harness, &reset), None, "{list} in {name}");
             assert_eq!(focused(&harness), Some(list), "{name}");
@@ -91,14 +57,14 @@ fn an_effort_can_be_set_and_reset_all_gives_every_default_back() {
     let effort = "Implementor: effort";
     let before = value_of(&harness, effort).expect("the first model has efforts");
     assert!(before.starts_with("Default"), "{before}");
-    steps(
+    take_all(
         &mut harness,
         &format!("focus {effort}, key ArrowDown, key ArrowDown, key Enter"),
     );
     let after = value_of(&harness, effort).expect("the effort stays");
     assert!(!after.starts_with("Default"), "{after}");
 
-    steps(&mut harness, "focus Reset all, key Enter");
+    take_all(&mut harness, "focus Reset all, key Enter");
     assert_eq!(value_of(&harness, effort), None);
     assert_eq!(value_of(&harness, "Reset all"), None);
     let model = value_of(&harness, "Implementor: model").expect("the list stays");
@@ -115,12 +81,12 @@ fn a_template_is_chosen_with_the_keyboard_and_marked_afterwards() {
         all.any(|(label, ..)| label.starts_with(start))
     };
     assert!(has(&harness, small), "the list is open");
-    steps(&mut harness, "key ArrowDown, key Enter");
+    take_all(&mut harness, "key ArrowDown, key Enter");
     assert!(!has(&harness, small), "the list is closed");
     assert!(has(&harness, "Who does what in Low"));
     assert_eq!(focused(&harness).as_deref(), Some("Templates"));
 
-    steps(&mut harness, "key Enter");
+    take_all(&mut harness, "key Enter");
     let nodes = harness.root().children_recursive();
     let mut chosen = nodes
         .filter(|node| node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
@@ -142,7 +108,7 @@ fn the_keyboard_brings_what_is_out_of_view_into_view() {
         list.top() > 52.0 && list.bottom() < 320.0,
         "{list:?} is not in view"
     );
-    steps(&mut harness, "key ArrowDown");
+    take_all(&mut harness, "key ArrowDown");
     assert!(value_of(&harness, "Debloater: model").is_some());
 }
 
@@ -164,14 +130,14 @@ fn nothing_sticks_out_or_overlaps_at_any_width() {
             let line = format!("a {width}x3600, {OPEN}, click {name}. ");
             let (_, mut harness) = play(&line);
             if !sidebar.is_empty() {
-                steps(&mut harness, &format!("click {sidebar}"));
+                take_all(&mut harness, &format!("click {sidebar}"));
             }
             if id.is_some() {
                 let fold = super::model::table_titles(id).others;
-                steps(&mut harness, &format!("click {fold}"));
+                take_all(&mut harness, &format!("click {fold}"));
             }
             // Both lists and the way back at one role, and Reset all at the top.
-            steps(
+            take_all(
                 &mut harness,
                 "focus Implementor: model, key ArrowDown, key ArrowDown, key Enter",
             );
@@ -290,7 +256,7 @@ fn reset_all_asks_for_every_default_and_the_keyboard_finds_a_place_while_models_
         let size = vec2(1300.0, 1300.0);
         let (mut harness, asked) = page(size, settings.clone(), None, None, is_loading);
         harness.run();
-        steps(&mut harness, "focus Reset all, key Enter");
+        take_all(&mut harness, "focus Reset all, key Enter");
         let patch = asked.borrow_mut().patch.take().expect("something is saved");
         let patch = patch.as_object().expect("settings");
         assert_eq!(patch.len(), RoleKey::ALL.len());

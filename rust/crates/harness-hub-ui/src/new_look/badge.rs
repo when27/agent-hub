@@ -30,6 +30,19 @@ pub fn plate(
     symbol: Icon,
     symbol_color: Color32,
 ) {
+    let ground = Shape::convex_polygon(shape(rect, corners), fill, Stroke::NONE);
+    painter.add(ground);
+    let size = (rect.width() * 0.58).round();
+    symbol.paint(painter, rect.center(), size, symbol_color);
+}
+
+/// A badge that nobody has yet.
+pub fn empty_badge(painter: &Painter, rect: Rect, corners: Corners, look: &Look) {
+    let edge = Stroke::new(2.0, look.strong);
+    painter.add(Shape::closed_line(shape(rect.shrink(1.0), corners), edge));
+}
+
+fn shape(rect: Rect, corners: Corners) -> Vec<Pos2> {
     let (top_left, others) = match corners {
         Corners::All(radius) => (radius, radius),
         Corners::TopLeft(radius) => (radius, 0.0),
@@ -41,9 +54,7 @@ pub fn plate(
     points.push(rect.right_bottom() - vec2(0.0, cut));
     points.push(rect.right_bottom() - vec2(cut, 0.0));
     add_corner(&mut points, rect.left_bottom(), others, 90.0);
-    painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
-    let size = (rect.width() * 0.58).round();
-    symbol.paint(painter, rect.center(), size, symbol_color);
+    points
 }
 
 /// Adds the points of one rounded corner, clockwise from `start_degrees` (0 is right, 90 is down).
@@ -76,32 +87,37 @@ pub fn status_symbol(painter: &Painter, center: Pos2, size: f32, look: &Look, st
 
 /// The state as a word with a capital letter, such as "Working".
 pub fn state_word(node: &Node) -> String {
-    let mut letters = node.status_text.chars();
+    start_case(&node.status_text)
+}
+
+pub fn start_case(words: &str) -> String {
+    let mut letters = words.chars();
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => String::new(),
     }
 }
 
-/// Paints the symbol and word of a card's state so that they end at `right_top`. Returns where they begin.
+/// Paints the symbol of `status` and its `word` so that they end at `right_top`. Returns where they begin.
 pub fn state_tag(
     painter: &Painter,
     right_top: Pos2,
     look: &Look,
-    node: &Node,
+    status: NodeStatus,
+    word: &str,
     kind: TextKind,
 ) -> f32 {
     let symbol_size = kind.size * 15.0 / STRONG.size;
     let gap = kind.size * 5.0 / STRONG.size;
-    let color = look.status(node.status);
-    let word = layout(painter, &state_word(node), kind, color, f32::INFINITY, 1);
+    let color = look.status(status);
+    let word = layout(painter, word, kind, color, f32::INFINITY, 1);
     let word_left = (right_top.x - word.size().x).round();
     paint_text(painter, pos2(word_left, right_top.y), word);
     let symbol = pos2(
         (word_left - gap - symbol_size / 2.0).round(),
         right_top.y + kind.line / 2.0,
     );
-    status_symbol(painter, symbol, symbol_size, look, node.status);
+    status_symbol(painter, symbol, symbol_size, look, status);
     word_left - gap - symbol_size
 }
 

@@ -285,14 +285,7 @@
 .status-bar > .button + .button { margin-left: -12px; }
 
 /* The details stand beside the canvas and always leave some of it. */
-#inspector.inspector { max-width: min(560px, calc(100% - 240px)); }
-#inspector .inspector-head { min-height: 52px; }
-
-/* Pages that the new look doesn't have yet */
-
-.later-page { display: grid; align-content: center; justify-items: center; flex: 1; gap: 6px; padding: 20px; text-align: center; }
-.later-page > h2 { margin: 0; font: var(--type-page-title); }
-.later-page > p { margin: 0; color: var(--fg2); }
+.panel { max-width: min(560px, calc(100% - 240px)); }
 
 /* Keyboard shortcuts */
 
@@ -325,9 +318,9 @@ kbd { min-width: 22px; padding: 2px 6px; border: 1px solid var(--line); border-r
 @media (max-width: 819.98px) {
   .filters { display: none; }
   #role-list { display: inline-block; }
-  #inspector.inspector { position: absolute; inset: 0; width: auto; min-width: 0; max-width: none; border-left: 0; }
-  .inspector-resize-handle { display: none; }
-  .canvas-viewport:has(+ .inspector:not(.hidden)) { visibility: hidden; }
+  .panel { position: absolute; inset: 0; width: auto; min-width: 0; max-width: none; border-left: 0; }
+  .panel-edge { display: none; }
+  .canvas-viewport:has(+ .panel:not(.hidden)) { visibility: hidden; }
 }
 /* bars.js sets this when the roles don't fit beside the search. */
 .filter-bar.is-tight > .filters { position: absolute; width: 0; min-width: 0; overflow: hidden; visibility: hidden; }

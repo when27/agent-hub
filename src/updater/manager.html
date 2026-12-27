@@ -3,425 +3,768 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Agent Hub · Update manager</title>
   <style>
+    :root {
+      color-scheme: light dark;
+      --frame: light-dark(#F3EAE6, #2E262A);
+      --raised: light-dark(#FFF4E6, #4A3E45);
+      --inset: light-dark(#E9DDD8, #231D21);
+      --fg: light-dark(#2A2024, #FCF4EB);
+      --fg2: light-dark(#54474C, #DCCFC9);
+      --fg3: light-dark(#6A5B61, #BDAFAB);
+      --line: light-dark(#D9CAC5, #50444A);
+      --strong: light-dark(#84737A, #9A8A91);
+      --accent: light-dark(#FFC14D, #FFC14D);
+      --accent-hover: light-dark(#FFD27D, #FFD27D);
+      --on-accent: light-dark(#2A1D08, #2A1D08);
+      --accent-line: light-dark(#8C5200, #FFC14D);
+      --working: light-dark(#00607C, #7CD3FF);
+      --done: light-dark(#2F6B23, #A0DA84);
+      --failed: light-dark(#B02A1E, #FF9584);
+      --warn: light-dark(#8F4A00, #FFB067);
+    }
+
     * {
       box-sizing: border-box;
     }
+
+    [hidden] {
+      display: none !important;
+    }
+
     body {
       margin: 0;
-      color: #192b29;
-      background: #f5f6f2;
-      font:
-        15px/1.55 system-ui,
-        sans-serif;
+      background: var(--frame);
+      color: var(--fg);
+      font-family: system-ui, "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
     }
+
+    .column {
+      width: min(720px, calc(100% - 52px));
+      margin-left: 26px;
+    }
+
     header {
-      background: #102e2c;
-      color: white;
+      border-bottom: 1px solid var(--line);
     }
-    header div,
-    main {
-      max-width: 960px;
-      margin: auto;
-      padding: 22px 30px;
-    }
-    header div {
-      display: flex;
+
+    .header-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 12px;
+      row-gap: 2px;
       align-items: center;
-      gap: 14px;
+      padding: 18px 0 16px;
     }
-    header b {
-      font-size: 19px;
+
+    .mark {
+      grid-row: 1 / span 2;
+      width: 30px;
+      height: 30px;
     }
-    small {
-      color: #627671;
+
+    .mark .plate {
+      fill: var(--accent);
     }
-    header small {
-      margin-left: auto;
-      color: #bfdbd6;
+
+    .mark .boxes {
+      fill: var(--on-accent);
     }
-    h1 {
-      font-size: clamp(29px, 5vw, 42px);
-      letter-spacing: -0.035em;
-      line-height: 1.1;
-      margin: 26px 0 14px;
+
+    .mark .tree {
+      fill: none;
+      stroke: var(--on-accent);
+      stroke-width: 1.6;
     }
-    p {
-      color: #52645e;
-      margin: 0 0 23px;
+
+    .header-row b {
+      align-self: end;
+      font-size: 21px;
+      font-weight: 600;
+      line-height: 26px;
     }
-    section {
-      background: white;
-      border: 1px solid #d7e0db;
-      border-radius: 15px;
-      padding: 22px;
-      margin: 18px 0;
+
+    .header-row small {
+      align-self: start;
+      color: var(--fg3);
     }
-    nav,
-    footer {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
+
+    #page-title,
+    #page-note {
+      grid-column: 1 / -1;
     }
-    button {
-      cursor: pointer;
-      border: 1px solid #baccc5;
-      border-radius: 8px;
-      background: white;
-      color: inherit;
-      padding: 10px 15px;
-      font: 600 14px system-ui;
+
+    #page-title {
+      margin: 16px 0 4px;
+      font-size: 21px;
+      font-weight: 600;
+      line-height: 26px;
     }
-    button:hover {
-      background: #edf5ed;
-    }
-    button.primary {
-      background: #126757;
-      color: #fff;
-      border-color: #126757;
-    }
-    button:disabled {
-      opacity: 0.5;
-      cursor: wait;
-    }
-    label {
-      display: inline-block;
-      margin: 16px 18px 0 0;
+
+    #page-note {
+      margin: 0;
+      color: var(--fg3);
       font-size: 14px;
     }
+
+    main {
+      padding-bottom: 40px;
+    }
+
+    h2 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 22px;
+    }
+
+    p {
+      margin: 0 0 12px;
+    }
+
+    .note {
+      color: var(--fg3);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    input[type="text"] + .note {
+      margin-top: 6px;
+    }
+
+    .part {
+      padding: 18px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    #next-steps,
+    #results-section,
+    #setup {
+      border-top: 0;
+    }
+
+    #next-steps:not([hidden]) + #results-section:not([hidden]),
+    #results-section:not([hidden]) + #setup:not([hidden]) {
+      border-top: 1px solid var(--line);
+    }
+
+    #error,
+    #progress {
+      margin: 18px 0 0;
+      padding: 10px 12px;
+      border-radius: 4px;
+      background: var(--inset);
+      font-size: 13.5px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    #error {
+      border-left: 3px solid var(--failed);
+      color: var(--failed);
+    }
+
+    #progress {
+      color: var(--working);
+      font-weight: 600;
+    }
+
+    #error + #progress {
+      margin-top: 12px;
+    }
+
+    #banner {
+      margin: 0 0 10px;
+      color: var(--done);
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+
+    article {
+      display: grid;
+      grid-template-columns: minmax(110px, 23%) minmax(0, 1fr);
+      gap: 8px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      color: var(--fg2);
+      font-size: 13.5px;
+      overflow-wrap: anywhere;
+    }
+
+    article strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    article.warning,
+    article.planned,
+    article.restart,
+    #next-list li.warning {
+      color: var(--warn);
+    }
+
+    article.available,
+    article.ok {
+      color: var(--done);
+    }
+
+    details {
+      margin-top: 12px;
+    }
+
+    summary {
+      padding: 4px 0;
+      color: var(--fg2);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    summary:hover {
+      color: var(--fg);
+    }
+
+    #next-list,
+    #cleanup-list {
+      margin: 0 0 12px;
+      padding-left: 20px;
+    }
+
+    #next-list li,
+    #cleanup-list li {
+      margin: 6px 0;
+      overflow-wrap: anywhere;
+    }
+
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    section nav {
+      margin-top: 14px;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 30px;
+      max-width: 100%;
+      margin: 0;
+      padding: 0 12px;
+      border: 1px solid var(--strong);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--fg);
+      font-family: system-ui, "Segoe UI", sans-serif;
+      font-size: 13.5px;
+      font-weight: 500;
+      line-height: 1.35;
+      text-align: center;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: var(--raised);
+    }
+
+    button.primary {
+      border: 0;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-weight: 600;
+    }
+
+    button.primary:hover {
+      background: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 45%;
+      cursor: wait;
+    }
+
+    input:disabled {
+      opacity: 45%;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    a:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--accent-line);
+      outline-offset: 2px;
+    }
+
+    label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      font-size: 14px;
+    }
+
     label.block {
       display: block;
       margin: 16px 0 4px;
       font-weight: 600;
     }
+
     label.inline {
-      display: block;
-      margin: 16px 0 0;
-    }
-    section nav {
-      margin-top: 20px;
-    }
-    button:focus-visible,
-    input:focus-visible,
-    a:focus-visible,
-    summary:focus-visible {
-      outline: 2px solid #126757;
-      outline-offset: 2px;
-    }
-    details {
-      margin-top: 12px;
-    }
-    summary {
+      display: flex;
+      margin: 14px 0 0;
       cursor: pointer;
-      font-weight: 600;
-      font-size: 14px;
-      color: #366158;
-      padding: 6px 0;
     }
-    input {
-      accent-color: #126757;
-    }
-    input[type="text"] {
-      width: 100%;
-      padding: 9px 10px;
-      border: 1px solid #baccc5;
-      border-radius: 8px;
-      font: 14px system-ui;
-    }
-    code {
-      font: 13px/1.4 ui-monospace, monospace;
-      background: #eef4f1;
-      padding: 1px 4px;
-      border-radius: 4px;
-    }
+
     fieldset {
-      border: 0;
-      padding: 0;
+      min-width: 0;
       margin: 0 0 8px;
+      padding: 0;
+      border: 0;
     }
+
     legend {
+      margin-bottom: 6px;
+      padding: 0;
+      font-size: 13.5px;
       font-weight: 600;
-      margin-bottom: 4px;
     }
+
     .client-row {
-      margin: 6px 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 8px;
+      margin: 8px 0;
     }
+
     .client-row label {
-      margin: 0 0 0 8px;
+      margin: 0;
+      overflow-wrap: anywhere;
+      cursor: pointer;
     }
-    .note {
-      font-size: 13px;
-      margin: 8px 0 16px;
+
+    .checks {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
+
+    .checks label {
+      margin: 0;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+
     .variant-options {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px 16px;
       margin: 10px 0 4px;
     }
+
     .variant-options label {
-      display: flex;
-      align-items: center;
-      gap: 6px;
       margin: 0;
-      padding: 8px 12px;
-      border: 1px solid #baccc5;
-      border-radius: 8px;
+      padding: 0;
+      border: 0;
       cursor: pointer;
     }
+
     .variant-options input {
       margin: 0;
     }
+
     #runtime-current,
     #runtime-effective {
       margin: 6px 0;
+      color: var(--fg2);
     }
-    #runtime-unavailable,
+
+    #runtime-unavailable {
+      color: var(--warn);
+    }
+
     #terminal-note {
-      color: #97531c;
+      color: var(--fg2);
     }
-    h2 {
-      font-size: 17px;
-      margin: 0 0 12px;
+
+    input[type="checkbox"],
+    input[type="radio"] {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      accent-color: var(--accent-line);
     }
-    article {
-      display: grid;
-      grid-template-columns: minmax(110px, 23%) 1fr;
+
+    input.on-off {
+      position: relative;
+      flex: none;
+      width: 38px;
+      height: 22px;
+      border: 1px solid var(--strong);
+      border-radius: 6px;
+      background: var(--inset);
+      appearance: none;
+      cursor: pointer;
+    }
+
+    input.on-off::before {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      background: var(--fg3);
+    }
+
+    input.on-off:hover {
+      border-color: var(--fg2);
+    }
+
+    input.on-off:hover::before {
+      background: var(--fg2);
+    }
+
+    input.on-off:checked {
+      border-color: var(--accent-line);
+      background: var(--accent);
+    }
+
+    input.on-off:checked:hover {
+      background: var(--accent-hover);
+    }
+
+    input.on-off:checked::before {
+      left: 18px;
+      background: var(--on-accent);
+    }
+
+    input[type="text"] {
+      width: 100%;
+      height: 30px;
+      padding: 0 9px;
+      border: 1px solid var(--strong);
+      border-radius: 6px;
+      background: var(--inset);
+      color: var(--fg);
+      font-family: system-ui, "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    input[type="text"]:hover {
+      border-color: var(--fg3);
+    }
+
+    input[type="text"]::placeholder {
+      color: var(--fg3);
+      opacity: 1;
+    }
+
+    a {
+      color: var(--accent-line);
+      text-decoration: none;
+    }
+
+    a:visited {
+      color: var(--accent-line);
+    }
+
+    a:hover,
+    a:focus-visible {
+      text-decoration: underline;
+    }
+
+    code {
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--inset);
+      color: var(--fg);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    #app-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       gap: 8px;
-      padding: 11px 0;
-      border-top: 1px solid #e7ede9;
-      overflow-wrap: anywhere;
+      margin: 0;
     }
-    article strong {
-      font-size: 14px;
-      color: #366158;
+
+    #app-row .note {
+      margin: 0;
     }
-    article.planned,
-    article.restart,
-    article.warning {
-      color: #97531c;
-    }
-    #banner {
-      background: #e3f2e6;
-      padding: 12px 18px;
-      border-radius: 10px;
-      margin-top: 16px;
-    }
-    #error {
-      background: #fbe9e5;
-      border: 1px solid #e7b4a8;
-      color: #7c2f21;
-      padding: 12px 18px;
-      border-radius: 10px;
-      margin: 0 0 16px;
-    }
-    #progress {
-      background: #eef4f1;
-      border: 1px solid #cfe0d9;
-      padding: 10px 18px;
-      border-radius: 10px;
-      margin: 0 0 16px;
-      font-size: 14px;
-    }
-    #next-list li {
-      margin: 6px 0;
-    }
-    #next-list li.warning {
-      color: #97531c;
-    }
-    #cleanup-list li {
-      margin: 6px 0;
-      overflow-wrap: anywhere;
-    }
-    footer button {
-      border: 0;
-      background: none;
-      padding: 4px 8px;
-      color: #49635c;
-    }
-    footer button:last-child {
-      color: #973f2f;
-      margin-left: auto;
-    }
+
     #notice {
-      padding: 18px 0;
-      color: #556a64;
+      color: var(--fg2);
       font-size: 13px;
     }
-    svg {
-      width: 31px;
+
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
     }
+
+    footer small {
+      flex: 1 1 200px;
+      color: var(--fg3);
+    }
+
+    small {
+      font-size: 12px;
+      line-height: 16px;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      button,
+      input,
+      a,
+      summary,
+      input.on-off::before {
+        transition:
+          background-color 90ms,
+          border-color 90ms,
+          color 90ms;
+      }
+    }
+
+    @media (max-width: 619.98px) {
+      .column {
+        width: calc(100% - 24px);
+        margin-left: 12px;
+      }
+    }
+
     @media (max-width: 550px) {
-      main {
-        padding: 14px;
-      }
-      section {
-        padding: 15px;
-      }
       article {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
       }
-      header small {
-        display: none;
+    }
+
+    @media (forced-colors: active) {
+      button,
+      input[type="text"] {
+        border: 1px solid ButtonText;
+      }
+
+      button.primary {
+        border: 1px solid ButtonText;
+        background: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+      }
+
+      button.primary:hover {
+        background: Highlight;
+      }
+
+      button:disabled {
+        border-color: GrayText;
+        color: GrayText;
+        opacity: 1;
+      }
+
+      input[type="checkbox"],
+      input[type="radio"] {
+        accent-color: Highlight;
+      }
+
+      /* The ground alone says whether it is on, so it picks from the user's own colours itself. */
+      input.on-off {
+        --accent: Highlight;
+        --accent-hover: Highlight;
+        --accent-line: Highlight;
+        --on-accent: HighlightText;
+        --inset: Canvas;
+        --strong: CanvasText;
+        --fg2: CanvasText;
+        --fg3: CanvasText;
+        forced-color-adjust: none;
+      }
+
+      #error {
+        border-left: 3px solid Mark;
       }
     }
   </style>
   <header>
-    <div>
-      <svg viewBox="0 0 36 36" fill="none" stroke="#a6efba" stroke-width="3">
-        <path d="M8 10L27 18 8 27Z" />
-        <g fill="#102e2c">
-          <circle cx="8" cy="10" r="5" />
-          <circle cx="27" cy="18" r="5" />
-          <circle cx="8" cy="27" r="5" />
-        </g></svg
-      ><b>Agent Hub</b><small>Setup and updates · This computer only</small>
+    <div class="column header-row">
+      <svg class="mark" viewBox="0 0 30 30" aria-hidden="true">
+        <path class="plate" d="M5 0H25a5 5 0 0 1 5 5V21L21 30H5a5 5 0 0 1-5-5V5a5 5 0 0 1 5-5Z" />
+        <path class="tree" d="M12 15h3m3-5.5h-1.5a1.5 1.5 0 0 0-1.5 1.5v8a1.5 1.5 0 0 0 1.5 1.5h1.5" />
+        <path class="boxes" d="M6 12h6v6H6zM18 6.5h6v6h-6zM18 17.5h6v6h-6z" />
+      </svg>
+      <b>Agent Hub</b>
+      <small>Setup and updates · This computer only</small>
+      <h1 id="page-title">Manage your installation</h1>
+      <p id="page-note">Review client settings, check for updates and repair integrations on this computer.</p>
     </div>
   </header>
   <main>
-    <h1 id="page-title">Manage your installation</h1>
-    <p id="page-note">Review client settings, check for updates and repair integrations on this computer.</p>
-    <div id="error" role="alert" aria-live="assertive" hidden></div>
-    <div id="progress" role="status" aria-live="polite" hidden></div>
+    <div class="column">
+      <div id="error" role="alert" aria-live="assertive" hidden></div>
+      <div id="progress" role="status" aria-live="polite" hidden></div>
 
-    <section id="setup" hidden aria-labelledby="setup-heading">
-      <h2 id="setup-heading">Choose agents and projects</h2>
-      <p class="note" id="client-help">
-        Pick the agents you use. Agent Hub needs at least two so they can ask each other for help.
-      </p>
-      <fieldset aria-describedby="client-help">
-        <legend>Agents</legend>
-        <div id="client-list"></div>
-      </fieldset>
-      <p class="note">
-        Installing an agent means you accept its vendor's terms:
-        <span id="vendor-links"></span>.
-      </p>
-      <label class="block" for="projects">Projects folder</label>
-      <input id="projects" type="text" autocomplete="off" spellcheck="false" aria-describedby="projects-help" />
-      <p class="note" id="projects-help">
-        The folder that holds your projects. Antigravity and DeepSeek start outside your projects, so Agent
-        Hub needs this to find them. You can leave it empty and add it later.
-      </p>
-      <label class="inline" for="meaning">
-        <input id="meaning" type="checkbox" /> Include meaning search (about 25 MB download)
-      </label>
-      <nav>
-        <button id="setup-submit" class="primary" type="button">Set up Agent Hub</button>
-        <button id="setup-cancel" type="button" hidden>Cancel</button>
-      </nav>
-    </section>
+      <section id="next-steps" class="part" hidden aria-labelledby="next-title">
+        <h2 id="next-title">Next steps</h2>
+        <ul id="next-list"></ul>
+        <nav><button id="continue-button" class="primary" type="button">Open manager</button></nav>
+      </section>
 
-    <section id="next-steps" hidden aria-labelledby="next-title">
-      <h2 id="next-title">Next steps</h2>
-      <ul id="next-list"></ul>
-      <nav><button id="continue-button" class="primary" type="button">Open manager</button></nav>
-    </section>
+      <section id="results-section" class="part" hidden aria-live="polite">
+        <h2 id="title">Checking installation…</h2>
+        <div id="banner" hidden></div>
+        <div id="warnings" hidden></div>
+        <div id="rows"></div>
+        <details id="details" hidden>
+          <summary>Technical details</summary>
+          <div id="detail-rows"></div>
+        </details>
+      </section>
 
-    <section id="results-section" hidden aria-live="polite">
-      <h2 id="title">Checking installation…</h2>
-      <div id="warnings" hidden></div>
-      <div id="rows"></div>
-      <details id="details" hidden>
-        <summary>Technical details</summary>
-        <div id="detail-rows"></div>
-      </details>
-    </section>
-
-    <section id="cleanup-section" hidden aria-labelledby="cleanup-heading">
-      <h2 id="cleanup-heading">Old files can be removed</h2>
-      <p class="note">
-        Remove the files listed below? Choose No to keep them. Removal cannot be undone.
-      </p>
-      <ul id="cleanup-list"></ul>
-      <nav>
-        <button id="cleanup-keep" class="primary" type="button">No, keep files</button>
-        <button id="cleanup-remove" type="button">Yes, remove old files</button>
-      </nav>
-    </section>
-
-    <div id="normal" hidden>
-      <section id="runtime-section" aria-labelledby="runtime-heading">
-        <h2 id="runtime-heading">Runtime variant</h2>
-        <p class="note" id="runtime-help">
-          Choose how Agent Hub opens its window and searches project files. Auto uses the native Rust
-          components when they are available and falls back to JavaScript and the browser otherwise.
+      <section id="setup" class="part" hidden aria-labelledby="setup-heading">
+        <h2 id="setup-heading">Choose agents and projects</h2>
+        <p class="note" id="client-help">
+          Pick the agents you use. Agent Hub needs at least two so they can ask each other for help.
         </p>
-        <fieldset>
-          <legend>Requested variant</legend>
-          <div class="variant-options">
-            <label for="runtime-auto"
-              ><input id="runtime-auto" type="radio" name="runtime-mode" value="auto" /> Auto</label
-            >
-            <label for="runtime-js"
-              ><input id="runtime-js" type="radio" name="runtime-mode" value="js" /> JavaScript (browser
-              window, JavaScript search)</label
-            >
-            <label for="runtime-rust"
-              ><input id="runtime-rust" type="radio" name="runtime-mode" value="rust" /> Rust (native
-              window, native search)</label
-            >
-          </div>
+        <fieldset aria-describedby="client-help">
+          <legend>Agents</legend>
+          <div id="client-list"></div>
         </fieldset>
-        <p class="note" id="runtime-current"></p>
-        <p class="note" id="runtime-effective" role="status" aria-live="polite"></p>
-        <p class="note" id="runtime-unavailable" hidden></p>
-        <p class="note" id="runtime-restart">
-          Restart open agent apps and the Harness Hub window after changing the variant so they load
-          the other window and search components.
-        </p>
-        <nav><button id="runtime-save" class="primary" type="button">Save runtime variant</button></nav>
-      </section>
-      <section id="terminal-section" aria-labelledby="terminal-heading">
-        <h2 id="terminal-heading">Open terminal</h2>
         <p class="note">
-          Open a terminal window in a project folder or in the Agent Hub app folder. Agent Hub only
-          opens the terminal; it does not run commands for you.
+          Installing an agent means you accept its vendor's terms:
+          <span id="vendor-links"></span>.
         </p>
-        <label class="block" for="terminal-dir">Terminal folder (optional)</label>
-        <input
-          id="terminal-dir"
-          type="text"
-          autocomplete="off"
-          spellcheck="false"
-          aria-describedby="terminal-help"
-          placeholder="Leave empty for the Agent Hub app folder"
-        />
-        <p class="note" id="terminal-help">
-          Enter an existing folder, or leave empty to open the folder where Agent Hub is installed.
+        <label class="block" for="projects">Projects folder</label>
+        <input id="projects" type="text" autocomplete="off" spellcheck="false" aria-describedby="projects-help" />
+        <p class="note" id="projects-help">
+          The folder that holds your projects. Antigravity and DeepSeek start outside your projects, so Agent
+          Hub needs this to find them. You can leave it empty and add it later.
         </p>
-        <p class="note" id="terminal-note" role="status" aria-live="polite" hidden></p>
-        <nav><button id="terminal-open" type="button">Open terminal</button></nav>
+        <label class="inline" for="meaning">
+          <input id="meaning" type="checkbox" /> Include meaning search (about 25 MB download)
+        </label>
+        <nav>
+          <button id="setup-submit" class="primary" type="button">Set up Agent Hub</button>
+          <button id="setup-cancel" type="button" hidden>Cancel</button>
+        </nav>
       </section>
-      <nav>
-        <button data-a="doctor">Run diagnostics</button><button data-a="check">Check for updates</button
-        ><button data-a="update" data-preview="yes">Preview update</button
-        ><button class="primary" data-a="update">Apply update</button
-        ><button id="add-agent" type="button">Add an agent</button>
-      </nav>
-      <label for="local"><input id="local" type="checkbox" /> Keep current source code</label>
-      <label for="model"><input id="model" type="checkbox" /> Include local embeddings</label>
-      <div id="banner" hidden></div>
-      <nav>
-        <button data-a="install">Install integrations</button><button data-a="repair">Repair</button
-        ><button data-a="cleanup" data-preview="yes">Clean up old files</button
-        ><button data-a="rollback">Roll back last change</button>
-      </nav>
-      <label for="notify"><input id="notify" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
-      <label for="autolaunch"><input id="autolaunch" type="checkbox" /> Open this manager when an agent app starts</label>
-      <label for="autoupdate"><input id="autoupdate" type="checkbox" /> Update the agent apps when Harness Hub opens</label>
-      <p id="app-row" hidden>
-        <button id="app-toggle" type="button">Add Harness Hub app</button>
-        <span class="note" id="app-note">Harness Hub as its own app.</span>
-      </p>
-      <div id="notice">
-        Updates preserve local changes. Restart clients listed in the results. This private session expires
-        after 15 minutes of inactivity.
+
+      <section id="cleanup-section" class="part" hidden aria-labelledby="cleanup-heading">
+        <h2 id="cleanup-heading">Old files can be removed</h2>
+        <p class="note">
+          Remove the files listed below? Choose No to keep them. Removal cannot be undone.
+        </p>
+        <ul id="cleanup-list"></ul>
+        <nav>
+          <button id="cleanup-keep" type="button">No, keep files</button>
+          <button id="cleanup-remove" type="button">Yes, remove old files</button>
+        </nav>
+      </section>
+
+      <div id="normal" hidden>
+        <nav class="part actions">
+          <button data-a="doctor">Run diagnostics</button>
+          <button data-a="check">Check for updates</button>
+          <button data-a="update" data-preview="yes">Preview update</button>
+          <button class="primary" data-a="update">Apply update</button>
+          <button id="add-agent" type="button">Add an agent</button>
+        </nav>
+
+        <div class="part checks">
+          <label for="local"><input id="local" type="checkbox" /> Keep current source code</label>
+          <label for="model"><input id="model" type="checkbox" /> Include local embeddings</label>
+        </div>
+
+        <nav class="part actions">
+          <button data-a="install">Install integrations</button>
+          <button data-a="repair">Repair</button>
+          <button data-a="cleanup" data-preview="yes">Clean up old files</button>
+          <button data-a="rollback">Roll back last change</button>
+        </nav>
+
+        <section id="runtime-section" class="part" aria-labelledby="runtime-heading">
+          <h2 id="runtime-heading">Runtime variant</h2>
+          <p class="note" id="runtime-help">
+            Choose how Agent Hub opens its window and searches project files. Auto uses the native Rust
+            components when they are available and falls back to JavaScript and the browser otherwise.
+          </p>
+          <fieldset>
+            <legend>Requested variant</legend>
+            <div class="variant-options">
+              <label for="runtime-auto"><input id="runtime-auto" type="radio" name="runtime-mode" value="auto" /> Auto</label>
+              <label for="runtime-js"><input id="runtime-js" type="radio" name="runtime-mode" value="js" /> JavaScript (browser
+                window, JavaScript search)</label>
+              <label for="runtime-rust"><input id="runtime-rust" type="radio" name="runtime-mode" value="rust" /> Rust (native
+                window, native search)</label>
+            </div>
+          </fieldset>
+          <p class="note" id="runtime-current"></p>
+          <p class="note" id="runtime-effective" role="status" aria-live="polite"></p>
+          <p class="note" id="runtime-unavailable" hidden></p>
+          <p class="note" id="runtime-restart">
+            Restart open agent apps and the Harness Hub window after changing the variant so they load
+            the other window and search components.
+          </p>
+          <nav><button id="runtime-save" type="button">Save runtime variant</button></nav>
+        </section>
+
+        <section id="terminal-section" class="part" aria-labelledby="terminal-heading">
+          <h2 id="terminal-heading">Open terminal</h2>
+          <p class="note">
+            Open a terminal window in a project folder or in the Agent Hub app folder. Agent Hub only
+            opens the terminal; it does not run commands for you.
+          </p>
+          <label class="block" for="terminal-dir">Terminal folder (optional)</label>
+          <input
+            id="terminal-dir"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="terminal-help"
+            placeholder="Leave empty for the Agent Hub app folder"
+          />
+          <p class="note" id="terminal-help">
+            Enter an existing folder, or leave empty to open the folder where Agent Hub is installed.
+          </p>
+          <p class="note" id="terminal-note" role="status" aria-live="polite" hidden></p>
+          <nav><button id="terminal-open" type="button">Open terminal</button></nav>
+        </section>
+
+        <div class="part checks">
+          <label for="notify"><input id="notify" class="on-off" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
+          <label for="autolaunch"><input id="autolaunch" class="on-off" type="checkbox" /> Open this manager when an agent app starts</label>
+          <label for="autoupdate"><input id="autoupdate" class="on-off" type="checkbox" /> Update the agent apps when Harness Hub opens</label>
+        </div>
+
+        <p id="app-row" class="part" hidden>
+          <button id="app-toggle" type="button">Add Harness Hub app</button>
+          <span class="note" id="app-note">Harness Hub as its own app.</span>
+        </p>
+
+        <div id="notice" class="part">
+          Updates preserve local changes. Restart clients listed in the results. This private session expires
+          after 15 minutes of inactivity.
+        </div>
+
+        <footer class="part">
+          <small>Uninstall keeps your projects, models and source files.</small
+          ><button data-a="uninstall">Uninstall integrations</button>
+        </footer>
       </div>
-      <footer>
-        <small>Uninstall keeps your projects, models and source files.</small
-        ><button data-a="uninstall">Uninstall integrations</button>
-      </footer>
     </div>
   </main>
   <script>

@@ -1,6 +1,7 @@
 //! Pictures of the window, drawn without opening it. `node dev/native-pictures.js` runs this and explains the steps.
 
 use super::{Window, init};
+use crate::shell::app::ShellApp;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::{Harness, Node, kittest::NodeT};
 use std::path::Path;
@@ -24,7 +25,8 @@ fn pictures() {
     }
 }
 
-/// Take the steps of `line`, which is `NAME WIDTHxHEIGHT, step, step`. It needs no graphics device until the picture.
+/// Take the steps of `line`, which is `NAME WIDTHxHEIGHT, step, step`. After the size may stand `light`, `empty` for a
+/// window without chats, and `manager` for the manager's. It needs no graphics device until the picture.
 pub(super) fn play(line: &str) -> (&str, Harness<'static>) {
     let mut parts = line.split(',').map(str::trim);
     let (name, size) = parts
@@ -33,15 +35,32 @@ pub(super) fn play(line: &str) -> (&str, Harness<'static>) {
         .unwrap_or_else(|| panic!("{line:?} does not start with a name and a size"));
     let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
     assert!(name.chars().all(is_plain), "{name:?} is not a file name");
+    let mut words = size.split(' ');
+    let size = words.next().unwrap_or_default();
+    let (mut theme, mut is_empty, mut is_manager) = (egui::Theme::Dark, false, false);
+    for word in words {
+        match word {
+            "light" => theme = egui::Theme::Light,
+            "empty" => is_empty = true,
+            "manager" => is_manager = true,
+            _ => panic!("{word:?} is not light, empty or manager"),
+        }
+    }
     let [width, height] = numbers(size, 'x')
         .filter(|size: &[f32; 2]| size.iter().all(|side| *side >= 1.0))
         .unwrap_or_else(|| panic!("{size:?} is not a size"));
 
-    let mut trial = Window::trial(NOW);
+    let mut trial = if is_empty {
+        let (handle, _) = crate::client::test_handle();
+        Window::new(ShellApp::new(handle, None, None, false))
+    } else {
+        Window::trial(NOW)
+    };
+    let mut manager = None;
     let mut harness = Harness::builder()
         .with_size(vec2(width, height))
         .with_pixels_per_point(SCALE)
-        .with_theme(egui::Theme::Dark)
+        .with_theme(theme)
         .with_context_setup(|ctx| {
             init(ctx);
             // For other scripts, as in the real window.
@@ -53,15 +72,67 @@ pub(super) fn play(line: &str) -> (&str, Harness<'static>) {
         .build_ui(move |ui| {
             // The kit leaves a margin around what it is given.
             let whole = egui::UiBuilder::new().max_rect(ui.ctx().content_rect());
+            let ui = &mut ui.new_child(whole);
+            if is_manager {
+                crate::manager::tests::sample(ui, &mut manager);
+                return;
+            }
             trial.tick(ui.ctx(), NOW);
-            trial.show(&mut ui.new_child(whole), NOW);
+            trial.show(ui, NOW);
         });
     harness.run();
+    if theme == egui::Theme::Light && !is_manager {
+        // This window has a theme of its own, which the key changes.
+        take(&mut harness, "key T");
+        harness.run();
+    }
     for step in parts {
         take(&mut harness, step);
         harness.run();
     }
     (name, harness)
+}
+
+/// Takes a step and lets the window come to rest.
+pub(super) fn then(harness: &mut Harness<'_>, step: &str) {
+    take(harness, step);
+    harness.run();
+}
+
+/// Takes steps that have a comma between them.
+pub(super) fn take_all(harness: &mut Harness<'_>, line: &str) {
+    for step in line.split(',').map(str::trim) {
+        then(harness, step);
+    }
+}
+
+/// What a screen reader finds: the name, the value and the place of each control and text. Plain text has no value.
+pub(super) fn spoken(harness: &Harness<'_>) -> Vec<(String, String, egui::Rect)> {
+    let nodes = harness.root().children_recursive();
+    let nodes = nodes.filter(|node| node.accesskit_node().has_bounds());
+    let read = |node: egui_kittest::Node<'_>| {
+        let access = node.accesskit_node();
+        let (name, value) = (access.label(), access.value());
+        match name {
+            Some(name) => Some((name, value.unwrap_or_default(), node.rect())),
+            None => Some((value?, String::new(), node.rect())),
+        }
+    };
+    nodes.filter_map(read).collect()
+}
+
+pub(super) fn value_of(harness: &Harness<'_>, name: &str) -> Option<String> {
+    let mut nodes = harness.root().children_recursive();
+    let node = nodes.find(|node| node.accesskit_node().label().as_deref() == Some(name))?;
+    node.accesskit_node().value()
+}
+
+/// The name of the control that the keyboard is on.
+pub(super) fn focused(harness: &Harness<'_>) -> Option<String> {
+    let mut nodes = harness.root().children_recursive();
+    let node = nodes.find(|node| node.accesskit_node().is_focused())?;
+    let access = node.accesskit_node();
+    access.label().or_else(|| access.value())
 }
 
 pub(super) fn take(harness: &mut Harness<'_>, step: &str) {
@@ -177,10 +248,39 @@ fn steps_reach_the_window() {
         ("a 1240x740, key Ctrl+B", fold, false),
         ("a 1240x740, click 700 600", free, false),
         ("a 1240x740, drag 300 200 420 260", free, true),
-        (badge, "Close details", false),
-        (&format!("{badge}, key Enter"), "Copy answer", true),
+        (badge, "Close the details (Esc)", false),
+        (&format!("{badge}, key Enter"), "Copy the answer", true),
         (&format!("{badge}, key Shift+F10"), "Hide helpers", true),
     ] {
         assert_eq!(shows(line, name), expected, "{name:?} after {line:?}");
     }
+}
+
+/// A card that is drawn small shows its words where the pointer is, so they may lie on the pointer.
+#[test]
+fn the_words_of_a_small_card_stay_and_let_a_click_through() {
+    let (_, mut window) = play("a 1240x740, click 700 700, click Fit");
+    let card = called(&window, "Reader Find the payment code").rect();
+    window.hover_at(card.center());
+    let is_there = |window: &Harness<'_>| {
+        let memory = |memory: &egui::Memory| {
+            let layers = memory.areas().visible_layer_ids();
+            layers
+                .iter()
+                .any(|layer| layer.order == egui::Order::Tooltip)
+        };
+        window.ctx.memory(memory)
+    };
+    let seen: Vec<bool> = (0..12)
+        .map(|_| {
+            window.step();
+            is_there(&window)
+        })
+        .collect();
+    let first = seen.iter().position(|is_there| *is_there);
+    let first = first.expect("the card shows no words");
+    assert!(seen[first..].iter().all(|is_there| *is_there), "{seen:?}");
+    take(&mut window, "click Reader Find the payment code");
+    window.run();
+    called(&window, "Copy the answer");
 }

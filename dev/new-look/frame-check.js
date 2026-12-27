@@ -17,7 +17,7 @@ async function prepare(sidebar, isOpen, isLeftToAutoFit) {
   }
   if (!inspector.classList.contains("hidden") !== isOpen) {
     if (isOpen) document.querySelector(".chat-open").click();
-    else document.getElementById("inspector-close-btn").click();
+    else document.querySelector(".panel-close").click();
   }
   const frames = async (count) => {
     for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
@@ -62,7 +62,7 @@ function findProblems() {
       if (place(part).left < place(parts[index]).right - 0.5) problems.push(`${nameOf(part)} overlaps ${nameOf(parts[index])}`);
     });
   }
-  for (const button of seen("#inspector-close-btn, #update-btn")) {
+  for (const button of seen(".panel-close, #update-btn")) {
     const a = place(button);
     if (a.right > innerWidth || a.bottom > innerHeight) problems.push(`${nameOf(button)} is out of the window`);
     for (const row of seen(".page-row")) {
@@ -98,26 +98,46 @@ async function openPresets() {
   await until(() => document.querySelectorAll(".model-choice > .button:not(.hidden)").length === 2);
 }
 
-/** Runs in the page. Returns what is wrong with Presets & Pipeline, in words. */
-function findPresetProblems() {
+/** Runs in the page: opens the Changelog or Settings, or the details of a helper, and waits until they are there. */
+async function openPart(name) {
+  const isDetails = name === "details";
+  document.querySelector(`.page-row[data-page="${isDetails ? "canvas" : name}"]`).click();
+  if (isDetails) document.querySelector(".crew-strip button").click();
+  const wanted = { changelog: ".changelog-article h2", settings: ".setting", details: ".panel-title-text" }[name];
+  for (let frame = 0; frame < 300 && !document.querySelector(wanted)?.checkVisibility(); frame += 1) await new Promise(requestAnimationFrame);
+  if (!document.querySelector(wanted)?.checkVisibility()) throw new Error(`${name} did not open`);
+}
+
+/** Runs in the page. Returns what lies outside of its parent, or on the next thing, in `root`, in words. */
+function findOverlaps(root) {
   const problems = [];
-  const page = document.getElementById("presets-page");
+  const page = document.querySelector(root);
   const isSeen = (el) => el.checkVisibility() && !el.matches(".sr-only, .sr-only *");
   const nameOf = (el) => el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.className;
-  if (page.scrollWidth > page.clientWidth) problems.push(`the page is too narrow by ${page.scrollWidth - page.clientWidth}`);
-  const parts = [...page.querySelectorAll(".presets-body *")].filter((el) => isSeen(el) && !el.matches("option, optgroup, .crew *"));
+  if (page.scrollWidth > page.clientWidth) problems.push(`it is too narrow by ${page.scrollWidth - page.clientWidth}`);
+  // A crew badge has its state on its corner, a step reaches into the margin, one button floats, and running text wraps.
+  const mayStickOut = "option, optgroup, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, pre *, li *, p *";
+  const parts = [...page.querySelectorAll("*")].filter((el) => isSeen(el) && !el.matches(mayStickOut));
   for (const part of parts) {
     const a = part.getBoundingClientRect();
     const b = part.parentElement.getBoundingClientRect();
     if (a.right > b.right + 0.5 || a.left < b.left - 0.5) problems.push(`${nameOf(part)} sticks out of ${nameOf(part.parentElement)}`);
     const next = part.nextElementSibling;
-    if (!next || !isSeen(next)) continue;
+    if (!next || !isSeen(next) || next.matches(mayStickOut)) continue;
     const c = next.getBoundingClientRect();
     const width = Math.min(a.right, c.right) - Math.max(a.left, c.left);
     const height = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
     if (width > 0.6 && height > 0.6) problems.push(`${nameOf(part)} overlaps ${nameOf(next)}`);
   }
-  const lists = parts.filter((el) => el.matches(".is-model > select"));
+  return [...new Set(problems)];
+}
+
+/** Runs in the page. Returns what else is wrong with Presets & Pipeline, in words. */
+function findPresetProblems() {
+  const problems = [];
+  const isSeen = (el) => el.checkVisibility();
+  const nameOf = (el) => el.getAttribute("aria-label");
+  const lists = [...document.querySelectorAll("#presets-page .is-model > select")].filter(isSeen);
   if (lists.length !== 12) problems.push(`there are ${lists.length} model lists, not 12`);
   for (const list of lists) if (list.clientWidth < 150) problems.push(`${nameOf(list)} is only ${list.clientWidth} wide`);
   const bar = document.querySelector(".top-bar");
@@ -131,25 +151,31 @@ function findPresetProblems() {
 export async function checkFrame({ send, run }) {
   const problems = [];
   let checked = 0;
-  for (const [width, height] of SIZES) {
-    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-    for (const sidebar of ["expanded", "icons", "hidden"]) {
-      for (const isOpen of [false, true]) {
-        await run(`(${prepare})("${sidebar}", ${isOpen}, ${width === LEFT_TO_AUTO_FIT})`);
-        checked += 1;
-        const state = `${width}x${height}, sidebar ${sidebar}, details ${isOpen ? "open" : "closed"}`;
-        for (const problem of await run(`(${findProblems})()`)) problems.push(`${state}: ${problem}`);
-      }
+  const atEachSize = async (measure) => {
+    for (const [width, height] of SIZES) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      for (const sidebar of ["expanded", "icons", "hidden"]) await measure(sidebar, width, `${width}x${height}, sidebar ${sidebar}`);
     }
-  }
-  await run(`(${openPresets})()`);
-  for (const [width, height] of SIZES) {
-    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-    for (const sidebar of ["expanded", "icons", "hidden"]) {
-      await run(`(${prepare})("${sidebar}", false, false)`);
+  };
+  const note = async (state, script) => {
+    for (const problem of await run(script)) problems.push(`${state}: ${problem}`);
+  };
+  await atEachSize(async (sidebar, width, state) => {
+    for (const isOpen of [false, true]) {
+      await run(`(${prepare})("${sidebar}", ${isOpen}, ${width === LEFT_TO_AUTO_FIT})`);
       checked += 1;
-      for (const problem of await run(`(${findPresetProblems})()`)) problems.push(`Presets, ${width}x${height}, sidebar ${sidebar}: ${problem}`);
+      await note(`${state}, details ${isOpen ? "open" : "closed"}`, `(${findProblems})()`);
     }
+  });
+  const parts = { details: "#inspector", settings: "#settings-page", changelog: "#changelog-page", presets: "#presets-page" };
+  for (const [part, root] of Object.entries(parts)) {
+    await run(part === "presets" ? `(${openPresets})()` : `(${openPart})("${part}")`);
+    await atEachSize(async (sidebar, _width, state) => {
+      await run(`(${prepare})("${sidebar}", ${part === "details"}, false)`);
+      checked += 1;
+      await note(`${part}, ${state}`, `(${findOverlaps})("${root}")`);
+      if (part === "presets") await note(`${part}, ${state}`, `(${findPresetProblems})()`);
+    });
   }
   return { checked, problems };
 }

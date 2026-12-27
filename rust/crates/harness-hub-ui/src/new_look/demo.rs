@@ -10,6 +10,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 /// The helper that is selected when the trial opens.
 pub const FIRST_SELECTED: &str = "call:form";
 
+/// The version of the made-up hub. The changelog has a newer one, too.
+const VERSION: &str = "0.10.0";
+
+const CHANGELOG: &str = include_str!("demo-changelog.md");
+
 /// Answers what the window asks, the way the hub would.
 pub struct Hub {
     asked: UnboundedReceiver<ClientCommand>,
@@ -54,6 +59,10 @@ impl Hub {
                     result: match request {
                         Request::Models(_) => Ok(models_and_runs(now_ms)["models"].take()),
                         Request::Pipeline => Ok(models_and_runs(now_ms)["pipeline"].take()),
+                        Request::Changelog => {
+                            Ok(json!({ "version": VERSION, "markdown": CHANGELOG }))
+                        }
+                        Request::CheckUpdate => Ok(new_version(now_ms)),
                         _ => {
                             refusal(request).map_or_else(|| Ok(json!({})), |text| Err(text.into()))
                         }
@@ -85,6 +94,10 @@ fn models_and_runs(now_ms: f64) -> Value {
     answers
 }
 
+fn new_version(now_ms: f64) -> Value {
+    json!({ "currentVersion": VERSION, "latestVersion": "0.11.0", "latestTag": "v0.11.0", "available": true, "checkedAt": now_ms })
+}
+
 /// What the trial says about something that only a real hub can do.
 fn refusal(request: Request) -> Option<&'static str> {
     match request {
@@ -112,6 +125,7 @@ fn chats_and_programs(now_ms: f64) -> Vec<Value> {
     let ago = |seconds: f64| now_ms - seconds * 1000.0;
     let tool = |key: &str, text: &str, state: &str| json!({ "key": key, "kind": "tool", "text": text, "state": state });
     vec![
+        json!({ "type": "hello", "v": 2, "version": VERSION, "platform": "win32", "canPin": true, "settings": {} }),
         json!({ "type": "session", "session": {
             "key": "claude:shop", "harness": "claude", "model": "Opus", "effort": "high",
             "folder": "C:/work/web-shop", "status": "working", "turn": 1, "turnAt": ago(435.0),
@@ -145,8 +159,12 @@ fn chats_and_programs(now_ms: f64) -> Vec<Value> {
             "doing": "Styling the card fields",
             "items": [
                 tool("1", "read src/cart/cart.js", "done"),
+                json!({ "key": "t1", "kind": "thinking",
+                    "text": "The cart keeps the name and the address already. So the form only needs the card and the choice to save it." }),
                 tool("2", "write src/checkout/form.js", "done"),
-                tool("3", "npm test checkout", "failed"),
+                json!({ "key": "3", "kind": "tool", "text": "npm test checkout", "state": "failed",
+                    "detail": "1 of 8 failed: the field for the expiry date has no label" }),
+                json!({ "key": "t2", "kind": "text", "text": "One test found a field without a label. I'm adding it." }),
                 tool("4", "edit src/checkout/form.js", "done"),
                 tool("5", "edit src/checkout/form.css", "running"),
             ],
@@ -175,6 +193,8 @@ fn chats_and_programs(now_ms: f64) -> Vec<Value> {
             { "id": "foreign:8100", "pid": 8100, "harness": "cursor", "name": "Cursor", "source": "foreign",
                 "status": "unknown", "description": "", "chats": [], "calls": [] },
         ]}),
+        json!({ "type": "agentApps", "text": "Last check: Claude Code and Codex are up to date." }),
+        json!({ "type": "synced" }),
     ]
 }
 

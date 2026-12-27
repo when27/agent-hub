@@ -1,7 +1,7 @@
-// The page of the new look: live messages, the frame around the canvas, the menus and the keyboard. It shares the model,
-// the canvas and the details with today's page (../app.js), which it replaces in the last step of plan.md.
+// The page of the new look: live messages, the frame around the canvas, the menus and the keyboard. It shares the model
+// and the canvas with today's page (../app.js), which it replaces in the last step of plan.md.
 import { canvasMenuOptions, cardAndAbove, closableCards, closeCard, createCardMarks, helpersToClear, isClosedChat } from "../cards.js";
-import { InspectorController, nodeMarkdown } from "../inspector.js";
+import { nodeMarkdown } from "../inspector.js";
 import { canvasMenu, nodeMenu } from "../menu.js";
 import {
   applyMessage,
@@ -20,8 +20,11 @@ import {
 import { OtherProgramsList } from "../programs.js";
 import { tickLockCountdowns } from "../views.js";
 import { FilterBar, StatusBar, TopBar } from "./bars.js";
+import { ChangelogPage } from "./changelog.js";
 import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
+import { DetailsPanel } from "./panel.js";
 import { PresetsPage } from "./presets.js";
+import { SettingsPage } from "./settings.js";
 import { byId, ChatList } from "./sidebar.js";
 import { TeamCanvas } from "./team-canvas.js";
 import { TeamMenu } from "./team-menu.js";
@@ -51,6 +54,8 @@ const shortcuts = byId("shortcuts");
 
 const state = createState();
 let templates = [];
+let isLoadingPipeline = false;
+const changelog = { version: "", markdown: "", isLoading: false, error: "" };
 const collapsedIds = new Set();
 const marks = createCardMarks();
 const contextMenu = new TeamMenu();
@@ -62,7 +67,7 @@ let noteTimer = null;
 let refitTimer = null;
 let drawnCards = 0;
 let isOffline = false;
-let busy = ""; // "update" or "restart" while the hub does that
+let busy = ""; // "check", "update" or "restart" while the hub does that
 let renderQueued = false;
 let syncing = false; // between "hello" and "synced" the page knows only part of the chats
 let retryDelayMs = RETRY_BASE_MS;
@@ -122,6 +127,13 @@ const presetsPage = new PresetsPage({
   onRefreshModels: () => void loadModels(true),
   onRefreshRuns: () => void loadPipeline(),
 });
+const changelogPage = new ChangelogPage({ onRetry: () => void loadChangelog() });
+const settingsPage = new SettingsPage({
+  onSave: (values) => void saveSettings(values),
+  onCheck: () => void checkForUpdates(),
+  onUpdate: () => void replaceWindow("update"),
+  onRestart: () => void replaceWindow("restart"),
+});
 
 /** A click on a chat or a crew badge selects the card, shows it and opens its details. */
 function selectFromList(nodeId) {
@@ -138,30 +150,27 @@ const chatList = new ChatList({
   onSelect: selectFromList,
 });
 
-const inspector = new InspectorController({
-  panelEl: byId("inspector"),
-  roleEl: byId("inspector-role"),
-  titleEl: byId("inspector-title"),
-  scrollEl: byId("inspector-scroll"),
-  jumpBtn: byId("inspector-jump-btn"),
-  closeBtn: byId("inspector-close-btn"),
-  toolbarEl: byId("inspector-toolbar"),
-  resizeHandleEl: byId("inspector-resize-handle"),
-  onSelectNode: openDetails,
-  onLocateNode: (nodeId) => {
+const panel = new DetailsPanel({
+  onOpen: selectFromList,
+  onClose: closeDetails,
+  onLocate: (nodeId) => {
+    bringBack(nodeId);
+    flushRender();
     canvas.setSelected(nodeId);
     canvas.focusNode(nodeId);
     canvas.focusNodeElement(nodeId);
   },
-  onResetNodePos: (nodeId) => {
+  onPutBack: (nodeId) => {
     marks.pinned.delete(nodeId);
     canvas.resetNodePosition(nodeId);
     scheduleRender();
   },
+  onCopy: (text) => void copyText(text),
   onChange: () => {
-    programsList.markActive(inspector.nodeId);
-    chatList.render(state, inspector.nodeId);
+    programsList.markActive(panel.nodeId);
+    chatList.render(state, panel.nodeId);
   },
+  isMoved: (nodeId) => canvas.placed.has(nodeId),
 });
 
 const programsList = new OtherProgramsList({
@@ -190,12 +199,9 @@ const canvas = new TeamCanvas({
   minimapEl: byId("minimap"),
   minimapSvg: byId("minimap-svg"),
   zoomLabel: byId("zoom-label"),
-  onSelectNode: (nodeId) => inspector.open(nodeId, state),
-  onDoubleClickNode: (nodeId) => inspector.open(nodeId, state),
-  onResetPosition: () => {
-    inspector.updateToolbar();
-    scheduleRender();
-  },
+  onSelectNode: (nodeId) => panel.open(nodeId, state),
+  onDoubleClickNode: (nodeId) => panel.open(nodeId, state),
+  onResetPosition: scheduleRender,
   onToggleCollapse: toggleCollapsed,
   onFollowChange: renderView,
   onOpenMenu: openMenu,
@@ -220,11 +226,11 @@ function scheduleRefit() {
 
 function openDetails(nodeId) {
   canvas.setSelected(nodeId);
-  inspector.open(nodeId, state);
+  panel.open(nodeId, state);
 }
 
 function closeDetails() {
-  inspector.close();
+  panel.close();
   canvas.setSelected(null);
 }
 
@@ -280,10 +286,10 @@ function chooseForCard(node, { id: action, value }) {
 
 function closeCards(nodes, text) {
   if (nodes.length === 0) return; // the chat came back while the menu was open
-  const wasOnCanvas = canvas.nodeMap.has(inspector.nodeId);
+  const wasOnCanvas = canvas.nodeMap.has(panel.nodeId);
   for (const node of nodes) closeCard(marks, node);
   flushRender();
-  if (wasOnCanvas && !canvas.nodeMap.has(inspector.nodeId)) inspector.close(); // it may show a helper below a closed card
+  if (wasOnCanvas && !canvas.nodeMap.has(panel.nodeId)) panel.close(); // it may show a helper below a closed card
   showNote(text);
 }
 
@@ -335,6 +341,8 @@ async function loadModels(isFresh) {
 
 /** The runs of High and the templates. */
 async function loadPipeline() {
+  if (isLoadingPipeline) return;
+  isLoadingPipeline = true;
   try {
     const { runs, templates: found } = await getJson("/pipeline");
     applyMessage(state, { type: "pipeline", runs });
@@ -342,7 +350,23 @@ async function loadPipeline() {
     scheduleRender();
   } catch (error) {
     showNote(`Could not load the pipeline: ${error.message}`);
+  } finally {
+    isLoadingPipeline = false;
   }
+}
+
+async function loadChangelog() {
+  if (changelog.isLoading) return;
+  Object.assign(changelog, { isLoading: true, error: "" });
+  scheduleRender();
+  try {
+    const { version, markdown } = await getJson("/changelog");
+    Object.assign(changelog, { version, markdown });
+  } catch (error) {
+    changelog.error = error.message;
+  }
+  changelog.isLoading = false;
+  scheduleRender();
 }
 
 /** A line in the top bar about something the user just did. It goes away by itself unless `stays` is set. */
@@ -423,25 +447,38 @@ async function openManager() {
   showNote(ok ? "The manager opens in its own window." : "Could not open the manager. Run agent-hub gui.");
 }
 
-async function updateAndRestart() {
+function setBusy(value) {
+  busy = value;
+  scheduleRender();
+}
+
+async function checkForUpdates() {
   if (busy) return;
-  busy = "update";
+  setBusy("check");
   showNote("");
-  renderUpdateButton();
+  try {
+    applyMessage(state, { type: "update", update: await getJson("/update?refresh=1") });
+  } catch (error) {
+    showNote(`Could not check for updates: ${error.message}`);
+  }
+  if (busy === "check") setBusy(""); // the hub may have started anew in the meantime
+}
+
+/** Updates Harness Hub or starts it anew. Both close this window and open the next one. */
+async function replaceWindow(action) {
+  if (busy) return;
+  setBusy(action);
+  showNote("");
   const fail = (reason) => {
-    busy = "";
-    showNote(`Could not update Harness Hub: ${reason}`);
-    renderUpdateButton();
+    setBusy("");
+    showNote(`Could not ${action} Harness Hub: ${reason}`);
   };
   try {
     await saveQueue.drain();
-    const response = await post("/update");
+    const response = await post(`/${action}`);
     const answer = await response.json().catch(() => null);
     if (!response.ok || answer?.ok === false) fail(answer?.error || answer?.message || `HTTP ${response.status}`);
-    else if (answer?.restarting === false) {
-      busy = "";
-      renderUpdateButton();
-    }
+    else if (answer?.restarting === false) setBusy("");
   } catch (error) {
     if (!streamAborted && !state.closed) fail(error?.message || "no answer");
   }
@@ -499,14 +536,28 @@ function flushRender() {
   if (nodes.length !== drawnCards) scheduleRefit();
   drawnCards = nodes.length;
   for (const button of document.querySelectorAll("[data-empty-preset]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.emptyPreset === state.settings.preset));
+    const isChosen = button.dataset.emptyPreset === (state.settings.preset ?? "");
+    button.setAttribute("aria-pressed", String(isChosen));
+    button.classList.toggle("is-main", isChosen);
+    button.classList.toggle("is-plain", !isChosen);
   }
   if (activePage === "presets") presetsPage.render({ settings: state.settings, models: state.models, pipeline: state.pipeline, templates });
+  if (activePage === "changelog") changelogPage.render(changelog);
+  if (activePage === "settings") {
+    settingsPage.render({
+      settings: state.settings,
+      canPin: state.hello?.canPin === true,
+      version: state.hello?.version ?? "",
+      update: state.update,
+      agentApps: state.agentApps,
+      busy,
+    });
+  }
   renderUpdateButton();
-  inspector.render(state);
-  if (!inspector.nodeId) canvas.setSelected(null); // what it showed is gone
-  chatList.render(state, inspector.nodeId);
-  programsList.render(state, inspector.nodeId);
+  panel.render(state);
+  if (!panel.nodeId) canvas.setSelected(null); // what it showed is gone
+  chatList.render(state, panel.nodeId);
+  programsList.render(state, panel.nodeId);
 }
 
 function scheduleRender() {
@@ -519,10 +570,7 @@ function setPage(page) {
   activePage = page;
   app.dataset.page = page;
   byId("page-title").textContent = PAGE_TITLES[page];
-  byId("canvas-page").classList.toggle("hidden", page !== "canvas");
-  byId("presets-page").classList.toggle("hidden", page !== "presets");
-  byId("later-page").classList.toggle("hidden", page === "canvas" || page === "presets");
-  byId("later-title").textContent = `${PAGE_TITLES[page]} isn't in the new look yet`;
+  for (const name of Object.keys(PAGE_TITLES)) byId(`${name}-page`).classList.toggle("hidden", name !== page);
   for (const row of document.querySelectorAll(".page-row[data-page]")) {
     if (row.dataset.page === page) row.setAttribute("aria-current", "page");
     else row.removeAttribute("aria-current");
@@ -532,6 +580,7 @@ function setPage(page) {
     void loadPipeline();
     if (state.models.generatedAt === null) void loadModels(false);
   }
+  if (page === "changelog" && !changelog.markdown) void loadChangelog();
 }
 
 function setSidebar(next) {
@@ -643,7 +692,7 @@ for (const row of document.querySelectorAll(".page-row[data-page]")) {
   row.addEventListener("click", () => setPage(row.dataset.page));
 }
 on("open-manager", openManager);
-on("update-btn", updateAndRestart);
+on("update-btn", () => replaceWindow("update"));
 on("clear-btn", () => clearFinished());
 on("arrange-btn", () => canvas.autoArrange());
 on("fit-btn", () => canvas.fit());
@@ -654,7 +703,6 @@ on("follow-btn", () => {
   if (canvas.isFollowing()) canvas.setFollowing(false);
   else canvas.fit();
 });
-on("inspector-close-btn", closeDetails);
 on("shortcuts-btn", () => shortcuts.showModal());
 on("shortcuts-close", () => shortcuts.close());
 shortcuts.addEventListener("click", (event) => {
@@ -687,8 +735,8 @@ const KEYS = {
 };
 
 function stepDetails(delta) {
-  if (!inspector.nodeId && canvas.selectedId) inspector.open(canvas.selectedId, state);
-  inspector.stepSibling(delta);
+  if (!panel.nodeId && canvas.selectedId) panel.open(canvas.selectedId, state);
+  panel.stepSibling(delta);
 }
 
 document.addEventListener("keydown", (event) => {
@@ -710,7 +758,9 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       filterBar.clear();
       scheduleRender();
-    } else if (inspector.nodeId) {
+    } else if (panel.endSearch()) {
+      event.preventDefault();
+    } else if (panel.nodeId) {
       event.preventDefault();
       closeDetails();
     }
@@ -735,7 +785,7 @@ flushRender();
 new ResizeObserver(scheduleRefit).observe(byId("canvas-viewport"));
 setInterval(() => {
   canvas.tickTimers();
-  inspector.tick();
+  panel.tick();
   tickLockCountdowns(presetsPage.root);
 }, 1000);
 setInterval(reportBounds, BOUNDS_INTERVAL_MS);
