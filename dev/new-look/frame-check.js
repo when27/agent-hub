@@ -1,5 +1,5 @@
 // Measures the page of the new look at many sizes: no card under a bar, nothing cut off, every control there once.
-// `node dev/demo-page.js --new-look --check` runs it. No automatic test does, because tests never open a browser.
+// `node dev/demo-page.js --check` runs it. No automatic test does, because tests never open a browser.
 
 const SIZES = [
   [480, 320], [560, 420], [640, 480], [720, 480], [819, 600], [820, 600], [900, 650], [959, 700], [960, 700], [1040, 700],

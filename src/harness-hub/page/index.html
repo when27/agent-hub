@@ -4,223 +4,194 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Harness Hub</title>
-  <link rel="stylesheet" href="/page/app.css" />
+  <link rel="stylesheet" href="/page/new-look/base.css" />
+  <link rel="stylesheet" href="/page/new-look/icons.css" />
+  <link rel="stylesheet" href="/page/new-look/canvas.css" />
+  <link rel="stylesheet" href="/page/new-look/panel.css" />
+  <link rel="stylesheet" href="/page/new-look/pages.css" />
+  <link rel="stylesheet" href="/page/new-look/presets.css" />
+  <link rel="stylesheet" href="/page/new-look/settings.css" />
+  <link rel="stylesheet" href="/page/new-look/changelog.css" />
+  <link rel="stylesheet" href="/page/new-look/frame.css" />
 </head>
 <body>
-  <div id="app" class="app" data-sidebar="expanded" data-view="canvas">
-    <aside id="sidebar" class="sidebar" aria-label="Navigation">
-      <div class="sidebar-head">
-        <div class="brand">
-          <span id="brand-icon" class="icon-slot" aria-hidden="true"></span>
-          <span class="brand-name sidebar-text">Harness Hub</span>
-        </div>
-        <button id="sidebar-collapse-btn" class="icon-btn" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar"></button>
+  <div id="app" class="app" data-sidebar="expanded" data-page="canvas">
+    <aside class="sidebar" aria-label="Sidebar">
+      <div class="brand">
+        <span class="badge brand-mark" aria-hidden="true"><i class="icon icon-mark"></i></span>
+        <span class="brand-name">Harness Hub</span>
+        <button id="fold-btn" class="button is-icon" type="button" title="Fold the sidebar (Ctrl+B)" aria-label="Fold the sidebar"><i class="icon icon-sidebar" aria-hidden="true"></i></button>
       </div>
 
-      <nav class="sidebar-nav" aria-label="Main views">
-        <button id="nav-canvas" class="nav-item is-active" type="button" data-view="canvas" title="Canvas">
-          <span class="icon-slot" aria-hidden="true"></span>
-          <span class="sidebar-text">Canvas</span>
-        </button>
-
-        <div id="sidebar-chats" class="sidebar-chats" aria-label="Open chats"></div>
-
-        <button id="nav-presets" class="nav-item" type="button" data-view="presets" title="Presets &amp; Pipeline">
-          <span class="icon-slot" aria-hidden="true"></span>
-          <span class="sidebar-text">Presets &amp; Pipeline</span>
-        </button>
-        <button id="nav-changelog" class="nav-item" type="button" data-view="changelog" title="Changelog">
-          <span class="icon-slot" aria-hidden="true"></span>
-          <span class="sidebar-text">Changelog</span>
-        </button>
-        <button id="nav-settings" class="nav-item" type="button" data-view="settings" title="Settings">
-          <span class="icon-slot" aria-hidden="true"></span>
-          <span class="sidebar-text">Settings</span>
-        </button>
-        <button id="open-manager" class="nav-item" type="button" title="Set up, update and repair Agent Hub in its own window">
-          <span class="icon-slot" aria-hidden="true"></span>
-          <span class="sidebar-text">Manage Agent Hub</span>
-        </button>
+      <nav class="pages" aria-label="Pages">
+        <button class="page-row" type="button" data-page="canvas" title="Canvas"><i class="icon icon-tree" aria-hidden="true"></i><i class="icon icon-mark" aria-hidden="true"></i><span>Canvas</span></button>
+        <button class="page-row" type="button" data-page="presets" title="Presets &amp; Pipeline"><i class="icon icon-users" aria-hidden="true"></i><i class="icon icon-users-open" aria-hidden="true"></i><span>Presets &amp; Pipeline</span></button>
+        <button class="page-row" type="button" data-page="changelog" title="Changelog"><i class="icon icon-scroll" aria-hidden="true"></i><i class="icon icon-scroll-open" aria-hidden="true"></i><span>Changelog</span></button>
+        <button class="page-row" type="button" data-page="settings" title="Settings"><i class="icon icon-gear" aria-hidden="true"></i><i class="icon icon-gear-open" aria-hidden="true"></i><span>Settings</span></button>
+        <button id="open-manager" class="page-row" type="button" title="Set up, update and repair Agent Hub in its own window"><i class="icon icon-wrench" aria-hidden="true"></i><span>Manage Agent Hub</span></button>
       </nav>
 
-      <section class="other-programs" aria-labelledby="other-programs-title">
-        <div class="other-programs-head">
-          <h2 id="other-programs-title" class="other-programs-title sidebar-text">Other AI programs</h2>
-          <span id="other-programs-count" class="other-programs-count hidden"></span>
-        </div>
-        <div class="sidebar-text">
-          <div id="other-programs-note" class="other-programs-note" role="status">Looking for AI programs…</div>
-          <ul id="other-programs-list" class="other-programs-list hidden"></ul>
-        </div>
+      <section class="chats" aria-labelledby="chats-title">
+        <h2 id="chats-title" class="sidebar-heading"><span>Chats</span><span id="chats-count"></span></h2>
+        <ul id="chats-list" class="chats-list"></ul>
       </section>
 
-      <div class="sidebar-footer">
-        <div id="open-harnesses" class="open-harnesses" aria-label="Open harnesses"></div>
-        <button id="sidebar-update-btn" class="sidebar-update-btn hidden" type="button" title="Update and restart Harness Hub"></button>
-        <div id="sidebar-version" class="sidebar-version sidebar-text">v—</div>
+      <section class="programs" aria-labelledby="programs-title">
+        <h2 id="programs-title" class="sidebar-heading"><span>Other AI programs</span><span id="programs-count" class="hidden"></span></h2>
+        <p id="programs-note" class="programs-note" role="status">Looking for AI programs…</p>
+        <ul id="programs-list" class="programs-list hidden"></ul>
+      </section>
+
+      <div class="sidebar-foot">
+        <button id="update-btn" class="button is-plain hidden" type="button"><i class="icon icon-update" aria-hidden="true"></i><span></span></button>
+        <button id="hide-btn" class="button is-icon" type="button" title="Hide the sidebar (Ctrl+B)" aria-label="Hide the sidebar"><i class="icon icon-caret-left" aria-hidden="true"></i></button>
+        <span id="version" class="version"></span>
       </div>
     </aside>
 
     <div class="main-column">
-      <header class="topbar">
-        <button id="topbar-sidebar-btn" class="icon-btn topbar-sidebar-btn hidden" type="button" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar"></button>
-        <div class="topbar-title-group">
-          <h1 id="topbar-title" class="topbar-title">Canvas</h1>
-          <span id="conn-note" class="conn-note hidden" role="status" aria-live="polite">Connection lost — reconnecting…</span>
+      <header class="top-bar">
+        <button id="sidebar-btn" class="button is-icon" type="button" title="Show the sidebar (Ctrl+B)" aria-label="Show the sidebar"><i class="icon icon-sidebar" aria-hidden="true"></i></button>
+        <h1 id="page-title" class="page-title">Canvas</h1>
+        <span id="note" class="note hidden"></span>
+        <div class="bar-space"></div>
 
+        <button id="templates-btn" class="button is-plain for-presets hidden" type="button" title="Ready-made teams with their models" aria-haspopup="menu">Templates<i class="icon icon-caret-down" aria-hidden="true"></i></button>
+
+        <fieldset id="preset-switch" class="switch is-main">
+          <legend>Preset</legend>
+          <label><input type="radio" name="preset" value="" /><span data-text="None">None</span></label>
+          <label><input type="radio" name="preset" value="low" /><span data-text="Low">Low</span></label>
+          <label><input type="radio" name="preset" value="medium" /><span data-text="Medium">Medium</span></label>
+          <label><input type="radio" name="preset" value="high" /><span data-text="High">High</span></label>
+        </fieldset>
+        <div id="preset-list" class="list" title="Preset">
+          <select aria-label="Preset">
+            <option value="">None</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
         </div>
 
-        <div class="topbar-spacer"></div>
-
-        <div class="preset-switcher">
-          <span class="preset-switcher-label" aria-hidden="true">Preset</span>
-          <div id="preset-switcher" class="segmented" role="group" aria-label="Operation preset">
-            <button type="button" class="seg-btn preset-btn is-active" data-preset="" aria-pressed="true">None</button>
-            <button type="button" class="seg-btn preset-btn" data-preset="low" aria-pressed="false">Low</button>
-            <button type="button" class="seg-btn preset-btn" data-preset="medium" aria-pressed="false">Medium</button>
-            <button type="button" class="seg-btn preset-btn" data-preset="high" aria-pressed="false">High</button>
-          </div>
+        <fieldset id="show-switch" class="switch for-canvas">
+          <legend>Which helpers to show</legend>
+          <label><input type="radio" name="show" value="task" /><span data-text="Current task">Current task</span></label>
+          <label><input type="radio" name="show" value="active" /><span data-text="Running">Running</span></label>
+          <label><input type="radio" name="show" value="all" /><span data-text="All">All</span></label>
+        </fieldset>
+        <div id="show-list" class="list for-canvas" title="Which helpers to show">
+          <select aria-label="Which helpers to show">
+            <option value="task">Current task</option>
+            <option value="active">Running</option>
+            <option value="all">All</option>
+          </select>
         </div>
 
-        <div id="canvas-controls" class="topbar-controls">
-          <div class="segmented" role="group" aria-label="Show helpers">
-            <button type="button" class="seg-btn" data-show="task">Current task</button>
-            <button type="button" class="seg-btn" data-show="active">Running</button>
-            <button type="button" class="seg-btn" data-show="all">All</button>
-          </div>
-          <button id="clear-btn" class="topbar-btn" type="button" title="Remove finished helpers">Clear finished</button>
-          <button id="arrange-btn" class="topbar-btn" type="button" title="Auto arrange nodes (A)">Auto arrange</button>
-          <button id="fit-btn" class="topbar-btn" type="button" title="Fit tree to view (F)">Fit</button>
-          <div class="zoom-group" role="group" aria-label="Zoom">
-            <button id="zoom-out-btn" class="icon-btn" type="button" title="Zoom out (-)" aria-label="Zoom out"></button>
-            <button id="zoom-label" class="zoom-label" type="button" title="Reset zoom to 100% (0)">100%</button>
-            <button id="zoom-in-btn" class="icon-btn" type="button" title="Zoom in (+)" aria-label="Zoom in"></button>
-          </div>
+        <div class="bar-group is-actions for-canvas">
+          <button id="clear-btn" class="button" type="button" title="Take the finished helpers off the canvas" aria-label="Clear finished"><i class="icon icon-clear" aria-hidden="true"></i><span class="word">Clear finished</span></button>
+          <button id="arrange-btn" class="button" type="button" title="Arrange the cards (A)" aria-label="Arrange"><i class="icon icon-arrange" aria-hidden="true"></i><span class="word">Arrange</span></button>
+          <button id="fit-btn" class="button" type="button" title="Fit the cards to the window (F)" aria-label="Fit"><i class="icon icon-fit" aria-hidden="true"></i><span class="word">Fit</span></button>
+        </div>
+        <div class="bar-group is-zoom for-canvas" role="group" aria-label="Zoom">
+          <button id="zoom-out-btn" class="button is-icon" type="button" title="Zoom out (-)" aria-label="Zoom out"><i class="icon icon-minus" aria-hidden="true"></i></button>
+          <button id="zoom-label" class="button zoom-label" type="button" title="Zoom to 100% (0)">100%</button>
+          <button id="zoom-in-btn" class="button is-icon" type="button" title="Zoom in (+)" aria-label="Zoom in"><i class="icon icon-plus" aria-hidden="true"></i></button>
         </div>
       </header>
 
-      <main class="content">
-        <section id="view-canvas" class="view view-canvas" aria-label="Agent tree canvas">
+      <main id="canvas-page" class="canvas-page">
+        <div id="filter-bar" class="filter-bar" role="search" aria-label="Find and filter cards">
+          <div class="field">
+            <i class="icon icon-search" aria-hidden="true"></i>
+            <input id="card-search" type="search" placeholder="Find a card (/)" aria-label="Find a card" autocomplete="off" spellcheck="false" />
+            <button id="search-clear" class="button is-icon is-small" type="button" title="Clear the search" aria-label="Clear the search"><i class="icon icon-close" aria-hidden="true"></i></button>
+          </div>
+          <fieldset id="role-filters" class="filters"></fieldset>
+          <div id="role-list" class="list" title="Which cards to show">
+            <select aria-label="Which cards to show"></select>
+          </div>
+          <div class="bar-space"></div>
+          <span id="match-count" class="match-count" role="status"></span>
+        </div>
+
+        <div class="canvas-and-panel">
           <div id="canvas-viewport" class="canvas-viewport" tabindex="-1">
             <svg id="canvas-grid" class="canvas-grid" aria-hidden="true"></svg>
             <div id="canvas-world" class="canvas-world">
               <svg id="canvas-edges" class="canvas-edges" aria-hidden="true"></svg>
-              <div id="canvas-nodes" class="canvas-nodes" role="region" aria-label="Agent nodes"></div>
+              <div id="canvas-nodes" class="canvas-nodes" role="region" aria-label="Cards"></div>
               <svg id="canvas-guides" class="canvas-guides" aria-hidden="true"></svg>
             </div>
 
-            <div id="canvas-filter-bar" class="canvas-filter-bar canvas-overlay" role="search" aria-label="Filter nodes">
-              <div class="canvas-search-wrap">
-                <input id="canvas-search" class="canvas-search" type="search" placeholder="Filter nodes… (/)" aria-label="Filter nodes" autocomplete="off" spellcheck="false" />
-                <button id="canvas-search-clear" class="icon-btn canvas-search-clear hidden" type="button" title="Clear search" aria-label="Clear search"></button>
-              </div>
-              <div class="filter-pills" role="group" aria-label="Filter by role or status">
-                <button type="button" class="filter-pill is-active" data-role-filter="all" aria-pressed="true">All</button>
-                <button type="button" class="filter-pill" data-role-filter="implementor" aria-pressed="false">Implementor</button>
-                <button type="button" class="filter-pill" data-role-filter="reader" aria-pressed="false">Reader</button>
-                <button type="button" class="filter-pill" data-role-filter="planner" aria-pressed="false">Planner</button>
-                <button type="button" class="filter-pill" data-role-filter="auditor" aria-pressed="false">Auditor</button>
-                <button type="button" class="filter-pill" data-role-filter="test-writer" aria-pressed="false">Test Writer</button>
-                <button type="button" class="filter-pill" data-role-filter="merger" aria-pressed="false">Merger</button>
-                <button type="button" class="filter-pill" data-role-filter="debloater" aria-pressed="false">Debloater</button>
-                <button type="button" class="filter-pill" data-role-filter="panel" aria-pressed="false">Panel</button>
-                <button type="button" class="filter-pill" data-role-filter="failed" aria-pressed="false">Failed</button>
-              </div>
-              <span id="canvas-match-count" class="canvas-match-count" aria-live="polite"></span>
-            </div>
-
             <div id="canvas-empty" class="canvas-empty">
-              <div id="empty-icon" class="empty-icon" aria-hidden="true"></div>
-              <h2 class="empty-title">Waiting for a harness</h2>
-              <p class="empty-body">Prompt Claude Code, OpenAI Codex, Google Antigravity, or DeepSeek Harness to see its architect and helper tree here.</p>
-              <div id="empty-presets" class="empty-presets" role="group" aria-label="Quick presets">
-                <button type="button" class="empty-preset-btn" data-empty-preset="low">Low (up to 2 workers)</button>
-                <button type="button" class="empty-preset-btn" data-empty-preset="medium">Medium (up to 6 workers)</button>
-                <button type="button" class="empty-preset-btn" data-empty-preset="high">High (Blind Billboard)</button>
+              <svg class="empty-team" viewBox="0 0 120 108" aria-hidden="true">
+                <path class="empty-line" d="M60 48v12M30 76V60h60v16" />
+                <path d="M44 2h32a7 7 0 0 1 7 7v23L69 46H44a7 7 0 0 1-7-7V9a7 7 0 0 1 7-7z" />
+                <path d="M19 76h22a4 4 0 0 1 4 4v17l-9 9H19a4 4 0 0 1-4-4V80a4 4 0 0 1 4-4z" />
+                <path d="M79 76h22a4 4 0 0 1 4 4v17l-9 9H79a4 4 0 0 1-4-4V80a4 4 0 0 1 4-4z" />
+              </svg>
+              <h2 class="empty-title">Waiting for a chat</h2>
+              <p class="empty-body">Send a prompt in Claude Code, Codex, Antigravity or DeepSeek Harness, and its team shows up here.</p>
+              <div id="empty-presets" class="empty-presets" role="group" aria-label="Preset">
+                <button type="button" class="button is-plain" data-empty-preset="">None</button>
+                <button type="button" class="button is-plain" data-empty-preset="low">Low (up to 2 workers)</button>
+                <button type="button" class="button is-plain" data-empty-preset="medium">Medium (up to 6 workers)</button>
+                <button type="button" class="button is-plain" data-empty-preset="high">High (blind review)</button>
               </div>
             </div>
 
-            <div id="canvas-hud" class="canvas-hud canvas-overlay" aria-label="Canvas status">
-              <span id="hud-stats" class="hud-stats"></span>
-              <span id="hud-preset" class="hud-preset" title="Operation preset">No preset</span>
-              <button id="hud-follow-btn" class="hud-btn is-active" type="button" aria-pressed="true" title="Auto-fit tree to view">Auto-fit</button>
-              <button id="hud-shortcuts-btn" class="hud-btn hud-shortcuts" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
-            </div>
-
-            <div id="minimap" class="minimap hidden" aria-label="Canvas minimap">
+            <div id="minimap" class="minimap hidden" aria-label="Small map of the canvas">
               <svg id="minimap-svg" class="minimap-svg"></svg>
             </div>
           </div>
 
-          <aside id="inspector" class="inspector hidden" aria-label="Node details">
-            <div id="inspector-resize-handle" class="inspector-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize inspector"></div>
-            <div class="inspector-head">
-              <div class="inspector-head-text">
-                <div id="inspector-role" class="inspector-role"></div>
-                <div id="inspector-title" class="inspector-title"></div>
-              </div>
-              <button id="inspector-close-btn" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close inspector"></button>
-            </div>
-            <div id="inspector-toolbar" class="inspector-toolbar" role="toolbar" aria-label="Inspector navigation">
-              <button type="button" class="insp-tool-btn" data-inspector-action="parent" title="Open parent node" disabled>↑ Parent</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="prev" title="Previous sibling ([)" disabled>← Prev</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="next" title="Next sibling (])" disabled>Next →</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="locate" title="Center on node" disabled>Locate</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="reset-pos" title="Reset node position" disabled>Reset pos</button>
-              <button type="button" class="insp-tool-btn" data-inspector-action="copy-md" title="Copy Markdown summary" disabled>Copy MD</button>
-            </div>
-            <div id="inspector-scroll" class="inspector-scroll"></div>
-            <button id="inspector-jump-btn" class="jump-btn hidden" type="button">Jump to latest</button>
-          </aside>
-        </section>
+          <aside id="inspector" class="panel hidden" aria-label="Details"></aside>
+        </div>
 
-        <section id="view-presets" class="view view-scroll hidden" aria-label="Presets and Pipeline">
-          <div id="presets-root" class="page-panel"></div>
-        </section>
-
-        <section id="view-changelog" class="view view-scroll hidden" aria-label="Changelog">
-          <div id="changelog-root" class="page-panel"></div>
-        </section>
-
-        <section id="view-settings" class="view view-scroll hidden" aria-label="Settings">
-          <div id="settings-root" class="page-panel"></div>
-        </section>
+        <footer class="status-bar" aria-label="Status">
+          <span id="card-count" class="card-count"></span>
+          <span id="status-counts" class="status-counts"></span>
+          <div class="bar-space"></div>
+          <button id="follow-btn" class="button is-small" type="button"><i class="icon icon-fit" aria-hidden="true"></i><span class="word"></span></button>
+          <button id="shortcuts-btn" class="button is-small" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><i class="icon icon-keyboard" aria-hidden="true"></i><span class="word">Shortcuts</span></button>
+        </footer>
       </main>
+
+      <main id="presets-page" class="page hidden" aria-labelledby="page-title"></main>
+      <main id="changelog-page" class="page hidden" aria-labelledby="page-title"></main>
+      <main id="settings-page" class="page hidden" aria-labelledby="page-title"></main>
     </div>
 
-    <div id="shortcuts-modal" class="shortcuts-modal hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
-      <div class="shortcuts-card">
-        <div class="modal-head">
-          <h2 id="shortcuts-title" class="modal-title">Keyboard shortcuts</h2>
-          <button id="shortcuts-close-btn" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close keyboard shortcuts"></button>
-        </div>
-        <div class="shortcuts-list">
-          <div class="shortcut-row"><span>Focus node search</span><span class="shortcut-keys"><kbd>/</kbd></span></div>
-          <div class="shortcut-row"><span>Reset zoom to 100%</span><span class="shortcut-keys"><kbd>0</kbd></span></div>
-          <div class="shortcut-row"><span>Show current task helpers</span><span class="shortcut-keys"><kbd>1</kbd></span></div>
-          <div class="shortcut-row"><span>Show running helpers</span><span class="shortcut-keys"><kbd>2</kbd></span></div>
-          <div class="shortcut-row"><span>Show all helpers</span><span class="shortcut-keys"><kbd>3</kbd></span></div>
-          <div class="shortcut-row"><span>Fit tree to view</span><span class="shortcut-keys"><kbd>F</kbd></span></div>
-          <div class="shortcut-row"><span>Auto-arrange nodes</span><span class="shortcut-keys"><kbd>A</kbd></span></div>
-          <div class="shortcut-row"><span>Zoom in / out</span><span class="shortcut-keys"><kbd>+</kbd><kbd>-</kbd></span></div>
-          <div class="shortcut-row"><span>Open Presets &amp; Pipeline</span><span class="shortcut-keys"><kbd>P</kbd></span></div>
-          <div class="shortcut-row"><span>Previous / next sibling in inspector</span><span class="shortcut-keys"><kbd>[</kbd><kbd>]</kbd></span></div>
-          <div class="shortcut-row"><span>Toggle this shortcuts dialog</span><span class="shortcut-keys"><kbd>?</kbd></span></div>
-          <div class="shortcut-row"><span>Close dialog, clear search, or close inspector</span><span class="shortcut-keys"><kbd>Esc</kbd></span></div>
-          <div class="shortcut-row"><span>Toggle sidebar</span><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>B</kbd></span></div>
-          <div class="shortcut-row"><span>Move focused node (Shift moves 50px)</span><span class="shortcut-keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span></div>
-          <div class="shortcut-row"><span>Snap node to 20px grid while dragging</span><span class="shortcut-keys"><kbd>Shift</kbd><kbd>drag</kbd></span></div>
-          <div class="shortcut-row"><span>Disable alignment snap while dragging</span><span class="shortcut-keys"><kbd>Alt</kbd><kbd>drag</kbd></span></div>
-          <div class="shortcut-row"><span>Open focused node in inspector</span><span class="shortcut-keys"><kbd>Enter</kbd></span></div>
-          <div class="shortcut-row"><span>Pin, highlight, update or close a node</span><span class="shortcut-keys"><kbd>right-click</kbd><kbd>Shift</kbd><kbd>F10</kbd></span></div>
-        </div>
+    <dialog id="shortcuts" class="shortcuts" aria-labelledby="shortcuts-title">
+      <div class="shortcuts-head">
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+        <button id="shortcuts-close" class="button is-icon is-small" type="button" title="Close (Esc)" aria-label="Close the shortcuts"><i class="icon icon-close" aria-hidden="true"></i></button>
       </div>
-    </div>
+      <dl class="shortcuts-rows">
+        <div><dt>Find a card</dt><dd><kbd>/</kbd></dd></div>
+        <div><dt>Fit the cards to the window</dt><dd><kbd>F</kbd></dd></div>
+        <div><dt>Arrange the cards</dt><dd><kbd>A</kbd></dd></div>
+        <div><dt>Zoom in or out</dt><dd><kbd>+</kbd><kbd>-</kbd></dd></div>
+        <div><dt>Zoom to 100%</dt><dd><kbd>0</kbd></dd></div>
+        <div><dt>Show the current task</dt><dd><kbd>1</kbd></dd></div>
+        <div><dt>Show what is running</dt><dd><kbd>2</kbd></dd></div>
+        <div><dt>Show everything</dt><dd><kbd>3</kbd></dd></div>
+        <div><dt>Open Presets &amp; Pipeline</dt><dd><kbd>P</kbd></dd></div>
+        <div><dt>Fold, hide or show the sidebar</dt><dd><kbd>Ctrl</kbd><kbd>B</kbd></dd></div>
+        <div><dt>Previous or next card in the details</dt><dd><kbd>[</kbd><kbd>]</kbd></dd></div>
+        <div><dt>Close this, a search or the details</dt><dd><kbd>Esc</kbd></dd></div>
+        <div><dt>Open the card you're on</dt><dd><kbd>Enter</kbd></dd></div>
+        <div><dt>Move the card you're on, faster with Shift</dt><dd><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></dd></div>
+        <div><dt>Move a card in steps of 20</dt><dd><kbd>Shift</kbd><kbd>drag</kbd></dd></div>
+        <div><dt>Move a card without lining it up</dt><dd><kbd>Alt</kbd><kbd>drag</kbd></dd></div>
+        <div><dt>Pin, colour, update or close a card</dt><dd><kbd>right-click</kbd><kbd>Shift</kbd><kbd>F10</kbd></dd></div>
+      </dl>
+    </dialog>
 
-    <div id="action-note" class="action-note hidden" role="status" aria-live="polite"></div>
     <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
 
-  <script type="module" src="/page/app.js"></script>
+  <script type="module" src="/page/new-look/app.js"></script>
 </body>
 </html>

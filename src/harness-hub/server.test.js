@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { applyMessage, callStatus, createState } from "./page/model.js";
-import { createWindowServer, loadPageFiles, NEW_LOOK_INDEX } from "./server.js";
+import { createWindowServer, loadPageFiles } from "./server.js";
 import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
 
@@ -227,22 +227,13 @@ test("every response has the security headers; wrong Host and unknown routes are
   assert.equal(wrongMethod.status, 403);
 });
 
-test("the real page finds every file it names, and today's page does not load the new look", () => {
+test("the real page finds every file it names and needs nothing that the page rules forbid", () => {
   const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
   const { index, files } = loadPageFiles(pageDir);
-  const named = (text) => [...text.matchAll(/["'(]\/page\/([^"')]+)/g)].map((match) => match[1]);
-  const styles = [...files].filter(([name]) => name.endsWith(".css"));
-  const fromNewLook = styles.flatMap(([, { body }]) => named(body.toString("utf8")));
-  assert.equal(fromNewLook.filter((name) => name.endsWith(".ttf")).length, 5);
-  for (const name of [...named(index), ...fromNewLook]) assert.ok(files.has(name), name);
-  const today = [index, ...[...files].filter(([name]) => !name.includes("/")).map(([, { body }]) => body.toString("utf8"))];
-  assert.ok(today.length > 5);
-  for (const text of today) assert.doesNotMatch(text, /new-look|\/page\/fonts/);
-});
-
-test("the page of the new look finds every file it names and needs nothing that the page rules forbid", () => {
-  const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
-  const { index, files } = loadPageFiles(pageDir, NEW_LOOK_INDEX);
+  const styles = [...files].filter(([name]) => name.endsWith(".css")).map(([, { body }]) => body.toString("utf8"));
+  const inStyles = styles.flatMap((style) => [...style.matchAll(/["'(]\/page\/([^"')]+)/g)].map((match) => match[1]));
+  assert.equal(inStyles.filter((name) => name.endsWith(".ttf")).length, 5);
+  for (const name of inStyles) assert.ok(files.has(name), name);
   const named = [...index.matchAll(/(?:src|href)="([^"#]*)"/g)].map((match) => match[1]);
   assert.ok(named.length > 5);
   for (const path of named) assert.ok(path.startsWith("/page/") && files.has(path.slice("/page/".length)), path);

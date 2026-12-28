@@ -2,11 +2,10 @@
 // or for the picture in the README. It reads no real chat or setting.
 //   node dev/demo-page.js [--seconds 600]                        prints a link for any browser
 //   node dev/demo-page.js --shot docs/images/harness-hub.png     saves a picture with an invisible Edge or Chrome
-//   node dev/demo-page.js --new-look                              the page of the new look instead (plan.md)
-//   node dev/demo-page.js --new-look --check                      measures its bars and cards at many sizes
+//   node dev/demo-page.js --check                                 measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
 // --page presets (or changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
-// --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --new-look --shot a.png --helpers 30
+// --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --shot a.png --helpers 30
 // --empty shows it as it is before the first chat
 // --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,7 +16,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { WINDOW_VERSION } from "../src/harness-hub/protocol.js";
-import { createWindowServer, loadPageFiles, NEW_LOOK_INDEX } from "../src/harness-hub/server.js";
+import { createWindowServer, loadPageFiles } from "../src/harness-hub/server.js";
 import { saveSettings } from "../src/harness-hub/settings.js";
 import { withPage } from "./demo-browser.js";
 import { DEMO_MODELS, makeDemoRuns } from "./demo-teams.js";
@@ -28,7 +27,6 @@ const { values } = parseArgs({
     seconds: { type: "string", default: "600" },
     theme: { type: "string", default: "dark" },
     shot: { type: "string" },
-    "new-look": { type: "boolean", default: false },
     samples: { type: "boolean", default: false },
     helpers: { type: "string", default: "4" },
     select: { type: "string" },
@@ -53,14 +51,9 @@ function sampleSheet() {
   return { index: read("samples.html").replace("<html", `<html data-theme="${values.theme}"`), files };
 }
 
-function chosenPages() {
-  if (values.samples) return sampleSheet();
-  return values["new-look"] ? loadPageFiles(pageDir, NEW_LOOK_INDEX) : undefined;
-}
-
 const hubWindow = createWindowServer({
   pageDir,
-  pages: chosenPages(),
+  pages: values.samples ? sampleSheet() : undefined,
   stateDir,
   version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
   isAlive: () => true,

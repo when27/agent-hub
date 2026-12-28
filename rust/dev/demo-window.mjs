@@ -1,5 +1,5 @@
 // Opens the native window on the real window server with made-up agents. It touches no real chat or setting.
-//   node rust/dev/demo-window.mjs [--release] [--seconds 60] [--helpers 12] [--reconnect] [--theme dark] [--new-look] [--binary FILE]
+//   node rust/dev/demo-window.mjs [--release] [--seconds 60] [--helpers 12] [--reconnect] [--theme dark] [--binary FILE]
 // It ends with exit code 1 when the window never connected or did not close normally.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -20,7 +20,6 @@ const { values } = parseArgs({
     seconds: { type: "string", default: "60" },
     helpers: { type: "string", default: "12" },
     theme: { type: "string", default: "system" },
-    "new-look": { type: "boolean", default: false },
     binary: { type: "string" },
   },
 });
@@ -91,7 +90,7 @@ hubWindow.setProcesses([app, claudeCode(pids.chat), ...others]);
 hubWindow.setAgentApps("Last check 23 Dec, 11:45: Claude Code was updated to 2.1.357. OpenAI Codex is in use and gets its turn when you close it.");
 
 const startedAt = performance.now();
-const child = spawn(binary, values["new-look"] ? ["--window", "--new-look"] : [], {
+const child = spawn(binary, ["--window"], {
   stdio: ["pipe", "inherit", "inherit"],
   env: values.bench || values.uncapped
     ? { ...process.env, AGENT_HUB_WINDOW_BENCH: "1", AGENT_HUB_WINDOW_UNCAPPED: values.uncapped ? "1" : "0" }

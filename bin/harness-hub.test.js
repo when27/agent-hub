@@ -41,7 +41,7 @@ function cleanEnv(extra = {}) {
   const env = { ...process.env };
   for (const key of [
     "AGENT_HUB_DEPTH", "AGENT_HUB_PARENT_CALL", "AGENT_HUB_WINDOW", "AGENT_HUB_READ_ONLY",
-    "AGENT_HUB_STATE_DIR", "AGENT_HUB_WINDOW_NEW_LOOK", "NoDefaultCurrentDirectoryInExePath",
+    "AGENT_HUB_STATE_DIR", "NoDefaultCurrentDirectoryInExePath",
   ]) delete env[key];
   return { ...env, NODE_TEST_CONTEXT: "child-v8", ...extra };
 }
@@ -565,30 +565,6 @@ test("without arguments the command shows the running window and says so", async
   });
   assert.deepEqual(await runCommand(), { code: 0, out: "Harness Hub is open." });
   assert.deepEqual(shown, ["/show"]);
-  assert.deepEqual(await runCommand("--new-look"),
-    { code: 1, out: "Harness Hub is already open. Close it first, then run this again." });
-  assert.deepEqual(shown, ["/show"], "today's window is not brought to the front as if it were the new one");
   rmSync(windowPaths(fx.stateDir).record);
   assert.deepEqual(await runCommand(), { code: 1, out: "Could not open the Harness Hub window." }, "tests never start a real window");
-});
-
-test("the new look is served in the browser only when it was asked for", async (t) => {
-  const pageOf = async (env) => {
-    const fx = setup(t);
-    mkdirSync(join(fx.pageDir, "new-look"));
-    writeFileSync(join(fx.pageDir, "new-look", "index.html"), INDEX.replace("tiny page", "new page"));
-    const id = randomUUID();
-    fx.spawnBin(id, { env });
-    const record = await waitFor(async () => {
-      const found = await fx.readRecord();
-      return found?.state === "ready" && found;
-    }, 10000, "the window");
-    const base = `http://127.0.0.1:${record.port}`;
-    const cookie = await openCookie(base, join(fx.runDir, `open-${id}.html`));
-    const page = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text();
-    await fx.killBrowser();
-    return page;
-  };
-  assert.match(await pageOf({ AGENT_HUB_WINDOW_NEW_LOOK: "1" }), /new page/);
-  assert.match(await pageOf({}), /tiny page/);
 });

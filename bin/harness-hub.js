@@ -16,7 +16,7 @@ import {
   WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readAnyRecord, readWindowRecord, windowPaths, writeJsonFile,
   writeWindowRecord,
 } from "../src/harness-hub/protocol.js";
-import { createWindowServer, loadPageFiles, NEW_LOOK_INDEX } from "../src/harness-hub/server.js";
+import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
 import { harnessHubSettings, loadConfig } from "../src/config.js";
 import { appWindowProgram, openManager } from "../src/updater/app.js";
@@ -72,18 +72,8 @@ function parseArgs(argv) {
 }
 
 const argv = process.argv.slice(2);
-/** The new look, until it replaces today's window (`plan.md`). The window and its restarts inherit it. */
-const NEW_LOOK_ENV = "AGENT_HUB_WINDOW_NEW_LOOK";
-if (argv.length === 0 || (argv.length === 1 && argv[0] === "--new-look")) {
+if (argv.length === 0) {
   const stateDir = resolve(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
-  if (argv.length === 1) {
-    const open = readAnyRecord(stateDir);
-    if (open && isAlive(open.pid)) {
-      console.log("Harness Hub is already open. Close it first, then run this again.");
-      process.exit(1);
-    }
-    process.env[NEW_LOOK_ENV] = "1";
-  }
   let code = 1;
   try {
     const { showWindow } = await import("../src/harness-hub/launch.js");
@@ -106,7 +96,6 @@ const { dir: runDir, record: recordPath, bounds: boundsPath, lock: lockDir } = w
 const profileDir = join(runDir, `profile-${id}`);
 const openPagePath = join(runDir, `open-${id}.html`);
 const pageDir = page ?? join(HUB_ROOT, "src", "harness-hub", "page");
-const hasNewLook = process.env[NEW_LOOK_ENV] === "1";
 
 function ensureRunDir() {
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -616,7 +605,6 @@ function startNative() {
       code: hubWindow.armOpen(),
       bounds: savedBounds,
       alwaysOnTop: hubWindow.settings().alwaysOnTop === true,
-      hasNewLook,
       env: process.env,
       allowInTest: Boolean(process.env.AGENT_HUB_NATIVE_UI),
     });
@@ -770,7 +758,6 @@ async function performUpdateAndRestart() {
 try {
   hubWindow = createWindowServer({
     pageDir,
-    pages: hasNewLook ? loadPageFiles(pageDir, NEW_LOOK_INDEX) : undefined,
     hubRoot: HUB_ROOT,
     stateDir,
     hubToken,

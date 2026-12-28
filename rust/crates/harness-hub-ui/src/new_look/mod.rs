@@ -1,8 +1,7 @@
-//! The new look of the Harness Hub window, built next to today's until it can replace it (`plan.md`).
+//! What the Harness Hub window looks like.
 //!
-//! [`Window`] draws the new sidebar, bars, canvas and details around the parts of today's window that show nothing:
-//! the connection, the settings and what is selected, pinned or closed. `--window --new-look` opens it with the real
-//! hub, and `--new-look` alone opens a trial with made-up data.
+//! [`Window`] draws the sidebar, bars, canvas, details and pages around [`ShellApp`], which keeps the connection, the
+//! settings and what is selected, pinned or closed. `--demo` opens it with made-up data and no hub.
 
 pub(crate) mod badge;
 mod bars;
@@ -50,9 +49,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use theme::Look;
 
-const TITLE: &str = "Harness Hub: trial of the new look (T: dark or light, N: more helpers, S: samples, \
+const TITLE: &str = "Harness Hub with made-up chats (T: dark or light, N: more helpers, E: all finish, S: samples, \
     Ctrl+1 2 3: 100, 125, 150%)";
-const APP_ID: &str = "harness-hub-new-look";
+const APP_ID: &str = "harness-hub-demo";
 const WINDOW_SIZE: (f32, f32) = (1240.0, 740.0);
 const MIN_SIZE: (f32, f32) = (480.0, 320.0);
 /// Below this width of the window the sidebar folds, and the preset switch becomes a list.
@@ -666,6 +665,9 @@ impl eframe::App for Window {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui, now_unix_ms());
+        if let Some(benchmark) = &mut self.app.benchmark {
+            benchmark.frame(ui.ctx());
+        }
     }
 
     fn on_exit(&mut self) {

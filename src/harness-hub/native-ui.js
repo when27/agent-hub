@@ -115,7 +115,6 @@ export function launchNativeUi({
   code,
   bounds,
   alwaysOnTop = false,
-  hasNewLook = false,
   platform = process.platform,
   env = process.env,
   hubRoot = HUB_ROOT,
@@ -140,8 +139,7 @@ export function launchNativeUi({
   // The fake window of a Windows test is a console program, which would flash and take the focus.
   const hidden = testContext && platform === "win32";
   // Without this the Start menu copy of the program asks the hub for a window instead of showing one.
-  // An older program does not know the new look and shows today's window.
-  const args = hasNewLook ? ["--window", "--new-look"] : ["--window"];
+  const args = ["--window"];
   const child = spawnImpl(command, args, {
     detached: !hidden,
     stdio: ["pipe", "ignore", "ignore"],

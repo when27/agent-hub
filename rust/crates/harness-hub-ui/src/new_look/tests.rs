@@ -13,20 +13,18 @@ const SIDEBAR_WIDTH: f32 = sidebar::WIDTH;
 const BARS_BOTTOM: f32 = bars::TOP_HEIGHT + bars::FILTER_HEIGHT;
 
 #[test]
-fn only_its_own_argument_opens_the_new_look() {
+fn only_its_own_argument_opens_the_made_up_chats() {
     let mode = |args: &[&str], exe: &str| {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         choose_mode(&args, Path::new(exe))
     };
     for exe in ["harness-hub-ui.exe", "Harness Hub.exe"] {
-        assert_eq!(mode(&["--new-look"], exe), manager::Mode::NewLook);
+        assert_eq!(mode(&["--demo"], exe), manager::Mode::Demo);
         assert_eq!(mode(&["--window"], exe), manager::Mode::HarnessHub);
-        let both = mode(&["--window", "--new-look"], exe);
-        assert_eq!(both, manager::Mode::NewHarnessHub);
-        assert_eq!(
-            mode(&["--new-look", "extra"], exe),
-            manager::Mode::HarnessHub
-        );
+        assert_eq!(mode(&["--demo", "extra"], exe), manager::Mode::HarnessHub);
+        // An older hub that still asks for the new look by name gets the same window.
+        let by_name = mode(&["--window", "--new-look"], exe);
+        assert_eq!(by_name, manager::Mode::HarnessHub);
     }
     assert_eq!(mode(&[], "harness-hub-ui.exe"), manager::Mode::HarnessHub);
 }
@@ -443,7 +441,7 @@ fn page_and_window_have_the_same_icons_and_the_fonts_hold_them() {
 
 #[test]
 fn page_and_window_list_the_same_shortcuts() {
-    const PAGE: &str = include_str!("../../../../../src/harness-hub/page/new-look/index.html");
+    const PAGE: &str = include_str!("../../../../../src/harness-hub/page/index.html");
     let rows: Vec<_> = PAGE
         .lines()
         .filter_map(|line| {
@@ -1772,7 +1770,7 @@ fn a_question_mark_closes_the_open_shortcuts_dialog_without_opening_it_again() {
     assert!(!trial.shortcuts.is_open());
 }
 
-const LOOK_PAGE: &str = include_str!("../../../../../src/harness-hub/page/new-look/index.html");
+const LOOK_PAGE: &str = include_str!("../../../../../src/harness-hub/page/index.html");
 
 /// Where a text is on the canvas. The preset switch in the top bar has some of the same words.
 fn below_the_bars(texts: &[(String, Rect)], wanted: &str) -> Option<Pos2> {

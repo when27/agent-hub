@@ -24,7 +24,7 @@ const WINDOW_TITLE: &str = "Harness Hub";
 const APP_ID: &str = "agent-hub-harness-hub";
 
 /// Read the start-up line from stdin, connect and show the window until it closes.
-pub fn run(has_new_look: bool) -> Result<(), String> {
+pub fn run() -> Result<(), String> {
     let benchmark = std::env::var_os("AGENT_HUB_WINDOW_BENCH")
         .filter(|v| v == "1")
         .map(|_| std::time::Instant::now());
@@ -76,7 +76,6 @@ pub fn run(has_new_look: bool) -> Result<(), String> {
                     always_on_top,
                     benchmark,
                     &wake_ctx,
-                    has_new_look,
                 ))
             }),
         );
@@ -112,7 +111,6 @@ fn create_app(
     always_on_top: bool,
     benchmark: Option<std::time::Instant>,
     wake_ctx: &OnceLock<egui::Context>,
-    has_new_look: bool,
 ) -> Box<dyn eframe::App> {
     if let Some(start) = benchmark {
         eprintln!("graphics ready: {} ms", start.elapsed().as_millis());
@@ -120,12 +118,8 @@ fn create_app(
     let ctx = cc.egui_ctx.clone();
     let _ = wake_ctx.set(ctx.clone());
     ctx.request_repaint();
-    if has_new_look {
-        new_look::init(&ctx);
-        new_look::motion::follow_system(&ctx);
-    } else {
-        style::init(&ctx);
-    }
+    new_look::init(&ctx);
+    new_look::motion::follow_system(&ctx);
     let (chrome_w, chrome_h, monitors, primary, scale_factor) = match cc.winit_window() {
         Some(window) => {
             let outer = window.outer_size();
@@ -201,11 +195,8 @@ fn create_app(
     }
 
     let mut app = app::ShellApp::new(handle, pending_inner_size, pending_position, always_on_top);
-    if has_new_look {
-        return Box::new(new_look::Window::new(app));
-    }
     app.benchmark = benchmark.map(app::Benchmark::new);
-    Box::new(app)
+    Box::new(new_look::Window::new(app))
 }
 
 pub(crate) fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() + Send + Sync> {

@@ -70,7 +70,7 @@ struct PageData {
 }
 
 /// Opt-in UI callback rate. Never run a busy repaint loop during normal use.
-pub(super) struct Benchmark {
+pub(crate) struct Benchmark {
     start: std::time::Instant,
     first: bool,
     frames: usize,
@@ -85,7 +85,7 @@ impl Benchmark {
             synced: None,
         }
     }
-    fn frame(&mut self, ctx: &egui::Context) {
+    pub(crate) fn frame(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.first) {
             eprintln!("first UI pass: {} ms", self.start.elapsed().as_millis());
         }
@@ -105,7 +105,7 @@ impl Benchmark {
 }
 
 pub struct ShellApp {
-    pub(super) benchmark: Option<Benchmark>,
+    pub(crate) benchmark: Option<Benchmark>,
     client: ClientHandle,
     pub(crate) state: SyncedState,
     settings: SettingsTracker,

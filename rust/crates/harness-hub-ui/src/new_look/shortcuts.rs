@@ -42,6 +42,16 @@ pub const ROWS: [(&str, &[&str]); 17] = [
         &["right-click", "Shift", "F10"],
     ),
 ];
+/// Only this window has a terminal.
+const TERMINAL_ROWS: [(&str, &[&str]); 4] = [
+    ("Open the terminal or go back", &["Ctrl", "`"]),
+    ("New terminal tab", &["Ctrl", "Shift", "T"]),
+    (
+        "Next terminal tab, or previous with Shift",
+        &["Ctrl", "Tab"],
+    ),
+    ("Close the terminal tab", &["Ctrl", "Shift", "W"]),
+];
 
 /// The keyboard moves into the dialog when it opens, and back when it closes.
 #[derive(Default)]
@@ -126,7 +136,7 @@ fn show(ctx: &Context, look: &Look, is_new: bool) -> bool {
         ScrollArea::vertical()
             .max_height((room.y - PAGE_TITLE.line - 12.0).max(0.0))
             .show(ui, |ui| {
-                for (what, keys) in ROWS {
+                for (what, keys) in ROWS.into_iter().chain(TERMINAL_ROWS) {
                     show_row(ui, look, width, what, keys);
                 }
             });
