@@ -15,7 +15,7 @@ pub(crate) mod motion;
 #[cfg(test)]
 mod motion_tests;
 pub(crate) mod page;
-mod panel;
+pub(crate) mod panel;
 #[cfg(test)]
 mod pictures;
 pub(crate) mod presets;
@@ -28,15 +28,16 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 pub(crate) mod theme;
+#[cfg(test)]
+mod window_tests;
 
 use crate::canvas::filter::{FilterPill, FilterResult};
-use crate::canvas::{Canvas, CanvasAction};
+use crate::canvas::{Canvas, CanvasAction, ZOOM_STEP};
 use crate::client::Request;
 use crate::shell::app::ShellApp;
 use crate::shell::logic::now_unix_ms;
 use crate::shell::presets::{PresetTemplate, parse_templates};
 use crate::shell::sidebar::{Mode, View as Page};
-use crate::shell::toolbar::ZOOM_STEP;
 use crate::state::cards::{CLOSED_CARDS_TEXT, CanvasChoice};
 use crate::state::{Chat, Node, NodeStatus, Tree};
 use bars::{Action, FilterBar, StatusBar, TopBar};
@@ -135,9 +136,7 @@ pub struct Window {
 
 impl Window {
     /// The new look around `app`, which keeps the connection to the hub. The context needs [`init`].
-    pub fn new(mut app: ShellApp) -> Self {
-        app.canvas = Canvas::in_new_look();
-        app.set_visuals = theme::apply_visuals;
+    pub fn new(app: ShellApp) -> Self {
         Self {
             app,
             all: Rc::default(),
@@ -181,10 +180,7 @@ impl Window {
                 self.app.handle_event(answer, now_ms);
             }
         }
-        let page = self.app.page;
         self.app.follow_hub(ctx, now_ms);
-        // An update that failed opens today's Settings, where its reason is. Here the top bar says it.
-        self.app.page = page;
         self.app.errors_to_note(now_ms);
         if self.trial.is_none() {
             self.app.sync_title(ctx);
@@ -248,7 +244,6 @@ impl Window {
         let show = self.app.shown_mode();
         let app = &mut self.app;
         app.view.start_frame(app.state.visible(), show, now_ms);
-        app.follow_selection(now_ms);
         let teams = teams(&all.chats, &all.trees);
         let chosen = app.view.selected().map(str::to_owned).and_then(|id| {
             let content = panel::model::content(app.state.visible(), &all.trees, &id, now_ms)?;
@@ -496,6 +491,20 @@ impl Window {
         app.canvas.reveal_selected();
     }
 
+    /// Goes from the helper in the details to the next or previous one, like the arrows there.
+    fn open_beside(&mut self, is_next: bool) {
+        let app = &self.app;
+        if app.page != Page::Canvas {
+            return;
+        }
+        if let Some(call_id) = app.view.selected().and_then(|id| id.strip_prefix("call:"))
+            && let (before, after) = panel::model::calls_beside(app.state.visible(), call_id)
+            && let Some(id) = if is_next { after } else { before }
+        {
+            self.open(id);
+        }
+    }
+
     fn show_canvas(&mut self, ui: &mut Ui, look: &Look, found: FilterResult, now_ms: f64) {
         let ctx = ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
@@ -608,7 +617,11 @@ impl Window {
                 keys.clear_selection = false;
             }
             self.focus_search |= std::mem::take(&mut keys.search) && self.app.page == Page::Canvas;
+            let is_next = keys.sibling;
             self.app.apply_keys(ctx, keys);
+            if let Some(is_next) = is_next {
+                self.open_beside(is_next);
+            }
         }
         if self.trial.is_some() {
             self.handle_trial_keys(ctx, now_ms);

@@ -200,7 +200,7 @@ const size = { width: Number(values.width), height: Number(values.height) };
 const waitForCards = async (run) => {
   const deadline = Date.now() + 15_000;
   const isReady = values.empty
-    ? "document.getElementById('canvas-empty').checkVisibility()"
+    ? "document.getElementById('version').textContent !== ''" // comes with the first message; the cards' text is there before
     : "document.querySelectorAll('.uml-node').length > 0";
   while (!(await run(isReady).catch(() => false))) {
     if (Date.now() > deadline) throw new Error("The page shows no cards.");

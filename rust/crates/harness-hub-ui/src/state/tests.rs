@@ -1154,7 +1154,6 @@ fn stats_counts_panel_groups_and_statuses() {
     assert_eq!(stats.running, 3);
     assert_eq!(stats.done, 1);
     assert_eq!(stats.failed, 1);
-    assert_eq!(stats.panels, 2);
 }
 
 #[test]
@@ -2154,7 +2153,6 @@ fn a_program_shows_on_one_chat_and_counts_the_other_open_chats() {
     assert_eq!(one.text, "Claude Code · 7");
     assert_eq!(one.hint, "MCP native · PID 7");
     assert_eq!(one.shared, "");
-    assert_eq!(one.source, Some(ProcessSource::Mcp));
     assert_eq!(one.pid, Some(7));
     assert!(state.other_programs().is_empty());
 
@@ -2175,7 +2173,7 @@ fn a_program_shows_on_one_chat_and_counts_the_other_open_chats() {
         let runs_in = node.runs_in.as_ref().expect("runs in");
         assert_eq!(runs_in.text, "Claude Code · 7", "{key}");
         assert_eq!(runs_in.shared, "+2 chats", "{key}");
-        assert_eq!(runs_in.source, Some(ProcessSource::Mcp), "{key}");
+        assert_eq!(runs_in.hint, "MCP native · PID 7", "{key}");
     }
 
     state.apply(closed_session_message("claude:s3"), NOW);
@@ -2194,7 +2192,6 @@ fn a_program_shows_on_one_chat_and_counts_the_other_open_chats() {
     assert_eq!(closed_runs_in.text, "Claude Code");
     assert_eq!(closed_runs_in.hint, "");
     assert_eq!(closed_runs_in.shared, "");
-    assert_eq!(closed_runs_in.source, None);
     assert_eq!(closed_runs_in.pid, None);
     assert!(state.other_programs().is_empty());
 }
@@ -2227,7 +2224,6 @@ fn a_running_helper_shows_its_program_until_it_ends_and_processes_report_again()
         .expect("running helper program");
     assert_eq!(runs_in.text, "OpenAI Codex · 7");
     assert_eq!(runs_in.hint, "Foreign AI · PID 7");
-    assert_eq!(runs_in.source, Some(ProcessSource::Foreign));
     assert_eq!(runs_in.pid, Some(7));
     assert!(state.other_programs().is_empty());
 
@@ -2298,7 +2294,6 @@ fn an_app_with_only_closed_chats_stays_in_other_programs_and_says_the_app_is_ope
     assert_eq!(chat.status, NodeStatus::Closed);
     assert_eq!(chat.doing, "Chat closed · app still open");
     let runs_in = chat.runs_in.as_ref().expect("closed chat runs in");
-    assert_eq!(runs_in.source, None);
     assert_eq!(runs_in.pid, None);
     assert_eq!(runs_in.text, "Claude Code");
     assert_eq!(runs_in.hint, "");
@@ -2401,7 +2396,6 @@ fn a_program_without_a_pid_shows_no_pid_on_a_card_or_row() {
     assert_eq!(runs_in.text, "DeepSeek Harness");
     assert_eq!(runs_in.hint, "MCP native · Session · no PID");
     assert_eq!(runs_in.shared, "");
-    assert_eq!(runs_in.source, Some(ProcessSource::Mcp));
     assert_eq!(runs_in.pid, None);
 
     let rows = state.other_programs();
@@ -2443,7 +2437,7 @@ fn an_orphan_chat_known_only_from_a_helper_is_open_for_its_program() {
     let chat = find_node(&trees, "session:orphan:claude");
     let runs_in = chat.runs_in.as_ref().expect("orphan chat runs in");
     assert_eq!(runs_in.text, "Claude Code · 5");
-    assert_eq!(runs_in.source, Some(ProcessSource::Mcp));
+    assert_eq!(runs_in.hint, "MCP native · PID 5");
     assert_eq!(runs_in.pid, Some(5));
     assert!(state.other_programs().is_empty());
 }
@@ -2726,7 +2720,9 @@ fn every_program_is_either_listed_or_has_an_open_chat_or_known_helper() {
                 };
                 runs_in.text == expected_text
                     && runs_in.pid == process.pid
-                    && runs_in.source == Some(process.source)
+                    && runs_in
+                        .hint
+                        .starts_with(process_source_label(process.source))
             });
             assert!(
                 names_record,
@@ -2783,17 +2779,6 @@ fn is_panel_member_ignores_a_chat_in_a_panel_folder() {
     let member = find_node(&trees, "call:p1");
     assert_eq!(member.subtitle, "panel");
     assert!(member.is_panel_member());
-}
-
-#[test]
-fn last_seen_formatting_is_deterministic_utc() {
-    assert_eq!(
-        format_last_seen(1_700_000_000_000.0).as_deref(),
-        Some("2023-11-14 22:13:20 UTC")
-    );
-    assert_eq!(format_last_seen(0.0), None);
-    assert_eq!(format_last_seen(f64::NAN), None);
-    assert_eq!(format_last_seen(-5.0), None);
 }
 
 #[test]

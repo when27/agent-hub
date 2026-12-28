@@ -2033,7 +2033,13 @@ struct RunningTerminal {
 
 impl crate::shell::terminal::TerminalView for RunningTerminal {
     fn read_output(&mut self, _ctx: &egui::Context) {}
-    fn show(&mut self, _ui: &mut egui::Ui, _colors: &hub_terminal::TerminalColors) {}
+    fn show(
+        &mut self,
+        _ui: &mut egui::Ui,
+        _colors: &hub_terminal::TerminalColors,
+        _draw: hub_terminal::DrawTabs<'_>,
+    ) {
+    }
     fn has_focus(&self) -> bool {
         self.has_focus
     }

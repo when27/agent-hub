@@ -142,7 +142,7 @@ fn link(node: &Node, about: &str) -> Link {
 }
 
 /// The helpers of a chat: those at work first, then the newest.
-fn helper_links(tree: &Tree, chat: &Node) -> Links {
+pub fn helpers_of<'a>(tree: &'a Tree, chat: &Node) -> Vec<&'a Node> {
     let mut helpers: Vec<&Node> = tree
         .nodes
         .iter()
@@ -152,14 +152,27 @@ fn helper_links(tree: &Tree, chat: &Node) -> Links {
         let by_age = b.order.total_cmp(&a.order);
         b.running.cmp(&a.running).then(by_age)
     });
+    helpers
+}
+
+fn helper_links(tree: &Tree, chat: &Node) -> Links {
     Links {
         title: "Helpers",
         empty: "No helper has been asked yet.",
-        rows: helpers
+        rows: helpers_of(tree, chat)
             .into_iter()
             .map(|node| link(node, &node.model))
             .collect(),
     }
+}
+
+/// The calls before and after a call that the same agent or panel made.
+pub fn calls_beside(state: &HubState, call_id: &str) -> (Option<String>, Option<String>) {
+    let siblings = state.sibling_call_ids(call_id);
+    let place = siblings.iter().position(|id| id == call_id);
+    let besides = |place: Option<usize>| siblings.get(place?).map(|id| format!("call:{id}"));
+    let previous = besides(place.and_then(|place| place.checked_sub(1)));
+    (previous, besides(place.map(|place| place + 1)))
 }
 
 fn neighbours(state: &HubState, tree: &Tree, node: &Node) -> Neighbours {
@@ -170,13 +183,11 @@ fn neighbours(state: &HubState, tree: &Tree, node: &Node) -> Neighbours {
     let Some(call_id) = node.call_id.as_deref() else {
         return Neighbours::default();
     };
-    let siblings = state.sibling_call_ids(call_id);
-    let place = siblings.iter().position(|id| id == call_id);
-    let besides = |place: Option<usize>| siblings.get(place?).map(|id| format!("call:{id}"));
+    let (previous, next) = calls_beside(state, call_id);
     Neighbours {
         above,
-        previous: besides(place.and_then(|place| place.checked_sub(1))),
-        next: besides(place.map(|place| place + 1)),
+        previous,
+        next,
     }
 }
 

@@ -1,4 +1,4 @@
-//! The manager window in the new look: the same pages, actions and texts as before.
+//! What the manager window draws, with the controls of [`crate::new_look`].
 
 use super::state::{
     ButtonId, ClientInfo, ConfirmKind, Dialog, ManagerState, Page, Phase, event_status_word,

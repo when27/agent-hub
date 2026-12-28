@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { renderMarkdownToDom, renderPresetsView, renderSettingsView } from "./views.js";
+import { renderMarkdownToDom } from "./views.js";
 
 /** Just enough of a page to read back what was put into it, as nested [tag, ...content]. */
 class FakeElement {
@@ -56,56 +56,9 @@ describe("changelog Markdown", () => {
       ["ul", ["li", "a"]],
       ["p", "Text on two lines"],
       ["ul", ["li", "b"]],
-      ["h2", "1.2.0 (today)", ["span", "installed"]],
+      ["h2", "1.2.0 (today)"],
       ["ul", ["li", "c"]],
       ["pre", ["code", "- raw"]],
     ]);
-  });
-});
-
-describe("presets page", () => {
-  let realDocument;
-  beforeEach(() => {
-    realDocument = globalThis.document;
-    globalThis.document = {
-      activeElement: null,
-      createElement: (tag) => new FakeElement(tag),
-      createTextNode: (text) => text,
-      getElementById: () => null,
-    };
-  });
-  afterEach(() => { globalThis.document = realDocument; });
-
-  it("says in the settings what the last update of the agent apps did", () => {
-    const status = (options) => {
-      const root = new FakeElement("div");
-      renderSettingsView(root, { settings: {}, ...options });
-      const all = (node) => (node instanceof FakeElement ? [node, ...node.children.flatMap(all)] : []);
-      return all(root).find((node) => node.id === "setting-agent-apps-status").read();
-    };
-    assert.deepEqual(status({}), ["div", "Not checked yet"]);
-    assert.deepEqual(status({ agentApps: "Last check: done." }), ["div", "Last check: done."]);
-  });
-
-  it("shows the note of a model agent in a model-pref-note element", () => {
-    const root = new FakeElement("div");
-    renderPresetsView(root, {
-      settings: {},
-      pipeline: { runs: [], activeRunId: null },
-      models: {
-        generatedAt: 1000,
-        workers: [],
-        auditors: [],
-        agents: [{ agent: "claude", note: "Newer Claude models come from the Claude app." }],
-      },
-    });
-    const notes = [];
-    const visit = (node) => {
-      if (!(node instanceof FakeElement)) return;
-      if (node.className.split(/\s+/).includes("model-pref-note")) notes.push(node.read());
-      for (const child of node.children) visit(child);
-    };
-    visit(root);
-    assert.deepEqual(notes, [["div", "Newer Claude models come from the Claude app."]]);
   });
 });

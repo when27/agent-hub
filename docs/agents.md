@@ -543,16 +543,23 @@ asked hang below it, and a helper's own searches hang below that helper.
 
 ### What the cards tell you
 
+- The badge in the corner shows the role. Each role has its own colour and picture: a crown for the architect, a book for a
+  reader, a hammer for an implementor, a magnifier for an auditor. Next to it you see how the work is going, such as
+  "Working", "Done", "Failed" or "Idle". A dashed blue line leads to every helper that is working.
 - A chat's card is named after your last prompt there, so you can tell five chats apart. Without a prompt it's named after
-  its folder, or after its app when there is no folder. Below that you see the model and effort, how many helpers are running, and whether the chat is working or
-  idle.
-- A helper's card shows its role, job, model, effort, what it may do, its latest step and its status. It names a folder only
-  when the helper works in another one than its chat.
-- The last line says which program runs it, such as `Claude Code · 5204`. The number is its process ID (PID), the one you see
-  in Task Manager. If the same app holds more of your chats, the line ends with `+1 chat` or `+2 chats`. A helper has this
-  line only while it runs, and it ends with `+1 helper` when that program works on another one too.
+  its folder, or after its app when there is no folder. It also shows the model and effort, the folder, and the chat's crew:
+  one small badge per helper, with a mark for how it's doing. Click a badge to open that helper. The chats in the sidebar
+  show the same crew.
+- A helper's card shows its role, job, model, effort, what it may do, its latest step and how long it has been at it. The
+  short bars stand for its steps, and the blue one is the step it's on. It names a folder only when the helper works in
+  another one than its chat.
+- The last line says which program runs it, with a number such as `5204`. That is its process ID (PID), the one you see in
+  Task Manager. If the same app holds more of your chats, the line also says `+1 chat` or `+2 chats`. A helper has this
+  line only while it runs, and it says `+1 helper` when that program works on another one too.
 - When a chat goes quiet, its app may end the part that ran it. The card then says "Chat closed · app still open". When the
   app is closed too, it says "Chat closed".
+- When you zoom out, the cards leave out what you couldn't read anyway: first everything but the badge, the status and the
+  title, then everything but the badge. Point at a small card to see its name.
 - Helpers have a role: `reader`, `planner`, `implementor`, `auditor`, `test-writer`, `merger` or `debloater`. Pass `role` (CLI `--role`)
   to choose one. Otherwise a helper that can edit is an implementor. A read-only one whose prompt asks for a review or
   audit is an auditor, one that asks for a plan or design is a planner, and any other is a reader. Auditor, Test Writer,
@@ -565,20 +572,21 @@ asked hang below it, and a helper's own searches hang below that helper.
 
 | To | Do this |
 | --- | --- |
-| Read a helper's prompt, steps and answer | Click its card, or select it and press Enter. |
+| Read a helper's prompt, steps and answer | Click its card, or select it and press Enter. The details open on the right. |
 | See which AI programs are open | Look at the last line of the cards and at **Other AI programs** in the sidebar. |
-| Choose which helpers you see | **Current task**, **Running** or **All**. |
-| Remove finished helpers | **Clear finished**. Pinned helpers stay. |
+| Choose which helpers you see | **Current task**, **Running** or **All** in the top bar. |
+| Remove finished helpers | **Clear finished** in the top bar, which is only an eraser in a narrow window. Pinned helpers stay. |
 | Pin, highlight, update or close a card | Right-click it, or select it and press Shift+F10. See [the right-click menu](#the-right-click-menu). |
-| Find or filter cards | Use Canvas search, or the role filter (`reader`, `planner`, `implementor`, `auditor`, `test-writer`, `merger`, `debloater`, panel, failed). Search also finds the cards that a program runs, by its name or PID. |
-| Move a card | Drag it, or select it and use the arrow keys. The lines follow and lead around other cards. **Auto arrange** or `A` puts everything back, except pinned cards. |
-| Move the canvas | Drag the background or scroll. |
-| Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree. |
+| Find or filter cards | Press `/` and type, or click a role above the canvas. You only see the roles that are there, each with its number, and **Failed** when something failed. Search also finds the cards that a program runs, by its name or PID. |
+| Move a card | Drag it, or select it and use the arrow keys. The lines follow and lead around other cards. **Arrange** or `A` puts everything back, except pinned cards. |
+| Move the canvas | Drag the background or scroll. When some cards are out of view, a small map appears in the corner. Click it to go there. |
+| Zoom | Ctrl and the mouse wheel, the buttons, or `+` and `-`. **Fit** or `F` shows the whole tree and keeps it in view (**Auto-fit on**) until you move or zoom yourself. |
 | Give the canvas another shape | Resize the window. Chats and helpers go into the rows that show them largest. They stay where they are until another arrangement is clearly better. |
-| See how many helpers are running, done or failed | Look at the bottom right of the canvas. |
-| Work inside a helper | Resize the Inspector, filter its steps, or move between sibling calls. Press `?` for the shortcuts. |
+| See how many cards are working, done or failed | Look at the bar below the canvas. |
+| Work inside a helper | Drag the edge of the details to make them wider, choose which steps you see, or search them. `[` and `]` go to the previous or next helper. |
+| See every shortcut | Press `?`, or click **Shortcuts** at the bottom. |
 | Fold or hide the sidebar | The button at its top, or Ctrl+B: full, icons only, hidden. |
-| Choose an operation preset | The **Preset** switcher in the topbar: Low, Medium, High, or unset. See [Operation presets](pipeline.md#operation-presets). |
+| Choose an operation preset | **None**, **Low**, **Medium** or **High** in the top bar. See [Operation presets](pipeline.md#operation-presets). |
 | See who does what in a preset, and the active pipeline run | **Presets & Pipeline** in the sidebar. |
 
 Zooming by hand stops at 25%, but **Fit** may go further out when you have very many chats.
@@ -589,9 +597,9 @@ The sidebar lists the AI programs that are open on your computer but run no chat
 or Ollama. So the canvas only shows work, and every program is in one place: on the cards it runs, or in this list.
 
 - Click a program to see its details. Right-click it, or press Shift+F10, to copy its process ID or update it.
-- The dot says how the hub knows a program. Green is **MCP native**: it's connected to the hub or was started by it. Orange is
-  **Foreign AI**: a known AI app without a connection. A hollow dot is **Unknown**: only the name looks like one. For the
-  last two, the hub can't see what they do.
+- Its details say how the hub knows the program. **MCP native** is connected to the hub or was started by it. **Foreign AI** is
+  a known AI app without a connection. With **Unknown**, only the name looks like one. For the last two, the hub can't see
+  what they do.
 - "Open, no active chat" means that the app ran a chat of yours earlier. It may also have one that you haven't written in
   since the window opened, because the hub only hears of a chat when you send a prompt.
 - An app with several windows gets a line per window. If it has none, it gets one line.
@@ -655,7 +663,7 @@ about ten seconds.
 
 Under **Settings** in the sidebar, you can let it open only when helpers run or only by hand. You can also have it open
 again at every prompt, stay open without harnesses, or stay on top (Windows). The same place lets you change the theme,
-the minimap and which helpers are shown. These choices are kept in `local/harness-hub.json`. To turn the window off
+the small map and which helpers are shown. These choices are kept in `local/harness-hub.json`. To turn the window off
 completely, set `"enabled": false` in the [`harnessHub`](configuration.md) setting and restart your apps.
 
 ### How it works

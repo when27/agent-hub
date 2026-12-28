@@ -1,19 +1,15 @@
-//! The window around the canvas: start-up, toolbar, chat list, inspector and closing.
+//! Start-up of the window, and its state behind what [`crate::new_look`] draws.
 
 pub(crate) mod app;
-pub(crate) mod changelog;
-mod inspector;
 pub(crate) mod logic;
 pub(crate) mod presets;
-pub(crate) mod settings;
-mod shortcuts;
 pub(crate) mod sidebar;
 pub(crate) mod style;
+mod summary;
 pub(crate) mod terminal;
-pub(crate) mod toolbar;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::{client, new_look};
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};

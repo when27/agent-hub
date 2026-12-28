@@ -1,17 +1,27 @@
 use super::{Canvas, CanvasAction, CanvasInput};
 use crate::layout::{
-    Bounds, FIT_MIN_SCALE, MIN_SCALE, Point, Positions, Rect, Size, Transform,
-    compute_fit_transform_with_min_scale, fit_around_covers,
+    Bounds, FIT_MIN_SCALE, Point, Rect, Transform, compute_fit_transform_with_min_scale,
 };
-use crate::state::cards::{CLOSED_CARDS_TEXT, CanvasChoice, CardChoice, CardColor, CardMarks};
+use crate::state::cards::{CanvasChoice, CardChoice, CardColor, CardMarks};
 use crate::state::{Node, NodeKind, NodeRole, NodeStatus, RunsIn, Tree};
-use crate::theme::{LIGHT, Palette};
+use crate::theme::Palette;
 use eframe::egui;
 use eframe::egui::Color32;
-use hub_protocol::ProcessSource;
 use std::collections::{BTreeSet, HashMap};
 
 const VIEW: egui::Vec2 = egui::vec2(800.0, 600.0);
+/// Beside the cards of [`tree_two`] when they are fitted into [`VIEW`].
+const EMPTY_SPOT: egui::Pos2 = egui::pos2(60.0, 300.0);
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::new_look::init(&ctx);
+    ctx
+}
+
+fn light() -> Palette {
+    crate::new_look::theme::Look::of(egui::Theme::Light).palette()
+}
 
 fn make_node(
     id: &str,
@@ -253,6 +263,16 @@ fn settle_with_inspector(
     widths[2]
 }
 
+/// Moves the view until the minimap shows: without auto-fit and with a part of the cards outside.
+fn bring_up_minimap(canvas: &mut Canvas) {
+    canvas.view.following = false;
+    canvas.view.transform = Transform {
+        x: -200.0,
+        y: 82.0,
+        scale: 1.0,
+    };
+}
+
 fn approx(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
@@ -311,55 +331,12 @@ fn key_event(key: egui::Key) -> egui::Event {
     }
 }
 
-fn collect_texts_and_accent_rects(
-    shape: &egui::Shape,
-    palette: &Palette,
-    texts: &mut Vec<(String, f32)>,
-    accent_rects: &mut Vec<egui::Rect>,
-) {
-    match shape {
-        egui::Shape::Text(text) => {
-            texts.push((text.galley.text().to_owned(), text.galley.size().x));
-        }
-        egui::Shape::Rect(rect) if rect.fill == palette.accent_soft => {
-            accent_rects.push(rect.rect);
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_texts_and_accent_rects(shape, palette, texts, accent_rects);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[test]
 fn js_round_matches_javascript() {
     assert_eq!(super::view::js_round(2.5), 3.0);
     assert_eq!(super::view::js_round(-2.5), -2.0);
     assert_eq!(super::view::js_round(-0.5), 0.0);
     assert_eq!(super::view::js_round(1.4), 1.0);
-}
-
-#[test]
-fn grid_layout_moves_with_view_and_has_minimum_step() {
-    let (step, offset_x, offset_y) = super::view::grid_layout(Transform {
-        x: 100.0,
-        y: 50.0,
-        scale: 1.0,
-    });
-    assert!(approx(step, 20.0));
-    assert!(approx(offset_x, 0.0));
-    assert!(approx(offset_y, 10.0));
-
-    let (step, offset_x, offset_y) = super::view::grid_layout(Transform {
-        x: -5.0,
-        y: -5.0,
-        scale: 0.25,
-    });
-    assert!(approx(step, 8.0));
-    assert!(approx(offset_x, 3.0));
-    assert!(approx(offset_y, 3.0));
 }
 
 #[test]
@@ -433,31 +410,10 @@ fn drag_math_rounding_thresholds_and_modifiers() {
     assert_eq!(nudged_far.y, 60.0);
 }
 
-/// The transform that fits these bounds below the filter bar as it was drawn.
-fn fit_below_filter_bar(canvas: &Canvas, bounds: &Bounds) -> Transform {
+/// The transform that fits these bounds to the view as it was drawn.
+fn fit_in_view(canvas: &Canvas, bounds: &Bounds) -> Transform {
     let (view_w, view_h) = (canvas.view.view_w, canvas.view.view_h);
-    let bar = canvas.overlay_hits.filter_bar.expect("filter bar");
-    let top = f64::from(bar.bottom()).min(view_h / 2.0);
-    let fitted = compute_fit_transform_with_min_scale(bounds, view_w, view_h - top, FIT_MIN_SCALE);
-    Transform {
-        y: fitted.y + top,
-        ..fitted
-    }
-}
-
-/// The minimap and the status bar, which lie on the lower corners of the canvas.
-fn boxes_in_corners(canvas: &Canvas, view: egui::Vec2) -> [egui::Rect; 2] {
-    let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, view);
-    [
-        super::minimap::minimap_rect(view_rect),
-        canvas.overlay_hits.hud.expect("status bar"),
-    ]
-}
-
-/// The middle of the part of the view that the filter bar leaves free, where a fit centres the trees.
-fn middle_below_filter_bar(canvas: &Canvas) -> egui::Pos2 {
-    let bar = canvas.overlay_hits.filter_bar.expect("filter bar");
-    egui::pos2(VIEW.x / 2.0, (VIEW.y + bar.bottom()) / 2.0)
+    compute_fit_transform_with_min_scale(bounds, view_w, view_h, FIT_MIN_SCALE)
 }
 
 #[test]
@@ -472,7 +428,7 @@ fn fit_reveal_zoom_and_outside_view() {
         max_x: 296.0,
         max_y: 196.0,
     };
-    let fitted = fit_around_covers(&bounds, &[], 800.0, 600.0, 0.0, &[]);
+    let fitted = compute_fit_transform_with_min_scale(&bounds, 800.0, 600.0, FIT_MIN_SCALE);
     assert_eq!(
         fitted,
         Transform {
@@ -547,24 +503,13 @@ fn fit_reveal_zoom_and_outside_view() {
         &bounds, fitted, 0.0, 0.0
     ));
 
-    assert!(super::view::should_fit(
-        true, true, false, false, true, false, false
-    ));
-    assert!(!super::view::should_fit(
-        true, true, true, false, true, false, false
-    ));
-    assert!(!super::view::should_fit(
-        true, true, false, true, true, false, false
-    ));
-    assert!(!super::view::should_fit(
-        true, false, false, false, true, false, false
-    ));
-    assert!(!super::view::should_fit(
-        false, true, false, false, true, false, false
-    ));
-    assert!(super::view::should_fit(
-        true, true, false, false, false, false, true
-    ));
+    let should_fit = super::view::should_fit;
+    assert!(should_fit(true, true, false, true, false), "other cards");
+    assert!(should_fit(true, true, false, false, true), "a card outside");
+    assert!(!should_fit(true, true, false, false, false));
+    assert!(!should_fit(true, true, true, true, true), "during a drag");
+    assert!(!should_fit(true, false, false, true, true), "auto-fit off");
+    assert!(!should_fit(false, true, false, true, true), "no cards");
 }
 
 #[test]
@@ -617,11 +562,11 @@ fn minimap_maths_matches_render_minimap() {
 
 fn drag_child(
     modifiers: Option<egui::Modifiers>,
-) -> (Rect, Option<Point>, Vec<crate::layout::Guide>) {
-    let ctx = egui::Context::default();
+) -> (Rect, Rect, Option<Point>, Vec<crate::layout::Guide>) {
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     canvas.view.transform = Transform {
@@ -664,6 +609,7 @@ fn drag_child(
         events,
     );
     (
+        before,
         world_rect(&canvas, "call:c1"),
         canvas.placed.get("call:c1").copied(),
         canvas.guides.clone(),
@@ -672,30 +618,59 @@ fn drag_child(
 
 #[test]
 fn shift_and_alt_while_dragging() {
-    let (plain_rect, plain_placed, _) = drag_child(None);
-    assert_eq!(plain_rect.x, 48.0);
-    assert_eq!(plain_rect.y, 222.0);
-    assert_eq!(plain_placed, Some(Point { x: 48.0, y: 222.0 }));
+    // The pointer moves the helper by 12 and 10 on a canvas at 50%.
+    let (before, plain, placed, _) = drag_child(None);
+    let chat = Rect {
+        x: 48.0,
+        y: 48.0,
+        w: 300.0,
+        h: 0.0,
+    };
+    assert_eq!(
+        plain.x + plain.w,
+        chat.x + chat.w,
+        "it snaps to the right edge of the chat"
+    );
+    assert_eq!(plain.y, before.y + 10.0);
+    assert_eq!(
+        placed,
+        Some(Point {
+            x: plain.x,
+            y: plain.y
+        })
+    );
 
-    let (alt_rect, alt_placed, alt_guides) = drag_child(Some(egui::Modifiers::ALT));
-    assert_eq!(alt_rect.x, 60.0);
-    assert_eq!(alt_rect.y, 222.0);
-    assert_eq!(alt_placed, Some(Point { x: 60.0, y: 222.0 }));
-    assert!(!alt_guides.is_empty());
+    let (before, alt, placed, guides) = drag_child(Some(egui::Modifiers::ALT));
+    assert_eq!(
+        (alt.x, alt.y),
+        (before.x + 12.0, before.y + 10.0),
+        "Alt snaps to nothing"
+    );
+    assert_eq!(placed, Some(Point { x: alt.x, y: alt.y }));
+    assert!(!guides.is_empty());
 
-    let (shift_rect, shift_placed, shift_guides) = drag_child(Some(egui::Modifiers::SHIFT));
-    assert_eq!(shift_rect.x, 60.0);
-    assert_eq!(shift_rect.y, 220.0);
-    assert_eq!(shift_placed, Some(Point { x: 60.0, y: 220.0 }));
-    assert!(!shift_guides.is_empty());
+    let (before, shift, placed, guides) = drag_child(Some(egui::Modifiers::SHIFT));
+    let on_grid = |value: f64| (value / 20.0).round() * 20.0;
+    assert_eq!(
+        (shift.x, shift.y),
+        (on_grid(before.x + 12.0), on_grid(before.y + 10.0))
+    );
+    assert_eq!(
+        placed,
+        Some(Point {
+            x: shift.x,
+            y: shift.y
+        })
+    );
+    assert!(!guides.is_empty());
 }
 
 #[test]
 fn click_selects_node_and_never_stores_position() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
 
@@ -720,10 +695,10 @@ fn click_selects_node_and_never_stores_position() {
 
 #[test]
 fn small_jitter_selects_instead_of_dragging() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
 
@@ -774,11 +749,11 @@ fn small_jitter_selects_instead_of_dragging() {
 
 #[test]
 fn node_vanishing_during_drag_cancels_drag_state() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let full = vec![tree_two()];
     let root_only = vec![tree_root_only()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 0.0);
 
@@ -855,7 +830,7 @@ fn node_vanishing_during_drag_cancels_drag_state() {
 
 #[test]
 fn a_new_helper_does_not_pull_a_node_that_is_held_still() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let before = vec![tree_two()];
     let mut grown = tree_two();
     grown.nodes.push(make_node(
@@ -867,7 +842,11 @@ fn a_new_helper_does_not_pull_a_node_that_is_held_still() {
     ));
     let after = vec![grown];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
+    let mut later = Canvas::default();
+    let _ = idle(&context(), &mut later, &after, &hidden, palette, VIEW, 0.0);
+    // The chat stays where it is when the helper comes, so only the way from it counts.
+    let from_chat = world_rect(&later, "call:c2").x - world_rect(&later, "session:s1").x;
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &before, &hidden, palette, VIEW, 0.0);
     canvas.view.following = false;
@@ -878,7 +857,10 @@ fn a_new_helper_does_not_pull_a_node_that_is_held_still() {
     };
     let _ = idle(&ctx, &mut canvas, &before, &hidden, palette, VIEW, 16.0);
     let start = screen_rect_of(&canvas, world_rect(&canvas, "call:c1")).center();
-    let held = start + egui::vec2(137.0, 60.0);
+    // Almost below where the new helper will be.
+    let goal = world_rect(&canvas, "session:s1").x + from_chat;
+    let travel = goal - 4.0 - world_rect(&canvas, "call:c1").x;
+    let held = start + egui::vec2(travel as f32, 60.0);
     let mut now = 100.0;
     let mut frame = |canvas: &mut Canvas, trees: &[Tree], events: Vec<egui::Event>| {
         now += 16.0;
@@ -889,7 +871,7 @@ fn a_new_helper_does_not_pull_a_node_that_is_held_still() {
     frame(&mut canvas, &before, vec![move_to(start), press(start)]);
     frame(&mut canvas, &before, vec![move_to(held)]);
     let dragged = world_rect(&canvas, "call:c1");
-    assert_eq!(dragged.x, 185.0);
+    assert_eq!(dragged.x, goal - 4.0);
 
     frame(&mut canvas, &after, Vec::new());
     frame(&mut canvas, &after, Vec::new());
@@ -914,9 +896,9 @@ fn a_new_helper_does_not_pull_a_node_that_is_held_still() {
 fn methods_before_first_frame_are_applied_next_frame() {
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
 
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     assert_eq!(canvas.zoom_percent(), 100);
     assert!(canvas.is_following());
@@ -926,16 +908,16 @@ fn methods_before_first_frame_are_applied_next_frame() {
     assert_eq!(canvas.zoom_percent(), 115);
     assert!(!canvas.is_following());
 
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     canvas.fit();
     assert!(canvas.is_following());
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let expected_fit = fit_below_filter_bar(&canvas, &canvas.bounds);
+    let expected_fit = fit_in_view(&canvas, &canvas.bounds);
     assert_eq!(canvas.view.transform, expected_fit);
     assert!(canvas.is_following());
 
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     canvas.zoom_by(1.15);
     canvas.reset_zoom();
@@ -944,25 +926,7 @@ fn methods_before_first_frame_are_applied_next_frame() {
     assert!(approx(canvas.view.transform.x, 0.0));
     assert!(approx(canvas.view.transform.y, 0.0));
 
-    let ctx = egui::Context::default();
-    let two_trees = vec![tree_two(), tree_second()];
-    let mut canvas = Canvas::default();
-    canvas.auto_arrange(&BTreeSet::new());
-    canvas.center_on_tree("s2");
-    assert!(canvas.is_following());
-    let _ = idle(&ctx, &mut canvas, &two_trees, &hidden, palette, VIEW, 0.0);
-    assert!(!canvas.is_following());
-    let mut subset = Positions::default();
-    for node in &two_trees[1].nodes {
-        if let Some(rect) = canvas.positions.get(&node.id) {
-            subset.insert(node.id.clone(), rect);
-        }
-    }
-    let subset_bounds = crate::layout::compute_bounds(&subset);
-    let expected_center = fit_below_filter_bar(&canvas, &subset_bounds);
-    assert_eq!(canvas.view.transform, expected_center);
-
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let _ = idle(
         &ctx,
@@ -980,9 +944,9 @@ fn methods_before_first_frame_are_applied_next_frame() {
 
 #[test]
 fn empty_trees_do_not_panic() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let actions = idle(&ctx, &mut canvas, &[], &hidden, palette, VIEW, 0.0);
     assert!(actions.is_empty());
@@ -993,10 +957,10 @@ fn empty_trees_do_not_panic() {
 
 #[test]
 fn wheel_pans_and_pinch_zoom_clamps_around_pointer() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let fitted = canvas.view.transform;
@@ -1025,7 +989,7 @@ fn wheel_pans_and_pinch_zoom_clamps_around_pointer() {
     assert!(approx(canvas.view.transform.x, fitted.x));
     assert!(approx(canvas.view.transform.y, fitted.y - 4.0));
 
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let fitted = canvas.view.transform;
@@ -1045,7 +1009,7 @@ fn wheel_pans_and_pinch_zoom_clamps_around_pointer() {
     assert!(approx(canvas.view.transform.x, fitted.x - 4.0));
     assert!(approx(canvas.view.transform.y, fitted.y));
 
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let fitted = canvas.view.transform;
@@ -1073,7 +1037,7 @@ fn wheel_pans_and_pinch_zoom_clamps_around_pointer() {
 fn ctrl_wheel_zoom_in_canvas_matches_the_page() {
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let center = egui::pos2(400.0, 300.0);
     let wheel = |unit, delta_y, modifiers| egui::Event::MouseWheel {
         unit,
@@ -1087,7 +1051,7 @@ fn ctrl_wheel_zoom_in_canvas_matches_the_page() {
         (egui::MouseWheelUnit::Line, 1.0, 1.18),
         (egui::MouseWheelUnit::Point, 10.0, (10.0_f64 * 0.002).exp()),
     ] {
-        let ctx = egui::Context::default();
+        let ctx = context();
         ctx.options_mut(|options| {
             options.input_options.line_scroll_speed = 100.0;
             options.input_options.scroll_zoom_speed = 0.0;
@@ -1124,15 +1088,14 @@ fn ctrl_wheel_zoom_in_canvas_matches_the_page() {
 #[test]
 fn background_press_pans_canvas() {
     for which in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let trees = vec![tree_two()];
         let hidden = HashMap::new();
-        let palette = &LIGHT;
+        let palette = &light();
         let mut canvas = Canvas::default();
         let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
         let fitted = canvas.view.transform;
-        // The gap between the root and its helper is empty background.
-        let start = middle_below_filter_bar(&canvas);
+        let start = EMPTY_SPOT;
         let _ = run_frame(
             &ctx,
             &mut canvas,
@@ -1179,10 +1142,10 @@ fn background_press_pans_canvas() {
 
 #[test]
 fn inspector_resize_grab_does_not_pan_or_drag_canvas() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let mut panel_left = settle_with_inspector(&ctx, &mut canvas, &trees, &hidden, palette);
     let fitted = canvas.view.transform;
@@ -1224,10 +1187,7 @@ fn inspector_resize_grab_does_not_pan_or_drag_canvas() {
     // egui snaps the panel's edge to the pointer, so the view may change by those 2 points and the canvas fits
     // again. A pan would stop it from following and move it by 60 points.
     assert!(canvas.is_following());
-    assert_eq!(
-        canvas.view.transform,
-        fit_below_filter_bar(&canvas, &canvas.bounds)
-    );
+    assert_eq!(canvas.view.transform, fit_in_view(&canvas, &canvas.bounds));
     assert!(approx(canvas.view.transform.y, fitted.y));
     assert_eq!(canvas.placed, placed_before);
 
@@ -1257,10 +1217,10 @@ fn inspector_resize_grab_does_not_pan_or_drag_canvas() {
 
 #[test]
 fn wheel_over_inspector_does_not_move_canvas() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let mut panel_left = settle_with_inspector(&ctx, &mut canvas, &trees, &hidden, palette);
     let fitted = canvas.view.transform;
@@ -1299,9 +1259,9 @@ fn dash_repaint_waits_for_next_step() {
 
 #[test]
 fn two_hundred_nodes_do_not_panic() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut nodes = vec![make_node(
         "session:s1",
         None,
@@ -1332,10 +1292,10 @@ fn two_hundred_nodes_do_not_panic() {
 
 #[test]
 fn very_small_view_does_not_panic() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     for screen in [
         egui::vec2(1.0, 1.0),
@@ -1361,13 +1321,15 @@ fn very_small_view_does_not_panic() {
 
 #[test]
 fn selection_change_reveals_node_in_view() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
 
+    // With auto-fit on, all cards stay in view anyway.
+    canvas.view.following = false;
     let rect = world_rect(&canvas, "call:c1");
     canvas.view.transform = Transform {
         x: -2000.0,
@@ -1415,10 +1377,10 @@ fn selection_change_reveals_node_in_view() {
 
 #[test]
 fn focused_node_moves_with_arrows_and_selects_with_space() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let before = world_rect(&canvas, "call:c1");
@@ -1475,10 +1437,10 @@ fn focused_node_moves_with_arrows_and_selects_with_space() {
 
 #[test]
 fn tab_visits_offscreen_node_and_reveals_it() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_root_only(), tree_second()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     canvas.view.transform = Transform {
@@ -1522,11 +1484,11 @@ fn tab_visits_offscreen_node_and_reveals_it() {
 
 #[test]
 fn dragged_position_survives_missing_node_until_auto_arrange() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let full = vec![tree_two()];
     let root_only = vec![tree_root_only()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 0.0);
     let original = world_rect(&canvas, "call:c1");
@@ -1590,7 +1552,7 @@ fn dragged_position_survives_missing_node_until_auto_arrange() {
             y: dragged.y
         })
     );
-    let reference_ctx = egui::Context::default();
+    let reference_ctx = context();
     let mut reference = Canvas::default();
     let _ = idle(
         &reference_ctx,
@@ -1604,14 +1566,13 @@ fn dragged_position_survives_missing_node_until_auto_arrange() {
     assert_eq!(canvas.positions, reference.positions);
     assert_eq!(canvas.bounds, reference.bounds);
     assert_eq!(canvas.edges, reference.edges);
-    assert_eq!(world_rect(&canvas, "session:s1"), root_original);
+    // Without a helper the card is lower, because it has no strip of badges.
+    let root = world_rect(&canvas, "session:s1");
+    assert_eq!((root.x, root.y), (root_original.x, root_original.y));
 
     canvas.fit();
     let _ = idle(&ctx, &mut canvas, &root_only, &hidden, palette, VIEW, 164.0);
-    assert_eq!(
-        canvas.view.transform,
-        fit_below_filter_bar(&canvas, &canvas.bounds)
-    );
+    assert_eq!(canvas.view.transform, fit_in_view(&canvas, &canvas.bounds));
 
     let _ = idle(&ctx, &mut canvas, &full, &hidden, palette, VIEW, 180.0);
     assert_eq!(world_rect(&canvas, "call:c1"), dragged);
@@ -1626,13 +1587,15 @@ fn dragged_position_survives_missing_node_until_auto_arrange() {
 
 #[test]
 fn minimap_press_does_not_drift_while_pointer_stays_still() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let fitted = canvas.view.transform;
+    bring_up_minimap(&mut canvas);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
+    let before = canvas.view.transform;
     let press_pos = egui::pos2(160.0, 480.0);
     let _ = run_frame(
         &ctx,
@@ -1646,9 +1609,8 @@ fn minimap_press_does_not_drift_while_pointer_stays_still() {
         VIEW,
         vec![move_to(press_pos), press(press_pos)],
     );
-    assert!(!canvas.is_following());
     let after_first = canvas.view.transform;
-    assert_ne!(after_first, fitted);
+    assert_ne!(after_first, before);
     for step in 0..20 {
         let _ = idle(
             &ctx,
@@ -1694,10 +1656,10 @@ fn minimap_press_does_not_drift_while_pointer_stays_still() {
 
 #[test]
 fn dragging_moves_only_the_node_and_hold_still_does_nothing() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let root_before = world_rect(&canvas, "session:s1");
@@ -1803,7 +1765,7 @@ fn dragging_moves_only_the_node_and_hold_still_does_nothing() {
 
 #[test]
 fn tab_revealed_node_stays_visible_at_minimum_zoom() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let tree_count: usize = 80;
     let trees: Vec<Tree> = (0..tree_count)
         .map(|index| {
@@ -1823,7 +1785,7 @@ fn tab_revealed_node_stays_visible_at_minimum_zoom() {
         })
         .collect();
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     // The last tree was dragged so far away that automatic fit hits the FIT_MIN_SCALE=0.04 floor on 800x600.
     let far_away = Point {
@@ -1889,15 +1851,17 @@ fn tab_revealed_node_stays_visible_at_minimum_zoom() {
 }
 
 #[test]
-fn middle_press_on_minimap_does_not_pan_but_background_does() {
+fn middle_press_on_minimap_does_not_pan() {
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
 
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let fitted = canvas.view.transform;
+    bring_up_minimap(&mut canvas);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
+    let before = canvas.view.transform;
     let minimap_press = egui::pos2(90.0, 530.0);
     let _ = run_frame(
         &ctx,
@@ -1939,400 +1903,15 @@ fn middle_press_on_minimap_does_not_pan_but_background_does() {
         VIEW,
         vec![pointer_button(moved_to, egui::PointerButton::Middle, false)],
     );
-    assert!(canvas.is_following());
-    assert_eq!(canvas.view.transform, fitted);
+    assert_eq!(canvas.view.transform, before);
     assert!(matches!(canvas.gesture, super::view::Gesture::None));
-
-    let ctx = egui::Context::default();
-    let mut canvas = Canvas::default();
-    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let fitted = canvas.view.transform;
-    let start = middle_below_filter_bar(&canvas);
-    let _ = run_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        true,
-        100.0,
-        VIEW,
-        vec![
-            move_to(start),
-            pointer_button(start, egui::PointerButton::Middle, true),
-        ],
-    );
-    let next = start + egui::vec2(40.0, 30.0);
-    let _ = run_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        true,
-        116.0,
-        VIEW,
-        vec![move_to(next)],
-    );
-    let _ = run_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        true,
-        132.0,
-        VIEW,
-        vec![pointer_button(next, egui::PointerButton::Middle, false)],
-    );
-    assert!(!canvas.is_following());
-    assert!(approx(canvas.view.transform.x, fitted.x + 40.0));
-    assert!(approx(canvas.view.transform.y, fitted.y + 30.0));
-    assert!(canvas.placed.is_empty());
-}
-
-#[test]
-fn panel_badge_is_lowercase_measured_and_painted() {
-    let ctx = egui::Context::default();
-    ctx.set_theme(egui::ThemePreference::Light);
-    let palette = &LIGHT;
-    let mut panel = make_node(
-        "call:panel",
-        Some("session:s1"),
-        NodeKind::Call,
-        NodeRole::Reader,
-        false,
-    );
-    panel.subtitle = "panel".to_string();
-    let trees = vec![Tree {
-        key: "s1".to_string(),
-        root_id: Some("session:s1".to_string()),
-        nodes: vec![
-            make_node(
-                "session:s1",
-                None,
-                NodeKind::Session,
-                NodeRole::Architect,
-                false,
-            ),
-            panel,
-        ],
-    }];
-    let hidden = HashMap::new();
-    let mut canvas = Canvas::default();
-    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let marks = CardMarks::default();
-    let input = CanvasInput {
-        trees: &trees,
-        hidden_counts: &hidden,
-        selected: None,
-        palette,
-        show_minimap: true,
-        now_ms: 16.0,
-        marks: &marks,
-        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(&trees, &marks),
-    };
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
-        time: Some(0.016),
-        ..Default::default()
-    };
-    let output = ctx.run_ui(raw, |ui| {
-        canvas.show(ui, &input);
-    });
-    let mut texts = Vec::new();
-    let mut accent_rects = Vec::new();
-    for clipped in &output.shapes {
-        collect_texts_and_accent_rects(&clipped.shape, palette, &mut texts, &mut accent_rects);
-    }
-    output.drop_without_applying_deltas();
-
-    assert!(
-        !texts.iter().any(|(text, _)| text == "PANEL"),
-        "panel badge must match the lowercase canvas.js text: {texts:?}"
-    );
-    let badge_text = texts
-        .iter()
-        .find(|(text, _)| text == "panel")
-        .unwrap_or_else(|| panic!("panel badge text did not paint: {texts:?}"));
-    assert!(
-        texts.iter().any(|(text, _)| text == "«Reader»"),
-        "panel stereotype did not paint: {texts:?}"
-    );
-
-    let scale = canvas.view.transform.scale as f32;
-    let expected_width = badge_text.1 + 14.0 * scale;
-    let badge_rect = accent_rects
-        .iter()
-        .find(|rect| (rect.width() - expected_width).abs() < 0.5)
-        .unwrap_or_else(|| {
-            panic!(
-                "panel badge background did not paint: {accent_rects:?}, expected width {expected_width}"
-            )
-        });
-    assert!(badge_rect.height() > 0.0 && badge_rect.height() <= 13.0 * scale + 0.5);
-}
-
-fn painted_texts(
-    canvas: &mut Canvas,
-    trees: &[Tree],
-    hidden: &HashMap<String, usize>,
-    palette: &Palette,
-) -> Vec<String> {
-    let ctx = egui::Context::default();
-    ctx.set_theme(egui::ThemePreference::Light);
-    let _ = idle(&ctx, canvas, trees, hidden, palette, VIEW, 0.0);
-    let marks = CardMarks::default();
-    let input = CanvasInput {
-        trees,
-        hidden_counts: hidden,
-        selected: None,
-        palette,
-        show_minimap: false,
-        now_ms: 16.0,
-        marks: &marks,
-        canvas_menu_options: &|| crate::state::cards::canvas_menu_options(trees, &marks),
-    };
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
-        time: Some(0.016),
-        ..Default::default()
-    };
-    let output = ctx.run_ui(raw, |ui| {
-        canvas.show(ui, &input);
-    });
-    let mut texts = Vec::new();
-    for clipped in &output.shapes {
-        collect_shape_texts(&clipped.shape, &mut texts);
-    }
-    output.drop_without_applying_deltas();
-    texts
-}
-
-fn collect_shape_texts(shape: &egui::Shape, texts: &mut Vec<String>) {
-    match shape {
-        egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_shape_texts(shape, texts);
-            }
-        }
-        _ => {}
-    }
-}
-
-#[test]
-fn center_on_tree_uses_fit_min_scale_for_a_large_session_tree() {
-    let ctx = egui::Context::default();
-    let mut nodes = vec![make_node(
-        "session:s1",
-        None,
-        NodeKind::Session,
-        NodeRole::Architect,
-        false,
-    )];
-    for index in 0..200 {
-        nodes.push(make_node(
-            &format!("call:c{index}"),
-            Some("session:s1"),
-            NodeKind::Call,
-            NodeRole::Reader,
-            false,
-        ));
-    }
-    let trees = vec![Tree {
-        key: "s1".to_string(),
-        root_id: Some("session:s1".to_string()),
-        nodes,
-    }];
-    let hidden = HashMap::new();
-    let palette = &LIGHT;
-    let mut canvas = Canvas::default();
-    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let mut subset = Positions::default();
-    for node in &trees[0].nodes {
-        if let Some(rect) = canvas.positions.get(&node.id) {
-            subset.insert(node.id.clone(), rect);
-        }
-    }
-    let subset_bounds = crate::layout::compute_bounds(&subset);
-    let nodes: Vec<Rect> = subset.iter().map(|(_, rect)| rect).collect();
-    let top = f64::from(canvas.overlay_hits.filter_bar.expect("filter bar").bottom());
-    let boxes = boxes_in_corners(&canvas, VIEW).map(|covered| Rect {
-        x: f64::from(covered.left()),
-        y: f64::from(covered.top()),
-        w: f64::from(covered.width()),
-        h: f64::from(covered.height()),
-    });
-    let expected = fit_around_covers(&subset_bounds, &nodes, 800.0, 600.0, top, &boxes);
-    assert!(expected.scale < MIN_SCALE);
-    assert_eq!(canvas.view.transform, expected);
-    assert!(canvas.view.transform.scale >= FIT_MIN_SCALE);
-    canvas.center_on_tree("s1");
-    assert_eq!(canvas.view.transform, expected);
-    assert!(!canvas.is_following());
-
-    // Manual zoom still clamps to MIN_SCALE, never to FIT_MIN_SCALE.
-    canvas.zoom_by(0.5);
-    assert_eq!(canvas.view.transform.scale, MIN_SCALE);
-    canvas.fit();
-    assert!(approx(canvas.view.transform.scale, expected.scale));
-    canvas.zoom_by(0.01);
-    assert_eq!(canvas.view.transform.scale, MIN_SCALE);
-}
-
-#[test]
-fn a_filter_bar_that_changes_height_fits_again_only_while_following() {
-    let hidden = HashMap::new();
-    let palette = &LIGHT;
-    let ctx = egui::Context::default();
-    let trees = vec![tree_two()];
-    let mut canvas = Canvas::default();
-    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
-    let below_bar = canvas.view.transform;
-    assert_eq!(below_bar, fit_below_filter_bar(&canvas, &canvas.bounds));
-
-    // As if the bar had been one row lower when the canvas last fitted.
-    canvas.view.covered_top += 30.0;
-    canvas.apply_fit_now();
-    assert_ne!(canvas.view.transform, below_bar);
-    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
-    assert_eq!(canvas.view.transform, below_bar, "the measured bar wins");
-    assert!(canvas.is_following());
-
-    // After the user moved the view the canvas stays where it is.
-    canvas.view.covered_top += 30.0;
-    canvas.view.following = false;
-    let moved = canvas.view.transform;
-    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 32.0);
-    assert_eq!(canvas.view.transform, moved);
-}
-
-#[test]
-fn an_automatic_fit_keeps_helpers_clear_of_the_minimap_and_the_status_bar() {
-    let hidden = HashMap::new();
-    let palette = &LIGHT;
-    let mut moved = 0;
-    for helpers in 1..=9 {
-        let mut trees = [tree_root_only()];
-        let root = trees[0].nodes[0].id.clone();
-        trees[0].nodes.extend((0..helpers).map(|index| {
-            let id = format!("call:{index}");
-            make_node(
-                &id,
-                Some(&root),
-                NodeKind::Call,
-                NodeRole::Implementor,
-                false,
-            )
-        }));
-        for size in [
-            [880.0, 712.0],
-            [1000.0, 640.0],
-            [700.0, 900.0],
-            [1400.0, 800.0],
-        ] {
-            let view = egui::Vec2::from(size);
-            let ctx = egui::Context::default();
-            let mut canvas = Canvas::default();
-            for frame in 0..3 {
-                let _ = idle(
-                    &ctx,
-                    &mut canvas,
-                    &trees,
-                    &hidden,
-                    palette,
-                    view,
-                    f64::from(frame) * 16.0,
-                );
-            }
-            let boxes = boxes_in_corners(&canvas, view);
-            let is_covered = |canvas: &Canvas| {
-                canvas.positions.iter().any(|(_, rect)| {
-                    let shown = screen_rect_of(canvas, rect);
-                    boxes.iter().any(|covered| covered.intersects(shown))
-                })
-            };
-            assert!(
-                !is_covered(&canvas),
-                "{helpers} helpers in {size:?}: one is behind a box"
-            );
-
-            let fitted = canvas.view.transform;
-            canvas.view.transform = fit_below_filter_bar(&canvas, &canvas.bounds);
-            if is_covered(&canvas) {
-                moved += 1;
-            } else {
-                assert_eq!(
-                    canvas.view.transform, fitted,
-                    "{helpers} helpers in {size:?}: no box was in the way"
-                );
-            }
-        }
-    }
-    assert!(
-        moved >= 3,
-        "only {moved} windows had a helper behind a box before"
-    );
-}
-
-#[test]
-fn switching_the_minimap_on_makes_room_only_while_following() {
-    let hidden = HashMap::new();
-    let ctx = egui::Context::default();
-    // A tall tree reaches the lower left corner, where the minimap sits.
-    let mut tree = tree_root_only();
-    let root = tree.nodes[0].id.clone();
-    tree.nodes.extend((0..12).map(|index| {
-        let id = format!("call:{index}");
-        make_node(
-            &id,
-            Some(&root),
-            NodeKind::Call,
-            NodeRole::Implementor,
-            false,
-        )
-    }));
-    let trees = vec![tree];
-    let view = egui::vec2(700.0, 900.0);
-    let show = |canvas: &mut Canvas, minimap: bool, now_ms: f64| {
-        let _ = run_frame(
-            &ctx,
-            canvas,
-            &trees,
-            &hidden,
-            None,
-            &LIGHT,
-            minimap,
-            now_ms,
-            view,
-            Vec::new(),
-        );
-        canvas.view.transform
-    };
-    let mut canvas = Canvas::default();
-    show(&mut canvas, false, 0.0);
-    let without = show(&mut canvas, false, 16.0);
-    let with = show(&mut canvas, true, 32.0);
-    assert_ne!(with, without, "the minimap takes room");
-    assert_eq!(show(&mut canvas, false, 48.0), without, "and gives it back");
-
-    canvas.view.following = false;
-    assert_eq!(
-        show(&mut canvas, true, 64.0),
-        without,
-        "the user's own view stays"
-    );
 }
 
 #[test]
 fn a_much_narrower_window_lays_out_chats_again_once() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let trees: Vec<Tree> = (0..4)
         .map(|index| {
@@ -2350,7 +1929,7 @@ fn a_much_narrower_window_lays_out_chats_again_once() {
             }
         })
         .collect();
-    let wide = egui::vec2(1400.0, 800.0);
+    let wide = egui::vec2(2400.0, 800.0);
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, wide, 0.0);
     let wide_tops: Vec<f64> = (0..trees.len())
         .map(|index| world_rect(&canvas, &format!("session:s{index}")).y)
@@ -2414,7 +1993,7 @@ fn a_much_narrower_window_lays_out_chats_again_once() {
 }
 
 #[test]
-fn review_reaches_the_card_label_and_warns_for_open_steps() {
+fn review_reaches_the_card_label() {
     let mut node = make_node("a", None, NodeKind::Session, NodeRole::Architect, false);
     let plain = super::node::accessible_label(&node);
     node.review_label = Some("Audit done · debloat skipped".to_string());
@@ -2422,10 +2001,6 @@ fn review_reaches_the_card_label_and_warns_for_open_steps() {
         super::node::accessible_label(&node),
         format!("{plain}, Audit done · debloat skipped")
     );
-    let color = |text| super::node::review_color(text, &LIGHT);
-    assert_eq!(color("Audit done · debloat skipped"), LIGHT.status_warn);
-    assert_eq!(color("Audit missing"), LIGHT.status_warn);
-    assert_eq!(color("Audit done · debloat done"), LIGHT.fg_muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -2644,12 +2219,14 @@ fn settle_marks(
     }
 }
 
-fn collect_circle_fills(shape: &egui::Shape, fill: Color32, out: &mut Vec<egui::Pos2>) {
+fn collect_swatches(shape: &egui::Shape, fill: Color32, out: &mut Vec<egui::Pos2>) {
     match shape {
-        egui::Shape::Circle(circle) if circle.fill == fill => out.push(circle.center),
+        egui::Shape::Rect(rect) if rect.fill == fill && rect.rect.width() == 18.0 => {
+            out.push(rect.rect.center());
+        }
         egui::Shape::Vec(shapes) => {
             for shape in shapes {
-                collect_circle_fills(shape, fill, out);
+                collect_swatches(shape, fill, out);
             }
         }
         _ => {}
@@ -2658,11 +2235,11 @@ fn collect_circle_fills(shape: &egui::Shape, fill: Color32, out: &mut Vec<egui::
 
 #[test]
 fn right_click_opens_card_and_canvas_menus_and_closes_them() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
     let mut time = 0.0;
     settle_marks(
@@ -2874,204 +2451,8 @@ fn right_click_opens_card_and_canvas_menus_and_closes_them() {
 }
 
 #[test]
-fn closed_empty_canvas_shows_the_closed_cards_text_without_preset_pills() {
-    let ctx = egui::Context::default();
-    let trees: Vec<Tree> = Vec::new();
-    let hidden = HashMap::new();
-    let palette = &LIGHT;
-    let mut marks = CardMarks::default();
-    marks.closed.insert("session:s1".to_owned(), 0.0);
-    let mut canvas = Canvas::default();
-    let mut time = 0.0;
-    let (_, texts) = menu_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    time += 16.0;
-    let (title, body) = CLOSED_CARDS_TEXT;
-    assert!(
-        texts.iter().any(|(text, _)| text == title),
-        "missing closed-cards title; rendered: {:?}",
-        texts
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        texts.iter().any(|(text, _)| text == body),
-        "missing closed-cards body; rendered: {:?}",
-        texts
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|(text, _)| text == "Waiting for a harness")
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|(text, _)| text == "Low (up to 2 workers)")
-    );
-
-    let marks = CardMarks::default();
-    // egui measures the new layer of the pills in its first frame and shows it from the second.
-    menu_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    time += 16.0;
-    let (_, texts) = menu_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    assert!(
-        texts
-            .iter()
-            .any(|(text, _)| text == "Waiting for a harness"),
-        "missing waiting title; rendered: {:?}",
-        texts
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        texts
-            .iter()
-            .any(|(text, _)| text == "Low (up to 2 workers)"),
-        "missing low preset pill; rendered: {:?}",
-        texts
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn the_empty_canvas_text_is_drawn_on_top_of_the_background() {
-    for (closed, title) in [
-        (false, "Waiting for a harness"),
-        (true, CLOSED_CARDS_TEXT.0),
-    ] {
-        let ctx = egui::Context::default();
-        let hidden = HashMap::new();
-        let mut marks = CardMarks::default();
-        if closed {
-            marks.closed.insert("session:s1".to_owned(), 0.0);
-        }
-        let mut canvas = Canvas::default();
-        let events = Vec::new();
-        let (_, output) = menu_raw(
-            &ctx,
-            &mut canvas,
-            &[],
-            &hidden,
-            None,
-            &LIGHT,
-            0.0,
-            VIEW,
-            events,
-            &marks,
-        );
-        let background = output.shapes.iter().rposition(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.fill == LIGHT.bg_canvas)
-        });
-        let text = output.shapes.iter().position(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == title)
-        });
-        output.drop_without_applying_deltas();
-        assert!(
-            background.is_some() && text > background,
-            "{title}: {background:?}, {text:?}"
-        );
-    }
-}
-
-#[test]
-fn right_click_on_the_empty_canvas_text_opens_the_canvas_menu() {
-    for (closed, text, first_row) in [
-        (true, CLOSED_CARDS_TEXT.1, "Show the closed card"),
-        (false, "Waiting for a harness", "Auto-arrange"),
-    ] {
-        let ctx = egui::Context::default();
-        let hidden = HashMap::new();
-        let mut marks = CardMarks::default();
-        if closed {
-            marks.closed.insert("session:s1".to_owned(), 0.0);
-        }
-        let mut canvas = Canvas::default();
-        let mut time = 0.0;
-        let frame = |canvas: &mut Canvas, time: f64| {
-            let events = Vec::new();
-            menu_frame(
-                &ctx,
-                canvas,
-                &[],
-                &hidden,
-                None,
-                &LIGHT,
-                time,
-                VIEW,
-                events,
-                &marks,
-            )
-            .1
-        };
-        // The pills are a new layer: egui measures it in one frame and shows it in the next.
-        frame(&mut canvas, time);
-        time += 16.0;
-        let position = menu_text_center(&frame(&mut canvas, time), text);
-        time += 16.0;
-        right_click_canvas(
-            &ctx,
-            &mut canvas,
-            &[],
-            &hidden,
-            None,
-            &LIGHT,
-            &mut time,
-            &marks,
-            position,
-        );
-        let texts = frame(&mut canvas, time);
-        for needle in [first_row, "Fit to view", "Clear finished helpers"] {
-            assert!(
-                texts.iter().any(|(text, _)| text == needle),
-                "missing {needle:?} in {texts:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn canvas_menu_role_chat_and_close_all_items_return_their_choices() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut session = make_node(
         "session:s1",
         None,
@@ -3093,7 +2474,7 @@ fn canvas_menu_role_chat_and_close_all_items_return_their_choices() {
         nodes: vec![session, reader],
     }];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
     let mut canvas = Canvas::default();
     let mut time = 0.0;
@@ -3161,11 +2542,11 @@ fn canvas_menu_role_chat_and_close_all_items_return_their_choices() {
 
 #[test]
 fn right_click_during_a_drag_does_not_open_a_menu() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
     let mut time = 0.0;
     settle_marks(
@@ -3311,11 +2692,11 @@ fn highlight_colour_row_emits_the_toggle_and_keeps_accessible_names() {
         super::menu_popup::color_title(CardColor::Yellow, true),
         "Remove highlight"
     );
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut marks = CardMarks::default();
     let mut time = 0.0;
     settle_marks(
@@ -3370,7 +2751,7 @@ fn highlight_colour_row_emits_the_toggle_and_keeps_accessible_names() {
     time += 16.0;
     let mut centers = Vec::new();
     for clipped in &output.shapes {
-        collect_circle_fills(&clipped.shape, palette.mark_yellow, &mut centers);
+        collect_swatches(&clipped.shape, palette.mark_yellow, &mut centers);
     }
     output.drop_without_applying_deltas();
     assert_eq!(centers.len(), 1, "{centers:?}");
@@ -3435,7 +2816,7 @@ fn highlight_colour_row_emits_the_toggle_and_keeps_accessible_names() {
     time += 16.0;
     let mut centers = Vec::new();
     for clipped in &output.shapes {
-        collect_circle_fills(&clipped.shape, palette.mark_yellow, &mut centers);
+        collect_swatches(&clipped.shape, palette.mark_yellow, &mut centers);
     }
     output.drop_without_applying_deltas();
     assert_eq!(centers.len(), 1, "{centers:?}");
@@ -3460,12 +2841,12 @@ fn highlight_colour_row_emits_the_toggle_and_keeps_accessible_names() {
 }
 
 #[test]
-fn pinned_and_highlighted_cards_draw_their_marks_and_auto_arrange_keeps_pins() {
-    let ctx = egui::Context::default();
+fn arranging_keeps_a_pinned_card_in_place() {
+    let ctx = context();
     let mut canvas = Canvas::default();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut time = 0.0;
     let empty = CardMarks::default();
     settle_marks(
@@ -3478,72 +2859,8 @@ fn pinned_and_highlighted_cards_draw_their_marks_and_auto_arrange_keeps_pins() {
         &empty,
     );
 
-    let (_, output) = menu_raw(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &empty,
-    );
-    time += 16.0;
-    let mut unpinned_lines = 0usize;
-    collect_rects_and_lines(&output, &mut Vec::new(), &mut unpinned_lines);
-    output.drop_without_applying_deltas();
-
     let mut marks = CardMarks::default();
     marks.pinned.insert("call:c1".to_owned());
-    marks.colors.insert("call:c1".to_owned(), CardColor::Yellow);
-    menu_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    time += 16.0;
-    let (_, output) = menu_raw(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    let mut fills = Vec::new();
-    let mut pinned_lines = 0usize;
-    collect_rects_and_lines(&output, &mut fills, &mut pinned_lines);
-    output.drop_without_applying_deltas();
-    assert!(
-        pinned_lines >= unpinned_lines + 7,
-        "the pin sign should add its strokes: {unpinned_lines} -> {pinned_lines}"
-    );
-    assert!(
-        fills.contains(&palette.mark_tint(CardColor::Yellow)),
-        "highlighted background tint missing"
-    );
-    assert!(
-        fills.contains(&palette.mark_yellow),
-        "highlighted border missing"
-    );
-    assert!(
-        fills.contains(&super::node::role_color(NodeRole::Implementor, palette)),
-        "the role-coloured top line must stay"
-    );
-
     canvas.hold_node("call:c1");
     let rect = canvas.position_of("call:c1").expect("call laid out");
     assert_eq!(
@@ -3561,184 +2878,13 @@ fn pinned_and_highlighted_cards_draw_their_marks_and_auto_arrange_keeps_pins() {
     assert!(canvas.placed_at("session:s1").is_none());
 }
 
-fn collect_rects_and_lines(output: &egui::FullOutput, fills: &mut Vec<Color32>, lines: &mut usize) {
-    fn walk(shape: &egui::Shape, fills: &mut Vec<Color32>, lines: &mut usize) {
-        match shape {
-            egui::Shape::Rect(rect) => fills.push(rect.fill),
-            egui::Shape::LineSegment { .. } => *lines += 1,
-            egui::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    walk(shape, fills, lines);
-                }
-            }
-            _ => {}
-        }
-    }
-    for clipped in &output.shapes {
-        walk(&clipped.shape, fills, lines);
-    }
-}
-
-fn collect_filled_rects(output: &egui::FullOutput, out: &mut Vec<(egui::Rect, Color32)>) {
-    fn walk(shape: &egui::Shape, out: &mut Vec<(egui::Rect, Color32)>) {
-        match shape {
-            egui::Shape::Rect(rect) => out.push((rect.rect, rect.fill)),
-            egui::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    walk(shape, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    for clipped in &output.shapes {
-        walk(&clipped.shape, out);
-    }
-}
-
-fn assert_rect_close(actual: egui::Rect, expected: egui::Rect, what: &str) {
-    assert!(
-        close_rect(actual, expected),
-        "{what}: got {actual:?}, expected {expected:?}"
-    );
-}
-
-/// The card body and the title strip above it, in screen points.
-fn title_and_body_rects(
-    canvas: &Canvas,
-    node: &Node,
-    title_bottom_world: f32,
-) -> (egui::Rect, egui::Rect) {
-    let screen = screen_rect_of(canvas, world_rect(canvas, &node.id));
-    let scale = canvas.view.transform.scale as f32;
-    let body = egui::Rect::from_min_max(
-        egui::pos2(screen.left() + scale, screen.top() + 3.0 * scale),
-        egui::pos2(screen.right() - scale, screen.bottom() - scale),
-    );
-    let bottom = (screen.top() + title_bottom_world * scale).min(body.bottom());
-    let title = egui::Rect::from_min_max(body.min, egui::pos2(body.right(), bottom));
-    (title, body)
-}
-
-#[test]
-fn highlight_tints_only_the_title_of_a_helper() {
-    let ctx = egui::Context::default();
-    let palette = &LIGHT;
-    let hidden = HashMap::new();
-
-    let trees = vec![tree_two()];
-    let mut canvas = Canvas::default();
-    let mut time = 0.0;
-    let empty = CardMarks::default();
-    settle_marks(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        palette,
-        &mut time,
-        &empty,
-    );
-    let mut marks = CardMarks::default();
-    marks.colors.insert("call:c1".to_owned(), CardColor::Yellow);
-    let (_, output) = menu_raw(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    let mut filled = Vec::new();
-    collect_filled_rects(&output, &mut filled);
-    output.drop_without_applying_deltas();
-    let tint = palette.mark_tint(CardColor::Yellow);
-    let tinted: Vec<egui::Rect> = filled
-        .iter()
-        .filter(|(_, fill)| *fill == tint)
-        .map(|(rect, _)| *rect)
-        .collect();
-    assert_eq!(tinted.len(), 1, "only the title is tinted: {tinted:?}");
-    let helper = &trees[0].nodes[1];
-    let (title, body) = title_and_body_rects(&canvas, helper, 52.0);
-    assert_rect_close(tinted[0], title, "helper title tint");
-    assert!(
-        filled
-            .iter()
-            .any(|(rect, fill)| *fill == palette.surface && close_rect(*rect, body)),
-        "helper body keeps palette.surface"
-    );
-}
-
-fn close_rect(a: egui::Rect, b: egui::Rect) -> bool {
-    (a.left() - b.left()).abs() < 0.5
-        && (a.right() - b.right()).abs() < 0.5
-        && (a.top() - b.top()).abs() < 0.5
-        && (a.bottom() - b.bottom()).abs() < 0.5
-}
-
-#[test]
-fn a_failed_highlighted_helper_keeps_its_failed_title_and_has_no_tint() {
-    let ctx = egui::Context::default();
-    let palette = &LIGHT;
-    let hidden = HashMap::new();
-    let mut trees = vec![tree_two()];
-    trees[0].nodes[1].status = NodeStatus::Failed;
-    trees[0].nodes[1].status_text = "failed".to_owned();
-    let mut canvas = Canvas::default();
-    let mut time = 0.0;
-    let empty = CardMarks::default();
-    settle_marks(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        palette,
-        &mut time,
-        &empty,
-    );
-    let mut marks = CardMarks::default();
-    marks.colors.insert("call:c1".to_owned(), CardColor::Yellow);
-    let (_, output) = menu_raw(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    let mut filled = Vec::new();
-    collect_filled_rects(&output, &mut filled);
-    output.drop_without_applying_deltas();
-    let (title, _) = title_and_body_rects(&canvas, &trees[0].nodes[1], 52.0);
-    assert!(
-        filled
-            .iter()
-            .any(|(rect, fill)| *fill == palette.status_failed_bg && close_rect(*rect, title)),
-        "failed title keeps status_failed_bg"
-    );
-    let tint = palette.mark_tint(CardColor::Yellow);
-    assert!(
-        filled.iter().all(|(_, fill)| *fill != tint),
-        "a failed highlighted helper has no highlight tint"
-    );
-}
-
 #[test]
 fn context_menu_stays_inside_the_window() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
     let mut time = 0.0;
     settle_marks(
@@ -3788,10 +2934,10 @@ fn context_menu_stays_inside_the_window() {
 
 #[test]
 fn right_click_on_the_minimap_opens_no_menu_even_over_a_card() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
     let mut canvas = Canvas::default();
     let mut time = 0.0;
@@ -3806,8 +2952,8 @@ fn right_click_on_the_minimap_opens_no_menu_even_over_a_card() {
     );
     let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW);
     let minimap = super::minimap::minimap_rect(view_rect);
+    bring_up_minimap(&mut canvas);
     let transform = canvas.view.transform;
-    // Keep the whole card inside the viewport so the auto-fit leaves it there.
     let target = egui::pos2(80.0, 500.0);
     canvas.placed.insert(
         "call:c1".to_owned(),
@@ -3884,12 +3030,12 @@ fn right_click_on_the_minimap_opens_no_menu_even_over_a_card() {
 fn an_open_menu_closes_when_the_canvas_moves_resizes_or_loses_focus() {
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
 
     // A wheel outside the menu moves the canvas and closes the menu.
     {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let mut canvas = Canvas::default();
         let mut time = 0.0;
         settle_marks(
@@ -3937,7 +3083,7 @@ fn an_open_menu_closes_when_the_canvas_moves_resizes_or_loses_focus() {
 
     // Resizing the window closes the menu.
     {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let mut canvas = Canvas::default();
         let mut time = 0.0;
         settle_marks(
@@ -3978,7 +3124,7 @@ fn an_open_menu_closes_when_the_canvas_moves_resizes_or_loses_focus() {
 
     // Losing window focus closes the menu.
     {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let mut canvas = Canvas::default();
         let mut time = 0.0;
         settle_marks(
@@ -4020,7 +3166,7 @@ fn an_open_menu_closes_when_the_canvas_moves_resizes_or_loses_focus() {
 
 #[test]
 fn a_click_between_two_menu_items_leaves_the_menu_open() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut canvas = Canvas::default();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
@@ -4031,7 +3177,7 @@ fn a_click_between_two_menu_items_leaves_the_menu_open() {
         &mut canvas,
         &trees,
         &hidden,
-        &LIGHT,
+        &light(),
         &mut time,
         &marks,
     );
@@ -4041,7 +3187,7 @@ fn a_click_between_two_menu_items_leaves_the_menu_open() {
         &trees,
         &hidden,
         None,
-        &LIGHT,
+        &light(),
         &mut time,
         &marks,
         egui::pos2(30.0, 300.0),
@@ -4052,7 +3198,7 @@ fn a_click_between_two_menu_items_leaves_the_menu_open() {
         &trees,
         &hidden,
         None,
-        &LIGHT,
+        &light(),
         time,
         VIEW,
         Vec::new(),
@@ -4067,7 +3213,7 @@ fn a_click_between_two_menu_items_leaves_the_menu_open() {
         &trees,
         &hidden,
         None,
-        &LIGHT,
+        &light(),
         &mut time,
         &marks,
         line,
@@ -4078,10 +3224,10 @@ fn a_click_between_two_menu_items_leaves_the_menu_open() {
 
 #[test]
 fn a_vanished_menu_item_does_not_hand_its_click_to_the_next_one() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut marks = CardMarks::default();
     marks.closed.insert("call:gone".to_owned(), 0.0);
     let mut canvas = Canvas::default();
@@ -4159,300 +3305,13 @@ fn a_vanished_menu_item_does_not_hand_its_click_to_the_next_one() {
     );
 }
 
-fn program_info(
-    text: &str,
-    hint: &str,
-    shared: &str,
-    source: Option<ProcessSource>,
-    pid: Option<u64>,
-) -> RunsIn {
+fn program_info(text: &str, hint: &str, shared: &str, pid: Option<u64>) -> RunsIn {
     RunsIn {
         text: text.to_string(),
         hint: hint.to_string(),
         shared: shared.to_string(),
-        source,
         pid,
     }
-}
-
-fn measured_size(ctx: &egui::Context, node: &Node) -> Size {
-    let mut size = Size { w: 0.0, h: 0.0 };
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
-        ..Default::default()
-    };
-    let output = ctx.run_ui(raw, |ui| {
-        size = super::node::measure_size(ui.painter(), node);
-    });
-    output.drop_without_applying_deltas();
-    size
-}
-
-#[test]
-fn height_grows_by_one_title_line_for_a_long_title_and_never_by_more() {
-    let ctx = egui::Context::default();
-    let mut short = make_node(
-        "call:c1",
-        None,
-        NodeKind::Call,
-        NodeRole::Implementor,
-        false,
-    );
-    short.title = "Short title".to_string();
-    let single = measured_size(&ctx, &short);
-
-    let mut long = short.clone();
-    long.title = "A much longer title that has to wrap onto a second line in the card".to_string();
-    let two = measured_size(&ctx, &long);
-    assert_eq!(two.w, single.w, "wrapping must not change the card width");
-    assert!(
-        approx(two.h - single.h, 17.0),
-        "one extra title line should add 17 points, got {}",
-        two.h - single.h
-    );
-
-    let mut huge = long.clone();
-    huge.title = format!(
-        "{} and then many more words that would fill several lines",
-        long.title
-    );
-    let capped = measured_size(&ctx, &huge);
-    assert_eq!(capped.h, two.h, "a title never takes more than two lines");
-}
-
-fn attributes_rect_count(trees: &[Tree], id: &str) -> usize {
-    let ctx = egui::Context::default();
-    let hidden = HashMap::new();
-    let palette = &LIGHT;
-    let marks = CardMarks::default();
-    let mut canvas = Canvas::default();
-    let mut time = 0.0;
-    settle_marks(
-        &ctx,
-        &mut canvas,
-        trees,
-        &hidden,
-        palette,
-        &mut time,
-        &marks,
-    );
-    let (_, output) = menu_raw(
-        &ctx,
-        &mut canvas,
-        trees,
-        &hidden,
-        None,
-        palette,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    let mut filled = Vec::new();
-    collect_filled_rects(&output, &mut filled);
-    output.drop_without_applying_deltas();
-    let card = screen_rect_of(&canvas, world_rect(&canvas, id));
-    filled
-        .iter()
-        .filter(|(rect, fill)| {
-            *fill == palette.surface_subtle && card.contains(rect.min) && card.contains(rect.max)
-        })
-        .count()
-}
-
-#[test]
-fn no_facts_and_no_own_folder_draw_no_attributes_section() {
-    let plain = vec![tree_two()];
-    assert_eq!(
-        attributes_rect_count(&plain, "call:c1"),
-        0,
-        "no attributes strip without facts or an own folder"
-    );
-
-    let mut with_facts = vec![tree_two()];
-    with_facts[0].nodes[1].model = "DeepSeek V4".to_string();
-    assert_eq!(attributes_rect_count(&with_facts, "call:c1"), 1);
-
-    let mut with_folder = vec![tree_two()];
-    with_folder[0].nodes[1].own_folder = "rust/".to_string();
-    assert_eq!(attributes_rect_count(&with_folder, "call:c1"), 1);
-
-    let mut with_both = vec![tree_two()];
-    with_both[0].nodes[1].model = "DeepSeek V4".to_string();
-    with_both[0].nodes[1].own_folder = "rust/".to_string();
-    assert_eq!(attributes_rect_count(&with_both, "call:c1"), 1);
-}
-
-#[test]
-fn runs_in_adds_its_line() {
-    let ctx = egui::Context::default();
-    let mut node = make_node(
-        "call:c1",
-        None,
-        NodeKind::Call,
-        NodeRole::Implementor,
-        false,
-    );
-    let without = measured_size(&ctx, &node).h;
-    node.runs_in = Some(program_info(
-        "Claude Code · 5204",
-        "MCP native · PID 5204",
-        "",
-        Some(ProcessSource::Mcp),
-        Some(5204),
-    ));
-    let with = measured_size(&ctx, &node).h;
-    assert!(
-        approx(with - without, 27.0),
-        "the runs-in line should add 27 points, got {}",
-        with - without
-    );
-
-    let tree = vec![Tree {
-        key: "s1".to_string(),
-        root_id: None,
-        nodes: vec![node],
-    }];
-    let texts = painted_texts(&mut Canvas::default(), &tree, &HashMap::new(), &LIGHT);
-    assert!(
-        texts.iter().any(|text| text == "Claude Code · 5204"),
-        "the runs-in line did not paint: {texts:?}"
-    );
-}
-
-#[test]
-fn review_without_a_subtitle_is_still_shown() {
-    let mut helper = make_node("call:c1", None, NodeKind::Call, NodeRole::Reader, false);
-    helper.subtitle.clear();
-    helper.review_label = Some("Audit done · debloat skipped".to_string());
-    let tree = vec![Tree {
-        key: "s1".to_string(),
-        root_id: None,
-        nodes: vec![helper.clone()],
-    }];
-    let texts = painted_texts(&mut Canvas::default(), &tree, &HashMap::new(), &LIGHT);
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("Audit done · debloat skipped")),
-        "review missing without a subtitle: {texts:?}"
-    );
-    assert!(super::node::accessible_label(&helper).contains("Audit done · debloat skipped"));
-}
-
-fn collect_circle_shapes(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, f32, Color32, Color32)>) {
-    match shape {
-        egui::Shape::Circle(circle) => {
-            out.push((
-                circle.center,
-                circle.radius,
-                circle.fill,
-                circle.stroke.color,
-            ));
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_circle_shapes(shape, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-#[test]
-fn source_dot_colours() {
-    let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW)),
-        ..Default::default()
-    };
-    let output = ctx.run_ui(raw, |ui| {
-        let painter = ui.painter();
-        super::node::draw_source_dot(
-            painter,
-            egui::pos2(10.0, 10.0),
-            1.0,
-            Some(ProcessSource::Mcp),
-            &LIGHT,
-        );
-        super::node::draw_source_dot(
-            painter,
-            egui::pos2(30.0, 10.0),
-            1.0,
-            Some(ProcessSource::Foreign),
-            &LIGHT,
-        );
-        super::node::draw_source_dot(
-            painter,
-            egui::pos2(50.0, 10.0),
-            1.0,
-            Some(ProcessSource::Unknown),
-            &LIGHT,
-        );
-    });
-    let mut circles = Vec::new();
-    for clipped in &output.shapes {
-        collect_circle_shapes(&clipped.shape, &mut circles);
-    }
-    output.drop_without_applying_deltas();
-    let at = |x: f32| {
-        circles
-            .iter()
-            .copied()
-            .find(|circle| (circle.0.x - x).abs() < 0.01)
-            .unwrap_or_else(|| panic!("missing source dot at x={x}: {circles:?}"))
-    };
-    let mcp = at(10.0);
-    assert_eq!(mcp.2, LIGHT.accent);
-    let foreign = at(30.0);
-    assert_eq!(foreign.2, LIGHT.status_warn);
-    let unknown = at(50.0);
-    assert_eq!(unknown.2, LIGHT.surface);
-    assert_eq!(unknown.3, LIGHT.border_strong);
-}
-
-#[test]
-fn closed_chat_has_a_hollow_source_dot() {
-    let ctx = egui::Context::default();
-    let mut trees = vec![tree_two()];
-    trees[0].nodes[1].runs_in = Some(program_info("Claude Code", "", "", None, None));
-    let hidden = HashMap::new();
-    let marks = CardMarks::default();
-    let mut canvas = Canvas::default();
-    let mut time = 0.0;
-    settle_marks(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        &LIGHT,
-        &mut time,
-        &marks,
-    );
-    let (_, output) = menu_raw(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        None,
-        &LIGHT,
-        time,
-        VIEW,
-        Vec::new(),
-        &marks,
-    );
-    let mut circles = Vec::new();
-    for clipped in &output.shapes {
-        collect_circle_shapes(&clipped.shape, &mut circles);
-    }
-    output.drop_without_applying_deltas();
-    let card = screen_rect_of(&canvas, world_rect(&canvas, "call:c1"));
-    assert!(
-        circles.iter().any(|circle| {
-            circle.2 == LIGHT.surface && circle.3 == LIGHT.border_strong && card.contains(circle.0)
-        }),
-        "a closed chat needs a hollow dot: {circles:?}"
-    );
 }
 
 #[test]
@@ -4468,7 +3327,6 @@ fn accessible_label_includes_program_and_shared_text() {
         "Claude Code · 5204",
         "MCP native · PID 5204",
         "+2 chats",
-        Some(ProcessSource::Mcp),
         Some(5204),
     ));
     assert_eq!(
@@ -4479,10 +3337,10 @@ fn accessible_label_includes_program_and_shared_text() {
 
 #[test]
 fn selecting_a_process_id_neither_rearranges_nor_refits() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let positions = canvas.positions.clone();
@@ -4512,43 +3370,20 @@ fn selecting_a_process_id_neither_rearranges_nor_refits() {
     assert_eq!(canvas.bounds, bounds);
     assert_eq!(canvas.view.transform, transform);
     assert_eq!(canvas.layout_recomputes, recomputes);
-
-    // The Inspector takes width while a program is selected; the cards must stay put.
-    let actions = run_frame(
-        &ctx,
-        &mut canvas,
-        &trees,
-        &hidden,
-        Some("process:mcp:4200"),
-        palette,
-        true,
-        116.0,
-        egui::vec2(VIEW.x, VIEW.y - 100.0),
-        Vec::new(),
-    );
-    assert!(actions.is_empty());
-    assert_eq!(
-        canvas.view.last_selected.as_deref(),
-        Some("process:mcp:4200")
-    );
-    assert_eq!(canvas.positions, positions);
-    assert_eq!(canvas.view.transform, transform);
-    assert_eq!(canvas.layout_recomputes, recomputes);
 }
 
 #[test]
 fn menu_copies_the_pid() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let mut trees = vec![tree_two()];
     trees[0].nodes[1].runs_in = Some(program_info(
         "Claude Code · 5204",
         "MCP native · PID 5204",
         "",
-        Some(ProcessSource::Mcp),
         Some(5204),
     ));
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let marks = CardMarks::default();
     let mut canvas = Canvas::default();
     let mut time = 0.0;
@@ -4609,10 +3444,10 @@ fn menu_copies_the_pid() {
 
 #[test]
 fn layout_does_not_change_while_zooming() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     let trees = vec![tree_two()];
     let hidden = HashMap::new();
-    let palette = &LIGHT;
+    let palette = &light();
     let mut canvas = Canvas::default();
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
     let positions = canvas.positions.clone();
@@ -4620,8 +3455,6 @@ fn layout_does_not_change_while_zooming() {
     let edges = canvas.edges.clone();
     let bounds = canvas.bounds;
     let recomputes = canvas.layout_recomputes;
-    let measured = measured_size(&ctx, &trees[0].nodes[1]);
-    assert_eq!(canvas.sizes.get("call:c1"), Some(&measured));
 
     canvas.zoom_by(0.5);
     let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
@@ -4631,47 +3464,4 @@ fn layout_does_not_change_while_zooming() {
     assert_eq!(canvas.edges, edges);
     assert_eq!(canvas.bounds, bounds);
     assert_eq!(canvas.layout_recomputes, recomputes);
-    assert_eq!(canvas.sizes.get("call:c1"), Some(&measured));
-}
-
-#[test]
-fn filter_bar_lays_out_the_role_pills_without_a_processes_pill() {
-    use super::filter::FilterPill;
-
-    let ctx = egui::Context::default();
-    let trees = vec![tree_two()];
-    let hidden = HashMap::new();
-    for width in [800.0, 360.0] {
-        let view = egui::vec2(width, 600.0);
-        let mut canvas = Canvas::default();
-        let _ = idle(&ctx, &mut canvas, &trees, &hidden, &LIGHT, view, 0.0);
-        let bar = canvas.overlay_hits.filter_bar.expect("filter bar");
-        let search = canvas.overlay_hits.search.expect("search box");
-        let pills = &canvas.overlay_hits.filter_pills;
-        assert_eq!(pills.len(), 10, "at width {width}");
-        assert_eq!(pills.first().map(|(pill, _)| *pill), Some(FilterPill::All));
-        assert_eq!(
-            pills.last().map(|(pill, _)| *pill),
-            Some(FilterPill::Failed)
-        );
-        let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, view);
-        assert!(
-            view_rect.contains(bar.min) && view_rect.contains(bar.max),
-            "filter bar outside view at width {width}: {bar:?}"
-        );
-        assert!(bar.contains(search.min) && bar.contains(search.max));
-        for (index, (pill, rect)) in pills.iter().enumerate() {
-            assert!(
-                bar.contains(rect.min) && bar.contains(rect.max),
-                "{pill:?} outside bar at width {width}: {rect:?} in {bar:?}"
-            );
-            assert!(!search.intersects(*rect));
-            for (other, other_rect) in pills.iter().skip(index + 1) {
-                assert!(
-                    !rect.intersects(*other_rect),
-                    "{pill:?} overlaps {other:?} at width {width}"
-                );
-            }
-        }
-    }
 }

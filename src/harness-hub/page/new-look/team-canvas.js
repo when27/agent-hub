@@ -1,5 +1,5 @@
 // The canvas of the new look: cards with the new structure, zoomed-out layers and the minimap rule on top of
-// today's CanvasController (../canvas.js), which keeps the drag, selection, layout and lines.
+// CanvasController (../canvas.js), which keeps the drag, selection, layout and lines.
 import { CanvasController } from "../canvas.js";
 import { formatElapsed, isPanelMember, roleLabel } from "../model.js";
 import { crewShown, hasJustJoined, isTeamDone, ROLE_ICONS, stepMarks, zoomStep } from "./frame-model.js";

@@ -9,7 +9,6 @@
   background: radial-gradient(ellipse 75% 80% at 50% 28%, var(--lit), var(--canvas));
 }
 .canvas-viewport.is-panning { cursor: grabbing; }
-.canvas-grid { display: none; }
 
 .canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
 .canvas-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
@@ -24,7 +23,6 @@
 
 .edge-path { fill: none; stroke: var(--strong); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 .edge-path.is-running { stroke: var(--working); stroke-linecap: butt; stroke-dasharray: 9 6; }
-.edge-arrow { display: none; }
 
 @keyframes edgeFlow { from { stroke-dashoffset: 30; } to { stroke-dashoffset: 0; } }
 

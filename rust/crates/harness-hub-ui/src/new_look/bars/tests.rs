@@ -184,7 +184,6 @@ const STATS: CanvasStats = CanvasStats {
     running: 3,
     done: 1,
     failed: 1,
-    panels: 0,
 };
 
 fn render_status(
@@ -1009,7 +1008,6 @@ fn the_numbers_never_reach_the_buttons_of_the_status_bar() {
         running: 2888,
         done: 3888,
         failed: 2112,
-        panels: 0,
     };
     for width in (256..=1000).step_by(3) {
         let (_, bar) = render_status(&ctx, width as f32, stats, true, vec![]);

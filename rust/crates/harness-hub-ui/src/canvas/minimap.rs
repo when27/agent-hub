@@ -1,7 +1,6 @@
 //! The bottom-left minimap: its pure maths mirror `renderMinimap` and `panFromMinimap`.
 
 use crate::layout::{Bounds, Positions, Rect, Transform};
-use crate::theme::Palette;
 use eframe::egui::{self, Color32, Painter, Rect as EguiRect, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashSet;
 
@@ -19,18 +18,6 @@ pub fn minimap_rect(view_rect: EguiRect) -> EguiRect {
         ),
         vec2(MAP_W as f32, MAP_H as f32),
     )
-}
-
-/// `minimap_rect` in a view of this size, measured from its top left corner.
-pub fn minimap_box(view_w: f64, view_h: f64) -> Rect {
-    let size = vec2(view_w as f32, view_h as f32);
-    let rect = minimap_rect(EguiRect::from_min_size(pos2(0.0, 0.0), size));
-    Rect {
-        x: f64::from(rect.left()),
-        y: f64::from(rect.top()),
-        w: MAP_W,
-        h: MAP_H,
-    }
 }
 
 /// The world-to-minimap mapping of one frame.
@@ -162,25 +149,11 @@ pub struct MinimapStyle {
     pub ground: Color32,
     pub border: Color32,
     pub radius: u8,
-    /// The fill and border of a card, and of one at work.
-    pub card: (Color32, Color32),
-    pub running: (Color32, Color32),
+    pub card: Color32,
+    /// A card at work.
+    pub running: Color32,
     /// The frame around what the canvas shows.
     pub view: Color32,
-}
-
-impl MinimapStyle {
-    /// Today's look, like `.minimap` in `page/app.css`.
-    pub fn today(palette: &Palette) -> Self {
-        Self {
-            ground: palette.surface,
-            border: palette.border_strong,
-            radius: 6,
-            card: (palette.surface_active, palette.border_strong),
-            running: (palette.accent_soft, palette.accent),
-            view: palette.accent,
-        }
-    }
 }
 
 pub fn draw_minimap(
@@ -215,18 +188,12 @@ pub fn draw_minimap(
             if !node_rect.is_positive() || !finite_egui_rect(node_rect) {
                 continue;
             }
-            let (fill, stroke_color) = if running_ids.contains(id) {
+            let fill = if running_ids.contains(id) {
                 style.running
             } else {
                 style.card
             };
-            content.rect(
-                node_rect,
-                2.0,
-                fill,
-                Stroke::new(1.0, stroke_color),
-                StrokeKind::Middle,
-            );
+            content.rect_filled(node_rect, 2.0, fill);
         }
         let vx = origin.x + (meta.offset_x + (meta.v_left - meta.min_x) * meta.map_scale) as f32;
         let vy = origin.y + (meta.offset_y + (meta.v_top - meta.min_y) * meta.map_scale) as f32;

@@ -16,12 +16,12 @@ function formatDate(value) {
   return name && day >= 1 && day <= 31 ? `${Number(day)} ${name} ${year}` : value;
 }
 
-function plainText(node, skipBadge = false) {
+function plainText(node) {
   let text = "";
   for (const child of node.childNodes ?? node.children) {
     if (typeof child === "string") text += child;
     else if (child.nodeType === 3) text += child.textContent;
-    else if (!skipBadge || !child.classList?.contains("version-badge")) text += plainText(child, skipBadge);
+    else text += plainText(child);
   }
   return text;
 }
@@ -35,7 +35,7 @@ function parseVersions(markdown, installedVersion) {
   for (const node of container.children) {
     if (typeof node === "string") continue;
     if (node.tagName === "H2") {
-      const title = plainText(node, true).trim();
+      const title = plainText(node).trim();
       const match = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(title);
       const info = versions[index] ?? { installed: false };
       index += 1;

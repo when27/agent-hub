@@ -4,7 +4,7 @@
 use crate::client::{Startup, WindowBounds};
 use crate::state::cards::{self, CardColor, CardMarks};
 use crate::state::{Chat, HubState, Node, OtherProgram, Tree};
-use hub_protocol::{EndStatus, ItemState, Role, ShowMode};
+use hub_protocol::{EndStatus, Role, ShowMode};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read};
@@ -151,28 +151,6 @@ pub fn limit_inner_size(
     (fit(width, MIN_WIDTH), fit(height, MIN_HEIGHT))
 }
 
-pub const NARROW_WINDOW_WIDTH: f32 = 900.0;
-
-/// Mirrors the page's `max-width: 900px` media query: the sidebar folds on the first measurement
-/// and when the window crosses down through the limit, but never opens again by itself, so the
-/// user can open it while the window stays narrow.
-#[derive(Debug, Default)]
-pub struct SidebarFolding {
-    previous_width: Option<f32>,
-}
-
-impl SidebarFolding {
-    /// True when the sidebar should be hidden for a window `width` points wide.
-    pub fn observe(&mut self, width: f32) -> bool {
-        let previous = self.previous_width.replace(width);
-        width <= NARROW_WINDOW_WIDTH
-            && match previous {
-                None => true,
-                Some(previous) => previous > NARROW_WINDOW_WIDTH,
-            }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Settings
 
@@ -194,7 +172,7 @@ struct Overlay {
     saved_rev: Option<u64>,
 }
 
-/// Per-setting counters like `saveSetting` and `settingEpochs` in `app.js`: an answer or a
+/// Per-setting counters like those of `createSettingsSaveQueue` in `page/model.js`: an answer or a
 /// broadcast from before the latest choice must not undo that choice.
 #[derive(Debug, Default)]
 pub struct SettingsTracker {
@@ -542,16 +520,6 @@ impl ViewModel {
         }
     }
 
-    /// Choosing a closed chat in the sidebar brings its card back.
-    pub fn reopen_session(&mut self, session_key: &str) -> bool {
-        let id = format!("session:{session_key}");
-        let removed = self.marks.closed.remove(&id).is_some();
-        if removed {
-            self.marks_revision = self.marks_revision.wrapping_add(1);
-        }
-        removed
-    }
-
     /// Puts a card back on the canvas that was closed, or that is folded away or closed with one above it. `trees`
     /// holds every card. Returns whether one was closed.
     pub fn bring_back(&mut self, id: &str, trees: &[Tree]) -> bool {
@@ -647,10 +615,6 @@ impl ViewModel {
         &self.unfolded
     }
 
-    pub fn chats(&self) -> &[Chat] {
-        &self.chats
-    }
-
     pub fn programs(&self) -> &[OtherProgram] {
         &self.programs
     }
@@ -729,16 +693,6 @@ pub fn call_status_label(call: &crate::state::Call) -> &'static str {
     match &call.end {
         None => "working",
         Some(end) => end_status_label(end.status),
-    }
-}
-
-/// A finished call has no running step, even when its last message never said so.
-pub fn tool_state_label(state: Option<ItemState>, ended: bool) -> &'static str {
-    match state {
-        Some(ItemState::Running) if ended => "done",
-        Some(ItemState::Running) => "running",
-        Some(ItemState::Failed) => "failed",
-        Some(ItemState::Done) | None => "done",
     }
 }
 

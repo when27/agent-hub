@@ -2,6 +2,43 @@
 
 What's new in each version of Agent Hub, newest first.
 
+## Unreleased
+
+Harness Hub has a new look. It shows your agents as a team: every helper has a badge with its own colour and picture, so you see
+who is working on what without reading. The window opens this way by itself, on your computer and in the browser, and the
+manager matches it.
+
+### New
+
+- Each card has a badge for its role and says in the same corner how the work is going. A chat shows its crew: one small
+  badge per helper, with a mark for working, done or failed. Click one to open that helper. The sidebar shows the same crews.
+- When you zoom out, cards show less but stay readable: first badge, status and title, then only the badge. Point at one to
+  see its name.
+- A helper's card has a short bar for each step, and the blue one is the step it's on.
+- **Presets & Pipeline** shows None, Low, Medium and High as teams, and one list of who does what with which model. See
+  [the guide](docs/pipeline.md#presets-and-runs-in-harness-hub).
+
+### Changed
+
+- The new look takes the place of the old one, and there is no switch back. Your settings and chats stay as they are.
+- The small map only appears when some cards are out of view. Before, it was always there.
+- Search and roles are in a bar above the canvas, and the numbers of working, done and failed cards in a bar below it. Nothing
+  covers your cards anymore. You only see the roles that are there.
+- The details, the settings, the change log, the terminal and the manager have the same style as the canvas now. You can do
+  everything there that you could before.
+- The window moves a little when something happens, such as when a helper joins or finishes. If you've asked your system for less
+  motion, it stays still.
+
+### Fixed
+
+- A setting could jump back to its old value for a moment when you changed two at almost the same time.
+- When a setting couldn't be saved, the page in the browser went back to its own old value, even if you had changed it in another
+  window since. Now it shows what is really saved.
+
+### Upgrading
+
+- Close Harness Hub once and open it again to see the new look.
+
 ## 0.11.0 (2026-12-25)
 
 This version can take the walking off your agent: it splits a task once, and the hub passes every part through audit, merge

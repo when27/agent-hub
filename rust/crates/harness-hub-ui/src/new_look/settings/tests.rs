@@ -1,6 +1,6 @@
 use super::super::pictures::{play, take_all, value_of};
+use super::Action;
 use super::model::*;
-use crate::shell::settings::Action;
 use eframe::egui::{self, Rect};
 use egui_kittest::{Harness, kittest::NodeT};
 use hub_protocol::{HubSettings, UpdateStatus};

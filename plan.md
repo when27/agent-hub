@@ -1,7 +1,7 @@
 # Harness Hub redesign
 
-Plan of 2026-12-25. Steps 1 to 7 are built, and you've said yes to the trial. Step 8 is next, and [its handoff](#next-step-8-guides)
-says where to start. Today's window stays as it is until the new one works.
+Plan of 2026-12-25. All nine steps are built, the last two on 2026-12-27: the new window is the only one, and the old code is gone.
+Where this plan says "today's window", it means that old one.
 
 The goal: a window that looks warm, professional and fun, like the team screen of a big-budget game, and no longer like something
 an AI put together in an afternoon.
@@ -275,6 +275,8 @@ After step 3, steps 4, 5 and 6 mostly touch different files and can be done side
 
 Today's files, which show what the new look has to do. The new code goes into `page/new-look/` and `new_look/`.
 
+Step 9 has deleted many of them.
+
 | Part | Page (`src/harness-hub/page/`) | Native (`rust/crates/harness-hub-ui/src/`) |
 | --- | --- | --- |
 | Colours, type, badge | `app.css` | `theme.rs`, `shell/style.rs`, `icon.rs` |
@@ -286,6 +288,8 @@ Today's files, which show what the new look has to do. The new code goes into `p
 | Manager | `src/updater/manager.html` | `manager/view.rs` |
 
 ### What is there so far
+
+This is a diary: until step 9, `--new-look` opened the new window. Now it opens by itself, and `--demo` opens the made-up chats.
 
 **The trial (step 1),** `harness-hub-ui --new-look`:
 
@@ -381,18 +385,19 @@ Today's files, which show what the new look has to do. The new code goes into `p
 - **Fixed on the way, in today's page too:** a setting could jump back to its old value for a moment when two were saved at almost the same time. And
   when saving failed, the page went back to its own old value, even if another window had changed it since.
 
-### Next: step 8, guides
+### Steps 8 and 9: guides and switching over
 
-Not started. **It's done when the guides, the change log, the README picture and the development skill describe the new window.** Until step 9,
-today's window is still the one that opens, so publish these texts together with the switch, not before.
-
-| What | Where |
-| --- | --- |
-| What you see and can do in the window | The Harness Hub part of `docs/agents.md`, and `docs/pipeline.md` for Presets & Pipeline |
-| The manager's new look | `docs/update-manager.md` |
-| The picture in the README | `docs/images/harness-hub.png`, made with `node dev/demo-page.js --new-look --shot FILE` |
-| What is new | `CHANGELOG.md` under `## Unreleased`. The two fixes from step 7 belong there as well |
-| Where the code is, and how to try it | `docs/development.md` and `skills/agent-hub-development/SKILL.md` |
+- **The new window opens by itself,** as the native program and in the browser. `--new-look` is gone. A hub that still asks for it by name
+  gets the same window.
+- **The old code is deleted:** `app.js` and `app.css` of the page, and the old frame, pages, cards and colours of the native window. That's
+  about 28,000 lines, tests included. What both looks shared stays: `canvas.js`, `layout.js`, `model.js` and `menu.js` in the page, `canvas/`, `layout/`,
+  `state/` and `shell/app.rs` in the window.
+- **Tests:** those that only looked at the old drawing went with it. Those that check what the window does now drive the new one
+  (`new_look/window_tests.rs`).
+- **The same picture before and after:** 16 of 18 pictures of the native window are identical to the last pixel. The other two are the list of
+  shortcuts, which now has the keys of the terminal as well, and the small map, where the cards have sharp edges now.
+- **The folders are still called `page/new-look/` and `new_look/`.** Renaming them would only have made this change harder to read.
+- **The guides, the change log, the README picture and the development skill** describe the new window.
 
 ### Things to watch out for
 
@@ -414,7 +419,7 @@ today's window is still the one that opens, so publish these texts together with
 - Names tell controls apart: two with the same name in one part of the window need their own `push_id`.
 - In egui, a button on a card that can be dragged gets the click, but the card gets the drag. Give the button its own `Gesture`, and
   test it with a press and a release in two frames (`click_at` in `new_look/tests.rs`). In one frame, everything looks fine.
-- The card size is in `layout.js`, `layout/mod.rs`, `app.css` and about 28 lines of tests. Change them together, and then run
+- The card size is in `layout.js`, `layout/mod.rs`, `new-look/canvas.css` and about 28 lines of tests. Change them together, and then run
   `node rust/fixtures/generate.mjs`.
 - Many native tests look for exact texts and positions. Change a test only where the plan changes the behaviour, and say which.
 - Screen readers get the same words as before. A crew strip reads as a sentence: "Reader done, Implementor working".
@@ -422,14 +427,14 @@ today's window is still the one that opens, so publish these texts together with
 ### Checks for every step
 
 - `npm test` and `npm run check:rust`.
-- Look at the new look with made-up data: `cargo run -p harness-hub-ui -- --new-look` in `rust/`, and `node dev/demo-page.js --new-look`
+- Look at the window with made-up data: `cargo run -p harness-hub-ui -- --demo` in `rust/`, and `node dev/demo-page.js`
   (`--helpers 30`, `--select cart` for the details of a card, `--empty` for no chats, `--page presets`, `--preset high`, `--width`, `--height`, `--theme light` and
   `--shot FILE` for a picture).
 - `node dev/native-pictures.js "wide 1240x740" "help 900x700, click Shortcuts"` draws the native window without opening it, also after
   clicks, keys and drags. After the size you can write `light`, `empty` for no chats, or `manager` for the manager.
-- `node dev/demo-page.js --new-look --check` measures the page's bars, cards, details and other pages at many sizes. Run it with `--helpers` 1, 5
+- `node dev/demo-page.js --check` measures the page's bars, cards, details and other pages at many sizes. Run it with `--helpers` 1, 5
   and 30, and add each new page to it (`dev/new-look/frame-check.js`).
-- Look at today's window, too, which must not have changed: `node dev/demo-page.js` and `node rust/dev/demo-window.mjs`.
+- Open the real program once: `node rust/dev/demo-window.mjs`.
 - Dark and light, at 480 × 320, 900 × 650, 1180 × 760 and 1920 × 1080, with 1, 5 and 30 helpers, long titles and 40 steps. Once in
   greyscale and once with the keyboard only.
 - Compare with the pictures, side by side.

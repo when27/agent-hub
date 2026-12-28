@@ -7,8 +7,7 @@ use super::super::theme::{
     format as text_format, layout,
 };
 use super::VersionView;
-use crate::shell::changelog::is_https_url;
-use crate::shell::changelog::markdown::{Block, Inline};
+use super::markdown::{Block, Inline};
 use eframe::egui::{
     Align, CornerRadius, Frame, Galley, Label, Layout, Margin, Role, ScrollArea, Sense, Stroke,
     TextFormat, Ui, WidgetInfo, pos2, text::LayoutJob, vec2,
@@ -312,3 +311,8 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
+
+fn is_https_url(url: &str) -> bool {
+    url.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:"))
+}

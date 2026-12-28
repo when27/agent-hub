@@ -1,5 +1,5 @@
 //! Every colour, text size, icon and control on one sheet, to compare with the page's
-//! (`node dev/demo-page.js --new-look`). S opens it in the trial.
+//! (`node dev/demo-page.js`). S opens it in the trial.
 
 use super::badge::{Corners, crew_badge, role_badge, status_symbol};
 use super::controls::{Button, Field, SwitchKind, list, on_off, switch};

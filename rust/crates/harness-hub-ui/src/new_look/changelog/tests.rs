@@ -1,7 +1,6 @@
 use super::super::pictures::{focused, play, spoken, then, value_of};
 use super::super::theme::Look;
 use super::*;
-use crate::shell::changelog::markdown::Block;
 use eframe::egui::{self, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT;

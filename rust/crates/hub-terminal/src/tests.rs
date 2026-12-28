@@ -67,7 +67,7 @@ impl Fixture {
         self.time += 0.1;
         let mut output = self.ctx.run_ui(input, |ui| {
             self.panel.read_output(ui.ctx());
-            self.panel.show(ui, &COLORS);
+            self.panel.show(ui, &COLORS, &draw_tabs);
         });
         // Nothing draws the textures here, and egui wants that said.
         output.textures_delta.clear();
@@ -209,6 +209,24 @@ impl Fixture {
         let columns = text.chars().count().max(1) as f32;
         (pos, size.x / columns)
     }
+}
+
+/// The tabs as plain buttons. The window draws its own, which have tests there.
+fn draw_tabs(ui: &mut Ui, tabs: &[TabFacts<'_>]) -> Option<TabAction> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        for (index, tab) in tabs.iter().enumerate() {
+            let label = ui.button(tab.name);
+            let close = ui.button("x");
+            if label.clicked() {
+                action = Some(TabAction::Select(index));
+            }
+            if close.clicked() || label.middle_clicked() {
+                action = Some(TabAction::Close(tab.id));
+            }
+        }
+    });
+    action
 }
 
 fn cell_at(origin: Pos2, width: f32, col: u16) -> Pos2 {
@@ -964,15 +982,9 @@ fn scrollback_choice_applies_to_new_terminals_only_and_fits_memory() {
 }
 
 #[test]
-fn tabs_fit_in_the_narrow_layout() {
+fn the_controls_fit_in_a_narrow_window() {
     let mut terminal = Fixture::new();
-    for _ in 1..MAX_TABS {
-        terminal.add_fake_tab(false);
-    }
     terminal.panel.folder = ".".to_owned();
-    for (index, tab) in terminal.panel.tabs.iter_mut().enumerate() {
-        tab.terminal.parser.callbacks_mut().title = Some(format!("{}{index}", "T".repeat(35)));
-    }
     let width = 420.0;
     let output = terminal.frame_with(vec![], Modifiers::NONE, vec2(width, 300.0));
     let mut positions = Vec::new();
@@ -985,13 +997,12 @@ fn tabs_fit_in_the_narrow_layout() {
             "{text:?} is outside the narrow window: {rect:?}"
         );
     }
-    assert_eq!(
-        positions
-            .iter()
-            .filter(|(text, _)| text.starts_with("TTTT"))
-            .count(),
-        MAX_TABS
-    );
+    for control in ["New terminal", "Clear", "Scrollback"] {
+        assert!(
+            positions.iter().any(|(text, _)| text == control),
+            "{control}"
+        );
+    }
 }
 
 #[test]

@@ -1,8 +1,7 @@
 //! Edge drawing: finished edges first, then the animated running edges on top.
 
 use crate::canvas::paint::world_to_screen;
-use crate::layout::{Edge, PathSegment, Transform, arrow_points, rounded_segments};
-use crate::theme::Palette;
+use crate::layout::{Edge, PathSegment, Transform, rounded_segments};
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 const CORNER_R: f64 = 8.0;
@@ -16,26 +15,9 @@ pub struct EdgeStyle {
     /// The dashes to a helper at work.
     pub active: Color32,
     pub width: f64,
-    pub active_width: f64,
     /// Whole numbers, so that the flow of the dashes has no jump where it starts again.
     pub dash: f64,
     pub gap: f64,
-    pub has_arrows: bool,
-}
-
-impl EdgeStyle {
-    /// Today's look, like `.edge-path` in `page/app.css`.
-    pub fn today(palette: &Palette) -> Self {
-        Self {
-            color: palette.edge,
-            active: palette.edge_active,
-            width: 1.5,
-            active_width: 1.75,
-            dash: 6.0,
-            gap: 5.0,
-            has_arrows: true,
-        }
-    }
 }
 
 fn push_point(points: &mut Vec<Pos2>, p: Pos2) {
@@ -148,29 +130,6 @@ fn edge_visible(
     bbox.expand(pad).intersects(view_rect)
 }
 
-fn draw_arrow(
-    painter: &Painter,
-    edge: &Edge,
-    view_min: Pos2,
-    transform: Transform,
-    stroke: Stroke,
-) {
-    let Some([side_a, tip, side_b]) = arrow_points(&edge.points) else {
-        return;
-    };
-    let Some(a) = world_to_screen(view_min, transform, side_a.x, side_a.y) else {
-        return;
-    };
-    let Some(t) = world_to_screen(view_min, transform, tip.x, tip.y) else {
-        return;
-    };
-    let Some(b) = world_to_screen(view_min, transform, side_b.x, side_b.y) else {
-        return;
-    };
-    painter.line_segment([a, t], stroke);
-    painter.line_segment([t, b], stroke);
-}
-
 /// Draw all edges and report whether a running edge was visible (so the window keeps animating). `drawn` says how much of
 /// an edge is there already, from 0 to 1; it has no dashes before it is complete.
 pub fn draw_edges(
@@ -194,10 +153,11 @@ pub fn draw_edges(
             if edge.running != running_pass {
                 continue;
             }
-            let (width, color) = if edge.running {
-                (style.active_width * scale, style.active)
+            let width = style.width * scale;
+            let color = if edge.running {
+                style.active
             } else {
-                (style.width * scale, style.color)
+                style.color
             };
             if !edge_visible(edge, view_min, transform, view_rect, width as f32) {
                 continue;
@@ -229,10 +189,6 @@ pub fn draw_edges(
                 painter.extend(shapes);
             } else {
                 painter.add(Shape::line(polyline, stroke));
-            }
-            if style.has_arrows {
-                let stroke = Stroke::new((style.width * scale) as f32, color);
-                draw_arrow(painter, edge, view_min, transform, stroke);
             }
         }
     }

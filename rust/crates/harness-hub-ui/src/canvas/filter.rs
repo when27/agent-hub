@@ -1,5 +1,4 @@
-//! Node filtering for the canvas: a port of `matchesNodeFilter` and the filter UI state in
-//! `page/app.js`. Pure functions without any egui type.
+//! Node filtering for the canvas: a port of `matchesNodeFilter` in `page/model.js`. Pure functions without any egui type.
 
 use crate::state::{Node, NodeRole, NodeStatus, Tree};
 use std::collections::HashSet;
@@ -21,35 +20,6 @@ pub enum FilterPill {
 }
 
 impl FilterPill {
-    pub const ALL: [FilterPill; 10] = [
-        FilterPill::All,
-        FilterPill::Implementor,
-        FilterPill::Reader,
-        FilterPill::Planner,
-        FilterPill::Auditor,
-        FilterPill::TestWriter,
-        FilterPill::Merger,
-        FilterPill::Debloater,
-        FilterPill::Panel,
-        FilterPill::Failed,
-    ];
-
-    /// The `data-role-filter` value from the page.
-    pub fn id(self) -> &'static str {
-        match self {
-            FilterPill::All => "all",
-            FilterPill::Implementor => "implementor",
-            FilterPill::Reader => "reader",
-            FilterPill::Planner => "planner",
-            FilterPill::Auditor => "auditor",
-            FilterPill::TestWriter => "test-writer",
-            FilterPill::Merger => "merger",
-            FilterPill::Debloater => "debloater",
-            FilterPill::Panel => "panel",
-            FilterPill::Failed => "failed",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             FilterPill::All => "All",
@@ -137,15 +107,6 @@ pub fn matches_node(node: &Node, query: &str, pill: FilterPill) -> bool {
 /// Whether the filter controls hide anything at all.
 pub fn is_active(query: &str, pill: FilterPill) -> bool {
     !query.trim().is_empty() || pill != FilterPill::All
-}
-
-/// The text of the filter bar's match counter.
-pub fn count_text(active: bool, matches: usize, total: usize) -> String {
-    if active {
-        format!("{matches} / {total} match")
-    } else {
-        format!("{total} {}", if total == 1 { "node" } else { "nodes" })
-    }
 }
 
 /// The node ids that pass the filter, in tree order, plus the total count.
@@ -256,17 +217,6 @@ mod tests {
         assert!(matches_node(&writer, "test-writer", FilterPill::All));
         assert!(matches_node(&merger, "merger", FilterPill::Merger));
         assert!(matches_node(&debloater, "debloater", FilterPill::Debloater));
-
-        assert_eq!(FilterPill::ALL.len(), 10);
-        assert_eq!(FilterPill::ALL[0].id(), "all");
-        assert_eq!(FilterPill::ALL[5].id(), "test-writer");
-        assert_eq!(FilterPill::ALL[5].label(), "Test Writer");
-        assert_eq!(FilterPill::ALL[6].id(), "merger");
-        assert_eq!(FilterPill::ALL[6].label(), "Merger");
-        assert_eq!(FilterPill::ALL[7].id(), "debloater");
-        assert_eq!(FilterPill::ALL[7].label(), "Debloater");
-        assert_eq!(FilterPill::ALL[8].label(), "Panel");
-        assert_eq!(FilterPill::ALL[9].id(), "failed");
     }
 
     #[test]
@@ -285,7 +235,6 @@ mod tests {
             text: "Claude Code · 5204".to_string(),
             hint: "MCP native · PID 5204".to_string(),
             shared: String::new(),
-            source: Some(hub_protocol::ProcessSource::Mcp),
             pid: Some(5204),
         });
 
@@ -341,12 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn count_text_matches_the_page() {
-        assert_eq!(count_text(false, 0, 0), "0 nodes");
-        assert_eq!(count_text(false, 1, 1), "1 node");
-        assert_eq!(count_text(false, 3, 3), "3 nodes");
-        assert_eq!(count_text(true, 0, 3), "0 / 3 match");
-        assert_eq!(count_text(true, 2, 3), "2 / 3 match");
+    fn only_a_word_or_a_choice_filters() {
         assert!(!is_active(" ", FilterPill::All));
         assert!(is_active("x", FilterPill::All));
         assert!(is_active("", FilterPill::Failed));
@@ -359,7 +303,6 @@ mod tests {
             text: "Claude Code · 5204".to_string(),
             hint: "MCP native · PID 5204".to_string(),
             shared: String::new(),
-            source: Some(hub_protocol::ProcessSource::Mcp),
             pid: Some(5204),
         });
         let tree = Tree {

@@ -8,11 +8,7 @@ use hub_terminal::{DrawTabs, TerminalColors, TerminalPanel};
 /// starting a real shell.
 pub(crate) trait TerminalView {
     fn read_output(&mut self, ctx: &egui::Context);
-    fn show(&mut self, ui: &mut egui::Ui, colors: &TerminalColors);
-    /// With tabs that the window draws itself.
-    fn show_with(&mut self, ui: &mut egui::Ui, colors: &TerminalColors, _draw: DrawTabs<'_>) {
-        self.show(ui, colors);
-    }
+    fn show(&mut self, ui: &mut egui::Ui, colors: &TerminalColors, draw: DrawTabs<'_>);
     fn has_focus(&self) -> bool;
     fn is_running(&self) -> bool;
     fn stop(&mut self);
@@ -23,12 +19,8 @@ impl TerminalView for TerminalPanel {
         TerminalPanel::read_output(self, ctx);
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, colors: &TerminalColors) {
-        TerminalPanel::show(self, ui, colors);
-    }
-
-    fn show_with(&mut self, ui: &mut egui::Ui, colors: &TerminalColors, draw: DrawTabs<'_>) {
-        TerminalPanel::show_with(self, ui, colors, draw);
+    fn show(&mut self, ui: &mut egui::Ui, colors: &TerminalColors, draw: DrawTabs<'_>) {
+        TerminalPanel::show(self, ui, colors, draw);
     }
 
     fn has_focus(&self) -> bool {
@@ -44,7 +36,7 @@ impl TerminalView for TerminalPanel {
     }
 }
 
-pub(super) fn colors(palette: &Palette) -> TerminalColors {
+pub(crate) fn colors(palette: &Palette) -> TerminalColors {
     TerminalColors {
         background: palette.code_bg,
         foreground: palette.fg,

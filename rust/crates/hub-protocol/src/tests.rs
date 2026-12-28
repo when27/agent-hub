@@ -85,38 +85,6 @@ fn fixture_presets_match_javascript() {
 }
 
 #[test]
-fn test_writer_label_follows_a_changed_worker() {
-    let role = |label: &str| {
-        RoleOverride::from_value(&serde_json::json!({ "agent": "codex", "label": label }))
-            .expect("a valid override")
-            .expect("an override")
-    };
-    let label = |settings: &HubSettings, key| {
-        preset_role_label(Some(PresetId::Medium), key, settings).into_owned()
-    };
-    let mut settings = HubSettings::default();
-    assert_eq!(
-        label(&settings, RoleKey::TestWriter),
-        "DeepSeek Alibaba · high"
-    );
-    settings.preset_worker = Some(role("Codex"));
-    assert_eq!(
-        label(&settings, RoleKey::TestWriter),
-        "Codex · inherits worker"
-    );
-    assert_eq!(
-        label(&settings, RoleKey::Debloater),
-        "DeepSeek Alibaba · low (read-only)"
-    );
-    // The label names what a reset leads to, so the override itself does not change it.
-    settings.preset_test_writer = Some(role("Neon"));
-    assert_eq!(
-        label(&settings, RoleKey::TestWriter),
-        "Codex · inherits worker"
-    );
-}
-
-#[test]
 fn presets_add_the_debloater_row_and_stage() {
     for id in [PresetId::Low, PresetId::Medium, PresetId::High] {
         let preset = operation_preset(id);
@@ -142,24 +110,6 @@ fn presets_add_the_debloater_row_and_stage() {
             "Re-Verify & Push",
         ]
     );
-
-    let role = RoleOverride::from_value(&json!({"agent": "qwen", "label": "Qwen Debloater"}))
-        .expect("valid override")
-        .expect("override");
-    let settings = HubSettings {
-        preset_debloater: Some(role),
-        ..Default::default()
-    };
-    for id in [PresetId::Low, PresetId::Medium, PresetId::High] {
-        let rows = resolve_preset_roster(Some(id), &settings);
-        assert_eq!(
-            rows.iter()
-                .find(|row| row.role == "Debloater")
-                .map(|row| row.model.as_str()),
-            Some("Qwen Debloater"),
-            "debloater override for {id:?}"
-        );
-    }
 }
 
 #[test]
@@ -176,24 +126,6 @@ fn fixture_role_labels_match_javascript() {
             preset_default_role_label(preset, fixture_role_key(key_name)),
             expected,
             "label for {preset_name}/{key_name}"
-        );
-    }
-}
-
-#[test]
-fn fixture_rosters_match_javascript() {
-    let fixture = fixture();
-    let entries = fixture["rosters"].as_array().expect("rosters array");
-    for entry in entries {
-        let preset = fixture_preset(entry["preset"].as_str().expect("preset name"));
-        let mut settings = HubSettings::default();
-        let _ = settings.merge(&entry["settings"]);
-        let actual = serde_json::to_value(resolve_preset_roster(preset, &settings))
-            .expect("serialize roster");
-        assert_eq!(
-            actual, entry["expected"],
-            "roster for {} with {}",
-            entry["preset"], entry["settings"]
         );
     }
 }

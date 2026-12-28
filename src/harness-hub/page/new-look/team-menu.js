@@ -1,4 +1,4 @@
-// The right-click menu of the new look: today's ContextMenu (../menu.js) with an icon before the words of each entry and
+// The right-click menu of the new look: ContextMenu (../menu.js) with an icon before the words of each entry and
 // the key that does the same at its end.
 import { ContextMenu } from "../menu.js";
 import { menuSigns } from "./frame-model.js";

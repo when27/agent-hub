@@ -10,11 +10,20 @@ use super::icon;
 use super::page;
 use super::paint_text;
 use super::theme::{Icon, Look, STRONG, TEXT, TextKind, layout};
-use crate::shell::settings::Action;
 use eframe::egui::{Color32, CursorIcon, Galley, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use hub_protocol::{HubSettings, UpdateStatus};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// What the page asks the window to do after a click.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    None,
+    Patch(Value),
+    Check,
+    Update,
+    Restart,
+}
 
 const MOST_WIDTH: f32 = 760.0;
 const NARROW_BELOW: f32 = 560.0;

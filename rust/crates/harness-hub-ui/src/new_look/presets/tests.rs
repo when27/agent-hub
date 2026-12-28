@@ -172,7 +172,6 @@ fn pipeline_runs_match_the_page_fixture() {
             .map(|reviewer| {
                 json!({
                     "name": reviewer.name,
-                    "isIn": reviewer.is_in,
                     "text": reviewer.text,
                 })
             })

@@ -1,25 +1,24 @@
 // Interactive SVG/HTML canvas for the Harness Hub UML node trees.
 // Uses incremental DOM updates, transform positioning, pointer capture, and requestAnimationFrame.
 import {
+  FIT_MIN_SCALE,
   NODE_H,
   NODE_W,
   PADDING,
   clampScale,
   computeAlignmentGuides,
-  computeBounds,
   computeEdges,
-  fitAroundCovers,
+  computeFitTransform,
   computeLayout,
   revealTransform,
   zoomAtPoint,
 } from "./layout.js";
 import { CLOSED_CARDS_TEXT, createCardMarks } from "./cards.js";
-import { formatElapsed, isPanelMember, roleLabel } from "./model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DRAG_THRESHOLD_PX = 5;
 const GRID_STEP = 20;
-const OVERLAYS = ".minimap, .canvas-overlay, #empty-presets"; // on top of the canvas, with controls of their own
+const OVERLAYS = ".minimap, #empty-presets"; // on top of the canvas, with controls of their own
 
 export function createSvgEl(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -29,120 +28,22 @@ export function createSvgEl(tag, attrs = {}) {
   return el;
 }
 
-export function createIcon(name) {
-  const svg = createSvgEl("svg", {
-    viewBox: "0 0 16 16",
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": "1.5",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-  });
-  const add = (tag, attrs) => svg.appendChild(createSvgEl(tag, attrs));
-  switch (name) {
-    case "logo":
-      add("rect", { x: 2, y: 2, width: 12, height: 4, rx: 1 });
-      add("rect", { x: 2, y: 10, width: 5, height: 4, rx: 1 });
-      add("rect", { x: 9, y: 10, width: 5, height: 4, rx: 1 });
-      add("path", { d: "M8 6v2M4.5 10V8h7v2" });
-      break;
-    case "canvas":
-      add("rect", { x: 2, y: 2, width: 5, height: 4, rx: 0.8 });
-      add("rect", { x: 9, y: 10, width: 5, height: 4, rx: 0.8 });
-      add("path", { d: "M4.5 6v4.5a1.5 1.5 0 0 0 1.5 1.5h3" });
-      break;
-    case "changelog":
-      add("path", { d: "M3 3h10M3 7h10M3 11h6" });
-      break;
-    case "settings":
-      add("circle", { cx: 8, cy: 8, r: 2.3 });
-      add("path", { d: "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" });
-      break;
-    case "presets":
-      add("path", { d: "M2.5 4.5h11M2.5 8h11M2.5 11.5h11" });
-      add("circle", { cx: 5.5, cy: 4.5, r: 1.4, fill: "currentColor", stroke: "none" });
-      add("circle", { cx: 10.5, cy: 8, r: 1.4, fill: "currentColor", stroke: "none" });
-      add("circle", { cx: 6.5, cy: 11.5, r: 1.4, fill: "currentColor", stroke: "none" });
-      break;
-    case "open":
-      add("path", { d: "M6.5 3.5h-3v9h9v-3M9.5 3h3.5v3.5M13 3L7.5 8.5" });
-      break;
-    case "help":
-      add("circle", { cx: 8, cy: 8, r: 6 });
-      add("path", { d: "M6.2 6.2a1.9 1.9 0 1 1 3 1.5c-.7.5-1.2.9-1.2 1.8" });
-      add("circle", { cx: 8, cy: 11.4, r: 0.6, fill: "currentColor", stroke: "none" });
-      break;
-    case "sidebar":
-      add("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 });
-      add("path", { d: "M5.8 2.5v11" });
-      break;
-    case "pin":
-      add("path", { d: "M6 2.5h4M6.8 2.5v4L5 8.8h6L9.2 6.5v-4M8 8.8v4.7" });
-      break;
-    case "close":
-      add("path", { d: "M4 4l8 8M12 4l-8 8" });
-      break;
-    case "plus":
-      add("path", { d: "M8 3.5v9M3.5 8h9" });
-      break;
-    case "minus":
-      add("path", { d: "M3.5 8h9" });
-      break;
-    case "empty":
-      add("rect", { x: 4, y: 2, width: 8, height: 3.5, rx: 0.8 });
-      add("rect", { x: 1.5, y: 10.5, width: 5.5, height: 3.5, rx: 0.8 });
-      add("rect", { x: 9, y: 10.5, width: 5.5, height: 3.5, rx: 0.8 });
-      add("path", { d: "M8 5.5V8M4.25 10.5V8h7.5v2.5" });
-      break;
-    case "status-working":
-      add("circle", { cx: 8, cy: 8, r: 4, fill: "currentColor", stroke: "none" });
-      break;
-    case "status-done":
-      add("path", { d: "M3.5 8.5l3 3 6-6.5" });
-      break;
-    case "status-failed":
-    case "status-timeout":
-      add("path", { d: "M4 4l8 8M12 4l-8 8" });
-      break;
-    case "status-idle":
-      add("circle", { cx: 8, cy: 8, r: 3.5 });
-      break;
-    case "status-stopped":
-    case "status-cancelled":
-    case "status-closed":
-      add("rect", { x: 4.5, y: 4.5, width: 7, height: 7, rx: 1 });
-      break;
-    default:
-      add("circle", { cx: 8, cy: 8, r: 3 });
-      break;
-  }
-  return svg;
-}
-
-function makePin() {
-  const pin = document.createElement("span");
-  pin.className = "uml-pin hidden";
-  pin.title = "Pinned: stays here when you arrange, filter or clear";
-  pin.appendChild(createIcon("pin"));
-  return pin;
-}
-
+/**
+ * A subclass must supply createNodeEntry(nodeId), updateNodeEntry(entry, node) and showMarks(entry, nodeId) to build,
+ * fill and mark the card DOM that update() manages.
+ */
 export class CanvasController {
   constructor({
     viewport,
-    gridSvg,
     worldEl,
     edgesSvg,
     nodesEl,
     guidesSvg,
     emptyEl,
-    filterBar,
     minimapEl,
     minimapSvg,
-    hudEl,
     zoomLabel,
     onSelectNode,
-    onTransformChange,
     onResetPosition,
     onDoubleClickNode,
     onToggleCollapse,
@@ -151,7 +52,6 @@ export class CanvasController {
     marks = createCardMarks(),
   }) {
     this.viewport = viewport;
-    this.gridSvg = gridSvg;
     this.worldEl = worldEl;
     this.edgesSvg = edgesSvg;
     this.nodesEl = nodesEl;
@@ -159,13 +59,10 @@ export class CanvasController {
     this.emptyTitleEl = emptyEl.querySelector(".empty-title");
     this.emptyBodyEl = emptyEl.querySelector(".empty-body");
     this.emptyText = { title: this.emptyTitleEl.textContent, body: this.emptyBodyEl.textContent };
-    this.filterBar = filterBar;
     this.minimapEl = minimapEl;
     this.minimapSvg = minimapSvg;
-    this.hudEl = hudEl;
     this.zoomLabel = zoomLabel;
     this.onSelectNode = onSelectNode;
-    this.onTransformChange = onTransformChange;
     this.onResetPosition = onResetPosition;
     this.onDoubleClickNode = onDoubleClickNode;
     this.onToggleCollapse = onToggleCollapse;
@@ -190,7 +87,6 @@ export class CanvasController {
 
     this.selectedId = null;
     this.following = true; // keep the whole tree in view until the user moves the view
-    this.fittedBounds = "";
     this.pendingFit = false;
     this.needsRemeasure = false;
     this.lastNodeKeySig = "";
@@ -203,7 +99,6 @@ export class CanvasController {
     this.dragState = null;
     this.panState = null;
 
-    this.initGrid();
     this.bindEvents();
     this.applyTransform();
     new ResizeObserver(() => {
@@ -234,39 +129,13 @@ export class CanvasController {
       if (this.following && !this.selectedId && !this.dragState && this.nodeMap.size > 0 && this.isViewportVisible()) this.fit();
     });
     corners.observe(this.minimapEl);
-    if (this.hudEl) corners.observe(this.hudEl);
-  }
-
-  initGrid() {
-    this.gridSvg.textContent = "";
-    const defs = createSvgEl("defs");
-    this.gridPattern = createSvgEl("pattern", {
-      id: "hub-dot-grid",
-      width: GRID_STEP,
-      height: GRID_STEP,
-      patternUnits: "userSpaceOnUse",
-    });
-    const dot = createSvgEl("circle", {
-      cx: 1.5,
-      cy: 1.5,
-      r: 1,
-      fill: "var(--dot)",
-    });
-    this.gridPattern.appendChild(dot);
-    defs.appendChild(this.gridPattern);
-    this.gridSvg.appendChild(defs);
-    this.gridSvg.appendChild(createSvgEl("rect", {
-      width: "100%",
-      height: "100%",
-      fill: "url(#hub-dot-grid)",
-    }));
   }
 
   bindEvents() {
     // Wheel: non-passive so preventDefault works for pan and Ctrl+wheel zoom.
     this.viewport.addEventListener("wheel", (e) => {
       if (this.dragState || this.positions.size === 0) return;
-      if (e.target.closest(".canvas-overlay, #empty-presets")) return;
+      if (e.target.closest("#empty-presets")) return;
       e.preventDefault();
       const deltaScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (this.viewport.clientHeight || 600) : 1;
       const deltaX = e.deltaX * deltaScale;
@@ -390,19 +259,7 @@ export class CanvasController {
     const px = Math.round(x);
     const py = Math.round(y);
     this.worldEl.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${scale})`;
-    const step = Math.max(8, GRID_STEP * scale);
-    this.gridPattern.setAttribute("width", String(step));
-    this.gridPattern.setAttribute("height", String(step));
-    this.gridPattern.setAttribute("x", String(((px % step) + step) % step));
-    this.gridPattern.setAttribute("y", String(((py % step) + step) % step));
     this.zoomLabel.textContent = `${Math.round(scale * 100)}%`;
-    if (this.onTransformChange) this.onTransformChange(this.transform);
-  }
-
-  setMinimapVisible(visible) {
-    this.showMinimap = Boolean(visible);
-    this.minimapEl.classList.toggle("hidden", !this.showMinimap || this.nodeMap.size === 0);
-    if (this.showMinimap) this.scheduleMinimap();
   }
 
   setFollowing(value) {
@@ -461,11 +318,9 @@ export class CanvasController {
     }
   }
 
-  /** Highlight matches and dim every other box; pass null to clear the filter. */
+  /** Highlight this Set of ids and dim every other box; pass null to clear the filter. */
   setFilterMatch(matchingIds) {
-    if (matchingIds instanceof Set) this.filterMatch = new Set(matchingIds);
-    else if (Array.isArray(matchingIds)) this.filterMatch = new Set(matchingIds);
-    else this.filterMatch = null;
+    this.filterMatch = matchingIds;
     this.applyFilterMatch();
   }
 
@@ -620,116 +475,6 @@ export class CanvasController {
     this.minimapEl.classList.toggle("hidden", !this.showMinimap || !hasNodes);
   }
 
-  createNodeEntry(nodeId) {
-    const el = document.createElement("div");
-    el.setAttribute("role", "button");
-    el.tabIndex = 0;
-    el.className = "uml-node";
-    el.dataset.nodeId = nodeId;
-
-    // Compartment 1: name
-    const nameSec = document.createElement("div");
-    nameSec.className = "uml-section uml-name";
-    const nameTop = document.createElement("div");
-    nameTop.className = "uml-name-top";
-    const pin = makePin();
-    const stereotype = document.createElement("div");
-    stereotype.className = "uml-stereotype";
-    const panelBadge = document.createElement("span");
-    panelBadge.className = "uml-panel-badge hidden";
-    panelBadge.textContent = "panel";
-    const collapseBtn = document.createElement("button");
-    collapseBtn.type = "button";
-    collapseBtn.className = "uml-collapse-btn hidden";
-    const title = document.createElement("div");
-    title.className = "uml-title";
-    const subtitle = document.createElement("div");
-    subtitle.className = "uml-subtitle hidden";
-    nameTop.appendChild(pin);
-    nameTop.appendChild(stereotype);
-    nameTop.appendChild(panelBadge);
-    nameTop.appendChild(collapseBtn);
-    const subRow = document.createElement("div");
-    subRow.className = "uml-subtitle-row";
-    const review = document.createElement("span");
-    review.className = "uml-review hidden";
-    subRow.appendChild(subtitle);
-    subRow.appendChild(review);
-    nameSec.appendChild(nameTop);
-    nameSec.appendChild(title);
-    nameSec.appendChild(subRow);
-
-    // Compartment 2: attributes
-    const attrsSec = document.createElement("div");
-    attrsSec.className = "uml-section uml-attrs";
-    const factsRow = attrsSec.appendChild(document.createElement("div")); // model, effort and access
-    const folderRow = attrsSec.appendChild(document.createElement("div"));
-    factsRow.className = "uml-attr-row";
-    folderRow.className = "uml-attr-row";
-
-    // Compartment 3: activity
-    const actSec = document.createElement("div");
-    actSec.className = "uml-section uml-activity";
-    const stepLine = document.createElement("div");
-    stepLine.className = "uml-step-line";
-    const foot = document.createElement("div");
-    foot.className = "uml-activity-foot";
-    const metrics = document.createElement("span");
-    metrics.className = "uml-metrics";
-    const status = document.createElement("span");
-    status.className = "uml-status";
-    const statusIconSlot = document.createElement("span");
-    statusIconSlot.className = "icon-slot";
-    const statusText = document.createElement("span");
-    status.appendChild(statusIconSlot);
-    status.appendChild(statusText);
-    foot.appendChild(metrics);
-    foot.appendChild(status);
-    actSec.appendChild(stepLine);
-    actSec.appendChild(foot);
-
-    // Compartment 4: the program that runs it
-    const runsInSec = document.createElement("div");
-    runsInSec.className = "uml-section uml-runs-in hidden";
-    const runsInDot = runsInSec.appendChild(document.createElement("span"));
-    const runsInText = runsInSec.appendChild(document.createElement("span"));
-    runsInText.className = "uml-runs-in-text";
-    const runsInShared = runsInSec.appendChild(document.createElement("span"));
-    runsInShared.className = "uml-runs-in-shared";
-
-    el.appendChild(nameSec);
-    el.appendChild(attrsSec);
-    el.appendChild(actSec);
-    el.appendChild(runsInSec);
-
-    this.bindNodeElement(el, nodeId, collapseBtn);
-
-    return {
-      el,
-      pin,
-      stereotype,
-      title,
-      subtitle,
-      subRow,
-      review,
-      attrsSec,
-      factsRow,
-      folderRow,
-      runsInSec,
-      runsInDot,
-      runsInText,
-      runsInShared,
-      stepLine,
-      metrics,
-      status,
-      statusIconSlot,
-      statusText,
-      panelBadge,
-      collapseBtn,
-      lastStatusKey: "",
-    };
-  }
-
   /** Pointer, drag, selection, and keyboard behavior of a card. */
   bindNodeElement(el, nodeId, collapseBtn = null) {
     el.addEventListener("pointerdown", (e) => {
@@ -868,113 +613,6 @@ export class CanvasController {
     });
   }
 
-  showMarks(entry, nodeId) {
-    const isPinned = this.marks.pinned.has(nodeId);
-    entry.pin.classList.toggle("hidden", !isPinned);
-    entry.el.setAttribute("aria-description", isPinned ? "Pinned" : "");
-    entry.el.dataset.mark = this.marks.colors.get(nodeId) ?? "";
-  }
-
-  updateNodeEntry(entry, node) {
-    entry.el.dataset.role = node.role;
-    entry.el.classList.toggle("is-selected", node.id === this.selectedId);
-    entry.el.classList.toggle("is-finished", !node.running && node.kind === "call");
-    entry.el.classList.toggle("is-failed", node.status === "failed");
-    entry.el.classList.toggle("is-timeout", node.status === "timeout");
-    const review = node.reviewLabel || "";
-    const program = node.runsIn;
-    entry.el.setAttribute("aria-label", [
-      `${roleLabel(node.role)} ${node.title}`, node.statusText, review, program && `runs in ${program.text}`, program?.shared,
-    ].filter(Boolean).join(", "));
-    if (entry.review.textContent !== review) {
-      entry.review.textContent = review;
-      entry.review.title = review;
-    }
-    entry.review.classList.toggle("hidden", !review);
-    entry.review.classList.toggle("is-warning", /missing|skipped/.test(review));
-
-    const stereo = `«${roleLabel(node.role)}»`;
-    if (entry.stereotype.textContent !== stereo) entry.stereotype.textContent = stereo;
-    if (entry.title.textContent !== node.title) {
-      entry.title.textContent = node.title;
-      entry.title.title = node.title;
-    }
-
-    const isPanel = isPanelMember(node);
-    entry.panelBadge.classList.toggle("hidden", !isPanel);
-    if (node.subtitle && !isPanel) {
-      entry.subtitle.classList.remove("hidden");
-      if (entry.subtitle.textContent !== node.subtitle) {
-        entry.subtitle.textContent = node.subtitle;
-        entry.subtitle.title = node.folderFull || node.subtitle;
-      }
-    } else {
-      entry.subtitle.classList.add("hidden");
-    }
-    entry.subRow.classList.toggle("hidden", !review && (isPanel || !node.subtitle));
-
-    const childCount = this.childCounts.get(node.id) ?? 0;
-    const collapsed = Boolean(node.collapsed);
-    const hasChildren = collapsed || childCount > 0;
-    entry.collapseBtn.classList.toggle("hidden", !hasChildren);
-    if (hasChildren) {
-      const label = collapsed ? `▸ +${node.hiddenChildrenCount ?? 0}` : "▾";
-      if (entry.collapseBtn.textContent !== label) entry.collapseBtn.textContent = label;
-      const title = collapsed
-        ? `Expand ${node.hiddenChildrenCount ?? 0} hidden ${(node.hiddenChildrenCount ?? 0) === 1 ? "helper" : "helpers"}`
-        : `Collapse ${childCount} ${childCount === 1 ? "helper" : "helpers"}`;
-      entry.collapseBtn.title = title;
-      entry.collapseBtn.setAttribute("aria-label", title);
-      entry.collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    }
-
-    const setRow = (row, value, tooltip) => {
-      row.classList.toggle("hidden", !value);
-      if (row.textContent !== value) row.textContent = value;
-      row.title = tooltip;
-    };
-    const facts = [node.model, node.effort, node.access].filter(Boolean).join(" · ");
-    setRow(entry.factsRow, facts, facts);
-    setRow(entry.folderRow, node.ownFolder, node.folderFull);
-    entry.attrsSec.classList.toggle("hidden", !facts && !node.ownFolder);
-
-    entry.runsInSec.classList.toggle("hidden", !program);
-    if (program) {
-      entry.runsInSec.title = program.hint;
-      entry.runsInDot.className = `program-dot is-${program.source ?? "unknown"}`;
-      if (entry.runsInText.textContent !== program.text) entry.runsInText.textContent = program.text;
-      if (entry.runsInShared.textContent !== program.shared) entry.runsInShared.textContent = program.shared;
-    }
-
-    if (entry.stepLine.textContent !== node.doing) {
-      entry.stepLine.textContent = node.doing;
-      entry.stepLine.title = node.doing;
-    }
-
-    const elapsed = node.startedAt ? formatElapsed(node.startedAt, node.endedAt) : "";
-    const metricText = elapsed ? `${node.stepsLabel} · ${elapsed}` : node.stepsLabel;
-    if (entry.metrics.textContent !== metricText) entry.metrics.textContent = metricText;
-
-    const statusCls = `uml-status is-${node.status}`;
-    if (entry.status.className !== statusCls) entry.status.className = statusCls;
-    if (entry.statusText.textContent !== node.statusText) entry.statusText.textContent = node.statusText;
-    if (entry.lastStatusKey !== node.status) {
-      entry.lastStatusKey = node.status;
-      entry.statusIconSlot.textContent = "";
-      entry.statusIconSlot.appendChild(createIcon(`status-${node.status}`));
-    }
-  }
-
-  tickTimers() {
-    for (const [id, entry] of this.nodeEls.entries()) {
-      const node = this.nodeMap.get(id);
-      if (!node || !node.running || !node.startedAt) continue;
-      const elapsed = formatElapsed(node.startedAt, null);
-      const metricText = `${node.stepsLabel} · ${elapsed}`;
-      if (entry.metrics.textContent !== metricText) entry.metrics.textContent = metricText;
-    }
-  }
-
   scheduleEdges() {
     if (this.rafEdges !== null) return;
     this.rafEdges = requestAnimationFrame(() => {
@@ -991,31 +629,27 @@ export class CanvasController {
       let entry = this.edgeEls.get(edge.key);
       if (!entry) {
         const path = createSvgEl("path", { class: "edge-path" });
-        const arrow = createSvgEl("path", { class: "edge-arrow" });
-        this.edgesSvg.append(path, arrow);
-        entry = { path, arrow };
+        this.edgesSvg.append(path);
+        entry = { path };
         this.edgeEls.set(edge.key, entry);
       }
       entry.path.setAttribute("d", edge.d);
-      entry.arrow.setAttribute("d", edge.arrow);
       if (entry.running !== edge.running) {
         entry.running = edge.running;
         entry.path.classList.toggle("is-running", edge.running);
-        entry.arrow.classList.toggle("is-running", edge.running);
         // Lines share the trunk: running ones are drawn last so that they stay visible there.
         if (edge.running) {
-          this.edgesSvg.append(entry.path, entry.arrow);
+          this.edgesSvg.append(entry.path);
           // The same start time keeps the dashes of all lines on one trunk together.
           for (const animation of entry.path.getAnimations()) animation.startTime = 0;
         } else {
-          this.edgesSvg.prepend(entry.path, entry.arrow);
+          this.edgesSvg.prepend(entry.path);
         }
       }
     }
     for (const [key, entry] of this.edgeEls.entries()) {
       if (!activeKeys.has(key)) {
         entry.path.remove();
-        entry.arrow.remove();
         this.edgeEls.delete(key);
       }
     }
@@ -1086,37 +720,11 @@ export class CanvasController {
       return;
     }
     this.pendingFit = false;
-    this.fittedBounds = JSON.stringify(this.bounds);
-    this.fitTo(this.bounds);
-  }
-
-  /** Show these bounds in the part of the view that the filter bar, the minimap and the status bar leave free. */
-  fitTo(bounds) {
     const viewW = this.viewport.clientWidth || 800;
     const viewH = this.viewport.clientHeight || 600;
-    const top = this.filterBar ? Math.min(this.filterBar.offsetTop + this.filterBar.offsetHeight, viewH / 2) : 0;
-    const nodes = [...this.positions.values()];
-    const covers = [this.minimapEl, this.hudEl]
-      .filter((el) => el?.offsetWidth > 0)
-      .map((el) => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
-    this.transform = fitAroundCovers(bounds, nodes, viewW, viewH, top, covers);
+    this.transform = computeFitTransform(this.bounds, viewW, viewH, { minScale: FIT_MIN_SCALE });
     this.applyTransform();
     this.scheduleMinimap();
-  }
-
-  centerOnTree(sessionKey) {
-    if (!this.isViewportVisible()) return;
-    const tree = this.trees.find((t) => t.key === sessionKey);
-    if (!tree) return;
-    const subset = new Map();
-    for (const node of tree.nodes) {
-      const r = this.positions.get(node.id);
-      if (r) subset.set(node.id, r);
-    }
-    if (subset.size === 0) return;
-    this.setFollowing(false);
-    const b = computeBounds(subset);
-    this.fitTo(b);
   }
 
   autoArrange() {

@@ -215,7 +215,6 @@ fn the_menu_offers_what_fits_the_card() {
         text: "DeepSeek Harness · 42".to_owned(),
         hint: String::new(),
         shared: String::new(),
-        source: Some(ProcessSource::Mcp),
         pid: Some(42),
     });
     let groups = node_menu(&helper, &CardMenuState::default());
@@ -389,7 +388,6 @@ fn fixture_menu_node(value: &Value) -> Node {
             text: String::new(),
             hint: String::new(),
             shared: String::new(),
-            source: None,
             pid: value["runsIn"]["pid"].as_u64(),
         });
     }
@@ -765,6 +763,5 @@ fn canvas_trees_put_the_program_that_runs_a_chat_on_its_card() {
     assert_eq!(runs_in.text, "OpenAI Codex · 7");
     assert_eq!(runs_in.hint, "Foreign AI · PID 7");
     assert_eq!(runs_in.shared, "");
-    assert_eq!(runs_in.source, Some(ProcessSource::Foreign));
     assert_eq!(runs_in.pid, Some(7));
 }

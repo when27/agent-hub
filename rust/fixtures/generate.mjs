@@ -111,25 +111,11 @@ export function layoutFixture() {
     });
   }
 
-  // Boxes in the lower corners, as the minimap and the status bar have them.
-  const covers = [];
-  for (let index = 0; index < 60; index += 1) {
-    const viewW = 320 + Math.floor(random() * 1300);
-    const viewH = 260 + Math.floor(random() * 900);
-    const top = Math.floor(random() * 120);
-    const nodes = Array.from({ length: 1 + Math.floor(random() * 9) }, () => ({
-      x: Math.floor(random() * 7) * 280, y: Math.floor(random() * 5) * 212, w: layout.NODE_W, h: layout.NODE_H,
-    }));
-    const bounds = layout.computeBounds(new Map(nodes.map((node, id) => [id, node])));
-    const boxes = [{ x: 14, y: viewH - 126, w: 168, h: 112 }, { x: viewW - 314, y: viewH - 58, w: 300, h: 44 }].slice(index % 3 === 0 ? 1 : 0, index % 5 === 0 ? 1 : 2);
-    covers.push({ bounds, nodes, viewW, viewH, top, covers: boxes, expected: layout.fitAroundCovers(bounds, nodes, viewW, viewH, top, boxes) });
-  }
-
   const rows = [0, 1, 5, 6, 7, 8, 12, 13, 30, 37, 49, 80, 121].flatMap((count) => [1, 2, 3, 5, 9].map((wanted) => ({
     count, wanted, expected: layout.splitRows(Array.from({ length: count }, (_, i) => i), wanted).map((row) => row.length),
   })));
 
-  return { layouts, guides, views, covers, rows };
+  return { layouts, guides, views, rows };
 }
 
 const withoutRefs = ({ session, call, ...node }) => node;
@@ -340,7 +326,6 @@ export function modelFixture() {
       {}, { presetWorker: { agent: "deepseek", alibaba: true, effort: "max" }, presetAuditor: { agent: "codex", model: "gpt-6.3-astra" } },
       { presetBillboardOpus: { agent: "codex", model: "gpt-6.3-astra", effort: "high" }, presetCompiler: { agent: "glm", label: "GLM" }, presetReader: { agent: "BAD" } },
     ];
-    const rosters = presetIds.flatMap((preset) => roleSets.map((settings) => ({ preset, settings, expected: model.resolvePresetRoster(preset, settings) })));
     const slots = roleSets.map((settings) => ({ settings, expected: model.resolveBillboardSlotLabels(settings) }));
     const stageIds = ["plan", "implement", "compile", "billboard", "reconcile", "verify_push", "ready_to_push", "escalated", "Implement ", "unknown", null];
     const stages = stageIds.flatMap((stage) => ["running", "failed", "completed", null].map((status) => ({ stage, status, expected: model.resolvePipelineStages(stage, status) })));
@@ -361,7 +346,6 @@ export function modelFixture() {
       overrides,
       presets: model.OPERATION_PRESETS,
       labels,
-      rosters,
       slots,
       stages,
       runKeys,

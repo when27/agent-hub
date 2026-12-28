@@ -13,7 +13,7 @@ const tree = (...nodes) => ({ key: nodes[0].id, rootId: nodes[0].id, nodes });
 const shownIds = (trees) => trees.flatMap(({ nodes }) => nodes.map(({ id }) => id));
 const itemsOf = (groups) => groups.flat().map(({ id }) => id);
 const labelsOf = (groups) => groups.flat().map(({ label }) => label);
-const runsIn = (parts = {}) => ({ text: "OpenAI Codex · 5204", hint: "MCP native · PID 5204", shared: "", source: "mcp", pid: 5204, ...parts });
+const runsIn = (parts = {}) => ({ text: "OpenAI Codex · 5204", hint: "MCP native · PID 5204", shared: "", pid: 5204, ...parts });
 
 describe("closed cards", () => {
   it("a helper goes with everything below it, whatever the order, and a chat goes whole", () => {
@@ -158,7 +158,7 @@ describe("the menu", () => {
     const noPid = runsIn({ text: "Claude Code", hint: "", pid: null });
     assert.equal(labelsOf(nodeMenu({ ...session("a"), runsIn: noPid })).includes("Copy process ID"), false);
     assert.equal(labelsOf(nodeMenu(session("a"))).includes("Copy process ID"), false);
-    const helper = { ...call("h", null), runsIn: runsIn({ text: "OpenAI Codex · 77", hint: "Foreign AI · PID 77", source: "foreign", pid: 77 }) };
+    const helper = { ...call("h", null), runsIn: runsIn({ text: "OpenAI Codex · 77", hint: "Foreign AI · PID 77", pid: 77 }) };
     assert.equal(nodeMenu(helper).flat().find(({ label }) => label === "Copy process ID").value, "77");
   });
 
@@ -265,7 +265,7 @@ describe("marks on the real state", () => {
     assert.equal(marks.closed.has("process:p"), false, "a program is not a card any more");
     const [tree] = getCanvasTrees(state, "all", null, marks);
     assert.equal(tree.nodes[0].runsIn.text, "Claude Code · 7");
-    assert.equal(tree.nodes[0].runsIn.source, "mcp");
+    assert.equal(tree.nodes[0].runsIn.hint, "MCP native · PID 7");
     assert.equal(tree.nodes[0].runsIn.pid, 7);
     assert.deepEqual(otherPrograms(state), []);
   });

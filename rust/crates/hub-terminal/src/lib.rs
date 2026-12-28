@@ -25,9 +25,6 @@ const DEFAULT_SCROLLBACK_LINES: usize = 5_000;
 /// need 2.56 GB. 20,000 lines need 128 MB, so eight stay under about 1 GB.
 const SCROLLBACK_CHOICES: [usize; 3] = [1_000, 5_000, 20_000];
 const MAX_TABS: usize = 8;
-const MAX_TAB_LABEL_WIDTH: f32 = 180.0;
-/// The dot, the close button and the gaps between them.
-const TAB_CONTROLS_WIDTH: f32 = 52.0;
 const MAX_TITLE_CHARS: usize = 40;
 /// Enough bytes for 40 of the longest UTF-8 characters, with a cap for hostile titles.
 const MAX_TITLE_BYTES: usize = 4096;
@@ -52,7 +49,7 @@ pub struct TerminalColors {
     pub error: Color32,
 }
 
-/// What a tab says, for a window that draws the tabs in its own style.
+/// What a tab says. The window draws the tabs in its own style.
 pub struct TabFacts<'a> {
     pub id: u64,
     pub name: &'a str,
@@ -652,12 +649,7 @@ impl TerminalPanel {
     }
 
     /// Draws the terminal in the space `ui` has left.
-    pub fn show(&mut self, ui: &mut Ui, colors: &TerminalColors) {
-        self.show_with(ui, colors, &|ui, tabs| draw_tabs(ui, colors, tabs));
-    }
-
-    /// [`show`](Self::show) with other tabs.
-    pub fn show_with(&mut self, ui: &mut Ui, colors: &TerminalColors, draw: DrawTabs<'_>) {
+    pub fn show(&mut self, ui: &mut Ui, colors: &TerminalColors, draw: DrawTabs<'_>) {
         let mut take_focus = self.show_toolbar(ui, colors);
         take_focus |= self.show_paste_question(ui, colors);
         take_focus |= self.show_tabs(ui, draw);
@@ -917,54 +909,6 @@ impl TerminalPanel {
             None => false,
         }
     }
-}
-
-/// The tabs in the style of egui's own buttons.
-fn draw_tabs(ui: &mut Ui, colors: &TerminalColors, tabs: &[TabFacts<'_>]) -> Option<TabAction> {
-    let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        for (index, tab) in tabs.iter().enumerate() {
-            let show_dot = tab.has_new_output && !tab.is_active;
-            // A tab is drawn as one piece, so egui does not move it to the next row by itself.
-            let font = TextStyle::Button.resolve(ui.style());
-            let text = ui
-                .painter()
-                .layout_no_wrap(tab.name.to_owned(), font, Color32::WHITE);
-            let label_width =
-                (text.size().x + 2.0 * ui.spacing().button_padding.x).min(MAX_TAB_LABEL_WIDTH);
-            if ui.available_size_before_wrap().x < label_width + TAB_CONTROLS_WIDTH {
-                ui.end_row();
-            }
-            ui.push_id(tab.id, |ui| {
-                ui.horizontal(|ui| {
-                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                    if show_dot {
-                        ui.painter().circle_filled(dot.center(), 2.5, colors.accent);
-                    }
-                    let height = ui.spacing().interact_size.y;
-                    let label = ui
-                        .add_sized(
-                            vec2(label_width, height),
-                            Button::selectable(tab.is_active, tab.name).truncate(),
-                        )
-                        .on_hover_text(tab.name);
-                    if label.clicked() {
-                        action = Some(TabAction::Select(index));
-                    }
-                    if label.middle_clicked() {
-                        action = Some(TabAction::Close(tab.id));
-                    }
-                    let close = ui
-                        .add(Button::new("x").small())
-                        .on_hover_text("Close terminal");
-                    if close.clicked() || close.middle_clicked() {
-                        action = Some(TabAction::Close(tab.id));
-                    }
-                });
-            });
-        }
-    });
-    action
 }
 
 impl Terminal {

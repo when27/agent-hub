@@ -224,17 +224,11 @@ pub fn is_bounds_outside_viewport(
 pub fn should_fit(
     has_nodes: bool,
     following: bool,
-    selected: bool,
     node_dragging: bool,
     nodes_changed: bool,
     outside: bool,
-    view_changed: bool,
 ) -> bool {
-    has_nodes
-        && following
-        && !selected
-        && !node_dragging
-        && (nodes_changed || outside || view_changed)
+    has_nodes && following && !node_dragging && (nodes_changed || outside)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,7 +237,6 @@ pub enum Request {
     AutoArrange,
     ZoomBy(f64),
     ResetZoom,
-    CenterOnTree(String),
     CenterOnNode(String),
 }
 
@@ -253,12 +246,6 @@ pub struct ViewState {
     pub(super) following: bool,
     pub(super) view_w: f64,
     pub(super) view_h: f64,
-    /// How much of the top of the view the filter bar covers.
-    pub(super) covered_top: f64,
-    /// Whether the minimap lies on the view.
-    pub(super) has_minimap: bool,
-    /// The status bar, measured from the bottom right corner of the view.
-    pub(super) hud: Option<Rect>,
     pub(super) last_selected: Option<String>,
     last_view_w: f64,
     last_view_h: f64,
@@ -271,9 +258,6 @@ impl Default for ViewState {
             following: true,
             view_w: 0.0,
             view_h: 0.0,
-            covered_top: 0.0,
-            has_minimap: false,
-            hud: None,
             last_selected: None,
             last_view_w: -1.0,
             last_view_h: -1.0,
@@ -368,29 +352,4 @@ pub fn pan_transform(origin: Transform, start: Point, pointer: Point, scale: f64
         y: origin.y + (pointer.y - start.y),
         scale,
     }
-}
-
-/// Grid tile size and offset in screen pixels.
-pub fn grid_layout(transform: Transform) -> (f64, f64, f64) {
-    let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
-        transform.scale
-    } else {
-        1.0
-    };
-    let step = (GRID_STEP * scale).max(8.0);
-    let x = if transform.x.is_finite() {
-        transform.x
-    } else {
-        0.0
-    };
-    let y = if transform.y.is_finite() {
-        transform.y
-    } else {
-        0.0
-    };
-    let px = js_round(x);
-    let py = js_round(y);
-    let offset_x = ((px % step) + step) % step;
-    let offset_y = ((py % step) + step) % step;
-    (step, offset_x, offset_y)
 }

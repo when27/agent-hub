@@ -138,11 +138,6 @@ impl Edge {
     pub fn svg_path(&self) -> String {
         rounded_orth_path(&self.points, CORNER_R)
     }
-
-    /// The `arrow` attribute of the JavaScript edge.
-    pub fn svg_arrow(&self) -> String {
-        arrow_svg(&self.points)
-    }
 }
 
 /// One piece of a route with rounded corners, ready to draw. Coordinates are not rounded to 0.1 here.
@@ -221,42 +216,6 @@ pub fn rounded_segments(points: &[Point], radius: f64) -> Vec<PathSegment> {
         to: last,
     });
     segments
-}
-
-/// `arrowFromPoints`: the two outer points and the tip, as `[side, tip, side]`.
-pub fn arrow_points(points: &[Point]) -> Option<[Point; 3]> {
-    if points.len() < 2 {
-        return None;
-    }
-    let end = *points.last()?;
-    let prev = *points.get(points.len() - 2)?;
-    let dx = end.x - prev.x;
-    let dy = end.y - prev.y;
-    let raw_len = dx.hypot(dy);
-    let len = if raw_len == 0.0 || raw_len.is_nan() {
-        1.0
-    } else {
-        raw_len
-    };
-    let ux = dx / len;
-    let uy = dy / len;
-    let size = 6.0;
-    let half = 4.0;
-    let bx = end.x - ux * size;
-    let by = end.y - uy * size;
-    let px = -uy * half;
-    let py = ux * half;
-    Some([
-        Point {
-            x: bx + px,
-            y: by + py,
-        },
-        Point { x: end.x, y: end.y },
-        Point {
-            x: bx - px,
-            y: by - py,
-        },
-    ])
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -607,88 +566,6 @@ pub fn compute_fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Trans
     compute_fit_transform_with_min_scale(bounds, view_w, view_h, MIN_SCALE)
 }
 
-/// Room between a node and a box in a corner of the canvas.
-const COVER_GAP: f64 = 12.0;
-/// A fit never gets smaller than this share of the plain one to keep a node clear of such a box.
-const COVER_MIN_SHARE: f64 = 0.5;
-
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
-}
-
-/// `fitAroundCovers`: the automatic fit below a filter bar of `top` points, with its nodes clear of `covers`, the
-/// boxes in the lower corners of the view such as the minimap. Room is taken only when a node would be behind a box,
-/// and on the sides that keep the nodes largest.
-pub fn fit_around_covers(
-    bounds: &Bounds,
-    nodes: &[Rect],
-    view_w: f64,
-    view_h: f64,
-    top: f64,
-    covers: &[Rect],
-) -> Transform {
-    let fit = |left: f64, right: f64, bottom: f64| {
-        let fitted = compute_fit_transform_with_min_scale(
-            bounds,
-            view_w - left - right,
-            view_h - top - bottom,
-            FIT_MIN_SCALE,
-        );
-        Transform {
-            x: fitted.x + left,
-            y: fitted.y + top,
-            scale: fitted.scale,
-        }
-    };
-    let plain = fit(0.0, 0.0, 0.0);
-    let area = Rect {
-        x: bounds.x,
-        y: bounds.y,
-        w: bounds.w,
-        h: bounds.h,
-    };
-    let is_free = |transform: Transform| {
-        let Transform { x, y, scale } = transform;
-        !nodes
-            .iter()
-            .filter(|node| overlaps(**node, area))
-            .any(|node| {
-                let on_screen = Rect {
-                    x: node.x * scale + x,
-                    y: node.y * scale + y,
-                    w: node.w * scale,
-                    h: node.h * scale,
-                };
-                covers.iter().any(|cover| overlaps(on_screen, *cover))
-            })
-    };
-
-    // The padding of the fit already keeps a part of this room free.
-    let room = |size: f64| js_max(0.0, size + COVER_GAP - PADDING);
-    let (mut left, mut right) = (0.0, 0.0);
-    let mut bottoms = vec![0.0];
-    for cover in covers {
-        if cover.x + cover.w / 2.0 < view_w / 2.0 {
-            left = js_max(left, room(cover.x + cover.w));
-        } else {
-            right = js_max(right, room(view_w - cover.x));
-        }
-        bottoms.push(room(view_h - cover.y));
-    }
-    let mut best = plain;
-    let mut best_scale = plain.scale * COVER_MIN_SHARE;
-    for bottom in bottoms {
-        for (from_left, from_right) in [(0.0, 0.0), (left, 0.0), (0.0, right), (left, right)] {
-            let candidate = fit(from_left, from_right, bottom);
-            if candidate.scale > best_scale && is_free(candidate) {
-                best = candidate;
-                best_scale = candidate.scale;
-            }
-        }
-    }
-    best
-}
-
 /// `revealTransform` with its default margin of 24.
 pub fn reveal_transform(transform: Transform, rect: Rect, view_w: f64, view_h: f64) -> Transform {
     let margin = 24.0;
@@ -1016,21 +893,6 @@ fn rounded_orth_path(points: &[Point], radius: f64) -> String {
     }
     d.push_str(&format!(" L {} {}", fmt_r(last.x), fmt_r(last.y)));
     d
-}
-
-fn arrow_svg(points: &[Point]) -> String {
-    match arrow_points(points) {
-        Some([side_a, tip, side_b]) => format!(
-            "M {} {} L {} {} L {} {}",
-            fmt_r(side_a.x),
-            fmt_r(side_a.y),
-            fmt_r(tip.x),
-            fmt_r(tip.y),
-            fmt_r(side_b.x),
-            fmt_r(side_b.y)
-        ),
-        None => String::new(),
-    }
 }
 
 fn get_size(sizes: &HashMap<String, Size>, id: &str) -> Size {

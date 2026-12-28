@@ -28,7 +28,7 @@ const DOT_RADIUS: f32 = 3.0;
 pub fn show(ui: &mut Ui, look: &Look, app: &mut ShellApp) {
     set_controls(ui, look);
     let tabs = |ui: &mut Ui, tabs: &[TabFacts<'_>]| show_tabs(ui, look, tabs);
-    app.draw_terminal_page(ui, &look.palette(), Some(&tabs));
+    app.draw_terminal_page(ui, &look.palette(), &tabs);
 }
 
 /// Gives egui's own controls above the tabs the colours of ours.

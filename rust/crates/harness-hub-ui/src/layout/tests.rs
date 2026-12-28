@@ -15,7 +15,6 @@ struct Fixture {
     layouts: Vec<LayoutCase>,
     guides: Vec<GuideCase>,
     views: Vec<ViewCase>,
-    covers: Vec<CoverCase>,
     rows: Vec<RowCase>,
 }
 
@@ -44,7 +43,6 @@ struct ExpectedEdge {
     parent_id: String,
     child_id: String,
     d: String,
-    arrow: String,
     running: bool,
     kind: String,
 }
@@ -86,18 +84,6 @@ struct FitBounds {
     y: f64,
     w: f64,
     h: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CoverCase {
-    bounds: Bounds,
-    nodes: Vec<Rect>,
-    view_w: f64,
-    view_h: f64,
-    top: f64,
-    covers: Vec<Rect>,
-    expected: Transform,
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,12 +315,6 @@ fn fixture_layouts_match() {
                 "layout case {case_index}: {field}.d: got {:?}, expected {:?}",
                 d, expected.d
             );
-            let arrow = edge.svg_arrow();
-            assert_eq!(
-                arrow, expected.arrow,
-                "layout case {case_index}: {field}.arrow: got {:?}, expected {:?}",
-                arrow, expected.arrow
-            );
             assert_eq!(
                 edge.running, expected.running,
                 "layout case {case_index}: {field}.running: got {}, expected {}",
@@ -424,33 +404,6 @@ fn fixture_views_match() {
         let zoom = zoom_at_point(case.transform, case.next_scale, case.point);
         assert_transform_close(case_index, "zoom", &zoom, &case.zoom);
     }
-}
-
-#[test]
-fn fixture_covers_match() {
-    let fixture: Fixture = serde_json::from_str(FIXTURE).expect("layout fixture");
-    let mut moved = 0;
-    for (case_index, case) in fixture.covers.iter().enumerate() {
-        let actual = fit_around_covers(
-            &case.bounds,
-            &case.nodes,
-            case.view_w,
-            case.view_h,
-            case.top,
-            &case.covers,
-        );
-        assert_transform_close(case_index, "covers", &actual, &case.expected);
-        let plain = fit_around_covers(
-            &case.bounds,
-            &case.nodes,
-            case.view_w,
-            case.view_h,
-            case.top,
-            &[],
-        );
-        moved += usize::from(plain != actual);
-    }
-    assert!(moved >= 5, "only {moved} cases had a node behind a box");
 }
 
 #[test]
@@ -739,7 +692,6 @@ fn routes_edges_around_both_nodes_when_a_helper_is_dragged_beside_or_above() {
     let edges = compute_edges(&trees, &positions);
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].kind, EdgeKind::Free);
-    assert!(edges[0].svg_arrow().starts_with("M "));
     let segments = segments_of(&edges[0].svg_path());
     assert!(!segments.is_empty());
     for (id, rect) in positions.iter() {
@@ -1477,40 +1429,6 @@ fn rounded_segments_drops_points_and_handles_small_radii() {
 }
 
 #[test]
-fn arrow_points_and_svg_arrow_match_javascript() {
-    assert!(arrow_points(&[]).is_none());
-    assert!(arrow_points(&[Point { x: 1.0, y: 2.0 }]).is_none());
-    let points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }];
-    assert_eq!(
-        arrow_points(&points),
-        Some([
-            Point { x: 4.0, y: 4.0 },
-            Point { x: 10.0, y: 0.0 },
-            Point { x: 4.0, y: -4.0 },
-        ])
-    );
-    let edge = Edge {
-        parent_id: "p".to_string(),
-        child_id: "c".to_string(),
-        points,
-        running: false,
-        kind: EdgeKind::Branch,
-    };
-    assert_eq!(edge.svg_arrow(), "M 4 4 L 10 0 L 4 -4");
-    assert!(
-        Edge {
-            parent_id: "p".to_string(),
-            child_id: "c".to_string(),
-            points: vec![Point { x: 0.0, y: 0.0 }],
-            running: false,
-            kind: EdgeKind::Branch,
-        }
-        .svg_arrow()
-        .is_empty()
-    );
-}
-
-#[test]
 fn svg_numbers_round_like_javascript_and_never_print_negative_zero() {
     let edge = Edge {
         parent_id: "p".to_string(),
@@ -2175,7 +2093,6 @@ fn duplicate_node_ids_do_not_panic_or_loop() {
     }
     for edge in &laid.edges {
         assert!(edge.svg_path().starts_with('M'));
-        assert!(edge.svg_arrow().starts_with('M'));
     }
 }
 

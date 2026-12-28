@@ -12,9 +12,7 @@ import {
   callStatus,
   chatTitle,
   collectCanvasStats,
-  countRunningForSession,
   countRunningHelpers,
-  createChoiceSaver,
   createSettingsSaver,
   createSettingsSaveQueue,
   createState,
@@ -35,7 +33,6 @@ import {
   otherPrograms,
   otherProgramsMessage,
   reviewLabel,
-  pipelineSettingsUpdates,
   pipelineRunKey,
   presetDefaultRoleLabel,
   processDescription,
@@ -50,7 +47,6 @@ import {
   roleLabel,
   ROLES,
   resolveBillboardSlotLabels,
-  resolvePresetRoster,
   resolvePipelineStages,
   ROLE_OVERRIDE_SETTINGS,
   roleForCall,
@@ -273,7 +269,6 @@ describe("model", () => {
     assert.deepEqual(activeIds, ["c-run", "p-old"]);
 
     assert.equal(countRunningHelpers(state), 1);
-    assert.equal(countRunningForSession(state, "claude:s1"), 1);
   });
 
   it("handles session-gone and drop messages", () => {
@@ -443,7 +438,7 @@ describe("model", () => {
     assert.equal(mergeSettings(state.settings, { presetAuditor: null }), false);
   });
 
-  it("formats role override labels and applies overrides to every preset roster", () => {
+  it("formats role override labels", () => {
     assert.equal(formatRoleOverrideLabel(null), "Preset default");
     assert.equal(formatRoleOverrideLabel(undefined), "Preset default");
     assert.equal(normalizeRoleOverride({ label: "GPT-6.3 Astra", effort: "high" }), undefined);
@@ -455,44 +450,6 @@ describe("model", () => {
       formatRoleOverrideLabel({ agent: "claude", model: "opus", label: "Opus 5.5", effort: "xhigh" }),
       "Opus 5.5 (xhigh)"
     );
-
-    const worker = { agent: "deepseek", alibaba: true, effort: "max" };
-    const auditor = { agent: "claude", model: "opus", effort: "xhigh", label: "Opus 5.5" };
-    const workerLabel = "deepseek (alibaba, max)";
-    const auditorLabel = "Opus 5.5 (xhigh)";
-
-    for (const id of ["low", "medium", "high"]) {
-      const original = OPERATION_PRESETS[id].roster;
-      const untouched = resolvePresetRoster(id, {});
-      assert.deepEqual(untouched, original);
-      assert.notEqual(untouched, original);
-
-      const workerRole = id === "high" ? "Implementation" : "Implementor";
-      const auditorRole = id === "high" ? "Final Judge" : "Auditor";
-      const rows = resolvePresetRoster(id, { presetWorker: worker, presetAuditor: auditor });
-      assert.equal(rows.length, original.length);
-      assert.equal(rows.find((row) => row.role === workerRole).model, workerLabel);
-      assert.equal(rows.find((row) => row.role === auditorRole).model, auditorLabel);
-      assert.equal(
-        rows.filter((row) => row.role !== workerRole && row.role !== auditorRole).length,
-        original.length - 2
-      );
-      // The frozen presets are never mutated.
-      assert.deepEqual(OPERATION_PRESETS[id].roster, original);
-      assert.notEqual(OPERATION_PRESETS[id].roster.find((row) => row.role === workerRole).model, workerLabel);
-    }
-
-    const lowWorkerOnly = resolvePresetRoster("low", { presetWorker: worker });
-    assert.equal(lowWorkerOnly.find((row) => row.role === "Implementor").model, workerLabel);
-    assert.equal(lowWorkerOnly.find((row) => row.role === "Auditor").model, OPERATION_PRESETS.low.auditor);
-    const highAuditorOnly = resolvePresetRoster("high", { presetAuditor: auditor });
-    assert.equal(highAuditorOnly.find((row) => row.role === "Final Judge").model, auditorLabel);
-    assert.equal(highAuditorOnly.find((row) => row.role === "Implementation").model, OPERATION_PRESETS.high.roster.find((row) => row.role === "Implementation").model);
-
-    // Invalid overrides and unknown presets never apply or throw.
-    assert.deepEqual(resolvePresetRoster("low", { presetWorker: { alibaba: true, model: "bad" } }), OPERATION_PRESETS.low.roster);
-    assert.deepEqual(resolvePresetRoster("unknown", { presetWorker: worker }), []);
-    assert.deepEqual(resolvePresetRoster(null, { presetWorker: worker }), []);
   });
 
   it("defaults all twelve role override settings to null and merges each one", () => {
@@ -529,58 +486,7 @@ describe("model", () => {
     }
   });
 
-  it("applies reader, architect, orchestrator, compiler, and billboard overrides to the roster", () => {
-    const reader = { agent: "gemini", model: "helium", effort: "high", label: "Helium" };
-    const architect = { agent: "claude", model: "opus", effort: "xhigh", label: "Opus Architect" };
-    const orchestrator = { agent: "claude", model: "sonnet", label: "Claude Orchestrator" };
-    const compiler = { agent: "gemini", model: "helium", effort: "high", label: "Helium Compiler" };
-    const auditor = { agent: "claude", model: "opus", effort: "xhigh", label: "Opus Judge" };
-    const worker = { agent: "deepseek", alibaba: true, effort: "max" };
-
-    for (const id of ["low", "medium"]) {
-      const rows = resolvePresetRoster(id, {
-        presetWorker: worker,
-        presetReader: reader,
-        presetAuditor: auditor,
-        presetArchitect: architect,
-      });
-      assert.equal(rows.find((row) => row.role === "Implementor").model, "deepseek (alibaba, max)");
-      assert.equal(rows.find((row) => row.role === "Reader").model, "Helium (high)");
-      assert.equal(rows.find((row) => row.role === "Auditor").model, "Opus Judge (xhigh)");
-      assert.equal(rows.find((row) => row.role === "Architect").model, "Opus Architect (xhigh)");
-      assert.equal(rows.length, OPERATION_PRESETS[id].roster.length);
-    }
-
-    const highRows = resolvePresetRoster("high", {
-      presetOrchestrator: orchestrator,
-      presetArchitect: architect,
-      presetCompiler: compiler,
-      presetAuditor: auditor,
-      presetWorker: worker,
-    });
-    assert.equal(highRows.find((row) => row.role === "Orchestrator").model, "Claude Orchestrator");
-    assert.equal(highRows.find((row) => row.role === "Architect (Planner)").model, "Opus Architect (xhigh)");
-    assert.equal(highRows.find((row) => row.role === "Compiler / Gate").model, "Helium Compiler (high)");
-    assert.equal(highRows.find((row) => row.role === "Final Judge").model, "Opus Judge (xhigh)");
-    assert.equal(highRows.find((row) => row.role === "Implementation").model, "deepseek (alibaba, max)");
-
-    // Reader and compiler overrides stay on their own roster rows.
-    const highReader = resolvePresetRoster("high", { presetReader: reader });
-    assert.equal(highReader.find((row) => row.role === "Compiler / Gate").model, OPERATION_PRESETS.high.reader);
-    const lowCompiler = resolvePresetRoster("low", { presetCompiler: compiler });
-    assert.equal(lowCompiler.find((row) => row.role === "Reader").model, OPERATION_PRESETS.low.reader);
-
-    // Invalid extended overrides leave the roster untouched and frozen presets intact.
-    const invalid = resolvePresetRoster("high", {
-      presetArchitect: { agent: "claude", unknown: true },
-      presetOrchestrator: { agent: "claude", alibaba: true, model: "bad" },
-      presetCompiler: [],
-      presetReader: null,
-    });
-    assert.deepEqual(invalid, OPERATION_PRESETS.high.roster);
-  });
-
-  it("resolves billboard slot labels in glm, qwen, opus, neon order and applies them to the roster", () => {
+  it("resolves billboard slot labels in glm, qwen, opus, neon order", () => {
     assert.deepEqual(resolveBillboardSlotLabels(), ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon (high)"]);
     assert.deepEqual(resolveBillboardSlotLabels(null), ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon (high)"]);
     assert.deepEqual(resolveBillboardSlotLabels({ presetBillboardGlm: { agent: "x", unknown: true } }), [
@@ -604,22 +510,6 @@ describe("model", () => {
 
     const partial = resolveBillboardSlotLabels({ presetBillboardNeon: neon });
     assert.deepEqual(partial, ["GLM-5.4", "Qwen4-Max", "Opus (xhigh)", "Neon Custom (high)"]);
-
-    const roster = resolvePresetRoster("high", { presetBillboardOpus: opus });
-    assert.equal(
-      roster.find((row) => row.role === "Blind Billboard").model,
-      "GLM-5.4 · Qwen4-Max · Opus Custom (xhigh) · Neon (high)"
-    );
-    const full = resolvePresetRoster("high", {
-      presetBillboardGlm: glm,
-      presetBillboardQwen: qwen,
-      presetBillboardOpus: opus,
-      presetBillboardNeon: neon,
-    });
-    assert.equal(
-      full.find((row) => row.role === "Blind Billboard").model,
-      "GLM Custom · Qwen Custom (high) · Opus Custom (xhigh) · Neon Custom (high)"
-    );
   });
 
   it("defines the operation presets and the high blind billboard pipeline", () => {
@@ -910,7 +800,7 @@ describe("model", () => {
     assert.equal(rootCollapsed[0].nodes[0].hiddenChildrenCount, 4);
   });
 
-  it("collects live canvas HUD stats", () => {
+  it("counts the cards for the status bar", () => {
     const trees = [
       {
         key: "s1",
@@ -923,27 +813,8 @@ describe("model", () => {
         ],
       },
     ];
-    assert.deepEqual(collectCanvasStats(trees), { total: 5, running: 1, done: 2, failed: 2, panels: 2 });
-    assert.deepEqual(collectCanvasStats(null), { total: 0, running: 0, done: 0, failed: 0, panels: 0 });
-  });
-
-  it("counts each panel group once in canvas stats", () => {
-    const trees = [
-      {
-        key: "s1",
-        nodes: [
-          { id: "call:p1", status: "done", subtitle: "panel", call: { info: { panel: "panel-1" } } },
-          { id: "call:p2", status: "running", running: true, subtitle: "panel", call: { info: { panel: "panel-1" } } },
-          { id: "call:p3", status: "failed", subtitle: "panel", call: { info: { panel: "panel-1" } } },
-          { id: "call:p4", status: "done", subtitle: "panel", call: { info: { panel: "panel-1" } } },
-          { id: "call:p5", status: "done", subtitle: "panel", panel: "panel-2" },
-          { id: "call:p6", status: "done", subtitle: "panel" },
-          { id: "call:p7", status: "done", subtitle: "panel" },
-          { id: "call:plain", status: "done" },
-        ],
-      },
-    ];
-    assert.deepEqual(collectCanvasStats(trees), { total: 8, running: 1, done: 6, failed: 1, panels: 4 });
+    assert.deepEqual(collectCanvasStats(trees), { total: 5, running: 1, done: 2, failed: 2 });
+    assert.deepEqual(collectCanvasStats(null), { total: 0, running: 0, done: 0, failed: 0 });
   });
 
   it("steps through sibling calls and keeps panel members in their panel", () => {
@@ -1446,40 +1317,6 @@ describe("model", () => {
   });
 });
 
-it("a delayed pipeline refresh cannot overwrite a save that was pending when it started", () => {
-  const keys = ["preset", "presetWorker"];
-  const startRevisions = new Map([["preset", 4], ["presetWorker", 0]]);
-  const record = { preset: "low", presetWorker: null };
-  const queue = {
-    revisionFor: (key) => (key === "preset" ? 4 : 0),
-    isPending: () => false,
-  };
-  assert.deepEqual(
-    pipelineSettingsUpdates(record, keys, startRevisions, { ...queue, pendingAtStart: new Set(["preset"]) }),
-    { presetWorker: null },
-    "the pending preset save is excluded even after its POST has completed",
-  );
-  assert.deepEqual(
-    pipelineSettingsUpdates(record, keys, startRevisions, { ...queue, pendingAtStart: new Set(), isPending: () => true }),
-    {},
-    "a save still pending at response time is excluded",
-  );
-  assert.deepEqual(
-    pipelineSettingsUpdates(record, keys, startRevisions, {
-      ...queue,
-      pendingAtStart: new Set(),
-      revisionFor: () => 5,
-    }),
-    {},
-    "a newer local revision invalidates an older refresh",
-  );
-  assert.deepEqual(
-    pipelineSettingsUpdates(record, keys, startRevisions, { ...queue, pendingAtStart: new Set() }),
-    record,
-    "an idle, unchanged refresh still merges server values",
-  );
-});
-
 it("the Test Writer default label reflects an inherited worker override", () => {
   assert.equal(presetDefaultRoleLabel("medium", "presetTestWriter"), "DeepSeek Alibaba · high");
   assert.equal(
@@ -1537,26 +1374,6 @@ function pageAndHub(settings, isSaved) {
   return { state, queue, changeElsewhere };
 }
 
-it("a choice that cannot be saved goes back to what the server has", async () => {
-  // Each case: how the server answers the choices "active" and "all", made one right after the other.
-  for (const [answers, expected] of [
-    [[true, true], "all"],
-    [[true, false], "active"],
-    [[false, true], "all"],
-    [[false, false], "task"],
-  ]) {
-    const waiting = [...answers];
-    const { state, queue } = pageAndHub({ show: "task", other: 1 }, async () => ({ ok: waiting.shift(), status: 200, data: {} }));
-    const { settings } = state;
-    const shown = [];
-    const saveChoice = createChoiceSaver({ queue, state, onChange: () => shown.push(settings.show) });
-    await Promise.all([saveChoice("show", "active"), saveChoice("show", "all")]);
-    assert.deepEqual(settings, { show: expected, other: 1 }, String(answers));
-    assert.deepEqual(shown.slice(0, 2), ["active", "all"], "both choices are shown before the server answers");
-    assert.equal(shown.at(-1), expected);
-  }
-});
-
 describe("createSettingsSaver", () => {
   const deferred = () => {
     let resolve;
@@ -1588,6 +1405,25 @@ describe("createSettingsSaver", () => {
     assert.deepEqual(settings, { open: "prompt", theme: "system", minimap: true });
     assert.equal(changes.length, 2);
     assert.deepEqual(changes.at(-1), { open: "prompt", theme: "system", minimap: true });
+  });
+
+  it("goes back to what the server has when one of two quick choices cannot be saved", async () => {
+    // Each case: how the server answers the choices "active" and "all", made one right after the other.
+    for (const [answers, expected] of [
+      [[true, true], "all"],
+      [[true, false], "active"],
+      [[false, true], "all"],
+      [[false, false], "task"],
+    ]) {
+      const waiting = [...answers];
+      const { state, queue } = pageAndHub({ show: "task", other: 1 }, async () => ({ ok: waiting.shift(), status: 200, data: {} }));
+      const shown = [];
+      const saveSettings = createSettingsSaver({ queue, state, onChange: () => shown.push(state.settings.show) });
+      await Promise.all([saveSettings({ show: "active" }), saveSettings({ show: "all" })]);
+      assert.deepEqual(state.settings, { show: expected, other: 1 }, String(answers));
+      assert.deepEqual(shown.slice(0, 2), ["active", "all"], "both choices are shown before the server answers");
+      assert.equal(shown.at(-1), expected);
+    }
   });
 
   it("puts everything back to the server's value when a single save and a later save of several keys both fail", async () => {
@@ -1808,7 +1644,6 @@ describe("AI programs", () => {
       text: "OpenAI Codex · 5204",
       hint: "MCP native · PID 5204",
       shared: "",
-      source: "mcp",
       pid: 5204,
     });
     assert.equal(nodesOf(state).every((node) => node.kind !== "process"), true, "programs are not canvas nodes");
@@ -1844,7 +1679,7 @@ describe("AI programs", () => {
     const closed = cardOf(oneClosed, "session:claude:s3");
     assert.equal(closed.status, "closed");
     assert.equal(closed.doing, "Chat closed · app still open");
-    assert.deepEqual(closed.runsIn, { text: "Claude Code", hint: "", shared: "", source: null, pid: null });
+    assert.deepEqual(closed.runsIn, { text: "Claude Code", hint: "", shared: "", pid: null });
     assert.deepEqual(otherPrograms(oneClosed), []);
     const visibleClosed = getVisibleTrees(oneClosed, "all")
       .flatMap((tree) => tree.nodes)
@@ -1897,7 +1732,7 @@ describe("AI programs", () => {
     }]);
     const closed = cardOf(state, "session:claude:s1");
     assert.equal(closed.doing, "Chat closed · app still open");
-    assert.equal(closed.runsIn.source, null);
+    assert.equal(closed.runsIn.hint, "");
     assert.equal(closed.runsIn.pid, null);
     assert.equal(closed.runsIn.text, "Claude Code");
 
@@ -1905,7 +1740,7 @@ describe("AI programs", () => {
     chat(bare, "claude:s2", { status: "closed" });
     const bareCard = cardOf(bare, "session:claude:s2");
     assert.equal(bareCard.doing, "Chat closed", "no app record means no app is still open");
-    assert.equal(bareCard.runsIn.source, null);
+    assert.equal(bareCard.runsIn.hint, "");
   });
 
   it("sorts the sidebar by source, then name, then pid", () => {
@@ -1978,7 +1813,6 @@ describe("AI programs", () => {
       text: "OpenAI Codex",
       hint: "MCP native · Session · no PID",
       shared: "",
-      source: "mcp",
       pid: null,
     });
 
@@ -2010,7 +1844,7 @@ describe("AI programs", () => {
     applyMessage(state, { type: "processes", state: "ready", processes: [processRecord("mcp:5204", { chats: ["orphan:claude"] })] });
     const node = cardOf(state, "session:orphan:claude");
     assert.equal(node.runsIn.text, "OpenAI Codex · 5204");
-    assert.equal(node.runsIn.source, "mcp");
+    assert.equal(node.runsIn.hint, "MCP native · PID 5204");
     assert.deepEqual(otherPrograms(state), []);
   });
 
@@ -2076,7 +1910,6 @@ describe("AI programs", () => {
     assert.equal(isPanelMember(panelNode), true);
     assert.equal(matchesNodeFilter(chatNode, { roleFilter: "panel" }), false);
     assert.equal(matchesNodeFilter(panelNode, { roleFilter: "panel" }), true);
-    assert.equal(collectCanvasStats(trees).panels, 1);
   });
 
   it("normalizes process links and keeps processesOfNode for the Inspector", () => {

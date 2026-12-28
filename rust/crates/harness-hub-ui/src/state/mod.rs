@@ -41,7 +41,6 @@ pub struct CallInfo {
     pub role: Option<Role>,
     pub session: Option<String>,
     pub started: f64,
-    pub resumed: bool,
     pub prompt: String,
 }
 
@@ -184,8 +183,6 @@ pub struct RunsIn {
     pub hint: String,
     /// "+2 chats" when the same program runs more, else empty.
     pub shared: String,
-    /// `None` for a closed chat.
-    pub source: Option<ProcessSource>,
     pub pid: Option<u64>,
 }
 
@@ -224,7 +221,6 @@ pub struct CanvasStats {
     pub running: usize,
     pub done: usize,
     pub failed: usize,
-    pub panels: usize,
 }
 
 /// `kind` of the JavaScript result, plus whether anything visible changed.
@@ -670,7 +666,6 @@ impl HubState {
     /// `collectCanvasStats`.
     pub fn stats(&self, trees: &[Tree]) -> CanvasStats {
         let mut stats = CanvasStats::default();
-        let mut panel_groups: HashSet<String> = HashSet::new();
         for tree in trees {
             for node in &tree.nodes {
                 stats.total += 1;
@@ -683,20 +678,8 @@ impl HubState {
                 if node.status == NodeStatus::Failed || node.status == NodeStatus::Timeout {
                     stats.failed += 1;
                 }
-                if node.is_panel_member() {
-                    let group = node
-                        .call_id
-                        .as_deref()
-                        .and_then(|id| self.call(id))
-                        .and_then(|call| call.info.panel.as_deref())
-                        .filter(|panel| !panel.is_empty())
-                        .map(|panel| panel.to_string())
-                        .unwrap_or_else(|| node.id.clone());
-                    panel_groups.insert(group);
-                }
             }
         }
-        stats.panels = panel_groups.len();
         stats
     }
 
@@ -1089,12 +1072,6 @@ fn merge_call_info(call: &mut Call, info: &InfoPatch) -> bool {
         call.info.read_only = Some(read_only);
         changed = true;
     }
-    if let Some(resumed) = info.resumed
-        && call.info.resumed != resumed
-    {
-        call.info.resumed = resumed;
-        changed = true;
-    }
     if let Some(started) = info.started
         && started.is_finite()
         && call.info.started != started
@@ -1475,7 +1452,6 @@ fn runs_in(node: &Node, program: Option<&(&ProcessRecord, String)>) -> Option<Ru
                 process_pid_label(process.pid)
             ),
             shared: shared.clone(),
-            source: Some(process.source),
             pid: process.pid,
         });
     }
@@ -1483,41 +1459,8 @@ fn runs_in(node: &Node, program: Option<&(&ProcessRecord, String)>) -> Option<Ru
         text: node.app_title.clone(),
         hint: String::new(),
         shared: String::new(),
-        source: (node.status != NodeStatus::Closed).then_some(ProcessSource::Mcp),
         pid: None,
     })
-}
-
-/// Deterministic UTC rendering of `lastSeenAt` for the read-only process inspector.
-/// The browser uses `Date.toLocaleString()`; the native window avoids locale-dependent tests.
-pub fn format_last_seen(ms: f64) -> Option<String> {
-    if !ms.is_finite() || ms <= 0.0 {
-        return None;
-    }
-    let total_sec = (ms / 1000.0).floor() as i64;
-    let days = total_sec.div_euclid(86_400);
-    let rem = total_sec.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    Some(format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    ))
-}
-
-/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a proleptic Gregorian date.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn truthy_number(value: f64) -> f64 {

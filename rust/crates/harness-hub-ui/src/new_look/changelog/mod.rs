@@ -1,6 +1,9 @@
 //! The Changelog page of the new look: the versions on the left, one of them on the right.
 
 mod article;
+mod markdown;
+#[cfg(test)]
+mod markdown_tests;
 #[cfg(test)]
 mod tests;
 
@@ -9,11 +12,11 @@ use super::motion;
 use super::page;
 use super::paint_text;
 use super::theme::{Look, MONO, SMALL, STRONG, TEXT, layout};
-use crate::shell::changelog::markdown::{Block, Inline, ParsedChangelog, leading_version};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Layout, Margin, Rect, Role, ScrollArea, Sense,
     Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
+use markdown::{Block, Inline, ParsedChangelog, leading_version};
 use serde_json::Value;
 
 const WIDE_MIN: f32 = 700.0;

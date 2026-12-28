@@ -1,5 +1,5 @@
 //! The right-click menu of a card, of the empty canvas and of a program in the sidebar, matching `.card-menu` in
-//! `page/app.css`.
+//! `page/new-look/canvas.css`.
 
 use crate::new_look::theme::Icon;
 use crate::state::cards::{CARD_COLORS, CardColor, MenuItem};
@@ -24,12 +24,11 @@ pub struct MenuStyle<'a> {
     pub label: FontId,
     pub hint: FontId,
     pub shadow: Shadow,
-    /// `None` for the colour that egui's own separators have.
-    pub separator: Option<Color32>,
-    /// Square swatches in the row of colours, with this ring around the chosen one. `None` for today's round ones.
-    pub swatch_ring: Option<Color32>,
+    pub separator: Color32,
+    /// Around the chosen colour in the row of colours.
+    pub swatch_ring: Color32,
     /// What stands beside the words of an item.
-    pub signs: Option<fn(&MenuItem) -> MenuSigns>,
+    pub signs: fn(&MenuItem) -> MenuSigns,
 }
 
 /// The icon before the words of an item, and the key at its end that does the same.
@@ -40,31 +39,6 @@ pub struct MenuSigns {
 
 const SIGN_SIZE: f32 = 16.0;
 const SIGN_ROOM: f32 = 26.0;
-
-impl<'a> MenuStyle<'a> {
-    /// Today's look.
-    pub fn today(palette: &'a Palette) -> Self {
-        Self {
-            palette,
-            border: palette.border_strong,
-            text: palette.fg,
-            radius: 6,
-            padding: egui::vec2(9.0, 5.0),
-            row_height: 0.0,
-            label: FontId::proportional(12.5),
-            hint: FontId::proportional(11.0),
-            shadow: Shadow {
-                offset: [0, 6],
-                blur: 20,
-                spread: 0,
-                color: Color32::from_black_alpha(56),
-            },
-            separator: None,
-            swatch_ring: None,
-            signs: None,
-        }
-    }
-}
 
 /// The menu key, or Shift+F10.
 pub(crate) fn menu_key(input: &egui::InputState) -> bool {
@@ -102,15 +76,11 @@ pub(super) fn color_title(color: CardColor, active: bool) -> String {
 fn item_row(ui: &mut egui::Ui, style: &MenuStyle<'_>, item: &MenuItem, focus: bool) -> bool {
     let (palette, padding) = (style.palette, style.padding);
     let width = ui.available_width().max(1.0);
-    let signs = style.signs.map(|of| of(item));
-    let indent = if signs.is_some() { SIGN_ROOM } else { 0.0 };
-    let key = signs.as_ref().map(|signs| {
-        let key = signs.key.to_owned();
-        let painter = ui.painter();
-        painter.layout_no_wrap(key, style.hint.clone(), palette.fg_faint)
-    });
-    let key_width = key.as_ref().map_or(0.0, |key| key.size().x);
-    let inner_width = (width - padding.x * 2.0 - indent - key_width).max(1.0);
+    let signs = (style.signs)(item);
+    let key =
+        ui.painter()
+            .layout_no_wrap(signs.key.to_owned(), style.hint.clone(), palette.fg_faint);
+    let inner_width = (width - padding.x * 2.0 - SIGN_ROOM - key.size().x).max(1.0);
     let label = ui.painter().layout(
         item.label.clone(),
         style.label.clone(),
@@ -145,20 +115,16 @@ fn item_row(ui: &mut egui::Ui, style: &MenuStyle<'_>, item: &MenuItem, focus: bo
     }
     let pad = ui.painter().with_clip_rect(rect);
     let label_pos = egui::pos2(
-        rect.left() + padding.x + indent,
+        rect.left() + padding.x + SIGN_ROOM,
         rect.top() + (height - text_height) / 2.0,
     );
     let color = if is_active { palette.fg } else { style.text };
     let line_middle = label_pos.y + label_height / 2.0;
-    if let Some(signs) = signs {
-        let center = egui::pos2(rect.left() + padding.x + SIGN_SIZE / 2.0, line_middle);
-        signs.icon.paint(&pad, center, SIGN_SIZE, color);
-    }
-    if let Some(key) = key {
-        let left = rect.right() - padding.x - key.size().x;
-        let at = egui::pos2(left, line_middle - key.size().y / 2.0);
-        pad.galley(at, key, palette.fg_faint);
-    }
+    let center = egui::pos2(rect.left() + padding.x + SIGN_SIZE / 2.0, line_middle);
+    signs.icon.paint(&pad, center, SIGN_SIZE, color);
+    let left = rect.right() - padding.x - key.size().x;
+    let at = egui::pos2(left, line_middle - key.size().y / 2.0);
+    pad.galley(at, key, palette.fg_faint);
     pad.galley(label_pos, label, color);
     if let Some(galley) = hint {
         pad.galley(
@@ -184,24 +150,19 @@ fn color_button(
     let hit = egui::Rect::from_center_size(center, egui::vec2(20.0, 20.0));
     let response = ui.interact(hit, id, Sense::click());
     let painter = ui.painter();
-    let palette = style.palette;
-    let mark = palette.mark_color(color);
+    let mark = style.palette.mark_color(color);
     let is_chosen = active || response.has_focus();
-    if let Some(chosen_ring) = style.swatch_ring {
-        let swatch = egui::Rect::from_center_size(center, egui::Vec2::splat(18.0));
-        let line = Stroke::new(1.0, style.border);
-        painter.rect(swatch, RADIUS_SMALL, mark, line, StrokeKind::Inside);
-        if is_chosen || response.hovered() {
-            let color = if is_chosen { chosen_ring } else { style.text };
-            let ring = Stroke::new(2.0, color);
-            painter.rect_stroke(swatch.expand(1.0), 5, ring, StrokeKind::Outside);
-        }
-    } else {
-        if is_chosen || response.hovered() {
-            painter.circle_stroke(center, 10.0, Stroke::new(2.0, palette.fg_muted));
-        }
-        painter.circle_filled(center, 8.0, mark);
-        painter.circle_stroke(center, 8.0, Stroke::new(1.0, palette.border_strong));
+    let swatch = egui::Rect::from_center_size(center, egui::Vec2::splat(18.0));
+    let line = Stroke::new(1.0, style.border);
+    painter.rect(swatch, RADIUS_SMALL, mark, line, StrokeKind::Inside);
+    if is_chosen || response.hovered() {
+        let color = if is_chosen {
+            style.swatch_ring
+        } else {
+            style.text
+        };
+        let ring = Stroke::new(2.0, color);
+        painter.rect_stroke(swatch.expand(1.0), 5, ring, StrokeKind::Outside);
     }
     let title = color_title(color, active);
     response.widget_info(|| {
@@ -225,23 +186,15 @@ fn color_row(
         .painter()
         .layout_no_wrap(item.label.clone(), style.label.clone(), style.text);
     let label_y = rect.center().y - label.size().y / 2.0;
-    let mut left = rect.left() + pad_x;
-    if let Some(signs) = style.signs.map(|of| of(item)) {
-        let center = egui::pos2(left + SIGN_SIZE / 2.0, rect.center().y);
-        signs
-            .icon
-            .paint(ui.painter(), center, SIGN_SIZE, style.text);
-        left += SIGN_ROOM;
-    }
+    let left = rect.left() + pad_x;
+    let center = egui::pos2(left + SIGN_SIZE / 2.0, rect.center().y);
+    let icon = (style.signs)(item).icon;
+    icon.paint(ui.painter(), center, SIGN_SIZE, style.text);
     ui.painter()
-        .galley(egui::pos2(left, label_y), label, style.text);
+        .galley(egui::pos2(left + SIGN_ROOM, label_y), label, style.text);
     let active = item.color.flatten();
     // Half a swatch, and from one to the next.
-    let (half, step) = if style.swatch_ring.is_some() {
-        (9.0, 24.0)
-    } else {
-        (10.0, 23.0)
-    };
+    let (half, step) = (9.0, 24.0);
     let mut right = rect.right() - pad_x - half;
     let mut clicked = None;
     for color in CARD_COLORS.iter().rev().copied() {
@@ -270,9 +223,8 @@ fn show_groups(
     for (index, group) in groups.iter().enumerate() {
         if index > 0 {
             ui.add_space(4.0);
-            if let Some(line) = style.separator {
-                ui.visuals_mut().widgets.noninteractive.bg_stroke.color = line;
-            }
+            let line = &mut ui.visuals_mut().widgets.noninteractive.bg_stroke;
+            line.color = style.separator;
             ui.separator();
             ui.add_space(4.0);
         }

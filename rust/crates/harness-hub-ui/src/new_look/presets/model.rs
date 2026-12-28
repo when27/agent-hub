@@ -731,7 +731,6 @@ pub fn run_note(run: &Value) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewerState {
     pub name: String,
-    pub is_in: bool,
     pub text: String,
 }
 
@@ -767,13 +766,11 @@ pub fn review_state(run: &Value, settings: &HubSettings) -> ReviewState {
                     )
                 };
             }
-            let is_in = slot.locked || board.unlocked;
             if board.unlocked && !slot.verdict.is_empty() {
                 text = format!("{text}. {}", slot.verdict);
             }
             ReviewerState {
                 name: slot.name,
-                is_in,
                 text,
             }
         })

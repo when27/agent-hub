@@ -5,26 +5,25 @@ pub(crate) mod filter;
 pub(crate) mod menu_popup;
 pub(crate) mod minimap;
 pub(crate) mod node;
-mod overlays;
 mod paint;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use crate::layout::{
-    Anchor, Bounds, Edge, Guide, LayoutNode, LayoutTree, NODE_H, NODE_W, PADDING, Point, Positions,
-    Rect, Size, compute_alignment_guides, compute_bounds, compute_edges, compute_layout,
-    fit_around_covers, zoom_at_point,
+    Anchor, Bounds, Edge, FIT_MIN_SCALE, Guide, LayoutNode, LayoutTree, NODE_H, NODE_W, PADDING,
+    Point, Positions, Rect, Size, compute_alignment_guides, compute_bounds, compute_edges,
+    compute_fit_transform_with_min_scale, compute_layout, zoom_at_point,
 };
 use crate::new_look::theme::Look;
 use crate::new_look::{badge::has_just_joined, card, motion};
 use crate::state::cards::{
     self, CanvasChoice, CanvasMenuOptions, CardChoice, CardMarks, CardMenuState, MenuId, MenuItem,
 };
-use crate::state::{CanvasStats, Node, NodeRole, Tree};
+use crate::state::{Node, NodeRole, Tree};
 use crate::theme::Palette;
 use eframe::egui;
-use menu_popup::{MenuOutcome, MenuPopup, MenuStyle};
+use menu_popup::{MenuOutcome, MenuPopup};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,7 +48,6 @@ pub struct CanvasInput<'a> {
 pub enum CanvasAction {
     Select(String),
     ToggleCollapse(String),
-    ClearSelection,
     CardMenu { node_id: String, choice: CardChoice },
     CanvasMenu(CanvasChoice),
 }
@@ -89,23 +87,6 @@ fn action_for_item(item: &MenuItem, card_id: Option<String>) -> Option<CanvasAct
         | MenuId::CloseAll => return None,
     };
     Some(CanvasAction::CardMenu { node_id, choice })
-}
-
-/// Who draws the cards and what lies around them. Everything else about the canvas is the same in both.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Skin {
-    /// Today's look, with the filter bar and the status line on the canvas.
-    #[default]
-    Today,
-    /// The new look, whose bars are beside the canvas.
-    New,
-}
-
-/// What a card's size depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CardRows {
-    Today(node::CardRows),
-    New(card::Rows),
 }
 
 struct NodeInfo<'a> {
@@ -186,15 +167,14 @@ struct FrameSnapshot {
     menu_key: bool,
 }
 
+/// How far one press of a zoom button or key goes.
+pub const ZOOM_STEP: f64 = 1.15;
 const DOUBLE_CLICK_MS: f64 = 400.0;
 const DOUBLE_CLICK_DIST: f64 = 6.0;
 const REPAINT_TIMER_MS: u64 = 1000;
 const MIN_REPAINT_MS: f64 = 5.0;
 const FALLBACK_LINE_SCROLL_SPEED: f64 = 100.0;
 const FALLBACK_PAGE_HEIGHT: f64 = 600.0;
-
-/// The bottom line of a card with its separator.
-const RUNS_IN_BAND_H: f32 = node::RUNS_IN_H + node::SEPARATOR;
 
 /// The page's Ctrl/Cmd + wheel zoom, applied per raw event like the browser instead of egui's
 /// smoothed `zoom_delta()` exponential. Pinch events are handled separately.
@@ -236,7 +216,6 @@ fn raw_wheel_zoom(input: &egui::InputState, line_scroll_speed: f32) -> f64 {
 /// View and drag state that outlives a frame.
 #[derive(Default)]
 pub struct Canvas {
-    skin: Skin,
     unfolded: Rc<Vec<Tree>>,
     /// The helpers whose line and badge are coming in, each with the time of egui's clock when they joined.
     joined: HashMap<String, f64>,
@@ -246,7 +225,7 @@ pub struct Canvas {
     layout_trees: Vec<LayoutTree>,
     sizes: HashMap<String, Size>,
     /// Title and rows of each card when it was measured.
-    measured: HashMap<String, (String, CardRows)>,
+    measured: HashMap<String, (String, card::Rows)>,
     last_style: Option<Arc<egui::Style>>,
     last_pixels_per_point: Option<f32>,
     tree_keys: Vec<(String, Vec<String>)>,
@@ -272,17 +251,7 @@ pub struct Canvas {
     requests: Vec<view::Request>,
     pending_focus: Option<String>,
     nudge_guide: Option<(String, Rect)>,
-    search_query: String,
-    filter_pill: filter::FilterPill,
     filter_result: filter::FilterResult,
-    status: overlays::StatusInfo,
-    canvas_stats: Option<CanvasStats>,
-    overlay_hits: overlays::OverlayHits,
-    pending_focus_search: bool,
-    pending_preset: Option<String>,
-    pending_shortcuts: bool,
-    pending_open_presets: bool,
-    pending_search_enter: bool,
     keys_suppressed: bool,
     menu: Option<OpenMenu>,
     menu_generation: u64,
@@ -290,14 +259,6 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// The same canvas in the new look. Its search, filter and status bars are the window's.
-    pub fn in_new_look() -> Self {
-        Self {
-            skin: Skin::New,
-            ..Default::default()
-        }
-    }
-
     /// Draw into all the space left in `ui` and return what the user did.
     pub fn show(&mut self, ui: &mut egui::Ui, input: &CanvasInput<'_>) -> Vec<CanvasAction> {
         let mut actions: Vec<CanvasAction> = Vec::new();
@@ -356,12 +317,11 @@ impl Canvas {
             }
         });
 
-        let is_new = self.skin == Skin::New;
         let look = Look::of(ui.ctx().theme());
         self.has_selection = input.selected.is_some();
         let measure_painter = ui.painter().clone();
         let tree_changes = self.sync_trees(input, ui.ctx(), &measure_painter, now_ms);
-        let has_motion = is_new && !motion::is_reduced(ui.ctx());
+        let has_motion = !motion::is_reduced(ui.ctx());
         let time = ui.input(|input| input.time);
         let joined_ms = |since: f64| ((time - since) * 1000.0) as f32;
         self.joined
@@ -370,9 +330,6 @@ impl Canvas {
             ui.ctx().request_repaint();
         }
         let view_changed = self.view.set_size(view_w, view_h);
-        if view_changed && !is_new {
-            self.view.covered_top = self.filter_bar_bottom(ui.ctx(), view_rect, input);
-        }
         let node_dragging = matches!(&self.gesture, view::Gesture::Node { .. });
         if view_changed && !node_dragging && self.laid_out && self.current_view() != self.last_view
         {
@@ -387,11 +344,6 @@ impl Canvas {
         {
             self.clear_guides();
         }
-
-        // The new look only shows the map while cards are out of view, so it never covers fitted ones.
-        let has_minimap = !is_new && input.show_minimap && !self.positions.is_empty();
-        let minimap_changed = has_minimap != self.view.has_minimap;
-        self.view.has_minimap = has_minimap;
 
         if self.can_apply_requests() {
             let requests = std::mem::take(&mut self.requests);
@@ -439,18 +391,16 @@ impl Canvas {
                     self.view.view_h,
                 );
             let is_revealed = selected_changed && selected_rect.is_some();
-            if is_new && self.view.following && (is_revealed || view_changed) {
+            if self.view.following && (is_revealed || view_changed) {
                 // The details opened or closed beside the canvas, and all cards also fit there.
                 self.refit_pending = has_content;
             }
             if view::should_fit(
                 has_content,
                 self.view.following,
-                input.selected.is_some() && !is_new,
                 node_dragging,
                 tree_changes.node_ids_changed,
                 outside,
-                (view_changed && !is_new) || minimap_changed,
             ) && !self.refit_pending
             {
                 self.apply_fit_now();
@@ -494,9 +444,7 @@ impl Canvas {
             // area layers (menus, popups) are rejected separately by `rect_contains_pointer` and
             // `covered_by_area_above`, because egui's own layer lookup skips non-interactable ones.
             let canvas_layer_ok = snapshot.pointer_pos.is_some_and(|pointer_pos| {
-                ui.rect_contains_pointer(view_rect)
-                    && !covered_by_area_above(ui, pointer_pos)
-                    && !self.pointer_over_overlay(pointer_pos)
+                ui.rect_contains_pointer(view_rect) && !covered_by_area_above(ui, pointer_pos)
             });
             let minimap_rect_opt = if self.shows_minimap(input) {
                 Some(minimap::minimap_rect(view_rect))
@@ -549,7 +497,7 @@ impl Canvas {
             let crews: HashMap<&str, Vec<&Node>> = input
                 .trees
                 .iter()
-                .map(|tree| (tree.key.as_str(), crew_of(self.skin, &unfolded, tree)))
+                .map(|tree| (tree.key.as_str(), crew_of(&unfolded, tree)))
                 .collect();
             let crew_of_card = |node: &Node| match node.role {
                 NodeRole::Architect => crews.get(node.session_key.as_str()),
@@ -589,14 +537,13 @@ impl Canvas {
                             let collapsed = input.hidden_counts.contains_key(&node.id);
                             let hidden = input.hidden_counts.get(&node.id).copied().unwrap_or(0);
                             let child_count = self.child_counts.get(&node.id).copied().unwrap_or(0);
-                            collapse = self.collapse_button(
+                            collapse = card::collapse_button(
                                 &painter,
                                 screen_rect,
                                 scale_f,
                                 collapsed,
                                 hidden,
                                 child_count,
-                                input.palette,
                             );
                             if node.role == NodeRole::Architect {
                                 let card = card::Card {
@@ -748,38 +695,6 @@ impl Canvas {
                 self.guides_hide_at_ms = Some(now_ms + view::GUIDE_HIDE_MS);
             }
 
-            self.overlay_hits = overlays::OverlayHits::default();
-            let empty_text = if self.positions.is_empty() && !is_new {
-                let has_closed_cards = !input.marks.closed.is_empty();
-                self.show_empty(ui.ctx(), view_rect, input.palette, has_closed_cards)
-            } else {
-                None
-            };
-            if !is_new {
-                let escape_clear_selection =
-                    self.show_filter_bar(ui.ctx(), view_rect, input.palette, input.trees);
-                if escape_clear_selection {
-                    actions.push(CanvasAction::ClearSelection);
-                }
-                let stats = self
-                    .canvas_stats
-                    .unwrap_or_else(|| overlays::collect_canvas_stats(input.trees));
-                self.show_hud(ui.ctx(), view_rect, input.palette, &stats);
-                if self.pending_search_enter {
-                    self.pending_search_enter = false;
-                    if let Some(first) = self.filter_result.ids.first().cloned() {
-                        self.locate(&first);
-                        actions.push(CanvasAction::Select(first));
-                    }
-                }
-                self.capture_shortcuts(ui.ctx());
-            }
-
-            let canvas_layer_ok = snapshot.pointer_pos.is_some_and(|pointer_pos| {
-                ui.rect_contains_pointer(view_rect)
-                    && !covered_by_area_above(ui, pointer_pos)
-                    && !self.pointer_over_overlay(pointer_pos)
-            });
             // Hover follows the same egui hit test as presses. The minimap keeps its own pointer
             // priority, and higher area layers were already rejected by canvas_layer_ok.
             let hover_layer_ok = canvas_layer_ok && !over_minimap;
@@ -795,7 +710,7 @@ impl Canvas {
                     for badge in &visible.crew {
                         let _ = badge.response.clone().on_hover_text(&badge.name);
                     }
-                    if hovered && is_new && card::Detail::at(scale_f) != card::Detail::Near {
+                    if hovered && card::Detail::at(scale_f) != card::Detail::Near {
                         let node = visible.info.node;
                         let role = node.role.label();
                         let state = crate::new_look::badge::state_word(node);
@@ -806,10 +721,7 @@ impl Canvas {
                         && let Some(program) = &visible.info.node.runs_in
                         && !program.hint.is_empty()
                     {
-                        let band = match self.skin {
-                            Skin::Today => RUNS_IN_BAND_H,
-                            Skin::New => card::PROGRAM_ROW,
-                        } * scale_f;
+                        let band = card::PROGRAM_ROW * scale_f;
                         let top = (visible.info.screen_rect.bottom() - band)
                             .max(visible.info.screen_rect.top());
                         let runs_in_rect = egui::Rect::from_min_max(
@@ -954,33 +866,17 @@ impl Canvas {
             }
 
             painter.rect_filled(view_rect, 0.0, input.palette.bg_canvas);
-            match self.skin {
-                Skin::Today => paint::draw_grid(
-                    &painter,
-                    view_rect,
-                    view_min,
-                    self.view.transform,
-                    input.palette,
-                ),
-                Skin::New => crate::new_look::canvas::paint_light(&painter, view_rect, look),
-            }
-            if let Some(text) = empty_text {
-                text.draw(&painter, input.palette);
-            }
+            crate::new_look::canvas::paint_light(&painter, view_rect, look);
 
             let draw_infos = self.build_visible_infos(
                 input.trees,
                 input.hidden_counts,
-                input.palette,
                 &painter,
                 view_min,
                 view_rect,
             );
             if !self.positions.is_empty() {
-                let style = match self.skin {
-                    Skin::Today => edges::EdgeStyle::today(input.palette),
-                    Skin::New => crate::new_look::canvas::line_style(look),
-                };
+                let style = crate::new_look::canvas::line_style(look);
                 drew_running = edges::draw_edges(
                     &painter,
                     view_rect,
@@ -988,7 +884,7 @@ impl Canvas {
                     self.view.transform,
                     &self.edges,
                     &style,
-                    if is_new && !has_motion { 0.0 } else { now_ms },
+                    if has_motion { now_ms } else { 0.0 },
                     |edge| {
                         self.joined.get(&edge.child_id).map_or(1.0, |since| {
                             motion::part(joined_ms(*since), 0.0, motion::JOIN_LINE_MS)
@@ -1063,44 +959,28 @@ impl Canvas {
                     highlight: input.marks.colors.get(info.node.id.as_str()).copied(),
                 };
                 let scale = self.view.transform.scale as f32;
-                if is_new {
-                    let card = card::Card {
-                        node: info.node,
-                        crew: crew_of_card(info.node).map_or(&[], Vec::as_slice),
-                        selected: input.selected,
-                        focused_crew: focused_crew.as_deref(),
-                        joined_ms: self
-                            .joined
-                            .get(&info.node.id)
-                            .map_or(f32::INFINITY, |since| joined_ms(*since)),
-                    };
-                    card::paint(
-                        &painter,
-                        look,
-                        info.screen_rect,
-                        scale,
-                        &card,
-                        flags,
-                        now_ms,
-                    );
-                    if let Some(button) = &info.collapse {
-                        card::paint_collapse_button(
-                            &painter, look, scale, info.node, button, flags,
-                        );
-                    }
-                    continue;
-                }
-                node::draw_node(
+                let card = card::Card {
+                    node: info.node,
+                    crew: crew_of_card(info.node).map_or(&[], Vec::as_slice),
+                    selected: input.selected,
+                    focused_crew: focused_crew.as_deref(),
+                    joined_ms: self
+                        .joined
+                        .get(&info.node.id)
+                        .map_or(f32::INFINITY, |since| joined_ms(*since)),
+                };
+                card::paint(
                     &painter,
-                    view_rect,
+                    look,
                     info.screen_rect,
                     scale,
-                    info.node,
-                    input.palette,
-                    now_ms,
-                    info.collapse.as_ref(),
+                    &card,
                     flags,
+                    now_ms,
                 );
+                if let Some(button) = &info.collapse {
+                    card::paint_collapse_button(&painter, look, scale, info.node, button, flags);
+                }
             }
 
             paint::draw_guides(
@@ -1112,10 +992,7 @@ impl Canvas {
             );
 
             if let Some(minimap_rect) = minimap_rect_opt {
-                let style = match self.skin {
-                    Skin::Today => minimap::MinimapStyle::today(input.palette),
-                    Skin::New => crate::new_look::canvas::minimap_style(look),
-                };
+                let style = crate::new_look::canvas::minimap_style(look);
                 minimap::draw_minimap(
                     &painter,
                     minimap_rect,
@@ -1158,7 +1035,7 @@ impl Canvas {
         self.show_context_menu(ui, input, &mut actions);
 
         let ctx = ui.ctx();
-        if drew_running && (has_motion || !is_new) {
+        if drew_running && has_motion {
             let wait_ms = dash_repaint_wait_ms(now_ms);
             ctx.request_repaint_after(Duration::from_secs_f64(wait_ms / 1000.0));
         } else if running_time_visible {
@@ -1183,17 +1060,15 @@ impl Canvas {
 
     /// Whether the small map is on the canvas now.
     fn shows_minimap(&self, input: &CanvasInput<'_>) -> bool {
-        if !input.show_minimap || self.positions.is_empty() {
-            return false;
-        }
-        self.skin == Skin::Today
-            || (!self.view.following
-                && view::is_bounds_outside_viewport(
-                    &self.bounds,
-                    self.view.transform,
-                    self.view.view_w,
-                    self.view.view_h,
-                ))
+        input.show_minimap
+            && !self.positions.is_empty()
+            && !self.view.following
+            && view::is_bounds_outside_viewport(
+                &self.bounds,
+                self.view.transform,
+                self.view.view_w,
+                self.view.view_h,
+            )
     }
 
     /// Fits the cards after the details opened or closed, but only once a second click can no longer come: a
@@ -1214,32 +1089,6 @@ impl Canvas {
         self.refit_pending = false;
         if self.view.following && self.can_apply_requests() {
             self.apply_fit_now();
-        }
-    }
-
-    fn collapse_button(
-        &self,
-        painter: &egui::Painter,
-        card: egui::Rect,
-        scale: f32,
-        is_collapsed: bool,
-        hidden: usize,
-        children: usize,
-        palette: &Palette,
-    ) -> Option<node::CollapseButton> {
-        match self.skin {
-            Skin::Today => node::build_collapse_button(
-                painter,
-                card,
-                scale,
-                is_collapsed,
-                hidden,
-                children,
-                palette,
-            ),
-            Skin::New => {
-                card::collapse_button(painter, card, scale, is_collapsed, hidden, children)
-            }
         }
     }
 
@@ -1378,22 +1227,13 @@ impl Canvas {
         let popup = MenuPopup {
             id: egui::Id::unique(("canvas-context-menu", open_menu.generation)),
             pos: open_menu.pos,
-            width: match (self.skin, has_hint) {
-                (Skin::Today, true) => 272.0,
-                (Skin::Today, false) => 196.0,
-                (Skin::New, true) => 300.0,
-                (Skin::New, false) => 240.0,
-            },
+            width: if has_hint { 300.0 } else { 240.0 },
             label: accessible,
             groups: &groups,
             needs_focus: open_menu.needs_focus,
         };
-        let style = match self.skin {
-            Skin::Today => MenuStyle::today(input.palette),
-            Skin::New => {
-                crate::new_look::canvas::menu_style(Look::of(ui.ctx().theme()), input.palette)
-            }
-        };
+        let look = Look::of(ui.ctx().theme());
+        let style = crate::new_look::canvas::menu_style(look, input.palette);
         match menu_popup::show(ui, &style, &popup) {
             MenuOutcome::Open => {
                 if let Some(menu) = &mut self.menu {
@@ -1423,10 +1263,6 @@ impl Canvas {
         self.try_apply_request(view::Request::ResetZoom);
     }
 
-    pub fn center_on_tree(&mut self, session_key: &str) {
-        self.try_apply_request(view::Request::CenterOnTree(session_key.to_string()));
-    }
-
     /// The zoom level for the toolbar, e.g. 100.
     pub fn zoom_percent(&self) -> i32 {
         let scale = self.view.transform.scale;
@@ -1444,46 +1280,9 @@ impl Canvas {
         self.placed.get(id).copied()
     }
 
-    /// Update the active preset pill. An empty or `none` preset shows `No preset`; `low`,
-    /// `medium` and `high` are shown with their page labels. The chat and running counts are
-    /// kept for shell compatibility; the HUD shows visible node stats instead.
-    pub fn set_status(&mut self, stats: CanvasStats, preset: &str) {
-        if self.status.preset != preset {
-            preset.clone_into(&mut self.status.preset);
-        }
-        self.canvas_stats = Some(stats);
-    }
-
     /// While the shortcuts dialog is open, keys must not move or select nodes or press overlays.
     pub fn set_keys_suppressed(&mut self, suppressed: bool) {
         self.keys_suppressed = suppressed;
-    }
-
-    /// Focus the filter search box on the next frame and select its current text, like `/`.
-    pub fn focus_search(&mut self) {
-        self.pending_focus_search = true;
-    }
-
-    /// Clear the search text. Returns whether there was anything to clear.
-    pub fn clear_search(&mut self) -> bool {
-        let had_text = !self.search_query.is_empty();
-        self.search_query.clear();
-        had_text
-    }
-
-    /// Take the preset id chosen on the empty canvas (`low`, `medium` or `high`).
-    pub fn take_preset(&mut self) -> Option<String> {
-        self.pending_preset.take()
-    }
-
-    /// Take whether the `?` HUD button or the `?` key asked for the shortcuts dialog.
-    pub fn take_shortcuts(&mut self) -> bool {
-        std::mem::take(&mut self.pending_shortcuts)
-    }
-
-    /// Take whether the HUD preset pill asked to open the Presets & Pipeline page.
-    pub fn take_open_presets(&mut self) -> bool {
-        std::mem::take(&mut self.pending_open_presets)
     }
 
     /// Centre the view on one node without changing the zoom, like the inspector's Locate.
@@ -1589,16 +1388,10 @@ impl Canvas {
         let mut next_sizes: HashMap<String, Size> = HashMap::new();
         let mut live_ids: HashSet<String> = HashSet::new();
         for tree in input.trees {
-            let has_crew = !crew_of(self.skin, &self.unfolded, tree).is_empty();
+            let has_crew = !crew_of(&self.unfolded, tree).is_empty();
             for node in &tree.nodes {
                 live_ids.insert(node.id.clone());
-                let rows = match self.skin {
-                    Skin::Today => CardRows::Today(node::CardRows::of(node)),
-                    Skin::New => {
-                        let has_crew = has_crew && node.role == NodeRole::Architect;
-                        CardRows::New(card::Rows::of(node, has_crew))
-                    }
-                };
+                let rows = card::Rows::of(node, has_crew && node.role == NodeRole::Architect);
                 let unchanged = !remeasure_all
                     && self
                         .measured
@@ -1608,15 +1401,10 @@ impl Canvas {
                 let size = known.unwrap_or_else(|| {
                     self.measured
                         .insert(node.id.clone(), (node.title.clone(), rows));
-                    match rows {
-                        CardRows::Today(_) => node::measure_size(painter, node),
-                        CardRows::New(rows) => {
-                            let size = card::size(painter, node, rows);
-                            Size {
-                                w: f64::from(size.x),
-                                h: f64::from(size.y),
-                            }
-                        }
+                    let size = card::size(painter, node, rows);
+                    Size {
+                        w: f64::from(size.x),
+                        h: f64::from(size.y),
                     }
                 });
                 next_sizes.insert(node.id.clone(), size);
@@ -1633,7 +1421,7 @@ impl Canvas {
         if !changed {
             return TreeChanges::default();
         }
-        if self.skin == Skin::New && !self.sizes.is_empty() {
+        if !self.sizes.is_empty() {
             let time = ctx.input(|input| input.time);
             let nodes = input.trees.iter().flat_map(|tree| &tree.nodes);
             let joined = nodes
@@ -1749,7 +1537,6 @@ impl Canvas {
             view::Request::AutoArrange => self.apply_auto_arrange_now(),
             view::Request::ZoomBy(factor) => self.apply_zoom_by_now(factor),
             view::Request::ResetZoom => self.apply_reset_zoom_now(),
-            view::Request::CenterOnTree(key) => self.apply_center_on_tree_now(&key),
             view::Request::CenterOnNode(id) => {
                 self.apply_locate_now(&id);
             }
@@ -1775,53 +1562,14 @@ impl Canvas {
         true
     }
 
-    fn pointer_over_overlay(&self, pos: egui::Pos2) -> bool {
-        let inside = |rect: &Option<egui::Rect>| rect.is_some_and(|rect| rect.contains(pos));
-        inside(&self.overlay_hits.filter_bar)
-            || inside(&self.overlay_hits.hud)
-            || inside(&self.overlay_hits.empty_presets)
-    }
-
-    /// Plain `/` focuses the search, and plain `?` (Shift allowed) asks for the shortcuts dialog.
-    fn capture_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.keys_suppressed || self.menu.is_some() || ctx.text_edit_focused() {
-            return;
-        }
-        let question = ctx.input_mut(consume_question_mark);
-        if question {
-            self.pending_shortcuts = true;
-        }
-        let slash = ctx.input_mut(|input| consume_plain_key(input, egui::Key::Slash));
-        if slash {
-            self.pending_focus_search = true;
-        }
-    }
-
     fn apply_fit_now(&mut self) {
         self.view.following = true;
         if !self.can_apply_requests() {
             return;
         }
-        let bounds = self.bounds;
-        self.fit_to(&bounds);
-    }
-
-    /// Show these bounds in the part of the view that the filter bar, the minimap and the status bar leave free.
-    fn fit_to(&mut self, bounds: &Bounds) {
         let (view_w, view_h) = (self.view.view_w, self.view.view_h);
-        let top = self.view.covered_top.min(view_h / 2.0);
-        let nodes: Vec<Rect> = self.positions.iter().map(|(_, rect)| rect).collect();
-        let minimap = self
-            .view
-            .has_minimap
-            .then(|| minimap::minimap_box(view_w, view_h));
-        let hud = self.view.hud.map(|hud| Rect {
-            x: view_w + hud.x,
-            y: view_h + hud.y,
-            ..hud
-        });
-        let covers: Vec<Rect> = [minimap, hud].into_iter().flatten().collect();
-        self.view.transform = fit_around_covers(bounds, &nodes, view_w, view_h, top, &covers);
+        self.view.transform =
+            compute_fit_transform_with_min_scale(&self.bounds, view_w, view_h, FIT_MIN_SCALE);
     }
 
     fn apply_auto_arrange_now(&mut self) {
@@ -1854,42 +1602,12 @@ impl Canvas {
             view::reset_zoom_at_center(self.view.transform, self.view.view_w, self.view.view_h);
     }
 
-    fn apply_center_on_tree_now(&mut self, session_key: &str) {
-        if !self.view.is_valid() {
-            return;
-        }
-        let mut found = false;
-        let mut node_ids: Vec<String> = Vec::new();
-        for (key, ids) in &self.tree_keys {
-            if key == session_key {
-                found = true;
-                node_ids = ids.clone();
-                break;
-            }
-        }
-        if !found {
-            return;
-        }
-        let mut subset = Positions::default();
-        for id in &node_ids {
-            if let Some(rect) = self.positions.get(id) {
-                subset.insert(id.clone(), rect);
-            }
-        }
-        if subset.is_empty() {
-            return;
-        }
-        self.view.following = false;
-        self.fit_to(&compute_bounds(&subset));
-    }
-
     /// Layout data for the nodes that touch the view; off-screen nodes only get their focusable
     /// widgets registered above so Tab can still reach and reveal them.
     fn build_visible_infos<'a>(
         &self,
         trees: &'a [Tree],
         hidden_counts: &HashMap<String, usize>,
-        palette: &Palette,
         painter: &egui::Painter,
         view_min: egui::Pos2,
         view_rect: egui::Rect,
@@ -1919,14 +1637,13 @@ impl Canvas {
                 let collapsed = hidden_counts.contains_key(&node.id);
                 let hidden = hidden_counts.get(&node.id).copied().unwrap_or(0);
                 let child_count = self.child_counts.get(&node.id).copied().unwrap_or(0);
-                let collapse = self.collapse_button(
+                let collapse = card::collapse_button(
                     painter,
                     screen_rect,
                     scale,
                     collapsed,
                     hidden,
                     child_count,
-                    palette,
                 );
                 infos.push(NodeInfo {
                     node,
@@ -2254,11 +1971,8 @@ impl Canvas {
     }
 }
 
-/// The helpers that the new look shows on the card of their chat, also while they are folded away.
-fn crew_of<'a>(skin: Skin, unfolded: &'a [Tree], tree: &'a Tree) -> Vec<&'a Node> {
-    if skin == Skin::Today {
-        return Vec::new();
-    }
+/// The helpers that the card of their chat shows, also while they are folded away.
+fn crew_of<'a>(unfolded: &'a [Tree], tree: &'a Tree) -> Vec<&'a Node> {
     let whole = unfolded.iter().find(|whole| whole.key == tree.key);
     let is_helper = |node: &&Node| node.role != NodeRole::Architect;
     let nodes = &whole.unwrap_or(tree).nodes;
@@ -2311,38 +2025,6 @@ fn point_from_pos2(p: egui::Pos2) -> Point {
 
 fn pos2_from_point(p: Point) -> egui::Pos2 {
     egui::pos2(p.x as f32, p.y as f32)
-}
-
-/// Consume a plain key press (no Ctrl/Cmd, Alt or Shift) like the page's shortcut guard.
-fn consume_plain_key(input: &mut egui::InputState, key: egui::Key) -> bool {
-    consume_key_with(input, key, false)
-}
-
-/// `?` needs Shift on most layouts; only Ctrl/Cmd and Alt turn it off, like `app.js`.
-fn consume_question_mark(input: &mut egui::InputState) -> bool {
-    consume_key_with(input, egui::Key::Questionmark, true)
-}
-
-fn consume_key_with(input: &mut egui::InputState, key: egui::Key, allow_shift: bool) -> bool {
-    let mut found = false;
-    input.events.retain(|event| {
-        let matched = matches!(
-            event,
-            egui::Event::Key {
-                key: event_key,
-                pressed: true,
-                modifiers,
-                ..
-            } if *event_key == key
-                && !modifiers.alt
-                && !modifiers.ctrl
-                && !modifiers.command
-                && (allow_shift || !modifiers.shift)
-        );
-        found |= matched;
-        !matched
-    });
-    found
 }
 
 /// Whether the response owns the press. A press and release in one pass is reported through

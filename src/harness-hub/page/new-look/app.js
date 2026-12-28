@@ -1,5 +1,4 @@
-// The page of the new look: live messages, the frame around the canvas, the menus and the keyboard. It shares the model
-// and the canvas with today's page (../app.js), which it replaces in the last step of plan.md.
+// The page of the new look: live messages, the frame around the canvas, the menus and the keyboard.
 import { canvasMenuOptions, cardAndAbove, closableCards, closeCard, createCardMarks, helpersToClear, isClosedChat } from "../cards.js";
 import { nodeMarkdown } from "../inspector.js";
 import { canvasMenu, nodeMenu } from "../menu.js";
@@ -182,14 +181,11 @@ const programsList = new OtherProgramsList({
 
 const canvas = new TeamCanvas({
   viewport: byId("canvas-viewport"),
-  gridSvg: byId("canvas-grid"),
   guidesSvg: byId("canvas-guides"),
   worldEl: byId("canvas-world"),
   edgesSvg: byId("canvas-edges"),
   nodesEl: byId("canvas-nodes"),
   emptyEl: byId("canvas-empty"),
-  filterBar: null, // the bars are beside the canvas, not on it
-  hudEl: null,
   minimapEl: byId("minimap"),
   minimapSvg: byId("minimap-svg"),
   zoomLabel: byId("zoom-label"),

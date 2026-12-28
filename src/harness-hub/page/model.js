@@ -366,44 +366,6 @@ export function resolveBillboardSlotLabels(overrides = {}) {
 }
 
 /**
- * The preset's roster rows reflecting every valid preset role override.
- * Never mutates the frozen presets.
- */
-export function resolvePresetRoster(presetId, overrides = {}) {
-  const preset = typeof presetId === "string" && Object.hasOwn(OPERATION_PRESETS, presetId)
-    ? OPERATION_PRESETS[presetId]
-    : null;
-  if (!preset) return [];
-  const source = isPlainRecord(overrides) ? overrides : {};
-  const labelFor = (key) => {
-    const clean = normalizeRoleOverride(source[key] ?? null);
-    return clean ? formatRoleOverrideLabel(clean) : "";
-  };
-  const workerLabel = labelFor("presetWorker");
-  const readerLabel = labelFor("presetReader");
-  const auditorLabel = labelFor("presetAuditor");
-  const architectLabel = labelFor("presetArchitect");
-  const orchestratorLabel = labelFor("presetOrchestrator");
-  const compilerLabel = labelFor("presetCompiler");
-  const debloaterLabel = labelFor("presetDebloater");
-  const billboardActive = ["presetBillboardGlm", "presetBillboardQwen", "presetBillboardOpus", "presetBillboardNeon"]
-    .some((key) => Boolean(normalizeRoleOverride(source[key] ?? null)));
-  const billboardLabel = billboardActive ? resolveBillboardSlotLabels(source).join(" · ") : "";
-  return preset.roster.map((row) => {
-    let model = "";
-    if (workerLabel && (row.role === "Implementor" || row.role === "Implementation")) model = workerLabel;
-    else if (readerLabel && row.role === "Reader") model = readerLabel;
-    else if (auditorLabel && (row.role === "Auditor" || row.role === "Final Judge")) model = auditorLabel;
-    else if (architectLabel && (row.role === "Architect" || row.role === "Architect (Planner)")) model = architectLabel;
-    else if (orchestratorLabel && row.role === "Orchestrator") model = orchestratorLabel;
-    else if (compilerLabel && row.role === "Compiler / Gate") model = compilerLabel;
-    else if (billboardLabel && row.role === "Blind Billboard") model = billboardLabel;
-    else if (debloaterLabel && row.role === "Debloater") model = debloaterLabel;
-    return model ? { ...row, model } : { ...row };
-  });
-}
-
-/**
  * Concise built-in default label for a preset role override setting.
  * Low and Medium keep their own defaults; High (and any unknown preset) uses the high defaults.
  */
@@ -574,22 +536,6 @@ function normalizeProcessEntry(raw) {
   };
 }
 
-/** Settings values a delayed pipeline refresh may safely merge without reverting a pending save. */
-export function pipelineSettingsUpdates(record, keys, startRevisions, {
-  revisionFor = () => 0,
-  isPending = () => false,
-  pendingAtStart = new Set(),
-} = {}) {
-  const updates = {};
-  for (const key of keys) {
-    if (!record || !Object.hasOwn(record, key)) continue;
-    if (pendingAtStart.has(key) || isPending(key)) continue;
-    if (revisionFor(key) !== startRevisions?.get?.(key)) continue;
-    updates[key] = record[key];
-  }
-  return updates;
-}
-
 /**
  * Validate a process list from the backend. Malformed entries are dropped, duplicate ids keep
  * the last entry, and at most MAX_PROCESSES instances survive. Instances with different ids
@@ -706,12 +652,11 @@ function runsIn(node, program) {
       text: proc.pid ? `${name} · ${proc.pid}` : name,
       hint: `${processSourceLabel(proc.source)} · ${processPidLabel(proc.pid)}`,
       shared,
-      source: proc.source,
       pid: proc.pid,
     };
   }
   if (node.kind !== "session") return null;
-  return { text: node.session.title, hint: "", shared: "", source: node.status === "closed" ? null : "mcp", pid: null };
+  return { text: node.session.title, hint: "", shared: "", pid: null };
 }
 
 const SOURCE_ORDER = ["mcp", "foreign", "unknown"];
@@ -904,19 +849,9 @@ export function createSettingsSaver({ queue, state, onChange }) {
   };
 }
 
-/** The same for one setting. */
-export function createChoiceSaver(parts) {
-  const saveSettings = createSettingsSaver(parts);
-  return (key, value) => saveSettings({ [key]: value });
-}
-
 export function callStatus(call) {
   if (!call || !call.end) return "working";
   return END_STATUSES.has(call.end.status) ? call.end.status : "done";
-}
-
-export function isCallRunning(call) {
-  return Boolean(call && !call.end);
 }
 
 export function roleForCall(call) {
@@ -941,22 +876,6 @@ export function countRunningHelpers(state) {
   let count = 0;
   for (const call of state.calls.values()) {
     if (!call.end) count += 1;
-  }
-  return count;
-}
-
-export function countRunningForSession(state, sessionKey) {
-  let count = 0;
-  for (const call of state.calls.values()) {
-    if (!call.end && resolveSessionKey(state, call) === sessionKey) count += 1;
-  }
-  return count;
-}
-
-export function countTotalForSession(state, sessionKey) {
-  let count = 0;
-  for (const call of state.calls.values()) {
-    if (resolveSessionKey(state, call) === sessionKey) count += 1;
   }
   return count;
 }
@@ -1034,7 +953,6 @@ function ensureCall(state, id) {
       role: null,
       session: null,
       started: now,
-      resumed: false,
       prompt: "",
     },
     doing: "",
@@ -1095,10 +1013,6 @@ function mergeCallInfo(call, info) {
 
   if (typeof info.readOnly === "boolean" && call.info.readOnly !== info.readOnly) {
     call.info.readOnly = info.readOnly;
-    changed = true;
-  }
-  if (typeof info.resumed === "boolean" && call.info.resumed !== info.resumed) {
-    call.info.resumed = info.resumed;
     changed = true;
   }
   if (typeof info.started === "number" && Number.isFinite(info.started) && call.info.started !== info.started) {
@@ -1601,14 +1515,6 @@ export function getSessionHelpers(state, sessionKey) {
   });
 }
 
-export function getChildCalls(state, callId) {
-  const list = [];
-  for (const call of state.calls.values()) {
-    if (safeParentId(state.calls, call) === callId) list.push(call);
-  }
-  return list.sort((a, b) => a.order - b.order);
-}
-
 export function listChats(state) {
   const trees = getVisibleTrees(state, "all");
   return trees.map((tree) => {
@@ -1759,11 +1665,10 @@ export function filterTreesWithCollapse(trees, collapsedIds) {
   });
 }
 
-/** Counters for the live canvas HUD. */
+/** The numbers in the status bar. */
 export function collectCanvasStats(trees) {
-  const stats = { total: 0, running: 0, done: 0, failed: 0, panels: 0 };
+  const stats = { total: 0, running: 0, done: 0, failed: 0 };
   if (!Array.isArray(trees)) return stats;
-  const panelGroups = new Set();
   for (const tree of trees) {
     for (const node of tree?.nodes ?? []) {
       if (!isPlainObject(node)) continue;
@@ -1772,10 +1677,8 @@ export function collectCanvasStats(trees) {
       if (node.running || status === "working" || status === "running") stats.running += 1;
       if (status === "done") stats.done += 1;
       if (status === "failed" || status === "timeout") stats.failed += 1;
-      if (isPanelMember(node)) panelGroups.add(node.call?.info?.panel || node.panel || node.id);
     }
   }
-  stats.panels = panelGroups.size;
   return stats;
 }
 

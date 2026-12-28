@@ -21,7 +21,7 @@ A preset doesn't change how hard a model thinks; that's still `effort`. The numb
 - [Guardrails](#guardrails)
 - [The pipeline tool](#the-pipeline-tool)
 - [Blind billboard panels](#blind-billboard-panels)
-- [Harness Hub GUI controls](#harness-hub-gui-controls)
+- [Presets and runs in Harness Hub](#presets-and-runs-in-harness-hub)
 
 ## Operation presets
 
@@ -271,7 +271,7 @@ that editing roles cannot edit.
 
 ## Templates and preview
 
-**Start from a template** on the Presets & Pipeline page sets the preset and all twelve role models in one step. In a
+**Templates** at the top right of the Presets & Pipeline page sets the preset and all twelve role models in one step. In a
 terminal:
 
 ```sh
@@ -486,33 +486,28 @@ ordinary panels. Blind slots answer only with their dedicated reviewer JSON (`su
 role-contract and handoff block is not injected into a blind review. When a slot belongs to the calling harness, the
 caller submits that slot manually with `pipeline {"action":"submit_note"}`.
 
-## Harness Hub GUI controls
+## Presets and runs in Harness Hub
 
-The Harness Hub window shows the presets and the pipeline run alongside the usual agent tree:
+The Harness Hub window shows the presets and the pipeline run next to your chats and helpers:
 
-- In the topbar, the **Preset Switcher** lets you choose Low, Medium or High, or leave the operation preset unset. The
-  choice is the same `preset` value saved in `local/harness-hub.json`. It controls orchestration scale rather than
-  thinking effort, and it takes effect on your very next prompt in Claude Code, Codex and Antigravity without
-  interrupting in-flight tasks.
-- The **Presets & Pipeline** view shows the selected preset's roster with a **Capacity** column. It also shows
-  **Preset Role Models**, with dedicated **Preferred Worker**, **Preferred Reader** and **Preferred Auditor**
-  model/effort selectors. You can customize **Architect**, **Orchestrator**, **Compiler / Gate**, **Specialist Roles**
-  (Test Writer and Debloater) and all four **Blind Billboard** slots. Every one of these menus shows the active
-  preset's model and thinking effort on its `Preset default (<model · effort>)` option and is filled automatically via
-  `list_models` (`GET /models`, with on-demand refresh). There are per-role **Reset** and **Reset all** actions. The
-  same view shows the active pipeline run: stage, worker locks, compiled brief, billboard slots, verdict and patch
-  cycle.
-- You can search the cards and filter them by role (`reader`, `planner`, `implementor`, `auditor`, `test-writer`,
-  `merger`, `debloater`, panel, failed). Search also matches the program that runs a card, by its name or PID. When you drag or
-  arrow-nudge a node, guide lines and tick marks appear for edge/center alignment against neighboring nodes.
-  `Alt+drag` bypasses snapping, and `Shift+drag` snaps to the 20 px grid.
+- **None**, **Low**, **Medium** and **High** in the top bar choose the preset. It's the `preset` value in
+  `local/harness-hub.json`. It decides how many helpers take part, not how hard they think, and it counts from your very
+  next prompt in Claude Code, Codex and Antigravity. Work that is under way goes on as it is.
+- **Presets & Pipeline** in the sidebar shows the four choices as teams, so you see who would work for you. Below them,
+  **Who does what** lists every role with its job and its model: architect, reader, implementor, auditor, test writer and
+  debloater, and for High also the orchestrator, the compiler, the four reviewers and the final judge.
+- Choose another model or effort for a role right in that list. What you choose counts for every preset, and the
+  auditor's model is also the final judge's in High. Each list starts with the default, such as
+  "Default: DeepSeek Alibaba · high", so you know what you go back to. An arrow next to a role puts its default back, and
+  **Reset all** does it for every role. The models come from your agents (`list_models`, `GET /models`); **Refresh models**
+  asks them again.
+- **Templates** at the top right are ready-made choices of preset and models.
+- **Pipeline** on the same page follows a run of High: which step it's at, who works in which locked folder, what each
+  reviewer handed in, the verdict and the round of fixes. With several runs, you choose which one to show.
+- You can search the cards and filter them by role. When you drag a card or move it with the arrow keys, thin lines show
+  when it's in line with another one. Hold Alt while you drag to turn that off, or Shift to move in steps of 20 pixels.
 - The last line of a card names the program that runs it. Programs without a chat or helper are listed in the sidebar
   under **Other AI programs**. See [Harness Hub](agents.md#other-ai-programs).
-- Restarts and updates are under **App & Updates** in Settings. When there's a newer release, the sidebar offers it
-  too. Harness Hub checks GitHub releases on launch (`GET /update`). Settings includes an **App & Updates** section
-  with a **Check for updates** action and a **Restart** button (`POST /restart`). When a newer release is available,
-  an **Update & Restart** button (`POST /update`) appears in both Settings and the sidebar footer.
-- The **HUD** shows live overview counters on the canvas for the tree's calls and helpers.
-- In the **Inspector**, you can resize it, filter its steps, and move between sibling calls without returning to the
-  canvas.
-- Press `?` to open the **shortcuts modal** and see the list of keyboard shortcuts.
+- **Updates** in the Settings has **Check for updates** and **Restart**. Harness Hub looks for a new version on GitHub when
+  it opens (`GET /update`). When there is one, you can install it there or at the bottom of the sidebar (`POST /update`).
+- Press `?` to see the keyboard shortcuts.

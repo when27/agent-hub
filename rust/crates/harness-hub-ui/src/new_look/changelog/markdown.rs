@@ -9,19 +9,11 @@ pub(crate) enum Inline {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TocEntry {
-    pub(crate) anchor: String,
-    pub(crate) label: String,
-    pub(crate) installed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Block {
     Code(String),
     Heading {
         level: u8,
         inlines: Vec<Inline>,
-        anchor: Option<String>,
         installed: bool,
     },
     List {
@@ -36,7 +28,6 @@ pub(crate) struct ParsedChangelog {
     pub(crate) installed_version: String,
     pub(crate) markdown: String,
     pub(crate) blocks: Vec<Block>,
-    pub(crate) versions: Vec<TocEntry>,
 }
 
 impl ParsedChangelog {
@@ -44,8 +35,6 @@ impl ParsedChangelog {
         let normalized = markdown.replace("\r\n", "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         let mut blocks = Vec::new();
-        let mut versions = Vec::new();
-        let mut heading_seq = 0u32;
         let mut i = 0usize;
 
         while i < lines.len() {
@@ -71,26 +60,12 @@ impl ParsedChangelog {
 
             if let Some((level, text)) = heading_parts(line) {
                 let inlines = parse_inlines(text);
-                let mut anchor = None;
-                let mut installed = false;
-                if level == 2 {
-                    heading_seq += 1;
-                    let anchor_id = format!("cl-v-{heading_seq}");
-                    let label = version_label(text);
-                    installed = !installed_version.is_empty()
-                        && (label.as_str() == installed_version
-                            || text.starts_with(installed_version));
-                    versions.push(TocEntry {
-                        anchor: anchor_id.clone(),
-                        label,
-                        installed,
-                    });
-                    anchor = Some(anchor_id);
-                }
+                let installed = level == 2
+                    && !installed_version.is_empty()
+                    && text.starts_with(installed_version);
                 blocks.push(Block::Heading {
                     level,
                     inlines,
-                    anchor,
                     installed,
                 });
                 i += 1;
@@ -133,7 +108,6 @@ impl ParsedChangelog {
             installed_version: installed_version.to_owned(),
             markdown: markdown.to_owned(),
             blocks,
-            versions,
         }
     }
 }
@@ -275,10 +249,6 @@ fn list_item(line: &str) -> Option<ListMatch<'_>> {
         ordered: true,
         text,
     })
-}
-
-fn version_label(text: &str) -> String {
-    leading_version(text).unwrap_or(text).to_owned()
 }
 
 pub(crate) fn leading_version(text: &str) -> Option<&str> {

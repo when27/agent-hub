@@ -9,7 +9,7 @@ use crate::canvas::menu_popup::{MenuSigns, MenuStyle};
 use crate::canvas::minimap::MinimapStyle;
 use crate::state::cards::{MenuId, MenuItem};
 use crate::theme::Palette;
-use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shadow, Stroke, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Painter, Pos2, Rect, Shadow, Stroke, Ui, Vec2, pos2, vec2};
 use hub_protocol::PresetId;
 
 /// A choice on an empty canvas. The user may want no preset, too.
@@ -48,10 +48,8 @@ pub fn line_style(look: &Look) -> EdgeStyle {
         color: look.strong,
         active: look.working,
         width: 2.5,
-        active_width: 2.5,
         dash: 9.0,
         gap: 6.0,
-        has_arrows: false,
     }
 }
 
@@ -60,8 +58,8 @@ pub fn minimap_style(look: &Look) -> MinimapStyle {
         ground: look.card,
         border: look.line,
         radius: 8,
-        card: (look.strong, Color32::TRANSPARENT),
-        running: (look.working, Color32::TRANSPARENT),
+        card: look.strong,
+        running: look.working,
         view: look.fg2,
     }
 }
@@ -83,9 +81,9 @@ pub fn menu_style<'a>(look: &Look, palette: &'a Palette) -> MenuStyle<'a> {
             spread: 0,
             color: look.shadow,
         },
-        separator: Some(palette.border),
-        swatch_ring: Some(look.accent_line),
-        signs: Some(menu_signs),
+        separator: palette.border,
+        swatch_ring: look.accent_line,
+        signs: menu_signs,
     }
 }
 

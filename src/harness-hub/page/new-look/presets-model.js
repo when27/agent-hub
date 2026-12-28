@@ -237,7 +237,7 @@ export function reviewState(run, settings) {
   const reviewers = board.slots.map(({ name, locked, findings, blocking, verdict }) => {
     let text = locked ? "Handed in" : "Not yet";
     if (board.unlocked) text = findings === 0 ? "Nothing found" : `${plural(findings, "finding")}, ${blocking} blocking`;
-    return { name, isIn: locked || board.unlocked, text: board.unlocked && verdict ? `${text}. ${verdict}` : text };
+    return { name, text: board.unlocked && verdict ? `${text}. ${verdict}` : text };
   });
   const summary = board.unlocked
     ? `${plural(board.findings, "finding")}, ${board.blocking} blocking`

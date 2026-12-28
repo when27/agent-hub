@@ -2,7 +2,7 @@
 //! `src/harness-hub/page/new-look/settings-model.js`, compared through `rust/fixtures/settings.json`.
 //! The preset and its models are not here: they are on Presets & Pipeline, and the preset is in the top bar, too.
 
-use crate::shell::settings::Action;
+use super::Action;
 use hub_protocol::{HubSettings, OpenMode, ReopenMode, ShowMode, Theme, UpdateStatus};
 use serde_json::{Value, json};
 
