@@ -1,7 +1,7 @@
 //! The safe Markdown subset of the changelog, the same as `page/views.js`.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Inline {
+pub(super) enum Inline {
     Text(String),
     Code(String),
     Strong(Vec<Inline>),
@@ -9,7 +9,7 @@ pub(crate) enum Inline {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Block {
+pub(super) enum Block {
     Code(String),
     Heading {
         level: u8,
@@ -24,14 +24,14 @@ pub(crate) enum Block {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParsedChangelog {
-    pub(crate) installed_version: String,
-    pub(crate) markdown: String,
-    pub(crate) blocks: Vec<Block>,
+pub(super) struct ParsedChangelog {
+    pub(super) installed_version: String,
+    pub(super) markdown: String,
+    pub(super) blocks: Vec<Block>,
 }
 
 impl ParsedChangelog {
-    pub(crate) fn parse(markdown: &str, installed_version: &str) -> Self {
+    pub(super) fn parse(markdown: &str, installed_version: &str) -> Self {
         let normalized = markdown.replace("\r\n", "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         let mut blocks = Vec::new();
@@ -120,7 +120,7 @@ fn continues_text(line: &str) -> bool {
         && list_item(line).is_none()
 }
 
-pub(crate) fn parse_inlines(text: &str) -> Vec<Inline> {
+pub(super) fn parse_inlines(text: &str) -> Vec<Inline> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let mut i = 0usize;
@@ -251,7 +251,7 @@ fn list_item(line: &str) -> Option<ListMatch<'_>> {
     })
 }
 
-pub(crate) fn leading_version(text: &str) -> Option<&str> {
+pub(super) fn leading_version(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let mut index = 0usize;
     for group in 0..3 {

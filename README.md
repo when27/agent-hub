@@ -52,6 +52,8 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
 - The [Harness Hub](docs/agents.md#harness-hub) window opens when you prompt an agent. It draws your chats and their helpers
   as a tree, with what each one is doing and what it answered. The cards name the program that runs each one, and
   the sidebar lists the other AI programs on your computer.
+- Its pages for [plugins, skills and tools](docs/agents.md#plugins-skills-and-tools) show what your agents can use and how often
+  they do. Drop a Markdown file on the Skills page and it becomes a skill of your own.
 - Its native window also has a **Terminal** page with tabs, so you can keep your shell next to your agents.
 - `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing
   and how many tokens they used.

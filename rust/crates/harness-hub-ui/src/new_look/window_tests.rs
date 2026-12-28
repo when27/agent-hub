@@ -847,7 +847,7 @@ fn update_and_restart_warn_first_while_the_terminal_runs() {
         let _ = take_requested_commands(&mut commands);
 
         window.app.request(request);
-        assert!(window.app.test_terminal_confirm_open());
+        assert!(window.app.test_is_leaving_asked());
         assert_eq!(window.app.busy(), None);
         // The first frame only measures the dialog.
         run_app_frame(&mut window, &ctx, time, Vec::new()).drop_without_applying_deltas();
@@ -868,19 +868,175 @@ fn update_and_restart_warn_first_while_the_terminal_runs() {
         assert!(take_requested_commands(&mut commands).is_empty());
 
         click_app_exact(&mut window, &ctx, &mut time, "Cancel");
-        assert!(!window.app.test_terminal_confirm_open());
+        assert!(!window.app.test_is_leaving_asked());
         assert!(state.lock().unwrap().running);
         assert_eq!(state.lock().unwrap().stop_calls, 0);
         assert!(take_requested_commands(&mut commands).is_empty());
 
         window.app.request(request);
-        assert!(window.app.test_terminal_confirm_open());
+        assert!(window.app.test_is_leaving_asked());
         click_app_exact(&mut window, &ctx, &mut time, "Continue");
-        assert!(!window.app.test_terminal_confirm_open());
+        assert!(!window.app.test_is_leaving_asked());
         assert!(!state.lock().unwrap().running);
         assert_eq!(state.lock().unwrap().stop_calls, 1);
         assert_eq!(window.app.busy(), Some(busy));
         assert_eq!(take_requested_commands(&mut commands), vec![request]);
+    }
+}
+
+fn unsaved_skill() -> super::skills::model::Dropped {
+    super::skills::model::Dropped {
+        name: "notes".to_owned(),
+        text: "Some notes".to_owned(),
+        ..Default::default()
+    }
+}
+
+/// A frame in which the user closes the window, and what the window tells the system.
+fn close_window(
+    window: &mut Window,
+    ctx: &egui::Context,
+    time: &mut f64,
+) -> Vec<egui::ViewportCommand> {
+    let info = egui::ViewportInfo {
+        events: vec![egui::ViewportEvent::Close],
+        ..Default::default()
+    };
+    let input = egui::RawInput {
+        viewports: std::iter::once((egui::ViewportId::ROOT, info)).collect(),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 700.0),
+        )),
+        time: Some(*time),
+        ..Default::default()
+    };
+    *time += 0.1;
+    let output = ctx.run_ui(input, |ui| window.app.look_after_window(ui.ctx()));
+    let commands = output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .clone();
+    output.drop_without_applying_deltas();
+    commands
+}
+
+#[test]
+fn closing_the_window_asks_first_while_a_skill_is_not_saved() {
+    let (mut window, state, _commands) = window_with_terminal(false, true);
+    let ctx = context(egui::Theme::Light);
+    let mut time = 0.0;
+    window.app.skills.add_draft(unsaved_skill());
+
+    let commands = close_window(&mut window, &ctx, &mut time);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(!commands.contains(&egui::ViewportCommand::Visible(false)));
+    assert_eq!(state.lock().unwrap().stop_calls, 0, "the terminal goes on");
+    click_app_exact(&mut window, &ctx, &mut time, "Cancel");
+    assert!(!window.app.test_is_leaving_asked());
+    assert!(window.app.skills.has_unsaved(), "the text is still there");
+
+    let commands = close_window(&mut window, &ctx, &mut time);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    let texts = frame_text_centers(&mut window, &ctx, &mut time);
+    let texts: Vec<_> = texts.into_iter().map(|(text, _)| text).collect();
+    assert_has(
+        &texts,
+        "A skill has changes that aren't saved. They're lost when you close the window.",
+    );
+    click_app_exact(&mut window, &ctx, &mut time, "Continue");
+    let commands = close_window(&mut window, &ctx, &mut time);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(commands.contains(&egui::ViewportCommand::Visible(false)));
+    assert_eq!(state.lock().unwrap().stop_calls, 1);
+}
+
+#[test]
+fn a_hub_that_ends_closes_the_window_without_a_question() {
+    let (mut window, _state, _commands) = window_with_terminal(false, false);
+    let ctx = context(egui::Theme::Light);
+    window.app.skills.add_draft(unsaved_skill());
+    window.app.handle_event(ClientEvent::Close, 0.0);
+    let commands = close_window(&mut window, &ctx, &mut 0.0);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn a_second_update_asks_nothing_while_one_is_under_way() {
+    let (mut window, state, _commands) = window_with_terminal(false, false);
+    window.app.request(Request::Restart);
+    window.app.skills.add_draft(unsaved_skill());
+    window.app.request(Request::Update);
+    assert!(!window.app.test_is_leaving_asked());
+    assert_eq!(state.lock().unwrap().stop_calls, 0);
+}
+
+#[test]
+fn a_list_that_could_not_be_read_can_be_asked_for_again() {
+    for (page, request) in [
+        ("Plugins", Request::Plugins(false)),
+        ("Skills", Request::Skills),
+        ("Tools", Request::Tools),
+    ] {
+        let (mut window, _state, mut commands) = window_with_terminal(false, false);
+        let ctx = context(egui::Theme::Light);
+        let mut time = 0.0;
+        next_frame(&mut window, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+        click_app_exact(&mut window, &ctx, &mut time, page);
+        assert!(take_requested_commands(&mut commands).contains(&request));
+        let result = Err("No answer.".to_owned());
+        window
+            .app
+            .handle_event(ClientEvent::Response { request, result }, 0.0);
+        let texts = frame_text_centers(&mut window, &ctx, &mut time);
+        let texts: Vec<_> = texts.into_iter().map(|(text, _)| text).collect();
+        let problem = format!("Could not list the {}: No answer.", page.to_lowercase());
+        assert_has(&texts, &problem);
+        click_app_exact(&mut window, &ctx, &mut time, "Try again");
+        let asked = take_requested_commands(&mut commands);
+        assert!(
+            asked
+                .iter()
+                .any(|asked| { std::mem::discriminant(asked) == std::mem::discriminant(&request) })
+        );
+    }
+}
+
+#[test]
+fn closing_with_an_empty_new_skill_asks_nothing() {
+    let (mut window, _state, _commands) = window_with_terminal(false, false);
+    let ctx = context(egui::Theme::Light);
+    window.app.skills.add_draft(Default::default());
+    let commands = close_window(&mut window, &ctx, &mut 0.0);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn a_restart_names_the_terminal_and_the_unsaved_skill_in_one_question() {
+    for is_running in [false, true] {
+        let (mut window, _state, mut commands) = window_with_terminal(false, is_running);
+        let ctx = context(egui::Theme::Light);
+        let mut time = 0.0;
+        window.app.skills.add_draft(unsaved_skill());
+        window.app.request(Request::Restart);
+        next_frame(&mut window, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+        let texts = frame_text_centers(&mut window, &ctx, &mut time);
+        let text = texts
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            text.contains("They're lost when Harness Hub restarts."),
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("The terminal is still open."),
+            is_running,
+            "{text}"
+        );
+        assert!(!take_requested_commands(&mut commands).contains(&Request::Restart));
+        click_app_exact(&mut window, &ctx, &mut time, "Continue");
+        assert!(take_requested_commands(&mut commands).contains(&Request::Restart));
     }
 }
 
@@ -891,7 +1047,7 @@ fn update_and_restart_skip_the_warning_when_no_terminal_runs() {
     run_app_frame(&mut window, &ctx, 0.0, Vec::new()).drop_without_applying_deltas();
     let _ = take_requested_commands(&mut commands);
     window.app.request(Request::Restart);
-    assert!(!window.app.test_terminal_confirm_open());
+    assert!(!window.app.test_is_leaving_asked());
     assert_eq!(window.app.busy(), Some("restart"));
     assert_eq!(
         take_requested_commands(&mut commands),

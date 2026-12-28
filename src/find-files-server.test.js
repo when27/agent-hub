@@ -126,13 +126,14 @@ test("AGENT_HUB_PROJECTS_DIR replaces only a startup folder outside it", (t) => 
 test("a server started in an app folder serves the projects folder, or its own when the setting is wrong", async (t) => {
   const projects = tempDir(t, "hub-projects-");
   const appFolder = tempDir(t, "hub-projects-app-");
+  const stateDir = tempDir(t, "hub-projects-state-");
   writeFixture(projects, "demo/inside-project.js");
   writeFixture(appFolder, "app-file.js");
   for (const [folder, expected] of [[projects, "demo/inside-project.js"], [path.join(projects, "missing"), "app-file.js"]]) {
     const client = new Client({ name: "projects-dir-test", version: "1" });
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [path.join(HUB_ROOT, "src", "server.js")], cwd: appFolder, stderr: "ignore",
-      env: { AGENT_HUB_PROJECTS_DIR: folder, AGENT_HUB_STATE_DIR: appFolder },
+      env: { AGENT_HUB_PROJECTS_DIR: folder, AGENT_HUB_STATE_DIR: stateDir },
     }));
     try {
       const found = await client.callTool({ name: "find_files", arguments: { query: ".js" } });

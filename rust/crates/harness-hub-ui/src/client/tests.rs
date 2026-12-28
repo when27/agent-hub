@@ -1788,6 +1788,13 @@ fn request_route_maps_every_request_to_the_server_route() {
         ("GET", "/models?refresh=1")
     );
     assert_eq!(request_route(Request::Pipeline), ("GET", "/pipeline"));
+    assert_eq!(request_route(Request::Plugins(false)), ("GET", "/plugins"));
+    assert_eq!(
+        request_route(Request::Plugins(true)),
+        ("GET", "/plugins?refresh=1")
+    );
+    assert_eq!(request_route(Request::Skills), ("GET", "/skills"));
+    assert_eq!(request_route(Request::Tools), ("GET", "/tools"));
     assert_eq!(
         request_route(Request::CheckUpdate),
         ("GET", "/update?refresh=1")
@@ -1960,7 +1967,7 @@ fn manager_request_enters_the_pool_without_waiting_for_writes() {
     );
     assert!(matches!(outcome, CommandOutcome::Continue));
     let queued = request_rx.try_recv().expect("queued manager request");
-    assert_eq!(queued.request, Request::Manager);
+    assert!(matches!(queued.work, Work::Page(Request::Manager)));
     assert_eq!(
         queued.after_write, 0,
         "a manager request must not wait for earlier page writes"
@@ -2006,6 +2013,13 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
                 send_json_response(&mut stream, "200 OK", r#"{"ok":true,"restarting":false}"#)
                     .await;
             }
+            ("GET", "/plugins") => {
+                send_json_response(&mut stream, "200 OK", r#"{"hub":[],"apps":[]}"#).await;
+            }
+            ("GET", "/plugins?refresh=1") => {
+                send_json_response(&mut stream, "200 OK", r#"{"hub":[],"apps":[],"readAt":2}"#)
+                    .await;
+            }
             ("GET", "/changelog") => {
                 send_json_response(
                     &mut stream,
@@ -2046,6 +2060,14 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
             serde_json::json!({ "runs": [], "activeRunId": null }),
         ),
         (
+            Request::Plugins(false),
+            serde_json::json!({ "hub": [], "apps": [] }),
+        ),
+        (
+            Request::Plugins(true),
+            serde_json::json!({ "hub": [], "apps": [], "readAt": 2 }),
+        ),
+        (
             Request::CheckUpdate,
             serde_json::json!({ "available": false, "message": "Up to date" }),
         ),
@@ -2080,7 +2102,7 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
         }
     }
 
-    let requests = wait_for_requests(&server, 10, EVENT_TIMEOUT);
+    let requests = wait_for_requests(&server, 12, EVENT_TIMEOUT);
     let page_requests: Vec<&RecordedRequest> = requests
         .iter()
         .filter(|request| request.path != "/open" && request.path != "/stream")
@@ -2095,6 +2117,8 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
             ("GET", "/models"),
             ("GET", "/models?refresh=1"),
             ("GET", "/pipeline"),
+            ("GET", "/plugins"),
+            ("GET", "/plugins?refresh=1"),
             ("GET", "/update?refresh=1"),
             ("POST", "/update"),
             ("POST", "/restart"),
@@ -2115,6 +2139,83 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
         } else {
             assert_eq!(request.header("origin"), None);
         }
+    }
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
+fn skill_calls_send_their_key_and_texts_and_answer_with_their_id() {
+    let server = FakeServer::start(|request, mut stream| async move {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/open") => answer_open(&mut stream).await,
+            ("GET", "/stream") => {
+                start_stream(&mut stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            ("GET", "/skills/text?key=plugin%3Aa%2Fnotes+%26+more%2FSKILL.md") => {
+                send_json_response(&mut stream, "200 OK", r##"{"text":"# Größe"}"##).await;
+            }
+            ("POST", "/skills/save") => {
+                send_json_response(
+                    &mut stream,
+                    "409 Conflict",
+                    r#"{"ok":false,"error":"This skill was changed somewhere else."}"#,
+                )
+                .await;
+            }
+            ("POST", "/skills/remove") => {
+                send_json_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+            }
+            _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+
+    let body = serde_json::json!({ "key": "my/a/SKILL.md", "text": "Größe \"x\"\n" });
+    let answer = |id, result| ClientEvent::Skill { id, result };
+    let calls = [
+        (
+            SkillCall::Read("plugin:a/notes & more/SKILL.md".to_owned()),
+            answer(1, Ok(serde_json::json!({ "text": "# Größe" }))),
+        ),
+        (
+            SkillCall::Save(body.clone()),
+            answer(2, Err("This skill was changed somewhere else.".to_owned())),
+        ),
+        (
+            SkillCall::Remove(body.clone()),
+            answer(3, Ok(serde_json::json!({ "ok": true }))),
+        ),
+        (
+            SkillCall::Read("my/gone/SKILL.md".to_owned()),
+            answer(4, Err("Harness Hub answered HTTP 404.".to_owned())),
+        ),
+    ];
+    for (id, (call, expected)) in (1..).zip(calls) {
+        handle.send(ClientCommand::Skill { id, call });
+        assert_eq!(wait_event(&handle, EVENT_TIMEOUT), expected);
+    }
+
+    let requests = server.requests();
+    let sent = requests
+        .iter()
+        .filter(|request| request.body == body.to_string().into_bytes());
+    let paths: Vec<_> = sent.map(|request| request.path.as_str()).collect();
+    assert_eq!(paths, ["/skills/save", "/skills/remove"]);
+    let origin = format!("http://127.0.0.1:{}", server.port());
+    for request in requests
+        .iter()
+        .filter(|request| request.path.starts_with("/skills/"))
+    {
+        let is_write = request.method == "POST";
+        assert!(request.header("cookie").is_some(), "{}", request.path);
+        assert_eq!(
+            request.header("origin"),
+            is_write.then_some(origin.as_str())
+        );
     }
     handle.send(ClientCommand::Shutdown {
         limit: Duration::from_secs(1),

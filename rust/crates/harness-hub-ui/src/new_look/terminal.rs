@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::controls::{Button, focus_ring};
+use super::controls::{Button, HEIGHT, focus_ring};
 use super::theme::{Look, MEDIUM, STRONG, layout};
 use super::{icon, motion, paint_text};
 use crate::shell::app::ShellApp;
@@ -31,8 +31,12 @@ pub fn show(ui: &mut Ui, look: &Look, app: &mut ShellApp) {
     app.draw_terminal_page(ui, &look.palette(), &tabs);
 }
 
-/// Gives egui's own controls above the tabs the colours of ours.
+/// Gives egui's own controls above the tabs the sizes and colours of ours.
 fn set_controls(ui: &mut Ui, look: &Look) {
+    let spacing = ui.spacing_mut();
+    spacing.interact_size.y = HEIGHT;
+    spacing.button_padding = vec2(12.0, 6.0);
+    spacing.item_spacing = vec2(8.0, 10.0);
     let corners = CornerRadius::same(RADIUS);
     let widgets = &mut ui.visuals_mut().widgets;
     for (widget, ground, border) in [

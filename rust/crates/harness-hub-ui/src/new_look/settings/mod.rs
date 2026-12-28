@@ -54,7 +54,7 @@ pub(crate) struct Facts<'a> {
 }
 
 #[derive(Default)]
-pub(crate) struct Page {
+pub(super) struct Page {
     scroll: page::Scroll,
 }
 

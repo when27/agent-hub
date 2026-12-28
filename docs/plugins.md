@@ -21,6 +21,10 @@ start.
 instructions that your agents follow. `plugins show` prints them. The hub remembers the exact content you enabled:
 when a file in `local/plugins/` changes, the plugin adds nothing until you enable it again.
 
+Harness Hub shows all of them on its **Plugins** page, next to the plugins of your agent apps. On its **Skills** page you can
+change the texts of an enabled plugin, and it stays on. Skills that you add there are in a plugin with the id `my`. See
+[Plugins, skills and tools](agents.md#plugins-skills-and-tools).
+
 ## plugin.json
 
 Here is a small example of the file:
@@ -48,8 +52,8 @@ Here is a small example of the file:
 | `presets` | `presets/NAME.json`, a [portable preset](pipeline.md) | As `template:my-game:cheap` for `presets import`, and on the Presets & Pipeline page |
 
 A plugin cannot replace anything of the hub, give an agent more access, or change settings. Limits: 200 files, 2 MB,
-folders four deep, no links, 20 entries per part. Panels, the work queue, triggers and remotes take the built-in
-roles only.
+folders four deep, no links, 50 skills, and 20 entries in each other part. Panels, the work queue, triggers and remotes
+take the built-in roles only.
 
 ## A file format as data
 

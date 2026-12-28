@@ -10,6 +10,9 @@ import { applyMessage, callStatus, createState } from "./page/model.js";
 import { createWindowServer, loadPageFiles } from "./server.js";
 import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
+import { addPlugin, enablePlugin } from "../plugins/store.js";
+import { SKILLS_BODY_LIMIT } from "./skill-routes.js";
+import { SKILL_TEXT_LIMIT } from "./skill-files.js";
 
 const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
 const APP_JS = "export const app = 1;\n";
@@ -52,11 +55,14 @@ async function start(t, options = {}) {
   const stateDir = join(root, "state");
   mkdirSync(stateDir, { recursive: true });
   const files = makeFiles(root);
+  const skillsRoot = options.skillsRoot ?? join(root, "skills");
+  mkdirSync(skillsRoot, { recursive: true });
   let time = 1_000_000;
   const hubWindow = createWindowServer({
     pageDir: files.pageDir,
     hubRoot: files.hubRoot,
     stateDir,
+    skillsRoot,
     platform: "win32",
     now: () => time,
     checkMs: 0,
@@ -78,6 +84,7 @@ async function start(t, options = {}) {
     stateDir,
     pageDir: files.pageDir,
     hubRoot: files.hubRoot,
+    skillsRoot,
     hubWindow,
     port,
     base,
@@ -193,6 +200,18 @@ function pageHeaders(ctx, extra = {}) {
   return { "Content-Type": "application/json", Cookie: ctx.cookie, Origin: ctx.base, ...extra };
 }
 
+async function postSkill(ctx, path, body, headers = pageHeaders(ctx)) {
+  const response = await fetch(`${ctx.base}${path}`, {
+    method: "POST",
+    headers,
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let json;
+  try { json = JSON.parse(text); } catch { /* plain or empty answer */ }
+  return { status: response.status, json, text };
+}
+
 test("every response has the security headers; wrong Host and unknown routes are refused", async (t) => {
   const ctx = await start(t);
   const badHost = await rawRequest(ctx.port, { headers: { Host: `localhost:${ctx.port}` } });
@@ -216,6 +235,8 @@ test("every response has the security headers; wrong Host and unknown routes are
   assert.equal((await fetch(`${ctx.base}/changelog`)).status, 403);
   assert.equal((await fetch(`${ctx.base}/pipeline`)).status, 403);
   assert.equal((await fetch(`${ctx.base}/models`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/plugins`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/plugins`, { method: "POST" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/feed`, { method: "GET" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/session`, { method: "GET" })).status, 403);
   assert.equal((await fetch(`${ctx.base}/show`, { method: "GET" })).status, 403);
@@ -1440,6 +1461,94 @@ test("/models does not cache an empty discovery result, so the next request retr
   assert.equal(secondData.workers.length, 1);
 });
 
+test("/plugins caches app lists for five minutes, refreshes on request and reads hub plugins fresh", async (t) => {
+  let reads = 0;
+  const apps = [{
+    id: "claude",
+    title: "Claude Code",
+    plugins: [{
+      id: "alpha@market", title: "Alpha", description: "Alpha.", version: "1.0.0",
+      state: "on", parts: ["1 skill"], source: "market", problem: "",
+    }],
+    error: "",
+  }];
+  const ctx = await withCookie(t, {
+    readAppPlugins: async () => {
+      reads += 1;
+      return apps;
+    },
+  });
+  const post = await fetch(`${ctx.base}/plugins`, { method: "POST", headers: { Cookie: ctx.cookie } });
+  assert.equal(post.status, 403);
+
+  const first = await fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.equal(reads, 1);
+  assert.equal(firstBody.readAt, ctx.now());
+  assert.deepEqual(firstBody.apps, apps);
+  assert.deepEqual(firstBody.hub, []);
+
+  const cached = await fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } });
+  assert.equal((await cached.json()).readAt, firstBody.readAt);
+  assert.equal(reads, 1);
+  ctx.advance(4 * 60 * 1000);
+  await fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(reads, 1, "still inside the five minutes");
+
+  const refreshed = await fetch(`${ctx.base}/plugins?refresh=1`, { headers: { Cookie: ctx.cookie } });
+  const refreshedBody = await refreshed.json();
+  assert.equal(reads, 2);
+  assert.equal(refreshedBody.readAt, ctx.now());
+  assert.notEqual(refreshedBody.readAt, firstBody.readAt);
+
+  const source = join(ctx.root, "hub-plugin");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, "plugin.json"), JSON.stringify({
+    version: 1, id: "example-plugin", title: "Example Plugin", description: "From disk.",
+  }));
+  await addPlugin(ctx.stateDir, source);
+  await enablePlugin(ctx.stateDir, "example-plugin");
+  const withHub = await fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } });
+  const withHubBody = await withHub.json();
+  assert.equal(reads, 2, "reading hub plugins does not refresh the apps");
+  assert.deepEqual(withHubBody.hub.map((plugin) => [
+    plugin.id, plugin.state, plugin.title, plugin.description,
+  ]), [["example-plugin", "on", "Example Plugin", "From disk."]]);
+
+  ctx.advance(5 * 60 * 1000);
+  await fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(reads, 3, "the apps are read again after five minutes");
+});
+
+test("/plugins shares one reading between requests that arrive together", async (t) => {
+  let reads = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const ctx = await withCookie(t, {
+    readAppPlugins: async () => {
+      reads += 1;
+      await gate;
+      return [{ id: "codex", title: "OpenAI Codex", plugins: [], error: "" }];
+    },
+  });
+  const requests = [
+    fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } }),
+    fetch(`${ctx.base}/plugins`, { headers: { Cookie: ctx.cookie } }),
+    fetch(`${ctx.base}/plugins?refresh=1`, { headers: { Cookie: ctx.cookie } }),
+  ];
+  await waitFor(() => reads === 1);
+  await delay(50);
+  assert.equal(reads, 1, "waiting requests share the reading that is already running");
+  release();
+  const responses = await Promise.all(requests);
+  assert.deepEqual(responses.map((response) => response.status), [200, 200, 200]);
+  const bodies = await Promise.all(responses.map((response) => response.json()));
+  assert.equal(reads, 1);
+  assert.equal(new Set(bodies.map((body) => body.readAt)).size, 1);
+  assert.ok(bodies.every((body) => body.apps.length === 1 && body.apps[0].id === "codex"));
+});
+
 test("launch update check broadcasts on the stream, shows in hello, caches, and refresh re-runs", async (t) => {
   let checks = 0;
   let release;
@@ -2086,4 +2195,329 @@ test("snapshot write failures never break the window and clearSnapshot prevents 
   assert.equal(secondStream.lines.some((line) => line.type === "session"), false);
   assert.deepEqual(secondStream.lines.find((line) => line.type === "processes"),
     { type: "processes", state: "loading", processes: [] });
+});
+
+test("/skills and /skills/text need the page cookie, list hub files and read one by key", async (t) => {
+  const ctx = await withCookie(t);
+  const folder = join(ctx.skillsRoot, "alpha");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "description.txt"), "Alpha skill.\n");
+  writeFileSync(join(folder, "SKILL.md"), "# Alpha\n");
+
+  assert.equal((await fetch(`${ctx.base}/skills`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/skills`, { method: "POST", headers: pageHeaders(ctx), body: "{}" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/skills/text?key=hub%2Falpha%2FSKILL.md`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/skills/text`, { method: "POST", headers: pageHeaders(ctx), body: "" })).status, 403);
+
+  const listed = await fetch(`${ctx.base}/skills`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(listed.status, 200);
+  const body = await listed.json();
+  assert.deepEqual(body.groups.map((group) => group.id), ["my", "hub"]);
+  assert.equal(body.files.length, 1);
+  assert.equal(body.files[0].key, "hub/alpha/SKILL.md");
+  assert.equal(body.files[0].description, "Alpha skill.");
+  assert.equal(body.files[0].canRemove, false);
+  assert.equal(body.readAt, ctx.now());
+  ctx.advance(250);
+  const later = await (await fetch(`${ctx.base}/skills`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.equal(later.readAt, ctx.now());
+  assert.deepEqual(later.uses, { since: 0, tools: {}, skills: {} }, "nothing counted yet");
+  mkdirSync(join(ctx.stateDir, "local"), { recursive: true });
+  writeFileSync(join(ctx.stateDir, "local", "use-counts.json"), JSON.stringify({
+    version: 1, since: 900_000, tools: {},
+    skills: { alpha: { chats: 2, helpers: 3, last: 990_000, days: {} } },
+  }));
+  const counted = await (await fetch(`${ctx.base}/skills`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.deepEqual(counted.uses, {
+    since: 900_000, tools: {},
+    skills: { alpha: { total: 5, chats: 2, helpers: 3, week: 0, month: 0, last: 990_000 } },
+  });
+
+  const key = encodeURIComponent("hub/alpha/SKILL.md");
+  const textResponse = await fetch(`${ctx.base}/skills/text?key=${key}`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(textResponse.status, 200);
+  const file = await textResponse.json();
+  assert.equal(file.key, "hub/alpha/SKILL.md");
+  assert.equal(file.text, "# Alpha\n");
+  assert.equal(file.description, "Alpha skill.");
+  assert.match(file.revision, /^[a-f0-9]{32}$/);
+
+  for (const missing of ["hub/missing/SKILL.md", "hub/../x", ""]) {
+    const response = await fetch(`${ctx.base}/skills/text?key=${encodeURIComponent(missing)}`, {
+      headers: { Cookie: ctx.cookie },
+    });
+    assert.equal(response.status, 404, missing);
+    assert.deepEqual(await response.json(), { error: "This skill is gone." });
+  }
+  const noKey = await fetch(`${ctx.base}/skills/text`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(noKey.status, 404);
+  assert.deepEqual(await noKey.json(), { error: "This skill is gone." });
+});
+
+test("POST /skills/save and /skills/remove create, edit, refuse and remove own skills", async (t) => {
+  const ctx = await withCookie(t);
+  const body = {
+    key: "", name: "release-notes", description: "Release notes.", text: "# Release notes\n\nFirst.\n", revision: "",
+  };
+  assert.equal((await postSkill(ctx, "/skills/save", body, { "Content-Type": "application/json", Origin: ctx.base })).status, 403, "no cookie");
+  assert.equal((await postSkill(ctx, "/skills/save", body, pageHeaders(ctx, { Origin: "http://evil.example" }))).status, 403);
+  assert.equal((await fetch(`${ctx.base}/skills/save`, { method: "GET", headers: pageHeaders(ctx) })).status, 403);
+  assert.equal((await postSkill(ctx, "/skills/save", "{bad")).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/save", "[]")).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/save", { ...body, text: 5 })).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/save", { ...body, name: 7 })).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/save", { key: "", name: "x", description: 7, text: "x", revision: "" })).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/save", { key: "my/x/SKILL.md", name: "x", description: "d", text: "x" })).status, 400);
+
+  const created = await postSkill(ctx, "/skills/save", body);
+  assert.equal(created.status, 200, created.text);
+  assert.equal(created.json.ok, true);
+  assert.equal(created.json.key, "my/release-notes/SKILL.md");
+  assert.equal(created.json.skills.readAt, ctx.now());
+  assert.deepEqual(created.json.skills.uses, { since: 0, tools: {}, skills: {} });
+  assert.ok(created.json.skills.files.some((file) => file.key === "my/release-notes/SKILL.md"));
+
+  const getText = async (key) => {
+    const response = await fetch(`${ctx.base}/skills/text?key=${encodeURIComponent(key)}`, {
+      headers: { Cookie: ctx.cookie },
+    });
+    return { status: response.status, json: await response.json() };
+  };
+  let file = (await getText("my/release-notes/SKILL.md")).json;
+  assert.equal(file.text, "# Release notes\n\nFirst.\n");
+
+  const edited = await postSkill(ctx, "/skills/save", {
+    key: "my/release-notes/SKILL.md",
+    name: "release-notes",
+    description: "Better.",
+    text: "# Release notes\n\nSecond.\n",
+    revision: file.revision,
+  });
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.json.key, "my/release-notes/SKILL.md");
+  assert.equal(
+    edited.json.skills.files.find((entry) => entry.key === "my/release-notes/SKILL.md").description,
+    "Better.",
+  );
+  file = (await getText("my/release-notes/SKILL.md")).json;
+  assert.equal(file.text, "# Release notes\n\nSecond.\n");
+  assert.equal(file.description, "Better.");
+
+  const conflict = await postSkill(ctx, "/skills/save", {
+    key: "my/release-notes/SKILL.md",
+    name: "release-notes",
+    description: "Old.",
+    text: "# Old\n",
+    revision: "0".repeat(32),
+  });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(conflict.json, {
+    ok: false, error: "This skill was changed somewhere else since you opened it. Open it again to see the new text.",
+  });
+
+  const refused = await postSkill(ctx, "/skills/save", body);
+  assert.equal(refused.status, 400);
+  assert.equal(refused.json.ok, false);
+  assert.equal(typeof refused.json.error, "string");
+  assert.ok(refused.json.error.length > 0);
+  const invalid = await postSkill(ctx, "/skills/save", { ...body, name: "Bad", description: "d", text: "x" });
+  assert.equal(invalid.status, 400);
+
+  const removeConflict = await postSkill(ctx, "/skills/remove", {
+    key: "my/release-notes/SKILL.md", revision: "0".repeat(32),
+  });
+  assert.equal(removeConflict.status, 409);
+  assert.equal(
+    removeConflict.json.error,
+    "This skill was changed somewhere else since you opened it. Open it again to see the new text.",
+  );
+
+  const removed = await postSkill(ctx, "/skills/remove", {
+    key: "my/release-notes/SKILL.md", revision: file.revision,
+  });
+  assert.equal(removed.status, 200, removed.text);
+  assert.equal(removed.json.key, "my/release-notes/SKILL.md");
+  assert.deepEqual(removed.json.skills.files, []);
+  assert.equal((await getText("my/release-notes/SKILL.md")).status, 404);
+
+  assert.equal(
+    (await postSkill(ctx, "/skills/remove", { key: "x", revision: "r" }, { "Content-Type": "application/json", Origin: ctx.base })).status,
+    403,
+    "no cookie",
+  );
+  assert.equal(
+    (await postSkill(ctx, "/skills/remove", { key: "x", revision: "r" }, pageHeaders(ctx, { Origin: "http://evil.example" }))).status,
+    403,
+  );
+  assert.equal((await fetch(`${ctx.base}/skills/remove`, { method: "GET", headers: pageHeaders(ctx) })).status, 403);
+  assert.equal((await postSkill(ctx, "/skills/remove", { key: "x" })).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/remove", "[]")).status, 400);
+  assert.equal((await postSkill(ctx, "/skills/remove", { key: "my/missing/SKILL.md", revision: "r" })).status, 400);
+});
+
+test("/skills/save fits a full text with JSON escapes and refuses a body over its own limit", async (t) => {
+  const ctx = await withCookie(t);
+  const escaped = "\"".repeat(SKILL_TEXT_LIMIT);
+  const saved = await postSkill(ctx, "/skills/save", {
+    key: "", name: "quoted", description: "Quoted.", text: escaped, revision: "",
+  });
+  assert.equal(saved.status, 200, saved.text);
+  const read = await fetch(
+    `${ctx.base}/skills/text?key=${encodeURIComponent("my/quoted/SKILL.md")}`,
+    { headers: { Cookie: ctx.cookie } },
+  );
+  assert.equal(read.status, 200);
+  assert.equal((await read.json()).text.length, SKILL_TEXT_LIMIT);
+
+  const oversized = await postSkill(ctx, "/skills/save", {
+    key: "", name: "large", description: "Large.", text: "x".repeat(SKILLS_BODY_LIMIT), revision: "",
+  });
+  assert.equal(oversized.status, 413);
+});
+
+test("skill routes answer 410 when exiting and hide internal failures", async (t) => {
+  const exiting = await withCookie(t);
+  exiting.hubWindow.markExiting();
+  const stopped = await postSkill(exiting, "/skills/save", {
+    key: "", name: "x", description: "d", text: "x", revision: "",
+  });
+  assert.equal(stopped.status, 410);
+  assert.deepEqual(stopped.json, { exiting: true });
+
+  const broken = await withCookie(t);
+  mkdirSync(join(broken.stateDir, "local"), { recursive: true });
+  writeFileSync(join(broken.stateDir, "local", "plugins.json"), "{broken");
+  const failed = await postSkill(broken, "/skills/save", {
+    key: "", name: "x", description: "d", text: "x", revision: "",
+  });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.json, { ok: false, error: "The skill could not be saved." });
+  assert.equal(failed.text.includes("Fix or remove"), false, "inner details stay out of the answer");
+});
+
+test("two skill saves at once are queued and both land", async (t) => {
+  const ctx = await withCookie(t);
+  const create = (name) => ({
+    key: "", name, description: `${name} skill.`, text: `# ${name}\n`, revision: "",
+  });
+  const [first, second] = await Promise.all([
+    postSkill(ctx, "/skills/save", create("first")),
+    postSkill(ctx, "/skills/save", create("second")),
+  ]);
+  assert.equal(first.status, 200, first.text);
+  assert.equal(second.status, 200, second.text);
+  assert.notEqual(first.json.key, second.json.key);
+  const list = await (await fetch(`${ctx.base}/skills`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.deepEqual(list.files.map((file) => file.key).sort(), [
+    "my/first/SKILL.md", "my/second/SKILL.md",
+  ]);
+
+  assert.equal((await postSkill(ctx, "/skills/save", create("third"))).status, 200);
+  const key = "my/third/SKILL.md";
+  const file = await (await fetch(`${ctx.base}/skills/text?key=${encodeURIComponent(key)}`, {
+    headers: { Cookie: ctx.cookie },
+  })).json();
+  const [one, two] = await Promise.all([
+    postSkill(ctx, "/skills/save", {
+      key, name: "third", description: "third skill.", text: "# One\n", revision: file.revision,
+    }),
+    postSkill(ctx, "/skills/save", {
+      key, name: "third", description: "third skill.", text: "# Two\n", revision: file.revision,
+    }),
+  ]);
+  assert.deepEqual([one.status, two.status].sort((left, right) => left - right), [200, 409]);
+  const after = await (await fetch(`${ctx.base}/skills/text?key=${encodeURIComponent(key)}`, {
+    headers: { Cookie: ctx.cookie },
+  })).json();
+  assert.ok(after.text === "# One\n" || after.text === "# Two\n");
+});
+
+test("GET /tools returns cached groups and fresh use counts, and fails with 500", async (t) => {
+  let loads = 0;
+  const groups = [{
+    id: "search",
+    title: "Search and read",
+    tools: [{ name: "find_files", title: "Find files by path", description: "Find files.", params: [] }],
+  }];
+  const ctx = await withCookie(t, {
+    listTools: async () => {
+      loads += 1;
+      return { groups };
+    },
+  });
+  const day = (ms) => {
+    const date = new Date(ms);
+    return `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  };
+  const today = day(ctx.now());
+  const countsFile = join(ctx.stateDir, "local", "use-counts.json");
+  mkdirSync(join(ctx.stateDir, "local"), { recursive: true });
+  const writeCounts = (chats) => writeFileSync(countsFile, JSON.stringify({
+    version: 1,
+    since: 900_000,
+    tools: {
+      find_files: { chats, helpers: 1, last: 999_000, days: { [today]: chats + 1 } },
+    },
+    skills: {
+      testing: { chats: 2, helpers: 0, last: 999_000, days: { [today]: 2 } },
+    },
+  }));
+  writeCounts(2);
+
+  assert.equal((await fetch(`${ctx.base}/tools`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/tools`, { method: "POST", headers: { Cookie: ctx.cookie } })).status, 403);
+
+  const first = await fetch(`${ctx.base}/tools`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.deepEqual(firstBody.groups, groups);
+  assert.equal(firstBody.readAt, ctx.now());
+  assert.deepEqual(firstBody.uses, {
+    since: 900_000,
+    tools: {
+      find_files: { total: 3, chats: 2, helpers: 1, week: 3, month: 3, last: 999_000 },
+    },
+    skills: {
+      testing: { total: 2, chats: 2, helpers: 0, week: 2, month: 2, last: 999_000 },
+    },
+  });
+  assert.equal(loads, 1);
+
+  // The list stays cached, but the numbers are read fresh every time.
+  writeCounts(4);
+  const second = await fetch(`${ctx.base}/tools`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(second.status, 200);
+  const secondBody = await second.json();
+  assert.deepEqual(secondBody.groups, groups);
+  assert.equal(secondBody.uses.tools.find_files.total, 5);
+  assert.equal(secondBody.uses.tools.find_files.chats, 4);
+  assert.equal(loads, 1);
+
+  // After five minutes the list is asked for again.
+  ctx.advance(5 * 60 * 1000 + 1);
+  const third = await fetch(`${ctx.base}/tools`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(third.status, 200);
+  assert.equal(loads, 2);
+
+  const failing = await withCookie(t, {
+    listTools: async () => { throw new Error("boom"); },
+  });
+  const failed = await fetch(`${failing.base}/tools`, { headers: { Cookie: failing.cookie } });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(await failed.json(), { error: "Could not list the tools." });
+});
+
+test("POST /skills/remove hides internal failures with 500", async (t) => {
+  const ctx = await withCookie(t);
+  const created = await postSkill(ctx, "/skills/save", {
+    key: "", name: "notes", description: "Notes.", text: "# Notes\n", revision: "",
+  });
+  assert.equal(created.status, 200, created.text);
+  writeFileSync(join(ctx.stateDir, "local", "plugins.json"), "{broken");
+  const failed = await postSkill(ctx, "/skills/remove", {
+    key: "my/notes/SKILL.md", revision: "0".repeat(32),
+  });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(failed.json, { ok: false, error: "The skill could not be removed." });
+  assert.equal(failed.text.includes("Fix or remove"), false, "inner details stay out of the answer");
 });

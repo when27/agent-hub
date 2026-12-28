@@ -53,6 +53,7 @@ Some risk remains even with these rules in place.
 - A model can still be talked into something by text it reads. The rules make that harder, not impossible. For code you
   do not trust, use `read_only: true`, and see [approval gates](configuration.md#approval-gates) for editing calls.
 - With `includeSharedSkills: false` helpers no longer get the core rules, so they also miss the first rule above.
-- A plugin that you enable speaks with your voice. Read its skills and roles first.
+- A plugin that you enable speaks with your voice. Read its skills and roles first. The same goes for a file that you drop on
+  the Skills page of Harness Hub: it opens for you to read, and agents only get it after you save it.
 - An answer is passed on as the agent wrote it. It can claim anything, also that it comes from someone else.
 - MCP servers and instructions that you set up in an agent yourself are outside the hub's control.

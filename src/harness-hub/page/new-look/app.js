@@ -22,15 +22,21 @@ import { FilterBar, StatusBar, TopBar } from "./bars.js";
 import { ChangelogPage } from "./changelog.js";
 import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
 import { DetailsPanel } from "./panel.js";
+import { PluginsPage } from "./plugins.js";
 import { PresetsPage } from "./presets.js";
 import { SettingsPage } from "./settings.js";
 import { byId, ChatList } from "./sidebar.js";
+import { SkillsPage } from "./skills.js";
 import { TeamCanvas } from "./team-canvas.js";
 import { TeamMenu } from "./team-menu.js";
+import { ToolsPage } from "./tools.js";
 
 const PAGE_TITLES = {
   canvas: "Canvas",
   presets: "Presets & Pipeline",
+  plugins: "Plugins",
+  skills: "Skills",
+  tools: "Tools",
   changelog: "Changelog",
   settings: "Settings",
 };
@@ -55,6 +61,7 @@ const state = createState();
 let templates = [];
 let isLoadingPipeline = false;
 const changelog = { version: "", markdown: "", isLoading: false, error: "" };
+const plugins = { data: null, isLoading: false, error: "" };
 const collapsedIds = new Set();
 const marks = createCardMarks();
 const contextMenu = new TeamMenu();
@@ -120,6 +127,21 @@ const presetsPage = new PresetsPage({
   onRefreshModels: () => void loadModels(true),
   onRefreshRuns: () => void loadPipeline(),
 });
+const pluginsPage = new PluginsPage({ onRefresh: () => void loadPlugins(true) });
+// As in the native window, see shell/app.rs.
+const UNSAVED_QUESTION = "A skill has changes that aren't saved. They're lost when Harness Hub restarts.";
+let isLeavingAgreed = false;
+const skillsPage = new SkillsPage({
+  api: {
+    list: () => getJson("/skills"),
+    read: (key) => getJson(`/skills/text?key=${encodeURIComponent(key)}`),
+    save: (body) => postJson("/skills/save", body),
+    remove: (body) => postJson("/skills/remove", body),
+  },
+  onChange: scheduleRender,
+  onNote: showNote,
+});
+const toolsPage = new ToolsPage({ load: () => getJson("/tools"), onChange: scheduleRender });
 const changelogPage = new ChangelogPage({ onRetry: () => void loadChangelog() });
 const settingsPage = new SettingsPage({
   onSave: (values) => void saveSettings(values),
@@ -307,11 +329,18 @@ function chooseForCanvas({ id: action, value }) {
 
 // Notes and requests
 
-async function getJson(path) {
-  const response = await fetch(path, { cache: "no-store" });
+async function readAnswer(response) {
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) throw new Error(data?.error || `Harness Hub answered HTTP ${response.status}.`);
   return data;
+}
+
+async function getJson(path) {
+  return readAnswer(await fetch(path, { cache: "no-store" }));
+}
+
+async function postJson(path, body) {
+  return readAnswer(await post(path, body));
 }
 
 /** The models of all agents. The hub remembers them for a while, unless `isFresh` asks for new ones. */
@@ -356,6 +385,20 @@ async function loadChangelog() {
     changelog.error = error.message;
   }
   changelog.isLoading = false;
+  scheduleRender();
+}
+
+/** The hub's own plugins are read each time. Those of the apps are remembered for a while, unless `isFresh` asks for new ones. */
+async function loadPlugins(isFresh) {
+  if (plugins.isLoading) return;
+  Object.assign(plugins, { isLoading: true, error: "" });
+  scheduleRender();
+  try {
+    plugins.data = await getJson(isFresh ? "/plugins?refresh=1" : "/plugins");
+  } catch (error) {
+    plugins.error = error.message;
+  }
+  plugins.isLoading = false;
   scheduleRender();
 }
 
@@ -457,9 +500,14 @@ async function checkForUpdates() {
 /** Updates Harness Hub or starts it anew. Both close this window and open the next one. */
 async function replaceWindow(action) {
   if (busy) return;
+  if (skillsPage.hasUnsaved()) {
+    if (!window.confirm(UNSAVED_QUESTION)) return;
+    isLeavingAgreed = true;
+  }
   setBusy(action);
   showNote("");
   const fail = (reason) => {
+    isLeavingAgreed = false;
     setBusy("");
     showNote(`Could not ${action} Harness Hub: ${reason}`);
   };
@@ -468,7 +516,10 @@ async function replaceWindow(action) {
     const response = await post(`/${action}`);
     const answer = await response.json().catch(() => null);
     if (!response.ok || answer?.ok === false) fail(answer?.error || answer?.message || `HTTP ${response.status}`);
-    else if (answer?.restarting === false) setBusy("");
+    else if (answer?.restarting === false) {
+      isLeavingAgreed = false;
+      setBusy("");
+    }
   } catch (error) {
     if (!streamAborted && !state.closed) fail(error?.message || "no answer");
   }
@@ -532,6 +583,9 @@ function flushRender() {
     button.classList.toggle("is-plain", !isChosen);
   }
   if (activePage === "presets") presetsPage.render({ settings: state.settings, models: state.models, pipeline: state.pipeline, templates });
+  if (activePage === "plugins") pluginsPage.render({ ...plugins, openHarnesses: state.openHarnesses });
+  if (activePage === "skills") skillsPage.render();
+  if (activePage === "tools") toolsPage.render();
   if (activePage === "changelog") changelogPage.render(changelog);
   if (activePage === "settings") {
     settingsPage.render({
@@ -572,6 +626,9 @@ function setPage(page) {
   } else {
     presetsPage.leave();
   }
+  if (page === "plugins") void loadPlugins(false);
+  if (page === "skills") void skillsPage.refresh();
+  if (page === "tools") void toolsPage.refresh();
   if (page === "changelog" && !changelog.markdown) void loadChangelog();
 }
 
@@ -740,6 +797,11 @@ document.addEventListener("keydown", (event) => {
     nextSidebar();
     return;
   }
+  if ((event.ctrlKey || event.metaKey) && key === "s" && activePage === "skills") {
+    event.preventDefault();
+    void skillsPage.save();
+    return;
+  }
   if (key === "escape") {
     if (event.target === filterBar.search && filterBar.query) {
       event.preventDefault();
@@ -760,6 +822,19 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
   act();
 });
+
+window.addEventListener("beforeunload", (event) => {
+  if (skillsPage.hasUnsaved() && !isLeavingAgreed) event.preventDefault(); // the browser asks in its own words
+});
+
+/** The Skills page takes dropped files. Anywhere else, the browser would open the file in place of the window. */
+for (const type of ["dragover", "drop"]) {
+  window.addEventListener(type, (event) => {
+    if (event.defaultPrevented || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "none";
+  });
+}
 
 // Start
 

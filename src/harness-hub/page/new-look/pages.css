@@ -13,6 +13,21 @@
 :is(.section-lead, .section-note):empty { display: none; }
 .section-note.is-error { color: var(--failed); }
 
+/* The one thing to notice in a part, such as an app that isn't open. */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--warn);
+  font: var(--type-medium);
+}
+.notice > .icon { flex: none; font-size: 17px; }
+
 @container page (max-width: 619.98px) {
   .page-body { padding: 14px 12px 28px; }
 }

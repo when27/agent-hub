@@ -8,6 +8,7 @@ A skill is a short guide that an agent loads when a task calls for it. Agent Hub
 | --- | --- |
 | Useful in any project | `skills/<name>/` in the Agent Hub folder |
 | About one project, person or company | A plugin of that project: skill index name `<plugin>-<skill>` |
+| Something the user added in Harness Hub | The plugin `my`: only the Skills page writes there, so give the user the text to drop on it |
 | A rule for every session, a line or two | `skills/core`, at most 2 KiB in total. Rarely right: everyone pays for it every time |
 | True for one task only | Nowhere. Say it in the chat |
 

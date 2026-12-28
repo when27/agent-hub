@@ -8,6 +8,7 @@ import { takeEditLock, takeSlot } from "./locks.js";
 import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
 import { workerSupportsReadOnly } from "./protocols.js";
 import { createTokenCounter } from "./metrics/token-counter.js";
+import { createUseCounter } from "./metrics/use-counter.js";
 import { noteEvent, toolPhrase } from "./progress.js";
 import { openLiveCall } from "./live-feed.js";
 import { helperRole } from "./helper-role.js";
@@ -53,6 +54,7 @@ export const STATE_DIR = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
 export const LOG_DIR = join(STATE_DIR, "logs");
 const INFLIGHT_DIR = join(STATE_DIR, "run");
 export const LOCK_DIR = join(STATE_DIR, "locks");
+const helperUses = createUseCounter({ stateDir: STATE_DIR, isHelper: true });
 // cmd.exe, which runs npm's .cmd shims, refuses command lines past 8191 characters.
 const WINDOWS_CMD_LIMIT = 8191;
 // After a timeout kill, give the helper this long to close its pipes before giving up on them.
@@ -334,6 +336,7 @@ export async function askAgent(hubConfig, agentName, {
     skillsNote: helperSkillsPrompt(config, { api, readOnly: readOnlyCall, skills, findFiles: !api }),
     helperTools: api ? null : helperSettings(config),
   });
+  const skillsForHelper = !api && config.includeSharedSkills ? helperSkillNames(config, readOnlyCall, skills) : [];
   let fullPrompt = notes.length ? `${notes.join("\n\n")}\n\n${prompt}` : prompt;
   // Use the canonical workspace for permission checks and locks, including Windows 8.3 aliases.
   let folder;
@@ -544,6 +547,7 @@ export async function askAgent(hubConfig, agentName, {
       } catch { /* the live view must never break a call */ }
     };
 
+    helperUses.countSkills(skillsForHelper);
     try {
       if (api) {
         reply = await (reader ?? new GeminiReader()).run({

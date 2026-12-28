@@ -178,31 +178,40 @@ function presetRoleSettings(settings) {
   return Object.fromEntries(Object.values(PRESET_ROLE_SETTING_MAP).map((key) => [key, settings?.[key] ?? null]));
 }
 
-export function registerAgentTools(server) {
-  const config = loadConfig();
+export function registerAgentTools(server, {
+  config: providedConfig,
+  stateDir: providedStateDir,
+  listOnly = false,
+} = {}) {
+  const config = providedConfig ?? loadConfig();
   // Separate MCP clients, but preserve the parent conversation on nested calls.
   const scope = process.env.AGENT_HUB_SCOPE || randomUUID();
-  const caller = currentCaller();
-  const stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+  const caller = listOnly ? "unknown" : currentCaller();
+  const stateDir = providedStateDir || process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+  // Listing the full connection's tools should not depend on the environment of the process that asks.
+  const depth = listOnly ? 0 : currentDepth();
+  const readOnly = listOnly ? false : inheritedReadOnly();
   const roleField = roleSchema(pluginRoles(stateDir));
 
   // Opt-in persistent helper processes, owned by this server and stopped with it.
   const workers = config.workers || {};
-  const pool = workers.enabled
+  const pool = !listOnly && workers.enabled
     ? new WorkerPool({ idleMs: (workers.idleMinutes ?? 10) * 60000, maxWorkers: workers.maxWorkers ?? 4 })
     : undefined;
-  const reader = new GeminiReader();
+  const reader = listOnly ? undefined : new GeminiReader();
   // Aborted on shutdown, so panels stop starting members and running calls stop their helpers.
-  const stopping = new AbortController();
-  try { setMaxListeners(0, stopping.signal); } catch { /* older Node fallback */ }
-  const jobRegistry = createJobRegistry({ stoppingSignal: stopping.signal });
+  const stopping = listOnly ? undefined : new AbortController();
+  if (stopping) {
+    try { setMaxListeners(0, stopping.signal); } catch { /* older Node fallback */ }
+  }
+  const jobRegistry = listOnly ? undefined : createJobRegistry({ stoppingSignal: stopping.signal });
   const defaultYieldSec = defaultYieldAfterSec(caller);
   const waitSecDefault = defaultWaitSec(caller);
   const maxRpcSec = caller === "antigravity" ? MAX_ANTIGRAVITY_RPC_SEC : null;
-  const hasChain = currentDepth() === 0 && hasWorkerChain(() => config);
-  const chain = hasChain ? createPartsActions({ config, stateDir, caller, reader, jobRegistry }) : undefined;
+  const hasChain = depth === 0 && hasWorkerChain(() => config);
+  const chain = hasChain && !listOnly ? createPartsActions({ config, stateDir, caller, reader, jobRegistry }) : undefined;
   const guideOptions = { caller, hasChain };
-  const shutdown = onShutdown(() => {
+  const shutdown = listOnly ? undefined : onShutdown(() => {
     stopping.abort();
     chain?.close();
     jobRegistry.close();
@@ -324,8 +333,8 @@ export function registerAgentTools(server) {
     const canReadOnly = !api && supportsReadOnly(agent);
     const dynamic = !api && Boolean(agent.dynamicRoutes);
     // Under a read-only parent only read-only helpers are offered, and they always run read-only.
-    if (inheritedReadOnly() && !api && !canReadOnly) continue;
-    const editNote = inheritedReadOnly()
+    if (readOnly && !api && !canReadOnly) continue;
+    const editNote = readOnly
       ? "Runs read-only, because you were started read-only. "
       : canReadOnly
         ? "Can edit workspace files unless you pass read_only, which you should for questions and reviews. " +
@@ -349,7 +358,7 @@ export function registerAgentTools(server) {
             .optional()
             .describe("Absolute path of the folder the agent should work in. Defaults to the hub's working folder."),
           fresh: z.boolean().optional().describe("Start a new conversation instead of resuming the recent one."),
-          ...(canReadOnly && !inheritedReadOnly() && {
+          ...(canReadOnly && !readOnly && {
             read_only: z
               .boolean()
               .optional()
@@ -401,7 +410,7 @@ export function registerAgentTools(server) {
           }),
           role: roleField,
         },
-        annotations: { openWorldHint: true, readOnlyHint: api || inheritedReadOnly() },
+        annotations: { openWorldHint: true, readOnlyHint: api || readOnly },
       },
       async ({ prompt, skills, cwd, fresh, session_id, model, effort, alibaba, provider, profile, timeout_sec, background, yield_after_sec, read_only, role }, extra) => {
         const activity = { started: Date.now() };
@@ -461,7 +470,7 @@ export function registerAgentTools(server) {
     );
   }
 
-  if (currentDepth() === 0 && !inheritedReadOnly()) {
+  if (depth === 0 && !readOnly) {
     for (const { name, handler, ...tool } of outsideTools(config, { stateDir, by: `${caller}-${scope.slice(0, 8)}` })) {
       server.registerTool(name, tool, handler);
     }
@@ -471,7 +480,7 @@ export function registerAgentTools(server) {
   // the user runs directly: helpers the hub started cannot fan out into more panels.
   const panelNames = Object.keys(config.agents).filter((name) => name !== caller);
   const defaultPanel = panelMembers(config, caller).map((m) => m.name);
-  if (currentDepth() === 0 && panelNames.length) {
+  if (depth === 0 && panelNames.length) {
     server.registerTool(
       "ask_panel",
       {
@@ -603,7 +612,7 @@ export function registerAgentTools(server) {
   );
 
   // Operation presets and High single-branch multi-model DevOps pipeline controller (depth 0 only).
-  if (currentDepth() === 0) {
+  if (depth === 0) {
     const pipelineFinding = z.object({
       location: z.string().min(1),
       issue: z.string().min(1),
@@ -902,6 +911,6 @@ export function registerAgentTools(server) {
   const previousOnClose = server.server.onclose;
   server.server.onclose = () => {
     previousOnClose?.();
-    shutdown();
+    shutdown?.();
   };
 }

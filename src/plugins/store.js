@@ -4,17 +4,20 @@ import { randomUUID } from "node:crypto";
 import {
   lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isPlainObject, writeJsonFile } from "../harness-hub/protocol.js";
 import { withMutex } from "../locks.js";
+import { renameReplacing } from "../safe-files.js";
 import {
-  ID_PATTERN, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_FILES, MAX_PLUGIN_FOLDERS,
+  ID_PATTERN, MANIFEST_FILE, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_FILES, MAX_PLUGIN_FOLDERS,
+  PLUGIN_VERSION,
   readPlugin,
 } from "./manifest.js";
 
 export const PLUGIN_STATE_VERSION = 1;
 export const PLUGIN_STATE_FILE = "plugins.json";
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
+const OLD_FOLDER = /^\.old-([a-z0-9][a-z0-9-]{0,39})-\d+-[a-f0-9-]{36}$/; // see installPluginCopy
 const STATE_KEYS = Object.freeze(["version", "plugins"]);
 const ENTRY_KEYS = Object.freeze(["enabled", "hash"]);
 
@@ -173,6 +176,94 @@ function copyPluginFolder(source, destination) {
   copyDirectory(source, destination, 0);
 }
 
+function refusal(message) {
+  const error = new Error(message);
+  error.code = "REFUSED";
+  return error;
+}
+
+/**
+ * Why a listed plugin's files cannot be edited now, or "" when they can.
+ * Takes an entry from listPlugins (or the same fields).
+ */
+export function pluginLockReason(entry) {
+  if (!isPlainObject(entry)) return "";
+  const id = typeof entry.id === "string" ? entry.id : "";
+  const title = typeof entry.title === "string" && entry.title !== "" ? entry.title : id;
+  if (entry.state === "invalid") {
+    return typeof entry.error === "string" && entry.error !== ""
+      ? entry.error
+      : `Plugin "${title}" is invalid.`;
+  }
+  if (entry.state === "disabled") {
+    return `"${title}" is off. Turn it on first: agent-hub plugins enable ${id}`;
+  }
+  if (entry.state === "changed") {
+    return `The files of "${title}" were changed outside this window, so it is off. Read them, then run: agent-hub plugins enable ${id}`;
+  }
+  return "";
+}
+
+/**
+ * A crash between the two moves of `installPluginCopy` leaves a plugin only under its .old name. This puts such plugins
+ * back, so that the skills in them aren't lost. Only while holding the mutex: a swap may be under way.
+ */
+function takeBackPlugins(directory) {
+  let names;
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return; // nothing is installed yet
+  }
+  for (const name of names) {
+    const id = OLD_FOLDER.exec(name)?.[1];
+    if (id && !names.includes(id)) renameSync(join(directory, name), join(directory, id));
+  }
+}
+
+/** Repairs what a crash left behind, when Harness Hub starts. */
+export function repairPlugins(stateDir) {
+  return withMutex(join(stateDir, "locks"), () => takeBackPlugins(pluginsFolder(stateDir)));
+}
+
+/**
+ * Put a prepared temp folder in place of the installed one and save the state, undoing both on failure.
+ * The caller removes `temp` when this throws.
+ */
+function installPluginCopy({ stateDir, destination, existing, temp, old, nextEntries }) {
+  // A virus scanner can hold a new file open for a moment.
+  const move = (from, to) => renameReplacing({ renameSync }, from, to);
+  let movedOld = false;
+  let installed = false;
+  try {
+    if (existing !== undefined) {
+      move(destination, old);
+      movedOld = true;
+    }
+    move(temp, destination);
+    installed = true;
+    writeState(stateDir, nextEntries);
+  } catch (error) {
+    if (installed) {
+      try {
+        move(destination, temp);
+        installed = false;
+      } catch { /* the old folder is still beside it, so at least nothing was lost */ }
+    }
+    if (movedOld) {
+      try {
+        move(old, destination);
+      } catch { /* keep the old folder beside the destination rather than lose it */ }
+    }
+    throw error;
+  }
+  if (movedOld) {
+    try {
+      removePath(old);
+    } catch { /* an ignored .old folder is better than failing an installed replacement */ }
+  }
+}
+
 /**
  * Installed plugins sorted by id, each with state "enabled", "disabled", "changed" or "invalid".
  * A broken plugins.json counts as nothing enabled (use pluginStateError to report it).
@@ -256,6 +347,7 @@ export async function addPlugin(stateDir, sourceFolder, { replace = false } = {}
     const plugin = checked.plugin;
     const directory = pluginsFolder(stateDir);
     mkdirSync(directory, { recursive: true });
+    takeBackPlugins(directory);
     const destination = join(directory, plugin.id);
     const existing = lstatSync(destination, { throwIfNoEntry: false });
     if (existing !== undefined) {
@@ -274,30 +366,10 @@ export async function addPlugin(stateDir, sourceFolder, { replace = false } = {}
       const copy = readPlugin(temp);
       if (!copy.ok) throw new Error(`The copied plugin is invalid: ${copy.error}`);
       if (copy.plugin.id !== plugin.id) throw new Error("The plugin id changed while it was copied.");
-      let movedOld = false;
-      try {
-        if (existing !== undefined) {
-          renameSync(destination, old);
-          movedOld = true;
-        }
-        renameSync(temp, destination);
-        installed = true;
-      } catch (error) {
-        if (movedOld) {
-          try {
-            renameSync(old, destination);
-          } catch { /* keep the old folder beside the destination rather than lose it */ }
-        }
-        throw error;
-      }
-      if (movedOld) {
-        try {
-          removePath(old);
-        } catch { /* an ignored .old folder is better than failing an installed replacement */ }
-      }
       const nextEntries = new Map(state.entries);
       nextEntries.delete(plugin.id);
-      writeState(stateDir, nextEntries);
+      installPluginCopy({ stateDir, destination, existing, temp, old, nextEntries });
+      installed = true;
       const installedPlugin = readPlugin(destination);
       if (!installedPlugin.ok) throw new Error(`The installed plugin could not be read: ${installedPlugin.error}`);
       return installedPlugin.plugin;
@@ -308,6 +380,105 @@ export async function addPlugin(stateDir, sourceFolder, { replace = false } = {}
         } catch { /* keep the original error */ }
       }
       throw error;
+    }
+  });
+}
+
+/**
+ * Change an installed, enabled plugin whose files still match the pinned hash.
+ * The change runs on a checked copy beside the plugin; the copy is validated and swapped in, and its
+ * hash is pinned. With `create` ({ title, description }), a missing plugin folder starts from a new
+ * manifest with no skills. A failure at any step leaves the installed plugin and its state as before.
+ */
+export async function editPlugin(stateDir, id, change, { create } = {}) {
+  validateId(id);
+  if (!validStateDir(stateDir)) throw new Error("State folder is required.");
+  if (typeof change !== "function") throw new Error("A change function is required.");
+  return withMutex(join(stateDir, "locks"), async () => {
+    const state = requireWritableState(stateDir);
+    const directory = pluginsFolder(stateDir);
+    const localFolder = dirname(directory);
+    const directoryExisted = lstatSync(directory, { throwIfNoEntry: false }) !== undefined;
+    const localExisted = lstatSync(localFolder, { throwIfNoEntry: false }) !== undefined;
+    takeBackPlugins(directory);
+    const destination = join(directory, id);
+    const existing = lstatSync(destination, { throwIfNoEntry: false });
+    const entry = state.entries.get(id);
+    const suffix = `${process.pid}-${randomUUID()}`;
+    const temp = join(directory, `.tmp-${id}-${suffix}`);
+    const old = join(directory, `.old-${id}-${suffix}`);
+    const creating = existing === undefined && create !== undefined;
+    let installed = false;
+    try {
+      mkdirSync(directory, { recursive: true });
+      let plugin;
+      if (creating) {
+        if (!isPlainObject(create) || typeof create.title !== "string" || typeof create.description !== "string") {
+          throw refusal("A new plugin needs a title and a description.");
+        }
+        mkdirSync(temp, { recursive: true });
+        writeJsonFile(join(temp, MANIFEST_FILE), {
+          version: PLUGIN_VERSION,
+          id,
+          title: create.title,
+          description: create.description,
+          skills: [],
+        });
+        const started = readPlugin(temp);
+        if (!started.ok) throw refusal(started.error);
+        plugin = started.plugin;
+      } else {
+        if (existing === undefined) throw refusal(`Plugin "${id}" is not installed.`);
+        const checked = readPlugin(destination);
+        if (!checked.ok) throw refusal(pluginLockReason({ id, state: "invalid", error: checked.error }));
+        if (entry === undefined || entry.enabled !== true) {
+          throw refusal(pluginLockReason({ id, title: checked.plugin.title, state: "disabled" }));
+        }
+        if (entry.hash !== checked.plugin.hash) {
+          throw refusal(pluginLockReason({ id, title: checked.plugin.title, state: "changed" }));
+        }
+        copyPluginFolder(checked.plugin.folder, temp);
+        const copy = readPlugin(temp);
+        if (!copy.ok || copy.plugin.hash !== entry.hash) {
+          throw refusal(pluginLockReason({ id, title: checked.plugin.title, state: "changed" }));
+        }
+        plugin = copy.plugin;
+      }
+
+      await change(temp, plugin);
+
+      const validated = readPlugin(temp);
+      if (!validated.ok) throw refusal(validated.error);
+      if (creating) {
+        const appeared = lstatSync(destination, { throwIfNoEntry: false });
+        if (appeared !== undefined) throw refusal(`Plugin "${id}" was installed while it was being created.`);
+      } else {
+        const again = readPlugin(destination);
+        if (!again.ok || again.plugin.hash !== entry.hash) {
+          throw refusal(pluginLockReason({ id, title: plugin.title, state: "changed" }));
+        }
+      }
+      const nextEntries = new Map(state.entries);
+      nextEntries.set(id, { enabled: true, hash: validated.plugin.hash });
+      installPluginCopy({ stateDir, destination, existing, temp, old, nextEntries });
+      installed = true;
+      return { ...validated.plugin, folder: destination };
+    } finally {
+      if (!installed) {
+        try {
+          removePath(temp);
+        } catch { /* keep the original error */ }
+        if (creating && !directoryExisted) {
+          try {
+            rmdirSync(directory);
+          } catch { /* not empty or already gone */ }
+          if (!localExisted) {
+            try {
+              rmdirSync(localFolder);
+            } catch { /* not empty or already gone */ }
+          }
+        }
+      }
     }
   });
 }

@@ -15,6 +15,13 @@ const UPDATE_TIMEOUT_MS = 15 * 60 * 1000;
 const NOT_STARTED_MESSAGE = "The update could not be started.";
 const NO_MESSAGE = "The update finished without a message.";
 
+/** Whether an agent app is connected to the hub: not disabled, and selected when a selection exists. */
+export function isClientConnected(id, previous) {
+  const selected = previous?.selected;
+  const disabled = Array.isArray(previous?.disabled) ? previous.disabled : [];
+  return !disabled.includes(id) && (!Array.isArray(selected) || selected.includes(id));
+}
+
 /** Whether the agent apps are updated by themselves: yes, until the user turns it off. `dir` is the manager's state folder. */
 export function autoUpdateOn(dir) {
   try {
@@ -110,8 +117,7 @@ export async function runDueClientUpdates(ctx, clientIds) {
     ctx.report(id, message, status);
     finish(id, [{ id, updated: false, message }]);
   };
-  const { selected, disabled = [] } = ctx.previous ?? {};
-  const isConnected = (id) => !disabled.includes(id) && (!selected || selected.includes(id));
+  const isConnected = (id) => isClientConnected(id, ctx.previous);
   const wanted = isFull ? null : new Set(left.map(({ id }) => id));
   const isWanted = ({ id, installed, canInstall }) => (isExplicit
     ? requested.includes(id)

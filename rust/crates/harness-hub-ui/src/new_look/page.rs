@@ -2,11 +2,13 @@
 //! `page/new-look/pages.css`.
 
 use super::paint_text;
-use super::theme::{LEAD_TITLE, Look, TEXT, TextKind, layout};
+use super::theme::{Icon, LEAD_TITLE, Look, MEDIUM, TEXT, TextKind, layout};
 use eframe::egui::{
-    Align, Color32, CornerRadius, Frame, Id, Layout, Margin, Painter, Rect, Role, ScrollArea,
-    Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Painter, Rect, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
+use std::fmt::Debug;
+use std::hash::Hash;
 
 /// In less room, a page has smaller margins, as in the browser.
 pub const NARROW_BELOW: f32 = 620.0;
@@ -27,6 +29,11 @@ const LEAST_WIDTH: f32 = 200.0;
 const SECTION_GAP: f32 = 26.0;
 const HEAD_HEIGHT: f32 = 30.0;
 pub const HEAD_GAP: f32 = 8.0;
+const NOTICE_GAP: f32 = 8.0;
+const NOTICE_SIDE: f32 = 13.0;
+const NOTICE_PAD: f32 = 9.0;
+const NOTICE_ICON: f32 = 17.0;
+const NOTICE_ICON_GAP: f32 = 9.0;
 
 /// A page that scrolls and keeps the control that the keyboard is on in view.
 #[derive(Default, Clone, Copy)]
@@ -44,14 +51,26 @@ impl Scroll {
         most_width: f32,
         content: impl FnOnce(&mut Ui, f32) -> R,
     ) -> R {
+        let margin = if ui.available_width() < NARROW_BELOW {
+            NARROW_MARGIN
+        } else {
+            MARGIN
+        };
+        self.show_within(ui, salt, margin, most_width, content)
+    }
+
+    /// The same with margins of its own.
+    pub fn show_within<R>(
+        &mut self,
+        ui: &mut Ui,
+        salt: impl Hash + Debug,
+        margin: Margin,
+        most_width: f32,
+        content: impl FnOnce(&mut Ui, f32) -> R,
+    ) -> R {
         let area = ScrollArea::vertical().auto_shrink(false).id_salt(salt);
         area.show(ui, |ui| {
             let room = ui.available_width();
-            let margin = if room < NARROW_BELOW {
-                NARROW_MARGIN
-            } else {
-                MARGIN
-            };
             let width = room.min(most_width) - margin.sum().x;
             let framed = Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.set_width(width.max(LEAST_WIDTH));
@@ -74,8 +93,9 @@ impl Scroll {
         let Some(control) = focused.and_then(|id| ui.ctx().read_response(id)) else {
             return;
         };
-        // One that is cut off lies on this page, and not in a bar.
-        if control.interact_rect != control.rect {
+        // One that is cut off lies on this page, and not in a bar. A long text scrolls in a box of its own.
+        let is_long = control.rect.height() > ui.clip_rect().height();
+        if control.interact_rect != control.rect && !is_long {
             ui.scroll_to_rect(control.rect.expand(12.0), None);
         }
     }
@@ -92,6 +112,17 @@ pub fn show_text_as(ui: &mut Ui, text: &str, kind: TextKind, color: Color32, rol
     let (place, response) = ui.allocate_exact_size(words.size(), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(role, true, text));
     paint_text(ui.painter(), place.min.round(), words);
+}
+
+/// A line below a section, grey or in the colour of a failure.
+pub fn show_note(ui: &mut Ui, look: &Look, text: &str, is_error: bool) {
+    ui.add_space(6.0);
+    show_text(
+        ui,
+        text,
+        TEXT,
+        if is_error { look.failed } else { look.fg2 },
+    );
 }
 
 /// Says `spoken` to screen readers for what is painted in `place`.
@@ -163,6 +194,24 @@ pub fn child(ui: &mut Ui, salt: &str, place: Rect) -> Ui {
     let mut child = ui.new_child(builder);
     child.spacing_mut().item_spacing = Vec2::ZERO;
     child
+}
+
+/// The one thing to notice in a part of the page.
+pub fn show_notice(ui: &mut Ui, look: &Look, icon: Icon, text: &str) {
+    ui.add_space(NOTICE_GAP);
+    let width = ui.available_width();
+    let left = NOTICE_SIDE + NOTICE_ICON + NOTICE_ICON_GAP;
+    let room = width - left - NOTICE_SIDE;
+    let words = layout(ui.painter(), text, MEDIUM, look.warn, room, usize::MAX);
+    let (_, place) = ui.allocate_space(vec2(width, words.size().y + 2.0 * NOTICE_PAD));
+    speak(ui, place, text);
+    let edge = Stroke::new(1.0, look.warn);
+    let painter = ui.painter();
+    painter.rect(place, 6, look.card, edge, StrokeKind::Inside);
+    let mark = place.left_center() + vec2(NOTICE_SIDE + NOTICE_ICON / 2.0, 0.0);
+    icon.paint(painter, mark.round(), NOTICE_ICON, look.warn);
+    let at = Align2::LEFT_CENTER.align_size_within_rect(words.size(), place);
+    paint_text(painter, pos2(place.left() + left, at.top()).round(), words);
 }
 
 /// A grey line below a title.

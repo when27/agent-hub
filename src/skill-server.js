@@ -3,7 +3,7 @@ import { z } from "zod";
 
 export const skillNames = z.array(z.string().regex(SKILL_NAME)).optional();
 
-export function registerSkills(server) {
+export function registerSkills(server, uses) {
   server.registerTool(
     "get_skills",
     {
@@ -18,7 +18,9 @@ export function registerSkills(server) {
     },
     async ({ names }) => {
       try {
-        return { content: [{ type: "text", text: getSkills(names) }] };
+        const text = getSkills(names);
+        uses?.countSkills(names ?? []); // it threw when one of them is wrong
+        return { content: [{ type: "text", text }] };
       } catch (err) {
         return { isError: true, content: [{ type: "text", text: err.message }] };
       }

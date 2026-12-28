@@ -14,6 +14,7 @@ enum Kind {
     Main,
     Plain,
     Quiet,
+    Warning,
 }
 
 struct Measures {
@@ -43,6 +44,8 @@ pub struct Button<'a> {
     text: &'a str,
     name: &'a str,
     icon: Option<Icon>,
+    /// Behind the text, in a quieter colour.
+    note: &'a str,
     measures: Measures,
     is_on_raised: bool,
     opens_list: bool,
@@ -58,6 +61,7 @@ impl<'a> Button<'a> {
             text,
             name: text,
             icon: None,
+            note: "",
             measures: NORMAL,
             is_on_raised: false,
             opens_list: false,
@@ -79,6 +83,11 @@ impl<'a> Button<'a> {
         Self::new(Kind::Quiet, text)
     }
 
+    /// For the second click of something that can't be undone.
+    pub fn warning(text: &'a str) -> Self {
+        Self::new(Kind::Warning, text)
+    }
+
     /// Quiet, and only an icon. The name is its tooltip.
     pub fn icon(icon: Icon, name: &'a str) -> Self {
         Self::quiet("").with_icon(icon).named(name)
@@ -89,6 +98,11 @@ impl<'a> Button<'a> {
             icon: Some(icon),
             ..self
         }
+    }
+
+    /// A second word behind the text, such as how many it has.
+    pub fn with_note(self, note: &'a str) -> Self {
+        Self { note, ..self }
     }
 
     /// What screen readers say when the text alone is not enough, such as "Copy prompt".
@@ -128,6 +142,12 @@ impl<'a> Button<'a> {
         }
     }
 
+    /// The same with a width that follows its text.
+    pub fn staying(self, id: &'a str) -> Self {
+        let text = self.text;
+        self.changing(id, text)
+    }
+
     /// As wide as the controls above and below it.
     pub fn wide(self, width: f32) -> Self {
         Self {
@@ -139,7 +159,7 @@ impl<'a> Button<'a> {
     fn word(&self, ui: &Ui, text: &str) -> Arc<Galley> {
         let kind = match self.kind {
             Kind::Main => STRONG,
-            Kind::Plain | Kind::Quiet => MEDIUM,
+            Kind::Plain | Kind::Quiet | Kind::Warning => MEDIUM,
         };
         let color = Color32::PLACEHOLDER;
         layout(ui.painter(), text, kind, color, f32::INFINITY, 1)
@@ -157,6 +177,7 @@ impl<'a> Button<'a> {
         let width = 2.0 * measures.side
             + self.icon_room()
             + self.word(ui, longest).size().x
+            + self.note_room(ui)
             + self.arrow_room();
         vec2(width, measures.height)
     }
@@ -164,6 +185,14 @@ impl<'a> Button<'a> {
     fn icon_room(&self) -> f32 {
         self.icon
             .map_or(0.0, |_| self.measures.icon + self.measures.gap)
+    }
+
+    fn note_room(&self, ui: &Ui) -> f32 {
+        if self.note.is_empty() {
+            0.0
+        } else {
+            self.measures.gap + self.word(ui, self.note).size().x
+        }
     }
 
     fn arrow_room(&self) -> f32 {
@@ -205,9 +234,11 @@ impl<'a> Button<'a> {
             Kind::Main => look.on_accent,
             Kind::Quiet if !is_pressed => motion::hover(&response, look.fg2, look.fg),
             Kind::Plain | Kind::Quiet => look.fg,
+            Kind::Warning => look.failed,
         };
         let border = match self.kind {
             Kind::Plain => Stroke::new(1.0, look.strong),
+            Kind::Warning => Stroke::new(1.0, look.failed),
             Kind::Main | Kind::Quiet => Stroke::NONE,
         };
         ui.painter()
@@ -216,7 +247,7 @@ impl<'a> Button<'a> {
 
         let middle = rect.center().round();
         let word = self.word(ui, self.text);
-        let content = self.icon_room() + word.size().x + self.arrow_room();
+        let content = self.icon_room() + word.size().x + self.note_room(ui) + self.arrow_room();
         let left = rect.center().x - content / 2.0;
         if self.opens_list {
             let center = pos2(left + content - ARROW_SIZE / 2.0, middle.y);
@@ -230,6 +261,11 @@ impl<'a> Button<'a> {
             icon.paint(ui.painter(), center, self.measures.icon, color);
         }
         let at = pos2(left + self.icon_room(), middle.y - word.size().y / 2.0);
+        if !self.note.is_empty() {
+            let note = self.word(ui, self.note);
+            let at = at + vec2(word.size().x + self.measures.gap, 0.0);
+            ui.painter().galley(at.round(), note, look.fg3);
+        }
         ui.painter().galley(at.round(), word, color);
         response
     }

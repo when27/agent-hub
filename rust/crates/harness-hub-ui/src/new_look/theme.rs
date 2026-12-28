@@ -159,7 +159,6 @@ impl Look {
         }
     }
 
-    /// The fill of a role's badge and the colour of its symbol.
     /// The colour of a highlight that the user gave a card.
     pub fn mark(&self, color: CardColor) -> Color32 {
         match color {
@@ -197,6 +196,7 @@ impl Look {
         }
     }
 
+    /// The fill of a role's badge and the colour of its symbol.
     pub fn badge(&self, role: NodeRole) -> (Color32, Color32) {
         let fill = match role {
             NodeRole::Architect => return (self.architect, self.architect_symbol),
@@ -347,9 +347,11 @@ pub const TEXT: TextKind = kind(Face::Text, 13.5, 18.0);
 pub const READING: TextKind = kind(Face::Text, 14.5, 22.0);
 pub const SMALL: TextKind = kind(Face::Text, 12.0, 16.0);
 pub const MONO: TextKind = kind(Face::Mono, 12.0, 16.0);
+/// For text that is edited.
+pub const CODE: TextKind = kind(Face::Mono, 13.0, 20.0);
 
 /// Every text size with the name it has in the page.
-pub const TYPE: [(&str, TextKind); 14] = [
+pub const TYPE: [(&str, TextKind); 15] = [
     ("preset-name", PRESET_NAME),
     ("panel-title", PANEL_TITLE),
     ("page-title", PAGE_TITLE),
@@ -364,6 +366,7 @@ pub const TYPE: [(&str, TextKind); 14] = [
     ("reading", READING),
     ("small", SMALL),
     ("mono", MONO),
+    ("code", CODE),
 ];
 
 /// Lays out plain text in at most `rows` rows, cut with an ellipsis. Line breaks and tabs become spaces.

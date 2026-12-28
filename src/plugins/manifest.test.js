@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readPlugin } from "./manifest.js";
+import { MAX_LIST_ITEMS, MAX_SKILLS, readPlugin } from "./manifest.js";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "hub-plugins-manifest-"));
@@ -136,7 +136,9 @@ test("refuses missing folders, bad manifests and every manifest rule", (t) => {
     [validManifest({ description: "a\nb" }), /control/],
     [validManifest({ description: "x".repeat(301) }), /at most 300/],
     [validManifest({ skills: "shader-notes" }), /skills/],
-    [validManifest({ skills: Array.from({ length: 21 }, (_, i) => `s${i}`) }), /at most 20/],
+    [validManifest({ skills: Array.from({ length: 51 }, (_, i) => `s${i}`) }), /at most 50/],
+    [validManifest({ parsers: Array.from({ length: 21 }, (_, i) => `p${i}`) }), /at most 20/],
+    [validManifest({ presets: Array.from({ length: 21 }, (_, i) => `p${i}`) }), /at most 20/],
     [validManifest({ skills: ["shader-notes", "shader-notes"] }), /repeats/],
     [validManifest({ skills: ["../evil"] }), /skills entry/],
     [validManifest({ parsers: ["save-game", "save-game"] }), /repeats/],
@@ -165,6 +167,14 @@ test("refuses missing folders, bad manifests and every manifest rule", (t) => {
     roles: [{ id: "r", title: "R", base: "reader", instructions: "x".repeat(2000) }],
   }) }));
   assert.equal(limits.ok, true, limits.error);
+
+  assert.equal(MAX_SKILLS, 50);
+  assert.equal(MAX_LIST_ITEMS, 20);
+  const fiftySkills = readPlugin(pluginIn(t, { manifest: validManifest({
+    skills: Array.from({ length: 50 }, (_, i) => `s${i}`),
+  }) }));
+  assert.equal(fiftySkills.ok, false);
+  assert.match(fiftySkills.error, /missing/, "50 skills pass the list limit and reach the folder check");
 });
 
 test("checks every listed skill, parser and preset, and validates text files", (t) => {

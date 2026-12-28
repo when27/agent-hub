@@ -15,6 +15,7 @@ export const MAX_PLUGIN_BYTES = 2 * 1024 * 1024;
 export const MAX_PLUGIN_DEPTH = 4;
 export const MAX_PLUGIN_FOLDERS = 200;
 export const MAX_LIST_ITEMS = 20;
+export const MAX_SKILLS = 50;
 export const MAX_DESCRIPTION_CHARS = 300;
 export const MAX_SKILL_DESCRIPTION_CHARS = 180;
 export const MAX_ROLE_INSTRUCTIONS_CHARS = 2000;
@@ -53,14 +54,14 @@ function idProblem(value, label) {
   return undefined;
 }
 
-function nameList(raw, label, problems) {
+function nameList(raw, label, problems, max = MAX_LIST_ITEMS) {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
     problems.push(`plugin.json ${label} must be a list of names.`);
     return [];
   }
-  if (raw.length > MAX_LIST_ITEMS) {
-    problems.push(`plugin.json ${label} can have at most ${MAX_LIST_ITEMS} entries.`);
+  if (raw.length > max) {
+    problems.push(`plugin.json ${label} can have at most ${max} entries.`);
     return [];
   }
   const seen = new Set();
@@ -334,7 +335,7 @@ export function readPlugin(folder) {
     if (descriptionError) return { ok: false, error: descriptionError };
 
     const problems = [];
-    const skillNames = nameList(manifest.skills, "skills", problems);
+    const skillNames = nameList(manifest.skills, "skills", problems, MAX_SKILLS);
     const parserNames = nameList(manifest.parsers, "parsers", problems);
     const presetNames = nameList(manifest.presets, "presets", problems);
     const roles = roleList(manifest.roles, problems);

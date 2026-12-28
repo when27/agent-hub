@@ -668,6 +668,39 @@ fn synced_preloads_models_and_keeps_failure_in_the_card_error() {
 }
 
 #[test]
+fn the_plugins_stay_when_asking_for_them_again_fails() {
+    let mut app = test_app();
+    let answer = |app: &mut app::ShellApp, result| {
+        let request = Request::Plugins(true);
+        app.handle_event(ClientEvent::Response { request, result }, 0.0);
+    };
+    app.test_navigate(sidebar::View::Plugins);
+    assert!(app.plugins_facts().is_loading, "opening the page asks");
+    assert!(
+        app.plugins_facts().open.is_none(),
+        "nobody said what is open"
+    );
+
+    answer(&mut app, Ok(serde_json::json!({ "hub": [], "apps": [] })));
+    assert!(!app.plugins_facts().is_loading);
+    assert!(app.plugins_facts().data.is_some());
+
+    app.request(Request::Plugins(true));
+    answer(&mut app, Err("Could not reach Harness Hub.".to_owned()));
+    let facts = app.plugins_facts();
+    assert_eq!(facts.error, Some("Could not reach Harness Hub."));
+    assert!(facts.data.is_some(), "the last list is better than none");
+
+    app.request(Request::Plugins(true));
+    assert_eq!(app.plugins_facts().error, None);
+    answer(&mut app, Ok(serde_json::json!({ "hub": "none" })));
+    assert!(
+        app.plugins_facts().error.is_some(),
+        "the answer makes no sense"
+    );
+}
+
+#[test]
 fn window_title_follows_the_running_helper_count() {
     let mut app = test_app();
     let ctx = egui::Context::default();
@@ -919,10 +952,6 @@ fn unusable_bounds_are_ignored() {
 
 #[test]
 fn rounded_bounds_match_javascript_rounding() {
-    assert_eq!(logic::js_round(2.5), 3.0);
-    assert_eq!(logic::js_round(-2.5), -2.0);
-    assert_eq!(logic::js_round(-0.5), 0.0);
-    assert_eq!(logic::js_round(-0.6), -1.0);
     let rounded = logic::rounded_bounds(10.5, -2.5, 800.4, 600.6).expect("valid bounds");
     assert_eq!(rounded, bounds(11.0, -2.0, 800.0, 601.0));
     assert_eq!(logic::rounded_bounds(0.0, 0.0, 0.4, 600.0), None);
@@ -1610,7 +1639,7 @@ fn native_focus_shortcuts_and_icon() {
 }
 
 #[test]
-fn first_window_keeps_the_hud_on_a_short_monitor() {
+fn first_window_fits_a_short_monitor() {
     let screen = logic::MonitorRect {
         x: 0.,
         y: 0.,

@@ -422,6 +422,85 @@ test("helper skills note mentions path lookup only when find_files is available"
   assert.doesNotMatch(api, /find_files|Skill index/);
 });
 
+test("skills handed to helpers count once per helper as helpers, not for dry runs, Gemini or unstarted fallbacks", async () => {
+  const { readUses } = await import("./metrics/use-counter.js");
+  const { askWithFallback } = await import("./fallback.js");
+  const { helperSkillsPrompt } = await import("./runner.js");
+  const state = process.env.AGENT_HUB_STATE_DIR;
+  const counts = () => readUses(state, { now: Date.now });
+  const waitForCounts = async (check) => {
+    const deadline = Date.now() + 4000;
+    let current = counts();
+    while (Date.now() < deadline && !check(current)) {
+      await delay(50);
+      current = counts();
+    }
+    return current;
+  };
+  const helperOf = (uses, name) => uses.skills[name]?.helpers ?? 0;
+
+  const cfg = { ...config(), includeSharedSkills: true, helperSkills: { edit: ["programming-principles"], read: [] } };
+  // Let counts from earlier tests in this file flush before taking a baseline.
+  let stable = counts();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const previous = stable;
+    await delay(1100);
+    stable = counts();
+    if (JSON.stringify(stable) === JSON.stringify(previous)) break;
+  }
+  const before = stable;
+  // Building the note for a preview or a dry run does not count.
+  helperSkillsPrompt(cfg, { api: false, readOnly: false, skills: ["testing"], findFiles: false });
+  await delay(1100);
+  assert.deepEqual(counts(), before, "a preview note counts nothing");
+
+  await askAgent(cfg, "fake", { prompt: "q", cwd: work, skills: ["testing", "testing"] });
+  const expectedEdit = {
+    programming: helperOf(before, "programming-principles") + 1,
+    testing: helperOf(before, "testing") + 1,
+  };
+  let after = await waitForCounts((uses) => (
+    helperOf(uses, "programming-principles") >= expectedEdit.programming
+    && helperOf(uses, "testing") >= expectedEdit.testing
+  ));
+  assert.equal(helperOf(after, "programming-principles"), expectedEdit.programming);
+  assert.equal(helperOf(after, "testing"), expectedEdit.testing);
+  assert.equal(after.skills.testing.chats ?? 0, before.skills.testing?.chats ?? 0);
+
+  // The Gemini API reader gets no skill text, so it counts no skills.
+  const geminiConfig = {
+    ...cfg,
+    agents: { gemini: { enabled: true, provider: "gemini", model: "gemini-3.5-flash-lite" } },
+  };
+  const reader = { run: async () => ({ id: "gemini-1", text: "ok" }) };
+  assert.equal(await askAgent(geminiConfig, "gemini", {
+    prompt: "q", cwd: work, reader, fresh: true,
+  }), "ok");
+  await delay(1100);
+  const afterGemini = counts();
+  assert.equal(helperOf(afterGemini, "programming-principles"), expectedEdit.programming);
+  assert.equal(helperOf(afterGemini, "testing"), expectedEdit.testing);
+
+  // The first fallback agent cannot start, so only the second helper that really got the prompt counts.
+  const fallbackConfig = {
+    ...cfg,
+    agents: {
+      missing: fake({ command: "definitely-missing-agent-xyz" }),
+      fake: fake(),
+    },
+    editFallback: { missing: [{ agent: "fake" }] },
+  };
+  const answer = await askWithFallback(fallbackConfig, "missing", {
+    prompt: "q", cwd: work, skills: ["testing"],
+  });
+  assert.match(answer, /agent-hub fallback/);
+  after = await waitForCounts((uses) => (
+    helperOf(uses, "testing") >= expectedEdit.testing + 1
+  ));
+  assert.equal(helperOf(after, "testing"), expectedEdit.testing + 1, "counted once for the helper that started");
+  assert.equal(helperOf(after, "programming-principles"), expectedEdit.programming + 1);
+});
+
 test("with shared skills off, helpers get no index or skill text and their hooks are told so", async () => {
   const result = JSON.parse(await askAgent({ ...config(), includeSharedSkills: false, helperSkills: { edit: ["no-such-skill"] } },
     "fake", { prompt: "q", cwd: work }));

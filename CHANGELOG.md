@@ -6,7 +6,8 @@ What's new in each version of Agent Hub, newest first.
 
 Harness Hub has a new look. It shows your agents as a team: every helper has a badge with its own colour and picture, so you see
 who is working on what without reading. The window opens this way by itself, on your computer and in the browser, and the
-manager matches it.
+manager matches it. It also has pages for your plugins, skills and tools now, and shows which skills and tools your agents
+really use.
 
 ### New
 
@@ -15,8 +16,19 @@ manager matches it.
 - When you zoom out, cards show less but stay readable: first badge, status and title, then only the badge. Point at one to
   see its name.
 - A helper's card has a short bar for each step, and the blue one is the step it's on.
-- **Presets & Pipeline** shows None, Low, Medium and High as teams, and one list of who does what with which model. See
+- **Presets & Pipeline** shows None, Low, Medium and High as teams, and one list of who does what with which model. A badge that
+  stands for several helpers has their number in the same frame, such as ×6. See
   [the guide](docs/pipeline.md#presets-and-runs-in-harness-hub).
+- **Plugins** lists the plugins of Agent Hub and of your agent apps in one place, says what each one adds, and marks the apps
+  that aren't open.
+- **Skills** shows every skill as a file you can read and change. Drop Markdown files on the page to add skills of your own.
+  They stay on this computer, and your agents know them as `my-` and their name. The window asks before it closes with text
+  you haven't saved.
+- **Tools** explains every tool that the hub gives to your agents.
+- Skills and Tools each have a leader board that shows how often your chats and helpers used every one, and which ones nobody
+  used. It counts from the day you update, and keeps names and numbers only. See
+  [Plugins, skills and tools](docs/agents.md#plugins-skills-and-tools).
+- A plugin can have 50 skills instead of 20.
 
 ### Changed
 
@@ -38,6 +50,7 @@ manager matches it.
 ### Upgrading
 
 - Close Harness Hub once and open it again to see the new look.
+- Restart your agent apps too. Only then do they start to count skills and tools.
 
 ## 0.11.0 (2026-12-25)
 

@@ -1,0 +1,174 @@
+{
+  "hub": [
+    {
+      "id": "code-review-rules",
+      "title": "Code review rules",
+      "description": "What a reviewer looks at first in our projects.",
+      "version": "",
+      "state": "on",
+      "parts": [
+        "1 skill",
+        "1 role"
+      ],
+      "source": "",
+      "problem": ""
+    },
+    {
+      "id": "shop-formats",
+      "title": "Shop formats",
+      "description": "",
+      "version": "",
+      "state": "broken",
+      "parts": [],
+      "source": "",
+      "problem": "plugin.json has an unknown key \"scripts\"."
+    },
+    {
+      "id": "this-computer",
+      "title": "This computer",
+      "description": "Which tools are installed on this computer, where they are and what they are for.",
+      "version": "",
+      "state": "on",
+      "parts": [
+        "1 skill"
+      ],
+      "source": "",
+      "problem": ""
+    },
+    {
+      "id": "writing-style",
+      "title": "Writing style",
+      "description": "How our texts sound, with examples for release notes, guides and error messages.",
+      "version": "",
+      "state": "changed",
+      "parts": [
+        "2 skills"
+      ],
+      "source": "",
+      "problem": ""
+    }
+  ],
+  "apps": [
+    {
+      "id": "claude",
+      "title": "Claude Code",
+      "error": "",
+      "plugins": [
+        {
+          "id": "agents.md",
+          "title": "AGENTS.md",
+          "description": "AGENTS.md as project instructions",
+          "version": "",
+          "state": "on",
+          "parts": [],
+          "source": "Built in",
+          "problem": ""
+        },
+        {
+          "id": "frontend-design",
+          "title": "Frontend design",
+          "description": "Pages that look designed instead of generated, with a plan for colours, type and layout before the first line of code.",
+          "version": "1.2.0",
+          "state": "on",
+          "parts": [
+            "1 skill"
+          ],
+          "source": "claude-plugins-official",
+          "problem": ""
+        },
+        {
+          "id": "you-should-know",
+          "title": "You should know",
+          "description": "Notes on what you might miss",
+          "version": "",
+          "state": "off",
+          "parts": [],
+          "source": "Built in",
+          "problem": ""
+        }
+      ]
+    },
+    {
+      "id": "codex",
+      "title": "OpenAI Codex",
+      "error": "",
+      "plugins": [
+        {
+          "id": "browser",
+          "title": "Browser",
+          "description": "Control the in-app browser",
+          "version": "26.1218.51550",
+          "state": "on",
+          "parts": [
+            "1 skill"
+          ],
+          "source": "openai-bundled",
+          "problem": ""
+        },
+        {
+          "id": "pages",
+          "title": "Pages",
+          "description": "Create and edit pages and spaces",
+          "version": "0.1.50",
+          "state": "installed",
+          "parts": [
+            "2 skills"
+          ],
+          "source": "openai-curated-remote",
+          "problem": ""
+        },
+        {
+          "id": "spreadsheets",
+          "title": "Spreadsheets",
+          "description": "Create and edit spreadsheets",
+          "version": "26.1123.11515",
+          "state": "on",
+          "parts": [
+            "1 skill"
+          ],
+          "source": "openai-primary-runtime",
+          "problem": ""
+        }
+      ]
+    },
+    {
+      "id": "antigravity",
+      "title": "Google Antigravity",
+      "error": "",
+      "plugins": [
+        {
+          "id": "chrome-devtools-plugin",
+          "title": "chrome-devtools-plugin",
+          "description": "Look into a running page: its speed, its memory and its errors",
+          "version": "1.14.0",
+          "state": "on",
+          "parts": [
+            "7 skills"
+          ],
+          "source": "antigravity-plugins-official",
+          "problem": ""
+        },
+        {
+          "id": "gemini-api",
+          "title": "gemini-api",
+          "description": "",
+          "version": "2.16.0",
+          "state": "on",
+          "parts": [
+            "6 skills",
+            "1 MCP server"
+          ],
+          "source": "antigravity-plugins-official",
+          "problem": ""
+        }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "title": "DeepSeek Harness",
+      "error": "",
+      "plugins": []
+    }
+  ],
+  "readAt": 1766900000000
+}

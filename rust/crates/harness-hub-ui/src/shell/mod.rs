@@ -11,6 +11,8 @@ pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub(crate) use app::Loaded;
+
 use crate::{client, new_look};
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::{egui, wgpu};
@@ -270,7 +272,7 @@ pub(crate) fn window_builder(
 }
 
 /// The three connected cards of the browser's logo.
-pub(crate) fn window_icon() -> egui::IconData {
+fn window_icon() -> egui::IconData {
     egui::IconData {
         rgba: crate::icon::rgba(64),
         width: 64,

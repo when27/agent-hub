@@ -16,6 +16,19 @@ export const DELEGATE_SEARCH_INSTRUCTION =
   "Find where the following is in the workspace. Answer with only file:line places, each with one short sentence. " +
   "Use at most 300 words. Do not write a plan and do not edit files.";
 
+/** The delegate_search definition, without starting anything; also used to list the hub's tools. */
+export function delegateSearchConfig(z) {
+  return {
+    title: "Delegate one broad search",
+    description: "Hand one broad search to a cheaper read-only helper; it answers with file:line places in at most 300 words. Do small lookups yourself.",
+    inputSchema: {
+      question: z.string().min(1).max(DELEGATE_SEARCH_MAX_QUESTION)
+        .describe("One broad search question, with all the context the helper needs."),
+    },
+    annotations: { readOnlyHint: true },
+  };
+}
+
 /** Timeout for the nested search: the config default, capped at 300 seconds; bad values use 300. */
 export function delegateTimeoutSec(defaultTimeoutSec) {
   const looksNumeric = typeof defaultTimeoutSec === "number"
@@ -182,15 +195,7 @@ export async function registerDelegateSearch(server, {
 
   server.registerTool(
     "delegate_search",
-    {
-      title: "Delegate one broad search",
-      description: "Hand one broad search to a cheaper read-only helper; it answers with file:line places in at most 300 words. Do small lookups yourself.",
-      inputSchema: {
-        question: z.string().min(1).max(DELEGATE_SEARCH_MAX_QUESTION)
-          .describe("One broad search question, with all the context the helper needs."),
-      },
-      annotations: { readOnlyHint: true },
-    },
+    delegateSearchConfig(z),
     async ({ question }, extra) => {
       if (!question.trim()) return error("The question is empty.");
       if (calls >= DELEGATE_SEARCH_LIMIT) {

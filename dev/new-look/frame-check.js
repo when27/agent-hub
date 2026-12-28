@@ -100,14 +100,30 @@ async function openPresets() {
   await Promise.allSettled(document.getElementById("presets-page").getAnimations({ subtree: true }).map((movement) => movement.finished));
 }
 
-/** Runs in the page: opens the Changelog or Settings, or the details of a helper, and waits until they are there. */
+/** Runs in the page: opens a page, the details of a helper, or a text or tool in a library, and waits until they are there. */
 async function openPart(name) {
-  const isDetails = name === "details";
-  document.querySelector(`.page-row[data-page="${isDetails ? "canvas" : name}"]`).click();
-  if (isDetails) document.querySelector(".crew-strip button").click();
-  const wanted = { changelog: ".changelog-article h2", settings: ".setting", details: ".panel-title-text" }[name];
-  for (let frame = 0; frame < 300 && !document.querySelector(wanted)?.checkVisibility(); frame += 1) await new Promise(requestAnimationFrame);
-  if (!document.querySelector(wanted)?.checkVisibility()) throw new Error(`${name} did not open`);
+  const until = async (isThere) => {
+    for (let frame = 0; frame < 300 && !isThere(); frame += 1) await new Promise(requestAnimationFrame);
+    if (!isThere()) throw new Error(`${name} did not open`);
+  };
+  const { page = name, press, wanted } = {
+    details: { page: "canvas", press: ".crew-strip button", wanted: ".panel-title-text" },
+    plugins: { wanted: ".plugin-offline" },
+    skills: { wanted: "#skills-page .board-row" },
+    "a skill": { page: "skills", press: '#skills-page [data-key="my/release-notes/SKILL.md"]', wanted: ".skill-text" },
+    "a locked skill": { page: "skills", press: '#skills-page [data-key^="plugin:writing-style/"]', wanted: ".skill-editor .notice" },
+    "a new skill": { page: "skills", press: "#skills-page .library-top button", wanted: ".skill-editor input" },
+    tools: { wanted: "#tools-page .board-row" },
+    "a tool": { page: "tools", press: '#tools-page .library-row[data-key="hybrid_search"]', wanted: ".tool-params" },
+    changelog: { wanted: ".changelog-article h2" },
+    settings: { wanted: ".setting" },
+  }[name];
+  document.querySelector(`.page-row[data-page="${page}"]`).click();
+  if (press) {
+    await until(() => document.querySelector(press)); // a hidden sidebar or list still takes the click
+    document.querySelector(press).click();
+  }
+  await until(() => document.querySelector(wanted)?.checkVisibility());
 }
 
 /** Runs in the page. Returns what lies outside of its parent, or on the next thing, in `root`, in words. */
@@ -117,8 +133,9 @@ function findOverlaps(root) {
   const isSeen = (el) => el.checkVisibility() && !el.matches(".sr-only, .sr-only *");
   const nameOf = (el) => el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.className;
   if (page.scrollWidth > page.clientWidth) problems.push(`it is too narrow by ${page.scrollWidth - page.clientWidth}`);
-  // A crew badge has its state on its corner, a step reaches into the margin, one button floats, and running text wraps.
-  const mayStickOut = "option, optgroup, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, pre *, li *, p *";
+  // A crew badge has its state on its corner, a step and the leader board reach into the margin, one button floats, a field
+  // has its icon and a switch its radio buttons inside, and running text wraps.
+  const mayStickOut = "option, optgroup, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, .field > .icon, .switch *, .board-list, pre *, li *, p *";
   const parts = [...page.querySelectorAll("*")].filter((el) => isSeen(el) && !el.matches(mayStickOut));
   for (const part of parts) {
     const a = part.getBoundingClientRect();
@@ -169,7 +186,9 @@ export async function checkFrame({ send, run }) {
       await note(`${state}, details ${isOpen ? "open" : "closed"}`, `(${findProblems})()`);
     }
   });
-  const parts = { details: "#inspector", settings: "#settings-page", changelog: "#changelog-page", presets: "#presets-page" };
+  const parts = { details: "#inspector", settings: "#settings-page", changelog: "#changelog-page", plugins: "#plugins-page", presets: "#presets-page",
+    skills: "#skills-page", "a skill": "#skills-page", "a locked skill": "#skills-page", "a new skill": "#skills-page",
+    tools: "#tools-page", "a tool": "#tools-page" };
   for (const [part, root] of Object.entries(parts)) {
     await run(part === "presets" ? `(${openPresets})()` : `(${openPart})("${part}")`);
     await atEachSize(async (sidebar, _width, state) => {

@@ -8,17 +8,21 @@ import { isAlive } from "../locks.js";
 import { LIMITS, applyItem, cut, normalizeEnd, normalizeInfo } from "../live-transcript.js";
 import { HARNESSES, WINDOW_VERSION, folderLabel, normalizeSession } from "./protocol.js";
 import { DEFAULT_SETTINGS, readSettings, settingsError, updateSettings } from "./settings.js";
+import { readUses } from "../metrics/use-counter.js";
 import { loadConfig } from "../config.js";
 import { readRequestBody } from "../limited-body.js";
 import { listRuns, readProjectRoots } from "../pipeline/run.js";
 import { listPresetTemplates } from "../pipeline/templates.js";
 import { pluginPresets } from "../plugins/extensions.js";
+import { repairPlugins } from "../plugins/store.js";
 import { PRESETS, PRESET_OVERRIDE_SETTING_KEYS, presetOverridesFromSettings, resolvePreset } from "../pipeline/presets.js";
 import { discoverSelectableModels } from "../pipeline/models-catalog.js";
 import { readModel as probeModel } from "./model-probe.js";
+import { listHubPlugins, readAppPlugins as readRealAppPlugins } from "./plugin-list.js";
 import { createSessions, rememberRecent } from "./sessions.js";
 import { INVENTORY_LIMIT, appsOfChats, buildProcessInventory, mergeProcessInventory, openApps } from "./process-inventory.js";
 import { SNAPSHOT_TTL_MS, buildSnapshot, readSnapshot, removeSnapshot, writeSnapshot } from "./snapshot.js";
+import { createSkillRoutes } from "./skill-routes.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -130,6 +134,7 @@ export function createWindowServer({
   pageDir,
   pages,
   hubRoot = HUB_ROOT,
+  skillsRoot = join(hubRoot, "skills"),
   stateDir,
   hubToken = randomBytes(32).toString("hex"),
   viewToken = randomBytes(32).toString("hex"),
@@ -161,6 +166,10 @@ export function createWindowServer({
   projectRoots,
   discoverModels,
   modelsCacheTtlMs = 5 * 60 * 1000,
+  listTools = async () => (await import("./tool-list.js")).listHubTools({ config: loadConfig(), stateDir }),
+  toolsCacheTtlMs = 5 * 60 * 1000,
+  readAppPlugins,
+  pluginsCacheTtlMs = 5 * 60 * 1000,
   checkUpdate,
   checkUpdateOnLaunch = false,
   onRestart,
@@ -229,6 +238,10 @@ export function createWindowServer({
   let modelsDiscoverySeq = 0;
   let modelsPending = null;
   let modelsPendingForced = false;
+  let toolList = null; // the last look at the tools: { at, groups }, with a promise of the groups
+  let cachedPluginApps = null;
+  let cachedPluginAppsAt = 0;
+  let pluginAppsPending = null;
   let updateStatus = null;
   let agentApps = "";
   let updateCheckPending = null;
@@ -1171,6 +1184,55 @@ export function createWindowServer({
       .catch(() => json(res, 500, { error: "Could not list models." }));
   }
 
+  function loadToolGroups() {
+    if (!toolList || now() - toolList.at >= toolsCacheTtlMs) {
+      const look = { at: now(), groups: listTools().then(({ groups }) => groups) };
+      look.groups.catch(() => {
+        if (toolList === look) toolList = null;
+      });
+      toolList = look;
+    }
+    return toolList.groups;
+  }
+
+  function toolsRoute(res, req) {
+    if (req.method !== "GET" || !cookieOk(req)) return reply(res, 403);
+    return loadToolGroups()
+      .then((groups) => json(res, 200, { groups, uses: readUses(stateDir, { now }), readAt: now() }))
+      .catch(() => json(res, 500, { error: "Could not list the tools." }));
+  }
+
+  async function loadPluginApps(force = false) {
+    const t = now();
+    if (!force && cachedPluginApps && t - cachedPluginAppsAt < pluginsCacheTtlMs) return cachedPluginApps;
+    if (pluginAppsPending) return pluginAppsPending;
+    const reader = typeof readAppPlugins === "function" ? readAppPlugins : readRealAppPlugins;
+    const pending = Promise.resolve()
+      .then(() => reader())
+      .then((apps) => {
+        const readAt = now();
+        const entry = { apps: Array.isArray(apps) ? apps : [], readAt };
+        cachedPluginApps = entry;
+        cachedPluginAppsAt = readAt;
+        return entry;
+      })
+      .finally(() => {
+        if (pluginAppsPending === pending) pluginAppsPending = null;
+      });
+    pluginAppsPending = pending;
+    return pending;
+  }
+
+  function pluginsRoute(res, req, url) {
+    if (req.method !== "GET") return reply(res, 403);
+    if (!cookieOk(req)) return reply(res, 403);
+    const force = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+    const hub = listHubPlugins(stateDir);
+    return loadPluginApps(force)
+      .then((entry) => json(res, 200, { hub, apps: entry.apps, readAt: entry.readAt }))
+      .catch(() => json(res, 500, { error: "Could not list plugins." }));
+  }
+
   function changelogRoute(res, req) {
     if (req.method !== "GET") return reply(res, 403);
     if (!cookieOk(req)) return reply(res, 403);
@@ -1434,6 +1496,16 @@ export function createWindowServer({
     return json(res, 200, { ok: true });
   }
 
+  const skillRoutes = createSkillRoutes({
+    places: { stateDir, skillsRoot },
+    json,
+    reply,
+    cookieOk,
+    origin: () => `http://127.0.0.1:${server.address()?.port}`,
+    isExiting: () => exiting,
+    now,
+  });
+
   const server = http.createServer((req, res) => {
     headers(res);
     const port = server.address()?.port;
@@ -1461,6 +1533,12 @@ export function createWindowServer({
       else if (pathname === "/changelog") pending = changelogRoute(res, req);
       else if (pathname === "/pipeline") pending = pipelineRoute(res, req);
       else if (pathname === "/models") pending = modelsRoute(res, req, url);
+      else if (pathname === "/tools") pending = toolsRoute(res, req);
+      else if (pathname === "/plugins") pending = pluginsRoute(res, req, url);
+      else if (pathname === "/skills") pending = skillRoutes.skillsRoute(res, req);
+      else if (pathname === "/skills/text") pending = skillRoutes.skillTextRoute(res, req, url);
+      else if (pathname === "/skills/save") pending = skillRoutes.skillsSaveRoute(res, req);
+      else if (pathname === "/skills/remove") pending = skillRoutes.skillsRemoveRoute(res, req);
       else if (pathname === "/update") pending = updateRoute(res, req, url);
       else if (pathname === "/restart") pending = restartRoute(res, req);
       else if (pathname === "/manager") pending = managerRoute(res, req);
@@ -1489,6 +1567,7 @@ export function createWindowServer({
         lastTickAt = now();
         lastPingAt = now();
         lastActivityAt = now();
+        repairPlugins(stateDir).catch(() => {}); // the next save tries again
         if (checkMs > 0) {
           checkTimer = setInterval(() => {
             try { check(); } catch { /* one failed check never stops the clock */ }

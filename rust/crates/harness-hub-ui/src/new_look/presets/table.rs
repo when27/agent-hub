@@ -2,14 +2,14 @@
 
 use super::super::badge::plate;
 use super::super::controls::{Button, Row, list, list_id, list_of_rows};
-use super::super::theme::{Look, MEDIUM, MONO, SMALL, STRONG, TEXT, TextKind, layout};
+use super::super::theme::{Look, MONO, SMALL, STRONG, TEXT, TextKind, layout};
 use super::super::{icon, paint_text};
 use super::cards::{BADGE, BADGE_CORNERS};
 use super::model::{
     Catalog, ModelChoice, TeamModel, TeamRow, changed_count, choose_effort, choose_model,
     model_catalog, model_choice, models_note, table_titles, team_table,
 };
-use super::page::{HEAD_GAP, child, show_head, show_lead, show_text, speak};
+use super::page::{HEAD_GAP, child, show_head, show_lead, show_note, speak};
 use super::{Facts, Room, refresh_button};
 use crate::shell::presets::Action;
 use eframe::egui::{Color32, Galley, Pos2, Rect, Ui, pos2, vec2};
@@ -52,14 +52,7 @@ pub fn show(
     );
     let note = models_note(facts.models, facts.is_loading_models, facts.models_error);
     if !note.is_empty() {
-        ui.add_space(6.0);
-        let is_error = facts.models_error.is_some();
-        show_text(
-            ui,
-            &note,
-            TEXT,
-            if is_error { look.failed } else { look.fg2 },
-        );
+        show_note(ui, look, &note, facts.models_error.is_some());
     }
 
     let team = team_table(preset);
@@ -148,25 +141,23 @@ fn show_fold(ui: &mut Ui, look: &Look, title: &str, is_open: bool, changed: usiz
     } else {
         icon::CARET_RIGHT
     };
+    let (note, name) = match changed {
+        0 => (String::new(), title.to_owned()),
+        _ => (
+            format!("{changed} changed"),
+            format!("{title}, {changed} changed"),
+        ),
+    };
     let button = Button::quiet(title)
         .with_icon(sign)
+        .with_note(&note)
+        .named(&name)
         .changing("other presets", title);
     let (_, place) = ui.allocate_space(vec2(ui.available_width(), LIST_HEIGHT));
     // The arrow stands where the badges do.
     let response = button.show_at(ui, look, place.min - vec2(8.0, 0.0));
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_expanded(is_open));
-    if changed > 0 {
-        let text = format!("{changed} changed");
-        let word = layout(ui.painter(), &text, MEDIUM, look.fg3, f32::INFINITY, 1);
-        let at = pos2(
-            response.rect.right(),
-            place.center().y - word.size().y / 2.0,
-        );
-        let place = Rect::from_min_size(at.round(), word.size());
-        speak(ui, place, &text);
-        paint_text(ui.painter(), place.min, word);
-    }
     response.clicked()
 }
 

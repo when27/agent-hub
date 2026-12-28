@@ -1,4 +1,4 @@
-//! Canvas background, dot grid, alignment guides and the empty-state line.
+//! Places on the canvas in screen coordinates, and the alignment guides.
 
 use crate::layout::{Guide, GuideKind, GuideOrientation, Transform};
 use eframe::egui::{self, Painter, Pos2, Rect, Shape, Stroke, pos2};

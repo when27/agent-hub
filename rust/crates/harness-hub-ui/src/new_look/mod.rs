@@ -11,6 +11,7 @@ pub(crate) mod changelog;
 pub(crate) mod controls;
 mod demo;
 pub(crate) mod icon;
+pub(crate) mod library;
 pub(crate) mod motion;
 #[cfg(test)]
 mod motion_tests;
@@ -18,16 +19,19 @@ pub(crate) mod page;
 pub(crate) mod panel;
 #[cfg(test)]
 mod pictures;
+pub(crate) mod plugins;
 pub(crate) mod presets;
 mod question;
 mod samples;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
 mod sidebar;
+pub(crate) mod skills;
 mod terminal;
 #[cfg(test)]
 mod tests;
 pub(crate) mod theme;
+pub(crate) mod tools;
 #[cfg(test)]
 mod window_tests;
 
@@ -126,6 +130,9 @@ pub struct Window {
     shortcuts: shortcuts::Dialog,
     details: panel::Panel,
     presets: presets::Page,
+    plugins: plugins::Page,
+    skills: skills::Page,
+    tools: tools::Page,
     settings: settings::Page,
     changelog: changelog::Page,
     /// Stands in for the hub, in the trial.
@@ -148,6 +155,9 @@ impl Window {
             shortcuts: shortcuts::Dialog::default(),
             details: panel::Panel::default(),
             presets: presets::Page::default(),
+            plugins: plugins::Page::default(),
+            skills: skills::Page::default(),
+            tools: tools::Page::default(),
             settings: settings::Page::default(),
             changelog: changelog::Page::default(),
             trial: None,
@@ -286,6 +296,31 @@ impl Window {
                     .show(ui, |ui| self.presets.show(ui, look, &facts))
                     .inner;
                 self.app.apply_presets_action(asked);
+            }
+            Page::Plugins => {
+                let facts = self.app.plugins_facts();
+                let wants_again = page
+                    .show(ui, |ui| self.plugins.show(ui, look, &facts))
+                    .inner;
+                if wants_again {
+                    self.app.request(Request::Plugins(true));
+                }
+            }
+            Page::Skills => {
+                let desk = &mut self.app.skills;
+                let asked = page
+                    .show(ui, |ui| self.skills.show(ui, look, desk, now_ms))
+                    .inner;
+                self.app.apply_skills(asked, now_ms);
+            }
+            Page::Tools => {
+                let tools = self.app.tools();
+                let wants_again = page
+                    .show(ui, |ui| self.tools.show(ui, look, tools, now_ms))
+                    .inner;
+                if wants_again {
+                    self.app.request(Request::Tools);
+                }
             }
             Page::Settings => {
                 let facts = self.app.settings_facts();

@@ -9,11 +9,13 @@ mod list;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod text_box;
 
 pub use button::Button;
 pub use field::Field;
 pub use list::{Row, list, list_id, list_of_rows, open_list};
 pub use switch::{SwitchKind, on_off, switch, switch_width};
+pub use text_box::text_box;
 
 use super::motion;
 use super::theme::Look;
@@ -31,6 +33,15 @@ pub(super) fn focus_ring(ui: &Ui, look: &Look, response: &Response) {
         let ring = response.rect.expand(2.0);
         ui.painter()
             .rect_stroke(ring, RADIUS + 2, stroke, StrokeKind::Outside);
+    }
+}
+
+/// The same for a row in a list, where a ring around it would reach into the rows beside it.
+pub(super) fn focus_ring_inside(ui: &Ui, look: &Look, response: &Response) {
+    if response.has_focus() {
+        let stroke = Stroke::new(FOCUS_WIDTH, look.accent_line);
+        ui.painter()
+            .rect_stroke(response.rect, RADIUS, stroke, StrokeKind::Inside);
     }
 }
 

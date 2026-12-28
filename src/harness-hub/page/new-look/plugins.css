@@ -1,0 +1,30 @@
+/* The Plugins page. The native window follows the same sizes in rust/crates/harness-hub-ui/src/new_look/plugins/. */
+
+.plugins-body { max-width: 1120px; }
+.plugin-section + .plugin-section { margin-top: 36px; }
+.plugin-count { color: var(--fg3); font: var(--type-text); }
+
+.plugin-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; margin: 12px 0 0; padding: 0; list-style: none; }
+.plugin {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 3px 14px;
+  padding: 11px 0 13px;
+  border-top: 1px solid var(--line);
+}
+.plugin > p { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.plugin-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.plugin-title { overflow: hidden; font: var(--type-strong); text-overflow: ellipsis; white-space: nowrap; }
+.plugin-version { flex: none; color: var(--fg3); font: var(--type-mono); line-height: 18px; }
+.plugin-text { display: -webkit-box; overflow: hidden; color: var(--fg2); font: var(--type-text); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.plugin-note { color: var(--warn); font: var(--type-text); }
+.plugin-note[data-status="failed"] { color: var(--failed); }
+.plugin-details { color: var(--fg3); font: var(--type-small); }
+/* Unknown whether it is on, or on while nobody can use it. */
+.plugin > .state:not([data-status]),
+.is-offline .plugin > .state[data-status] { color: var(--fg3); }
+
+@container page (max-width: 759.98px) {
+  .plugin-list { grid-template-columns: minmax(0, 1fr); }
+}

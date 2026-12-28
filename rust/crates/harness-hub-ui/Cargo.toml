@@ -17,7 +17,7 @@ serde_json.workspace = true
 eframe = "0.38.1"
 # Only plain HTTP to 127.0.0.1 is needed, so no TLS, compression or proxy features.
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
-tokio = { version = "1.54", features = ["rt", "macros", "sync", "time", "net"] }
+tokio = { version = "1.54", features = ["rt", "macros", "sync", "time"] }
 
 # To ask the system whether things may move, with the versions that the window brings anyway.
 [target.'cfg(windows)'.dependencies]
@@ -29,4 +29,4 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 [dev-dependencies]
 egui_system_font_provider = "0.38.1"
 egui_kittest = { version = "0.38.1", default-features = false, features = ["wgpu"] }
-tokio = { version = "1.54", features = ["io-util"] }
+tokio = { version = "1.54", features = ["io-util", "net"] }

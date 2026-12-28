@@ -22,6 +22,9 @@
 .icon-mark,
 .icon-pinned,
 .icon-users-open,
+.icon-puzzle-open,
+.icon-skills-open,
+.icon-tools-open,
 .icon-terminal-open,
 .icon-scroll-open,
 .icon-gear-open,
@@ -52,6 +55,9 @@
 .icon-mark::before { content: "\e67c"; }
 .icon-pinned::before { content: "\e3e2"; }
 .icon-users-open::before { content: "\e68e"; }
+.icon-puzzle-open::before { content: "\e596"; }
+.icon-skills-open::before { content: "\e62c"; }
+.icon-tools-open::before { content: "\eca0"; }
 .icon-terminal-open::before { content: "\eae8"; }
 .icon-scroll-open::before { content: "\eb7a"; }
 .icon-gear-open::before { content: "\e272"; }
@@ -59,6 +65,13 @@
 .icon-idle::before { content: "\e18a"; }
 .icon-tree::before { content: "\e67c"; }
 .icon-users::before { content: "\e68e"; }
+.icon-puzzle::before { content: "\e596"; }
+.icon-skills::before { content: "\e62c"; }
+.icon-tools::before { content: "\eca0"; }
+.icon-trophy::before { content: "\e67e"; }
+.icon-file::before { content: "\e23a"; }
+.icon-trash::before { content: "\e4a6"; }
+.icon-offline::before { content: "\eb56"; }
 .icon-terminal::before { content: "\eae8"; }
 .icon-scroll::before { content: "\eb7a"; }
 .icon-gear::before { content: "\e272"; }

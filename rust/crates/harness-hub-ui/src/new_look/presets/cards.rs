@@ -1,6 +1,6 @@
 //! The four teams, one card each.
 
-use super::super::badge::{Corners, plate};
+use super::super::badge::{Corners, plate, several, several_width};
 use super::super::theme::{Look, PRESET_NAME, STRONG, TEXT, layout};
 use super::super::{icon, motion, paint_text};
 use super::Room;
@@ -19,10 +19,9 @@ const TOP: f32 = 15.0;
 const TEXT_GAP: f32 = 5.0;
 const TEAM_GAP: f32 = 14.0;
 pub const BADGE: f32 = 30.0;
-pub const BADGE_CORNERS: Corners = Corners::All(5.0);
+const BADGE_RADIUS: f32 = 5.0;
+pub const BADGE_CORNERS: Corners = Corners::All(BADGE_RADIUS);
 const BADGE_GAP: f32 = 6.0;
-const COUNT_GAP: f32 = 5.0;
-const AFTER_COUNT: f32 = 3.0;
 const IN_USE_ICON: f32 = 15.0;
 /// When a preset was just chosen, its badges come one after another from a little further left.
 const LAST_BADGE_MS: f32 = motion::CHOOSE_MS - BADGE_MS;
@@ -39,7 +38,7 @@ struct Card {
     preset: PresetText,
     words: Arc<Galley>,
     team: Vec<TeamMember>,
-    /// Where each badge begins, counted from the left end of the first row, and the words beside it.
+    /// How far to the right each badge begins, in which row, and the number that it has for several of a role.
     badges: Vec<(f32, usize, Option<Arc<Galley>>)>,
     badge_rows: usize,
 }
@@ -52,17 +51,15 @@ impl Card {
         for member in &team {
             let count = (member.count > 1).then(|| {
                 let text = format!("×{}", member.count);
-                layout(ui.painter(), &text, TEXT, look.fg2, f32::INFINITY, 1)
+                layout(ui.painter(), &text, STRONG, look.fg, f32::INFINITY, 1)
             });
-            let count_width = count
-                .as_ref()
-                .map_or(0.0, |count| COUNT_GAP + count.size().x + AFTER_COUNT);
-            if left > 0.0 && left + BADGE + count_width > width {
+            let badge_width = badge_width(count.as_deref());
+            if left > 0.0 && left + badge_width > width {
                 left = 0.0;
                 row += 1;
             }
             badges.push((left, row, count));
-            left += BADGE + count_width + BADGE_GAP;
+            left += badge_width + BADGE_GAP;
         }
         Self {
             preset,
@@ -134,9 +131,13 @@ impl Card {
 
         let first = pos2(at.x, place.bottom() - SIDE - self.badges_height());
         let badges = self.badges.len();
+        let mut hovered = None;
         for (index, (member, (left, row, count))) in self.team.iter().zip(self.badges).enumerate() {
             let corner = first + vec2(left, row as f32 * (BADGE + BADGE_GAP));
-            let badge = Rect::from_min_size(corner, vec2(BADGE, BADGE));
+            let badge = Rect::from_min_size(corner, vec2(badge_width(count.as_deref()), BADGE));
+            if response.hover_pos().is_some_and(|at| badge.contains(at)) {
+                hovered = Some(team_sentence(std::slice::from_ref(member)));
+            }
             let (fill, symbol) = look.badge(member.badge.node_role());
             let sign = member.badge.icon();
             let start = motion::turn_ms(index, badges, LAST_BADGE_MS);
@@ -144,21 +145,21 @@ impl Card {
             let way = vec2((part - 1.0) * BADGE_WAY, 0.0);
             let mut badge_painter = painter.clone();
             badge_painter.multiply_opacity(part);
-            plate(
-                &badge_painter,
-                badge.translate(way),
-                BADGE_CORNERS,
-                fill,
-                sign,
-                symbol,
-            );
-            if let Some(count) = count {
-                let at = badge.right_center() + vec2(COUNT_GAP, -count.size().y / 2.0);
-                paint_text(painter, at.round(), count);
+            let (painter, badge) = (&badge_painter, badge.translate(way));
+            match count {
+                Some(count) => several(painter, badge, BADGE_RADIUS, fill, sign, symbol, count),
+                None => plate(painter, badge, BADGE_CORNERS, fill, sign, symbol),
             }
         }
-        response
+        match hovered {
+            Some(words) => response.on_hover_text(words),
+            None => response,
+        }
     }
+}
+
+fn badge_width(count: Option<&Galley>) -> f32 {
+    count.map_or(BADGE, |count| several_width(BADGE, count))
 }
 
 /// Returns the preset that was chosen.

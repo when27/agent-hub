@@ -24,6 +24,9 @@ pub enum View {
     #[default]
     Canvas,
     Presets,
+    Plugins,
+    Skills,
+    Tools,
     Terminal,
     Changelog,
     Settings,
@@ -33,6 +36,9 @@ impl View {
         match self {
             Self::Canvas => "Canvas",
             Self::Presets => "Presets & Pipeline",
+            Self::Plugins => "Plugins",
+            Self::Skills => "Skills",
+            Self::Tools => "Tools",
             Self::Terminal => "Terminal",
             Self::Changelog => "Changelog",
             Self::Settings => "Settings",

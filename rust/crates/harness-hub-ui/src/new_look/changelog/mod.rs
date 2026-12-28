@@ -57,7 +57,7 @@ impl Cache {
 }
 
 #[derive(Default)]
-pub(crate) struct Page {
+pub(super) struct Page {
     scroll: page::Scroll,
     cache: Option<Cache>,
     chosen: Option<String>,

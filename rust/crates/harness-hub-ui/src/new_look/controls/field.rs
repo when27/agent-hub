@@ -24,6 +24,7 @@ pub struct Field<'a> {
     hint: &'a str,
     width: Option<f32>,
     error: Option<&'a str>,
+    is_fixed: bool,
 }
 
 impl<'a> Field<'a> {
@@ -35,6 +36,7 @@ impl<'a> Field<'a> {
             hint: "",
             width: None,
             error: None,
+            is_fixed: false,
         }
     }
 
@@ -61,6 +63,11 @@ impl<'a> Field<'a> {
     /// A sentence below the field that says what is wrong with the text.
     pub fn error(self, error: Option<&'a str>) -> Self {
         Self { error, ..self }
+    }
+
+    /// A fixed text can be read and copied, but not changed.
+    pub fn fixed(self, is_fixed: bool) -> Self {
+        Self { is_fixed, ..self }
     }
 
     /// The response is that of the text: `changed`, `lost_focus` and so on.
@@ -91,7 +98,13 @@ impl<'a> Field<'a> {
             margin.right = (CLEAR_EDGE + clear_size.x) as i8;
         }
         let font = TEXT.face.at(TEXT.size);
-        let edit = TextEdit::singleline(self.text)
+        let mut fixed = self.text.as_str();
+        let edit = if self.is_fixed {
+            TextEdit::singleline(&mut fixed)
+        } else {
+            TextEdit::singleline(self.text)
+        };
+        let edit = edit
             .id_salt("text")
             .frame(Frame::new().inner_margin(margin))
             .desired_width(width)

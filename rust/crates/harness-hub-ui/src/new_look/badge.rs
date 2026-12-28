@@ -3,11 +3,17 @@
 use super::paint_text;
 use super::theme::{Icon, Look, SMALL, STRONG, TextKind, layout, role_icon, status_icon};
 use crate::state::{Node, NodeRole, NodeStatus};
-use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use egui::{CornerRadius, Painter, Sense};
+use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{CornerRadius, Galley, Painter, Sense};
+use std::sync::Arc;
 
-/// The part of a badge's side that its cut corner takes.
+/// The part of a badge's height that its cut corner takes.
 const CUT: f32 = 0.3;
+/// The part of a badge that its symbol takes.
+const SYMBOL: f32 = 0.58;
+/// Beside the number in [`several`].
+const COUNT_GAP: f32 = 7.0;
+const AFTER_COUNT: f32 = 11.0;
 pub const CREW_BADGE: f32 = 22.0;
 /// A crew badge with the room its state symbol needs below it.
 pub const CREW_HEIGHT: f32 = 26.0;
@@ -32,8 +38,43 @@ pub fn plate(
 ) {
     let ground = Shape::convex_polygon(shape(rect, corners), fill, Stroke::NONE);
     painter.add(ground);
-    let size = (rect.width() * 0.58).round();
+    let size = (rect.width() * SYMBOL).round();
     symbol.paint(painter, rect.center(), size, symbol_color);
+}
+
+/// The width of [`several`] for this number.
+pub fn several_width(height: f32, count: &Galley) -> f32 {
+    height + COUNT_GAP + count.size().x + AFTER_COUNT
+}
+
+/// Several of a role: the badge is the left end of an outline with the number in it, which has the cut corner.
+pub fn several(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    fill: Color32,
+    symbol: Icon,
+    symbol_color: Color32,
+    count: Arc<Galley>,
+) {
+    let edge = Stroke::new(2.0, fill);
+    let outline = shape(rect.shrink(1.0), Corners::All(radius - 1.0));
+    painter.add(Shape::closed_line(outline, edge));
+    let badge = Rect::from_min_size(rect.min, Vec2::splat(rect.height()));
+    let corners = CornerRadius {
+        nw: radius as u8,
+        sw: radius as u8,
+        ..CornerRadius::ZERO
+    };
+    painter.rect_filled(badge, corners, fill);
+    symbol.paint(
+        painter,
+        badge.center(),
+        (badge.width() * SYMBOL).round(),
+        symbol_color,
+    );
+    let at = badge.right_center() + vec2(COUNT_GAP, -count.size().y / 2.0);
+    paint_text(painter, at.round(), count);
 }
 
 /// A badge that nobody has yet.
@@ -47,7 +88,7 @@ fn shape(rect: Rect, corners: Corners) -> Vec<Pos2> {
         Corners::All(radius) => (radius, radius),
         Corners::TopLeft(radius) => (radius, 0.0),
     };
-    let cut = rect.width() * CUT;
+    let cut = rect.height() * CUT;
     let mut points = Vec::new();
     add_corner(&mut points, rect.left_top(), top_left, 180.0);
     add_corner(&mut points, rect.right_top(), others, 270.0);
@@ -107,17 +148,32 @@ pub fn state_tag(
     word: &str,
     kind: TextKind,
 ) -> f32 {
-    let symbol_size = kind.size * 15.0 / STRONG.size;
-    let gap = kind.size * 5.0 / STRONG.size;
     let color = look.status(status);
+    state_tag_in(painter, right_top, color, Some(status), word, kind)
+}
+
+/// [`state_tag`] in a colour of its own, and without a symbol when there is no `status`.
+pub fn state_tag_in(
+    painter: &Painter,
+    right_top: Pos2,
+    color: Color32,
+    status: Option<NodeStatus>,
+    word: &str,
+    kind: TextKind,
+) -> f32 {
     let word = layout(painter, word, kind, color, f32::INFINITY, 1);
     let word_left = (right_top.x - word.size().x).round();
     paint_text(painter, pos2(word_left, right_top.y), word);
+    let Some(status) = status else {
+        return word_left;
+    };
+    let symbol_size = kind.size * 15.0 / STRONG.size;
+    let gap = kind.size * 5.0 / STRONG.size;
     let symbol = pos2(
         (word_left - gap - symbol_size / 2.0).round(),
         right_top.y + kind.line / 2.0,
     );
-    status_symbol(painter, symbol, symbol_size, look, status);
+    status_icon(status).paint(painter, symbol, symbol_size, color);
     word_left - gap - symbol_size
 }
 

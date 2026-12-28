@@ -4,7 +4,7 @@
 //   node dev/demo-page.js --shot docs/images/harness-hub.png     saves a picture with an invisible Edge or Chrome
 //   node dev/demo-page.js --check                                 measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
-// --page presets (or changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
+// --page presets (or plugins, skills, tools, changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
 // --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --shot a.png --helpers 30
 // --empty shows it as it is before the first chat
 // --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
@@ -19,6 +19,8 @@ import { WINDOW_VERSION } from "../src/harness-hub/protocol.js";
 import { createWindowServer, loadPageFiles } from "../src/harness-hub/server.js";
 import { saveSettings } from "../src/harness-hub/settings.js";
 import { withPage } from "./demo-browser.js";
+import { makeDemoLibrary } from "./demo-library.js";
+import { DEMO_APP_PLUGINS, makeDemoPlugins } from "./demo-plugins.js";
 import { DEMO_MODELS, makeDemoRuns } from "./demo-teams.js";
 import { checkFrame } from "./new-look/frame-check.js";
 
@@ -41,6 +43,8 @@ const { values } = parseArgs({
 });
 const stateDir = mkdtempSync(join(tmpdir(), "hub-demo-page-"));
 saveSettings(stateDir, { theme: values.theme, preset: values.preset === "none" ? null : values.preset });
+await makeDemoPlugins(stateDir);
+const { places, listTools } = await makeDemoLibrary(stateDir);
 const pageDir = fileURLToPath(new URL("../src/harness-hub/page/", import.meta.url));
 
 /** The page's own files with the sample sheet as the page, so it has the real server, cookie and security rule. */
@@ -54,11 +58,13 @@ function sampleSheet() {
 const hubWindow = createWindowServer({
   pageDir,
   pages: values.samples ? sampleSheet() : undefined,
-  stateDir,
+  ...places,
+  listTools,
   version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
   isAlive: () => true,
   projectRoots: [await makeDemoRuns(stateDir)],
   discoverModels: async () => ({ ...DEMO_MODELS, generatedAt: Date.now() }),
+  readAppPlugins: async () => DEMO_APP_PLUGINS,
   onClientUpdate: async () => {
     await sleep(1500);
     return { ok: true, message: "This is a demo, so nothing was updated." };
@@ -176,6 +182,7 @@ const sentCalls = values.empty ? [] : [...calls.slice(0, wanted), ...extraCalls]
 await post("/feed", { hub: "demo", pid: pids.claude, calls: sentCalls });
 
 const program = (pid, parents, name, path, window = false) => ({ pid, parents, name, path, window });
+hubWindow.setHarnesses(["claude", "codex", "deepseek"]);
 hubWindow.setProcesses([
   program(pids.app, [1], "Claude", "C:\\Program Files\\WindowsApps\\Claude_1.0_x64__demo\\app\\Claude.exe", true),
   program(pids.claude, [pids.app, 1], "claude", "C:\\claude-code\\claude.exe"),

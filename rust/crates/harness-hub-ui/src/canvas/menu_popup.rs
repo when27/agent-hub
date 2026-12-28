@@ -15,8 +15,6 @@ const RADIUS_SMALL: u8 = 4;
 /// How a menu looks.
 pub struct MenuStyle<'a> {
     pub palette: &'a Palette,
-    pub border: Color32,
-    pub text: Color32,
     pub radius: u8,
     pub padding: egui::Vec2,
     /// A row may be taller, never lower.
@@ -24,7 +22,6 @@ pub struct MenuStyle<'a> {
     pub label: FontId,
     pub hint: FontId,
     pub shadow: Shadow,
-    pub separator: Color32,
     /// Around the chosen colour in the row of colours.
     pub swatch_ring: Color32,
     /// What stands beside the words of an item.
@@ -59,7 +56,7 @@ pub(crate) fn menu_key(input: &egui::InputState) -> bool {
 fn frame(style: &MenuStyle<'_>) -> egui::Frame {
     egui::Frame::new()
         .fill(style.palette.surface)
-        .stroke(Stroke::new(1.0, style.border))
+        .stroke(Stroke::new(1.0, style.palette.border))
         .corner_radius(CornerRadius::same(style.radius))
         .inner_margin(Margin::same(4))
         .shadow(style.shadow)
@@ -118,7 +115,11 @@ fn item_row(ui: &mut egui::Ui, style: &MenuStyle<'_>, item: &MenuItem, focus: bo
         rect.left() + padding.x + SIGN_ROOM,
         rect.top() + (height - text_height) / 2.0,
     );
-    let color = if is_active { palette.fg } else { style.text };
+    let color = if is_active {
+        palette.fg
+    } else {
+        palette.fg_muted
+    };
     let line_middle = label_pos.y + label_height / 2.0;
     let center = egui::pos2(rect.left() + padding.x + SIGN_SIZE / 2.0, line_middle);
     signs.icon.paint(&pad, center, SIGN_SIZE, color);
@@ -153,13 +154,13 @@ fn color_button(
     let mark = style.palette.mark_color(color);
     let is_chosen = active || response.has_focus();
     let swatch = egui::Rect::from_center_size(center, egui::Vec2::splat(18.0));
-    let line = Stroke::new(1.0, style.border);
+    let line = Stroke::new(1.0, style.palette.border);
     painter.rect(swatch, RADIUS_SMALL, mark, line, StrokeKind::Inside);
     if is_chosen || response.hovered() {
         let color = if is_chosen {
             style.swatch_ring
         } else {
-            style.text
+            style.palette.fg_muted
         };
         let ring = Stroke::new(2.0, color);
         painter.rect_stroke(swatch.expand(1.0), 5, ring, StrokeKind::Outside);
@@ -182,16 +183,21 @@ fn color_row(
     let width = ui.available_width().max(1.0);
     let height = style.row_height.max(26.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    let label = ui
-        .painter()
-        .layout_no_wrap(item.label.clone(), style.label.clone(), style.text);
+    let label = ui.painter().layout_no_wrap(
+        item.label.clone(),
+        style.label.clone(),
+        style.palette.fg_muted,
+    );
     let label_y = rect.center().y - label.size().y / 2.0;
     let left = rect.left() + pad_x;
     let center = egui::pos2(left + SIGN_SIZE / 2.0, rect.center().y);
     let icon = (style.signs)(item).icon;
-    icon.paint(ui.painter(), center, SIGN_SIZE, style.text);
-    ui.painter()
-        .galley(egui::pos2(left + SIGN_ROOM, label_y), label, style.text);
+    icon.paint(ui.painter(), center, SIGN_SIZE, style.palette.fg_muted);
+    ui.painter().galley(
+        egui::pos2(left + SIGN_ROOM, label_y),
+        label,
+        style.palette.fg_muted,
+    );
     let active = item.color.flatten();
     // Half a swatch, and from one to the next.
     let (half, step) = (9.0, 24.0);
@@ -224,7 +230,7 @@ fn show_groups(
         if index > 0 {
             ui.add_space(4.0);
             let line = &mut ui.visuals_mut().widgets.noninteractive.bg_stroke;
-            line.color = style.separator;
+            line.color = style.palette.border;
             ui.separator();
             ui.add_space(4.0);
         }

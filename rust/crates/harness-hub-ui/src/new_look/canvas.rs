@@ -68,8 +68,6 @@ pub fn minimap_style(look: &Look) -> MinimapStyle {
 pub fn menu_style<'a>(look: &Look, palette: &'a Palette) -> MenuStyle<'a> {
     MenuStyle {
         palette,
-        border: palette.border,
-        text: palette.fg_muted,
         radius: 8,
         padding: vec2(8.0, 4.0),
         row_height: 32.0,
@@ -81,7 +79,6 @@ pub fn menu_style<'a>(look: &Look, palette: &'a Palette) -> MenuStyle<'a> {
             spread: 0,
             color: look.shadow,
         },
-        separator: palette.border,
         swatch_ring: look.accent_line,
         signs: menu_signs,
     }

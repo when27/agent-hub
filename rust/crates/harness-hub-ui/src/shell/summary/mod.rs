@@ -1,8 +1,7 @@
 //! What "Copy" in the menu of a card puts on the clipboard.
 
-use super::logic;
 use crate::new_look::panel::model::helpers_of;
-use crate::state::{Call, HubState, Node};
+use crate::state::{self, Call, HubState, Node};
 
 /// A chat or helper as Markdown, or "" when it is gone: `nodeMarkdown` in `page/inspector.js`.
 pub(super) fn node_markdown(state: &HubState, node_id: &str, now_ms: f64) -> String {
@@ -22,13 +21,10 @@ pub(super) fn node_markdown(state: &HubState, node_id: &str, now_ms: f64) -> Str
 
 fn build_call_markdown(call: &Call, now_ms: f64) -> String {
     let mut lines = Vec::new();
-    lines.push(format!("# {}", logic::format_call_title(call)));
+    lines.push(format!("# {}", state::format_call_title(call)));
     lines.push(String::new());
-    lines.push(format!(
-        "- Role: {}",
-        crate::state::role_label(logic::call_role(call))
-    ));
-    lines.push(format!("- Status: {}", logic::call_status_label(call)));
+    lines.push(format!("- Role: {}", state::role_for_call(call).label()));
+    lines.push(format!("- Status: {}", state::call_status_label(call)));
     if let Some(model) = call.info.model.as_deref().filter(|value| !value.is_empty()) {
         lines.push(format!("- Model: {model}"));
     }
@@ -40,7 +36,7 @@ fn build_call_markdown(call: &Call, now_ms: f64) -> String {
     {
         lines.push(format!("- Effort: {effort}"));
     }
-    let access = logic::access_label(call.info.read_only);
+    let access = state::access_label(call.info.read_only);
     if !access.is_empty() {
         lines.push(format!("- Access: {access}"));
     }

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HUB_ROOT, SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
+import { createUseCounter } from "./metrics/use-counter.js";
 import { delegationGuide, discoveryGuide, helperGuides, purposeGuide, workspaceBrief } from "./skill-context.js";
 import { registerSkills } from "./skill-server.js";
 import { closeWorkspace, createWorkspaceTools, registerWorkspaceTools } from "./workspace-tools.js";
@@ -45,6 +46,7 @@ export async function createHubServer({
   const caller = String(env.AGENT_HUB_CALLER || "unknown").toLowerCase();
   const findRoot = findFilesRoot({ mode: requested, depth, cwd, env });
   const stateDir = env.AGENT_HUB_STATE_DIR || HUB_ROOT;
+  const useCounter = createUseCounter({ stateDir, isHelper: depth > 0 });
   const helperTools = restricted && findRoot ? readHelperSettings(await folderConfig(config, stateDir, findRoot)) : null;
   const workspace = findRoot
     ? createWorkspaceTools({
@@ -78,7 +80,12 @@ export async function createHubServer({
       : undefined,
   ].filter(Boolean).join("\n\n");
   const server = new McpServer({ name: "agent-hub", version: "0.1.0" }, { instructions });
-  registerSkills(server);
+  const registerTool = server.registerTool.bind(server);
+  server.registerTool = (name, definition, handler) => registerTool(name, definition, (...args) => {
+    useCounter.countTool(name);
+    return handler(...args);
+  });
+  registerSkills(server, useCounter);
   if (workspace) registerWorkspaceTools(server, workspace);
   if (restricted && depth === 1 && findRoot) {
     const subHelperAgent = env[SUB_HELPER_ENV];
@@ -111,13 +118,14 @@ export async function createHubServer({
     if (!register) {
       ({ registerAgentTools: register } = await import("./agent-tools.js"));
     }
-    register(server);
+    register(server, { config: config ?? undefined, stateDir });
   }
   const previousOnClose = server.server.onclose;
   server.server.onclose = () => {
     previousOnClose?.();
     // Close the database and release cached vectors/embedding model when the connection ends.
     closeWorkspace(workspace).catch(() => {});
+    void useCounter.flush();
   };
   return {
     server,

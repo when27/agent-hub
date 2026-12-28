@@ -1267,7 +1267,7 @@ impl Canvas {
     pub fn zoom_percent(&self) -> i32 {
         let scale = self.view.transform.scale;
         let scale = if scale.is_finite() { scale } else { 1.0 };
-        view::js_round(scale * 100.0) as i32
+        crate::layout::js_round(scale * 100.0) as i32
     }
 
     #[cfg(test)]

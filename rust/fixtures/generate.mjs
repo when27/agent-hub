@@ -9,6 +9,10 @@ import * as menu from "../../src/harness-hub/page/menu.js";
 import * as model from "../../src/harness-hub/page/model.js";
 import * as frame from "../../src/harness-hub/page/new-look/frame-model.js";
 import * as panel from "../../src/harness-hub/page/new-look/panel-model.js";
+import * as pluginsPage from "../../src/harness-hub/page/new-look/plugins-model.js";
+import * as library from "../../src/harness-hub/page/new-look/library-model.js";
+import * as skillsPage from "../../src/harness-hub/page/new-look/skills-model.js";
+import * as toolsPage from "../../src/harness-hub/page/new-look/tools-model.js";
 import * as teams from "../../src/harness-hub/page/new-look/presets-model.js";
 import * as settingsPage from "../../src/harness-hub/page/new-look/settings-model.js";
 
@@ -743,6 +747,107 @@ function settingsFixture() {
   };
 }
 
+/** What the Plugins page says, with every state of a plugin and an app that is open, offline, empty or silent. */
+function pluginsFixture() {
+  const plugin = (state, rest = {}) => ({
+    id: `is-${state}`, title: `Is ${state}`, description: "What it adds.", version: "1.2.0", state, parts: ["2 skills", "1 role"], source: "a-market", problem: "", ...rest,
+  });
+  const bare = { description: "", version: "", parts: [], source: "" };
+  const hub = [plugin("on"), plugin("off", bare), plugin("changed"), plugin("broken", { problem: "plugin.json is missing." })];
+  const apps = [
+    { id: "claude", title: "Claude Code", error: "", plugins: [plugin("on", { source: "Built in", parts: [] }), plugin("installed")] },
+    { id: "codex", title: "OpenAI Codex", error: "OpenAI Codex did not list its plugins in time.", plugins: [] },
+    { id: "deepseek", title: "DeepSeek Harness", error: "", plugins: [] },
+  ];
+  const lists = [{ hub, apps }, { hub: [], apps: [] }];
+  const cases = lists.flatMap((data) => [null, [], ["claude"], ["claude", "codex", "deepseek"]]
+    .map((open) => ({ data, open, sections: pluginsPage.pluginSections(data, open) })));
+  const notes = [null, ...lists].flatMap((data) => [false, true].flatMap((isLoading) => ["", "Harness Hub answered HTTP 500."]
+    .map((error) => ({ data, isLoading, error, note: pluginsPage.pluginsNote({ data, isLoading, error }) }))));
+  return { cases, notes };
+}
+
+const NOW = Date.UTC(2026, 11, 27, 12);
+const MINUTE = 60 * 1000;
+const uses = (total, helpers, week, minutesAgo) => ({ total, chats: total - helpers, helpers, week, month: Math.min(total, week * 2), last: NOW - minutesAgo * MINUTE });
+
+function libraryFixture() {
+  const names = ["testing", "auditing", "language-notes", "language-notes/rust", "never-used"];
+  const all = {
+    testing: uses(42, 30, 9, 0.5), "language-notes/rust": uses(42, 0, 12, 59), auditing: uses(7, 7, 0, 60 * 23), "language-notes": uses(1, 0, 1, 60 * 24),
+    "was-removed": uses(3, 1, 3, 60 * 24 * 40),
+  };
+  const boards = [all, {}].flatMap((used) => library.SPANS.map(({ value }) => ({ uses: used, names, span: value, board: library.leaderBoard(used, names, value, NOW) })));
+  const texts = [...Object.values(all), null].map((entry) => ({ entry, text: library.usedText(entry, NOW) }));
+  const leads = [0, NOW, NOW - 3 * 24 * 60 * MINUTE].flatMap((since) => ["skill", "tool"].map((what) => ({ since, what, text: library.boardLead(what, since, NOW) })));
+  return { now: NOW, spans: library.SPANS, boards, texts, leads };
+}
+
+function skillsFixture() {
+  const file = (group, title, rest = {}) => {
+    const { topic = "", file: name = topic ? `topics/${topic}.md` : "SKILL.md", ...more } = rest;
+    const prefix = group === "hub" ? "" : `${group.replace("plugin:", "")}-`;
+    return {
+      key: `${group}/${title}/${name}`, group, name: `${prefix}${title}${topic && `/${topic}`}`, title: topic || title, topic, file: name,
+      description: topic ? "" : `Use before ${title}.`, bytes: 1500, isCore: false, canRemove: group === "my", ...more,
+    };
+  };
+  const files = [
+    file("my", "release-notes"), file("my", "release-notes", { topic: "german" }),
+    file("hub", "core", { isCore: true, bytes: 900 }), file("hub", "testing", { bytes: 1280 }), file("hub", "testing", { file: "more.md" }), file("hub", "language-notes", { topic: "rust" }),
+    file("plugin:this-computer", "tools"),
+  ];
+  const groups = [
+    { id: "my", title: "My skills", description: "", canAdd: true, locked: "" }, { id: "hub", title: "Agent Hub", description: "", canAdd: false, locked: "" },
+    { id: "plugin:this-computer", title: "This computer", description: "", canAdd: false, locked: "It is off." },
+  ];
+  const used = { since: NOW, tools: {}, skills: { testing: uses(42, 30, 9, 5), "my-release-notes/german": uses(2, 0, 1, 90) } };
+  const full = { groups, files, uses: used };
+  const bare = { groups: groups.slice(0, 2), files: files.filter(({ group }) => group === "hub"), uses: { since: 0, tools: {}, skills: {} } };
+  const draft = (rest) => ({
+    key: "new:1", isNew: true, name: "", description: "", text: "", savedText: "", savedDescription: "", hasDescription: true, ...rest,
+  });
+  const good = { name: "my-notes", description: "Use before notes.", text: "Text" };
+  const open = { ...good, key: "hub/testing/SKILL.md", isNew: false, savedText: "Text", savedDescription: "Use before notes." };
+  const drafts = [
+    {}, good, { ...good, name: "Notes" }, { ...good, name: "a/b/c" }, { ...good, name: "-a" }, { ...good, name: "a".repeat(41) }, { ...good, name: "notes/" }, { ...good, name: "release-notes" },
+    { ...good, name: "release-notes/german", hasDescription: false }, { ...good, name: "release-notes/french", description: "", hasDescription: false }, { ...good, name: "other/french" },
+    { ...good, description: "  " }, { ...good, description: "ü".repeat(181) }, { ...good, description: ` ${"ü".repeat(180)} ` }, { ...good, text: " \n\t" },
+    open, { ...open, text: "Text\n" }, { ...open, description: "" },
+  ].map(draft);
+  const lists = [full, bare].flatMap((data) => [[], [drafts[1], drafts[0], drafts[16]]].flatMap((opened) => ["", "TEST before", "rust", "nothing like it"]
+    .map((query) => ({ data, drafts: opened, query, folders: skillsPage.skillFolders(data, opened, query) }))));
+  const dropped = [
+    ["notes.md", "# Notes\n\nText\n"], ["SKILL.md", "---\nname: Release Notes\ndescription: \"Use before: notes\"\n---\n\n# Notes\n"], ["readme.MD", "\uFEFFText\r\nMore\rEnd"],
+    ["Ärger & Mühe v2.0.md", "x"], ["a.md", "---\nname: 'x'\ndescription: >-\n  Use before\n  releases.\nother:\n  - a\n---\nText"], ["b.md", "---\nname: b\nno end"], ["c.md", ""], ["d.md", "---\n---\n"],
+    [`${"long-".repeat(12)}.md`, "x"], ["---.md", "x"], ["noend", "x"], ["e.md", "--- \nname:\ndescription:   \n---\nText\n---\nMore"], ["f.md", '---\nname: "\ndescription: "a\'\n---\n'],
+  ].map(([name, text]) => ({ name, text, draft: skillsPage.readDroppedFile(name, text) }));
+  const sizes = [["a.md", 5], ["b.MARKDOWN", 262144], ["c.txt", 0], ["big.md", 262145], ["photo.png", 5], ["md", 5]].map(([name, size]) => ({ name, size }));
+  const sorted = [sizes, sizes.slice(0, 3), [sizes[3]], [sizes[4]], []].map((given) => {
+    const { good: kept, note } = skillsPage.sortDroppedFiles(given);
+    return { given, kept: kept.map(({ name }) => name), note };
+  });
+  return {
+    now: NOW, lists, dropped, sorted,
+    names: [full, bare].map((data) => ({ data, names: skillsPage.skillNames(data) })),
+    facts: files.map((entry) => ({ file: entry, uses: used, text: skillsPage.skillFacts(entry, used, NOW) })),
+    problems: drafts.map((entry) => ({ draft: entry, isUnsaved: skillsPage.isUnsaved(entry), problem: skillsPage.draftProblem(entry, files) })),
+    sizes: [0, 1, 1023, 1024, 1075, 1076, 1280, 262144].map((bytes) => ({ bytes, text: skillsPage.sizeText(bytes) })),
+  };
+}
+
+function toolsFixture() {
+  const tool = (name, description) => ({ name, title: name.replaceAll("_", " "), description, params: [{ name: "query", description: "What to look for.", isRequired: true }] });
+  const data = {
+    groups: [
+      { id: "search", title: "Search and read", tools: [tool("find_files", "Find files by name."), tool("text_search", "Exact text.")] },
+      { id: "helpers", title: "Helpers and panels", tools: [tool("ask_codex", "Ask Codex.")] },
+    ],
+    uses: { since: NOW, skills: {}, tools: { find_files: uses(12, 2, 3, 1) } },
+  };
+  return { data, names: toolsPage.toolNames(data), lists: ["", "find", "codex ask", "zzz"].map((query) => ({ query, folders: toolsPage.toolFolders(data, query) })) };
+}
+
 export const FIXTURES = {
   "layout.json": layoutFixture,
   "model.json": modelFixture,
@@ -751,6 +856,10 @@ export const FIXTURES = {
   "presets.json": presetsFixture,
   "panel.json": panelFixture,
   "settings.json": settingsFixture,
+  "plugins.json": pluginsFixture,
+  "library.json": libraryFixture,
+  "skills.json": skillsFixture,
+  "tools.json": toolsFixture,
 };
 export const toText = (value) => JSON.stringify(value) + "\n";
 

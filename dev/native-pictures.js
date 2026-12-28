@@ -1,4 +1,4 @@
-// Pictures of the native window's new look (plan.md) without opening it: no window appears, and the mouse stays yours.
+// Pictures of the native window without opening it: no window appears, and the mouse stays yours.
 //   node dev/native-pictures.js "wide 1240x740" "help 900x700, click Shortcuts" "light 480x320, key Escape, key T"
 // Each picture starts fresh, in the dark theme and at 125%, with the made-up chats. It goes to temporary/native-pictures/.
 // After the size: light for the light theme, empty for no chats, manager for the manager's window: "m 900x680 manager light".

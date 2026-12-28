@@ -141,7 +141,7 @@ test("choosing a preset moves the outline over and lines up the badges of its te
   assert.equal(moving(root).length, 0, "the first drawing");
 
   page.render(facts({ preset: "medium" }));
-  const badges = medium.querySelectorAll(".badge");
+  const badges = medium.querySelectorAll(".team-member"); // each with the number beside it
   assert.equal(badges.length, 5);
   assert.deepEqual(moving(root), [medium, ...badges]);
   const [outline] = medium.moves;
@@ -150,6 +150,15 @@ test("choosing a preset moves the outline over and lines up the badges of its te
   assert.equal(outline.options.duration, CHOOSE_MS);
   assert.deepEqual(badges.map((badge) => badge.moves[0].options.delay), [0, 25, 50, 75, 100]);
   assert.deepEqual([...new Set(badges.map((badge) => badge.moves[0].options.duration))], [100]);
+});
+
+test("the number of a role stands in the outline of its badge, and one of a role has none", () => {
+  const { root } = setupPage();
+  const [, , medium, high] = root.querySelectorAll(".team-card");
+  const several = (card) => card.querySelectorAll(".is-several").map((el) => [el.dataset.role, el.textContent, el.title]);
+  assert.deepEqual(several(medium), [["implementor", "×6", "up to 6 Implementors"]]);
+  assert.deepEqual(several(high), [["implementor", "×6", "up to 6 Implementors"], ["auditor", "×4", "4 Reviewers"]]);
+  assert.equal(high.querySelectorAll(".team-member").length, 7);
 });
 
 test("only a preset that changes in front of the user moves", () => {

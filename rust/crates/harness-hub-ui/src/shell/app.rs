@@ -7,6 +7,10 @@ use crate::canvas::menu_popup::MenuStyle;
 use crate::canvas::{Canvas, CanvasAction, CanvasInput, ZOOM_STEP};
 use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
+use crate::new_look::plugins::Plugins;
+use crate::new_look::skills::desk::{Call, Desk};
+use crate::new_look::skills::model::Skills;
+use crate::new_look::tools::Tools;
 use crate::state::cards::{self, CanvasChoice, CardChoice, MenuId, MenuItem};
 use crate::state::{AppliedKind, SyncedState};
 use crate::theme::Palette;
@@ -43,6 +47,43 @@ pub(crate) struct ProgramMenuRequest {
     pub(crate) from_keyboard: bool,
 }
 
+/// Something that a page asks the hub for. The last answer stays while a newer one is on its way or fails.
+pub(crate) struct Loaded<T> {
+    pub(crate) data: Option<T>,
+    pub(crate) is_loading: bool,
+    pub(crate) error: Option<String>,
+}
+
+impl<T> Default for Loaded<T> {
+    fn default() -> Self {
+        Self {
+            data: None,
+            is_loading: false,
+            error: None,
+        }
+    }
+}
+
+impl<T> Loaded<T> {
+    /// Returns whether to ask: not while an answer is on its way.
+    fn start(&mut self) -> bool {
+        if self.is_loading {
+            return false;
+        }
+        self.is_loading = true;
+        self.error = None;
+        true
+    }
+
+    pub(crate) fn finish(&mut self, answer: Result<T, String>) {
+        self.is_loading = false;
+        match answer {
+            Ok(data) => self.data = Some(data),
+            Err(message) => self.error = Some(message),
+        }
+    }
+}
+
 #[derive(Default)]
 struct PageData {
     settings_revision: u64,
@@ -56,6 +97,8 @@ struct PageData {
     loading_pipeline: bool,
     loading_changelog: bool,
     changelog_error: Option<String>,
+    plugins: Loaded<Plugins>,
+    tools: Loaded<Tools>,
     busy: Option<&'static str>,
     manager_pending: bool,
     error: Option<String>,
@@ -107,8 +150,11 @@ pub struct ShellApp {
     pub(crate) canvas: Canvas,
     page_saves: std::collections::HashSet<u64>,
     terminal: Box<dyn TerminalView>,
-    terminal_confirm: Option<Request>,
-    terminal_confirm_focus: bool,
+    /// The question that is open before the window goes, and whether it was just asked.
+    leaving: Option<Leaving>,
+    leaving_is_new: bool,
+    /// The user agreed to close the window without saving.
+    may_close: bool,
     /// Starts true so the note only appears after a stream really dropped.
     connected: bool,
     pub(crate) open_failed: Option<String>,
@@ -118,6 +164,8 @@ pub struct ShellApp {
     pub(crate) sidebar: Mode,
     pub(crate) page: View,
     data: PageData,
+    /// The Skills page's list and the texts that are open there.
+    pub(crate) skills: Desk,
     program_menu: Option<ProgramMenu>,
     program_menu_generation: u64,
     status_message: Option<String>,
@@ -151,8 +199,9 @@ impl ShellApp {
             canvas: Canvas::default(),
             page_saves: Default::default(),
             terminal: Box::new(TerminalPanel::new()),
-            terminal_confirm: None,
-            terminal_confirm_focus: false,
+            leaving: None,
+            leaving_is_new: false,
+            may_close: false,
             connected: true,
             open_failed: None,
             server_closing: false,
@@ -161,6 +210,7 @@ impl ShellApp {
             sidebar: Mode::Expanded,
             page: View::Canvas,
             data: PageData::default(),
+            skills: Desk::default(),
             program_menu: None,
             program_menu_generation: 0,
             status_message: None,
@@ -179,6 +229,15 @@ impl ShellApp {
     pub(crate) fn handle_event(&mut self, event: ClientEvent, now_ms: f64) {
         match event {
             ClientEvent::Response { request, result } => self.response(request, result, now_ms),
+            ClientEvent::Skill { id, result } => {
+                let heard = self.skills.hear(id, result);
+                if let Some(call) = heard.call {
+                    self.send_skill_call(call);
+                }
+                if !heard.note.is_empty() {
+                    self.show_note(heard.note, false, now_ms);
+                }
+            }
             ClientEvent::Connected => {
                 if let Some(bench) = &self.benchmark {
                     eprintln!("stream connected: {} ms", bench.start.elapsed().as_millis());
@@ -272,7 +331,14 @@ impl ShellApp {
         match self.page {
             View::Settings => self.data.error = Some(message),
             View::Presets => self.data.presets_error = Some(message),
-            View::Canvas | View::Terminal | View::Changelog => self.status_message = Some(message),
+            View::Canvas
+            | View::Plugins
+            | View::Skills
+            | View::Tools
+            | View::Terminal
+            | View::Changelog => {
+                self.status_message = Some(message);
+            }
         }
     }
 
@@ -289,7 +355,12 @@ impl ShellApp {
         match self.page {
             View::Settings => self.data.error = None,
             View::Presets => self.data.presets_error = None,
-            View::Canvas | View::Terminal | View::Changelog => {}
+            View::Canvas
+            | View::Plugins
+            | View::Skills
+            | View::Tools
+            | View::Terminal
+            | View::Changelog => {}
         }
     }
 
@@ -371,6 +442,9 @@ impl ShellApp {
                     self.request(Request::Models(false));
                 }
             }
+            View::Plugins => self.request(Request::Plugins(false)),
+            View::Skills => self.request(Request::Skills),
+            View::Tools => self.request(Request::Tools),
             View::Changelog if self.data.changelog.is_none() => self.request(Request::Changelog),
             _ => {}
         }
@@ -378,16 +452,26 @@ impl ShellApp {
 
     pub(crate) fn request(&mut self, request: Request) {
         if matches!(request, Request::Update | Request::Restart) {
-            if self.terminal_confirm.is_some() {
+            if self.leaving.is_some() || self.data.busy.is_some() {
                 return;
             }
-            if self.terminal.is_running() {
-                self.terminal_confirm = Some(request);
-                self.terminal_confirm_focus = true;
+            let losses = [
+                (self.terminal.is_running(), TERMINAL_QUESTION),
+                (self.skills.has_unsaved(), UNSAVED_QUESTION),
+            ];
+            let losses = losses.iter().filter(|(is_lost, _)| *is_lost);
+            let text = losses.map(|(_, text)| *text).collect::<Vec<_>>();
+            if !text.is_empty() {
+                self.ask_before_leaving(Some(request), text.join("\n\n"));
                 return;
             }
         }
         self.send_request(request);
+    }
+
+    fn ask_before_leaving(&mut self, request: Option<Request>, text: String) {
+        self.leaving = Some(Leaving { request, text });
+        self.leaving_is_new = true;
     }
 
     fn send_request(&mut self, request: Request) {
@@ -419,6 +503,21 @@ impl ShellApp {
                 }
                 data.loading_changelog = true;
                 data.changelog_error = None;
+            }
+            Request::Plugins(_) => {
+                if !data.plugins.start() {
+                    return;
+                }
+            }
+            Request::Skills => {
+                if !self.skills.list.start() {
+                    return;
+                }
+            }
+            Request::Tools => {
+                if !data.tools.start() {
+                    return;
+                }
             }
             Request::Manager => {
                 if data.manager_pending {
@@ -470,6 +569,14 @@ impl ShellApp {
             };
             self.show_note(text, false, now_ms);
             return;
+        }
+        match request {
+            Request::Plugins(_) => {
+                return self.data.plugins.finish(result.and_then(Plugins::parse));
+            }
+            Request::Skills => return self.skills.hear_list(result.and_then(Skills::parse)),
+            Request::Tools => return self.data.tools.finish(result.and_then(Tools::parse)),
+            _ => {}
         }
         let busy_kind = busy_kind(request);
         let owns_busy = busy_kind.is_some_and(|kind| self.data.busy == Some(kind));
@@ -527,7 +634,11 @@ impl ShellApp {
                         data.busy = Some("restart");
                     }
                 }
-                Request::Manager | Request::ClientUpdate(_) => {}
+                Request::Manager
+                | Request::ClientUpdate(_)
+                | Request::Plugins(_)
+                | Request::Skills
+                | Request::Tools => {}
             },
             Err(message) => {
                 if matches!(request, Request::Models(_)) {
@@ -844,6 +955,38 @@ impl ShellApp {
         }
     }
 
+    /// What the Plugins page shows.
+    pub(crate) fn plugins_facts(&self) -> crate::new_look::plugins::Facts<'_> {
+        crate::new_look::plugins::Facts {
+            data: self.data.plugins.data.as_ref(),
+            is_loading: self.data.plugins.is_loading,
+            error: self.data.plugins.error.as_deref(),
+            open: self.state.visible().open_harnesses.as_deref(),
+        }
+    }
+
+    /// What the Tools page shows.
+    pub(crate) fn tools(&self) -> &Loaded<Tools> {
+        &self.data.tools
+    }
+
+    /// Does what the Skills page wants after a frame.
+    pub(crate) fn apply_skills(&mut self, asked: crate::new_look::skills::Asked, now_ms: f64) {
+        if asked.refresh {
+            self.request(Request::Skills);
+        }
+        for call in asked.calls {
+            self.send_skill_call(call);
+        }
+        if !asked.note.is_empty() {
+            self.show_note(asked.note, false, now_ms);
+        }
+    }
+
+    fn send_skill_call(&mut self, (id, call): Call) {
+        self.client.send(ClientCommand::Skill { id, call });
+    }
+
     /// What the Changelog page shows.
     pub(crate) fn changelog_facts(&self) -> crate::new_look::changelog::Facts<'_> {
         crate::new_look::changelog::Facts {
@@ -864,7 +1007,7 @@ impl ShellApp {
         let terminal = &mut self.terminal;
         egui::Frame::new()
             .fill(colors.background)
-            .inner_margin(egui::Margin::symmetric(10, 6))
+            .inner_margin(egui::Margin::symmetric(16, 12))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 terminal.show(ui, &colors, tabs);
@@ -950,7 +1093,7 @@ impl ShellApp {
 
     /// The keys that were pressed for the window, unless an open menu, a question or the terminal takes them.
     pub(crate) fn read_window_keys(&mut self, ctx: &egui::Context) -> Option<KeyActions> {
-        if self.terminal_confirm.is_some() {
+        if self.leaving.is_some() {
             return None;
         }
         let terminal_focused = self.terminal_has_focus();
@@ -1087,6 +1230,13 @@ impl ShellApp {
             }
         }
         if viewport.close_requested() {
+            if self.skills.has_unsaved() && !self.may_close && !self.server_closing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.ask_before_leaving(None, UNSAVED_CLOSE_QUESTION.to_owned());
+                return;
+            }
             self.terminal.stop();
             self.flush_bounds();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -1145,28 +1295,46 @@ impl ShellApp {
 
     /// Whether a question or a menu of the window has to be closed first.
     pub(crate) fn is_asking(&self) -> bool {
-        self.terminal_confirm.is_some() || self.program_menu.is_some()
+        self.leaving.is_some() || self.program_menu.is_some()
     }
 
-    /// Whether the user has to say if the terminal may end, and whether that question is new.
-    pub(crate) fn terminal_question(&mut self) -> Option<bool> {
-        let is_new = std::mem::take(&mut self.terminal_confirm_focus);
-        self.terminal_confirm.is_some().then_some(is_new)
+    /// The question before the window goes, and whether it is new.
+    pub(crate) fn leaving_question(&mut self) -> Option<(String, bool)> {
+        let is_new = std::mem::take(&mut self.leaving_is_new);
+        self.leaving
+            .as_ref()
+            .map(|leaving| (leaving.text.clone(), is_new))
     }
 
-    pub(crate) fn confirm_terminal_request(&mut self, proceed: bool) {
-        let Some(request) = self.terminal_confirm.take() else {
+    pub(crate) fn answer_leaving(&mut self, ctx: &egui::Context, is_agreed: bool) {
+        let Some(leaving) = self.leaving.take() else {
             return;
         };
-        if proceed {
+        if !is_agreed {
+            return;
+        }
+        if let Some(request) = leaving.request {
             self.terminal.stop();
             self.send_request(request);
+        } else {
+            self.may_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }
 
+/// What the user has to agree to first: an update or restart, or closing the window when there is no request.
+struct Leaving {
+    request: Option<Request>,
+    text: String,
+}
+
 pub(crate) const TERMINAL_QUESTION: &str =
     "The terminal is still open. Its programs end when Harness Hub restarts.";
+const UNSAVED_QUESTION: &str =
+    "A skill has changes that aren't saved. They're lost when Harness Hub restarts.";
+const UNSAVED_CLOSE_QUESTION: &str =
+    "A skill has changes that aren't saved. They're lost when you close the window.";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct KeyActions {
@@ -1358,8 +1526,8 @@ impl ShellApp {
         self.page
     }
 
-    pub(crate) fn test_terminal_confirm_open(&self) -> bool {
-        self.terminal_confirm.is_some()
+    pub(crate) fn test_is_leaving_asked(&self) -> bool {
+        self.leaving.is_some()
     }
 
     pub(crate) fn test_settings(&self) -> &hub_protocol::HubSettings {

@@ -43,8 +43,23 @@
 .team-in-use > .icon { font-size: 15px; }
 .team-text { margin-top: 5px; }
 .team-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 14px; }
-.team-member { display: flex; align-items: center; gap: 5px; }
-.team-member > span:last-child:not(.badge) { margin-right: 3px; }
+.team-member { display: flex; }
+/* Several of a role: its badge becomes the left end of an outline with the number in it, and the cut corner moves to the
+   end of the whole. The outline is a filled shape with a hole, because a border has no cut corners. */
+.team-member.is-several { position: relative; align-items: center; height: 30px; padding-right: 11px; gap: 7px; color: var(--fg); font: var(--type-strong); }
+.team-member.is-several > .badge { border-radius: 5px 0 0 5px; clip-path: none; }
+.team-member.is-several::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  background: var(--role-implementor);
+  clip-path: polygon(evenodd,
+    0 0, 100% 0, 100% 21px, calc(100% - 9px) 100%, 0 100%, 0 0,
+    2px 2px, calc(100% - 2px) 2px, calc(100% - 2px) 20.17px, calc(100% - 9.83px) 28px, 2px 28px, 2px 2px);
+  pointer-events: none;
+}
+.team-member[data-role="auditor"]::after { background: var(--role-auditor); }
 
 /* Who does what */
 

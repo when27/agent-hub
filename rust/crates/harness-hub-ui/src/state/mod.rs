@@ -1533,6 +1533,10 @@ fn status_label(status: NodeStatus) -> &'static str {
     }
 }
 
+pub(crate) fn call_status_label(call: &Call) -> &'static str {
+    status_label(call_status(call))
+}
+
 fn call_status(call: &Call) -> NodeStatus {
     match &call.end {
         None => NodeStatus::Working,
@@ -1546,7 +1550,7 @@ fn call_status(call: &Call) -> NodeStatus {
     }
 }
 
-fn role_for_call(call: &Call) -> NodeRole {
+pub(crate) fn role_for_call(call: &Call) -> NodeRole {
     if let Some(role) = call.info.role {
         return match role {
             Role::Reader => NodeRole::Reader,
@@ -1581,15 +1585,15 @@ pub fn role_label(role: &str) -> &str {
     }
 }
 
-fn access_label(read_only: Option<bool>) -> String {
+pub(crate) fn access_label(read_only: Option<bool>) -> &'static str {
     match read_only {
-        Some(true) => "read only".to_string(),
-        Some(false) => "can edit".to_string(),
-        None => String::new(),
+        Some(true) => "read only",
+        Some(false) => "can edit",
+        None => "",
     }
 }
 
-fn format_call_title(call: &Call) -> String {
+pub(crate) fn format_call_title(call: &Call) -> String {
     if !call.info.title.is_empty() {
         call.info.title.clone()
     } else if !call.info.agent.is_empty() {
@@ -1837,7 +1841,7 @@ fn build_call_node(call: &Call, parent_node_id: String, session: &SessionRecord)
         },
         model: call.info.model.clone().unwrap_or_default(),
         effort: call.info.effort.clone().unwrap_or_default(),
-        access: access_label(call.info.read_only),
+        access: access_label(call.info.read_only).to_owned(),
         own_folder: if folder == folder_short(&session.folder) {
             String::new()
         } else {

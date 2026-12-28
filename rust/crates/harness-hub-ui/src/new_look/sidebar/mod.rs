@@ -23,6 +23,9 @@ pub const FOLDED_WIDTH: f32 = 52.0;
 const MARK_HEIGHT: f32 = 52.0;
 const MARK_SIZE: f32 = 30.0;
 const PAGE_ROW_HEIGHT: f32 = 34.0;
+const LEAST_PAGE_ROW_HEIGHT: f32 = 22.0;
+/// What a low window keeps free below the pages for the chats, the update button and the version.
+const BELOW_PAGES: f32 = 200.0;
 const ICON_SIZE: f32 = 18.0;
 const PAGES_GAP: f32 = 18.0;
 const HEADING_GAP: f32 = 8.0;
@@ -44,9 +47,12 @@ const LIST_MIN_HEIGHT: f32 = 200.0;
 const LIST_CLIP_INSET: f32 = 4.0;
 
 /// Each page with its icon, and the filled one it has while it is open.
-const PAGES: [(View, Icon, Icon); 5] = [
+const PAGES: [(View, Icon, Icon); 8] = [
     (View::Canvas, icon::TREE, icon::MARK),
     (View::Presets, icon::USERS, icon::USERS_OPEN),
+    (View::Plugins, icon::PUZZLE, icon::PUZZLE_OPEN),
+    (View::Skills, icon::SKILLS, icon::SKILLS_OPEN),
+    (View::Tools, icon::TOOLS, icon::TOOLS_OPEN),
     (View::Terminal, icon::TERMINAL, icon::TERMINAL_OPEN),
     (View::Changelog, icon::SCROLL, icon::SCROLL_OPEN),
     (View::Settings, icon::GEAR, icon::GEAR_OPEN),
@@ -276,7 +282,13 @@ fn update_text(version: &str) -> String {
 }
 
 fn pages_bottom(area: Rect) -> f32 {
-    area.top() + MARK_HEIGHT + MENU_ROWS * PAGE_ROW_HEIGHT
+    area.top() + MARK_HEIGHT + MENU_ROWS * page_row_height(area)
+}
+
+/// A low window has lower rows, as `.page-row` in `page/new-look/frame.css`.
+fn page_row_height(area: Rect) -> f32 {
+    let room = (area.height() - MARK_HEIGHT - BELOW_PAGES) / MENU_ROWS;
+    room.floor().clamp(LEAST_PAGE_ROW_HEIGHT, PAGE_ROW_HEIGHT)
 }
 
 fn paint_edge(ui: &Ui, area: Rect, look: &Look) {
@@ -316,6 +328,7 @@ fn paint_mark(ui: &mut Ui, look: &Look, area: Rect) -> bool {
 fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool) -> Option<Action> {
     let row_left = area.left() + 10.0;
     let row_width = (area.width() - 20.0).max(0.0);
+    let row_height = page_row_height(area);
     let manager = (
         "Manage Agent Hub",
         icon::WRENCH,
@@ -326,8 +339,8 @@ fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool)
     let mut chosen = None;
     for (index, row) in pages.into_iter().chain([manager]).enumerate() {
         let (name, idle_symbol, open_symbol, action) = row;
-        let top = area.top() + MARK_HEIGHT + index as f32 * PAGE_ROW_HEIGHT;
-        let row = Rect::from_min_size(pos2(row_left, top), vec2(row_width, PAGE_ROW_HEIGHT));
+        let top = area.top() + MARK_HEIGHT + index as f32 * row_height;
+        let row = Rect::from_min_size(pos2(row_left, top), vec2(row_width, row_height));
         let is_current = action == Action::Open(view);
         let id = ui.scope_id().with(("sidebar-page", name));
         let mut response = ui

@@ -34,6 +34,10 @@ SQL and TypeScript. Each page covers traps, what changed between versions, and c
 If you enable a [plugin](plugins.md), it adds its own skills to the index, named after the plugin. That's the place for
 notes about one of your own projects: plugins stay on your computer, while `skills/` is part of the public repository.
 
+The easiest way to read, change or add skills is the **Skills** page of Harness Hub. You can drop Markdown files on it, and it
+shows how often each skill is used. What you add there is a plugin of yours with the name `my`, so agents see a skill
+`release-notes` as `my-release-notes`. See [Plugins, skills and tools](agents.md#plugins-skills-and-tools).
+
 Every time you add a feature or change behavior, update the relevant shared skills and documentation together. For
 example, `agent-hub-use` explains how to call a saved DSH provider/model pair through `ask_deepseek` from [model
 discovery](agents.md#finding-models-saved-in-deepseek-harness), and that you pass `profile` when both profiles define

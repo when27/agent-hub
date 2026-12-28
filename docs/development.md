@@ -223,6 +223,13 @@ or output. Gemini API calls, legacy log lines and malformed `toolCounts` values 
 missing coverage. These counts come from observed helper event streams and this execution log only, never
 machine-wide tool usage.
 
+The leader boards of Harness Hub have their own file, `local/use-counts.json`. `src/metrics/use-counter.js` counts each call of
+a tool of the hub, each skill that `get_skills` returns, and each skill that a helper gets with its prompt. It keeps the
+hub's own names of tools and skills, how often chats and helpers used them, the last time, and a number for each of the last
+30 days: at most 300 names and 1 MiB. Counts are written about once a second under the hub's lock, so several hubs can count
+at the same time. A file that isn't readable is moved to `use-counts.json.damaged` and counting starts again. Counting never
+fails a call.
+
 New calls also log `tokens: { "v": 1, "newInput": n, "cached": n, "generated": n }` when the agent says what it used, also
 when the call failed, was cancelled or ran out of time. `src/metrics/token-counter.js` reads the same events. The three
 numbers never overlap: `newInput` wasn't read from a cache (what was written to one is included), `cached` was, and
@@ -290,7 +297,7 @@ This table maps paths in the repository to what they hold.
 | `src/runner.js` | One call: checks (including the approval gate), locks, running the helper, injecting role contracts, observing tool counts, logging |
 | `src/helper-role.js`, `src/handoff.js` | Role inference, role prompt contracts (auditor, test-writer, merger, debloater) and the validated version 1 structured handoff parser |
 | `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `estimate.js`: the token estimate of a dry run |
-| `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `token-counter.js`: `createTokenCounter`, the tokens of one call from the same events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer` |
+| `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `token-counter.js`: `createTokenCounter`, the tokens of one call from the same events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer`; `use-counter.js`: how often each tool and skill of the hub is used, for the leader boards of Harness Hub |
 | `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
 | `src/helper-guard.js`, `src/helper-guard-main.js`, `src/helper-remains.js`, `src/process-tree.js` | The second process that stops helpers when their hub is killed, what is left of them on Windows, and stopping a program with everything it started |
 | `src/private-variables.js` | The variables with secrets of connections and web hooks, which helpers don't get |
@@ -322,7 +329,7 @@ This table maps paths in the repository to what they hold.
 | `src/harness-report.js` | Turning hook events into chat reports |
 | `src/review/` | [Review check](pipeline.md#review-check): since when a chat's work has not been reviewed (`work.js`), the diff for reviewers and what counts as a code change (`changes.js`), the decision when an agent stops (`check.js`), what a run of parts already reviewed (`landed.js`), the small files per chat (`chat-file.js`) |
 | `bin/harness-hub.js` | Harness Hub process: claims the one window, starts the selected renderer, ends by the closing rules. `npm run window` runs it |
-| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (the chats and helpers built by `getCanvasTrees`, each with the program that runs it; the other AI programs in the sidebar in `programs.js`; the right-click menu in `menu.js` and what it did to cards in `cards.js`; dragging, zooming and the lines in `canvas.js`). `page/new-look/` is what you see of it: its start and live connection (`app.js`), the bars (`bars.js`), the sidebar (`sidebar.js`), the cards and their menu (`team-canvas.js` and `team-menu.js`, on top of `canvas.js` and `menu.js`) and their rules (`frame-model.js`), short movements (`motion.js`), Presets & Pipeline (`presets.js`), Settings (`settings.js`) and the details panel (`panel.js`), each with its rules in a `-model.js` next to it, the Changelog (`changelog.js`) and the list and on/off switch that they share (`controls.js`); `page/fonts/` has its fonts and icons, which the native window uses too |
+| `src/harness-hub/` | Its parts: state file and names (`protocol.js`), starting and finding the window (`launch.js`), server, chats and restored session metadata (`sessions.js`), settings, open harnesses and process polling (`harness-watch.js`, `watch.ps1`), the AI programs and which chats and helpers each one runs (`process-inventory.js`), bounded restart snapshot (`snapshot.js`), the plugins of the hub and of the agent apps (`plugin-list.js`), the skills that the window shows and changes (`skill-files.js`, with the routes in `skill-routes.js`), the hub's tools as their real registrations describe them (`tool-list.js`), native discovery and stdin handshake (`native-ui.js`), browser, focus on Windows (`window.ps1`), and the page in `page/` (the chats and helpers built by `getCanvasTrees`, each with the program that runs it; the other AI programs in the sidebar in `programs.js`; the right-click menu in `menu.js` and what it did to cards in `cards.js`; dragging, zooming and the lines in `canvas.js`). `page/new-look/` is what you see of it: its start and live connection (`app.js`), the bars (`bars.js`), the sidebar (`sidebar.js`), the cards and their menu (`team-canvas.js` and `team-menu.js`, on top of `canvas.js` and `menu.js`) and their rules (`frame-model.js`), short movements (`motion.js`), Presets & Pipeline (`presets.js`), Plugins (`plugins.js`), Skills (`skills.js`) and Tools (`tools.js`) with the list and leader board that they share (`library.js`), Settings (`settings.js`) and the details panel (`panel.js`), each with its rules in a `-model.js` next to it, the Changelog (`changelog.js`) and the list and on/off switch that they share (`controls.js`); `page/fonts/` has its fonts and icons, which the native window uses too |
 | `rust/` | The native files: `crates/search-engine` (search addon), `crates/harness-hub-ui` (Harness Hub window: what you see in `src/new_look/`, the connection, keys and settings behind it in `src/shell/`, dragging, zooming and the lines in `src/canvas/`, the manager window and the app launcher in `src/manager/`; `--demo` opens it with made-up chats), `crates/hub-protocol` (messages, settings, presets), `crates/hub-terminal` (the terminal inside the window), `crates/search-engine/src/process_job.rs` (the Windows job that ends a test command together with everything it started), `fixtures/` (results of the page's own layout, model and card code that the Rust tests must match) and `dev/` (`demo-window.mjs`, `check-bundle.mjs`) |
 | `src/config.js`, `src/models.js` | Config, PATH and environment; on-demand model discovery |
 | `src/claude-app.js` | Finding the copy of Claude Code that the Claude app brings along, which often knows newer models than the `claude` command |
@@ -341,7 +348,7 @@ This table maps paths in the repository to what they hold.
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
-| `dev/` | Test tools that are not part of an installation: the Rust checks (`check-rust.js`), seeded input for fuzz and property tests (`generated-input.js`), packers and other parts for made-up archives (`lzma-encoder.js`, `bzip2-encoder.js`, `file-inspect-fixtures.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`, with the models and pipeline runs in `demo-teams.js`, `demo-browser.js` for pictures of it and `new-look/` for its sheet of colours and controls, its measurements, and `fake-page.js` for its tests), pictures of the native window (`native-pictures.js`), the tool that cuts the icon fonts (`cut-icons.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), and the comparison of whole teams with real agents (`team-benchmark/`) |
+| `dev/` | Test tools that are not part of an installation: the Rust checks (`check-rust.js`), seeded input for fuzz and property tests (`generated-input.js`), packers and other parts for made-up archives (`lzma-encoder.js`, `bzip2-encoder.js`, `file-inspect-fixtures.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`, with the models and pipeline runs in `demo-teams.js`, the plugins in `demo-plugins.js`, the skills, tools and their numbers in `demo-library.js`, `demo-browser.js` for pictures of it and `new-look/` for its sheet of colours and controls, its measurements, and `fake-page.js` and `skill-samples.js` for its tests), pictures of the native window (`native-pictures.js`), the tool that cuts the icon fonts (`cut-icons.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), and the comparison of whole teams with real agents (`team-benchmark/`) |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
@@ -499,6 +506,7 @@ The window talks to the same `src/harness-hub/server.js` as the page. To try a b
 | `node rust/dev/demo-window.mjs --release` | Opens it with made-up chats and helpers for a minute. `--reconnect` also drops the connection once, and `--binary FILE` opens another build. It fails when the window never connects |
 | `node rust/dev/demo-window.mjs --release --bench --seconds 9` | Measures how long the window needs to start its graphics, draw for the first time and connect, and how often it can redraw in five seconds. `--uncapped` asks for no vsync. Neither number says how many frames the screen really showed |
 | `node dev/native-pictures.js "help 900x700, click Shortcuts"` | Draws the window into `temporary/native-pictures/help.png` without opening it. It can click, right-click, drag, press keys and type. `900x700 light`, `empty` and `manager` draw it in the light theme, without chats, or draw the manager. You name a control the way a screen reader says it, and a wrong name prints all of them. The first lines of the file list the steps |
+| `node dev/demo-library.js` | Writes the skills, tools and numbers for the native window's demo again, after a skill or a tool changed |
 | `node rust/fixtures/generate.mjs` | Writes the expected results again after a change to `layout.js`, `model.js`, `cards.js` or `menu.js` in `page/`, or to a `-model.js` in `page/new-look/`. `npm test` fails while they are out of date |
 
 The hub opens the browser window instead when the program cannot start, does not connect within 30 seconds, or ends
@@ -520,6 +528,36 @@ a restart or update, so saves arrive in the order the user made them and are not
 
 On Windows the window tries Vulkan, then Direct3D 12, then OpenGL, because Vulkan started faster and used less memory
 where it was measured. `WGPU_BACKEND` (for example `dx12`) picks one and turns the other attempts off.
+
+### How the window looks
+
+The page and the native window look like the team screen of a game: warm, calm, and every helper has a badge you know at a glance.
+A few rules keep it that way.
+
+- **One meaning per colour.** Marigold is selected or the main button, sky blue is working, green is done, coral is failed. Role
+  colours appear only on role badges.
+- Every state also has a word and its own symbol, so nobody has to rely on colour.
+- About nine tenths of the screen stays neutral. If two bright things compete, one of them is wrong.
+- The badge with the cut corner belongs to roles and to the Harness Hub mark. Nothing else gets that shape.
+- No glows, glass or gradients on controls, no points or health bars, no all-capitals labels, and no text below 12 px at 100% zoom.
+- Plain words. "Settings" stays "Settings".
+
+These things have cost us time before:
+
+- A test can't see what lies on top of what. Look at a picture after each change, in dark and light and in a small window.
+- A browser window that is hidden or covered gets no animation frames, so it looks as if a change did nothing. Taking a picture gives
+  it one.
+- In egui, a movement follows `input.time`, and egui adds one more frame to the last one you asked for. Tests have to set
+  `RawInput.time` (`new_look/motion_tests.rs`).
+- In egui, plain text reaches a screen reader as a value and a control as a name. Tests that look for a text need both (`spoken` in
+  `new_look/pictures.rs`).
+- egui drops the keyboard's place when a button disappears. Give it to the control that stays (`new_look/panel/mod.rs`).
+- A text that hangs on the pointer counts as an area above everything. Code that asks what lies above a card has to leave it out, or
+  the text flickers and swallows clicks (`covered_by_area_above` in `canvas/mod.rs`).
+- Two controls with the same name in one part of the window need their own `push_id`.
+- egui fills only convex shapes, which is why the icons are a font. That font doesn't cover every script: Cyrillic, Chinese, Greek and
+  emoji come from the system, and in the native window they aren't bold in titles.
+- The size of a card is in `layout.js`, `layout/mod.rs`, `new-look/canvas.css` and some tests. Change them together.
 
 ## Removing a checkout
 

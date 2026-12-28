@@ -25,6 +25,9 @@ pub const SPARK: Icon = Icon::fill("\u{e6a2}");
 pub const MARK: Icon = Icon::fill("\u{e67c}");
 pub const PINNED: Icon = Icon::fill("\u{e3e2}");
 pub const USERS_OPEN: Icon = Icon::fill("\u{e68e}");
+pub const PUZZLE_OPEN: Icon = Icon::fill("\u{e596}");
+pub const SKILLS_OPEN: Icon = Icon::fill("\u{e62c}");
+pub const TOOLS_OPEN: Icon = Icon::fill("\u{eca0}");
 pub const TERMINAL_OPEN: Icon = Icon::fill("\u{eae8}");
 pub const SCROLL_OPEN: Icon = Icon::fill("\u{eb7a}");
 pub const GEAR_OPEN: Icon = Icon::fill("\u{e272}");
@@ -32,6 +35,13 @@ pub const WRENCH_OPEN: Icon = Icon::fill("\u{e5d4}");
 pub const IDLE: Icon = Icon::bold("\u{e18a}");
 pub const TREE: Icon = Icon::bold("\u{e67c}");
 pub const USERS: Icon = Icon::bold("\u{e68e}");
+pub const PUZZLE: Icon = Icon::bold("\u{e596}");
+pub const SKILLS: Icon = Icon::bold("\u{e62c}");
+pub const TOOLS: Icon = Icon::bold("\u{eca0}");
+pub const TROPHY: Icon = Icon::bold("\u{e67e}");
+pub const FILE: Icon = Icon::bold("\u{e23a}");
+pub const TRASH: Icon = Icon::bold("\u{e4a6}");
+pub const OFFLINE: Icon = Icon::bold("\u{eb56}");
 pub const TERMINAL: Icon = Icon::bold("\u{eae8}");
 pub const SCROLL: Icon = Icon::bold("\u{eb7a}");
 pub const GEAR: Icon = Icon::bold("\u{e272}");
@@ -63,7 +73,7 @@ pub const FOLDER: Icon = Icon::bold("\u{e24a}");
 pub const LATEST: Icon = Icon::bold("\u{e03e}");
 
 /// Every icon with its name.
-pub const ALL: [(&str, Icon); 59] = [
+pub const ALL: [(&str, Icon); 69] = [
     ("crown", CROWN),
     ("book", BOOK),
     ("route", ROUTE),
@@ -87,6 +97,9 @@ pub const ALL: [(&str, Icon); 59] = [
     ("mark", MARK),
     ("pinned", PINNED),
     ("users-open", USERS_OPEN),
+    ("puzzle-open", PUZZLE_OPEN),
+    ("skills-open", SKILLS_OPEN),
+    ("tools-open", TOOLS_OPEN),
     ("terminal-open", TERMINAL_OPEN),
     ("scroll-open", SCROLL_OPEN),
     ("gear-open", GEAR_OPEN),
@@ -94,6 +107,13 @@ pub const ALL: [(&str, Icon); 59] = [
     ("idle", IDLE),
     ("tree", TREE),
     ("users", USERS),
+    ("puzzle", PUZZLE),
+    ("skills", SKILLS),
+    ("tools", TOOLS),
+    ("trophy", TROPHY),
+    ("file", FILE),
+    ("trash", TRASH),
+    ("offline", OFFLINE),
     ("terminal", TERMINAL),
     ("scroll", SCROLL),
     ("gear", GEAR),

@@ -1,7 +1,7 @@
 //! Made-up chats, helpers and programs for the trial, and a stand-in for the hub that sends them. They are the messages
 //! of a real hub, so the trial goes the same way as a live window.
 
-use crate::client::{ClientCommand, ClientEvent, ClientHandle, Request, offline_handle};
+use crate::client::{ClientCommand, ClientEvent, ClientHandle, Request, SkillCall, offline_handle};
 use crate::state::{HubState, NodeStatus};
 use hub_protocol::{ShowMode, StreamMessage};
 use serde_json::{Value, json};
@@ -62,9 +62,24 @@ impl Hub {
                         Request::Changelog => {
                             Ok(json!({ "version": VERSION, "markdown": CHANGELOG }))
                         }
+                        Request::Plugins(_) => {
+                            Ok(serde_json::from_str(include_str!("demo-plugins.json"))
+                                .expect("the made-up plugins are JSON"))
+                        }
+                        Request::Skills => Ok(library(now_ms)["skills"].take()),
+                        Request::Tools => Ok(library(now_ms)["tools"].take()),
                         Request::CheckUpdate => Ok(new_version(now_ms)),
                         _ => {
                             refusal(request).map_or_else(|| Ok(json!({})), |text| Err(text.into()))
+                        }
+                    },
+                },
+                ClientCommand::Skill { id, call } => ClientEvent::Skill {
+                    id,
+                    result: match call {
+                        SkillCall::Read(key) => Ok(skill_text(&key)),
+                        SkillCall::Save(_) | SkillCall::Remove(_) => {
+                            Err("The trial doesn't change your skills.".to_owned())
                         }
                     },
                 },
@@ -94,6 +109,36 @@ fn models_and_runs(now_ms: f64) -> Value {
     answers
 }
 
+/// What the Skills and the Tools page ask for. Its times count from the moment it was written.
+pub(super) fn library(now_ms: f64) -> Value {
+    let mut answers: Value = serde_json::from_str(include_str!("demo-library.json"))
+        .expect("the made-up answers are JSON");
+    let moved = now_ms - answers["now"].as_f64().unwrap_or_default();
+    let shift = |time: &mut Value| *time = json!(time.as_f64().unwrap_or_default() + moved);
+    for page in ["skills", "tools"] {
+        let uses = &mut answers[page]["uses"];
+        shift(&mut uses["since"]);
+        for entry in uses[page].as_object_mut().into_iter().flatten() {
+            shift(&mut entry.1["last"]);
+        }
+    }
+    answers
+}
+
+fn skill_text(key: &str) -> Value {
+    let mut answers = library(0.0);
+    let files = answers["skills"]["files"].take();
+    let file = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|file| file["key"] == key);
+    json!({
+        "key": key, "text": answers["text"], "revision": "1",
+        "description": file.map_or(Value::Null, |file| file["description"].clone()),
+    })
+}
+
 fn new_version(now_ms: f64) -> Value {
     json!({ "currentVersion": VERSION, "latestVersion": "0.11.0", "latestTag": "v0.11.0", "available": true, "checkedAt": now_ms })
 }
@@ -104,7 +149,13 @@ fn refusal(request: Request) -> Option<&'static str> {
         Request::Manager => Some("The trial doesn't open the manager"),
         Request::Update | Request::ClientUpdate(_) => Some("The trial doesn't install updates"),
         Request::Restart => Some("The trial has no hub to restart"),
-        Request::Models(_) | Request::Pipeline | Request::CheckUpdate | Request::Changelog => None,
+        Request::Models(_)
+        | Request::Pipeline
+        | Request::Plugins(_)
+        | Request::Skills
+        | Request::Tools
+        | Request::CheckUpdate
+        | Request::Changelog => None,
     }
 }
 
@@ -193,6 +244,7 @@ fn chats_and_programs(now_ms: f64) -> Vec<Value> {
             { "id": "foreign:8100", "pid": 8100, "harness": "cursor", "name": "Cursor", "source": "foreign",
                 "status": "unknown", "description": "", "chats": [], "calls": [] },
         ]}),
+        json!({ "type": "harnesses", "open": ["claude", "codex", "deepseek"] }),
         json!({ "type": "agentApps", "text": "Last check: Claude Code and Codex are up to date." }),
         json!({ "type": "synced" }),
     ]

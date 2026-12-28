@@ -333,10 +333,9 @@ fn key_event(key: egui::Key) -> egui::Event {
 
 #[test]
 fn js_round_matches_javascript() {
-    assert_eq!(super::view::js_round(2.5), 3.0);
-    assert_eq!(super::view::js_round(-2.5), -2.0);
-    assert_eq!(super::view::js_round(-0.5), 0.0);
-    assert_eq!(super::view::js_round(1.4), 1.0);
+    let rounded = [2.5, -2.5, -0.5, -0.6, 1.4].map(crate::layout::js_round);
+    assert_eq!(rounded, [3.0, -2.0, 0.0, -1.0, 1.0]);
+    assert!(rounded[2].is_sign_positive(), "not -0");
 }
 
 #[test]

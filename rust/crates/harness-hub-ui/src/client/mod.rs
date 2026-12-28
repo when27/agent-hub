@@ -1,5 +1,6 @@
 //! Talks to `src/harness-hub/server.js` on 127.0.0.1 from a thread of its own.
 
+use crate::layout::js_round;
 use hub_protocol::StreamMessage;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -119,11 +120,6 @@ impl Startup {
     }
 }
 
-/// `Math.round` in `browser.js` rounds halves toward positive infinity, which Rust's `round` does not.
-fn js_round(value: f64) -> f64 {
-    (value + 0.5).floor()
-}
-
 /// `saneBounds` from `browser.js`, including its rounding.
 fn sane_bounds(value: &serde_json::Value) -> Option<WindowBounds> {
     let object = value.as_object()?;
@@ -162,6 +158,12 @@ pub enum Request {
     Models(bool),
     /// `GET /pipeline`.
     Pipeline,
+    /// `GET /plugins`, or `GET /plugins?refresh=1` when true.
+    Plugins(bool),
+    /// `GET /skills`: every skill file, and how often each skill was used.
+    Skills,
+    /// `GET /tools`: the hub's own tools, and how often each was used.
+    Tools,
     /// `GET /update?refresh=1`, the page's "Check for updates" action.
     CheckUpdate,
     /// `POST /update`.
@@ -174,6 +176,17 @@ pub enum Request {
     Manager,
     /// `POST /client-update` with `{"id": app}`, updates one agent app.
     ClientUpdate(&'static str),
+}
+
+/// Reading or changing one skill. It carries text of its own, so it isn't a [`Request`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkillCall {
+    /// `GET /skills/text?key=`.
+    Read(String),
+    /// `POST /skills/save` with this body.
+    Save(serde_json::Value),
+    /// `POST /skills/remove` with this body.
+    Remove(serde_json::Value),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +219,11 @@ pub enum ClientEvent {
         request: Request,
         result: Result<serde_json::Value, String>,
     },
+    /// The answer to the [`ClientCommand::Skill`] with this `id`.
+    Skill {
+        id: u64,
+        result: Result<serde_json::Value, String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +241,11 @@ pub enum ClientCommand {
     /// One authenticated read or action for a page. The answer arrives as [`ClientEvent::Response`]
     /// with the same [`Request`].
     Request(Request),
+    /// `id` comes back in the answer, a [`ClientEvent::Skill`].
+    Skill {
+        id: u64,
+        call: SkillCall,
+    },
     /// Stop at once: queued writes get at most `limit` in total to reach the server.
     Shutdown {
         limit: Duration,
@@ -425,9 +448,25 @@ struct QueuedPost {
     request: PostRequest,
 }
 
+/// What the pool of page requests can do.
+#[derive(Debug, Clone)]
+enum Work {
+    Page(Request),
+    Skill { id: u64, call: SkillCall },
+}
+
+impl Work {
+    fn answered(self, result: Result<serde_json::Value, String>) -> ClientEvent {
+        match self {
+            Self::Page(request) => ClientEvent::Response { request, result },
+            Self::Skill { id, .. } => ClientEvent::Skill { id, result },
+        }
+    }
+}
+
 /// One page request with the number of earlier writes a restart or update must wait for.
 struct QueuedRequest {
-    request: Request,
+    work: Work,
     after_write: u64,
 }
 
@@ -886,15 +925,17 @@ fn handle_command(
             } else {
                 0
             };
-            return dispatch_request(
-                QueuedRequest {
-                    request,
-                    after_write,
-                },
-                request_tx,
-                control,
-                sink,
-            );
+            let work = Work::Page(request);
+            let queued = QueuedRequest { work, after_write };
+            return dispatch_request(queued, request_tx, control, sink);
+        }
+        ClientCommand::Skill { id, call } => {
+            let work = Work::Skill { id, call };
+            let queued = QueuedRequest {
+                work,
+                after_write: 0,
+            };
+            return dispatch_request(queued, request_tx, control, sink);
         }
         ClientCommand::SaveSettings { id, patch } => PostRequest::SaveSettings { id, patch },
         ClientCommand::ClearFinished(keep) => {
@@ -928,10 +969,7 @@ fn dispatch_request(
     match request_tx.try_send(request) {
         Ok(()) => CommandOutcome::Continue,
         Err(tokio::sync::mpsc::error::TrySendError::Full(request)) => {
-            if sink.send(ClientEvent::Response {
-                request: request.request,
-                result: Err(REQUEST_BUSY_MESSAGE.to_string()),
-            }) {
+            if sink.send(request.work.answered(Err(REQUEST_BUSY_MESSAGE.to_string()))) {
                 CommandOutcome::Continue
             } else {
                 CommandOutcome::WorkerGone { close: false }
@@ -1192,6 +1230,10 @@ fn request_route(request: Request) -> (&'static str, &'static str) {
         Request::Models(false) => ("GET", "/models"),
         Request::Models(true) => ("GET", "/models?refresh=1"),
         Request::Pipeline => ("GET", "/pipeline"),
+        Request::Plugins(false) => ("GET", "/plugins"),
+        Request::Plugins(true) => ("GET", "/plugins?refresh=1"),
+        Request::Skills => ("GET", "/skills"),
+        Request::Tools => ("GET", "/tools"),
         Request::CheckUpdate => ("GET", "/update?refresh=1"),
         Request::Update => ("POST", "/update"),
         Request::Restart => ("POST", "/restart"),
@@ -1224,10 +1266,14 @@ impl RequestTimeouts {
         match request {
             Request::Update => self.update,
             Request::ClientUpdate(_) => self.update,
-            Request::Models(_) | Request::CheckUpdate | Request::Restart | Request::Manager => {
-                self.action
+            Request::Models(_)
+            | Request::Plugins(_)
+            | Request::CheckUpdate
+            | Request::Restart
+            | Request::Manager => self.action,
+            Request::Pipeline | Request::Changelog | Request::Skills | Request::Tools => {
+                self.default
             }
-            Request::Pipeline | Request::Changelog => self.default,
         }
     }
 }
@@ -1254,7 +1300,7 @@ async fn request_worker(
         while tasks.len() < MAX_IN_FLIGHT_REQUESTS && index < waiting.len() {
             if writes_ready(&writes, waiting[index].after_write) {
                 let queued = waiting.remove(index);
-                spawn_queued_request(&mut tasks, &context, queued.request, &sink, &control);
+                spawn_queued_request(&mut tasks, &context, queued.work, &sink, &control);
             } else {
                 index += 1;
             }
@@ -1276,7 +1322,7 @@ async fn request_worker(
                             spawn_queued_request(
                                 &mut tasks,
                                 &context,
-                                queued.request,
+                                queued.work,
                                 &sink,
                                 &control,
                             );
@@ -1312,13 +1358,13 @@ fn writes_ready(writes: &watch::Receiver<WriteProgress>, after_write: u64) -> bo
 fn spawn_queued_request(
     tasks: &mut tokio::task::JoinSet<()>,
     context: &RequestClient,
-    request: Request,
+    work: Work,
     sink: &EventSink,
     control: &UnboundedSender<Control>,
 ) {
     tasks.spawn(run_request(
         context.clone(),
-        request,
+        work,
         sink.clone(),
         control.clone(),
     ));
@@ -1332,28 +1378,18 @@ enum RequestOutcome {
 
 async fn run_request(
     context: RequestClient,
-    request: Request,
+    work: Work,
     sink: EventSink,
     control: UnboundedSender<Control>,
 ) {
-    let outcome = fetch_request(&context, request).await;
+    let outcome = fetch_request(&context, &work).await;
     match outcome {
-        RequestOutcome::Value(value) => send_response_event(
-            &sink,
-            &control,
-            ClientEvent::Response {
-                request,
-                result: Ok(value),
-            },
-        ),
-        RequestOutcome::Error(message) => send_response_event(
-            &sink,
-            &control,
-            ClientEvent::Response {
-                request,
-                result: Err(message),
-            },
-        ),
+        RequestOutcome::Value(value) => {
+            send_response_event(&sink, &control, work.answered(Ok(value)));
+        }
+        RequestOutcome::Error(message) => {
+            send_response_event(&sink, &control, work.answered(Err(message)));
+        }
         RequestOutcome::Gone => {
             let _ = control.send(Control::Close);
         }
@@ -1366,20 +1402,44 @@ fn send_response_event(sink: &EventSink, control: &UnboundedSender<Control>, eve
     }
 }
 
-async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutcome {
-    let (method, path) = request_route(request);
-    let url = format!("{}{path}", context.base_url);
-    let body = match request {
-        Request::ClientUpdate(app) => match serde_json::to_vec(&serde_json::json!({ "id": app })) {
-            Ok(body) => body,
-            Err(_) => return RequestOutcome::Error(REQUEST_INVALID_MESSAGE.to_string()),
+/// The method, address and body of one request.
+fn http_call(base_url: &str, work: &Work) -> Option<(&'static str, reqwest::Url, Vec<u8>)> {
+    let page = |path: &str| reqwest::Url::parse(&format!("{base_url}{path}")).ok();
+    match work {
+        Work::Page(request) => {
+            let (method, path) = request_route(*request);
+            let body = match request {
+                Request::ClientUpdate(app) => serde_json::json!({ "id": app }).to_string(),
+                _ => "{}".to_owned(),
+            };
+            Some((method, page(path)?, body.into_bytes()))
+        }
+        Work::Skill { call, .. } => match call {
+            SkillCall::Read(key) => {
+                let mut url = page("/skills/text")?;
+                url.query_pairs_mut().append_pair("key", key);
+                Some(("GET", url, Vec::new()))
+            }
+            SkillCall::Save(body) => {
+                Some(("POST", page("/skills/save")?, body.to_string().into_bytes()))
+            }
+            SkillCall::Remove(body) => Some((
+                "POST",
+                page("/skills/remove")?,
+                body.to_string().into_bytes(),
+            )),
         },
-        _ => b"{}".to_vec(),
+    }
+}
+
+async fn fetch_request(context: &RequestClient, work: &Work) -> RequestOutcome {
+    let Some((method, url, body)) = http_call(&context.base_url, work) else {
+        return RequestOutcome::Error(REQUEST_INVALID_MESSAGE.to_string());
     };
     let builder = if method == "POST" {
         context
             .client
-            .post(&url)
+            .post(url)
             .header(reqwest::header::COOKIE, &context.cookie_header)
             .header(reqwest::header::ORIGIN, &context.base_url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -1387,10 +1447,13 @@ async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutc
     } else {
         context
             .client
-            .get(&url)
+            .get(url)
             .header(reqwest::header::COOKIE, &context.cookie_header)
     };
-    let timeout = context.timeouts.for_request(request);
+    let timeout = match work {
+        Work::Page(request) => context.timeouts.for_request(*request),
+        Work::Skill { .. } => context.timeouts.default,
+    };
     let response = match builder.timeout(timeout).send().await {
         Ok(response) => response,
         Err(error) if error.is_timeout() => {
@@ -1404,7 +1467,11 @@ async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutc
     }
     if !status.is_success() {
         let body = read_start(response, MAX_ERROR_BODY_BYTES).await;
-        return RequestOutcome::Error(request_failure_message(request, status.as_u16(), &body));
+        let status = status.as_u16();
+        return RequestOutcome::Error(match work {
+            Work::Page(request) => request_failure_message(*request, status, &body),
+            Work::Skill { .. } => failure_message(status, &body),
+        });
     }
     let body = match read_bounded(response, context.max_response_bytes).await {
         BodyRead::Body(body) => body,
@@ -1422,10 +1489,11 @@ async fn fetch_request(context: &RequestClient, request: Request) -> RequestOutc
         Ok(value) => value,
         Err(_) => return RequestOutcome::Error(REQUEST_INVALID_MESSAGE.to_string()),
     };
-    match ok_failure(request, &value) {
-        Some(message) => RequestOutcome::Error(message),
-        None => RequestOutcome::Value(value),
-    }
+    let failure = match work {
+        Work::Page(request) => ok_failure(*request, &value),
+        Work::Skill { .. } => None,
+    };
+    failure.map_or(RequestOutcome::Value(value), RequestOutcome::Error)
 }
 
 /// `POST /update`, `POST /restart` and `POST /client-update` can answer 200 with `{ "ok": false }`;
@@ -1458,17 +1526,21 @@ fn ok_failure(request: Request, value: &serde_json::Value) -> Option<String> {
 }
 
 fn request_failure_message(request: Request, status_code: u16, body: &[u8]) -> String {
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) {
-        if let Some(text) = json_message(&value, "error") {
-            return text;
-        }
-        if matches!(request, Request::Update | Request::ClientUpdate(_))
-            && let Some(text) = json_message(&value, "message")
-        {
-            return text;
-        }
+    if matches!(request, Request::Update | Request::ClientUpdate(_))
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(body)
+        && json_message(&value, "error").is_none()
+        && let Some(text) = json_message(&value, "message")
+    {
+        return text;
     }
-    format!("Harness Hub answered HTTP {status_code}.")
+    failure_message(status_code, body)
+}
+
+fn failure_message(status_code: u16, body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| json_message(&value, "error"))
+        .unwrap_or_else(|| format!("Harness Hub answered HTTP {status_code}."))
 }
 
 /// A non-empty string field from a JSON answer, cut to a length that fits in a notice.

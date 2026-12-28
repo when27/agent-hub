@@ -24,6 +24,12 @@ const DEFAULT_SCROLLBACK_LINES: usize = 5_000;
 /// vt100 cells are 32 bytes. 50,000 lines of 200 columns need 320 MB per terminal, and eight would
 /// need 2.56 GB. 20,000 lines need 128 MB, so eight stay under about 1 GB.
 const SCROLLBACK_CHOICES: [usize; 3] = [1_000, 5_000, 20_000];
+/// Between two groups of controls in the row above the tabs.
+const GROUP_GAP: f32 = 10.0;
+/// The room that row needs. With less, its second group gets a row of its own.
+const ONE_ROW_WIDTH: f32 = 800.0;
+/// What stands beside the field for the folder.
+const BESIDE_FOLDER: f32 = 240.0;
 const MAX_TABS: usize = 8;
 const MAX_TITLE_CHARS: usize = 40;
 /// Enough bytes for 40 of the longest UTF-8 characters, with a cap for hostile titles.
@@ -257,6 +263,36 @@ fn is_typing(event: &Event) -> bool {
             | Event::Copy
             | Event::Cut
     )
+}
+
+/// How many lines the terminal keeps, and whether its shell runs. Returns whether the number was changed.
+fn show_scrollback(
+    ui: &mut Ui,
+    colors: &TerminalColors,
+    scrollback_lines: &mut usize,
+    state: &str,
+) -> bool {
+    let mut is_changed = false;
+    let label = ui.colored_label(colors.muted, "Scrollback");
+    let list = egui::ComboBox::from_id_salt("terminal-scrollback")
+        .width(96.0)
+        .selected_text(scrollback_label(*scrollback_lines))
+        .show_ui(ui, |ui| {
+            for lines in SCROLLBACK_CHOICES {
+                let is_chosen = *scrollback_lines == lines;
+                if ui
+                    .selectable_label(is_chosen, scrollback_label(lines))
+                    .clicked()
+                {
+                    *scrollback_lines = lines;
+                    is_changed = true;
+                }
+            }
+        });
+    list.response.labelled_by(label.id);
+    ui.add_space(GROUP_GAP);
+    ui.colored_label(colors.muted, state);
+    is_changed
 }
 
 /// The key that pressed a button of the panel must not reach the shell as well: Enter would run what was just pasted.
@@ -767,10 +803,18 @@ impl TerminalPanel {
             let folder = &mut self.folder;
             let folder_problem = &mut self.folder_problem;
             let scrollback_lines = &mut self.scrollback_lines;
-            ui.horizontal_wrapped(|ui| {
+            let width = ui.available_width();
+            let is_one_row = width >= ONE_ROW_WIDTH;
+            ui.horizontal(|ui| {
                 let label = ui.colored_label(colors.muted, "Folder");
                 let edit = ui
-                    .add(egui::TextEdit::singleline(folder).desired_width(320.0))
+                    .add(
+                        egui::TextEdit::singleline(folder)
+                            .desired_width((width - BESIDE_FOLDER).clamp(100.0, 320.0))
+                            .align(egui::Align2::LEFT_CENTER)
+                            .min_size(vec2(0.0, ui.spacing().interact_size.y))
+                            .margin(ui.spacing().button_padding),
+                    )
                     .labelled_by(label.id);
                 let is_entered =
                     edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
@@ -797,27 +841,16 @@ impl TerminalPanel {
                 if ui.add_enabled(has_tabs, Button::new("Clear")).clicked() {
                     clear = true;
                 }
-                let label = ui.colored_label(colors.muted, "Scrollback");
-                let list = egui::ComboBox::from_id_salt("terminal-scrollback")
-                    .width(96.0)
-                    .selected_text(scrollback_label(*scrollback_lines))
-                    .show_ui(ui, |ui| {
-                        for lines in SCROLLBACK_CHOICES {
-                            if ui
-                                .selectable_label(
-                                    *scrollback_lines == lines,
-                                    scrollback_label(lines),
-                                )
-                                .clicked()
-                            {
-                                *scrollback_lines = lines;
-                                scrollback_changed = true;
-                            }
-                        }
-                    });
-                list.response.labelled_by(label.id);
-                ui.colored_label(colors.muted, state);
+                if is_one_row {
+                    ui.add_space(GROUP_GAP);
+                    scrollback_changed = show_scrollback(ui, colors, scrollback_lines, state);
+                }
             });
+            if !is_one_row {
+                ui.horizontal(|ui| {
+                    scrollback_changed = show_scrollback(ui, colors, scrollback_lines, state);
+                });
+            }
         }
         if new_terminal {
             take_focus |= self.new_terminal(size);

@@ -588,6 +588,9 @@ asked hang below it, and a helper's own searches hang below that helper.
 | Fold or hide the sidebar | The button at its top, or Ctrl+B: full, icons only, hidden. |
 | Choose an operation preset | **None**, **Low**, **Medium** or **High** in the top bar. See [Operation presets](pipeline.md#operation-presets). |
 | See who does what in a preset, and the active pipeline run | **Presets & Pipeline** in the sidebar. |
+| See every plugin you have, of Agent Hub and of your agent apps | **Plugins** in the sidebar. See [Plugins, skills and tools](#plugins-skills-and-tools). |
+| Read, change or add skills, and see which ones are used | **Skills** in the sidebar |
+| Look up what the hub's tools do, and see which ones are used | **Tools** in the sidebar |
 
 Zooming by hand stops at 25%, but **Fit** may go further out when you have very many chats.
 
@@ -632,6 +635,38 @@ Right-click the empty canvas to tidy up everything at once:
   You can also arrange the cards or fit them to the window here.
 
 Pins, colours and closed cards last until you close the window.
+
+### Plugins, skills and tools
+
+**Plugins** lists the [plugins](plugins.md) of Agent Hub and the ones you installed in Claude Code, Codex, Antigravity and
+DeepSeek Harness. Each says what it adds and whether it's on. When one of these apps isn't open, its plugins are
+marked **Offline**. The page only shows plugins. To switch one of Agent Hub on or off, use `agent-hub plugins enable ID` or
+`disable ID`, and for the others their own app.
+
+**Skills** has a folder for each place that skills come from: your own, the ones that come with Agent Hub, and one for each
+plugin with skills. Click one to read or change it, then choose **Save** or press Ctrl+S.
+
+- To add skills, drop Markdown files anywhere on the page, or click **New skill**. A dropped file opens with its name and text
+  filled in and isn't saved yet, so you can read it first. That matters when it's from someone else, because your agents
+  follow what a skill says.
+- **When to use it** is the one sentence that agents see before they load a skill. Without it, you can't save.
+- Your own skills go into `local/plugins/my/` and stay on this computer. Agents know them as `my-` and their name, such as
+  `my-release-notes`. A name like `release-notes/german` adds a topic to a skill of yours.
+- What you change in a skill of Agent Hub stays when Agent Hub updates. The new version of the skill is then beside yours,
+  with `.new` at the end of its name. In a Git checkout, commit your change first: updates wait while something is uncommitted.
+- To remove a skill that has topics, remove the topics first.
+- A plugin that is off, or whose files were changed outside of the window, can only be read. The page says which command turns
+  it on.
+- Agents get a changed text the next time they load the skill. If you have changes that aren't saved, the window asks before it
+  closes or restarts.
+
+**Tools** explains every tool that the hub gives to your agents, and what they can pass to it. Tools are part of the program,
+so you can't add one here.
+
+Skills and Tools open with a **leader board**: how often each one was used in the last 7 days, the last 30 days or since the
+counting began, by your chats and by helpers together. A skill counts when an agent loads it, or when the hub hands it to a
+helper. At the end of the list you see which ones nobody used. The numbers are in `local/use-counts.json`. That file holds
+names, counts and dates, and nothing about what was asked or answered. Delete it to start at zero again.
 
 ### The terminal
 

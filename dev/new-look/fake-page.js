@@ -46,6 +46,8 @@ export class FakeElement {
   }
 
   get lastElementChild() { return this.children.findLast((child) => typeof child === "object") ?? null; }
+  get firstChild() { return this.children[0] ?? null; }
+  get parentElement() { return this.parent; }
   get tagName() { return this.tag.toUpperCase(); }
   get parentNode() { return this.parent; }
   get className() { return [...this.classes].join(" "); }
@@ -123,6 +125,10 @@ export class FakeElement {
   matches(selector) {
     return selector.startsWith(".") ? this.classes.has(selector.slice(1)) : this.tag === selector;
   }
+  closest(selector) {
+    for (let current = this; current; current = current.parent) if (current.matches(selector)) return current;
+    return null;
+  }
   querySelectorAll(selector) { return walk(this).filter((element) => element.matches(selector)); }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
@@ -131,6 +137,17 @@ export class FakeElement {
 export function walk(root) {
   const inside = root.children.filter((child) => typeof child === "object");
   return inside.flatMap((child) => [child, ...walk(child)]);
+}
+
+export const allWithClass = (root, className) => walk(root).filter((el) => el.classList?.contains(className));
+export const withClass = (root, className) => allWithClass(root, className)[0] ?? null;
+
+export async function until(check, label = "condition") {
+  const deadline = Date.now() + 1000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 /** Sends an event to `target` and from there up, as a browser does. */

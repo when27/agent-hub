@@ -154,11 +154,16 @@ export class PresetsPage {
     const team = presetTeam(id);
     const badges = make("span", "team-badges");
     badges.setAttribute("aria-hidden", "true");
-    for (const { badge, name: role, count } of team) {
+    for (const row of team) {
+      const { badge, count } = row;
       const member = make("span", "team-member");
-      member.title = role;
+      member.dataset.role = badge;
+      member.title = teamSentence([row]);
       member.append(makeBadge(badge, ""));
-      if (count > 1) member.append(make("span", "", `×${count}`));
+      if (count > 1) {
+        member.classList.add("is-several");
+        member.append(make("span", "", `×${count}`));
+      }
       badges.append(member);
     }
     el.append(head, make("span", "team-text", text), badges, make("span", "sr-only", `Team: ${teamSentence(team)}`));
@@ -234,7 +239,7 @@ export class PresetsPage {
     const [from, to] = [last, chosen].map((card) => card.el.getBoundingClientRect());
     const start = `translate(${from.left - to.left}px, ${from.top - to.top}px)`;
     move(chosen.el, [{ transform: start }, { transform: "none" }], { lengthMs: CHOOSE_MS, pseudoElement: "::after" });
-    const badges = chosen.el.querySelectorAll(".badge");
+    const badges = chosen.el.querySelectorAll(".team-member");
     badges.forEach((badge, index) => {
       const frames = [{ transform: "translateX(-10px)", opacity: 0 }, { transform: "none", opacity: 1 }];
       move(badge, frames, { startMs: turnMs(index, badges.length, LAST_BADGE_MS), lengthMs: CHOOSE_MS - LAST_BADGE_MS });

@@ -80,6 +80,7 @@
 - Chats and helpers are arranged for the size of the window. **Manage Agent Hub** in the sidebar opens the manager.
 - The native window has a **Terminal** page with the user's own shell in up to eight tabs. Agents cannot reach it, the browser page does not have it, and it ends with the window.
 - The Presets & Pipeline page also offers the ready-made templates.
+- **Plugins** lists the hub's plugins and those of the agent apps; it only shows them. **Skills** lets the user read, change and add skills (own ones are `my-<name>`). **Tools** explains every hub tool. Skills and Tools show how often each one was used, counted in `local/use-counts.json`.
 - After a restart it restores a short, cleaned snapshot (30 minutes; no prompts, transcripts, command lines or full paths).
 
 ## Commands for the user

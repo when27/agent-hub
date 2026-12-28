@@ -2,7 +2,7 @@
 
 use crate::layout::{
     Alignment, Bounds, Point, Positions, Rect, Transform, clamp_scale, compute_alignment_guides,
-    reveal_transform, zoom_at_point,
+    js_round, reveal_transform, zoom_at_point,
 };
 
 pub const DRAG_THRESHOLD_PX: f64 = 5.0;
@@ -13,11 +13,6 @@ pub const MAX_ZOOM_FACTOR: f64 = 1.18;
 pub const MIN_TEXT_SCALE: f64 = 0.4;
 /// Matches `Math.exp(-deltaY * 0.002)` in `page/canvas.js`, in egui's content-movement direction.
 pub const WHEEL_ZOOM_SPEED: f64 = 0.002;
-
-/// `Math.round` of JavaScript, which differs from Rust for negative halves.
-pub fn js_round(value: f64) -> f64 {
-    (value + 0.5).floor()
-}
 
 pub fn hypot(dx: f64, dy: f64) -> f64 {
     (dx * dx + dy * dy).sqrt()

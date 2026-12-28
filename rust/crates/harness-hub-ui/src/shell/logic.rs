@@ -2,9 +2,10 @@
 //! selection and cached trees. No egui type lives here so the rules can be tested directly.
 
 use crate::client::{Startup, WindowBounds};
+use crate::layout::js_round;
 use crate::state::cards::{self, CardColor, CardMarks};
 use crate::state::{Chat, HubState, Node, OtherProgram, Tree};
-use hub_protocol::{EndStatus, Role, ShowMode};
+use hub_protocol::ShowMode;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read};
@@ -75,12 +76,6 @@ pub fn monitor_rect(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Option<Monito
         w: f64::from(w) / scale,
         h: f64::from(h) / scale,
     })
-}
-
-/// `Math.round` in JavaScript: halves go towards positive infinity, and `-0` becomes `0`.
-pub fn js_round(value: f64) -> f64 {
-    let rounded = (value + 0.5).floor();
-    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 /// Round observed window geometry the way the browser page does, dropping unusable values.
@@ -645,55 +640,6 @@ pub fn has_hidden_last_text(call: &crate::state::Call) -> bool {
     let shown = last.text.trim();
     let answer = end.answer.trim();
     !shown.is_empty() && shown == answer
-}
-
-pub fn call_role(call: &crate::state::Call) -> &'static str {
-    match call.info.role {
-        Some(Role::Reader) => "reader",
-        Some(Role::Planner) => "planner",
-        Some(Role::Implementor) => "implementor",
-        Some(Role::Auditor) => "auditor",
-        Some(Role::TestWriter) => "test-writer",
-        Some(Role::Merger) => "merger",
-        Some(Role::Debloater) => "debloater",
-        None if call.info.read_only == Some(false) => "implementor",
-        None => "reader",
-    }
-}
-
-pub fn access_label(read_only: Option<bool>) -> &'static str {
-    match read_only {
-        Some(true) => "read only",
-        Some(false) => "can edit",
-        None => "",
-    }
-}
-
-pub fn format_call_title(call: &crate::state::Call) -> String {
-    if !call.info.title.is_empty() {
-        call.info.title.clone()
-    } else if !call.info.agent.is_empty() {
-        call.info.agent.clone()
-    } else {
-        crate::state::role_label(call_role(call)).to_owned()
-    }
-}
-
-pub fn end_status_label(status: EndStatus) -> &'static str {
-    match status {
-        EndStatus::Done => "done",
-        EndStatus::Failed => "failed",
-        EndStatus::Timeout => "timed out",
-        EndStatus::Cancelled => "cancelled",
-        EndStatus::Stopped => "stopped",
-    }
-}
-
-pub fn call_status_label(call: &crate::state::Call) -> &'static str {
-    match &call.end {
-        None => "working",
-        Some(end) => end_status_label(end.status),
-    }
 }
 
 /// Reserve space for desktop panels on small displays. Saved bounds take precedence.

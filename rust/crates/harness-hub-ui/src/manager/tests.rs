@@ -5,6 +5,7 @@ use super::state::{
 };
 use super::view;
 use super::{ManagerApp, Mode, Resources, choose_mode};
+use crate::shell::tests::{assert_has, assert_lacks, key_press, pointer_button};
 use eframe::egui;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -1643,18 +1644,6 @@ fn settled_texts(state: &mut ManagerState, dark: bool, width: f32, height: f32) 
         .map(|(text, _)| text)
         .collect()
 }
-fn assert_has(texts: &[String], needle: &str) {
-    assert!(
-        texts.iter().any(|text| text.contains(needle)),
-        "expected {needle:?} in {texts:?}"
-    );
-}
-fn assert_lacks(texts: &[String], needle: &str) {
-    assert!(
-        !texts.iter().any(|text| text.contains(needle)),
-        "did not expect {needle:?} in {texts:?}"
-    );
-}
 
 #[test]
 fn view_renders_pages_controls_and_dark_theme() {
@@ -1865,24 +1854,6 @@ fn view_works_from_560x420_with_wrapping_and_no_overflow() {
             rect.left() >= -1.0 && rect.right() <= 561.0,
             "text {text:?} out of bounds: {rect:?}"
         );
-    }
-}
-
-fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
     }
 }
 

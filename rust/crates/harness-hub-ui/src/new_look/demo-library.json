@@ -1,0 +1,1951 @@
+{
+ "now": 1798424609873,
+ "text": "# Release notes\n\n## Before you write\n\n- Read the change log since the last version.\n- Say what the reader sees first, then why it matters.\n- One sentence for each change. No ticket numbers.\n\n## Order\n\n1. New\n2. Changed\n3. Fixed\n4. Upgrading\n",
+ "skills": {
+  "groups": [
+   {
+    "id": "my",
+    "title": "My skills",
+    "description": "Skills that you added in Harness Hub.",
+    "canAdd": true,
+    "locked": ""
+   },
+   {
+    "id": "hub",
+    "title": "Agent Hub",
+    "description": "Skills that come with Agent Hub.",
+    "canAdd": false,
+    "locked": ""
+   },
+   {
+    "id": "plugin:code-review-rules",
+    "title": "Code review rules",
+    "description": "What a reviewer looks at first in our projects.",
+    "canAdd": false,
+    "locked": ""
+   },
+   {
+    "id": "plugin:this-computer",
+    "title": "This computer",
+    "description": "Which tools are installed on this computer, where they are and what they are for.",
+    "canAdd": false,
+    "locked": ""
+   },
+   {
+    "id": "plugin:writing-style",
+    "title": "Writing style",
+    "description": "How our texts sound, with examples for release notes, guides and error messages.",
+    "canAdd": false,
+    "locked": "The files of \"Writing style\" were changed outside this window, so it is off. Read them, then run: agent-hub plugins enable writing-style"
+   }
+  ],
+  "files": [
+   {
+    "key": "my/release-notes/SKILL.md",
+    "group": "my",
+    "name": "my-release-notes",
+    "title": "release-notes",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before writing release notes.",
+    "bytes": 241,
+    "isCore": false,
+    "canRemove": true
+   },
+   {
+    "key": "my/release-notes/topics/german.md",
+    "group": "my",
+    "name": "my-release-notes/german",
+    "title": "german",
+    "topic": "german",
+    "file": "topics/german.md",
+    "description": "",
+    "bytes": 36,
+    "isCore": false,
+    "canRemove": true
+   },
+   {
+    "key": "hub/agent-hub-development/SKILL.md",
+    "group": "hub",
+    "name": "agent-hub-development",
+    "title": "agent-hub-development",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before changing, testing, documenting or releasing the agent-hub repository itself: its MCP tools, code search, helpers, skills, settings, installer or updater.",
+    "bytes": 21291,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/agent-hub-use/SKILL.md",
+    "group": "hub",
+    "name": "agent-hub-use",
+    "title": "agent-hub-use",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before listing models, asking agents, panels, presets/pipelines or saved DSH provider/model routes through agent-hub, or finding, reading or indexing code.",
+    "bytes": 16878,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/auditing/SKILL.md",
+    "group": "hub",
+    "name": "auditing",
+    "title": "auditing",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before auditing or reviewing a change, diff or release; diff-scoped to changed symbols, callers and affected tests with evidence-gated findings.",
+    "bytes": 7681,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/core/SKILL.md",
+    "group": "hub",
+    "name": "core",
+    "title": "core",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "",
+    "bytes": 417,
+    "isCore": true,
+    "canRemove": false
+   },
+   {
+    "key": "hub/debloating/SKILL.md",
+    "group": "hub",
+    "name": "debloating",
+    "title": "debloating",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before removing bloat, simplifying, deduplicating or optimizing finished code, or acting as Debloater; behavior stays the same.",
+    "bytes": 4149,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/SKILL.md",
+    "group": "hub",
+    "name": "language-notes",
+    "title": "language-notes",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before writing or fixing code in one language. Load only its topic, e.g. language-notes/rust: traps, version changes and check commands on one short page.",
+    "bytes": 1088,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/bash.md",
+    "group": "hub",
+    "name": "language-notes/bash",
+    "title": "bash",
+    "topic": "bash",
+    "file": "topics/bash.md",
+    "description": "",
+    "bytes": 2004,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/cpp.md",
+    "group": "hub",
+    "name": "language-notes/cpp",
+    "title": "cpp",
+    "topic": "cpp",
+    "file": "topics/cpp.md",
+    "description": "",
+    "bytes": 2756,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/csharp.md",
+    "group": "hub",
+    "name": "language-notes/csharp",
+    "title": "csharp",
+    "topic": "csharp",
+    "file": "topics/csharp.md",
+    "description": "",
+    "bytes": 2540,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/gdscript.md",
+    "group": "hub",
+    "name": "language-notes/gdscript",
+    "title": "gdscript",
+    "topic": "gdscript",
+    "file": "topics/gdscript.md",
+    "description": "",
+    "bytes": 2291,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/go.md",
+    "group": "hub",
+    "name": "language-notes/go",
+    "title": "go",
+    "topic": "go",
+    "file": "topics/go.md",
+    "description": "",
+    "bytes": 2108,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/java.md",
+    "group": "hub",
+    "name": "language-notes/java",
+    "title": "java",
+    "topic": "java",
+    "file": "topics/java.md",
+    "description": "",
+    "bytes": 2308,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/javascript.md",
+    "group": "hub",
+    "name": "language-notes/javascript",
+    "title": "javascript",
+    "topic": "javascript",
+    "file": "topics/javascript.md",
+    "description": "",
+    "bytes": 2276,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/lua.md",
+    "group": "hub",
+    "name": "language-notes/lua",
+    "title": "lua",
+    "topic": "lua",
+    "file": "topics/lua.md",
+    "description": "",
+    "bytes": 2207,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/powershell.md",
+    "group": "hub",
+    "name": "language-notes/powershell",
+    "title": "powershell",
+    "topic": "powershell",
+    "file": "topics/powershell.md",
+    "description": "",
+    "bytes": 2325,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/python.md",
+    "group": "hub",
+    "name": "language-notes/python",
+    "title": "python",
+    "topic": "python",
+    "file": "topics/python.md",
+    "description": "",
+    "bytes": 2315,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/rust.md",
+    "group": "hub",
+    "name": "language-notes/rust",
+    "title": "rust",
+    "topic": "rust",
+    "file": "topics/rust.md",
+    "description": "",
+    "bytes": 2269,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/shaders.md",
+    "group": "hub",
+    "name": "language-notes/shaders",
+    "title": "shaders",
+    "topic": "shaders",
+    "file": "topics/shaders.md",
+    "description": "",
+    "bytes": 2609,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/sql.md",
+    "group": "hub",
+    "name": "language-notes/sql",
+    "title": "sql",
+    "topic": "sql",
+    "file": "topics/sql.md",
+    "description": "",
+    "bytes": 2418,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/language-notes/topics/typescript.md",
+    "group": "hub",
+    "name": "language-notes/typescript",
+    "title": "typescript",
+    "topic": "typescript",
+    "file": "topics/typescript.md",
+    "description": "",
+    "bytes": 2037,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/programming-principles/SKILL.md",
+    "group": "hub",
+    "name": "programming-principles",
+    "title": "programming-principles",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before writing, editing, debugging, reviewing, refactoring or testing code, scripts or build/config files in any language, and before planning such changes.",
+    "bytes": 7244,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/skill-writing/SKILL.md",
+    "group": "hub",
+    "name": "skill-writing",
+    "title": "skill-writing",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before writing or changing a skill or lasting instructions for agents. Skills always go into Agent Hub, never into a project's or one app's own skill folder.",
+    "bytes": 3861,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "hub/testing/SKILL.md",
+    "group": "hub",
+    "name": "testing",
+    "title": "testing",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before adding or updating tests or verifying a change; diff-scoped to changed code and affected tests, not whole repositories.",
+    "bytes": 11886,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "plugin:code-review-rules/rules/SKILL.md",
+    "group": "plugin:code-review-rules",
+    "name": "code-review-rules-rules",
+    "title": "rules",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Made up for the demo.",
+    "bytes": 25,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "plugin:this-computer/rules/SKILL.md",
+    "group": "plugin:this-computer",
+    "name": "this-computer-rules",
+    "title": "rules",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Made up for the demo.",
+    "bytes": 25,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "plugin:writing-style/guides/SKILL.md",
+    "group": "plugin:writing-style",
+    "name": "writing-style-guides",
+    "title": "guides",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Made up for the demo.",
+    "bytes": 25,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
+    "key": "plugin:writing-style/notes/SKILL.md",
+    "group": "plugin:writing-style",
+    "name": "writing-style-notes",
+    "title": "notes",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Made up for the demo.",
+    "bytes": 40,
+    "isCore": false,
+    "canRemove": false
+   }
+  ],
+  "uses": {
+   "since": 1794968609873,
+   "tools": {
+    "get_skills": {
+     "total": 512,
+     "chats": 212,
+     "helpers": 300,
+     "week": 171,
+     "month": 366,
+     "last": 1798424549873
+    },
+    "hybrid_search": {
+     "total": 340,
+     "chats": 50,
+     "helpers": 290,
+     "week": 114,
+     "month": 243,
+     "last": 1798424489873
+    },
+    "text_search": {
+     "total": 118,
+     "chats": 38,
+     "helpers": 80,
+     "week": 40,
+     "month": 85,
+     "last": 1798424069873
+    },
+    "ask_deepseek": {
+     "total": 61,
+     "chats": 61,
+     "helpers": 0,
+     "week": 21,
+     "month": 44,
+     "last": 1798423769873
+    },
+    "wait_jobs": {
+     "total": 58,
+     "chats": 58,
+     "helpers": 0,
+     "week": 20,
+     "month": 42,
+     "last": 1798423769873
+    },
+    "find_files": {
+     "total": 12,
+     "chats": 0,
+     "helpers": 12,
+     "week": 4,
+     "month": 9,
+     "last": 1798184609873
+    }
+   },
+   "skills": {
+    "programming-principles": {
+     "total": 212,
+     "chats": 72,
+     "helpers": 140,
+     "week": 71,
+     "month": 152,
+     "last": 1798424429873
+    },
+    "testing": {
+     "total": 131,
+     "chats": 43,
+     "helpers": 88,
+     "week": 44,
+     "month": 94,
+     "last": 1798423889873
+    },
+    "agent-hub-use": {
+     "total": 74,
+     "chats": 65,
+     "helpers": 9,
+     "week": 25,
+     "month": 53,
+     "last": 1798421309873
+    },
+    "language-notes/rust": {
+     "total": 48,
+     "chats": 17,
+     "helpers": 31,
+     "week": 16,
+     "month": 35,
+     "last": 1798416809873
+    },
+    "auditing": {
+     "total": 39,
+     "chats": 0,
+     "helpers": 39,
+     "week": 13,
+     "month": 28,
+     "last": 1798406609873
+    },
+    "debloating": {
+     "total": 21,
+     "chats": 1,
+     "helpers": 20,
+     "week": 7,
+     "month": 16,
+     "last": 1798382609873
+    },
+    "my-release-notes": {
+     "total": 4,
+     "chats": 4,
+     "helpers": 0,
+     "week": 2,
+     "month": 3,
+     "last": 1798250609873
+    }
+   }
+  },
+  "readAt": 1798424609873
+ },
+ "tools": {
+  "groups": [
+   {
+    "id": "search",
+    "title": "Search and read",
+    "tools": [
+     {
+      "name": "changed_symbols",
+      "title": "Changed symbols",
+      "description": "List added, changed and removed declarations vs a git base and callers. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "base",
+        "description": "Git ref/hash (default HEAD).",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Relative file or folder.",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "file_outline",
+      "title": "File outline",
+      "description": "List declarations and signatures in an indexed file. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": true
+       },
+       {
+        "name": "kind",
+        "description": "function, class, method, type, ...",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "find_callers",
+      "title": "Find callers",
+      "description": "Find direct call sites and callers of a symbol. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "symbol",
+        "description": "Name, Class.method, or path:line.",
+        "isRequired": true
+       },
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "find_dependencies",
+      "title": "Find dependencies",
+      "description": "List imports of the file at a path, location or symbol. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": false
+       },
+       {
+        "name": "symbol",
+        "description": "Name, Class.method, or path:line.",
+        "isRequired": false
+       },
+       {
+        "name": "depth",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "find_files",
+      "title": "Find files by path",
+      "description": "Find workspace files by partial/fuzzy relative path (no contents; skips ignored/private/links).",
+      "params": [
+       {
+        "name": "query",
+        "description": "Partial/fuzzy path, e.g. \"runn\".",
+        "isRequired": true
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "refresh",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "find_references",
+      "title": "Find references",
+      "description": "Locate syntactic uses of a symbol. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "symbol",
+        "description": "Name, Class.method, or path:line.",
+        "isRequired": true
+       },
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "find_symbol",
+      "title": "Find symbols by name",
+      "description": "Find workspace symbols with file:line:col locations (supports Class.method; no contents).",
+      "params": [
+       {
+        "name": "name",
+        "description": "Symbol name or query, e.g. \"parseConfig\".",
+        "isRequired": true
+       },
+       {
+        "name": "kind",
+        "description": "function, class, method, type, ...",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "refresh",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "get_symbol_source",
+      "title": "Get symbol source",
+      "description": "Read bounded live AST declarations or batch (<=10). Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "symbol",
+        "description": "Name, Class.method, or path:line.",
+        "isRequired": false
+       },
+       {
+        "name": "symbols",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": false
+       },
+       {
+        "name": "start_line",
+        "description": "1-based line to continue from; with symbol only.",
+        "isRequired": false
+       },
+       {
+        "name": "signature_only",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "hybrid_search",
+      "title": "Hybrid search",
+      "description": "Fused BM25, symbol and local semantic search. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "query",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Relative file or folder.",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "kind",
+        "description": "function, class, method, type, ...",
+        "isRequired": false
+       },
+       {
+        "name": "include_source",
+        "description": "Append top hit source (<=80 lines).",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "impact_analysis",
+      "title": "Impact analysis",
+      "description": "Trace transitive callers and reverse importers. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "symbol",
+        "description": "Name, Class.method, or path:line.",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": false
+       },
+       {
+        "name": "depth",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "inspect_file",
+      "title": "Look inside a binary file",
+      "description": "Show what is in an archive, database, document, picture, program or game file. Needs no index.",
+      "params": [
+       {
+        "name": "path",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "entry",
+        "description": "File or table inside it; a.zip!b.txt for nested ones.",
+        "isRequired": false
+       },
+       {
+        "name": "offset",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "keyword_search",
+      "title": "Keyword search",
+      "description": "Rank indexed passages by BM25. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "query",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Relative file or folder.",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "kind",
+        "description": "function, class, method, type, ...",
+        "isRequired": false
+       },
+       {
+        "name": "include_source",
+        "description": "Append top hit source (<=80 lines).",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "lsp_lookup",
+      "title": "Lsp lookup",
+      "description": "TS/JS definition or references at 1-based UTF-16 position (needs features.lsp). Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": true
+       },
+       {
+        "name": "line",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "column",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "kind",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "project_index",
+      "title": "Manage per-project indexes",
+      "description": "Manage this connection's central persisted project index. status shows the active project; list shows project folders under the trusted startup folder and their cache state; activate selects a relative subfolder (e.g. \"agent-hub\") and switches find_files, find_symbol and semantic_search to it; refresh rescans incrementally; deactivate closes the database and releases vectors/model while keeping the disk cache. Paths must stay inside the startup folder, without symlinks/junctions. Local embeddings are opt-in via embeddings:true or AGENT_HUB_LOCAL_EMBEDDINGS=1. Projects with more than 10,000 eligible files pause for user approval; only after the user agrees retry the same action with allow_large:true.",
+      "params": [
+       {
+        "name": "action",
+        "description": "Management action.",
+        "isRequired": true
+       },
+       {
+        "name": "path",
+        "description": "Project subfolder relative to the startup folder, e.g. \"agent-hub\" (default \".\" for activate).",
+        "isRequired": false
+       },
+       {
+        "name": "features",
+        "description": "Per-project settings saved during activate or refresh. Defaults: AST, graph and FTS on, LSP off, HNSW auto.",
+        "isRequired": false
+       },
+       {
+        "name": "embeddings",
+        "description": "Opt in (true) or out (false) of local neural embeddings for activate/refresh.",
+        "isRequired": false
+       },
+       {
+        "name": "allow_large",
+        "description": "Set true only after user approves >10,000 eligible files.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "semantic_search",
+      "title": "Search indexed files by meaning",
+      "description": "Search local embedding vectors by cosine similarity. Needs embeddings. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "query",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "refresh",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Relative file or folder.",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "kind",
+        "description": "function, class, method, type, ...",
+        "isRequired": false
+       },
+       {
+        "name": "include_source",
+        "description": "Append top hit source (<=80 lines).",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "symbol_context",
+      "title": "Symbol context",
+      "description": "Read a declaration's source, callees, callers and test count. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "symbol",
+        "description": "Name, Class.method, or path:line.",
+        "isRequired": true
+       },
+       {
+        "name": "path",
+        "description": "Indexed relative path.",
+        "isRequired": false
+       },
+       {
+        "name": "max_tokens",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "text_search",
+      "title": "Text search",
+      "description": "Search live indexed files line by line (exact or regex). Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "pattern",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "regex",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "ignore_case",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "path",
+        "description": "Relative file or folder.",
+        "isRequired": false
+       },
+       {
+        "name": "skip_tests",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "skills",
+    "title": "Skills",
+    "tools": [
+     {
+      "name": "get_skills",
+      "title": "Read shared skills",
+      "description": "Shared skills. With {} returns the core rules and the skill index (each skill's name and when to use it). With names returns those skills' full text. Load every skill whose description matches the task. Runs locally without contacting agents.",
+      "params": [
+       {
+        "name": "names",
+        "description": "Skill names from the index whose full text to return. Omit for the index.",
+        "isRequired": false
+       },
+       {
+        "name": "optional_only",
+        "description": "Ignored. Kept so older callers keep working.",
+        "isRequired": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "helpers",
+    "title": "Helpers and panels",
+    "tools": [
+     {
+      "name": "ask_antigravity",
+      "title": "Ask Google Antigravity",
+      "description": "Ask Google Antigravity through agy using the Antigravity subscription quota. Match effort to the model suffix when present. Can edit workspace files unless you pass read_only, which you should for questions and reviews. Only one helper may edit a folder at a time; a second editing call on the same folder is refused. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: it cannot see this conversation and cannot ask you questions. It may take several minutes. Call list_models with agent \"antigravity\" for available models, defaults and effort levels.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "read_only",
+        "description": "Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock.",
+        "isRequired": false
+       },
+       {
+        "name": "session_id",
+        "description": "Continue an earlier session with this agent, if it supports sessions.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "model",
+        "description": "Model to use instead of the default, gemini-4-neon-low.",
+        "isRequired": false
+       },
+       {
+        "name": "effort",
+        "description": "Reasoning effort, instead of the CLI's own default.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_claude",
+      "title": "Ask Claude Code",
+      "description": "Ask Claude Code using the signed-in Claude plan. Pass opus, sonnet, or a full model ID, or omit model for the CLI's default. Can edit workspace files unless you pass read_only, which you should for questions and reviews. Only one helper may edit a folder at a time; a second editing call on the same folder is refused. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: it cannot see this conversation and cannot ask you questions. It may take several minutes. Call list_models with agent \"claude\" for available models, defaults and effort levels.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "read_only",
+        "description": "Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock.",
+        "isRequired": false
+       },
+       {
+        "name": "session_id",
+        "description": "Continue an earlier session with this agent, if it supports sessions.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "model",
+        "description": "Model to use.",
+        "isRequired": false
+       },
+       {
+        "name": "effort",
+        "description": "Reasoning effort, instead of the CLI's own default.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_codex",
+      "title": "Ask OpenAI Codex",
+      "description": "Ask OpenAI Codex for a review, an explanation, or a workspace edit using the CLI's signed-in account. Omit model for the CLI default. Can edit workspace files unless you pass read_only, which you should for questions and reviews. Only one helper may edit a folder at a time; a second editing call on the same folder is refused. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: it cannot see this conversation and cannot ask you questions. It may take several minutes. Call list_models with agent \"codex\" for available models, defaults and effort levels.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "read_only",
+        "description": "Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock.",
+        "isRequired": false
+       },
+       {
+        "name": "session_id",
+        "description": "Continue an earlier session with this agent, if it supports sessions.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "model",
+        "description": "Model to use.",
+        "isRequired": false
+       },
+       {
+        "name": "effort",
+        "description": "Reasoning effort, instead of the CLI's own default.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_deepseek",
+      "title": "Ask DeepSeek Harness",
+      "description": "Ask DeepSeek through dsh in headless mode. Omit provider, model and alibaba for native DeepSeek. Pass provider and model from list_models for a saved DSH route (optional profile), or set alibaba to true for Alibaba. Can edit workspace files unless you pass read_only, which you should for questions and reviews. Only one helper may edit a folder at a time; a second editing call on the same folder is refused. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: it cannot see this conversation and cannot ask you questions. It may take several minutes. Call list_models with agent \"deepseek\" for available models, defaults and effort levels. For a saved DSH route, pass provider and model (and profile when both profiles define the pair).",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "read_only",
+        "description": "Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock.",
+        "isRequired": false
+       },
+       {
+        "name": "session_id",
+        "description": "Continue an earlier session with this agent, if it supports sessions.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "provider",
+        "description": "Saved DSH provider ID from list_models. Pass it with model; omit provider, model and alibaba for the default route.",
+        "isRequired": false
+       },
+       {
+        "name": "model",
+        "description": "Saved DSH model ID from list_models, passed with provider. Omit for the default route.",
+        "isRequired": false
+       },
+       {
+        "name": "profile",
+        "description": "Saved DSH profile to read the provider from when provider and model appear in both desktop and headless profiles.",
+        "isRequired": false
+       },
+       {
+        "name": "alibaba",
+        "description": "true runs deepseek-v4.1-flash-1214 on Alibaba (one-shot, effort low, medium, high, max). false or omitted keeps native deepseek-flash. Cannot be combined with provider, model or profile.",
+        "isRequired": false
+       },
+       {
+        "name": "effort",
+        "description": "Reasoning effort. Native and alibaba routes use their configured levels; a saved DSH route accepts only efforts declared by its model in list_models.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_gemini",
+      "title": "Ask Gemini API reader",
+      "description": "Read-only source investigation. Sends the question and selected source text to the paid Gemini API. Can list, search and read source files only. No edits, commands or automatic fallback. Use subscription agents for implementation and review. Recent calls share history in this MCP connection. Use fresh to start over. Call list_models with agent \"gemini\" for available models, defaults and effort levels.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "model",
+        "description": "Default gemini-3.5-flash-lite",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_glm",
+      "title": "Ask GLM (Alibaba via dsh)",
+      "description": "Ask GLM on Alibaba through dsh in headless mode. Omit model. Can edit workspace files unless you pass read_only, which you should for questions and reviews. Only one helper may edit a folder at a time; a second editing call on the same folder is refused. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: it cannot see this conversation and cannot ask you questions. It may take several minutes. Call list_models with agent \"glm\" for available models, defaults and effort levels.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "read_only",
+        "description": "Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock.",
+        "isRequired": false
+       },
+       {
+        "name": "session_id",
+        "description": "Continue an earlier session with this agent, if it supports sessions.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "effort",
+        "description": "Reasoning effort, instead of the CLI's own default.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_panel",
+      "title": "Ask a panel of agents",
+      "description": "Ask several agents the same question at once and get their answers side by side: second opinions, code reviews, comparing approaches. Every member runs read-only, so nobody edits files. Default panel: deepseek, antigravity, claude, codex (the paid Gemini API reader joins only when named in agents). Up to 6 run at a time. Give full context: members cannot see this conversation or ask you questions. It may take several minutes.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question, with all the context the agents need.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "agents",
+        "description": "Who to ask. Defaults to the default panel.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agents should look at. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start new conversations instead of resuming each member's recent read-only one.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up on a member after this many seconds (up to 5400).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       },
+       {
+        "name": "blind_billboard",
+        "description": "Run the High-preset 4-family Blind Billboard (GLM-5.4, Qwen4-Max, Opus xhigh, Neon high) into run_id without revealing notes until all 4 lock.",
+        "isRequired": false
+       },
+       {
+        "name": "run_id",
+        "description": "Pipeline run ID under temporary/ (e.g. run_01) when blind_billboard is true.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "ask_qwen",
+      "title": "Ask Qwen (Alibaba via dsh)",
+      "description": "Ask Qwen on Alibaba through dsh in headless mode. Omit model. Can edit workspace files unless you pass read_only, which you should for questions and reviews. Only one helper may edit a folder at a time; a second editing call on the same folder is refused. Recent calls to this helper resume automatically. Use fresh for unrelated work. Give it context: it cannot see this conversation and cannot ask you questions. It may take several minutes. Call list_models with agent \"qwen\" for available models, defaults and effort levels.",
+      "params": [
+       {
+        "name": "prompt",
+        "description": "The full question or task, with all the context the other agent needs.",
+        "isRequired": true
+       },
+       {
+        "name": "skills",
+        "description": "Names from the get_skills index that match the assignment. The hub includes their text, plus the index, for each non-Gemini helper; helpers can load more themselves.",
+        "isRequired": false
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute path of the folder the agent should work in. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "fresh",
+        "description": "Start a new conversation instead of resuming the recent one.",
+        "isRequired": false
+       },
+       {
+        "name": "read_only",
+        "description": "Run the helper in its no-edit mode, for questions, reviews and explanations. Read-only calls skip the folder edit lock.",
+        "isRequired": false
+       },
+       {
+        "name": "session_id",
+        "description": "Continue an earlier session with this agent, if it supports sessions.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Give up after this many seconds (up to 5400; long DeepSeek runs may exceed one hour).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "If true, start the call in the background and return a job_id immediately; wait and retrieve the full result with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "yield_after_sec",
+        "description": "Yield a background job_id if still running after this many seconds so long calls can be continued with wait_jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "effort",
+        "description": "Reasoning effort, instead of the CLI's own default.",
+        "isRequired": false
+       },
+       {
+        "name": "role",
+        "description": "Role contract for the helper: reader, planner, implementor, auditor, test-writer, merger, or debloater. Auditor, test-writer, merger, and debloater get focused instructions, all but the merger with a structured JSON handoff; read_only and the normal guards still control permissions.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "delegate_search",
+      "title": "Delegate one broad search",
+      "description": "Hand one broad search to a cheaper read-only helper; it answers with file:line places in at most 300 words. Do small lookups yourself.",
+      "params": [
+       {
+        "name": "question",
+        "description": "One broad search question, with all the context the helper needs.",
+        "isRequired": true
+       }
+      ]
+     },
+     {
+      "name": "list_agents",
+      "title": "List hub agents",
+      "description": "List the agents agent-hub knows about, whether each one can be called from here, and why not if it cannot.",
+      "params": []
+     },
+     {
+      "name": "list_models",
+      "title": "List agent models",
+      "description": "List available models, defaults, aliases and effort levels for an agent. Queries supported CLIs on demand. DSH shows hub routes and saved profile models; ask_deepseek can call a saved provider/model pair by passing provider and model. Gemini uses the hub allowlist.",
+      "params": [
+       {
+        "name": "agent",
+        "description": "Agent name from agents.config.json (for example codex, claude, antigravity, deepseek, qwen, glm, gemini).",
+        "isRequired": true
+       }
+      ]
+     },
+     {
+      "name": "wait_jobs",
+      "title": "Wait for or manage background hub jobs",
+      "description": "Long-poll, inspect status, or cancel backgrounded or auto-yielded ask_* and ask_panel jobs in this connection. Returns immediately when matching jobs finish (up to wait_sec). Waiting on a single finished job returns its output directly.",
+      "params": [
+       {
+        "name": "job_ids",
+        "description": "Specific job IDs to target. Omit to target all running or unretrieved jobs.",
+        "isRequired": false
+       },
+       {
+        "name": "action",
+        "description": "What to do: \"wait\" (default, long-poll until done), \"status\" (non-blocking summary), or \"cancel\" (stop running jobs).",
+        "isRequired": false
+       },
+       {
+        "name": "mode",
+        "description": "For action \"wait\": return as soon as \"any\" target finishes (default) or wait until \"all\" finish.",
+        "isRequired": false
+       },
+       {
+        "name": "wait_sec",
+        "description": "Maximum seconds to wait before returning running status again (default 120s). Waiting never stops the underlying job; poll again as needed.",
+        "isRequired": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "plans",
+    "title": "Presets and pipeline",
+    "tools": [
+     {
+      "name": "pipeline",
+      "title": "Operation presets and DevOps pipeline",
+      "description": "Manage operation presets (low/medium/high, unset by default) and the High single-branch DevOps pipeline under temporary/: non-overlapping folder locks with TTL/heartbeat, worker reports, safe-git combined.diff gate, 4-family blind billboard (blocked until all 4 lock), Opus verdict reconciliation, a debloat step before push, and hard 2-cycle patch cap. Worker counts are capacity (up to N); preflight checks configured routes before starting agents.",
+      "params": [
+       {
+        "name": "action",
+        "description": "Pipeline or preset action to run.",
+        "isRequired": true
+       },
+       {
+        "name": "cwd",
+        "description": "Absolute project root folder. Defaults to the hub's working folder.",
+        "isRequired": false
+       },
+       {
+        "name": "preset",
+        "description": "Preset name for preset_info, set_preset, preflight, or init.",
+        "isRequired": false
+       },
+       {
+        "name": "worker",
+        "description": "Preferred worker model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "reader",
+        "description": "Preferred reader model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "auditor",
+        "description": "Preferred auditor model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "architect",
+        "description": "Preferred architect/planner model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "orchestrator",
+        "description": "Preferred High orchestrator model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "compiler",
+        "description": "Preferred High compiler/gate model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "billboard_glm",
+        "description": "High Blind Billboard GLM slot model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "billboard_qwen",
+        "description": "High Blind Billboard Qwen slot model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "billboard_opus",
+        "description": "High Blind Billboard Opus slot model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "billboard_neon",
+        "description": "High Blind Billboard Neon slot model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "test_writer",
+        "description": "Preferred Test Writer model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "debloater",
+        "description": "Preferred Debloater model override for set_preset, or \"default\" to reset.",
+        "isRequired": false
+       },
+       {
+        "name": "run_id",
+        "description": "Run ID under temporary/ (e.g. run_01). Auto-assigned by init if omitted.",
+        "isRequired": false
+       },
+       {
+        "name": "task_spec",
+        "description": "Master task spec Markdown for init.",
+        "isRequired": false
+       },
+       {
+        "name": "assignments",
+        "description": "Worker folder ownership assignments for init.",
+        "isRequired": false
+       },
+       {
+        "name": "worker_id",
+        "description": "Worker ID (worker_01..worker_06) for locks or reports.",
+        "isRequired": false
+       },
+       {
+        "name": "owner",
+        "description": "Optional lock owner label.",
+        "isRequired": false
+       },
+       {
+        "name": "paths",
+        "description": "Relative non-overlapping paths for lock_acquire.",
+        "isRequired": false
+       },
+       {
+        "name": "ttl_ms",
+        "description": "Lock TTL in milliseconds (stale-lock timeout).",
+        "isRequired": false
+       },
+       {
+        "name": "files_touched",
+        "description": "Files modified by the worker for submit_report.",
+        "isRequired": false
+       },
+       {
+        "name": "requirements_met",
+        "description": "Requirements completed for submit_report.",
+        "isRequired": false
+       },
+       {
+        "name": "requirements_skipped",
+        "description": "Requirements skipped for submit_report.",
+        "isRequired": false
+       },
+       {
+        "name": "commands",
+        "description": "Commands run with exit codes for submit_report.",
+        "isRequired": false
+       },
+       {
+        "name": "assumptions",
+        "description": "Known assumptions for submit_report.",
+        "isRequired": false
+       },
+       {
+        "name": "notes",
+        "description": "Extra notes for submit_report.",
+        "isRequired": false
+       },
+       {
+        "name": "release_lock",
+        "description": "Release worker folder lock on submit_report (default true).",
+        "isRequired": false
+       },
+       {
+        "name": "compiled_brief",
+        "description": "Helium compiled_brief.md content for compile.",
+        "isRequired": false
+       },
+       {
+        "name": "test_output",
+        "description": "Test/typecheck output summary for compile.",
+        "isRequired": false
+       },
+       {
+        "name": "discrepancies",
+        "description": "Worker claim vs diff discrepancies flagged by Helium.",
+        "isRequired": false
+       },
+       {
+        "name": "base_ref",
+        "description": "Git base ref for compile (default HEAD). Raw combined.diff is always captured via safe-git.",
+        "isRequired": false
+       },
+       {
+        "name": "slot",
+        "description": "Blind billboard slot: glm, qwen, neon, or opus.",
+        "isRequired": false
+       },
+       {
+        "name": "model",
+        "description": "Reviewer model label for submit_note.",
+        "isRequired": false
+       },
+       {
+        "name": "summary",
+        "description": "Summary for submit_note, submit_verdict or submit_debloat.",
+        "isRequired": false
+       },
+       {
+        "name": "findings",
+        "description": "Evidence-gated findings for submit_note.",
+        "isRequired": false
+       },
+       {
+        "name": "decisions",
+        "description": "Reconciliation decisions (accept/reject/defer) for submit_verdict.",
+        "isRequired": false
+       },
+       {
+        "name": "approve_push",
+        "description": "Approve in submit_verdict (refused if accepted blockers remain); submit_debloat then clears the push.",
+        "isRequired": false
+       },
+       {
+        "name": "reason",
+        "description": "Reason for start_patch_cycle.",
+        "isRequired": false
+       },
+       {
+        "name": "blockers",
+        "description": "Remaining blocking issues for start_patch_cycle / escalation.",
+        "isRequired": false
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "uses": {
+   "since": 1794968609873,
+   "tools": {
+    "get_skills": {
+     "total": 512,
+     "chats": 212,
+     "helpers": 300,
+     "week": 171,
+     "month": 366,
+     "last": 1798424549873
+    },
+    "hybrid_search": {
+     "total": 340,
+     "chats": 50,
+     "helpers": 290,
+     "week": 114,
+     "month": 243,
+     "last": 1798424489873
+    },
+    "text_search": {
+     "total": 118,
+     "chats": 38,
+     "helpers": 80,
+     "week": 40,
+     "month": 85,
+     "last": 1798424069873
+    },
+    "ask_deepseek": {
+     "total": 61,
+     "chats": 61,
+     "helpers": 0,
+     "week": 21,
+     "month": 44,
+     "last": 1798423769873
+    },
+    "wait_jobs": {
+     "total": 58,
+     "chats": 58,
+     "helpers": 0,
+     "week": 20,
+     "month": 42,
+     "last": 1798423769873
+    },
+    "find_files": {
+     "total": 12,
+     "chats": 0,
+     "helpers": 12,
+     "week": 4,
+     "month": 9,
+     "last": 1798184609873
+    }
+   },
+   "skills": {
+    "programming-principles": {
+     "total": 212,
+     "chats": 72,
+     "helpers": 140,
+     "week": 71,
+     "month": 152,
+     "last": 1798424429873
+    },
+    "testing": {
+     "total": 131,
+     "chats": 43,
+     "helpers": 88,
+     "week": 44,
+     "month": 94,
+     "last": 1798423889873
+    },
+    "agent-hub-use": {
+     "total": 74,
+     "chats": 65,
+     "helpers": 9,
+     "week": 25,
+     "month": 53,
+     "last": 1798421309873
+    },
+    "language-notes/rust": {
+     "total": 48,
+     "chats": 17,
+     "helpers": 31,
+     "week": 16,
+     "month": 35,
+     "last": 1798416809873
+    },
+    "auditing": {
+     "total": 39,
+     "chats": 0,
+     "helpers": 39,
+     "week": 13,
+     "month": 28,
+     "last": 1798406609873
+    },
+    "debloating": {
+     "total": 21,
+     "chats": 1,
+     "helpers": 20,
+     "week": 7,
+     "month": 16,
+     "last": 1798382609873
+    },
+    "my-release-notes": {
+     "total": 4,
+     "chats": 4,
+     "helpers": 0,
+     "week": 2,
+     "month": 3,
+     "last": 1798250609873
+    }
+   }
+  },
+  "readAt": 1798424609873
+ }
+}

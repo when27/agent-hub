@@ -3,7 +3,7 @@
 use crate::state::{Node, NodeRole, NodeStatus, Tree};
 use std::collections::HashSet;
 
-/// The role and status pills of the floating filter bar, in page order.
+/// The role and status pills of the filter bar, in page order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FilterPill {
     #[default]
@@ -118,7 +118,7 @@ pub struct FilterResult {
     pub matches: HashSet<String>,
 }
 
-/// `collectMatchingNodeIds` plus the counters shown in the filter bar and HUD.
+/// `collectMatchingNodeIds` plus the counters shown in the filter bar.
 pub fn evaluate(trees: &[Tree], query: &str, pill: FilterPill) -> FilterResult {
     let active = is_active(query, pill);
     let mut result = FilterResult {

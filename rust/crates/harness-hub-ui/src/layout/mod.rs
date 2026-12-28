@@ -709,9 +709,10 @@ pub fn compute_alignment_guides(
     }
 }
 
-/// JavaScript rounds halves towards positive infinity, unlike Rust's `f64::round`.
-fn js_round(value: f64) -> f64 {
-    (value + 0.5).floor()
+/// `Math.round` in JavaScript: halves go towards positive infinity, unlike Rust's `f64::round`, and `-0` becomes `0`.
+pub(crate) fn js_round(value: f64) -> f64 {
+    let rounded = (value + 0.5).floor();
+    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 /// `Math.min`, including NaN propagation and signed-zero handling.
