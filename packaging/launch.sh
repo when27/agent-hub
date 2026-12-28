@@ -269,11 +269,18 @@ if [ -z "$nodeExe" ]; then
         if lockSays "$1" && { [ -n "$1" ] || sleep 1; } && lockSays "$1"; then
           rm -rf "$wantLock" 2>/dev/null || true
         fi
+        clearFile="" # first, because a signal during rm would otherwise remove the next launcher's file
         rm -f "$clearLock" 2>/dev/null || true
-        clearFile=""
-      else
-        # One that is over a minute old was left by a launcher that was stopped right here.
+      elif (set -C; : > "$clearLock.old") 2>/dev/null; then
+        clearFile="$clearLock.old"
+        # One that is over a minute old was left by a launcher that was stopped right here. Only one launcher at a time looks and
+        # removes it. A slower one would otherwise remove the new one of a faster launcher.
         find "$clearLock" -prune -mmin +1 -exec rm -f {} \; 2>/dev/null || true
+        clearFile=""
+        rm -f "$clearLock.old" 2>/dev/null || true
+        sleep 1
+      else
+        find "$clearLock.old" -prune -mmin +1 -exec rm -f {} \; 2>/dev/null || true
         sleep 1
       fi
       lockWait=$((lockWait + 1))

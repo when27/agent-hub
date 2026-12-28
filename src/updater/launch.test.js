@@ -50,6 +50,35 @@ case "$*" in *.install.lock) sleep 0.4 ;; esac
 exec rm "$@"
 `;
 
+// Stops at two places until the test lets it go on: before HOLD_NOTE's launcher removes the old note of a stopped one, and
+// before any launcher removes the old lock.
+const gatedRm = `#!/bin/sh
+PATH=\${PATH#*:}
+hold() {
+  : > "$GATES/$1"
+  tries=0
+  while [ ! -e "$GATES/$1.go" ] && [ "$tries" -lt 600 ]; do tries=$((tries + 1)); sleep 0.05; done
+}
+case "$*" in
+  *.install.lock) hold lock ;;
+  *.install.lock.clear)
+    if [ -n "\${HOLD_NOTE:-}" ] && [ ! -e "$GATES/note.gone" ]; then
+      hold note
+      rm "$@"
+      : > "$GATES/note.gone"
+      exit 0
+    fi ;;
+esac
+exec rm "$@"
+`;
+
+// Writes down each time that the launcher with COUNT_SLEEPS waits.
+const countedSleep = `#!/bin/sh
+PATH=\${PATH#*:}
+[ -z "\${COUNT_SLEEPS:-}" ] || echo "$1" >> "$GATES/sleeps"
+exec sleep "$@"
+`;
+
 function writeScript(file, text) {
   fs.writeFileSync(file, text);
   fs.chmodSync(file, 0o755);
@@ -88,9 +117,9 @@ function makeFixture(t) {
   for (const name of ["bootstrap.mjs", "agent-hub.json.gz"]) fs.writeFileSync(join(payload, name), "");
 
   const runtime = join(home, ".agent-hub", "runtime");
-  const start = (args) => new Promise((resolve, reject) => {
+  const start = (args, extraEnv = {}) => new Promise((resolve, reject) => {
     const child = spawn(posix.shell, [launcher, ...args], {
-      cwd: base, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120000,
+      cwd: base, env: { ...env, ...extraEnv }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120000,
     });
     let stdout = "", stderr = "";
     child.stdout.on("data", (data) => (stdout += data));
@@ -99,7 +128,7 @@ function makeFixture(t) {
     child.on("close", (status) => resolve({ status, stdout, stderr }));
   });
   const assertOnlyRuntime = () => assert.deepEqual(fs.readdirSync(runtime), [archiveFolder]);
-  return { home, runtime, tools, start, writeManifest, assertOnlyRuntime };
+  return { base, home, runtime, tools, start, writeManifest, assertOnlyRuntime };
 }
 
 const options = { skip: posix ? false : "Git for Windows with dash is not installed" };
@@ -152,6 +181,47 @@ test(`launch.sh started several times over an old ${lock ? "" : "empty "}lock in
   const old = new Date(Date.now() - 5 * 60_000);
   fs.utimesSync(join(runtime, ".install.lock.clear"), old, old);
   const results = await Promise.all(["one", "two", "three", "four", "five"].map((name) => start([name])));
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  assert.equal(results.filter((result) => /Extracting Node\.js/.test(result.stderr)).length, 1);
+  assertOnlyRuntime();
+});
+
+test("launch.sh never removes the note of a launcher that is clearing the old lock right now", options, async (t) => {
+  const { base, runtime, tools, start, assertOnlyRuntime } = makeFixture(t);
+  const gates = join(base, "gates");
+  const note = join(runtime, ".install.lock.clear");
+  for (const folder of [gates, runtime]) fs.mkdirSync(folder, { recursive: true });
+  writeScript(join(tools, "rm"), gatedRm);
+  writeScript(join(tools, "sleep"), countedSleep);
+  fs.writeFileSync(join(runtime, ".install.lock"), "999999999\n");
+  fs.writeFileSync(note, "");
+  const old = new Date(Date.now() - 5 * 60_000);
+  fs.utimesSync(note, old, old);
+  const isThere = (name) => fs.existsSync(join(gates, name));
+  const waitFor = async (check, what) => {
+    const deadline = Date.now() + 25_000;
+    while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(check(), what);
+  };
+  const letGo = (name) => fs.writeFileSync(join(gates, `${name}.go`), "");
+
+  const started = [start(["slow"], { GATES: gates, HOLD_NOTE: "1" })];
+  try {
+    await waitFor(() => isThere("note"), "the slow launcher finds the old note");
+    started.push(start(["fast"], { GATES: gates, COUNT_SLEEPS: "1" }));
+    // The fast one may try twice. If it could remove the old note, it would be clearing the lock by then.
+    const triedTwice = () => isThere("sleeps") && fs.readFileSync(join(gates, "sleeps"), "utf8").split("\n").length > 2;
+    await waitFor(() => isThere("lock") || triedTwice(), "the fast launcher tries");
+    letGo("note");
+    await waitFor(() => isThere("note.gone"), "the slow launcher removes the old note");
+    await waitFor(() => isThere("lock"), "one of them clears the old lock");
+    assert.ok(fs.existsSync(note), "its note is still there while it does");
+  } finally {
+    letGo("note");
+    letGo("lock");
+    await Promise.allSettled(started);
+  }
+  const results = await Promise.all(started);
   for (const result of results) assert.equal(result.status, 0, result.stderr);
   assert.equal(results.filter((result) => /Extracting Node\.js/.test(result.stderr)).length, 1);
   assertOnlyRuntime();

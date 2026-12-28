@@ -46,6 +46,8 @@ tools your agents really use.
 - A setting could jump back to its old value for a moment when you changed two at almost the same time.
 - When a setting couldn't be saved, the page in the browser went back to its own old value, even if you had changed it in another
   window since. Now it shows what is really saved.
+- On macOS and Linux, starting the launcher several times at once could, very rarely, set up Node.js twice at the same time. This
+  took an earlier launcher that was stopped halfway.
 
 ### Upgrading
 
