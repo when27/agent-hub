@@ -642,6 +642,20 @@ fn manage_agent_hub_request_ignores_a_second_click_and_shows_failures() {
 }
 
 #[test]
+fn a_failed_clear_shows_the_note_with_the_pages_words() {
+    let (handle, _commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    app.handle_event(
+        ClientEvent::ClearFailed("Could not clear the finished helpers: HTTP 500.".to_owned()),
+        0.0,
+    );
+    assert_eq!(
+        app.test_note(),
+        Some("Could not clear the finished helpers: HTTP 500.")
+    );
+}
+
+#[test]
 fn synced_preloads_models_and_keeps_failure_in_the_card_error() {
     let mut app = test_app();
     send_message(&mut app, hello_message());
@@ -1337,24 +1351,6 @@ fn selection_is_dropped_only_when_the_node_is_gone() {
 
 // ---------------------------------------------------------------------------
 // Headless UI
-
-pub(crate) fn collect_text_positions(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
-    match shape {
-        egui::Shape::Text(text) => {
-            // Right-aligned text lies to the left of its position, so ask the text for its place.
-            out.push((
-                text.galley.text().to_owned(),
-                text.galley.rect.translate(text.pos.to_vec2()),
-            ));
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text_positions(shape, out);
-            }
-        }
-        _ => {}
-    }
-}
 
 pub(crate) fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {

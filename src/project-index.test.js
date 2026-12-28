@@ -4,11 +4,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createHubServer } from "./hub-server.js";
-import { WORKSPACE_ROOT_ENV, clearFileIndexes, formatFindFilesResult } from "./file-index.js";
+import { connectHub } from "../dev/test-kit.js";
+import { WORKSPACE_ROOT_ENV, formatFindFilesResult } from "./file-index.js";
 import { runSearch } from "./advanced-search.js";
+import { EMBEDDING_CHUNK_VERSION } from "./embedding-chunk-version.js";
+import { planIndexes } from "./updater/indexes.js";
 import {
   EMBEDDINGS_ENV,
   PROJECT_INDEX_LIMITS,
@@ -74,20 +74,6 @@ function mockEmbeddings({ model = "mock-embed-v1", dim = 6 } = {}) {
   return { module, state };
 }
 
-async function connectHub(t, options) {
-  const hub = await createHubServer({ registerAgentTools: () => {}, ...options });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "project-index-test", version: "1" });
-  await Promise.all([hub.server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
-    await client.close().catch(() => {});
-    await hub.server.close().catch(() => {});
-    await hub.closeWorkspace().catch(() => {});
-    clearFileIndexes();
-  });
-  return { ...hub, client };
-}
-
 async function call(client, name, args) {
   const result = await client.callTool({ name, arguments: args });
   return { isError: Boolean(result.isError), text: textOf(result) };
@@ -107,7 +93,6 @@ test("full MCP project_index lifecycle switches lookup tools and keeps disk cach
   writeFixture(github, "projB/lib/b.py", "def beta():\n    return 2\n");
   writeFixture(outside, "secret.js", "export function leaked() {}\n");
   writeFixture(github, "root-file.js", "export function rootFn() {}\n");
-  clearFileIndexes();
   const { module: embeddings, state: embedState } = mockEmbeddings();
 
   const hub = await connectHub(t, {
@@ -923,6 +908,30 @@ test("chunk version rebuild does not count old vectors as retained against the v
   } finally {
     await manager.close();
   }
+});
+
+test("stored embedding chunk version matches the version the manager expects", async t => {
+  const base = tempDir(t, "hub-pi-chunk-version-");
+  const project = path.join(base, "project");
+  writeFixture(project, "src/a.js", "export function one() {\n  return 1;\n}\n");
+  const { module: embeddings } = mockEmbeddings();
+  const manager = createProjectIndex({
+    root: project, stateBase: base, embeddings, staleMs: 60000, now: () => 1000,
+  });
+  try {
+    await manager.activate(".", { embeddings: true });
+    const row = manager.active.db.prepare("SELECT value FROM meta WHERE key = 'chunk_version'").get();
+    assert.equal(row?.value, "true:" + EMBEDDING_CHUNK_VERSION);
+  } finally {
+    await manager.close();
+  }
+  const reports = [];
+  planIndexes({ stateBase: base, report: (id, message, status) => reports.push({ id, message, status }) });
+  assert.ok(reports.some((report) => /metadata current/.test(report.message)));
+  assert.equal(
+    reports.some((report) => report.id === "indexes" && /Embedding refresh pending/.test(report.message)),
+    false,
+  );
 });
 
 test("sorted embedding batches still store every vector on its own chunk and duplicate", async t => {

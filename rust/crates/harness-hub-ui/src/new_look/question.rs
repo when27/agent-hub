@@ -21,7 +21,17 @@ pub fn show(ctx: &Context, look: &Look, app: &mut ShellApp) {
     let mut answer = None;
     let response = dialog(look, "new_look_question").show(ctx, |ui| {
         ui.set_width(WIDTH.min(window_width - MARGINS));
-        show_text(ui, &text, TEXT, look.fg);
+        for (index, paragraph) in text
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|paragraph| !paragraph.is_empty())
+            .enumerate()
+        {
+            if index > 0 {
+                ui.add_space(8.0);
+            }
+            show_text(ui, paragraph, TEXT, look.fg);
+        }
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);

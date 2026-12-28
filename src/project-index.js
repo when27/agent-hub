@@ -32,6 +32,7 @@ import { runSearch, createFileLabeler, createRangeKindFilter, renderHitSource } 
 import { buildFilters, checkIndexedKind, hasMatchingFile, unknownKindMessage } from "./symbol-map.js";
 import { start as startChangeWatcher } from "./change-watcher.js";
 import { loadNativeSearch } from "./native-search.js";
+import { EMBEDDING_CHUNK_VERSION } from "./embedding-chunk-version.js";
 
 const sessions = new WeakMap();
 function resources(db) {
@@ -2107,6 +2108,25 @@ class IndexContextBase {
       }
     }
   }
+
+  memorySymbolIndex() {
+    if (!this.memorySymbols) {
+      this.memorySymbols = new InMemorySymbolIndex(this.rootReal, {
+        limits: this.limits,
+        staleMs: this.staleMs,
+        now: this.now,
+        excludeBase: this.stateIndexBase,
+      });
+    }
+    return this.memorySymbols;
+  }
+
+  fallbackFileIndex() {
+    if (!this.fallbackFileIndexInstance) {
+      this.fallbackFileIndexInstance = createFileIndex(this.rootReal, { ...UNBOUNDED_FILE_INDEX_OPTIONS });
+    }
+    return this.fallbackFileIndexInstance;
+  }
 }
 
 class ProjectIndexManager extends IndexContextBase {
@@ -2182,25 +2202,6 @@ class ProjectIndexManager extends IndexContextBase {
     if (!requestedOptIn) return false;
     if (summary?.embeddingError) return previousOptIn;
     return true;
-  }
-
-  memorySymbolIndex() {
-    if (!this.memorySymbols) {
-      this.memorySymbols = new InMemorySymbolIndex(this.trustedRoot, {
-        limits: this.limits,
-        staleMs: this.staleMs,
-        now: this.now,
-        excludeBase: this.stateIndexBase,
-      });
-    }
-    return this.memorySymbols;
-  }
-
-  fallbackFileIndex() {
-    if (!this.fallbackFileIndexInstance) {
-      this.fallbackFileIndexInstance = createFileIndex(this.trustedRoot, { ...UNBOUNDED_FILE_INDEX_OPTIONS });
-    }
-    return this.fallbackFileIndexInstance;
   }
 
   /** Where a tool that needs no index finds files: relative to the active project, inside the startup folder. */
@@ -2382,7 +2383,7 @@ class ProjectIndexManager extends IndexContextBase {
       metaValue(meta, "symbol_version") === SYMBOL_VERSION &&
       ["ast", "graph", "fts"].every(key => features[key] === previous[key]);
     const previousModel = rebuild ? "" : metaValue(meta, "embedding_model");
-    const chunkVersion = String(features.ast) + ":5";
+    const chunkVersion = String(features.ast) + ":" + EMBEDDING_CHUNK_VERSION;
     const modelChanged = embeddingsRequested && previousModel !== model;
     const chunksChanged = embeddingsRequested && meta.get("chunk_version") !== chunkVersion;
     const rebuildVectors = modelChanged || chunksChanged;
@@ -2541,8 +2542,6 @@ class ProjectIndexManager extends IndexContextBase {
         const symbols = entry.symbolWanted ? result?.symbols ?? [] : [];
         if (entry.symbolWanted && text !== null) {
           entry.symbolState = 1;
-        } else if (needSymbols && entry.symbolState === 1) {
-          entry.symbolState = entry.textRead ? (entry.permanentReadFailure ? 2 : 0) : 0;
         }
         let vectors = [];
         let embedUpdate = false;
@@ -2892,16 +2891,6 @@ class ProjectIndexManager extends IndexContextBase {
       embeddingModel: embeddingsRequested && vectorCount > 0 ? model : (vectorCount > 0 ? previousModel : ""),
       embeddingError: null,
       rootInfo: rootInfoNow,
-    };
-  }
-
-  makeActiveContext(db, rootReal, relPath) {
-    return {
-      db,
-      dbPath: path.join(this.stateIndexBase, canonicalRootHash(rootReal), "index.sqlite"),
-      rootReal,
-      relPath,
-      rootHash: canonicalRootHash(rootReal),
     };
   }
 
@@ -3815,25 +3804,6 @@ class HelperIndex extends IndexContextBase {
   fileRoots() {
     this.verifyRoot();
     return { base: this.root, limit: this.root };
-  }
-
-  memorySymbolIndex() {
-    if (!this.memorySymbols) {
-      this.memorySymbols = new InMemorySymbolIndex(this.root, {
-        limits: this.limits,
-        staleMs: this.staleMs,
-        now: this.now,
-        excludeBase: this.stateIndexBase,
-      });
-    }
-    return this.memorySymbols;
-  }
-
-  fallbackFileIndex() {
-    if (!this.fallbackFileIndexInstance) {
-      this.fallbackFileIndexInstance = createFileIndex(this.root, { ...UNBOUNDED_FILE_INDEX_OPTIONS });
-    }
-    return this.fallbackFileIndexInstance;
   }
 
   validMeta(db) {

@@ -349,7 +349,7 @@ function emptyMissing() {
 function inspectText(text) {
   let document;
   try {
-    document = JSON.parse(text);
+    document = JSON.parse(text.replace(/^\ufeff/, ""));
   } catch (error) {
     return fileProblem(`Workspaces file could not be read: ${error?.message ?? "invalid JSON"}.`);
   }

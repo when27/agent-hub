@@ -1,9 +1,10 @@
 import {
+  buildFilters,
   checkIndexedKind,
+  declBounds,
   formatSignature,
   normalizeRelPath,
   parseAddress,
-  parsePathFilter,
   splitLines,
 } from "./symbol-map.js";
 
@@ -32,27 +33,19 @@ function assignNesting(decls) {
 }
 
 export function runFileOutline({ db, allowed, read }, args = {}) {
-  parsePathFilter(args.path);
+  const { kind } = buildFilters({ path: args.path, kind: args.kind });
   const indexedFile = db.prepare("SELECT 1 FROM files WHERE rel_path = ?");
   const address = parseAddress(args.path, relPath => Boolean(indexedFile.get(relPath)));
   const relPath = address ? address.path : normalizeRelPath(args.path).replace(/\/+$/, "");
   if (!relPath || relPath === ".") {
     throw new Error('Supply a file path. Try find_files to locate indexed files.');
   }
-  const indexed = db.prepare("SELECT 1 FROM files WHERE rel_path = ?").get(relPath);
+  const indexed = indexedFile.get(relPath);
   if (!indexed) {
     throw new Error(`File not found in index: "${args.path}". Try find_files to locate indexed files.`);
   }
   if (!allowed(relPath)) {
     throw new Error("File outside the current snapshot.");
-  }
-
-  let kind = null;
-  if (args.kind !== undefined && args.kind !== null) {
-    if (typeof args.kind !== "string" || !args.kind.trim()) {
-      throw new Error("kind must be a non-empty string.");
-    }
-    kind = args.kind.trim().toLowerCase();
   }
 
   const text = read(relPath);
@@ -70,8 +63,7 @@ export function runFileOutline({ db, allowed, read }, args = {}) {
       column: row.column ?? 0,
       end_line: Number.isInteger(row.end_line) && row.end_line >= row.line ? row.end_line : row.line,
       container: row.container,
-      start: row.line,
-      end: Number.isInteger(row.end_line) && row.end_line >= row.line ? row.end_line : row.line,
+      ...declBounds(row),
     }));
 
   if (kind) {

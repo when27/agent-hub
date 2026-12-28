@@ -122,30 +122,6 @@ async function readAnswer(response, limit) {
     } finally {
       try { reader.releaseLock?.(); } catch { /* the reader is finished or cancelled */ }
     }
-  } else if (typeof body[Symbol.asyncIterator] === "function") {
-    const iterator = body[Symbol.asyncIterator]();
-    try {
-      for (;;) {
-        const { done, value } = await iterator.next();
-        if (done) break;
-        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
-        if (chunk.length === 0) continue;
-        const remaining = limit - size;
-        if (chunk.length > remaining) {
-          if (remaining > 0) {
-            chunks.push(chunk.subarray(0, remaining));
-            size += remaining;
-          }
-          truncated = true;
-          try { await iterator.return?.(); } catch { /* the iterator is already closing */ }
-          break;
-        }
-        chunks.push(chunk);
-        size += chunk.length;
-      }
-    } finally {
-      try { await iterator.return?.(); } catch { /* the iterator is already done */ }
-    }
   }
   return { bytes: Buffer.concat(chunks, size), truncated };
 }

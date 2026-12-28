@@ -101,9 +101,12 @@ function limitedModeArgs(agent, blocked) {
 export function limitReading(agent) {
   const read = agent.modeArgs?.read;
   if (agent.responseFormat !== "dsh" || !Array.isArray(read)) return agent;
-  const last = read.lastIndexOf("--patch") + 1; // a later one wins, and they come before the options of the app
-  if (read[last] === "{dshTools:read-only}") return agent;
-  return { ...agent, modeArgs: { ...agent.modeArgs, read: read.toSpliced(last && last + 1, 0, "--patch", "{dshTools:read-only}") } };
+  // A later patch wins, and hub patches come before the options of the app.
+  const last = read.findLastIndex((arg) => typeof arg === "string" && (arg === "--patch" || arg.startsWith("--patch=")));
+  if (last < 0) return { ...agent, modeArgs: { ...agent.modeArgs, read: ["--patch", "{dshTools:read-only}", ...read] } };
+  if (read[last] === "--patch" && read[last + 1] === "{dshTools:read-only}") return agent;
+  const at = read[last] === "--patch" ? last + 2 : last + 1;
+  return { ...agent, modeArgs: { ...agent.modeArgs, read: read.toSpliced(at, 0, "--patch", "{dshTools:read-only}") } };
 }
 
 /** Whether options that the user added set the same things as the limits. `own` are those of the editing mode. */

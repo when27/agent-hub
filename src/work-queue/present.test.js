@@ -41,6 +41,14 @@ test("workPrompt puts title, source and task under marked sections after the saf
   assert.notEqual(other.match(/--- \[agent-hub ([0-9a-f]{16})\] title ---/)[1], mark);
 });
 
+test("workPrompt cleans control characters from the task and keeps tabs and line breaks", () => {
+  const task = "one\r\ntwo\rthree\u001b[2J\u0000\tfour\u0007";
+  const job = { id: "work_0123456789abcdef", title: "Title", source: "source", task };
+  const prompt = workPrompt(job);
+  assert.match(prompt, /\] task ---\none\ntwo\nthree\[2J\tfour\n/);
+  assert.equal(job.task, task, "the job itself stays as it was sent");
+});
+
 test("formatJob shows job fields and strips control characters from every value", () => {
   const job = {
     v: 1,

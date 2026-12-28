@@ -8,7 +8,7 @@ import { managerHome, root as defaultRoot } from "./platform.js";
 import { runtimeModeStatus } from "./runtime-status.js";
 import { installedVersion, packageMarker } from "./source.js";
 import { activeServers } from "./runtime.js";
-import { readManagerPresence } from "./presence.js";
+import { isPlainObject, isTimestamp, readManagerPresence } from "./presence.js";
 import { commandAvailable, expandedExecutablePath } from "../executable-lookup.js";
 import { autostartStatus } from "./autostart.js";
 import { processStartedAt } from "./process-start.js";
@@ -17,19 +17,11 @@ export const HUB_STATUS_SCHEMA = "agent-hub.status";
 export const HUB_STATUS_VERSION = 1;
 export const GUI_STATUS_SCHEMA = "agent-hub.gui-status";
 export const GUI_STATUS_VERSION = 1;
-export const HARNESS_WINDOW_STARTING_STALE_MS = 20000;
+const HARNESS_WINDOW_STARTING_STALE_MS = 20000;
 const DEFAULT_MAX_IN_FLIGHT = 3;
 const START_TIME_TOLERANCE_MS = 5000;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const WINDOW_RECORD_STATES = new Set(["starting", "ready", "closed", "none"]);
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isTimestamp(value) {
-  return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 8.64e15;
-}
 
 function resolveNow(value) {
   let now;
@@ -67,7 +59,7 @@ function readAgentsConfig(baseRoot, env) {
   try {
     const stat = fs.statSync(path);
     if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return undefined;
-    const parsed = JSON.parse(fs.readFileSync(path, "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
     return isPlainObject(parsed) ? parsed : undefined;
   } catch {
     return undefined;

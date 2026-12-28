@@ -247,6 +247,12 @@ function translateWriteError(error, target) {
   );
 }
 
+const markerTempPattern = new RegExp(
+  "^" +
+    markerFileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+    "\\.\\d+\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp$",
+);
+
 function atomicWrite(home, target, data, mode) {
   assertSafePath(home, path.dirname(target), true);
   assertSafePath(home, target, false);
@@ -853,6 +859,16 @@ function readAppState(home, appDir) {
     throw translateWriteError(error, appDir);
   }
   if (entries.length === 0) return null;
+  // A first marker write that stopped before its rename leaves only its own temporary file.
+  const isOwnTemp = (name) => markerTempPattern.test(name) && lstatOrNull(path.join(appDir, name))?.isFile();
+  if (entries.every(isOwnTemp)) {
+    for (const name of entries) {
+      try {
+        unlinkWithRetry(path.join(appDir, name));
+      } catch {} // It does no harm there.
+    }
+    return null;
+  }
   const markerStat = lstatOrNull(markerPath);
   if (!markerStat)
     fail(

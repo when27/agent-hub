@@ -15,6 +15,3 @@ pub use messages::*;
 pub use pipeline::*;
 pub use presets::*;
 pub use settings::*;
-
-/// `WINDOW_VERSION` in `src/harness-hub/protocol.js`.
-pub const WINDOW_VERSION: u32 = 2;

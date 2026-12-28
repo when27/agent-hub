@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isAlive as defaultIsAlive, withMutex } from "../locks.js";
 import {
-  WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readWindowRecord, windowPaths, writeWindowRecord,
+  WINDOW_TIMING, WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readWindowRecord, windowPaths, writeWindowRecord,
 } from "./protocol.js";
 import { isTestRun } from "../updater/platform.js";
 import { readSettings } from "./settings.js";
@@ -20,10 +20,10 @@ const DEFAULT_OPTIONS = {
   fetchTimeoutMs: 1500,
   reportTimeoutMs: 500,
   showTimeoutMs: 1000,
-  pollMs: 100,
-  pollTimeoutMs: 15000,
-  startingStaleMs: 20000,
-  noneCooldownMs: 10 * 60 * 1000,
+  pollMs: WINDOW_TIMING.pollMs,
+  pollTimeoutMs: WINDOW_TIMING.waitMs,
+  startingStaleMs: WINDOW_TIMING.startingStaleMs,
+  noneCooldownMs: WINDOW_TIMING.noneCooldownMs,
   openTimeoutMs: 40_000, // below LAUNCH_TIMEOUT of the native program, which opens the manager instead
   script: resolve(HUB_ROOT, "bin", "harness-hub.js"),
   isAlive: defaultIsAlive,
@@ -45,7 +45,7 @@ const KEEP_ENV = new Set([
   "DSH_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "AGENT_HUB_CONFIG",
   "AGENT_HUB_STATE_DIR", "AGENT_HUB_NATIVE", "AGENT_HUB_NATIVE_UI",
   "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 ]);
 
 function windowEnv(env = process.env) {

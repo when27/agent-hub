@@ -4,7 +4,9 @@ use super::super::theme::Look;
 use super::filter::choices;
 use super::*;
 use crate::canvas::filter::FilterPill;
-use crate::state::{CanvasStats, NodeRole, NodeStatus, Tree};
+use crate::shell::app::OFFLINE_NOTE;
+use crate::state::{CanvasStats, Node, NodeKind, NodeRole, NodeStatus, Tree};
+use crate::test_support::{role_of, status_of};
 use eframe::egui::{self, Event, Key, Pos2, RawInput, Rect, Shape, Ui, UiBuilder, vec2};
 use hub_protocol::{PresetId, ShowMode};
 
@@ -397,7 +399,7 @@ fn a_click_on_each_top_bar_button_returns_its_action() {
 #[test]
 fn the_note_keeps_the_icon_until_there_is_room_for_its_text() {
     let ctx = context(egui::Theme::Dark);
-    let note = "Lost the connection to the hub.";
+    let note = OFFLINE_NOTE;
     let mut spec = TopSpec::canvas();
     spec.note = Some(note);
 
@@ -429,6 +431,18 @@ fn the_note_keeps_the_icon_until_there_is_room_for_its_text() {
         full.shows(note),
         "the note has its word from 60 points of room"
     );
+}
+
+#[test]
+fn only_the_offline_note_has_the_refresh_icon() {
+    let ctx = context(egui::Theme::Dark);
+    let mut spec = TopSpec::canvas();
+    for (note, has_icon) in [("Copied.", false), (OFFLINE_NOTE, true)] {
+        spec.note = Some(note);
+        let (_, drawn) = render_top(&ctx, 600.0, 1200.0, spec, vec![]);
+        assert!(drawn.shows(note));
+        assert_eq!(drawn.shows(icon::REFRESH.glyph), has_icon, "{note}");
+    }
 }
 
 #[test]
@@ -1076,6 +1090,22 @@ fn screen_readers_hear_the_heading_the_filters_and_the_status() {
         "the title is a heading: {:?}",
         top.nodes
     );
+    assert!(
+        top.nodes
+            .iter()
+            .any(|(_, label)| label == "Which helpers to show"),
+        "the show switch has the name of the page: {:?}",
+        top.nodes
+    );
+    let (_, show_list) = render_top(&ctx, 719.0, 1200.0, TopSpec::canvas(), vec![]);
+    assert!(
+        show_list
+            .nodes
+            .iter()
+            .any(|(_, label)| label == "Which helpers to show"),
+        "the show list has the name of the page: {:?}",
+        show_list.nodes
+    );
 
     let trees = demo_trees();
     let mut query = String::new();
@@ -1089,7 +1119,7 @@ fn screen_readers_hear_the_heading_the_filters_and_the_status() {
         vec![],
     );
     for label in [
-        "Filter cards",
+        "Which cards to show",
         "All, 6 cards",
         "Reader, 1 card",
         "Planner, 1 card",
@@ -1167,4 +1197,83 @@ fn the_bars_centre_their_controls_vertically() {
         STATUS_HEIGHT / 2.0,
         &["5 cards", "3 working", "Auto-fit on", "Shortcuts"],
     );
+}
+
+const FRAME: &str = include_str!("../../../../../fixtures/frame.json");
+
+#[test]
+fn filter_choices_match_the_page() {
+    #[derive(serde::Deserialize)]
+    struct ExpectedChoice {
+        label: String,
+        count: usize,
+    }
+    #[derive(serde::Deserialize)]
+    struct FixtureNode {
+        role: String,
+        status: String,
+        kind: String,
+        #[serde(default)]
+        subtitle: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct FilterCase {
+        nodes: Vec<FixtureNode>,
+        chosen: String,
+        expected: Vec<ExpectedChoice>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Frame {
+        filter_choices: Vec<FilterCase>,
+    }
+    let frame: Frame = serde_json::from_str(FRAME).expect("the fixture is readable");
+    assert!(frame.filter_choices.len() >= 40);
+    let pill_of = |name: &str| match name {
+        "all" => FilterPill::All,
+        "reader" => FilterPill::Reader,
+        "planner" => FilterPill::Planner,
+        "implementor" => FilterPill::Implementor,
+        "auditor" => FilterPill::Auditor,
+        "test-writer" => FilterPill::TestWriter,
+        "merger" => FilterPill::Merger,
+        "debloater" => FilterPill::Debloater,
+        "panel" => FilterPill::Panel,
+        "failed" => FilterPill::Failed,
+        other => panic!("unknown filter {other}"),
+    };
+    for case in &frame.filter_choices {
+        let nodes: Vec<Node> = case
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| Node {
+                id: format!("n{index}"),
+                kind: if node.kind == "session" {
+                    NodeKind::Session
+                } else {
+                    NodeKind::Call
+                },
+                role: role_of(&node.role),
+                status: status_of(&node.status),
+                subtitle: node.subtitle.clone(),
+                ..crate::state::plain_node()
+            })
+            .collect();
+        let trees = [Tree {
+            key: "s1".to_owned(),
+            root_id: None,
+            nodes,
+        }];
+        let got: Vec<(&str, usize)> = choices(&trees, pill_of(&case.chosen))
+            .into_iter()
+            .map(|(pill, count)| (pill.label(), count))
+            .collect();
+        let want: Vec<(&str, usize)> = case
+            .expected
+            .iter()
+            .map(|choice| (choice.label.as_str(), choice.count))
+            .collect();
+        assert_eq!(got, want, "chosen {:?}", case.chosen);
+    }
 }

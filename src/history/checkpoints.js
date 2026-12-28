@@ -20,6 +20,15 @@ export const CHECKPOINT_LIMITS = Object.freeze({
   maxHashBytes: 5 * 1024 * 1024,
 });
 
+function limitsFor(limits) {
+  return {
+    maxFiles: Number.isInteger(limits?.maxFiles) && limits.maxFiles >= 0 ? limits.maxFiles : CHECKPOINT_LIMITS.maxFiles,
+    maxBytes: Number.isFinite(limits?.maxBytes) && limits.maxBytes >= 0 ? limits.maxBytes : CHECKPOINT_LIMITS.maxBytes,
+    maxHashBytes: Number.isFinite(limits?.maxHashBytes) && limits.maxHashBytes >= 0
+      ? limits.maxHashBytes : CHECKPOINT_LIMITS.maxHashBytes,
+  };
+}
+
 const CACHE_TRUST_MS = 2000;
 // What the hub itself writes when its state folder is the project, or a folder above it, as in a checkout.
 const STATE_FOLDERS = ["local", "locks", "logs", "run", "temporary"];
@@ -41,6 +50,11 @@ function hashFile(fsx, fullPath, maxBytes) {
 
 function cacheFileFor(paths, folderKey) {
   return join(paths.cache, `${sha256(folderKey)}.json`);
+}
+
+/** The cache file name for a project folder, as written by saveCache. */
+export function cacheFileNameFor(folder) {
+  return `${sha256(folderKeyFor(folder))}.json`;
 }
 
 function folderKeyFor(folder) {
@@ -76,10 +90,7 @@ function saveCache(paths, cache) {
 export function scanFolder(folder, options = {}) {
   const { limits = {}, cache, stateDir, fs: fsOverride, now = Date.now } = options;
   const fsx = fsWith(fsOverride);
-  const maxFiles = Number.isInteger(limits.maxFiles) && limits.maxFiles >= 0 ? limits.maxFiles : CHECKPOINT_LIMITS.maxFiles;
-  const maxBytes = Number.isFinite(limits.maxBytes) && limits.maxBytes >= 0 ? limits.maxBytes : CHECKPOINT_LIMITS.maxBytes;
-  const maxHashBytes = Number.isFinite(limits.maxHashBytes) && limits.maxHashBytes >= 0
-    ? limits.maxHashBytes : CHECKPOINT_LIMITS.maxHashBytes;
+  const { maxFiles, maxBytes, maxHashBytes } = limitsFor(limits);
   const root = realFolder(fsx, folder);
   if (!root.ok) return { files: new Map(), complete: false, reason: root.reason, tooLarge: false, skipped: new Set() };
   const scanStart = now();
@@ -326,7 +337,7 @@ export function beginCheckpoint({ stateDir, folder, limits, fs: fsOverride, now 
   const fsx = fsWith(fsOverride);
   const token = {
     stateDir, folder: resolve(folder ?? "."), state: "failed", reason: undefined, before: null, skipped: null, folders: null, cache: null,
-    failedBlobs: new Map(),
+    failedBlobs: new Map(), limits: limitsFor(limits),
   };
   try {
     const paths = historyPaths(stateDir);
@@ -338,7 +349,7 @@ export function beginCheckpoint({ stateDir, folder, limits, fs: fsOverride, now 
     token.folder = root.path;
     const folderKey = folderKeyFor(root.path);
     const cache = readCache(paths, folderKey);
-    const scan = scanFolder(root.path, { limits, cache, stateDir, fs: fsOverride, now });
+    const scan = scanFolder(root.path, { limits: token.limits, cache, stateDir, fs: fsOverride, now });
     token.cache = scan.cache;
     if (scan.cache) saveCache(paths, scan.cache);
     if (!scan.complete) {
@@ -349,7 +360,7 @@ export function beginCheckpoint({ stateDir, folder, limits, fs: fsOverride, now 
     token.before = scan.files;
     token.skipped = foldedNames(scan.skipped);
     token.folders = foldedNames(scan.folders);
-    const maxHashBytes = Number.isFinite(limits?.maxHashBytes) ? limits.maxHashBytes : CHECKPOINT_LIMITS.maxHashBytes;
+    const { maxHashBytes } = token.limits;
     for (const [relPath, entry] of scan.files) {
       if (!entry.hash) continue;
       const segments = relPath.split("/");
@@ -384,12 +395,13 @@ export function finishCheckpoint(token, options = {}) {
     const now = options.now ?? Date.now;
     const folderKey = folderKeyFor(token.folder);
     const cache = isPlainObject(token.cache) ? token.cache : readCache(paths, folderKey);
-    const scan = scanFolder(token.folder, { cache, stateDir: token.stateDir, fs: options.fs, now });
+    const limits = limitsFor(token.limits);
+    const scan = scanFolder(token.folder, { limits, cache, stateDir: token.stateDir, fs: options.fs, now });
     if (scan.cache) saveCache(paths, scan.cache);
     if (!scan.complete) {
       return failed(scan.tooLarge ? "too_large" : "failed", scan.reason ?? "Folder could not be scanned completely");
     }
-    const maxHashBytes = CHECKPOINT_LIMITS.maxHashBytes;
+    const { maxHashBytes } = limits;
     const files = [];
     const notCovered = [];
     const newFolders = new Set();
@@ -410,7 +422,7 @@ export function finishCheckpoint(token, options = {}) {
         continue;
       }
       if (before && !after && wasSkipped(skippedNow, relPath)) {
-        const disk = inspectDisk(fsx, token.folder, segments, { maxBytes: CHECKPOINT_LIMITS.maxHashBytes });
+        const disk = inspectDisk(fsx, token.folder, segments, { maxBytes: maxHashBytes });
         if (disk.state !== "missing") {
           if (disk.state !== "file" || !disk.hash || !before.hash) {
             notCovered.push(relPath);

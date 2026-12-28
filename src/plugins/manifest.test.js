@@ -208,6 +208,13 @@ test("checks every listed skill, parser and preset, and validates text files", (
   writeFileSync(join(emptyDescription, "skills", "shader-notes", "description.txt"), "  Valid description.\n");
   assert.equal(readPlugin(emptyDescription).ok, true, "a trailing newline is trimmed");
 
+  const multiline = pluginIn(t);
+  writeFileSync(join(multiline, "notes.txt"), "first line\nsecond line\twith tab\n");
+  assert.equal(readPlugin(multiline).ok, true, "a text file may span several lines");
+  const badText = pluginIn(t);
+  writeFileSync(join(badText, "notes.txt"), "ok\u0007bad");
+  assert.match(readPlugin(badText).error, /control characters/);
+
   const noMarkdown = pluginIn(t);
   rmSync(join(noMarkdown, "skills", "shader-notes", "SKILL.md"));
   assert.match(readPlugin(noMarkdown).error, /at least one \.md/);

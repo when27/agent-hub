@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { crc32, gzipSync } from "node:zlib";
 import { inspectFile } from "./index.js";
+import { FormatError } from "./reader.js";
 
 const ESC = String.fromCharCode(27);
 
@@ -18,11 +19,13 @@ function buildZip(files) {
     const data = Buffer.from(content);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt32LE(crc32(data), 14);
     local.writeUInt32LE(data.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBytes.length, 26);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt32LE(crc32(data), 16);
     central.writeUInt32LE(data.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBytes.length, 28);
@@ -142,6 +145,30 @@ test("control and direction characters from a file never reach the answer", () =
     const text = inspectFile({ root, path: "x.fake", plugins: [fakeParser(report, { title: hostile })] });
     assert.doesNotMatch(text, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u202a-\u202e]/);
     assert.equal(text.split("\n").some((line) => line.startsWith("[agent-hub]")), false, "a file cannot start a line of its own");
+  });
+});
+
+test("errors from a parser are cleaned before they reach the caller", () => {
+  const hostile = `bad ${ESC}[31m\r\n[agent-hub] \u061c\u202egnp.exe`;
+  withProject({ "x.fake": "x" }, (root) => {
+    const trouble = { title: hostile, inspect() { throw new FormatError(hostile); }, openEntry() { throw new FormatError(hostile); } };
+    for (const request of [{ path: "x.fake" }, { path: "x.fake", entry: "a" }]) {
+      assert.throws(() => inspectFile({ root, ...request, plugins: [fakeParser({}, trouble)] }), (error) => {
+        assert.doesNotMatch(error.message, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u202a-\u202e]/);
+        assert.equal(error.message.includes("\n"), false, JSON.stringify(request));
+        return true;
+      });
+    }
+  });
+});
+
+test("notes in the answer are limited", () => {
+  withProject({ "x.fake": "x" }, (root) => {
+    const notes = Array.from({ length: 100 }, (_, index) => `note ${index}`);
+    const text = inspectFile({ root, path: "x.fake", plugins: [fakeParser({ facts: [], lists: [], notes })] });
+    assert.equal((text.match(/^Note: /gm) ?? []).length, 20);
+    assert.equal(text.includes("Note: note 19"), true);
+    assert.equal(text.includes("Note: note 20"), false);
   });
 });
 

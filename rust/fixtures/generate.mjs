@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRandom } from "../../dev/generated-input.js";
 import * as layout from "../../src/harness-hub/page/layout.js";
 import * as cards from "../../src/harness-hub/page/cards.js";
 import * as menu from "../../src/harness-hub/page/menu.js";
@@ -19,16 +20,10 @@ import * as settingsPage from "../../src/harness-hub/page/new-look/settings-mode
 export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
 const here = dirname(fileURLToPath(import.meta.url));
 
-/** Small seeded generator (mulberry32), so every run writes the same cases. */
+/** The shared seeded generator as the float in [0, 1) that the fixtures below draw. Its 32-bit word is `int(2 ** 32)`. */
 function seededRandom(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  const random = createRandom(seed);
+  return () => random.int(2 ** 32) / 2 ** 32;
 }
 
 const entries = (map) => [...map.entries()].map(([id, value]) => ({ id, value }));
@@ -576,9 +571,6 @@ function frameFixture() {
     .map((item) => ({ ...item, ...frame.menuSigns(item) }));
   const zoomSteps = [0, 0.3999, 0.4, 0.4001, 0.6999, 0.7, 0.7001, 1]
     .map((scale) => ({ scale, step: frame.zoomStep(scale) }));
-  const stepMarks = [0, 1, 5, 40].flatMap((steps) => [false, true].map((running) => ({
-    steps, running, marks: frame.stepMarks(steps, running),
-  })));
   const teams = Array.from({ length: 200 }, () => {
     const status = ["idle", "idle", "idle", "closed", "working"][Math.floor(random() * 5)];
     const chat = { status, startedAt: 100, steps: Math.floor(random() * 5) };
@@ -591,14 +583,88 @@ function frameFixture() {
   const joins = ["session", "call"].flatMap((kind) => [-1, 0, 4999, 5000].map((ageMs) => (
     { kind, ageMs, hasJustJoined: frame.hasJustJoined({ kind, startedAt: 10_000 - ageMs }, 10_000) }
   )));
+  const filterIds = ["all", ...model.ROLES, "panel", "failed"];
+  const filterNode = (role, status, kind = "call", subtitle = "") => ({ role, status, kind, subtitle });
+  const filterCase = (nodes, chosen) => ({ nodes, chosen, expected: frame.filterChoices(nodes, chosen) });
+  const filterChoices = filterIds.map((chosen) => filterCase([], chosen));
+  const sampleNodes = [
+    filterNode("architect", "working", "session"),
+    filterNode("debloater", "timeout"),
+    filterNode("reader", "failed"),
+    filterNode("reader", "done"),
+    filterNode("reader", "done", "call", "panel"),
+    filterNode("reader", "working", "session", "panel"),
+    filterNode("auditor", "stopped", "call", "panel"),
+  ];
+  for (const chosen of filterIds) filterChoices.push(filterCase(sampleNodes, chosen));
+  const everyRoleNodes = everyRole.map((node) => ({ ...node, kind: "call" }));
+  filterChoices.push(filterCase(everyRoleNodes, "all"), filterCase(everyRoleNodes, "failed"));
+  const filterRandom = seededRandom(20261227);
+  const filterRoles = ["architect", ...model.ROLES];
+  for (let index = 0; index < 40; index += 1) {
+    const count = Math.floor(filterRandom() * 12);
+    const nodes = Array.from({ length: count }, () => filterNode(
+      filterRoles[Math.floor(filterRandom() * filterRoles.length)],
+      statuses[Math.floor(filterRandom() * statuses.length)],
+      filterRandom() < 0.25 ? "session" : "call",
+      filterRandom() < 0.2 ? "panel" : "",
+    ));
+    filterChoices.push(filterCase(nodes, filterIds[Math.floor(filterRandom() * filterIds.length)]));
+  }
+  const crewRoles = ["architect", ...model.ROLES];
+  const crewLabel = (node) => ({ ...node, expected: frame.crewLabel(node) });
+  const crewLabels = crewRoles.flatMap((role) => [
+    crewLabel({ role, title: "Find the payment code", statusText: "working" }),
+    crewLabel({ role, title: "Find the payment code", statusText: "" }),
+    crewLabel({ role, title: "", statusText: "timed out" }),
+    crewLabel({ role, statusText: "done" }),
+    crewLabel({ role }),
+    crewLabel({ role, title: "Mixed case", statusText: "Timed Out" }),
+  ]);
   return {
     crews,
     teams,
     joins,
     filters: frame.filterChoices(everyRole, "all").map((choice) => choice.label),
+    filterChoices,
+    crewLabels,
     signs,
     zoomSteps,
-    stepMarks,
+  };
+}
+
+/** Headings of a changelog as the page's `plainText` reads them. */
+function changelogFixture() {
+  const markdown = [
+    "# Change log",
+    "",
+    "## 0.11.0 [notes](https://example.com)",
+    "",
+    "### [Fixed](https://example.com/fixes)",
+    "",
+    "## 0.12.0 [docs](https://example.com/docs) (2026-12-25)",
+    "",
+    "## 0.13.0 [guide](guide.md)",
+    "",
+    "## 0.14.0 [](https://example.com/raw)",
+    "",
+    "## 0.15.0 [upper](HTTPS://EXAMPLE.COM) and **bold** `code`",
+    "",
+    "## 0.16.0 [](guide.md)",
+    "",
+  ].join("\n");
+  return {
+    markdown,
+    headings: [
+      "Change log",
+      "0.11.0 notes (https://example.com)",
+      "Fixed (https://example.com/fixes)",
+      "0.12.0 docs (https://example.com/docs) (2026-12-25)",
+      "0.13.0 guide",
+      "0.14.0 https://example.com/raw",
+      "0.15.0 upper (HTTPS://EXAMPLE.COM) and bold code",
+      "0.16.0 guide.md",
+    ],
   };
 }
 
@@ -780,7 +846,16 @@ function libraryFixture() {
   const boards = [all, {}].flatMap((used) => library.SPANS.map(({ value }) => ({ uses: used, names, span: value, board: library.leaderBoard(used, names, value, NOW) })));
   const texts = [...Object.values(all), null].map((entry) => ({ entry, text: library.usedText(entry, NOW) }));
   const leads = [0, NOW, NOW - 3 * 24 * 60 * MINUTE].flatMap((since) => ["skill", "tool"].map((what) => ({ since, what, text: library.boardLead(what, since, NOW) })));
-  return { now: NOW, spans: library.SPANS, boards, texts, leads };
+  const row = (key, isTopic = false) => ({ key, title: key, isTopic, count: 0, isUnsaved: false });
+  const folders = [
+    { id: "my", title: "My skills", empty: "", rows: [row("my/notes"), row("my/notes/german", true)] },
+    { id: "hub", title: "Agent Hub", empty: "", rows: [row("stray", true), row("core"), row("languages"), row("languages/go", true), row("languages/rust", true), row("testing")] },
+  ];
+  const folds = [[], ["hub"], ["languages"], ["core", "my/notes"], ["my", "hub", "languages"]].map((folded) => ({
+    folded, shown: folders.map((folder) => library.shownRows(folder, new Set(folded)).map(({ key, hasTopics }) => ({ key, hasTopics }))),
+  }));
+  const places = ["my/notes", "my/notes/german", "stray", "languages/rust", "testing", "gone", ""].map((key) => ({ key, places: library.placesAbove(folders, key) }));
+  return { now: NOW, spans: library.SPANS.map(({ text }) => ({ text })), boards, texts, leads, folders, folds, places };
 }
 
 function skillsFixture() {
@@ -853,6 +928,7 @@ export const FIXTURES = {
   "model.json": modelFixture,
   "cards.json": cardsFixture,
   "frame.json": frameFixture,
+  "changelog.json": changelogFixture,
   "presets.json": presetsFixture,
   "panel.json": panelFixture,
   "settings.json": settingsFixture,

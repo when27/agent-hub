@@ -1,46 +1,23 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { useFakePage } from "../../../dev/new-look/fake-page.js";
 import { renderMarkdownToDom } from "./views.js";
 
-/** Just enough of a page to read back what was put into it, as nested [tag, ...content]. */
-class FakeElement {
-  constructor(tag) {
-    this.tag = tag;
-    this.children = [];
-    this.className = "";
-    this.dataset = {};
-    this.attributes = new Map();
-    this.classList = { add() {}, remove() {}, toggle() {} };
+useFakePage();
+
+/** Reads back what was put into an element, as nested [tag, ...content]. */
+function read(element) {
+  const content = [];
+  for (const child of element.children) {
+    const value = typeof child === "string" ? child : read(child);
+    if (typeof value === "string" && typeof content.at(-1) === "string") content.push(content.pop() + value);
+    else content.push(value);
   }
-  set textContent(text) { this.children = [String(text)]; }
-  appendChild(child) {
-    this.children.push(child);
-    return child;
-  }
-  append(...nodes) { this.children.push(...nodes); }
-  setAttribute(name, value) { this.attributes.set(name, value); }
-  addEventListener() {}
-  contains() { return false; }
-  querySelectorAll() { return []; }
-  read() {
-    const content = [];
-    for (const child of this.children) {
-      const value = child instanceof FakeElement ? child.read() : child;
-      if (typeof value === "string" && typeof content.at(-1) === "string") content.push(content.pop() + value);
-      else content.push(value);
-    }
-    return [this.tag, ...content];
-  }
+  return [element.tag, ...content];
 }
 
 describe("changelog Markdown", () => {
-  let realDocument;
-  beforeEach(() => {
-    realDocument = globalThis.document;
-    globalThis.document = { createElement: (tag) => new FakeElement(tag), createTextNode: (text) => text };
-  });
-  afterEach(() => { globalThis.document = realDocument; });
-  const render = (lines) => renderMarkdownToDom(lines.join("\n"), "1.2.0").container.read().slice(1);
+  const render = (lines) => read(renderMarkdownToDom(lines.join("\n"), "1.2.0").container).slice(1);
 
   it("keeps a bullet that is wrapped over several lines in one piece", () => {
     assert.deepEqual(render([

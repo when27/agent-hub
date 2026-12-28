@@ -5,8 +5,16 @@ import { HUB_ROOT } from "../config.js";
 import { isWithinRoot } from "../gemini-files.js";
 import { canonical } from "../locks.js";
 import { realHome } from "../updater/platform.js";
-import { atomicWriteJson, atomicWriteText, withRunLock } from "./locks.js";
-import { assertContained, projectRootForRunDir, readBoundedFile } from "./run.js";
+import { atomicWriteJson, atomicWriteText, createError, currentTime, withRunLock } from "./locks.js";
+import {
+  assertContained,
+  createPendingSlot,
+  createPendingSlots,
+  projectRootForRunDir,
+  readBoundedFile,
+  readRunJson as readRun,
+  writeRunJson as writeRun,
+} from "./run.js";
 
 export const BILLBOARD_SLOTS = Object.freeze(["glm", "qwen", "neon", "opus"]);
 
@@ -25,47 +33,6 @@ const VAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const VAULT_HASH_PATTERN = /^[0-9a-f]{24}$/;
 
 export const LOCATION_PATTERN = /^(?![A-Za-z]:)(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))(?:[A-Za-z0-9._@+-]+\/)*[A-Za-z0-9._@+-]+(?::[1-9]\d*(?:-[1-9]\d*)?|#L[1-9]\d*(?:-L?[1-9]\d*)?)$/;
-
-function createError(code, message, extra = {}) {
-  const error = new Error(message);
-  error.code = code;
-  Object.assign(error, extra);
-  return error;
-}
-
-function currentTime(now) {
-  if (typeof now === "function") return now();
-  return Number.isFinite(now) ? now : Date.now();
-}
-
-function runJsonPath(runDir) {
-  return path.join(runDir, "run.json");
-}
-
-function readRun(runDir) {
-  const file = runJsonPath(runDir);
-  assertContained(runDir, file);
-  let raw;
-  try {
-    raw = readBoundedFile(file);
-  } catch (error) {
-    if (error.code === "ENOENT") throw createError("RUN_NOT_FOUND", `No run.json found in ${runDir}.`);
-    throw error;
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-    return parsed;
-  } catch {
-    throw createError("INVALID_RUN", "run.json is not valid JSON.");
-  }
-}
-
-function writeRun(runDir, run) {
-  const file = runJsonPath(runDir);
-  assertContained(runDir, file);
-  atomicWriteJson(file, run);
-}
 
 function readOptionalText(rootDir, filePath) {
   assertContained(rootDir, filePath);
@@ -154,18 +121,6 @@ function resolveVaultDir(runDir, vaultDir, { stateDir, home } = {}) {
     throw createError("INVALID_VAULT", "vaultDir must be a non-empty string.");
   }
   return path.resolve(vaultDir);
-}
-
-function createPendingSlot() {
-  return {
-    status: "pending",
-    model: "",
-    submittedAt: null,
-  };
-}
-
-function createPendingSlots() {
-  return Object.fromEntries(BILLBOARD_SLOTS.map(slot => [slot, createPendingSlot()]));
 }
 
 function ensureBillboard(run) {
@@ -735,10 +690,13 @@ export function startPatchCycle(runDir, { reason = "", blockers = [], now = Date
       );
     }
     const current = Number.isFinite(run.patchCycle) ? run.patchCycle : 0;
+    const maxPatchCycles = Number.isFinite(run.maxPatchCycles)
+      ? Math.min(run.maxPatchCycles, MAX_PATCH_CYCLES)
+      : MAX_PATCH_CYCLES;
     const at = currentTime(now);
     const blockerList = Array.isArray(blockers) ? [...blockers] : (blockers == null ? [] : [blockers]);
 
-    if (current >= MAX_PATCH_CYCLES) {
+    if (current >= maxPatchCycles) {
       run.status = "escalated";
       run.stage = "escalated";
       run.escalatedAt = at;
@@ -748,7 +706,7 @@ export function startPatchCycle(runDir, { reason = "", blockers = [], now = Date
       writeRun(runDir, run);
       throw createError(
         "PATCH_CAP_REACHED",
-        `Patch cycle cap of ${MAX_PATCH_CYCLES} reached; run escalated.`,
+        `Patch cycle cap of ${maxPatchCycles} reached; run escalated.`,
         { remainingBlockers: [...blockerList] },
       );
     }
@@ -823,7 +781,7 @@ export function startPatchCycle(runDir, { reason = "", blockers = [], now = Date
       stage: run.stage,
       status: run.status,
       patchCycle: run.patchCycle,
-      maxPatchCycles: MAX_PATCH_CYCLES,
+      maxPatchCycles,
       archivedTo: `billboard/cycle_${previousCycle}`,
       archivedFiles,
       billboard: {

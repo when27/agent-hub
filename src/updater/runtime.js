@@ -34,11 +34,40 @@ export function isUpdateCheckDue(dir = managerHome()) {
     return false; // the settings are missing or damaged
   }
 }
-export function heartbeat(mode) {
+const SERVER_MAX_AGE_MS = 120000;
+const SERVER_STALE_AGE_MS = 10 * SERVER_MAX_AGE_MS;
+const SERVER_RECORD_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
+function isHubAlive(file) {
   try {
-    const dir = join(managerHome(), "servers");
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = join(dir, randomUUID() + ".json");
+    return isAlive(JSON.parse(fs.readFileSync(file, "utf8")).pid);
+  } catch {
+    return false;
+  }
+}
+/** Records of hubs that were killed. Not in activeServers, because reading the status changes nothing. */
+function removeStaleRecords(folder) {
+  let names;
+  try {
+    names = fs.readdirSync(folder);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!SERVER_RECORD_NAME.test(name)) continue;
+    const file = join(folder, name);
+    try {
+      const stat = fs.lstatSync(file);
+      // After the computer slept, the record of a running hub looks old for up to half a minute.
+      if (stat.isFile() && Date.now() - stat.mtimeMs > SERVER_STALE_AGE_MS && !isHubAlive(file)) fs.unlinkSync(file);
+    } catch {} // Another hub removed it first.
+  }
+}
+export function heartbeat(mode, dir = managerHome()) {
+  try {
+    const folder = join(dir, "servers");
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    removeStaleRecords(folder);
+    const file = join(folder, randomUUID() + ".json");
     const caller = process.env.AGENT_HUB_CALLER || "unknown";
     const info = {
       pid: process.pid,
@@ -63,7 +92,7 @@ export function heartbeat(mode) {
     });
   } catch {} // Diagnostics must never prevent the MCP server from starting.
 }
-export function activeServers(dir, { now = Date.now(), isAlive: alive = isAlive, maxAgeMs = 120000 } = {}) {
+export function activeServers(dir, { now = Date.now(), isAlive: alive = isAlive, maxAgeMs = SERVER_MAX_AGE_MS } = {}) {
   const folder = join(dir, "servers");
   const live = [];
   if (fs.existsSync(folder))

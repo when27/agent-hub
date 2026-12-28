@@ -3,7 +3,7 @@ import { pointer } from "../../pointer.js";
 import { skillContext, largeIndexGuide } from "../../../skill-context.js";
 import { hookOutput } from "../../../skill-hooks.js";
 import { apply } from "../../../../dsh/skills.js";
-import { commandExists } from "../../../config.js";
+import { commandExists } from "../../../program-path.js";
 
 export async function plan(ctx) {
   const explicit = ctx.only || ctx.action === "install" || ctx.uninstall;
@@ -37,7 +37,6 @@ export async function plan(ctx) {
         report: reportHarness,
       })),
     );
-  if (ctx.only && !harnesses.some((h) => h.id === ctx.only)) throw new Error("Unknown harness.");
   for (const h of harnesses) {
     if (exclude.includes(h.id)) continue;
     if (ctx.uninstall) delete ctx.state.harnesses[h.id];

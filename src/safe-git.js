@@ -473,9 +473,9 @@ export async function openRepository(rootReal, { ignoreRules = "" } = {}) {
       ], { env });
       const sensitiveTracked = new Set();
       for (const entry of parseNameStatus(changed)) {
-        for (const p of [entry.oldPath, entry.newPath]) {
-          if (p && (isExcluded(p) || isSensitivePath(p))) sensitiveTracked.add(p);
-        }
+        const paths = [entry.oldPath, entry.newPath].filter(Boolean);
+        const isHidden = paths.some((p) => isSensitivePath(p));
+        for (const p of paths) if (isHidden || isExcluded(p)) sensitiveTracked.add(p);
       }
       const diffPathspecs = [
         ...pathspecs,

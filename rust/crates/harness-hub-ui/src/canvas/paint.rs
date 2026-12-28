@@ -1,6 +1,6 @@
 //! Places on the canvas in screen coordinates, and the alignment guides.
 
-use crate::layout::{Guide, GuideKind, GuideOrientation, Transform};
+use crate::layout::{Guide, GuideKind, GuideOrientation, Transform, usable_scale};
 use eframe::egui::{self, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 /// World to screen point, including the view's top-left corner. `None` for non-finite input.
@@ -45,11 +45,7 @@ pub fn draw_guides(
     guides: &[Guide],
     accent: egui::Color32,
 ) {
-    let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
-        transform.scale
-    } else {
-        1.0
-    };
+    let scale = usable_scale(transform.scale);
     for guide in guides {
         let vertical = guide.orientation == GuideOrientation::X;
         let (ax, ay, bx, by) = if vertical {

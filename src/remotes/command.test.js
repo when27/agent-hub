@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ROLES } from "../harness-hub/protocol.js";
-import { askArgs, remoteCommand, remoteKind, remoteTarget } from "./command.js";
+import { askArgs, remoteCommand, remoteKind } from "./command.js";
 import { SAFE_TOKEN_PATTERN } from "./store.js";
 import { damageText, forRounds, randomJson } from "../../dev/generated-input.js";
 
@@ -93,17 +93,13 @@ test("askArgs refuses bad folders, roles, timeouts and option types", () => {
   assert.throws(() => askArgs(undefined, { folder: "/work" }), /agent/i);
 });
 
-test("remoteKind and remoteTarget identify each transport", () => {
+test("remoteKind identifies each transport", () => {
   assert.equal(remoteKind(null), undefined);
   assert.equal(remoteKind(undefined), undefined);
   assert.equal(remoteKind({}), undefined);
   assert.equal(remoteKind({ ssh: "host" }), "ssh");
   assert.equal(remoteKind({ wsl: "Ubuntu" }), "wsl");
   assert.equal(remoteKind({ docker: "box" }), "docker");
-  assert.equal(remoteTarget({ ssh: "host" }), "host");
-  assert.equal(remoteTarget({ wsl: "Ubuntu" }), "Ubuntu");
-  assert.equal(remoteTarget({ docker: "box" }), "box");
-  assert.equal(remoteTarget(null), "");
 });
 
 test("remoteCommand builds the exact ssh, wsl and docker argument lists", () => {

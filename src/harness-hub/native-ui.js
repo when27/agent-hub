@@ -14,15 +14,14 @@ import { isTestRun } from "../updater/platform.js";
 import { killTree } from "../workers.js";
 
 const SUPPORTED_PLATFORMS = new Set(NATIVE_TARGETS.map((target) => target.split("-")[0]));
-const RENDERERS = new Set(["auto", "native", "browser"]);
 const VERSION_PATTERN = /^\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?$/;
 /** The window's exit code when it could not show anything, for example without a usable graphics device. */
 export const NATIVE_UI_CANNOT_START = 3;
 
-function uiOverride(env) {
-  return typeof env?.AGENT_HUB_NATIVE_UI === "string" && env.AGENT_HUB_NATIVE_UI.trim()
-    ? env.AGENT_HUB_NATIVE_UI.trim()
-    : "";
+function uiOverride(env, platform = process.platform) {
+  const raw = typeof env?.AGENT_HUB_NATIVE_UI === "string" ? env.AGENT_HUB_NATIVE_UI.trim() : "";
+  if (!raw) return "";
+  return platform === "win32" ? win32.resolve(raw) : posix.resolve(raw);
 }
 
 function isRunnable(path, platform = process.platform) {
@@ -42,8 +41,8 @@ export function nativeUiCandidates({
   hubRoot = HUB_ROOT,
   version = hubVersion(hubRoot),
 } = {}) {
-  const override = env?.AGENT_HUB_NATIVE_UI;
-  if (typeof override === "string" && override.trim()) return [override.trim()];
+  const override = uiOverride(env, platform);
+  if (override) return [override];
   if (!SUPPORTED_PLATFORMS.has(platform)) return [];
   if (typeof version !== "string" || !VERSION_PATTERN.test(version)) return [];
   const join = platform === "win32" ? win32.join : posix.join;
@@ -61,7 +60,7 @@ export function findNativeUi({
   stateDir,
 } = {}) {
   if (String(env?.AGENT_HUB_NATIVE ?? "") === "0") return undefined;
-  const override = uiOverride(env);
+  const override = uiOverride(env, platform);
   const selectedMode = override ? "override" : effectiveRuntimeMode({ mode, env, hubRoot, stateDir });
   // An explicit window path is a developer override and still wins for this component.
   // Saved mode "js" otherwise forces the browser window.
@@ -90,18 +89,10 @@ export function chooseNativeUi({
   stateDir,
 } = {}) {
   if (String(env?.AGENT_HUB_NATIVE ?? "") === "0") return undefined;
-  const override = uiOverride(env);
+  const override = uiOverride(env, platform);
   const selectedMode = override ? "override" : effectiveRuntimeMode({ mode, env, hubRoot, stateDir });
-  if (selectedMode === "js") {
-    return override
-      ? findNativeUi({ platform, env, hubRoot, version, exists, mode: selectedMode, stateDir })
-      : undefined;
-  }
-  if (selectedMode === "rust" || override) {
-    return findNativeUi({ platform, env, hubRoot, version, exists, mode: selectedMode, stateDir });
-  }
-  const choice = RENDERERS.has(renderer) ? renderer : "auto";
-  if (choice === "browser") return undefined;
+  if (selectedMode === "js") return undefined;
+  if (selectedMode === "auto" && renderer === "browser") return undefined;
   return findNativeUi({ platform, env, hubRoot, version, exists, mode: selectedMode, stateDir });
 }
 

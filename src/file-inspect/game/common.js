@@ -6,16 +6,11 @@ export const MAX_ENTRIES = 200000;
 export const MAX_STRING_BYTES = 4096;
 const TABLE_CHUNK_BYTES = 8 * 1024 * 1024;
 
-export function hasExtension(name, extensions) {
-  const lower = String(name ?? "").toLowerCase();
-  return extensions.some((extension) => lower.endsWith(extension));
-}
-
-export function readRange(reader, offset, length) {
+export function tableReader(reader, offset, length) {
   if (!Number.isSafeInteger(length) || length < 0 || !reader.has(offset, length)) {
     throw new FormatError(`The file ends before the data at offset ${String(offset)}.`);
   }
-  if (length === 0) return Buffer.alloc(0);
+  if (length === 0) return bufferReader(Buffer.alloc(0));
   const parts = [];
   let done = 0;
   while (done < length) {
@@ -23,11 +18,7 @@ export function readRange(reader, offset, length) {
     parts.push(reader.bytes(offset + done, count));
     done += count;
   }
-  return parts.length === 1 ? parts[0] : Buffer.concat(parts, length);
-}
-
-export function tableReader(reader, offset, length) {
-  return bufferReader(readRange(reader, offset, length));
+  return bufferReader(parts.length === 1 ? parts[0] : Buffer.concat(parts, length));
 }
 
 /** Sequential access from a file reader with 8 MiB chunks, for variable-length tables. */

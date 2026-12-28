@@ -2,7 +2,7 @@
 //! selection and cached trees. No egui type lives here so the rules can be tested directly.
 
 use crate::client::{Startup, WindowBounds};
-use crate::layout::js_round;
+use crate::layout::{js_round, usable_scale};
 use crate::state::cards::{self, CardColor, CardMarks};
 use crate::state::{Chat, HubState, Node, OtherProgram, Tree};
 use hub_protocol::ShowMode;
@@ -133,11 +133,7 @@ pub fn limit_inner_size(
     scale_factor: f64,
     max_texture_dimension_2d: u32,
 ) -> (f64, f64) {
-    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
-    };
+    let scale = usable_scale(scale_factor);
     let limit = f64::from(max_texture_dimension_2d.max(1)) / scale;
     let fit = |value: f64, minimum: f64| {
         let value = if value.is_finite() { value } else { minimum };
@@ -341,8 +337,9 @@ pub enum BoundsOutcome {
     Report(WindowBounds),
 }
 
-/// Reports the window bounds one second after they last changed, never while minimized or
-/// maximized (the caller passes `None` then) and only when they differ from the last report.
+/// Reports the window bounds one second after they last changed and only when they differ from the
+/// last report. A minimized window passes its last normal bounds, if there was one, and a
+/// maximized window passes its maximized bounds.
 #[derive(Debug, Default)]
 pub struct BoundsReporter {
     pending: Option<WindowBounds>,

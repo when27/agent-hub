@@ -69,13 +69,10 @@ impl ShellCommand {
         let mut command = CommandBuilder::new(&self.program);
         command.args(&self.args);
         command.cwd(&self.folder);
-        let marks: Vec<String> = command
-            .iter_full_env_as_str()
-            .map(|(name, _)| name.to_owned())
-            .filter(|name| is_agent_mark(name))
-            .collect();
-        for name in marks {
-            command.env_remove(name);
+        for (name, _) in std::env::vars_os() {
+            if is_agent_mark(&name.to_string_lossy()) {
+                command.env_remove(name);
+            }
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");

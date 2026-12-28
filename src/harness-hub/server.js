@@ -6,7 +6,9 @@ import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAlive } from "../locks.js";
 import { LIMITS, applyItem, cut, normalizeEnd, normalizeInfo } from "../live-transcript.js";
-import { HARNESSES, WINDOW_VERSION, folderLabel, normalizeSession } from "./protocol.js";
+import {
+  HARNESSES, ITEM_KINDS, ITEM_STATES, WINDOW_VERSION, folderLabel, isPlainObject, normalizeSession,
+} from "./protocol.js";
 import { DEFAULT_SETTINGS, readSettings, settingsError, updateSettings } from "./settings.js";
 import { readUses } from "../metrics/use-counter.js";
 import { loadConfig } from "../config.js";
@@ -29,9 +31,9 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 const FEED_LIMIT = 8 * 1024 * 1024;
 const SESSION_LIMIT = 64 * 1024;
 const PAGE_LIMIT = 2048;
+// Twelve role overrides at their largest valid fields are about 13 KiB as JSON, with escapes.
+const SETTINGS_LIMIT = 16 * 1024;
 const CLOSE_WAIT_MS = 300;
-const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
-const ITEM_STATES = new Set(["running", "done", "failed"]);
 
 function sameToken(actual, expected) {
   if (typeof actual !== "string" || typeof expected !== "string") return false;
@@ -49,10 +51,6 @@ function cookieValue(header, name) {
     if (part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
   }
   return undefined;
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function normalizeItemOp(op) {
@@ -546,17 +544,14 @@ export function createWindowServer({
     return false;
   }
 
-  function markExiting({ sendClose = true } = {}) {
+  function markExiting() {
     if (!exiting) {
       exiting = true;
       if (checkTimer) clearInterval(checkTimer);
       checkTimer = null;
       cancelSnapshotTimer();
     }
-    if (sendClose && !closeSent) {
-      closeSent = true;
-      broadcast({ type: "close" });
-    }
+    sendClose();
   }
 
   function sendClose() {
@@ -1236,14 +1231,9 @@ export function createWindowServer({
   function changelogRoute(res, req) {
     if (req.method !== "GET") return reply(res, 403);
     if (!cookieOk(req)) return reply(res, 403);
-    let versionText = "";
     let markdown = "";
-    try {
-      const pkg = JSON.parse(readFileSync(join(hubRoot, "package.json"), "utf8"));
-      if (pkg && typeof pkg.version === "string") versionText = pkg.version;
-    } catch { /* missing package.json gives empty text */ }
     try { markdown = readFileSync(join(hubRoot, "CHANGELOG.md"), "utf8"); } catch { /* missing changelog gives empty text */ }
-    return json(res, 200, { version: versionText, markdown });
+    return json(res, 200, { version: observedVersion, markdown });
   }
 
   function streamRoute(res, req) {
@@ -1316,7 +1306,7 @@ export function createWindowServer({
     if (!cookieOk(req)) return reply(res, 403);
     const port = server.address()?.port;
     if (req.headers.origin !== `http://127.0.0.1:${port}`) return reply(res, 403);
-    return readRequestBody(req, PAGE_LIMIT).then(async ({ text, tooLarge, error }) => {
+    return readRequestBody(req, SETTINGS_LIMIT).then(async ({ text, tooLarge, error }) => {
       if (error) return reply(res, 400);
       if (tooLarge) return reply(res, 413);
       let body;
@@ -1618,8 +1608,6 @@ export function createWindowServer({
     processes: () => processesPayload,
     check,
     canEnd,
-    canCloseHarnesses,
-    canCloseQuiet,
     applySessionReport,
     knownInfo,
     openChats: () => store.openChats(),
@@ -1627,10 +1615,8 @@ export function createWindowServer({
     bounds: () => bounds,
     exiting: () => exiting,
     settings: () => settings,
-    harnesses: () => harnessesOpen,
     sessions: () => store.sessions(),
     runningCount: () => store.runningCallCount(),
-    workingCount: () => store.workingCount(),
     streamCount: () => streams.size,
     hubToken,
     viewToken,

@@ -9,12 +9,12 @@ import { LOCK_MAX_AGE_MS, isAlive, withMutex } from "../locks.js";
 
 export const WORK_STATES = Object.freeze(["open", "taken", "queued", "running", "done", "failed", "cancelled"]);
 export const FINISHED_STATES = Object.freeze(["done", "failed", "cancelled"]);
-export const WORK_ID_PATTERN = /^work_[0-9a-f]{16}$/;
+const WORK_ID_PATTERN = /^work_[0-9a-f]{16}$/;
 export const MAX_TASK_CHARS = 100000;
-export const MAX_TITLE_CHARS = 200;
-export const MAX_SOURCE_CHARS = 100;
+const MAX_TITLE_CHARS = 200;
+const MAX_SOURCE_CHARS = 100;
 export const MAX_ANSWER_CHARS = 200000;
-export const MAX_ERROR_CHARS = 500;
+const MAX_ERROR_CHARS = 500;
 export const MAX_TIMEOUT_SEC = 5400;
 
 const FINISHED = new Set(FINISHED_STATES);

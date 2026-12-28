@@ -223,7 +223,7 @@ impl FilterBar<'_> {
             list(
                 &mut bar_ui,
                 look,
-                "Filter cards",
+                "Which cards to show",
                 &labels,
                 chosen_index,
                 controls_w,
@@ -260,10 +260,10 @@ fn show_filters(
     chosen_index: usize,
 ) -> Option<Action> {
     let (_, rect) = ui.allocate_space(vec2(filters_width(items), HEIGHT));
-    let id = ui.make_persistent_id(("filter_group", "Filter cards"));
+    let id = ui.make_persistent_id(("filter_group", "Which cards to show"));
     let whole = ui.interact(rect, id, Sense::focusable_noninteractive());
     let now = items.get(chosen_index).map_or("", |item| item.pill.label());
-    whole.widget_info(|| choice_info(ui, Role::RadioGroup, "Filter cards", now));
+    whole.widget_info(|| choice_info(ui, Role::RadioGroup, "Which cards to show", now));
     let mut picked = arrow_step(ui, &whole).map(|step| {
         let count = items.len().max(1) as isize;
         (chosen_index as isize + step).rem_euclid(count) as usize

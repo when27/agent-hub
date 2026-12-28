@@ -75,3 +75,17 @@ test("rejects bad versions, cut-off sections and overlong LEB128 numbers", () =>
   const hugeSize = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 0x80, 0x80, 0x80, 0x10]);
   assert.throws(() => wasmParser.inspect(bufferReader(hugeSize), { name: "m.wasm", offset: 0, limit: 5 }), FormatError);
 });
+
+test("limits imports and exports over all sections and notes each limit once", () => {
+  const importEntry = Buffer.concat([name("env"), name("f"), Buffer.from([0]), leb(0)]);
+  const exportEntry = Buffer.concat([name("x"), Buffer.from([0]), leb(0)]);
+  const importsSection = section(2, vector(Array.from({ length: 6000 }, () => importEntry)));
+  const exportsSection = section(7, vector(Array.from({ length: 6000 }, () => exportEntry)));
+  const header = Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d]), Buffer.from([1, 0, 0, 0])]);
+  const report = wasmParser.inspect(bufferReader(Buffer.concat([header, importsSection, importsSection, exportsSection, exportsSection])), { name: "many.wasm", offset: 0, limit: 5 });
+  const facts = Object.fromEntries(report.facts);
+  assert.equal(facts.Imports, "10000");
+  assert.equal(facts.Exports, "10000");
+  assert.equal(report.notes.filter((note) => /imports/.test(note)).length, 1);
+  assert.equal(report.notes.filter((note) => /exports/.test(note)).length, 1);
+});

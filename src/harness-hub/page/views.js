@@ -239,8 +239,6 @@ export function tickLockCountdowns(root) {
     const { expired, text } = formatLockTtl(expiresAt - nowMs);
     if (span.textContent !== text) span.textContent = text;
     span.classList.toggle("is-expired", expired);
-    span.classList.toggle("is-active", !expired);
-    span.classList.remove("is-unknown");
   }
 }
 

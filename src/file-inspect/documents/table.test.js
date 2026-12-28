@@ -71,9 +71,28 @@ test("handles BOMs, empty files and the 16 MB limit", () => {
   const empty = tableParser.inspect(bufferReader(Buffer.alloc(0)), { name: "empty.csv", offset: 0, limit: 10 });
   assert.equal(empty.facts.find(([label]) => label === "Columns")[1], "0");
   assert.deepEqual(empty.lists, []);
+  assert.deepEqual(inspectText("", "empty.tsv").facts[0], ["Separator", "tab"]);
+  assert.deepEqual(inspectText("", "empty.psv").facts[0], ["Separator", "pipe"]);
 
   const big = Buffer.from("a,b\n".repeat(Math.ceil((17 * 1024 * 1024) / 4)), "latin1");
   const bigReport = tableParser.inspect(bufferReader(big), { name: "big.csv", offset: 0, limit: 5 });
   assert.equal(bigReport.notes.some((note) => /16 MB/.test(note)), true);
   assert.equal(bigReport.notes.some((note) => /200000 rows/.test(note)), true);
+});
+
+test("quotes, doubled quotes, line breaks and text after a closing quote give the expected cells", () => {
+  const cases = [
+    ["\"Ada \"\"A\"\", Jr.\",x", "Ada \"A\", Jr. | x"],
+    ["\"a\"b,x", "ab | x"],
+    ["a\"b,x", "a\"b | x"],
+    ["\"line\nbreak\",x", "line break | x"],
+    ["\"\"\"\",x", "\" | x"],
+    ["\"a\"\"b\"\"c\",x", "a\"b\"c | x"],
+    ["\"a,b", "a,b "],
+    ["a,", "a | "],
+  ];
+  for (const [row, expected] of cases) {
+    const report = inspectText(`1,1\n${row}\n`);
+    assert.equal(report.lists[1].rows[1], expected, JSON.stringify(row));
+  }
 });

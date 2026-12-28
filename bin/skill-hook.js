@@ -83,11 +83,11 @@ async function reminderAfterTool(event) {
     const count = kind ? noteLookup(await hubStateDir(), event.session_id, kind) : 0;
     if (!count) return undefined;
     // The rest is only loaded when there is something to say.
-    const [{ formatLookupReminder, presetOverridesFromSettings }, { chatOfEvent }, saved] = await Promise.all([
-      import("../src/pipeline/presets.js"), import("../src/harness-report.js"), savedSettings(),
+    const [{ formatLookupReminder, presetOverridesFromSettings }, { chatOfEvent }, { presetGuideOptions }, saved] = await Promise.all([
+      import("../src/pipeline/presets.js"), import("../src/harness-report.js"), import("../src/config.js"), savedSettings(),
     ]);
     const chat = chatOfEvent(event);
-    return chat && formatLookupReminder(saved.preset, presetOverridesFromSettings(saved), { caller: chat.harness, count });
+    return chat && formatLookupReminder(saved.preset, presetOverridesFromSettings(saved), { ...presetGuideOptions(chat.harness), count });
   } catch {
     return undefined;
   }
@@ -106,7 +106,7 @@ async function promptSubmit(event) {
   try {
     const depth = Number.parseInt(process.env.AGENT_HUB_DEPTH || "0", 10) || 0;
     if (depth === 0 && process.env.AGENT_HUB_MODE !== "skills-only") {
-      const [stateDir, { readSettings }, { formatPresetGuide, presetOverridesFromSettings }, { harnessOf, isSubagent }, { hasWorkerChain }] = await Promise.all([
+      const [stateDir, { readSettings }, { formatPresetGuide, presetOverridesFromSettings }, { harnessOf, isSubagent }, { presetGuideOptions }] = await Promise.all([
         hubStateDir(),
         import("../src/harness-hub/settings.js"),
         import("../src/pipeline/presets.js"),
@@ -115,9 +115,7 @@ async function promptSubmit(event) {
       ]);
       const saved = readSettings(stateDir);
       if (saved.preset && !isSubagent(event)) {
-        const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), {
-          caller: harnessOf(event, process.env), hasChain: hasWorkerChain(),
-        });
+        const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), presetGuideOptions(harnessOf(event, process.env)));
         if (guide) {
           output = JSON.stringify({
             hookSpecificOutput: {

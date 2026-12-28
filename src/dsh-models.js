@@ -262,7 +262,11 @@ function providersIn(patches) {
       }
       const parsed = pi ? readProvider(provider, node) : { status: "invalid" };
       discoveryOnly.delete(provider);
-      if (parsed.status === "disabled") continue;
+      if (parsed.status === "disabled") {
+        providers.delete(provider);
+        rejectedProviders.delete(provider);
+        continue;
+      }
       if (parsed.status === "invalid") {
         const item = inventory(provider, node);
         if (item) discoveryOnly.set(provider, item);

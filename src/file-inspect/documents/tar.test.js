@@ -92,6 +92,26 @@ test("reads GNU long names, pax path records and base-256 sizes", () => {
   assert.match(tarParser.inspect(bufferReader(binary), { name: "b.tar", offset: 0, limit: 10 }).lists[0].rows[0], /big\.bin {2}300 B/);
 });
 
+test("old GNU headers do not turn their times into a name prefix", () => {
+  const oldGnu = header({ name: "oldgnu.txt", size: 0 });
+  oldGnu.write("ustar  \0", 257, 8, "latin1");
+  oldGnu.write(octal(14500000000, 12), 345, 12, "latin1");
+  const report = tarParser.inspect(bufferReader(buildTar([oldGnu])), { name: "g.tar", offset: 0, limit: 10 });
+  assert.deepEqual(report.lists[0].rows, ["oldgnu.txt  0 B"]);
+});
+
+test("reads GNU long link names and keeps their limit", () => {
+  const longLink = `targets/${"z".repeat(150)}.txt`;
+  const archive = buildTar([
+    entry({ name: "././@LongLink", type: "K" }, Buffer.from(`${longLink}\0`)),
+    entry({ name: "link.txt", type: "2" }, Buffer.alloc(0)),
+  ]);
+  const report = tarParser.inspect(bufferReader(archive), { name: "k.tar", offset: 0, limit: 10 });
+  assert.deepEqual(report.lists[0].rows, [`link.txt  0 B -> ${longLink}`]);
+  const tooLong = buildTar([entry({ name: "././@LongLink", type: "K" }, Buffer.alloc(64 * 1024 + 1))]);
+  assert.throws(() => tarParser.inspect(bufferReader(tooLong), { name: "k.tar", offset: 0, limit: 10 }), /too long/);
+});
+
 test("an archive with thousands of larger files is listed without reading their content", () => {
   const count = 5000;
   const size = 70_000;

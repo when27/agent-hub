@@ -80,15 +80,13 @@ export function readTarEntries(reader) {
     if (size < 0 || dataOffset + size > reader.size) {
       throw new FormatError("The tar archive is cut off in the middle of an entry.");
     }
-    if (typeFlag === "L") {
+    if (typeFlag === "L" || typeFlag === "K") {
       if (rawSize > MAX_LONG_NAME_BYTES) throw new FormatError("A GNU long tar name is too long.");
       const data = reader.bytes(dataOffset, rawSize);
       const end = data.indexOf(0);
-      pendingName = data.toString("utf8", 0, end === -1 ? data.length : end);
-      offset = dataOffset + Math.ceil(rawSize / BLOCK) * BLOCK;
-      continue;
-    }
-    if (typeFlag === "K") {
+      const value = data.toString("utf8", 0, end === -1 ? data.length : end);
+      if (typeFlag === "L") pendingName = value;
+      else pendingLink = value;
       offset = dataOffset + Math.ceil(rawSize / BLOCK) * BLOCK;
       continue;
     }
@@ -116,7 +114,7 @@ export function readTarEntries(reader) {
     else if (typeFlag === "1") type = "hardlink";
     else if (typeFlag !== "0" && typeFlag !== "\0" && typeFlag !== "7") type = "other";
     let name = pendingName ?? nameText;
-    if (!pendingName && prefixText) name = `${prefixText}/${nameText}`;
+    if (!pendingName && prefixText && header.toString("latin1", 257, 263) === "ustar\u0000") name = `${prefixText}/${nameText}`;
     const linkname = pendingLink ?? fieldText(header, 157, 100);
     entries.push({ name, size: headerSize, type, linkname, dataOffset });
     pendingName = null;

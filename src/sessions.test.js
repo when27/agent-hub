@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSession, readReply } from "./sessions.js";
@@ -250,6 +251,53 @@ test("read-only calls keep a conversation apart from editing calls", t => {
   assert.equal(again.id, "edit-chat", "the editing chat survives");
   again.abandon();
   assert.equal(openSession(base).id, "edit-chat", "abandon gives the chat back untouched");
+});
+
+test("session bookkeeping and lock cleanup never fail an answered call", t => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-session-finish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const open = () => openSession({
+    dir, scope: "client", caller: "a", agentName: "b", cwd: dir, model: "m",
+    policy: { maxCalls: 3, idleMinutes: 20, maxMinutes: 30 },
+  });
+  const first = open();
+  const realWrite = fs.writeFileSync;
+  let writeFailed = false;
+  t.mock.method(fs, "writeFileSync", (file, ...rest) => {
+    if (!writeFailed && String(file).endsWith(".json")) {
+      writeFailed = true;
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    }
+    return realWrite(file, ...rest);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.doesNotThrow(() => first.finish("chat-1", { chars: 10 }));
+  assert.equal(writeFailed, true);
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".lock")), [], "the session lock was left behind");
+  const afterFailure = open();
+  assert.equal(afterFailure.id, undefined, "no metadata was saved");
+  afterFailure.abandon();
+
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  const second = open();
+  const realUnlink = fs.unlinkSync;
+  let unlinkFailed = false;
+  t.mock.method(fs, "unlinkSync", (file) => {
+    if (!unlinkFailed && String(file).endsWith(".lock")) {
+      unlinkFailed = true;
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return realUnlink(file);
+  });
+  syncBuiltinESMExports();
+  assert.doesNotThrow(() => second.finish("chat-2", { chars: 10 }));
+  assert.equal(unlinkFailed, true);
+  assert.equal(open().id, undefined, "a held lock still keeps the conversation exclusive");
 });
 
 test("finish and abandon settle a conversation once, so a late abandon never frees a later call's lock", t => {

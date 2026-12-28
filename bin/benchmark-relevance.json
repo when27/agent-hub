@@ -66,7 +66,7 @@
   {"query":"inspect saved local database index folders","path":"src/updater/indexes.js","symbol":"planIndexes"},
   {"query":"register agent mcp hub control tools","path":"src/agent-tools.js","symbol":"registerAgentTools"},
   {"query":"remove specified empty directories recursively","path":"src/updater/transaction.js","symbol":"removeEmptyDirs"},
-  {"query":"deduplicate and sort extracted symbols","path":"src/symbols.js","symbol":"finalize"},
+  {"query":"deduplicate and sort extracted symbols","path":"src/symbols.js","symbol":"finalizeSymbols"},
   {"query":"remove managed agent hub mcp server","path":"src/updater/harnesses/toml-codex.js","symbol":"normalizeConfig"},
   {"query":"store file analysis symbols and passages","path":"src/search-store.js","symbol":"storeAnalysis"},
   {"query":"extract server script root path from arguments","path":"src/updater/harnesses/utils.js","symbol":"serverRootFromArgs"},

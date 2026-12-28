@@ -415,6 +415,11 @@ test("first run status, packaged doctor hints and setup validation stay safe", a
   assert(page.includes('id="autoupdate"'));
   assert(page.includes("Update the agent apps when Harness Hub opens"));
   assert(page.includes('autoupdate: "Saving automatic updates"'));
+  assert(page.includes('firstRun ? "Set up Agent Hub" : "Agents"'));
+  assert(page.includes("Choose the agents to add and install their integrations."));
+  assert(page.includes('repair: "Repair integrations"'));
+  assert(page.includes('rollback: "Roll back the last change"'));
+  assert(page.includes('["update", "install", "repair"].includes(action)'));
   new Script(page.match(/<script>([\s\S]+)<\/script>/)[1]);
 
   const initial = await (await post({ action: "status" })).json();

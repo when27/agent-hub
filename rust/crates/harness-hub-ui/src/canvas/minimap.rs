@@ -1,6 +1,7 @@
 //! The bottom-left minimap: its pure maths mirror `renderMinimap` and `panFromMinimap`.
 
-use crate::layout::{Bounds, Positions, Rect, Transform};
+use super::view::safe_view_size;
+use crate::layout::{Bounds, Positions, Rect, Transform, usable_scale};
 use eframe::egui::{self, Color32, Painter, Rect as EguiRect, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashSet;
 
@@ -44,18 +45,8 @@ pub fn minimap_meta(
     view_w: f64,
     view_h: f64,
 ) -> MinimapMeta {
-    let view_w = if view_w.is_finite() && view_w > 0.0 {
-        view_w
-    } else {
-        800.0
-    };
-    let view_h = if view_h.is_finite() && view_h > 0.0 {
-        view_h
-    } else {
-        600.0
-    };
-    let scale = finite_or(transform.scale, 1.0);
-    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let (view_w, view_h) = safe_view_size(view_w, view_h);
+    let scale = usable_scale(transform.scale);
     let tx = finite_or(transform.x, 0.0);
     let ty = finite_or(transform.y, 0.0);
     let v_left = -tx / scale;
@@ -108,26 +99,9 @@ pub fn minimap_pan_transform(
     view_h: f64,
     scale: f64,
 ) -> Transform {
-    let view_w = if view_w.is_finite() && view_w > 0.0 {
-        view_w
-    } else {
-        800.0
-    };
-    let view_h = if view_h.is_finite() && view_h > 0.0 {
-        view_h
-    } else {
-        600.0
-    };
-    let map_scale = if meta.map_scale.is_finite() && meta.map_scale > 0.0 {
-        meta.map_scale
-    } else {
-        1.0
-    };
-    let safe_scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+    let (view_w, view_h) = safe_view_size(view_w, view_h);
+    let map_scale = usable_scale(meta.map_scale);
+    let safe_scale = usable_scale(scale);
     let world_x = (mx - meta.offset_x) / map_scale + meta.min_x;
     let world_y = (my - meta.offset_y) / map_scale + meta.min_y;
     Transform {

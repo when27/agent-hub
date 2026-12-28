@@ -95,6 +95,24 @@ test("formatRun and formatRuns strip control characters from printed fields", ()
   assert.doesNotMatch(list, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/);
 });
 
+test("formatRun lists changed files, at most fifty, and says how many more", () => {
+  const files = Array.from({ length: 53 }, (_, index) => ({
+    path: index === 0 ? "first\u0000.txt" : `file-${index}.txt`,
+    kind: index === 0 ? "changed" : "added",
+    ...(index === 0 ? { from: "Old\u0001.txt" } : {}),
+  }));
+  const run = makeRun("aaaaaaaa-1111-4111-8111-111111111111", {
+    checkpoint: { state: "ready", files, notCovered: [], reason: null },
+  });
+  const text = formatRun(run);
+  assert.match(text, /checkpoint: ready\s+files: 53/);
+  assert.match(text, /changed first\.txt  \(was named Old\.txt\)/);
+  assert.match(text, /added file-49\.txt/);
+  assert.doesNotMatch(text, /file-50\.txt/);
+  assert.match(text, /and 3 more file\(s\)/);
+  assert.doesNotMatch(text, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/);
+});
+
 test("formatTree indents runs under their parent and handles missing parents and loops", () => {
   const parent = makeRun("11111111-1111-4111-8111-111111111111", { at: "2026-12-23T10:00:00.000Z" });
   const child = makeRun("22222222-2222-4222-8222-222222222222", { parent: parent.id, at: "2026-12-23T10:01:00.000Z" });

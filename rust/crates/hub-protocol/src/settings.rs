@@ -377,44 +377,30 @@ impl HubSettings {
             }
         }
 
-        if let Some(value) = incoming.get("presetWorker") {
-            merge_role_override(&mut self.preset_worker, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetReader") {
-            merge_role_override(&mut self.preset_reader, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetAuditor") {
-            merge_role_override(&mut self.preset_auditor, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetArchitect") {
-            merge_role_override(&mut self.preset_architect, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetOrchestrator") {
-            merge_role_override(&mut self.preset_orchestrator, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetCompiler") {
-            merge_role_override(&mut self.preset_compiler, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetBillboardGlm") {
-            merge_role_override(&mut self.preset_billboard_glm, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetBillboardQwen") {
-            merge_role_override(&mut self.preset_billboard_qwen, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetBillboardOpus") {
-            merge_role_override(&mut self.preset_billboard_opus, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetBillboardNeon") {
-            merge_role_override(&mut self.preset_billboard_neon, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetTestWriter") {
-            merge_role_override(&mut self.preset_test_writer, value, &mut changed);
-        }
-        if let Some(value) = incoming.get("presetDebloater") {
-            merge_role_override(&mut self.preset_debloater, value, &mut changed);
+        for key in RoleKey::ALL {
+            if let Some(value) = incoming.get(key.setting_name()) {
+                merge_role_override(self.role_mut(key), value, &mut changed);
+            }
         }
 
         changed
+    }
+
+    fn role_mut(&mut self, key: RoleKey) -> &mut Option<RoleOverride> {
+        match key {
+            RoleKey::Worker => &mut self.preset_worker,
+            RoleKey::Reader => &mut self.preset_reader,
+            RoleKey::Auditor => &mut self.preset_auditor,
+            RoleKey::Architect => &mut self.preset_architect,
+            RoleKey::Orchestrator => &mut self.preset_orchestrator,
+            RoleKey::Compiler => &mut self.preset_compiler,
+            RoleKey::BillboardGlm => &mut self.preset_billboard_glm,
+            RoleKey::BillboardQwen => &mut self.preset_billboard_qwen,
+            RoleKey::BillboardOpus => &mut self.preset_billboard_opus,
+            RoleKey::BillboardNeon => &mut self.preset_billboard_neon,
+            RoleKey::TestWriter => &mut self.preset_test_writer,
+            RoleKey::Debloater => &mut self.preset_debloater,
+        }
     }
 
     pub fn role(&self, key: RoleKey) -> Option<&RoleOverride> {

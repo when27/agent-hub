@@ -109,7 +109,7 @@ export class SkillsPage {
     const add = makeButton("is-plain", "plus", "New skill");
     add.addEventListener("click", () => this.addDraft({ name: "", description: "", text: "" }));
     this.library = new Library({
-      rootId: "skills-page", name: "Skills", searchText: "Find a skill", icon: "file", top: [add],
+      rootId: "skills-page", name: "Skills", searchText: "Find a skill", top: [add],
       onOpen: (key) => void this.open(key),
       onQuery: (query) => {
         this.query = query;
@@ -136,7 +136,7 @@ export class SkillsPage {
 
   /** Whether closing the window would lose text. A new skill that is still empty is nothing to lose. */
   hasUnsaved() {
-    return [...this.drafts.values()].some((draft) => isUnsaved(draft) && !(draft.isNew && `${draft.text}${draft.description}`.trim() === ""));
+    return [...this.drafts.values()].some((draft) => isUnsaved(draft) && !(draft.isNew && `${draft.name}${draft.text}${draft.description}`.trim() === ""));
   }
 
   watchDrops(root) {

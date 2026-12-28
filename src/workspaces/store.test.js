@@ -226,6 +226,22 @@ test("old workspace files without command keys stay valid", () => {
   assert.deepEqual(read.workspaces.old.settings, { helperTools: "all" });
 });
 
+test("a byte order mark at the start of the file is ignored when reading and saving", async () => {
+  const markedDir = tempDir("marked");
+  const otherDir = tempDir("other");
+  const state = stateDir();
+  mkdirSync(join(state, "local"), { recursive: true });
+  writeFileSync(workspacesPath(state), `\ufeff${JSON.stringify({
+    version: WORKSPACES_VERSION,
+    workspaces: { marked: workspaceAt(markedDir) },
+  })}`);
+  const read = readWorkspaces(state);
+  assert.deepEqual(read.problems, []);
+  assert.deepEqual(read.workspaces.marked, workspaceAt(markedDir));
+  await saveWorkspace(state, "other", workspaceAt(otherDir), { config: BASE_CONFIG });
+  assert.deepEqual(Object.keys(readWorkspaces(state).workspaces).sort(), ["marked", "other"]);
+});
+
 test("duplicate folders are refused, nested folders and the workspace limit are handled", () => {
   const parent = tempDir("parent");
   const child = join(parent, "child");

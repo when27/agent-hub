@@ -2,10 +2,9 @@
 // Never reads more than the last 256 KB and never throws.
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { LIMITS } from "./protocol.js";
 
 const MAX_BYTES = 256 * 1024;
-const MODEL_MAX = 120;
-const EFFORT_MAX = 40;
 
 function nothing() {
   return { model: null, effort: null };
@@ -86,8 +85,8 @@ export function readModel(path) {
       }
       const found = fromLine(parsed);
       if (!found) continue;
-      if (!model) model = clamp(found.model, MODEL_MAX);
-      if (!effort) effort = clamp(found.effort, EFFORT_MAX);
+      if (!model) model = clamp(found.model, LIMITS.model);
+      if (!effort) effort = clamp(found.effort, LIMITS.effort);
       if (model && effort) break;
     }
     return { model, effort };

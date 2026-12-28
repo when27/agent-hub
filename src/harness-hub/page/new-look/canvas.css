@@ -149,13 +149,6 @@
 .card-steps {
   display: flex; align-items: center; gap: 6px; height: 16px; margin-top: 8px; min-width: 0;
 }
-.card-step-marks { display: flex; align-items: center; gap: 3px; flex: none; }
-.card-step-marks:empty { display: none; }
-.card-step {
-  flex: none; width: 12px; height: 5px; background: var(--fg3);
-  clip-path: polygon(0.9px 0, 100% 0, calc(100% - 0.9px) 100%, 0 100%);
-}
-.card-step.is-current { width: 20px; background: var(--working); }
 .card-steps-label {
   flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   font: var(--type-small); color: var(--fg3);

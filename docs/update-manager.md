@@ -342,8 +342,9 @@ small new project, the written hook command through every available shell, `doct
 changes nothing, and `uninstall`.
 
 Linux containers without Node.js use `bin/check-fresh-install.sh`. That script runs `./agent-hub` with a fresh home,
-finds the private Node it installed and runs the remaining checks. These scripts are not part of `npm test` because
-they download Node.js and npm packages. Run them with `npm run check:launcher` and `npm run check:fresh` after a build.
+finds the private Node it installed and runs the remaining checks. `npm run check:fresh` runs
+`bin/check-fresh-install.js`; it is not part of `npm test` because it downloads Node.js and npm packages.
+`npm run check:launcher` runs `bin/check-launcher.js`, which checks the launcher in a disposable home after a build.
 Add `-- --powershell` to test `install.ps1` instead of `AgentHub.exe`. Add `-- --home-name "José García"` to test
 another user name.
 

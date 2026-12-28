@@ -3,7 +3,7 @@
 
 use super::super::badge::joined;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How often agents used one skill or tool.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -177,4 +177,40 @@ pub struct FileRow {
     pub is_topic: bool,
     pub count: u64,
     pub is_unsaved: bool,
+}
+
+/// The rows that a folder shows, each with whether it has topics. A skill can hide its topics, just as a folder hides its
+/// rows. `folded` has ids and keys.
+pub fn shown_rows<'a>(folder: &'a Folder, folded: &BTreeSet<String>) -> Vec<(&'a FileRow, bool)> {
+    if folded.contains(&folder.id) {
+        return Vec::new();
+    }
+    let mut is_hidden = false;
+    let mut shown = Vec::new();
+    for (index, row) in folder.rows.iter().enumerate() {
+        if !row.is_topic {
+            is_hidden = folded.contains(&row.key);
+        } else if is_hidden {
+            continue;
+        }
+        let next = folder.rows.get(index + 1);
+        shown.push((row, !row.is_topic && next.is_some_and(|next| next.is_topic)));
+    }
+    shown
+}
+
+/// What has to be unfolded before the row `key` shows: its folder and, for a topic, its skill.
+pub fn places_above<'a>(folders: &'a [Folder], key: &str) -> Vec<&'a str> {
+    for folder in folders {
+        let Some(index) = folder.rows.iter().position(|row| row.key == key) else {
+            continue;
+        };
+        let mut places = vec![folder.id.as_str()];
+        if folder.rows[index].is_topic {
+            let skill = folder.rows[..index].iter().rfind(|row| !row.is_topic);
+            places.extend(skill.map(|row| row.key.as_str()));
+        }
+        return places;
+    }
+    Vec::new()
 }

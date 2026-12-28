@@ -576,7 +576,7 @@ export function revealTransform(transform, rect, viewW, viewH, margin = 24) {
 
 export function zoomAtPoint(transform, nextScale, pointX, pointY) {
   const scale = clampScale(nextScale);
-  const oldScale = clampScale(transform?.scale ?? 1);
+  const oldScale = Number.isFinite(transform?.scale) && transform.scale > 0 ? transform.scale : 1;
   const oldX = Number.isFinite(transform?.x) ? transform.x : 0;
   const oldY = Number.isFinite(transform?.y) ? transform.y : 0;
   const worldX = (pointX - oldX) / oldScale;

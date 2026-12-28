@@ -483,6 +483,39 @@ test("git triggers remember the first commit, fire on a move with hashes and sub
   assert.ok(ctx.queue.submitted[1].request.task.includes("c".repeat(40)));
 });
 
+test("a git check that works again clears the error it remembered", async (t) => {
+  withUtc(t);
+  let step = 0;
+  const readHead = async () => {
+    step += 1;
+    if (step === 1) return { error: "not a git repository" };
+    if (step === 2) throw new Error("git could not run");
+    return { commit: "a".repeat(40) };
+  };
+  const ctx = makeCtx(t, {
+    triggers: { branch: { enabled: true, when: { git: "branch", branch: "main" }, task: "Review branch" } },
+  });
+  writeJsonFile(settingsFile(ctx.stateDir), {
+    version: 1,
+    triggers: { branch: { enabled: true, when: { git: "branch", branch: "main" }, task: "Review branch", folder: ctx.project } },
+  });
+  const engine = ctx.build({ readHead });
+  await engine.start();
+  assert.match(readTriggerStates(ctx.stateDir).states.branch.lastError, /not a git repository/);
+  assert.match(engine.status().triggers.branch.lastError, /not a git repository/);
+
+  await ctx.clock.advance(30000);
+  assert.match(readTriggerStates(ctx.stateDir).states.branch.lastError, /git could not run/);
+  assert.match(engine.status().triggers.branch.lastError, /git could not run/);
+
+  await ctx.clock.advance(30000);
+  const state = readTriggerStates(ctx.stateDir).states.branch;
+  assert.equal(Object.hasOwn(state, "lastError"), false);
+  assert.equal(engine.status().triggers.branch.lastError, null);
+  assert.equal(state.lastKey, "a".repeat(40));
+  engine.stop();
+});
+
 test("webhook payload is pretty JSON cut at 8000 characters inside unforgeable marked headings", async (t) => {
   withUtc(t);
   const secret = "webhook-secret";

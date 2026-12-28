@@ -24,7 +24,7 @@ const folder = join(HUB_ROOT, "temporary", "native-pictures");
 mkdirSync(folder, { recursive: true });
 const { status, error } = spawnSync(
   "cargo",
-  ["test", "--quiet", "--locked", "-p", "harness-hub-ui", "--lib", "new_look::pictures::pictures", "--", "--exact", "--ignored", "--nocapture"],
+  ["test", "--quiet", "--locked", "--workspace", "--lib", "new_look::pictures::pictures", "--", "--exact", "--ignored", "--nocapture"],
   {
     cwd: join(HUB_ROOT, "rust"),
     env: { ...process.env, NATIVE_PICTURES: pictures.join("\n"), NATIVE_PICTURES_FOLDER: folder },

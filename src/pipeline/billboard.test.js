@@ -32,6 +32,7 @@ function pendingSlots() {
 function createRun(t, {
   billboard,
   patchCycle = 0,
+  maxPatchCycles = 2,
   preset = "high",
   stage = "billboard",
   status = "active",
@@ -55,7 +56,7 @@ function createRun(t, {
     stage,
     status,
     patchCycle,
-    maxPatchCycles: 2,
+    maxPatchCycles,
     workers: workers ?? {
       worker_01: { workerId: "worker_01", status: "reported", paths: ["src/a"] },
     },
@@ -806,6 +807,47 @@ test("startPatchCycle archives cycle artifacts, resets state, enforces high pres
   assert.throws(
     () => startPatchCycle(low.runDir, { reason: "low", now: () => 1000 }),
     error => error.code === "PRESET_UNSUPPORTED",
+  );
+});
+
+test("startPatchCycle uses the run's saved patch cycle cap and never exceeds MAX_PATCH_CYCLES", (t) => {
+  const one = createRun(t, { maxPatchCycles: 1 });
+  const first = startPatchCycle(one.runDir, { now: () => 1000 });
+  assert.equal(first.patchCycle, 1);
+  assert.equal(first.maxPatchCycles, 1);
+  assert.throws(
+    () => startPatchCycle(one.runDir, { now: () => 2000 }),
+    (error) => {
+      assert.equal(error.code, "PATCH_CAP_REACHED");
+      assert.match(error.message, /cap of 1 reached/);
+      return true;
+    },
+  );
+  assert.equal(one.readRun().status, "escalated");
+
+  const capped = createRun(t, { maxPatchCycles: 5 });
+  assert.equal(startPatchCycle(capped.runDir, { now: () => 1000 }).maxPatchCycles, MAX_PATCH_CYCLES);
+  const second = startPatchCycle(capped.runDir, { now: () => 2000 });
+  assert.equal(second.patchCycle, 2);
+  assert.equal(second.maxPatchCycles, MAX_PATCH_CYCLES);
+  assert.throws(
+    () => startPatchCycle(capped.runDir, { now: () => 3000 }),
+    (error) => {
+      assert.equal(error.code, "PATCH_CAP_REACHED");
+      assert.match(error.message, /cap of 2 reached/);
+      return true;
+    },
+  );
+
+  const legacy = createRun(t);
+  const legacyRun = legacy.readRun();
+  delete legacyRun.maxPatchCycles;
+  fs.writeFileSync(path.join(legacy.runDir, "run.json"), `${JSON.stringify(legacyRun, null, 2)}\n`);
+  assert.equal(startPatchCycle(legacy.runDir, { now: () => 1000 }).maxPatchCycles, MAX_PATCH_CYCLES);
+  assert.equal(startPatchCycle(legacy.runDir, { now: () => 2000 }).maxPatchCycles, MAX_PATCH_CYCLES);
+  assert.throws(
+    () => startPatchCycle(legacy.runDir, { now: () => 3000 }),
+    error => error.code === "PATCH_CAP_REACHED",
   );
 });
 

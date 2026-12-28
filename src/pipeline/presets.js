@@ -1,3 +1,5 @@
+import { isPlainObject } from "../harness-hub/protocol.js";
+
 // The last step of every preset: it runs after the auditor (in High after the final judge).
 const DEBLOATER_ROW = {
   stage: "Debloater",
@@ -138,12 +140,6 @@ const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const EFFORT_PATTERN = /^[a-z0-9_-]{1,32}$/i;
 const MODEL_BAD_CHARS = /[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const LABEL_BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function checkRoleOverride(value, fieldName) {
   if (value === null || value === undefined) return undefined;
@@ -505,10 +501,6 @@ export function normalizePreset(value) {
   return undefined;
 }
 
-export function isValidPresetChoice(value) {
-  return value === null || PRESET_IDS.includes(value);
-}
-
 export function getPreset(id) {
   return typeof id === "string" && Object.hasOwn(PRESETS, id) ? PRESETS[id] : null;
 }
@@ -537,50 +529,13 @@ function clipGuideLabel(value, limit) {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
-function normalizedRoleOverrideFromMap(role, overrides) {
-  if (!isPlainObject(overrides)) return null;
-  const settingKey = PRESET_ROLE_SETTING_MAP[role];
-  for (const key of [role, settingKey]) {
-    if (!key || !Object.hasOwn(overrides, key)) continue;
-    const normalized = normalizeRoleOverride(overrides[key]);
-    if (normalized) return normalized;
-  }
-  return null;
-}
-
-function roleRouteFromOverride(override, readOnly) {
-  const route = { agent: override.agent };
-  if (override.model !== undefined) route.model = override.model;
-  if (override.effort !== undefined) route.effort = override.effort;
-  if (override.alibaba !== undefined) route.alibaba = override.alibaba;
-  if (override.provider !== undefined) route.provider = override.provider;
-  if (override.profile !== undefined) route.profile = override.profile;
-  route.readOnly = readOnly;
-  return route;
-}
-
-/**
- * Pure route for a specialist role (or the worker role), using saved overrides when present.
- * Unknown roles return null. `test-writer` follows the worker override unless `testWriter` is set.
- */
-export function resolveRoleRoute(role, overrides = {}) {
-  const key = typeof role === "string" ? role.trim().toLowerCase() : "";
-  const canonical = key === "test-writer" || key === "testwriter" || key === "test_writer" ? "test-writer"
-    : key === "debloater" ? "debloater"
-      : key === "worker" || key === "implementor" ? "worker"
-        : null;
-  if (!canonical) return null;
-  if (canonical === "test-writer") {
-    const explicit = normalizedRoleOverrideFromMap("testWriter", overrides);
-    const workerOverride = explicit ? null : normalizedRoleOverrideFromMap("worker", overrides);
-    return roleRouteFromOverride(explicit || workerOverride || { agent: "deepseek", alibaba: true, effort: "high" }, false);
-  }
-  if (canonical === "debloater") {
-    const explicit = normalizedRoleOverrideFromMap("debloater", overrides);
-    return roleRouteFromOverride(explicit || { agent: "deepseek", alibaba: true, effort: "low" }, true);
-  }
-  const explicit = normalizedRoleOverrideFromMap("worker", overrides);
-  return roleRouteFromOverride(explicit || { agent: "deepseek", alibaba: true, effort: "high" }, false);
+/** Reader agents in preference order for Low and Medium; an override names exactly one. */
+export function readerCandidates(preset) {
+  const reader = preset?.reader;
+  if (typeof reader?.agent === "string" && reader.agent) return [reader.agent];
+  const agents = (Array.isArray(reader?.agents) ? reader.agents : [])
+    .filter((agent) => typeof agent === "string" && agent);
+  return agents.length ? agents : ["gemini"];
 }
 
 const CALL_ROUTE_KEYS = Object.freeze(["alibaba", "provider", "profile", "model", "effort"]);
@@ -616,20 +571,29 @@ export function reviewSteps(preset, { caller } = {}) {
   }));
 }
 
-/** The call that looks up code, or "" when the reader is the agent that reads the guide. */
-function readerCall(preset, caller) {
-  const reader = preset.reader?.override === true ? preset.reader : { agent: "gemini" };
-  return reader.agent === caller ? "" : guideCall(reader, { readOnly: true });
+/**
+ * The call that looks up code, or "" when the reader is the agent that reads the guide or none
+ * of the reader candidates is in `agents` (the callable agents the caller passed in).
+ */
+function readerCall(preset, caller, agents) {
+  const reader = preset.reader;
+  if (typeof reader?.agent === "string" && reader.agent) {
+    return reader.agent === caller ? "" : guideCall(reader, { readOnly: true });
+  }
+  const candidates = readerCandidates(preset);
+  if (candidates[0] === caller) return "";
+  const chosen = Array.isArray(agents) ? candidates.find((agent) => agents.includes(agent)) : candidates[0];
+  return chosen && chosen !== caller ? guideCall({ agent: chosen }, { readOnly: true }) : "";
 }
 
 const CHAIN_GUIDE = ' When two or more parts can be built side by side, call pipeline {"action":"parts_start"} if your pipeline tool offers it: '
   + "the hub then runs the workers and steps (1) to (3) by itself, and you answer its questions and land the result.";
 
 /** Low and Medium: what to do, in order, with calls that can be copied. */
-function reviewedWorkGuide(preset, { caller, hasChain }) {
+function reviewedWorkGuide(preset, { caller, hasChain, agents }) {
   const count = presetWorkerLimit(preset) || 1;
   const { implementation, testWriter } = preset;
-  const reader = readerCall(preset, caller);
+  const reader = readerCall(preset, caller, agents);
   const planner = preset.architect.override === true && preset.architect.agent !== caller
     ? `Let ${guideCall(preset.architect, { role: "planner", readOnly: true })} plan it.` : "Plan it yourself.";
   const work = implementation.agent === caller
@@ -690,7 +654,7 @@ function highPresetGuide(preset) {
  * `caller` is the agent that will read the guide: a role saved for that agent is described as its own work. `hasChain`
  * says that the hub can pass parts of the work along by itself.
  */
-export function formatPresetGuide(id, overrides = {}, { caller, hasChain = false } = {}) {
+export function formatPresetGuide(id, overrides = {}, { caller, hasChain = false, agents } = {}) {
   const key = typeof id === "string" ? id : (id && typeof id === "object" ? id.id : undefined);
   const stored = getPreset(key);
   if (!stored) return undefined;
@@ -705,30 +669,19 @@ export function formatPresetGuide(id, overrides = {}, { caller, hasChain = false
     preset = stored;
   }
   if (!preset) return undefined;
-  return preset.id === "high" ? highPresetGuide(preset) : reviewedWorkGuide(preset, { caller, hasChain });
+  return preset.id === "high" ? highPresetGuide(preset) : reviewedWorkGuide(preset, { caller, hasChain, agents });
 }
 
 /** What a hook tells an agent after `count` plain searches and file reads in a row. Low and Medium name their helpers. */
-export function formatLookupReminder(id, overrides = {}, { caller, count } = {}) {
+export function formatLookupReminder(id, overrides = {}, { caller, count, agents } = {}) {
   const preset = resolvePreset(id, overrides);
   if (!preset) return undefined;
   const isHigh = preset.id === "high"; // its run assigns the helpers
-  const reader = isHigh ? "" : readerCall(preset, caller);
+  const reader = isHigh ? "" : readerCall(preset, caller, agents);
   const { implementation } = preset;
   return `[agent-hub reminder] ${count} plain searches or file reads in a row, and all of that text stays in your context. ` +
     "The hub's search tools return only the lines that matter: hybrid_search first, then symbol_context or get_symbol_source." +
     (reader && ` For a question across several files, call ${reader}.`) +
     (isHigh || implementation.agent === caller ? "" : ` Parts with separate files can go to ${guideCall(implementation)}.`) +
     " Carry on if you already know the exact place.";
-}
-
-/** Fresh preset guidance from saved settings, always re-reading the current preset and overrides. */
-export function formatPresetGuideFromSettings(settings) {
-  try {
-    const preset = normalizePreset(settings?.preset);
-    if (!preset) return undefined;
-    return formatPresetGuide(preset, presetOverridesFromSettings(settings));
-  } catch {
-    return undefined;
-  }
 }

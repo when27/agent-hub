@@ -1871,4 +1871,38 @@ fn build_call_node(call: &Call, parent_node_id: String, session: &SessionRecord)
 }
 
 #[cfg(test)]
+pub(crate) fn plain_node() -> Node {
+    Node {
+        id: String::new(),
+        kind: NodeKind::Call,
+        call_id: None,
+        session_key: String::new(),
+        parent_id: None,
+        role: NodeRole::Reader,
+        title: String::new(),
+        subtitle: String::new(),
+        model: String::new(),
+        effort: String::new(),
+        access: String::new(),
+        folder: String::new(),
+        folder_full: String::new(),
+        own_folder: String::new(),
+        doing: String::new(),
+        prompt: String::new(),
+        steps: 0.0,
+        steps_label: String::new(),
+        review_label: None,
+        started_at: 0.0,
+        ended_at: None,
+        status: NodeStatus::Idle,
+        status_text: String::new(),
+        running: false,
+        order: 0.0,
+        runs_in: None,
+        harness: String::new(),
+        app_title: String::new(),
+    }
+}
+
+#[cfg(test)]
 mod tests;

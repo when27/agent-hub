@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { crc32 } from "node:zlib";
 import { FormatError, bufferReader } from "../reader.js";
 import { officeParser } from "./office.js";
 
@@ -14,6 +15,7 @@ function buildZip(parts) {
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(crc32(data), 14);
     local.writeUInt32LE(data.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBytes.length, 26);
@@ -23,6 +25,7 @@ function buildZip(parts) {
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
+    central.writeUInt32LE(crc32(data), 16);
     central.writeUInt32LE(data.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBytes.length, 28);
@@ -82,6 +85,14 @@ test("matches only zips with Office content types and parts", () => {
   const plain = buildZip({ "[Content_Types].xml": "<Types/>", "other/a.txt": "x" });
   assert.equal(officeParser.matches(bufferReader(plain), "a.docx"), false);
   assert.equal(officeParser.matches(bufferReader(Buffer.from("not a zip")), "a.docx"), false);
+});
+
+test("a damaged Office part gives the zip CRC error", () => {
+  const damaged = Buffer.from(docx);
+  const at = damaged.indexOf(Buffer.from("Title &amp;"));
+  assert.ok(at >= 0);
+  damaged[at] ^= 0x01;
+  assert.throws(() => officeParser.inspect(bufferReader(damaged), { name: "a.docx", offset: 0, limit: 5 }), /CRC/i);
 });
 
 test("docx lists headings, paragraphs and tables in order", () => {
@@ -162,4 +173,20 @@ test("a UTF-16 part that ends in the middle of a character is damaged text, not 
   const whole = read(big);
   assert.ok(JSON.stringify(whole.lists).includes("Hi"));
   assert.deepEqual(read(Buffer.concat([big, Buffer.from([0])])).lists, whole.lists);
+});
+
+test("a table inside a table cell keeps the text of the outer cell", () => {
+  const nested = buildZip({
+    "[Content_Types].xml": "<Types/>",
+    "word/document.xml": `<w:document><w:body><w:tbl>
+      <w:tr><w:tc>
+        <w:p><w:r><w:t>before</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>after</w:t></w:r></w:p>
+      </w:tc><w:tc><w:p><w:r><w:t>other</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl></w:body></w:document>`,
+  });
+  const report = officeParser.inspect(bufferReader(nested), { name: "n.docx", offset: 0, limit: 10 });
+  assert.deepEqual(report.lists[0].rows, ["before inner after | other"]);
+  assert.equal(report.facts[2][1], "1");
 });

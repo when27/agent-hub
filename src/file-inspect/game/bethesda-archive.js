@@ -26,7 +26,6 @@ function parseBsa(reader, notes) {
   const folderRecordOffset = reader.u32(8, endian);
   const archiveFlags = reader.u32(12, endian);
   const folderCount = reader.u32(16, endian);
-  const fileCount = reader.u32(20, endian);
   const totalFileNameLength = reader.u32(28, endian);
   const recordSize = version === 105 ? 24 : 16;
   const folderSlots = boundedCount(folderCount, recordSize, reader.size - folderRecordOffset, notes);
@@ -80,19 +79,14 @@ function parseBsa(reader, notes) {
       entry.fileName = fileName;
       entry.path = joinPath(entry.folder, fileName);
     }
-  } else if (!capped) {
-    notes.push("The archive does not store file names.");
-    entries.forEach((entry, index) => {
-      entry.fileName = `#${index}`;
-      entry.path = joinPath(entry.folder, entry.fileName);
-    });
   } else {
+    if (!capped) notes.push("The archive does not store file names.");
     entries.forEach((entry, index) => {
       entry.fileName = `#${index}`;
       entry.path = joinPath(entry.folder, entry.fileName);
     });
   }
-  return { version, endian, archiveFlags, folders, entries, fileCount };
+  return { version, endian, archiveFlags, folders, entries };
 }
 
 function embeddedNameSize(reader, entry) {
@@ -184,7 +178,7 @@ function parseBa2(reader, notes) {
   if (type !== "GNRL") {
     notes.push("Only GNRL archives can list and open their files.");
     facts.push(["Files", String(fileCount)]);
-    return { version, type, compression, facts, entries: [] };
+    return { version, compression, facts, entries: [] };
   }
   const count = boundedCount(fileCount, 36, reader.size - headerSize, notes);
   const records = tableReader(reader, headerSize, count * 36);
@@ -204,16 +198,23 @@ function parseBa2(reader, notes) {
     entries.push({ name: null, extension, nameHash, directoryHash, flags, offset, packedSize, unpackedSize, compressed: packedSize !== 0 });
   }
   if (count > 0) {
-    if (!reader.has(nameTableOffset, 2)) throw new FormatError("The BA2 name table lies outside the file.");
-    const names = chunkedReader(reader, nameTableOffset, reader.size);
-    for (const entry of entries) {
-      const length = names.u16();
-      if (length > MAX_STRING_BYTES) throw new FormatError("A file name is over the limit of 4096 bytes.");
-      entry.name = names.text(length, "utf8");
+    if (nameTableOffset === 0) {
+      notes.push("The archive does not store file names.");
+      entries.forEach((entry, index) => {
+        entry.name = `#${index}`;
+      });
+    } else {
+      if (!reader.has(nameTableOffset, 2)) throw new FormatError("The BA2 name table lies outside the file.");
+      const names = chunkedReader(reader, nameTableOffset, reader.size);
+      for (const entry of entries) {
+        const length = names.u16();
+        if (length > MAX_STRING_BYTES) throw new FormatError("A file name is over the limit of 4096 bytes.");
+        entry.name = names.text(length, "utf8");
+      }
     }
   }
   facts.push(["Files", String(entries.length)]);
-  return { version, type, compression, facts, entries };
+  return { version, compression, facts, entries };
 }
 
 function describeBa2(entry) {

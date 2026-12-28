@@ -4,7 +4,7 @@ import { stringify as stringifyYaml, parseDocument, isAlias, isMap, isScalar, is
 import { isDeepStrictEqual } from "node:util";
 import { DSH_START, DSH_END, applyManagedBlock, markerSpans } from "./markers.js";
 import {
-  deepClone, eolOf, hasAgentHubEnvMarker, isPlainObject, looksLikeHubRoot,
+  appendBlock, applyMods, deepClone, eolOf, hasAgentHubEnvMarker, isPlainObject, looksLikeHubRoot,
   sameRootPath, serverPath, serverRootFromArgs, slashPath,
 } from "./utils.js";
 
@@ -110,39 +110,6 @@ function serializeItem(value, indent) {
   return lines.map(line => indent + line).join("\n") + "\n";
 }
 
-function cutSpan(text, start, end) {
-  const eol = eolOf(text);
-  let left = text.slice(0, start);
-  let right = text.slice(end);
-  if (!left && !right) return "";
-  if (!right) return left.replace(/(?:\r?\n)+$/, left ? eol : "");
-  const leftMatch = left.match(/(?:\r?\n)+$/)?.[0] ?? "";
-  const rightMatch = right.match(/^(?:\r?\n)+/)?.[0] ?? "";
-  const leftCount = (leftMatch.match(/\n/g) ?? []).length;
-  const rightCount = (rightMatch.match(/\n/g) ?? []).length;
-  if (leftCount + rightCount > 2) {
-    left = left.slice(0, left.length - leftMatch.length);
-    right = right.slice(rightMatch.length);
-    if (!left) return right;
-    if (!right) return left + eol;
-    return left + eol.repeat(2) + right;
-  }
-  return left + right;
-}
-
-function applyMods(text, mods) {
-  const ordered = [...mods].sort((a, b) => b.start - a.start);
-  let next = text;
-  let previousStart = Infinity;
-  for (const mod of ordered) {
-    if (mod.end > previousStart) throw new Error("Unsupported overlapping YAML edits");
-    if (mod.replacement === "") next = cutSpan(next, mod.start, mod.end);
-    else next = next.slice(0, mod.start) + mod.replacement + next.slice(mod.end);
-    previousStart = mod.start;
-  }
-  return next;
-}
-
 function mergeEntry(existing, options) {
   const { mcp, root, nodeCommand, projectsDir } = options;
   const entry = isPlainObject(existing) ? deepClone(existing) : {};
@@ -160,14 +127,6 @@ function mergeEntry(existing, options) {
   config.toolCallTimeoutMs = 900000;
   entry.config = config;
   return entry;
-}
-
-function appendYamlBlock(text, block) {
-  const converted = block.replaceAll("\n", eolOf(text));
-  if (text === "") return converted;
-  if (/(?:\r?\n){2}$/.test(text)) return text + converted;
-  if (/(?:\r?\n)$/.test(text)) return text + eolOf(text) + converted;
-  return text + eolOf(text).repeat(2) + converted;
 }
 
 function applyMcp(text, options) {
@@ -224,7 +183,7 @@ function applyMcp(text, options) {
         }
       }
     }
-    return { text: applyMods(text, mods), changed: true };
+    return { text: applyMods(text, mods, "YAML"), changed: true };
   }
   if (managed.length > 0) {
     const first = managed[0];
@@ -243,11 +202,11 @@ function applyMcp(text, options) {
       mods.push({ start: extraSpan.start, end: extraSpan.end, replacement: "" });
     }
     if (mods.length === 0) return { text, changed: false };
-    return { text: applyMods(text, mods), changed: true };
+    return { text: applyMods(text, mods, "YAML"), changed: true };
   }
   const entry = mergeEntry(undefined, options);
   const block = stringifyYaml([{ insert: [entry] }], { lineWidth: 0 }).trimEnd() + "\n";
-  return { text: appendYamlBlock(text, block), changed: true };
+  return { text: appendBlock(text, block), changed: true };
 }
 
 const DSH_PROVIDER_ENTRY_ID = "llm-pi-ai";
@@ -457,7 +416,7 @@ function countManagedMcp(doc, mcp, context) {
   return count;
 }
 
-function lifecycleBlockSemanticallyMatches(blockText, profile, root, path) {
+function lifecycleBlockSemanticallyMatches(blockText, profile, root) {
   let doc;
   try {
     doc = parseDocument(blockText);
@@ -507,7 +466,7 @@ function hubRootFromDshName(name) {
 export function collectManagedDshRoots(text, { path, mcp, root, knownRoots = [] }) {
   let doc;
   try {
-    doc = parseYamlList(text, path);
+    doc = parseYamlList(text.startsWith("\uFEFF") ? text.slice(1) : text, path);
   } catch {
     return [];
   }
@@ -539,7 +498,7 @@ export function createDshProfileTransform({
   path, profile, mcp, includeMcp, root, knownRoots, nodeCommand, projectsDir, uninstall, id, report,
 }) {
   const context = { root, knownRoots };
-  return originalText => {
+  const transform = originalText => {
     const originalDoc = parseYamlList(originalText, path);
     const beforeNormalized = stripManagedDsh(yamlJs(originalDoc), mcp, profile, context);
     const text = releaseForeignEntries(originalText);
@@ -556,7 +515,7 @@ export function createDshProfileTransform({
     if (!uninstall && markerResult.changed) {
       const spans = markerSpans(text, DSH_START, DSH_END);
       if (spans.length === 1 &&
-          lifecycleBlockSemanticallyMatches(text.slice(spans[0].start, spans[0].end), profile, root, path)) {
+          lifecycleBlockSemanticallyMatches(text.slice(spans[0].start, spans[0].end), profile, root)) {
         markerResult = { text, changed: false };
         lifecyclePreserved = true;
       }
@@ -589,7 +548,7 @@ export function createDshProfileTransform({
     } else {
       if (spans.length !== 1) throw new Error(`Failed to install managed lifecycle block in ${path}`);
       const valid = lifecyclePreserved
-        ? lifecycleBlockSemanticallyMatches(working.slice(spans[0].start, spans[0].end), profile, root, path)
+        ? lifecycleBlockSemanticallyMatches(working.slice(spans[0].start, spans[0].end), profile, root)
         : working.includes(block);
       if (!valid) throw new Error(`Failed to install managed lifecycle block in ${path}`);
     }
@@ -601,4 +560,6 @@ export function createDshProfileTransform({
     }
     return working;
   };
+  // A byte order mark would hide the first line from the YAML parser.
+  return text => (text.startsWith("\uFEFF") ? "\uFEFF" + transform(text.slice(1)) : transform(text));
 }

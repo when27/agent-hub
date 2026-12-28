@@ -213,6 +213,8 @@ pub enum ClientEvent {
         id: u64,
         message: String,
     },
+    /// `POST /clear` did not work, with the words the page shows.
+    ClearFailed(String),
     /// The answer to one [`ClientCommand::Request`]. `Ok` is the JSON body of a 2xx answer;
     /// `Err` is a short sentence for the page to show.
     Response {
@@ -1092,7 +1094,7 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
             let body = match serde_json::to_vec(&patch) {
                 Ok(body) => body,
                 Err(_) => {
-                    send_setting_event(
+                    send_event(
                         context,
                         ClientEvent::SettingFailed {
                             id,
@@ -1116,7 +1118,7 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
             match outcome {
                 PostOutcome::Gone => PostResult::Close,
                 PostOutcome::Unreachable => {
-                    send_setting_event(
+                    send_event(
                         context,
                         ClientEvent::SettingFailed {
                             id,
@@ -1129,15 +1131,12 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
                     let status = response.status();
                     if status == reqwest::StatusCode::OK {
                         let (rev, settings) = read_settings_answer(response).await;
-                        send_setting_event(
-                            context,
-                            ClientEvent::SettingSaved { id, rev, settings },
-                        );
+                        send_event(context, ClientEvent::SettingSaved { id, rev, settings });
                     } else {
                         let status_code = status.as_u16();
                         let bytes = read_start(response, MAX_ERROR_BODY_BYTES).await;
                         let message = setting_failure_message(status_code, &bytes);
-                        send_setting_event(context, ClientEvent::SettingFailed { id, message });
+                        send_event(context, ClientEvent::SettingFailed { id, message });
                     }
                     PostResult::Continue
                 }
@@ -1158,10 +1157,25 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
                 context.request_timeout,
             )
             .await;
-            if let PostOutcome::Gone = outcome {
-                PostResult::Close
-            } else {
-                PostResult::Continue
+            match outcome {
+                PostOutcome::Gone => PostResult::Close,
+                PostOutcome::Unreachable => {
+                    let message =
+                        "Could not clear the finished helpers. Harness Hub did not answer.";
+                    send_event(context, ClientEvent::ClearFailed(message.to_string()));
+                    PostResult::Continue
+                }
+                PostOutcome::Response(response) => {
+                    let status = response.status();
+                    if !status.is_success() {
+                        let message = format!(
+                            "Could not clear the finished helpers: HTTP {}.",
+                            status.as_u16()
+                        );
+                        send_event(context, ClientEvent::ClearFailed(message));
+                    }
+                    PostResult::Continue
+                }
             }
         }
         PostRequest::ReportBounds(bounds) => {
@@ -1188,9 +1202,9 @@ async fn handle_post(context: &PostContext, seq: u64, request: PostRequest) -> P
     }
 }
 
-/// Reports one setting result. If the window is gone, tells `run_client` once and keeps draining
+/// Reports one post result. If the window is gone, tells `run_client` once and keeps draining
 /// the queue so a save that was already queued still reaches the server while the client finishes.
-fn send_setting_event(context: &PostContext, event: ClientEvent) {
+fn send_event(context: &PostContext, event: ClientEvent) {
     if !context.events_alive.load(Ordering::SeqCst) {
         return;
     }

@@ -4,9 +4,7 @@ import { delimiter, dirname, join, posix, relative, resolve, win32 } from "node:
 import { spawnSync } from "node:child_process";
 import { findNpm, isTestRun, realHome, realPath } from "./platform.js";
 import { isNewerVersion } from "../claude-app.js";
-import {
-  clearCommandCache, commandExists as hubCommandExists, findExecutableOnPath, hubPath,
-} from "../config.js";
+import { clearCommandCache, commandExists as hubCommandExists, hubPath } from "../program-path.js";
 import { findCommand } from "../executable-lookup.js";
 import { envValue, pathKey } from "../hub-path.js";
 import { utf16leText } from "../utf16.js";
@@ -57,7 +55,7 @@ function installerRunner(ctx) {
 
 /** The program file behind a command with links followed, or undefined. */
 function findProgram(command, { path = hubPath() } = {}) {
-  const file = process.platform === "win32" ? findCommand(command, { path }) : findExecutableOnPath(command, path);
+  const file = findCommand(command, { path });
   return file && (realPath(file) ?? file);
 }
 

@@ -59,6 +59,9 @@ function matchPlainLines(lines, needle, ignoreCase) {
   return hits;
 }
 
+/** `at`, or one less where that would cut a character that JavaScript stores as two. */
+const wholeAt = (text, at) => (/^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(at - 1, at + 1)) ? at - 1 : at);
+
 function formatSnippet(rawLine, firstCol) {
   const leading = rawLine.length - rawLine.trimStart().length;
   const trimmed = rawLine.trim();
@@ -66,10 +69,11 @@ function formatSnippet(rawLine, firstCol) {
   const col = Math.max(0, firstCol - leading);
   const start = Math.max(0, Math.min(col - 60, trimmed.length - SNIPPET_MAX_CHARS));
   const end = Math.min(trimmed.length, start + SNIPPET_MAX_CHARS);
-  let slice = trimmed.slice(start, end);
-  if (start > 0) slice = "\u2026" + slice.slice(1);
-  if (end < trimmed.length) slice = slice.slice(0, -1) + "\u2026";
-  return slice;
+  // Whole characters, as the search addon counts them.
+  const shown = [...trimmed.slice(wholeAt(trimmed, start), wholeAt(trimmed, end))];
+  if (start > 0) shown[0] = "\u2026";
+  if (end < trimmed.length) shown[shown.length - 1] = "\u2026";
+  return shown.join("");
 }
 
 function enclosingDeclForLine(decls, lineNo) {

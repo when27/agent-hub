@@ -498,14 +498,34 @@ fn dragging_selects_text_from_where_the_button_went_down() {
     assert_eq!(copied(&terminal.frame(vec![Event::Copy])), Some("world"));
 }
 
+/// A folder of its own for one test, removed when the test ends.
+struct RemoveDir(std::path::PathBuf);
+
+impl Drop for RemoveDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fresh folder for one test, so a missing child cannot exist before the test runs.
+fn temp_folder(name: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let root = std::env::temp_dir().join(format!(
+        "agent-hub-terminal-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).expect("create the test folder");
+    root
+}
+
 #[test]
 fn a_folder_that_does_not_exist_ends_with_a_message_and_starts_nothing() {
+    let root = temp_folder("missing");
+    let _remove = RemoveDir(root.clone());
     let mut panel = TerminalPanel::new();
     panel.tabs[0].terminal.shell = Shell::Ended;
-    panel.folder = std::env::temp_dir()
-        .join("no such folder")
-        .display()
-        .to_string();
+    panel.folder = root.join("no such folder").display().to_string();
     assert!(!panel.new_terminal((24, 80)));
     assert_eq!(panel.tabs.len(), 1);
     assert!(!panel.is_running());

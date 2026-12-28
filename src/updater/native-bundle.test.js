@@ -429,6 +429,11 @@ test("nativeFilesCurrent rejects missing, changed and unexpected files", async (
     size: bytes.length,
   };
   assert.equal(nativeFilesCurrent(root, bundle), true);
+  assert.equal(
+    nativeFilesCurrent(root, { version: "1.0.0", sha256: bundle.sha256, size: bundle.size }),
+    false,
+    "a bundle without its file name is refused",
+  );
   const versionDir = join(root, "native", "1.0.0");
   const addonPath = join(versionDir, ADDON);
   const original = fs.readFileSync(addonPath);

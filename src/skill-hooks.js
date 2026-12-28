@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { HUB_ROOT, currentDepth, readHelperSettings } from "./config.js";
@@ -31,6 +31,18 @@ function latestCheckpoint(path) {
 // stays quiet; it still gets the reload notice after compaction, unless shared skills are off.
 function helperProcess() {
   return currentDepth() > 0;
+}
+
+const CHECKPOINT_KEPT_MS = 30 * 24 * 60 * 60 * 1000; // a chat that was opened again later gets one more notice
+
+function removeOldCheckpoints(state, now) {
+  for (const name of readdirSync(state)) {
+    if (!/^[a-f0-9]{64}$/.test(name)) continue;
+    const file = join(state, name);
+    try {
+      if (now - statSync(file).mtimeMs > CHECKPOINT_KEPT_MS) rmSync(file, { force: true });
+    } catch { /* another hook removed it, or it is in use: the next checkpoint tries again */ }
+  }
 }
 
 function contextFor(source, caller, event) {
@@ -79,7 +91,10 @@ export function hookOutput(event, state = join(process.env.AGENT_HUB_STATE_DIR |
             if (err.code === "EEXIST") claimed = false;
             else throw err;
           }
-          if (claimed) parts.push(message);
+          if (claimed) {
+            parts.push(message);
+            try { removeOldCheckpoints(state, Date.now()); } catch { /* the notice matters more */ }
+          }
         }
       }
     }

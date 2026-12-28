@@ -338,7 +338,6 @@ body {
 }
 
 :is(.field, .list):hover { border-color: var(--fg3); }
-.field.is-wrong { border-color: var(--failed); }
 :is(.field, .list):has(> :is(input, select):focus) { outline: 2px solid var(--accent-line); outline-offset: -2px; }
 
 .field > input,
@@ -378,17 +377,6 @@ body {
   font: 14px/1 "Phosphor Bold";
   pointer-events: none;
 }
-
-.field-error {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin: 4px 0 0;
-  color: var(--failed);
-  font: var(--type-small);
-}
-
-.field-error > .icon { font-size: 14px; }
 
 /* The user's own few colours. What shows a choice by its ground alone would lose it there, so it uses them itself. */
 @media (forced-colors: active) {

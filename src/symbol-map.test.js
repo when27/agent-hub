@@ -75,6 +75,18 @@ test("resolveAddressDeclaration picks innermost containing or first starting in 
   assert.equal(resolveAddressDeclaration(decls, 52, 58), null);
 });
 
+test("formatSignature knows names that end with $ and fields that hold a function", () => {
+  const sign = (line, decl, options) => formatSignature({ line: 1, endLine: 1, ...decl }, [line], "src/a.ts", undefined, options);
+  assert.equal(sign("const clicks$ = (x) => { return x; };", { name: "clicks$" }), "clicks$(x)");
+  assert.equal(sign("const $ = 42;", { name: "$" }), "$");
+  assert.equal(sign("  clicks$ = (x) => { return x; };", { name: "clicks$", container: "A" }), "A.clicks$(x)");
+  assert.equal(sign("  $$(x) { return x; }", { name: "$$", container: "A" }), "A.$$(x)");
+  assert.equal(sign("  static async load(x) { return x; }", { name: "load", container: "A" }), "static async A.load(x)");
+  const field = "  handle = async (x: number) => { return x; };";
+  assert.equal(sign(field, { name: "handle", container: "A" }), "async A.handle(x: number)");
+  assert.equal(sign(field, { name: "handle", container: "A" }, { bareNested: true }), "async handle(x: number)");
+});
+
 test("formatSignature formats JS/TS, Python, arrow functions, methods, long signatures, and fallbacks", () => {
   const jsLines = [
     "export default async function fuse(lists,",
@@ -456,6 +468,54 @@ test("type braces, decorators, lazy allowed, rangeMatchesKind, 80-char label cap
   const label80 = describeRange([{ name: "longName", kind: "function", line: 1, endLine: 1 }], longSigLines, "a.ts", 1, 1).label;
   assert.equal(label80.length, 80);
   assert.ok(label80.endsWith("\u2026"));
+});
+
+test("formatSignature handles typed arrows, class field arrows, named function expressions and generators", () => {
+  const tsLines = [
+    "const run: (x: number) => void = (x) => {",
+    "  return x;",
+    "};",
+    "const typed: (x: number) => void = (x: number) => {",
+    "  return x;",
+    "};",
+    "const f = function named(x) {",
+    "  return x;",
+    "};",
+    "const g = function* (x) {",
+    "  yield x;",
+    "};",
+    "const h = async function* named(x) {",
+    "  yield x;",
+    "};",
+    "class A {",
+    "  handle = async (x: number) => {",
+    "    return x;",
+    "  };",
+    "  typed: (x: number) => void = (x) => {",
+    "    return x;",
+    "  };",
+    "  gen = function* (x) {",
+    "    yield x;",
+    "  };",
+    "}",
+  ];
+  assert.equal(formatSignature({ name: "run", line: 1, endLine: 3 }, tsLines, "a.ts"), "run(x)");
+  assert.equal(formatSignature({ name: "typed", line: 4, endLine: 6 }, tsLines, "a.ts"), "typed(x: number)");
+  assert.equal(formatSignature({ name: "f", line: 7, endLine: 9 }, tsLines, "a.ts"), "f(x)");
+  assert.equal(formatSignature({ name: "g", line: 10, endLine: 12 }, tsLines, "a.ts"), "g(x)");
+  assert.equal(formatSignature({ name: "h", line: 13, endLine: 15 }, tsLines, "a.ts"), "async h(x)");
+  assert.equal(
+    formatSignature({ name: "handle", container: "A", line: 17, endLine: 19 }, tsLines, "a.ts"),
+    "async A.handle(x: number)",
+  );
+  assert.equal(
+    formatSignature({ name: "typed", container: "A", line: 20, endLine: 22 }, tsLines, "a.ts"),
+    "A.typed(x)",
+  );
+  assert.equal(
+    formatSignature({ name: "gen", container: "A", line: 23, endLine: 25 }, tsLines, "a.ts"),
+    "A.gen(x)",
+  );
 });
 
 test("suggestSymbols returns up to 3 close matches with addresses", () => {

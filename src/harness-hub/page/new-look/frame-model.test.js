@@ -4,6 +4,7 @@ import { ROLES } from "../model.js";
 import { canvasMenu, nodeMenu, programMenu } from "../menu.js";
 import {
   countText,
+  crewLabel,
   crewShown,
   filterChoices,
   MENU_SIGNS,
@@ -11,7 +12,6 @@ import {
   ROLE_ICONS,
   sidebarFor,
   SIDEBAR_STATES,
-  stepMarks,
   zoomStep,
 } from "./frame-model.js";
 
@@ -20,6 +20,11 @@ const ids = (nodes) => nodes.map((node) => node.id).join(" ");
 
 test("every role has an icon", () => {
   assert.deepEqual(Object.keys(ROLE_ICONS).sort(), ["architect", ...ROLES, "orchestrator", "compiler", "judge"].sort());
+});
+
+test("a small badge says the role, the state and the task", () => {
+  assert.equal(crewLabel({ role: "reader", title: "Find the payment code", statusText: "working" }), "Reader working: Find the payment code");
+  assert.equal(crewLabel({ role: "auditor" }), "Auditor: ");
 });
 
 test("a crew strip gives places to the selected helper, then failed ones, those at work and the newest", () => {
@@ -55,22 +60,6 @@ test("the filter bar offers only what is on the canvas, and what is chosen", () 
 
 test("one card is not cards", () => {
   assert.deepEqual([0, 1, 2].map(countText), ["0 cards", "1 card", "2 cards"]);
-});
-
-test("step marks keep the six newest and mark only the last one as current while running", () => {
-  assert.deepEqual(stepMarks(0, true), []);
-  assert.deepEqual(stepMarks(1, true), [true]);
-  assert.deepEqual(stepMarks(1, false), [false]);
-  assert.deepEqual(stepMarks(6, true), [false, false, false, false, false, true]);
-  assert.deepEqual(stepMarks(6, false), [false, false, false, false, false, false]);
-  assert.deepEqual(stepMarks(40, true), [false, false, false, false, false, true]);
-  assert.deepEqual(stepMarks(40, false), [false, false, false, false, false, false]);
-  assert.deepEqual(stepMarks(-2, true), []);
-  assert.deepEqual(stepMarks(Number.NaN, true), []);
-  assert.deepEqual(stepMarks(undefined, true), []);
-  assert.deepEqual(stepMarks(Number.POSITIVE_INFINITY, true), []);
-  assert.deepEqual(stepMarks(5.9, true), [false, false, false, false, true]);
-  assert.deepEqual(stepMarks(1, undefined), [false]);
 });
 
 test("zoom detail changes at 0.7 and 0.4", () => {

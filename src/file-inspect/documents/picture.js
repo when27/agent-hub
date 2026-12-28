@@ -207,8 +207,7 @@ function parseIco(reader) {
   const count = reader.u16(4);
   if (count === 0 || 6 + count * 16 > reader.size) throw new FormatError("The ICO directory is damaged.");
   let best = null;
-  const limit = Math.min(count, 256);
-  for (let index = 0; index < limit; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const at = 6 + index * 16;
     const width = reader.u8(at) || 256;
     const height = reader.u8(at + 1) || 256;

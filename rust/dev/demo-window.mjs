@@ -96,6 +96,7 @@ const child = spawn(binary, ["--window"], {
     ? { ...process.env, AGENT_HUB_WINDOW_BENCH: "1", AGENT_HUB_WINDOW_UNCAPPED: values.uncapped ? "1" : "0" }
     : process.env,
 });
+child.stdin.on("error", () => {}); // The program could not start: its own error says why.
 child.stdin.end(JSON.stringify({ port, code: hubWindow.armOpen(), bounds: null, alwaysOnTop: false }) + "\n");
 const waitForPage = setInterval(() => {
   if (!hubWindow.isPageConnected()) return;

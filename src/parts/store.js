@@ -134,6 +134,12 @@ export function newRun({ id, owner, caller, project, subfolder, branch, hasFileM
   };
 }
 
+/** What to call when a landing stopped halfway: go on with parts_land, or take it back and end the run. */
+export function landingInterruptedMessage(runId) {
+  return `Landing was interrupted. Go on with parts_land (in a terminal: agent-hub parts land ${runId}), `
+    + `or take it back with parts_end and discard: true (in a terminal: agent-hub parts end ${runId} --discard).`;
+}
+
 function need(isAllowed, code, message) {
   if (!isAllowed) throw new PartsError(code, message);
 }
@@ -141,7 +147,7 @@ function need(isAllowed, code, message) {
 function needOpen(run) {
   need(run.state !== "starting", "not_started", "This run was never set up completely. End it and start a new one.");
   need(run.state !== "ending", "ending", "This run is being deleted.");
-  need(run.state !== "landing", "landing", "Landing was interrupted. Continue it or take it back first.");
+  need(run.state !== "landing", "landing", landingInterruptedMessage(run.id));
   need(run.state !== "landed", "landed", "This run has landed already.");
 }
 

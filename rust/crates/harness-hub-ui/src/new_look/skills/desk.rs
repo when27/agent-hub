@@ -66,7 +66,9 @@ impl Desk {
     /// Whether closing the window would lose text. A new skill that is still empty is nothing to lose.
     pub fn has_unsaved(&self) -> bool {
         self.drafts.iter().any(|draft| {
-            let is_empty = draft.text.trim().is_empty() && draft.description.trim().is_empty();
+            let is_empty = draft.name.trim().is_empty()
+                && draft.text.trim().is_empty()
+                && draft.description.trim().is_empty();
             draft.is_unsaved() && !(draft.is_new && is_empty)
         })
     }
@@ -279,6 +281,7 @@ impl Desk {
             }
             Wish::Save => {
                 self.forget(&key);
+                self.keep_lost();
                 let saved = text("key");
                 Heard {
                     note: SAVED_NOTE.to_owned(),
@@ -288,6 +291,7 @@ impl Desk {
             Wish::Remove => {
                 let note = format!("{} is removed.", draft.name);
                 self.forget(&key);
+                self.keep_lost();
                 if is_open {
                     self.open = Some(String::new());
                 }

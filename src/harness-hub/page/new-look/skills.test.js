@@ -144,6 +144,24 @@ test("unsaved text is kept and the skill is not read again when another is opene
   assert.deepEqual(calls.read, [a, b]);
 });
 
+test("an opened skill starts at the top, and another redraw keeps the place", async () => {
+  const a = "my/release-notes/SKILL.md";
+  const b = "hub/testing/SKILL.md";
+  const { page, root } = await loadedPage({ texts: { [a]: "A saved", [b]: "B saved" } });
+  page.render(NOW);
+  const side = withClass(root, "library-side");
+  side.scrollTop = 46;
+  page.render(NOW);
+  assert.equal(side.scrollTop, 46, "another redraw keeps the place");
+  await page.open(a);
+  assert.equal(side.scrollTop, 0, "opening a skill starts at the top");
+  side.scrollTop = 30;
+  page.render(NOW);
+  assert.equal(side.scrollTop, 30, "another redraw keeps the place");
+  await page.open(b);
+  assert.equal(side.scrollTop, 0, "opening another skill starts at the top");
+});
+
 test("typing into a new skill keeps the same field elements", async () => {
   const { page, root } = await loadedPage();
   dispatch(buttonByText(root, "New skill"), "click");
@@ -315,6 +333,18 @@ test("Throw away removes a new skill", async () => {
   assert.equal(page.openKey, "");
   assert.equal(allWithClass(root, "library-unsaved").length, 0);
   assert.deepEqual(calls.save, []);
+});
+
+test("a new skill with only a name is unsaved, while an empty new skill is nothing to lose", async () => {
+  const { page, root } = await loadedPage();
+  assert.equal(page.hasUnsaved(), false);
+  page.addDraft({ name: "", description: "", text: "" });
+  assert.equal(page.hasUnsaved(), false);
+  const { name } = fieldsOf(root);
+  name.value = "my-notes";
+  dispatch(name, "input");
+  assert.equal(page.draft.name, "my-notes");
+  assert.equal(page.hasUnsaved(), true);
 });
 
 test("Remove asks a second time and forgets it on blur before sending", async () => {
@@ -693,4 +723,44 @@ test("after a failed list a Try again button asks again, and it is hidden withou
   assert.equal(listCalls, 2);
   assert.equal(page.error, "");
   assert.equal(buttonByText(root, "Try again").classList.contains("hidden"), true);
+});
+
+test("a skill hides its topics, and a click on its name still opens it", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  const topic = "my/release-notes/topics/german.md";
+  const hasTopic = () => allWithClass(root, "library-row").some((el) => el.dataset.key === topic);
+  const arrow = () => allWithClass(root, "library-fold").find((el) => el.dataset.fold === "my/release-notes/SKILL.md");
+  assert.ok(hasTopic());
+  dispatch(arrow(), "click");
+  assert.equal(hasTopic(), false);
+  assert.equal(arrow().getAttribute("aria-expanded"), "false");
+  assert.equal(page.openKey, null, "the arrow opens nothing");
+  await page.open(topic);
+  assert.ok(hasTopic(), "an opened topic shows");
+});
+
+test("a new skill unfolds the folder it goes into", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  dispatch(allWithClass(root, "library-head").find((el) => el.dataset.fold === "my"), "click");
+  page.addDraft({ name: "", description: "", text: "" });
+  assert.ok(allWithClass(root, "library-row").some((el) => el.dataset.key === page.openKey));
+});
+
+test("a topic that a search found still shows after the search", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  const topic = "my/release-notes/topics/german.md";
+  const rowOf = (key) => allWithClass(root, "library-row").find((el) => el.dataset.key === key);
+  dispatch(allWithClass(root, "library-fold").find((el) => el.dataset.fold === "my/release-notes/SKILL.md"), "click");
+  const search = walk(root).find((el) => el.tag === "input" && el.getAttribute("aria-label") === "Find a skill");
+  search.value = "german";
+  dispatch(search, "input");
+  assert.equal(rowOf("my/release-notes/SKILL.md"), undefined, "the search leaves out the skill above it");
+  dispatch(rowOf(topic), "click");
+  await until(() => page.openKey === topic && !page.draft?.isLoading, "the clicked topic");
+  search.value = "";
+  dispatch(search, "input");
+  assert.ok(rowOf(topic));
 });

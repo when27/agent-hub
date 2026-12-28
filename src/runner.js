@@ -5,7 +5,7 @@ import { helperSkillsNote } from "./skill-context.js";
 import { WORKSPACE_ROOT_ENV } from "./file-index.js";
 import { openSession, readReply } from "./sessions.js";
 import { takeEditLock, takeSlot } from "./locks.js";
-import { cancelledError, killTree, lineSplitter, trace, trackChild } from "./workers.js";
+import { cancelledError, killAndLetGo, killTree, lineSplitter, trace, trackChild } from "./workers.js";
 import { workerSupportsReadOnly } from "./protocols.js";
 import { createTokenCounter } from "./metrics/token-counter.js";
 import { createUseCounter } from "./metrics/use-counter.js";
@@ -14,6 +14,14 @@ import { openLiveCall } from "./live-feed.js";
 import { helperRole } from "./helper-role.js";
 import { blockActions, limitReading } from "./delegation/action-gates.js";
 import { evaluateActionGates, evaluateDelegationPolicy, resolveApproval } from "./delegation/policy.js";
+import {
+  effortFor as effortForRule,
+  checkSelfCall,
+  helperSkillNames as helperSkillNamesRule,
+  resolveModel,
+  routedAgent as routedAgentRule,
+  routeEffortFor,
+} from "./delegation/rules.js";
 import { readSettings } from "./harness-hub/settings.js";
 import { startRecording } from "./history/recorder.js";
 import { copyForCall } from "./parts/origin.js";
@@ -40,7 +48,6 @@ import {
   hubEnv,
   hubArgument,
   leanPatchArgs,
-  modelAliasEntries,
   supportsReadOnly,
 } from "./config.js";
 import { dshSavedRoutePaths, resolveDshRoute } from "./dsh-route.js";
@@ -120,21 +127,9 @@ export function pluginRole(role) {
   return orRefuse(() => resolveRole(STATE_DIR, role));
 }
 
-/**
- * Skills preloaded for a CLI helper: the config's floor for this mode (helperSkills.edit or
- * helperSkills.read), then the caller's picks. The floor keeps a skill an editing helper almost
- * always needs from depending on the caller remembering it.
- */
+/** Skills preloaded for a CLI helper: the config's floor for this mode, then the caller's picks. */
 export function helperSkillNames(config, readOnly, selected) {
-  const floors = config.helperSkills ?? {};
-  const shape = "helperSkills in agents.config.json must be an object whose only keys are edit and read, each an array of skill names.";
-  // A typo such as "edits" would otherwise drop the floor without a word.
-  if (typeof floors !== "object" || Array.isArray(floors) || floors === null
-      || Object.keys(floors).some(key => !["edit", "read"].includes(key))
-      || Object.values(floors).some(names => !Array.isArray(names))) {
-    throw new HubRefusal(shape);
-  }
-  return [...new Set([...(floors[readOnly ? "read" : "edit"] ?? []), ...(selected ?? [])])];
+  return helperSkillNamesRule(config, readOnly, selected, HubRefusal);
 }
 
 /** The shared-skills note for a helper's prompt; an unknown or unreadable skill is a refusal. */
@@ -148,24 +143,9 @@ export function helperSkillsPrompt(config, { api, readOnly, skills, findFiles = 
   }
 }
 
-/**
- * The reasoning effort for this call: the caller's choice, else the agent's configured default,
- * else none (the CLI's own default). Only values listed in the agent's efforts are passed on, so
- * nothing a caller sends ends up as a free-form CLI argument.
- */
+/** The reasoning effort for this call: the caller's choice, else the agent's configured default. */
 export function effortFor(agent, agentName, requested) {
-  const chosen = requested || agent.effort;
-  if (!chosen) return undefined;
-  const title = agent.title || agentName;
-  if (!Array.isArray(agent.effortArgs) || !agent.effortArgs.length || !agent.args?.includes("{effort}")) {
-    // Without {effort} in args a one-shot call would drop the flag while the log claims the effort.
-    throw new HubRefusal(`${title} has no effort setting in agents.config.json (needs effortArgs, efforts and {effort} in args).`);
-  }
-  const allowed = Array.isArray(agent.efforts) ? agent.efforts : [];
-  if (!allowed.includes(chosen)) {
-    throw new HubRefusal(`${title} does not take effort "${chosen}". Choose one of: ${allowed.join(", ") || "none configured"}.`);
-  }
-  return chosen;
+  return effortForRule(agent, agentName, requested, HubRefusal);
 }
 
 /** Environment variables for one hub-started helper. The workspace root scopes its find_files tool. */
@@ -200,23 +180,12 @@ function inheritedTokens() {
   return (process.env.AGENT_HUB_EDIT_TOKEN || "").split(",").filter(Boolean);
 }
 
-/**
- * The agent as this call runs it. alibaba: true layers the agent's "alibaba" block (model, efforts, args,
- * effortArgs) over it; false or omitted keeps the native route. Alibaba calls always run one-shot.
- */
+/** The agent as this call runs it, with its optional Alibaba block layered over it. */
 export function routedAgent(agent, alibaba) {
-  if (alibaba !== undefined && typeof alibaba !== "boolean") throw new HubRefusal("alibaba must be true or false.");
-  if (!alibaba) return agent;
-  if (!agent.alibaba) throw new HubRefusal(`${agent.title || "This agent"} has no alibaba option.`);
-  return { ...agent, ...agent.alibaba, oneShot: true };
+  return routedAgentRule(agent, alibaba, HubRefusal);
 }
 
-/** The model this call runs: a configured short alias resolves to its full ID; other IDs pass through. */
-export function resolveModel(agent, model) {
-  if (!model) return model;
-  const match = modelAliasEntries(agent).find((entry) => entry.alias === model);
-  return match ? match.id : model;
-}
+export { resolveModel };
 
 /**
  * Ask `agentName` the prompt and resolve with its answer.
@@ -253,17 +222,7 @@ export async function askAgent(hubConfig, agentName, {
   }
   const api = agent.provider === "gemini";
   const readOnlyCall = api || Boolean(readOnly) || inheritedReadOnly();
-  if (allowSelfCall !== undefined && typeof allowSelfCall !== "boolean") {
-    throw new HubRefusal("allowSelfCall must be true or false.");
-  }
-  if (allowSelfCall === true) {
-    if (agentName !== caller) throw new HubRefusal("Self-delegation can only call the same agent.");
-    if (depth !== 1) throw new HubRefusal("Self-delegation is only allowed from a depth-1 helper.");
-    if (!readOnlyCall) throw new HubRefusal("Self-delegation is only allowed for read-only calls.");
-  }
-  if (agentName === caller && allowSelfCall !== true) {
-    throw new HubRefusal(`${agentName} cannot call itself through the hub.`, "self_call");
-  }
+  checkSelfCall({ agentName, caller, allowSelfCall, depth, readOnlyCall }, HubRefusal);
   const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (!prompt || !prompt.trim()) throw new HubRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new HubRefusal("Choose either fresh or session_id.");
@@ -293,15 +252,9 @@ export async function askAgent(hubConfig, agentName, {
     const resolution = await resolveDshRoute({ provider, model, profile });
     if (!resolution.ok) throw new HubRefusal(resolution.message);
     dynamicRoute = resolution.route;
-    dynamicEffort = effort ?? agent.effort;
-    if (dynamicEffort !== undefined && !dynamicRoute.model.efforts.includes(dynamicEffort)) {
-      const requested = typeof dynamicEffort === "string" ? dynamicEffort : String(dynamicEffort).slice(0, 64);
-      const allowed = dynamicRoute.model.efforts;
-      throw new HubRefusal(
-        `Saved DSH model "${dynamicRoute.provider.provider}/${dynamicRoute.model.id}" does not declare effort ${JSON.stringify(requested)}. ` +
-        (allowed.length ? `Choose one of: ${allowed.join(", ")}.` : "Omit effort."),
-      );
-    }
+    dynamicEffort = routeEffortFor(
+      dynamicRoute.model.efforts, dynamicRoute.provider.provider, dynamicRoute.model.id, effort ?? agent.effort, HubRefusal,
+    );
   }
   // Same rule as the MCP schema: a CLI agent takes a model choice only through modelArgs. Without them a
   // one-shot call would silently run its default (DeepSeek: dsh has no model flag; its model is config).
@@ -748,6 +701,9 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
       if (error) reject(error);
       else resolvePromise(value);
     };
+    const finishWithExit = (exitCode, exitSignal) => finish({
+      stdout, stderr, exitCode, ...(exitSignal ? { signal: exitSignal } : {}), timedOut,
+    });
     const timer = setTimeout(() => {
       timedOut = true;
       // On Windows the child is usually cmd.exe running an npm shim: kill the whole tree, or the
@@ -763,7 +719,7 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
 
     // Cancelled by the caller: stop the whole tree at once, like a timeout, and report it.
     function onAbort() {
-      killTree(child);
+      killAndLetGo(child);
       finish(undefined, cancelledError());
     }
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -798,9 +754,19 @@ export function run(command, args, { cwd, stdin, timeoutMs, env, activity, kind,
     child.stderr.setEncoding("utf8").on("data", (d) => { stderr = (stderr + d).slice(-MAX_STDERR_CHARS); seen(); });
     child.stdin.on("error", () => { /* EPIPE when the helper exits early; reported through close */ });
     child.on("error", (err) => finish(undefined, err));
-    child.on("close", (exitCode, signal) => finish({
-      stdout, stderr, exitCode, ...(signal ? { signal } : {}), timedOut,
-    }));
+    // The helper has exited, but a program it started can keep our pipes open. Its answer is complete, so
+    // stop waiting after a moment instead of calling it a timeout.
+    child.on("exit", (exitCode, exitSignal) => {
+      if (settled || closeTimer) return;
+      clearTimeout(timer);
+      // When the hub was busy, output is still waiting to be read: setImmediate comes after that.
+      closeTimer = setTimeout(() => setImmediate(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finishWithExit(exitCode, exitSignal);
+      }), CLOSE_GRACE_MS);
+    });
+    child.on("close", (exitCode, exitSignal) => finishWithExit(exitCode, exitSignal));
 
     if (stdin != null) child.stdin.write(stdin);
     child.stdin.end();

@@ -986,6 +986,12 @@ test("passageTokens matches bit-for-bit between pure JS and native", async (t) =
       sections: [{ startLine: 1, endLine: 2 }, { startLine: 2, endLine: 4 }],
     },
     {
+      label: "sections that start before the first line",
+      name: "early.js",
+      text: "one\ntwo\nthree",
+      sections: [{ startLine: 0, endLine: 2 }, { startLine: -3, endLine: 1 }],
+    },
+    {
       label: "48-line fallback windows",
       name: "windows.js",
       text: longLines,
@@ -1029,10 +1035,11 @@ test("passageTokens matches bit-for-bit between pure JS and native", async (t) =
     assert.deepEqual(nativePassages[index], jsPassages[index], cases[index].label);
     assert.equal(nativePassages[index].limited, jsPassages[index].limited, cases[index].label);
   }
-  assert.equal(jsPassages[4].length, 3);
   assert.notEqual(jsPassages[3][0].words, "");
-  assert.equal(jsPassages[5].limited, true);
-  assert.equal(jsPassages[5].length, 256);
+  assert.notEqual(jsPassages[4][0].words, "");
+  assert.equal(jsPassages[5].length, 3);
+  assert.equal(jsPassages[6].limited, true);
+  assert.equal(jsPassages[6].length, 256);
   assert.ok(jsPassages[0][0].words.split(" ").length > 4);
 });
 

@@ -9,6 +9,19 @@ import { SUB_HELPER_ENV, WORKSPACE_ROOT_ENV, loadConfig } from "./config.js";
 import { createTokenCounter } from "./metrics/token-counter.js";
 import { WorkerPool, liveChildCount } from "./workers.js";
 
+function cleanUpPool(t, pool, cwd, checkWorkers = true) {
+  t.after(async () => {
+    pool.close();
+    // A closed worker gets a grace period before its tree is force-killed, and Windows will not
+    // delete a folder a live process still uses as its cwd. Wait for every worker (including ones
+    // retired earlier in the test) to actually exit, then retry briefly while handles are released.
+    const deadline = Date.now() + 15000;
+    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
+    if (checkWorkers) assert.equal(liveChildCount(), 0, "a worker outlived its grace period and forced kill");
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  });
+}
+
 function fixture(t, options = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "hub-worker-"));
   const script = join(cwd, "fake.cjs");
@@ -33,16 +46,7 @@ input.on("line", line => {
   if (command !== script) writeFileSync(command, '@echo off\r\nnode "%~dp0fake.cjs"\r\n');
   const pool = new WorkerPool({ idleMs: 5000, maxWorkers: 2, ...options });
   const agent = { ...loadConfig().agents.claude, command };
-  t.after(async () => {
-    pool.close();
-    // A closed worker gets a grace period before its tree is force-killed, and Windows will not
-    // delete a folder a live process still uses as its cwd. Wait for every worker (including ones
-    // retired earlier in the test) to actually exit, then retry briefly while handles are released.
-    const deadline = Date.now() + 15000;
-    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
-    assert.equal(liveChildCount(), 0, "a worker outlived its grace period and forced kill");
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
-  });
+  cleanUpPool(t, pool, cwd);
   return { pool, run: (prompt, args = {}) => pool.run({
     agent, prompt, scope: "client", cwd, env: process.env, timeoutMs: 5000, ...args,
   }) };
@@ -135,6 +139,19 @@ test("a new effort restarts the worker, and the old process is gone before the s
   assert.ok(Date.now() - started >= graceMs - 50, "the new worker did not wait for the old one");
 });
 
+test("waiting for an old worker honours the caller's signal", async t => {
+  const graceMs = 4000;
+  const { run } = fixture(t, { graceMs });
+  const first = await run("linger");
+  const controller = new AbortController();
+  const started = Date.now();
+  const next = run("again", { sessionId: first.id, effort: "high", signal: controller.signal });
+  await delay(200);
+  controller.abort();
+  await assert.rejects(next, err => err.cancelled === true && /cancelled/.test(err.message));
+  assert.ok(Date.now() - started < 1500, "kept waiting for the old worker after cancellation");
+});
+
 test("a server that is switched off or a variable that is hidden by now restarts the worker", async t => {
   const { run } = fixture(t);
   const env = { ...process.env, MY_TOKEN_NAME: "x" };
@@ -209,12 +226,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const command = process.platform === "win32" ? join(cwd, "fake.cmd") : script;
   if (command !== script) writeFileSync(command, '@echo off\r\nnode "%~dp0fake.cjs"\r\n');
   const pool = new WorkerPool({ idleMs: 5000, maxWorkers: 1 });
-  t.after(async () => {
-    pool.close();
-    const deadline = Date.now() + 15000;
-    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
-  });
+  cleanUpPool(t, pool, cwd, false);
   const seen = [];
   const activity = { live: { event: (kind, event) => seen.push(event.params?.update?.content?.text) } };
   const reply = await pool.run({
@@ -247,13 +259,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const command = process.platform === "win32" ? join(cwd, "fake.cmd") : script;
   if (command !== script) writeFileSync(command, '@echo off\r\nnode "%~dp0fake.cjs"\r\n');
   const pool = new WorkerPool({ idleMs: 5000, maxWorkers: 1 });
-  t.after(async () => {
-    pool.close();
-    const deadline = Date.now() + 15000;
-    while (liveChildCount() > 0 && Date.now() < deadline) await delay(50);
-    assert.equal(liveChildCount(), 0, "a worker outlived its grace period and forced kill");
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
-  });
+  cleanUpPool(t, pool, cwd);
   const activity = { tokenCounter: createTokenCounter() };
   const reply = await pool.run({
     agent: { ...loadConfig().agents.antigravity, command }, prompt: "hello", scope: "client", cwd,

@@ -52,8 +52,8 @@ Top level:
 | `hideFromHelpers` | absent (nothing extra is hidden) | Names of environment variables that helpers must not get, such as `["GITHUB_TOKEN","*_SECRET"]`. A `*` may stand at the start and end of a name. The variables of your connections and web hooks are hidden without being listed, except for an agent's own key, such as `OPENAI_API_KEY`, when a connection sends that too. The hub refuses a name that programs need, such as `PATH`. |
 | `preamble` | | Text the hub puts before every prompt: who is asking, and that nobody can answer follow-ups. |
 | `readOnlyNote` | | Text added to read-only prompts. |
-| `sessions` | 20 idle min, 90 min, 12 calls | When conversations rotate (`maxCalls` 0 turns reuse off). |
-| `workers` | on, 10 idle min, 4 workers | Whether each MCP server keeps persistent workers, how many, and for how long |
+| `sessions` | 20 idle min, 90 min, 12 calls in this checkout | When conversations rotate (`maxCalls` 0 turns reuse off). Without the setting, no conversation is continued |
+| `workers` | on, 10 idle min, 4 workers in this checkout | Whether each MCP server keeps persistent workers, how many, and for how long. Without the setting, no worker process is kept |
 | `panel.concurrency` | `maxInFlight` | How many panel members run at once. |
 | `harnessHub` | `{"enabled":true,"renderer":"auto"}` in this checkout | The [Harness Hub window](agents.md#harness-hub). Without the setting it is off. A mistake only turns the window off, and `list_agents` says what is wrong. `renderer` defaults to `auto`, and it affects the window only when the [runtime variant](#runtime-variant) is `auto`. `auto` and `native` prefer the [native window](development.md#native-window) and fall back to the browser when it is missing or cannot start. `browser` uses the browser. You choose everything else about the window in its own settings, kept in `local/harness-hub.json`. `preset` and the role overrides below live there. |
 
@@ -104,43 +104,17 @@ which roles may edit, and whether editing helpers may delete files, use the netw
 }
 ```
 
-- Only editing calls are gated. A call counts as editing whenever it is not read-only. That means `read_only` is left
-  out or not `true`, and the call did not inherit read-only. Read-only calls, panel members and Gemini API calls are
-  never gated, even when the policy is invalid. When `approvalGates` is absent, editing calls run as before.
 - `default` and each `roles` entry accept only `allow`, `confirm` or `deny`. If `default` is missing, it means
   `allow`. If `roles` is missing, there are no role-specific entries. Role keys must be canonical roles: `reader`,
   `planner`, `implementor`, `auditor`, `test-writer`, `merger` or `debloater`.
-- The effective decision is the stricter of the default and the matching role entry (`allow` < `confirm` < `deny`). An
-  entry for `implementor` also counts for the `merger`, which does the work of a worker. A
-  role entry can tighten the default but never loosen it. If the caller supplies a role value that is not a canonical
-  role, the hub ignores it and infers the role as usual.
+- The decision for a role is the stricter of the default and the matching role entry (`allow` < `confirm` < `deny`).
+  An entry for `implementor` also counts for the `merger`, which does the work of a worker. A role entry can only
+  tighten the default, never loosen it.
+- `delete`, `network` and `push` take the same three values and apply to every editing call.
 - Any unknown key anywhere in `approvalGates`, an unknown role, a wrong shape or a value outside the three decisions
-  invalidates the whole setting. Editing calls are then denied with `invalid_policy` until you fix it. Read-only and
-  API calls are unaffected.
-- `confirm` needs approval from the trusted local CLI host. Run `agent-hub ask` (or `node bin/hub.js ask`) and answer
-  `y` or `yes` at the interactive terminal prompt. MCP calls, background jobs, helpers and non-interactive CLI sessions
-  (pipes or redirected stdin/stdout/stderr) cannot approve. They are refused immediately with `approval_required`, and
-  nothing waits. Approval can never come from MCP arguments, prompts, imported presets or handoffs.
-- `delete`, `network` and `push` take the same three values and apply to every editing call. The helper still runs.
-  Before it starts, the hub takes the means away and tells it so:
+  invalidates the whole setting.
 
-  | Gate | What the helper loses | Agents |
-  | --- | --- | --- |
-  | `delete` | The shell and every tool that can delete files | Claude, DeepSeek, Qwen, GLM and Antigravity. A Codex call is refused, because Codex cannot work without its shell |
-  | `network` | Web tools and the shell. Codex keeps its shell, in a sandbox without network | All |
-  | `push` | Git contact with any server: push, and also fetch, pull and clone | All |
-
-  With `delete` or `network` on `deny`, most helpers cannot run your tests, so run them yourself. `confirm` asks you in
-  the terminal. Calls from a chat cannot ask, so there it works like `deny`. An invalid setting blocks editing calls
-  altogether. A call is also refused when your own `args` or `modeArgs` for that agent set the same things, such as
-  Codex's `-c sandbox_workspace_write.network_access=true`.
-- The gates stop a helper that follows its tools, not a program that is out to get around them. With
-  `delete` or `network` it also loses the MCP servers that you added yourself, because the hub can't know what their
-  tools do. With only `push` it keeps those and its shell, and a script can still reach the network in another way.
-
-You can preview the decision with `agent-hub ask <agent> "<task>" --dry-run --json`. It reports `policy.decision`,
-`requiresApproval` and `ready`, and exits 1 when the call is not ready. See [Approval gates](agents.md#approval-gates)
-for how it behaves at runtime.
+See [Approval gates](agents.md#approval-gates) for what happens during a call.
 
 ## Sub-helper searches
 
@@ -156,16 +130,11 @@ line and restart your apps to turn it off:
 
 Only `model` and `effort` are allowed, and you need at least one. `model` requires a non-empty `modelArgs` and
 `{model}` in `args`. `effort` must be one of the agent's `efforts` (with non-empty `effortArgs` and `{effort}` in
-`args`), and the agent must support read-only mode.
+`args`), and the agent must support read-only mode. It is not allowed for the Gemini API reader or for DSH agents
+(`responseFormat: "dsh"`, which have their own subagent tool). A mistake turns only the feature off; the main call
+still works and `list_agents` reports the problem.
 
-The tool appears only on a connection whose `AGENT_HUB_CALLER` is that same agent, and only when the agent is
-enabled. The Gemini API reader and DSH agents (`responseFormat: "dsh"`, which have their own subagent tool) cannot use
-it. A mistake turns only the feature off; the main call still works and `list_agents` reports the problem.
-
-The helper server reads the model and effort from this config file and checks the setting again.
-`AGENT_HUB_SUB_HELPER` only names the agent for a depth-zero helper call and is always emptied for every other call. A
-whitespace-only question is refused without using one of the five calls. See
-[Sub-helper searches](agents.md#sub-helper-searches) for the tool limits.
+See [Sub-helper searches](agents.md#sub-helper-searches) for how it behaves.
 
 ## Fallback agents
 

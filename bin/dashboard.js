@@ -8,12 +8,12 @@
 //
 // Prompts are left out by default, so the page can be shared without them. Folders show their last
 // two parts only. Everything stays on this machine: the page loads nothing from the network.
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
 import { loadConfig } from "../src/config.js";
 import { LOG_DIR } from "../src/runner.js";
+import { openBrowser } from "../src/updater/platform.js";
 
 const argv = process.argv.slice(2);
 const option = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
@@ -578,7 +578,7 @@ draw();
 `;
 
 // --- main ---
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
 if (isMain) {
   if (!existsSync(logFile)) {
     console.error(`No call log at ${logFile} yet. Make a hub call first.`);
@@ -588,9 +588,5 @@ if (isMain) {
   const agentOrder = Object.keys(loadConfig().agents);
   writeFileSync(outFile, render(rows, agentOrder));
   console.log(`Wrote ${outFile} (${rows.length} calls${withPrompts ? ", with prompts" : ""}).`);
-  if (argv.includes("--open")) {
-    const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", outFile]]
-      : process.platform === "darwin" ? ["open", [outFile]] : ["xdg-open", [outFile]];
-    spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true }).unref();
-  }
+  if (argv.includes("--open")) openBrowser(pathToFileURL(outFile).href);
 }

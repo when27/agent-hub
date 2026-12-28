@@ -6,6 +6,7 @@
 // and this execution log, never machine-wide tool usage.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { HARNESS_PATTERN } from "../harness-hub/protocol.js";
 
 export const REPORT_VERSION = 1;
 export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
@@ -171,14 +172,13 @@ function finishAccumulator(accumulator) {
   };
 }
 
-const AGENT_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const INVALID_AGENT_BUCKET = "(invalid)";
 
 function agentNameOf(entry) {
   if (typeof entry.agent !== "string") return null;
   const cleaned = entry.agent.trim();
   if (!cleaned) return null;
-  return AGENT_NAME_PATTERN.test(cleaned) ? cleaned : INVALID_AGENT_BUCKET;
+  return HARNESS_PATTERN.test(cleaned) ? cleaned : INVALID_AGENT_BUCKET;
 }
 
 function timeOf(entry) {
@@ -394,7 +394,7 @@ export function formatStatsReport(summary) {
   for (const [rawName, agent] of entries) {
     if (!agent || typeof agent !== "object") continue;
     const rawLabel = String(rawName);
-    const name = rawLabel === OVERFLOW_AGENT || rawLabel === INVALID_AGENT_BUCKET || AGENT_NAME_PATTERN.test(rawLabel)
+    const name = rawLabel === OVERFLOW_AGENT || rawLabel === INVALID_AGENT_BUCKET || HARNESS_PATTERN.test(rawLabel)
       ? rawLabel
       : INVALID_AGENT_BUCKET;
     const agentCalls = number(agent.calls);

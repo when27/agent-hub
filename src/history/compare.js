@@ -142,6 +142,15 @@ export function formatRun(run) {
   if (run.checkpoint) {
     const files = changesOf(run);
     lines.push(`  checkpoint: ${clean(run.checkpoint.state)}  files: ${files.length}  notCovered: ${(run.checkpoint.notCovered ?? []).length}`);
+    if (files.length > 0) {
+      lines.push("  files changed:");
+      const shown = files.slice(0, 50);
+      for (const change of shown) {
+        const renamed = change.from ? `  (was named ${clean(change.from)})` : "";
+        lines.push(`    ${clean(change.kind)} ${clean(change.path)}${renamed}`);
+      }
+      if (files.length > shown.length) lines.push(`    ... and ${files.length - shown.length} more file(s)`);
+    }
   } else {
     lines.push("  checkpoint: none");
   }

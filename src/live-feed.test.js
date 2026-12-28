@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { flushLiveFeed, openLiveCall } from "./live-feed.js";
+import { fakeHttpServer } from "../dev/test-kit.js";
 
 const CONFIG = { harnessHub: { enabled: true } };
 const LIVE_FEED_URL = new URL("./live-feed.js", import.meta.url).href;
@@ -30,33 +31,6 @@ function writeRecord(stateDir, record) {
   mkdirSync(dir, { recursive: true });
   const full = { v: 2, state: "ready", port: 0, token: "", pid: process.pid, at: Date.now(), ...record };
   writeFileSync(join(dir, "window.json"), JSON.stringify(full));
-}
-
-async function fakeWindow(t, { handler } = {}) {
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
-      let body;
-      try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { body = undefined; }
-      const entry = { at: Date.now(), method: req.method, url: req.url, headers: req.headers, body };
-      requests.push(entry);
-      if (handler && handler({ req, res, entry, requests }) === true) return;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end('{"ok":true}');
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const port = server.address().port;
-  t.after(async () => {
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(() => resolve()));
-  });
-  return { server, port, requests, token: randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", "") };
 }
 
 function optionsFor(stateDir, extra = {}) {
@@ -105,7 +79,7 @@ async function waitUntil(predicate, label, timeout = 5000) {
 
 test("a call sends one reset snapshot, then deltas, and the end record at once", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   const recordId = randomUUID();
   writeRecord(stateDir, { id: recordId, port: hubWindow.port, token: hubWindow.token });
   const callId = randomUUID();
@@ -162,7 +136,7 @@ test("a call sends one reset snapshot, then deltas, and the end record at once",
 
 test("text that ends inside a key held back by the masker is sent masked when the call ends", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const key = "s" + "k-" + "a".repeat(40);
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5 }));
@@ -190,7 +164,7 @@ test("text that ends inside a key held back by the masker is sent masked when th
 
 test("the program of a call reaches the window with the first snapshot or as a small change later", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const early = openLiveCall(CONFIG, info({ callId: "early" }), optionsFor(stateDir));
   const late = openLiveCall(CONFIG, info({ callId: "late" }), optionsFor(stateDir));
@@ -218,7 +192,7 @@ test("the program of a call reaches the window with the first snapshot or as a s
 
 test("updates are batched into one request", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const batchMs = 100;
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, { batchMs }));
@@ -241,7 +215,7 @@ test("updates are batched into one request", async (t) => {
 
 test("heartbeat sends an empty call list while a call runs", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, {
     heartbeatMs: 50, batchMs: 10, retryMs: 10,
@@ -258,16 +232,14 @@ test("heartbeat sends an empty call list while a call runs", async (t) => {
 test("409 answers are recovered by sending a fresh snapshot, then deltas continue", async (t) => {
   const stateDir = stateFolder(t);
   let first = true;
-  const hubWindow = await fakeWindow(t, {
-    handler({ res, entry }) {
-      if (first) {
-        first = false;
-        res.writeHead(409, { "Content-Type": "application/json" });
-        res.end('{"resync":true}');
-        return true;
-      }
-      return false;
-    },
+  const hubWindow = await fakeHttpServer(t, ({ res, entry }) => {
+    if (first) {
+      first = false;
+      res.writeHead(409, { "Content-Type": "application/json" });
+      res.end('{"resync":true}');
+      return true;
+    }
+    return false;
   });
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, { batchMs: 10, retryMs: 15 }));
@@ -288,14 +260,12 @@ test("409 answers are recovered by sending a fresh snapshot, then deltas continu
 
 test("410 answers start one new window and resend snapshots to it", async (t) => {
   const stateDir = stateFolder(t);
-  const oldWindow = await fakeWindow(t, {
-    handler({ res }) {
-      res.writeHead(410, { "Content-Type": "application/json" });
-      res.end('{"exiting":true}');
-      return true;
-    },
+  const oldWindow = await fakeHttpServer(t, ({ res }) => {
+    res.writeHead(410, { "Content-Type": "application/json" });
+    res.end('{"exiting":true}');
+    return true;
   });
-  const newWindow = await fakeWindow(t);
+  const newWindow = await fakeHttpServer(t);
   const oldId = randomUUID();
   writeRecord(stateDir, { id: oldId, port: oldWindow.port, token: oldWindow.token });
   const spawned = [];
@@ -330,7 +300,7 @@ test("410 answers start one new window and resend snapshots to it", async (t) =>
 
 test("a lost connection is recovered with a snapshot of the running call", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   let failures = 1;
   const fetchImpl = async (url, init) => {
@@ -451,7 +421,7 @@ test("a nested hub never starts a window but feeds one that is already there", a
   assert.equal(existsSync(join(stateDir, "run", "harness-hub", "window.json")), false);
 
   const stateDir2 = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir2, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const nested = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi", parent: "parent-call" }), optionsFor(stateDir2));
   nested.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "fed" }] } });
@@ -475,7 +445,7 @@ test("the window is off when the setting is missing, disabled, invalid, or AGENT
   ];
   for (const config of configs) {
     const stateDir = stateFolder(t);
-    const hubWindow = await fakeWindow(t);
+    const hubWindow = await fakeHttpServer(t);
     writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
     let spawns = 0;
     const live = openLiveCall(config, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir, {
@@ -489,7 +459,7 @@ test("the window is off when the setting is missing, disabled, invalid, or AGENT
     assert.equal(hubWindow.requests.length, 0, JSON.stringify(config));
   }
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   process.env.AGENT_HUB_WINDOW = "0";
   const live = openLiveCall(CONFIG, info({ folder: "/a/b", prompt: "hi" }), optionsFor(stateDir));
@@ -546,7 +516,7 @@ function answer(res, status) {
 
 test("a snapshot the window finds too large is not sent again and again", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t, { handler: ({ res, requests }) => answer(res, requests.length === 1 ? 409 : 413) });
+  const hubWindow = await fakeHttpServer(t, ({ res, requests }) => answer(res, requests.length === 1 ? 409 : 413));
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, retryMs: 5 }));
   await waitUntil(() => hubWindow.requests.length >= 2, "the snapshot");
@@ -558,7 +528,7 @@ test("a snapshot the window finds too large is not sent again and again", async 
 
 test("calls carry their origin and role to the window", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info({
     folder: "/a/b", prompt: "review it",
@@ -576,18 +546,16 @@ test("calls carry their origin and role to the window", async (t) => {
 
 test("a window closed by hand pauses sending until another ready window appears", async (t) => {
   const stateDir = stateFolder(t);
-  const first = await fakeWindow(t, {
-    handler({ entry, requests }) {
-      if (requests.length === 1) {
-        writeRecord(stateDir, {
-          id: randomUUID(), state: "closed", at: Date.now(),
-          hubs: [entry.body.hub], sessions: [{ harness: "claude", id: "chat-1", pid: 1234 }],
-        });
-      }
-      return false;
-    },
+  const first = await fakeHttpServer(t, ({ entry, requests }) => {
+    if (requests.length === 1) {
+      writeRecord(stateDir, {
+        id: randomUUID(), state: "closed", at: Date.now(),
+        hubs: [entry.body.hub], sessions: [{ harness: "claude", id: "chat-1", pid: 1234 }],
+      });
+    }
+    return false;
   });
-  const second = await fakeWindow(t);
+  const second = await fakeHttpServer(t);
   const firstId = randomUUID();
   writeRecord(stateDir, { id: firstId, port: first.port, token: first.token });
   let spawns = 0;
@@ -619,7 +587,7 @@ test("a window closed by hand pauses sending until another ready window appears"
 
 test("a long transcript is cut to its newest items in a snapshot", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t, { handler: ({ res, requests }) => (requests.length === 1 ? answer(res, 409) : false) });
+  const hubWindow = await fakeHttpServer(t, ({ res, requests }) => (requests.length === 1 ? answer(res, 409) : false));
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, retryMs: 5, fetchTimeoutMs: 5000 }));
   for (let i = 0; i < 100; i += 1) live.item({ key: `k${i}`, kind: "text", text: "x".repeat(16000) });
@@ -633,7 +601,7 @@ test("a long transcript is cut to its newest items in a snapshot", async (t) => 
 
 test("an update that is too large at once arrives as a snapshot instead", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t, { handler: ({ res, requests }) => (requests.length === 2 ? answer(res, 413) : false) });
+  const hubWindow = await fakeHttpServer(t, ({ res, requests }) => (requests.length === 2 ? answer(res, 413) : false));
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5 }));
   await waitUntil(() => hubWindow.requests.length >= 1, "the new call");
@@ -650,7 +618,7 @@ test("a nested hub waits for a window that is still opening", async (t) => {
   process.env.AGENT_HUB_DEPTH = "1";
   t.after(() => { delete process.env.AGENT_HUB_DEPTH; });
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   const id = randomUUID();
   writeRecord(stateDir, { id, state: "starting", port: null, token: null });
   const live = openLiveCall(CONFIG, info({ parent: "parent-call" }), optionsFor(stateDir));
@@ -666,11 +634,9 @@ test("a nested hub waits for a window that is still opening", async (t) => {
 test("a window whose browser did not work is not replaced by another one", async (t) => {
   const stateDir = stateFolder(t);
   const id = randomUUID();
-  const hubWindow = await fakeWindow(t, {
-    handler({ res }) {
-      writeRecord(stateDir, { id, state: "none", port: null, token: null });
-      return answer(res, 410);
-    },
+  const hubWindow = await fakeHttpServer(t, ({ res }) => {
+    writeRecord(stateDir, { id, state: "none", port: null, token: null });
+    return answer(res, 410);
   });
   writeRecord(stateDir, { id, port: hubWindow.port, token: hubWindow.token });
   let spawns = 0;
@@ -686,8 +652,8 @@ test("a window whose browser did not work is not replaced by another one", async
 
 test("a replacement window gets the running calls again, even from a quiet hub", async (t) => {
   const stateDir = stateFolder(t);
-  const first = await fakeWindow(t);
-  const second = await fakeWindow(t);
+  const first = await fakeHttpServer(t);
+  const second = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: first.port, token: first.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, heartbeatMs: 30 }));
   await waitUntil(() => first.requests.length >= 1, "the first window");
@@ -700,7 +666,7 @@ test("a replacement window gets the running calls again, even from a quiet hub",
 
 test("a hub starts its own window when the one it waits for is already gone", async (t) => {
   const stateDir = stateFolder(t);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), state: "starting", port: null, token: null });
   let spawns = 0;
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, {
@@ -725,12 +691,10 @@ test("a hub starts its own window when the one it waits for is already gone", as
 test("updates that pile up during a request are sent as a snapshot after it", async (t) => {
   const stateDir = stateFolder(t);
   let release;
-  const hubWindow = await fakeWindow(t, {
-    handler({ res, requests }) {
-      if (requests.length !== 1) return false;
-      release = () => answer(res, 200);
-      return true;
-    },
+  const hubWindow = await fakeHttpServer(t, ({ res, requests }) => {
+    if (requests.length !== 1) return false;
+    release = () => answer(res, 200);
+    return true;
   });
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, fetchTimeoutMs: 5000 }));
@@ -752,7 +716,7 @@ test("a window the user opens by hand gets the calls that are already running", 
   const live = openLiveCall(CONFIG, info(), optionsFor(stateDir, { batchMs: 5, heartbeatMs: 30 }));
   live.event("claude", { type: "assistant", message: { content: [{ type: "text", text: "early" }] } });
   await delay(100);
-  const hubWindow = await fakeWindow(t);
+  const hubWindow = await fakeHttpServer(t);
   writeRecord(stateDir, { id: randomUUID(), port: hubWindow.port, token: hubWindow.token });
   await waitUntil(() => hubWindow.requests.length >= 1, "the running call");
   const [call] = hubWindow.requests[0].body.calls;
@@ -766,7 +730,7 @@ async function failingWindow(t, heartbeatMs) {
   const stateDir = stateFolder(t);
   let broken = true;
   const tries = [];
-  const server = await fakeWindow(t);
+  const server = await fakeHttpServer(t);
   const fetchImpl = (url, options) => {
     tries.push(Date.now());
     return broken ? Promise.resolve({ ok: false, status: 500 }) : fetch(url, options);

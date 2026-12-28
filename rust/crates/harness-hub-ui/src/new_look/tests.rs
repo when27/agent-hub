@@ -62,13 +62,8 @@ fn the_made_up_data_gives_three_cards_and_two_chats() {
     assert_eq!(state.other_programs().len(), 1);
 }
 
-pub(super) fn context(theme: egui::Theme) -> egui::Context {
-    let ctx = egui::Context::default();
-    init(&ctx);
-    // The trial follows the system, which says nothing in a test.
-    ctx.options_mut(|options| options.fallback_theme = theme);
-    ctx
-}
+pub(super) use crate::test_support::themed_context as context;
+use crate::test_support::{role_of, status_of};
 
 struct Painted {
     texts: Vec<(String, Rect)>,
@@ -1151,6 +1146,11 @@ fn a_slash_starts_a_search_and_escape_ends_it_before_the_details() {
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
     assert_eq!(trial.query, "");
     assert_eq!(trial.app.view.selected(), Some(demo::FIRST_SELECTED));
+    // Another page has nothing selected that Escape could clear.
+    trial.app.page = Page::Tools;
+    frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
+    trial.app.page = Page::Canvas;
+    assert_eq!(trial.app.view.selected(), Some(demo::FIRST_SELECTED));
     frame(&mut trial, &ctx, WIDE, key(egui::Key::Escape));
     assert_eq!(trial.app.view.selected(), None);
 }
@@ -1469,6 +1469,8 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
         teams: Vec<Team>,
         joins: Vec<Join>,
         filters: Vec<String>,
+        #[serde(rename = "crewLabels")]
+        crew_labels: Vec<CrewLabel>,
         signs: Vec<Sign>,
     }
     #[derive(serde::Deserialize)]
@@ -1478,19 +1480,18 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
         icon: String,
         key: String,
     }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CrewLabel {
+        role: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        status_text: String,
+        expected: String,
+    }
     let frame: Frame = serde_json::from_str(FRAME).expect("the fixture is readable");
     let trees = made_up_state().canvas_trees(ShowMode::All, NOW);
-    let status_of = |name: &str| match name {
-        "failed" => NodeStatus::Failed,
-        "timeout" => NodeStatus::Timeout,
-        "working" => NodeStatus::Working,
-        "cancelled" => NodeStatus::Cancelled,
-        "stopped" => NodeStatus::Stopped,
-        "idle" => NodeStatus::Idle,
-        "closed" => NodeStatus::Closed,
-        "done" => NodeStatus::Done,
-        _ => NodeStatus::Unknown,
-    };
     assert!(frame.crews.len() >= 200);
     for case in &frame.crews {
         let nodes: Vec<Node> = case
@@ -1533,6 +1534,23 @@ fn crew_strips_filters_and_menus_are_the_same_as_on_the_page() {
         };
         let has_just_joined = badge::has_just_joined(&node, 10_000.0);
         assert_eq!(has_just_joined, join.has_just_joined, "{} ms", join.age_ms);
+    }
+    assert_eq!(frame.crew_labels.len(), 48);
+    for case in &frame.crew_labels {
+        let node = Node {
+            role: role_of(&case.role),
+            title: case.title.clone(),
+            status_text: case.status_text.clone(),
+            ..trees[0].nodes[0].clone()
+        };
+        assert_eq!(
+            badge::spoken(&node),
+            case.expected,
+            "{:?} {:?} {:?}",
+            case.role,
+            case.title,
+            case.status_text
+        );
     }
     let filters = bars::FILTERS.map(FilterPill::label);
     assert_eq!(filters.as_slice(), frame.filters);
@@ -1846,23 +1864,16 @@ fn closing_all_cards_hides_the_empty_presets() {
 }
 
 #[test]
-fn zoom_steps_and_step_marks_are_the_same_as_on_the_page() {
+fn zoom_steps_are_the_same_as_on_the_page() {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Frame {
         zoom_steps: Vec<ZoomCase>,
-        step_marks: Vec<StepCase>,
     }
     #[derive(serde::Deserialize)]
     struct ZoomCase {
         scale: f32,
         step: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct StepCase {
-        steps: usize,
-        running: bool,
-        marks: Vec<bool>,
     }
     let fixture: Frame = serde_json::from_str(FRAME).expect("the fixture is readable");
     assert!(fixture.zoom_steps.len() >= 6);
@@ -1873,39 +1884,6 @@ fn zoom_steps_and_step_marks_are_the_same_as_on_the_page() {
             card::Detail::Far => "far",
         };
         assert_eq!(here, case.step, "at zoom {}", case.scale);
-    }
-    assert!(fixture.step_marks.len() >= 8);
-    let ctx = context(egui::Theme::Dark);
-    let look = Look::of(egui::Theme::Dark);
-    for case in &fixture.step_marks {
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 120.0))),
-            ..Default::default()
-        };
-        let output = ctx.run_ui(input, |ui| {
-            badge::step_marks(
-                ui.painter(),
-                pos2(40.0, 60.0),
-                look,
-                case.steps,
-                case.running,
-                1.0,
-            );
-        });
-        let marks: Vec<bool> = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                Shape::Path(path) => Some(path.fill == look.working),
-                _ => None,
-            })
-            .collect();
-        output.drop_without_applying_deltas();
-        assert_eq!(
-            marks, case.marks,
-            "steps {}, running {}",
-            case.steps, case.running
-        );
     }
 }
 

@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { historyCommand } from "./cli.js";
 import { beginCheckpoint, finishCheckpoint } from "./checkpoints.js";
 import { historyPaths, readHistorySettings, saveHistorySettings } from "./settings.js";
@@ -40,6 +40,25 @@ async function run(stateDir, args, extra = {}) {
   const out = streams();
   const code = await historyCommand(args, { config: { agents: {} }, stateDir, cwd: extra.cwd ?? stateDir, ...extra, ...out });
   return { code, stdout: out.stdout.text, stderr: out.stderr.text };
+}
+
+function blobFile(stateDir, hash) {
+  return join(historyPaths(stateDir).blobs, hash.slice(0, 2), hash);
+}
+
+function ageBlob(stateDir, hash, ageMs) {
+  const file = blobFile(stateDir, hash);
+  if (!existsSync(file)) return;
+  const when = new Date(Date.now() - ageMs);
+  utimesSync(file, when, when);
+}
+
+function runningCallSlot(stateDir) {
+  const dir = join(stateDir, "run");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${process.pid}-test-call.json`);
+  writeFileSync(file, "{}", "utf8");
+  return file;
 }
 
 test("on, off and status report what is stored and where", async (t) => {
@@ -265,6 +284,134 @@ test("remove takes an id or --all, and --all needs --yes or an allowed confirmat
   assert.equal((await run(stateDir, ["remove", "--all", "extra", "--yes"])).code, 2);
   assert.equal((await run(stateDir, ["remove"])).code, 2);
   assert.equal((await run(stateDir, ["remove", "id", "--yes"])).code, 2);
+});
+
+test("remove by id prunes unused copies and cache entries", async (t) => {
+  const { stateDir, folder } = await setup(t);
+  const history = createHistory({ stateDir });
+  writeFileSync(join(folder, "a.txt"), "old");
+  const token = beginCheckpoint({ stateDir, folder });
+  writeFileSync(join(folder, "a.txt"), "new");
+  const checkpoint = finishCheckpoint(token);
+  const saved = makeRun(folder, { checkpoint });
+  await history.saveRun(saved);
+  const cacheDir = historyPaths(stateDir).cache;
+  assert.ok(readdirSync(cacheDir).length > 0);
+  const hashes = [...new Set(checkpoint.files.flatMap((change) => [change.before, change.after]).filter(Boolean))];
+  assert.ok(hashes.length >= 2);
+  for (const hash of hashes) ageBlob(stateDir, hash, 3 * 60 * 60 * 1000);
+  const removed = await run(stateDir, ["remove", saved.id]);
+  assert.equal(removed.code, 0);
+  assert.equal(history.listRuns().length, 0);
+  for (const hash of hashes) assert.equal(existsSync(blobFile(stateDir, hash)), false, hash);
+  assert.equal(readdirSync(cacheDir).length, 0);
+});
+
+test("remove --all deletes runs, cache and copies when no call is running", async (t) => {
+  const { stateDir, folder } = await setup(t);
+  const history = createHistory({ stateDir });
+  writeFileSync(join(folder, "a.txt"), "old");
+  const token = beginCheckpoint({ stateDir, folder });
+  writeFileSync(join(folder, "a.txt"), "new");
+  const checkpoint = finishCheckpoint(token);
+  await history.saveRun(makeRun(folder, { checkpoint }));
+  const cacheDir = historyPaths(stateDir).cache;
+  const hashes = checkpoint.files.flatMap((change) => [change.before, change.after]).filter(Boolean);
+  const removed = await run(stateDir, ["remove", "--all", "--yes"]);
+  assert.equal(removed.code, 0);
+  assert.match(removed.stdout, /Removed 1 run/);
+  assert.doesNotMatch(removed.stdout, /Copies of files from the last two hours stay/);
+  assert.equal(history.listRuns().length, 0);
+  assert.equal(existsSync(cacheDir), false);
+  for (const hash of hashes) assert.equal(existsSync(blobFile(stateDir, hash)), false, hash);
+  assert.equal((await history.usage()).blobs, 0);
+});
+
+test("remove --all keeps recent copies while a call may own them and says what deletes them", async (t) => {
+  const { stateDir, folder } = await setup(t);
+  const history = createHistory({ stateDir });
+  writeFileSync(join(folder, "a.txt"), "old");
+  const token = beginCheckpoint({ stateDir, folder });
+  writeFileSync(join(folder, "a.txt"), "new");
+  const checkpoint = finishCheckpoint(token);
+  await history.saveRun(makeRun(folder, { checkpoint }));
+  const hashes = checkpoint.files.flatMap((change) => [change.before, change.after]).filter(Boolean);
+  const slot = runningCallSlot(stateDir);
+  const removed = await run(stateDir, ["remove", "--all", "--yes"]);
+  assert.equal(removed.code, 0);
+  assert.match(removed.stdout, /Removed 1 run/);
+  assert.match(removed.stdout, /Copies of files from the last two hours stay/);
+  assert.equal(history.listRuns().length, 0);
+  for (const hash of hashes) assert.equal(existsSync(blobFile(stateDir, hash)), true, hash);
+  rmSync(slot, { force: true });
+});
+
+test("history off keeps stored copies and removes unused ones when no call can own them", async (t) => {
+  const { stateDir, folder } = await setup(t);
+  const history = createHistory({ stateDir });
+  writeFileSync(join(folder, "a.txt"), "old");
+  const token = beginCheckpoint({ stateDir, folder });
+  writeFileSync(join(folder, "a.txt"), "new");
+  const checkpoint = finishCheckpoint(token);
+  const saved = makeRun(folder, { checkpoint });
+  await history.saveRun(saved);
+  const orphanHash = createHash("sha256").update("orphan").digest("hex");
+  const orphan = blobFile(stateDir, orphanHash);
+  mkdirSync(dirname(orphan), { recursive: true });
+  writeFileSync(orphan, "orphan", "utf8");
+  const off = await run(stateDir, ["off"]);
+  assert.equal(off.code, 0);
+  assert.equal(existsSync(orphan), false);
+  for (const change of checkpoint.files) {
+    for (const hash of [change.before, change.after]) {
+      if (hash) assert.equal(existsSync(blobFile(stateDir, hash)), true, hash);
+    }
+  }
+  assert.equal(history.readRun(saved.id)?.id, saved.id);
+});
+
+test("history off and removing one run leave the other runs alone, even over the limit", async (t) => {
+  const { stateDir, folder } = await setup(t);
+  const history = createHistory({ stateDir });
+  const runs = [1, 2, 3, 4].map((day) => makeRun(folder, { at: `2026-12-0${day}T10:00:00.000Z` }));
+  for (const saved of runs) await history.saveRun(saved);
+  saveHistorySettings(stateDir, { maxRuns: 1 });
+  assert.equal((await run(stateDir, ["off"])).code, 0);
+  assert.equal(history.listRuns({ limit: 10 }).length, 4);
+  assert.equal((await run(stateDir, ["remove", runs[3].id])).code, 0);
+  assert.equal(history.listRuns({ limit: 10 }).length, 3);
+});
+
+test("history off says so when its setting can't be saved", async (t) => {
+  const { stateDir } = await setup(t);
+  const file = historyPaths(stateDir).settings;
+  rmSync(file, { force: true });
+  mkdirSync(join(file, "in the way"), { recursive: true });
+  const off = await run(stateDir, ["off"]);
+  assert.equal(off.code, 1);
+  assert.notEqual(off.stderr, "");
+});
+
+test("history off keeps recent unused copies and warns while a call may own them", async (t) => {
+  const { stateDir, folder } = await setup(t);
+  const history = createHistory({ stateDir });
+  writeFileSync(join(folder, "a.txt"), "old");
+  const token = beginCheckpoint({ stateDir, folder });
+  writeFileSync(join(folder, "a.txt"), "new");
+  const checkpoint = finishCheckpoint(token);
+  await history.saveRun(makeRun(folder, { checkpoint }));
+  await history.removeRun(history.listRuns()[0].id);
+  const hashes = checkpoint.files.flatMap((change) => [change.before, change.after]).filter(Boolean);
+  const slot = runningCallSlot(stateDir);
+  const off = await run(stateDir, ["off"]);
+  assert.equal(off.code, 0);
+  assert.match(off.stdout, /Copies of files from the last two hours stay/);
+  assert.match(off.stdout, /Run history off after it ends/);
+  for (const hash of hashes) assert.equal(existsSync(blobFile(stateDir, hash)), true, hash);
+  rmSync(slot, { force: true });
+  const again = await run(stateDir, ["off"]);
+  assert.equal(again.code, 0);
+  for (const hash of hashes) assert.equal(existsSync(blobFile(stateDir, hash)), false, hash);
 });
 
 test("unknown commands and wrong usage return 2 with usage lines", async (t) => {

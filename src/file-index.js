@@ -24,7 +24,6 @@ export const INDEX_LIMITS = Object.freeze({
   MAX_RESULT_CHARS: 8 * 1024,
   STALE_MS: 2000,
   MAX_GITIGNORE_BYTES: 64 * 1024,
-  MAX_CACHED_INDEXES: 8,
 });
 
 export { WORKSPACE_ROOT_ENV };
@@ -357,7 +356,6 @@ class FileIndex {
     if (options.now !== undefined && typeof options.now !== "function") throw new Error("now must be a function.");
     this.now = options.now ?? Date.now;
 
-    this.rootIdentity = null;
     const initialRoot = this.rootInfo();
     this.rootIdentity = { dev: initialRoot.dev, ino: initialRoot.ino };
     this.filePaths = [];
@@ -381,15 +379,6 @@ class FileIndex {
     this.builtAt = null;
     this.dirCache.clear();
     this.rootDirSig = null;
-  }
-
-  matchesRootIdentity() {
-    try {
-      const stat = this.rootInfo();
-      return stat.dev === this.rootIdentity.dev && stat.ino === this.rootIdentity.ino;
-    } catch {
-      return false;
-    }
   }
 
   rootInfo() {
@@ -759,35 +748,6 @@ export function scanWorkspacePaths(root, options = {}) {
   const index = createFileIndex(real, { maxFiles, maxEntries, maxDepth, maxPathChars });
   index.ensureFresh(true);
   return { paths: index.paths(), truncated: index.truncated, capped: index.capped, unreadable: index.unreadable };
-}
-
-const projectIndexes = new Map();
-
-/** Reuse one lazy path index per canonical project root in this process (LRU-bounded). */
-export function getFileIndex(root, options = {}) {
-  const real = resolveWorkspaceRoot(root);
-  const hasOptions = options && Object.keys(options).length > 0;
-  if (hasOptions) return createFileIndex(real, options);
-  const key = normalizeForCompare(real);
-  const existing = projectIndexes.get(key);
-  if (existing && existing.matchesRootIdentity()) {
-    projectIndexes.delete(key);
-    projectIndexes.set(key, existing);
-    return existing;
-  }
-  const index = createFileIndex(real);
-  if (existing) projectIndexes.delete(key);
-  while (projectIndexes.size >= INDEX_LIMITS.MAX_CACHED_INDEXES) {
-    const oldest = projectIndexes.keys().next().value;
-    if (oldest === undefined) break;
-    projectIndexes.delete(oldest);
-  }
-  projectIndexes.set(key, index);
-  return index;
-}
-
-export function clearFileIndexes() {
-  projectIndexes.clear();
 }
 
 /** Compact text for MCP: ranked relative paths one per line, plus a short footer only when bounded. */

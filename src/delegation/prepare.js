@@ -8,7 +8,6 @@ import {
   currentDepth,
   helperSettings,
   helperToolsError,
-  modelAliasEntries,
   supportsReadOnly,
 } from "../config.js";
 import { commandAvailable } from "../executable-lookup.js";
@@ -23,6 +22,7 @@ import { subHelperSettings } from "../sub-helper.js";
 import { blockActions } from "./action-gates.js";
 import { namedFiles, textTokens } from "./estimate.js";
 import { evaluateActionGates, evaluateDelegationPolicy } from "./policy.js";
+import { checkSelfCall, effortFor, helperSkillNames, resolveModel, routedAgent, routeEffortFor } from "./rules.js";
 import { hideFromHelpersError } from "../private-variables.js";
 
 export const MAX_TIMEOUT_SEC = 5400;
@@ -45,46 +45,6 @@ export class DelegationRefusal extends Error {
 /** Compatibility alias for callers that prefer the shorter name. */
 export const DelegationError = DelegationRefusal;
 
-function routedAgent(agent, alibaba) {
-  if (alibaba !== undefined && typeof alibaba !== "boolean") {
-    throw new DelegationRefusal("alibaba must be true or false.");
-  }
-  if (!alibaba) return agent;
-  if (!agent.alibaba) throw new DelegationRefusal(`${agent.title || "This agent"} has no alibaba option.`);
-  return { ...agent, ...agent.alibaba, oneShot: true };
-}
-
-function resolveModel(agent, model) {
-  if (!model) return model;
-  const match = modelAliasEntries(agent).find((entry) => entry.alias === model);
-  return match ? match.id : model;
-}
-
-function effortFor(agent, agentName, requested) {
-  const chosen = requested || agent.effort;
-  if (!chosen) return undefined;
-  const title = agent.title || agentName;
-  if (!Array.isArray(agent.effortArgs) || !agent.effortArgs.length || !agent.args?.includes("{effort}")) {
-    throw new DelegationRefusal(`${title} has no effort setting in agents.config.json (needs effortArgs, efforts and {effort} in args).`);
-  }
-  const allowed = Array.isArray(agent.efforts) ? agent.efforts : [];
-  if (!allowed.includes(chosen)) {
-    throw new DelegationRefusal(`${title} does not take effort "${chosen}". Choose one of: ${allowed.join(", ") || "none configured"}.`);
-  }
-  return chosen;
-}
-
-function selectedSkillNames(config, readOnly, selected) {
-  const floors = config.helperSkills ?? {};
-  const shape = "helperSkills in agents.config.json must be an object whose only keys are edit and read, each an array of skill names.";
-  if (typeof floors !== "object" || Array.isArray(floors) || floors === null
-      || Object.keys(floors).some((key) => !["edit", "read"].includes(key))
-      || Object.values(floors).some((names) => !Array.isArray(names))) {
-    throw new DelegationRefusal(shape);
-  }
-  return [...new Set([...(floors[readOnly ? "read" : "edit"] ?? []), ...(selected ?? [])])];
-}
-
 function validateSharedSkills(config, { api, readOnly, skills, environment }) {
   if (!config.includeSharedSkills) return;
   const readCore = typeof environment.coreRules === "function" ? environment.coreRules : coreRules;
@@ -98,7 +58,7 @@ function validateSharedSkills(config, { api, readOnly, skills, environment }) {
   }
   // Match helperSkillsPrompt: a bad helperSkills floor is reported directly, while catalog and
   // skill-name errors are wrapped with the "Shared skills:" prefix.
-  const names = selectedSkillNames(config, readOnly, skills);
+  const names = helperSkillNames(config, readOnly, skills, DelegationRefusal);
   try {
     readCore();
     const known = (typeof environment.indexedSkills === "function" ? environment.indexedSkills : indexedSkills)();
@@ -172,21 +132,11 @@ export async function prepareDelegation(config, agentName, options = {}, environ
   if (dynamicRequested && alibaba !== undefined) {
     throw new DelegationRefusal("Choose either alibaba or provider/model/profile selectors, not both.");
   }
-  let agent = routedAgent(baseAgent, alibaba);
+  let agent = routedAgent(baseAgent, alibaba, DelegationRefusal);
   if (!agent.enabled) throw new DelegationRefusal(`${agent.title || agentName} is disabled in agents.config.json.`, "disabled");
   const api = agent.provider === "gemini";
   const readOnlyCall = api || Boolean(readOnly) || inheritedRO;
-  if (allowSelfCall !== undefined && typeof allowSelfCall !== "boolean") {
-    throw new DelegationRefusal("allowSelfCall must be true or false.");
-  }
-  if (allowSelfCall === true) {
-    if (agentName !== caller) throw new DelegationRefusal("Self-delegation can only call the same agent.");
-    if (depth !== 1) throw new DelegationRefusal("Self-delegation is only allowed from a depth-1 helper.");
-    if (!readOnlyCall) throw new DelegationRefusal("Self-delegation is only allowed for read-only calls.");
-  }
-  if (agentName === caller && allowSelfCall !== true) {
-    throw new DelegationRefusal(`${agentName} cannot call itself through the hub.`, "self_call");
-  }
+  checkSelfCall({ agentName, caller, allowSelfCall, depth, readOnlyCall }, DelegationRefusal);
   const subHelper = depth === 0 ? subHelperSettings(baseAgent, agentName) : undefined;
   if (typeof prompt !== "string" || !prompt.trim()) throw new DelegationRefusal("The prompt is empty.");
   if (fresh && sessionId) throw new DelegationRefusal("Choose either fresh or session_id.");
@@ -223,15 +173,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     if (!routeProviderId || typeof modelInfo?.id !== "string" || !modelInfo.id || !Array.isArray(modelInfo.efforts)) {
       throw new DelegationRefusal("Could not resolve the saved DSH route.");
     }
-    dynamicEffort = effort ?? agent.effort;
-    if (dynamicEffort !== undefined && !modelInfo.efforts.includes(dynamicEffort)) {
-      const requested = typeof dynamicEffort === "string" ? dynamicEffort : String(dynamicEffort).slice(0, 64);
-      const allowed = modelInfo.efforts;
-      throw new DelegationRefusal(
-        `Saved DSH model "${routeProviderId}/${modelInfo.id}" does not declare effort ${JSON.stringify(requested)}. ` +
-        (allowed.length ? `Choose one of: ${allowed.join(", ")}.` : "Omit effort."),
-      );
-    }
+    dynamicEffort = routeEffortFor(modelInfo.efforts, routeProviderId, modelInfo.id, effort ?? agent.effort, DelegationRefusal);
     routeProfile = typeof dynamicRoute.profile === "string"
       ? dynamicRoute.profile
       : typeof profile === "string" ? profile : undefined;
@@ -297,7 +239,7 @@ export async function prepareDelegation(config, agentName, options = {}, environ
     chosenEffort = dynamicEffort;
   } else {
     chosenModel = resolveModel(agent, model || agent.model);
-    chosenEffort = effortFor(agent, agentName, effort);
+    chosenEffort = effortFor(agent, agentName, effort, DelegationRefusal);
   }
   if (api && !ALLOWED_MODELS.includes(chosenModel)) {
     throw new DelegationRefusal(`The Gemini reader model "${String(chosenModel)}" is not supported. Choose one of: ${ALLOWED_MODELS.join(", ")}.`);
@@ -371,7 +313,7 @@ export function estimateNotes(config, { agentName, alibaba = false, readOnly, ro
     agent: alibaba ? { ...agent, ...agent.alibaba } : agent,
     caller: currentCaller(), api, readOnly: readOnly || api, role, roleNote, subHelper, blockedNote,
     skillsNote: config.includeSharedSkills
-      ? helperSkillsNote(api ? [] : selectedSkillNames(config, readOnly, skills), { api, findFiles: !api })
+      ? helperSkillsNote(api ? [] : helperSkillNames(config, readOnly, skills, DelegationRefusal), { api, findFiles: !api })
       : undefined,
     helperTools: api ? null : helperSettings(config),
   });

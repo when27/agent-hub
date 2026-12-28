@@ -269,6 +269,8 @@ mod tests {
         assert_eq!(result.passages[0].start_line, 0);
         assert_eq!(result.passages[0].end_line, 2);
         assert_eq!(words(&result, 0).len(), 4);
+        let same_body = passage_tokens("x.js", "first\nsecond", Some(&[range(1, 2)]));
+        assert_eq!(words(&result, 0), words(&same_body, 0));
     }
 
     #[test]

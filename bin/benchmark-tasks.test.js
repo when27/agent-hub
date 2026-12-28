@@ -969,6 +969,10 @@ test("multi-frame zstd logs match children by parentSession and keep decoded fra
   const full = decodeZstdFrames(sessionFrames([[{ type: "session", id: "whole" }]]));
   assert.equal(full.truncated, false);
   assert.match(full.buffer.toString("utf8"), /"id":"whole"/);
+  const withDamage = Buffer.concat([sessionFrames([[{ type: "session", id: "whole" }]]), Buffer.from("28b52ffd2800010000", "hex")]);
+  const kept = decodeZstdFrames(withDamage);
+  assert.equal(kept.truncated, true, "a damaged last frame");
+  assert.deepEqual(kept.buffer, full.buffer);
   const usage = collectSubagentUsage("parent-1", { dshHome });
   assert.equal(usage.count, 1);
   assert.equal(usage.truncated, 1);

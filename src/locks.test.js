@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -60,6 +61,43 @@ test("a mutex left by a dead hub is broken at once", async t => {
   const started = Date.now();
   assert.equal(await withMutex(lockDir, () => "ok"), "ok");
   assert.ok(Date.now() - started < 2000);
+});
+
+/** The first attempt to remove `path` finds it busy, as when a scanner reads it. Returns how often it was tried. */
+function busyOnce(t, path) {
+  const realRm = fs.rmSync;
+  const tried = { count: 0 };
+  t.mock.method(fs, "rmSync", (target, options) => {
+    if (target === path && ++tried.count === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return realRm(target, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return tried;
+}
+
+test("a busy mutex file that another hub takes over meanwhile is left to that hub", async t => {
+  const { lockDir } = dirs(t);
+  const path = join(lockDir, "hub.mutex");
+  const tried = busyOnce(t, path);
+  assert.equal(await withMutex(lockDir, () => "ok"), "ok");
+  writeFileSync(path, "someone-else");
+  await delay(700); // longer than the first wait of the old and the new code
+  assert.equal(tried.count, 1);
+  assert.equal(readFileSync(path, "utf8"), "someone-else");
+});
+
+test("a busy mutex file neither breaks the result nor stays behind", async t => {
+  const { lockDir } = dirs(t);
+  const path = join(lockDir, "hub.mutex");
+  busyOnce(t, path);
+  assert.equal(await withMutex(lockDir, () => "ok"), "ok");
+  const deadline = Date.now() + 4000;
+  while (existsSync(path) && Date.now() < deadline) await delay(20);
+  assert.equal(existsSync(path), false, "the mutex was left behind");
 });
 
 test("a holder only removes the mutex if it is still its own", async t => {

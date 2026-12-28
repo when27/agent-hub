@@ -131,7 +131,7 @@ test("connectionError checks headers, secret headers and secret-looking values",
 test("connectionError validates allow entries and their wildcard edges", () => {
   assert.equal(connectionError("app", {
     url: "https://api.example.com",
-    allow: ["GET /x", "POST /a/*/b", "DELETE /history/**", "GET /**", "HEAD /*"],
+    allow: ["GET /x", "POST /a/*/b", "DELETE /history/**", "GET /**", "HEAD /*", "GET /a/*/**"],
   }), undefined);
   const bad = [
     "GET /x/",

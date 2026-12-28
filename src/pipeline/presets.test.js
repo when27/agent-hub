@@ -8,21 +8,19 @@ import {
   PRESET_ROLE_SETTING_MAP,
   formatPresetGuide,
   formatLookupReminder,
-  formatPresetGuideFromSettings,
   formatRoleOverride,
   getPreset,
-  isValidPresetChoice,
   normalizePreset,
   normalizeRoleOverride,
   presetOverridesFromSettings,
   presetWorkerLimit,
-  resolveRoleRoute,
+  readerCandidates,
   resolvePreset,
   reviewSteps,
   roleOverrideError,
 } from "./presets.js";
 import { preflightPreset } from "./preflight.js";
-import { loadConfig } from "../config.js";
+import { callableAgents, loadConfig } from "../config.js";
 
 test("defines the three operation presets with no default", () => {
   assert.deepEqual([...PRESET_IDS], ["low", "medium", "high"]);
@@ -45,19 +43,6 @@ test("normalizePreset treats null, undefined, empty and none as no preset", () =
   assert.equal(normalizePreset("unknown"), undefined);
   assert.equal(normalizePreset(123), undefined);
   assert.equal(normalizePreset({}), undefined);
-});
-
-test("isValidPresetChoice only accepts null and the exact preset ids", () => {
-  assert.equal(isValidPresetChoice(null), true);
-  assert.equal(isValidPresetChoice("low"), true);
-  assert.equal(isValidPresetChoice("medium"), true);
-  assert.equal(isValidPresetChoice("high"), true);
-  assert.equal(isValidPresetChoice(undefined), false);
-  assert.equal(isValidPresetChoice(""), false);
-  assert.equal(isValidPresetChoice("none"), false);
-  assert.equal(isValidPresetChoice("HIGH"), false);
-  assert.equal(isValidPresetChoice("invalid"), false);
-  assert.equal(isValidPresetChoice(2), false);
 });
 
 test("low and medium presets have scoped workers, reader, auditor and rosters", () => {
@@ -968,6 +953,37 @@ test("the reminder names the saved reader and worker, and nobody who is the agen
   assert.ok(text.length <= 560, `the reminder is ${text.length} chars`);
 });
 
+test("the guide names the reader preflight would choose among the callable agents", () => {
+  const config = preflightConfig();
+  const available = (cfg, caller = "claude") => callableAgents(cfg, caller).map(([name]) => name);
+  assert.match(formatPresetGuide("low", {}, { caller: "claude", agents: available(config) }), /call ask_gemini\./);
+
+  const noGemini = structuredClone(config);
+  noGemini.agents.gemini.enabled = false;
+  const preflight = preflightPreset(noGemini, "low", {}, { isAvailable: () => true });
+  assert.equal(preflight.roles.find((role) => role.role === "reader").agent, "antigravity");
+  const fallback = formatPresetGuide("low", {}, { caller: "claude", agents: available(noGemini) });
+  assert.match(fallback, /Before reading a third file to understand code, call ask_antigravity \{"read_only":true\}\./);
+  assert.doesNotMatch(fallback, /ask_gemini/);
+  assert.match(
+    formatLookupReminder("low", {}, { caller: "claude", count: 6, agents: available(noGemini) }),
+    /call ask_antigravity \{"read_only":true\}\./,
+  );
+
+  const none = formatPresetGuide("low", {}, { caller: "claude", agents: ["codex"] });
+  assert.doesNotMatch(none, /ask_gemini|ask_antigravity/);
+  assert.doesNotMatch(
+    formatLookupReminder("low", {}, { caller: "claude", count: 6, agents: ["codex"] }),
+    /ask_gemini|ask_antigravity/,
+  );
+
+  const override = formatPresetGuide("low", { reader: { agent: "antigravity" } }, { caller: "claude", agents: ["gemini"] });
+  assert.match(override, /call ask_antigravity \{"read_only":true\}\./);
+  assert.doesNotMatch(override, /ask_gemini/);
+  assert.deepEqual(readerCandidates(getPreset("low")), ["gemini", "antigravity"]);
+  assert.deepEqual(readerCandidates(resolvePreset("low", { reader: { agent: "antigravity" } })), ["antigravity"]);
+});
+
 test("formatPresetGuide reflects custom orchestrator, compiler and billboard routes on high", () => {
   const orchestrated = formatPresetGuide("high", {
     orchestrator: { agent: "claude", model: "opus", effort: "high", label: "Custom Orchestrator" },
@@ -1157,29 +1173,6 @@ test("a call in the guide leaves out what the agent would refuse", () => {
   assert.match(guide, /\(3\) ask_gemini \{"model":"gemini-3\.5-flash-lite","role":"debloater"\},/, "the API reader has no read_only and no skills");
 });
 
-test("formatPresetGuideFromSettings refreshes from current saved settings without stale cache", () => {
-  const settings = {
-    preset: "low",
-    presetWorker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
-  };
-  const first = formatPresetGuideFromSettings(settings);
-  assert.match(first, /^Low preset:/);
-  assert.match(first, /each ask_codex \{"model":"gpt-6\.3-astra","effort":"high"\};/);
-  assert.doesNotMatch(first, /each ask_deepseek/);
-
-  settings.preset = "medium";
-  settings.presetWorker = { agent: "deepseek", alibaba: true, effort: "max" };
-  const second = formatPresetGuideFromSettings(settings);
-  assert.match(second, /^Medium preset:/);
-  assert.match(second, /up to 6 workers as needed, each ask_deepseek \{"alibaba":true,"effort":"max"\};/);
-  assert.notEqual(second, first);
-
-  settings.preset = "none";
-  assert.equal(formatPresetGuideFromSettings(settings), undefined);
-  assert.equal(formatPresetGuideFromSettings(null), undefined);
-  assert.equal(formatPresetGuideFromSettings("weird"), undefined);
-});
-
 test("resolvePreset applies specialist overrides and lets test-writer follow the worker route", () => {
   const base = getPreset("medium");
   const resolved = resolvePreset("medium", {
@@ -1228,62 +1221,6 @@ test("resolvePreset applies specialist overrides and lets test-writer follow the
   for (const id of PRESET_IDS) {
     assert.deepEqual(resolvePreset(id, { testWriter: { agent: "Bad" }, debloater: { provider: "p" } }), getPreset(id), id);
   }
-});
-
-test("resolveRoleRoute returns pure specialist routes with overrides and defaults", () => {
-  assert.deepEqual(resolveRoleRoute("test-writer"), {
-    agent: "deepseek",
-    effort: "high",
-    alibaba: true,
-    readOnly: false,
-  });
-  assert.deepEqual(resolveRoleRoute("testWriter"), resolveRoleRoute("test-writer"));
-  assert.deepEqual(resolveRoleRoute("debloater"), {
-    agent: "deepseek",
-    effort: "low",
-    alibaba: true,
-    readOnly: true,
-  });
-  assert.deepEqual(resolveRoleRoute("worker"), {
-    agent: "deepseek",
-    effort: "high",
-    alibaba: true,
-    readOnly: false,
-  });
-  assert.equal(resolveRoleRoute("unknown"), null);
-  assert.equal(resolveRoleRoute(null), null);
-
-  assert.deepEqual(resolveRoleRoute("test-writer", { worker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" } }), {
-    agent: "codex",
-    model: "gpt-6.3-astra",
-    effort: "high",
-    readOnly: false,
-  });
-  assert.deepEqual(resolveRoleRoute("test-writer", {
-    worker: { agent: "codex", model: "gpt-6.3-astra", effort: "high" },
-    presetTestWriter: { agent: "claude", model: "opus", effort: "xhigh" },
-  }), {
-    agent: "claude",
-    model: "opus",
-    effort: "xhigh",
-    readOnly: false,
-  });
-  assert.deepEqual(resolveRoleRoute("debloater", {
-    presetDebloater: { agent: "antigravity", provider: "saved", model: "gemini-4-neon-low", profile: "desktop", effort: "low" },
-  }), {
-    agent: "antigravity",
-    model: "gemini-4-neon-low",
-    effort: "low",
-    provider: "saved",
-    profile: "desktop",
-    readOnly: true,
-  });
-  assert.deepEqual(resolveRoleRoute("test-writer", { presetTestWriter: { agent: "Bad" } }), resolveRoleRoute("test-writer"));
-  assert.deepEqual(resolveRoleRoute("worker", { presetWorker: { agent: "deepseek", alibaba: false } }), {
-    agent: "deepseek",
-    alibaba: false,
-    readOnly: false,
-  });
 });
 
 function preflightConfig() {

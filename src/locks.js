@@ -90,8 +90,8 @@ export async function withMutex(dir, fn) {
   try {
     return await fn();
   } finally {
-    // Only remove the mutex if it is still ours.
-    if (readText(path) === mine) rmSync(path, { force: true });
+    // Only while it is still ours: another hub may break it and take its own before a busy file lets go.
+    removeSoon(path, () => readText(path) === mine);
   }
 }
 
@@ -137,11 +137,13 @@ export function takeSlot({ lockDir, slotDir, max, callId, info }) {
 // Releasing must never throw out of a caller's finally block. On Windows a scanner can hold the file
 // for a moment (EBUSY/EPERM); keep trying in the background, since a lock file left by a live hub
 // would block its folder until the age cap.
-function removeSoon(file, attempt = 0) {
+function removeSoon(file, isOurs = () => true, attempt = 0) {
+  if (!isOurs()) return;
   try {
-    rmSync(file, { force: true, maxRetries: 3, retryDelay: 50 });
+    rmSync(file, { force: true });
   } catch {
-    if (attempt < 20) setTimeout(() => removeSoon(file, attempt + 1), 500).unref?.();
+    const retryMs = attempt < 3 ? 50 : 500;
+    if (attempt < 23) setTimeout(() => removeSoon(file, isOurs, attempt + 1), retryMs).unref?.();
   }
 }
 

@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildModelOptionsFromCatalog, discoverSelectableModels } from "./models-catalog.js";
 import { roleOverrideError } from "./presets.js";
+import { dshProfileSnapshot, dshProfiles } from "../dsh-models.js";
+import { selectDshRoute } from "../dsh-route.js";
 
 function cliAgent(overrides = {}) {
   return {
@@ -190,11 +195,6 @@ test("buildModelOptionsFromCatalog reads saved DSH profiles and disambiguates sh
         },
       ],
     },
-    { profile: "desktop", unavailable: true },
-    { profile: "headless", error: "could not read" },
-    { profile: "headless", status: "error" },
-    null,
-    {},
   ];
   const options = buildModelOptionsFromCatalog(catalog("deepseek", {
     title: "DeepSeek Harness",
@@ -255,8 +255,15 @@ test("buildModelOptionsFromCatalog reads saved DSH profiles and disambiguates sh
   const desktopOnly = byKey.get("deepseek::dsh:only-desktop:m1");
   assert.ok(desktopOnly);
   assert.deepEqual(desktopOnly.efforts, ["low"]);
-  const headlessOnly = byKey.get("deepseek::dsh:only-headless:m3");
+  const headlessOnly = byKey.get("deepseek::dsh:only-headless:m3:headless");
   assert.ok(headlessOnly);
+  assert.deepEqual(headlessOnly.override, {
+    agent: "deepseek",
+    provider: "only-headless",
+    model: "m3",
+    profile: "headless",
+  });
+  assert.equal(headlessOnly.label, "DeepSeek Harness — only-headless / m3 (headless)");
   assert.deepEqual(headlessOnly.efforts, []);
 
   const skippedIds = [
@@ -269,6 +276,64 @@ test("buildModelOptionsFromCatalog reads saved DSH profiles and disambiguates sh
   }
   assert.ok(options.every((option) => option.override.provider !== "discovery-provider"));
   assertCleanOverrides(options);
+});
+
+test("saved DSH profile options stay callable with selectDshRoute", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "hub-dsh-catalog-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const safe = `- id: llm-pi-ai
+  config:
+    providers:
+      lab:
+        apiKeyEnv: LAB_KEY
+        api: openai-responses
+        baseURL: https://lab.invalid/v1
+        models:
+          - id: model-a
+            name: Model A
+            reasoningEfforts: { low: low, high: high }
+`;
+  const rejectedProvider = `- id: llm-pi-ai
+  config:
+    providers:
+      lab:
+        apiKey: inline-secret
+        api: openai-responses
+        baseURL: https://lab.invalid/v1
+        models:
+          - id: model-a
+`;
+  const cases = [
+    { name: "both profiles define the pair", files: { desktop: safe, headless: safe } },
+    { name: "only one profile file exists", files: { desktop: safe } },
+    { name: "the other profile cannot be read", files: { desktop: safe, headless: "- [broken YAML" } },
+    { name: "the other profile skipped a rejected provider", files: { desktop: safe, headless: rejectedProvider } },
+  ];
+  for (const [index, scenario] of cases.entries()) {
+    const home = join(root, `case-${index}`);
+    for (const [profile, text] of Object.entries(scenario.files)) {
+      mkdirSync(join(home, "profiles", profile), { recursive: true });
+      writeFileSync(join(home, "profiles", profile, "cordis.patch.yml"), text);
+    }
+    const profiles = await dshProfiles(home);
+    const snapshot = await dshProfileSnapshot(home);
+    const options = buildModelOptionsFromCatalog(catalog("deepseek", {
+      title: "DeepSeek Harness",
+      dynamicRoutes: true,
+      selectable: true,
+      defaultModel: "deepseek-flash",
+      efforts: ["low", "high", "max"],
+      alibaba: { model: "deepseek-v4.1-flash-1214", efforts: ["low", "medium", "high", "max"] },
+      profiles,
+      source: "configured",
+    }), deepseekAgent());
+    const dshOptions = options.filter((option) => option.key.startsWith("deepseek::dsh:"));
+    assert.ok(dshOptions.length > 0, scenario.name);
+    for (const option of dshOptions) {
+      const result = selectDshRoute(snapshot, option.override);
+      assert.equal(result.ok, true, `${scenario.name}: ${option.key}: ${result.message}`);
+    }
+  }
 });
 
 test("buildModelOptionsFromCatalog emits one fixed option for shortcut DSH agents", () => {

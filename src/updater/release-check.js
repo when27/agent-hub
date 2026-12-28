@@ -4,33 +4,18 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { root } from "./platform.js";
 import {
-  RELEASE_API,
   RELEASES_PAGE,
   checkRelease,
+  compareVersionParts,
+  fetchLatestRelease,
   packageMarker,
+  versionParts,
 } from "./source.js";
 import { releaseVersionFromTag } from "./self-update.js";
 
 const UPDATE_FAILED = "Could not complete update. Run agent-hub doctor for details.";
 const CHECK_FAILED = "Cannot check for a new release. Check the internet connection and try again.";
 const MALFORMED_WARNING = "GitHub returned unexpected release information.";
-const TRUSTED_RELEASE_URL = /^https:\/\/github\.com\/when27\/agent-hub\//i;
-
-function versionParts(value) {
-  const match = /^v?(\d+(?:\.\d+)*)(?:[-+].*)?$/i.exec(String(value ?? "").trim());
-  if (!match) return null;
-  return match[1].split(".").map(Number);
-}
-
-function compareVersionParts(left, right) {
-  const length = Math.max(left.length, right.length);
-  for (let index = 0; index < length; index++) {
-    const a = left[index] ?? 0;
-    const b = right[index] ?? 0;
-    if (a !== b) return a > b ? 1 : -1;
-  }
-  return 0;
-}
 
 function readInstalledVersion(marker, hubRoot) {
   if (typeof marker?.version === "string" && marker.version) return marker.version;
@@ -96,74 +81,43 @@ async function checkGitCheckoutRelease({ fetchImpl, currentVersion, checkedAt, t
   if (typeof fetchImpl !== "function") {
     return { ...empty, warning: CHECK_FAILED };
   }
-  let response;
-  try {
-    response = await fetchImpl(RELEASE_API, {
-      redirect: "error",
-      headers: { "User-Agent": "agent-hub", Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch {
+  const latest = await fetchLatestRelease({ fetch: fetchImpl, timeoutMs });
+  if (latest.error === "network") {
     return {
       ...empty,
       warning: "Cannot reach GitHub to check for a new release. Check the internet connection.",
     };
   }
-  if (!response || typeof response.status !== "number") {
-    return { ...empty, warning: MALFORMED_WARNING };
-  }
-  if (response.status === 404) {
+  if (latest.error === "malformed") return { ...empty, warning: MALFORMED_WARNING };
+  if (latest.error === "notFound") {
     return { ...empty, message: "No published release yet", warning: null };
   }
-  const success = response.ok === true || (response.status >= 200 && response.status < 300);
-  if (!success) {
+  if (latest.error === "status") {
     return {
       ...empty,
-      warning: `Cannot check for a new release (GitHub answered ${response.status}).`,
+      warning: `Cannot check for a new release (GitHub answered ${latest.status}).`,
     };
   }
-  let release;
-  try {
-    release = await response.json();
-  } catch {
-    return { ...empty, warning: MALFORMED_WARNING };
-  }
-  if (!release || typeof release !== "object" || Array.isArray(release)) {
-    return { ...empty, warning: MALFORMED_WARNING };
-  }
-  if (release.draft || release.prerelease) {
-    return { ...empty, warning: MALFORMED_WARNING };
-  }
-  const tag = typeof release.tag_name === "string" ? release.tag_name.trim() : "";
-  const latestVersion = releaseVersionFromTag(tag);
-  const latestParts = latestVersion ? versionParts(latestVersion) : null;
-  if (!tag || !latestVersion || !latestParts) {
-    return { ...empty, warning: MALFORMED_WARNING };
-  }
-  const releaseUrl =
-    typeof release.html_url === "string" && TRUSTED_RELEASE_URL.test(release.html_url)
-      ? release.html_url
-      : RELEASES_PAGE;
   const currentParts = versionParts(currentVersion);
   if (!currentParts) {
     return {
       ...empty,
-      latestVersion,
-      latestTag: tag,
-      releaseUrl,
+      latestVersion: latest.version,
+      latestTag: latest.tag,
+      releaseUrl: latest.url,
       warning: "Could not determine the installed Agent Hub version.",
     };
   }
-  const available = compareVersionParts(latestParts, currentParts) > 0;
+  const available = compareVersionParts(versionParts(latest.version), currentParts) > 0;
   return {
     checkedAt,
     currentVersion,
-    latestVersion,
-    latestTag: tag,
+    latestVersion: latest.version,
+    latestTag: latest.tag,
     available,
     packaged: false,
-    releaseUrl,
-    message: available ? `Agent Hub ${latestVersion} is available` : "Up to date",
+    releaseUrl: latest.url,
+    message: available ? `Agent Hub ${latest.version} is available` : "Up to date",
     warning: null,
   };
 }

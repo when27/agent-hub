@@ -331,14 +331,9 @@ impl ChunkBuilder<'_> {
                 if self.stopped {
                     break;
                 }
-                if utf16_len(&line) > budget {
-                    let keep = truncate_utf16(&line, budget).len();
-                    line.truncate(keep);
-                }
             }
             body_lines.push(line);
-            let pushed_length = utf16_len(body_lines.last().map(String::as_str).unwrap_or(""));
-            body_length += usize::from(body_lines.len() > 1) + pushed_length;
+            body_length += usize::from(body_lines.len() > 1) + line_length;
             line_number += 1;
             if line_number > end_usize {
                 self.flush_window(
@@ -350,15 +345,6 @@ impl ChunkBuilder<'_> {
                 );
                 break;
             }
-        }
-        if !self.stopped && !body_lines.is_empty() {
-            self.flush_window(
-                window_start,
-                end_usize,
-                &mut body_lines,
-                &mut body_length,
-                symbol_name,
-            );
         }
     }
 

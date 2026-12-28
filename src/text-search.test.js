@@ -115,3 +115,38 @@ test("text_search uses readLive when native search is disabled even with rootRea
   assert.match(out, /^src\/a\.js\n  alpha \(1-4\)\n    2: const marker = 1;$/m);
   assert.equal(readLive.reads.length, 1);
 });
+
+function searchSnippet(t, line, pattern) {
+  const db = makeDb(t);
+  db.exec("INSERT INTO files VALUES('src/long.js', 10, '1', '1', '1', '1')");
+  const readLive = fakeReadLive({
+    "src/long.js": { ok: true, text: `${line}\n`, stampMatches: true },
+  });
+  const out = runTextSearch({ db, readLive }, { pattern, path: "src/long.js" });
+  const prefix = "src/long.js\n  <module>\n    1: ";
+  assert.ok(out.startsWith(prefix), out);
+  const snippet = out.slice(prefix.length);
+  assert.equal(snippet.isWellFormed(), true, "snippet keeps whole characters");
+  return snippet;
+}
+
+test("text_search snippets keep whole characters when the window ends at an emoji", (t) => {
+  const inside = `NEEDLE${"a".repeat(153)}😀${"b".repeat(10)}`;
+  assert.equal(
+    searchSnippet(t, inside, "NEEDLE"),
+    `NEEDLE${"a".repeat(152)}…`,
+  );
+  const complete = `NEEDLE${"a".repeat(152)}😀${"b".repeat(10)}`;
+  assert.equal(
+    searchSnippet(t, complete, "NEEDLE"),
+    `NEEDLE${"a".repeat(152)}…`,
+  );
+});
+
+test("text_search snippets keep whole characters when the window starts at an emoji", (t) => {
+  const line = `${"a".repeat(100)}😀${"b".repeat(58)}NEEDLE${"c".repeat(94)}`;
+  assert.equal(
+    searchSnippet(t, line, "NEEDLE"),
+    `…${"b".repeat(58)}NEEDLE${"c".repeat(94)}`,
+  );
+});

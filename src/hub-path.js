@@ -4,13 +4,16 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
-export function pathKey(env = process.env) {
+export function pathKey(env = process.env, platform = process.platform) {
+  // Elsewhere PATH and path are two different variables; only Windows ignores the case.
+  if (platform !== "win32") return "PATH";
   return Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
 }
 
-export function envValue(env, name) {
+export function envValue(env, name, platform = process.platform) {
   if (!env) return undefined;
-  const key = Object.keys(env).find((item) => item.toUpperCase() === name.toUpperCase());
+  const wanted = platform === "win32" ? name.toUpperCase() : name;
+  const key = Object.keys(env).find((item) => (platform === "win32" ? item.toUpperCase() : item) === wanted);
   return key === undefined ? undefined : env[key];
 }
 
@@ -44,13 +47,13 @@ export function buildHubPath({
   }
   for (const raw of saved) {
     for (const piece of String(raw ?? "").split(delimiter)) {
-      const expanded = piece.trim().replace(/%([^%]+)%/g, (all, name) => envValue(env, name) ?? all);
+      const expanded = piece.trim().replace(/%([^%]+)%/g, (all, name) => envValue(env, name, platform) ?? all);
       if (expanded) append(expanded, { onlyIfExists: false });
     }
   }
   if (platform === "win32") {
-    const localAppData = envValue(env, "LOCALAPPDATA");
-    const userProfile = envValue(env, "USERPROFILE");
+    const localAppData = envValue(env, "LOCALAPPDATA", platform);
+    const userProfile = envValue(env, "USERPROFILE", platform);
     if (localAppData) {
       append(paths.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin"));
       append(paths.join(localAppData, "Microsoft", "WinGet", "Links"));

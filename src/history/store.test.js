@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { beginCheckpoint } from "./checkpoints.js";
 import { createHistory } from "./store.js";
 import { historyPaths, saveHistorySettings } from "./settings.js";
 
@@ -115,6 +116,48 @@ test("prune keeps maxRuns and deletes the oldest runs", async (t) => {
   assert.deepEqual(history.listRuns().map((run) => run.id).sort(), [runs[3].id, runs[4].id].sort());
 });
 
+test("prune removes cache entries of folders that no stored run uses", async (t) => {
+  const stateDir = tempState(t);
+  const history = createHistory({ stateDir });
+  const folderA = join(stateDir, "proj-a");
+  const folderB = join(stateDir, "proj-b");
+  mkdirSync(folderA);
+  mkdirSync(folderB);
+  writeFileSync(join(folderA, "a.txt"), "a", "utf8");
+  writeFileSync(join(folderB, "b.txt"), "b", "utf8");
+  beginCheckpoint({ stateDir, folder: folderA });
+  beginCheckpoint({ stateDir, folder: folderB });
+  const cacheDir = historyPaths(stateDir).cache;
+  assert.equal(readdirSync(cacheDir).length, 2);
+  const runA = makeRun({ folder: folderA, checkpoint: { state: "ready", files: [], notCovered: [], reason: null } });
+  const runB = makeRun({ folder: folderB, checkpoint: { state: "ready", files: [], notCovered: [], reason: null } });
+  await history.saveRun(runA);
+  await history.saveRun(runB);
+  await history.prune();
+  assert.equal(readdirSync(cacheDir).length, 2, "folders of stored runs keep their cache");
+  await history.removeRun(runB.id);
+  await history.prune();
+  const names = readdirSync(cacheDir);
+  assert.equal(names.length, 1);
+  const saved = JSON.parse(readFileSync(join(cacheDir, names[0]), "utf8"));
+  assert.match(saved.folder, /proj-a$/);
+});
+
+test("removeAll deletes the cache folder as well as the run files", async (t) => {
+  const stateDir = tempState(t);
+  const history = createHistory({ stateDir });
+  const folder = join(stateDir, "proj");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.txt"), "a", "utf8");
+  beginCheckpoint({ stateDir, folder });
+  const cacheDir = historyPaths(stateDir).cache;
+  assert.equal(readdirSync(cacheDir).length, 1);
+  await history.saveRun(makeRun({ folder }));
+  assert.equal(await history.removeAll(), 1);
+  assert.equal(existsSync(cacheDir), false);
+  assert.equal(history.listRuns().length, 0);
+});
+
 test("prune never removes a blob that a remaining run needs, and only removes old unused blobs", async (t) => {
   const stateDir = tempState(t);
   saveHistorySettings(stateDir, { maxRuns: 10, maxMegabytes: 500 });
@@ -195,12 +238,12 @@ test("a project larger than the budget costs old runs, never the newest one", as
   await history.saveRun(newest);
 
   saveHistorySettings(stateDir, { maxRuns: 100, maxMegabytes: 2.5 });
-  assert.deepEqual(await history.prune(), { removedRuns: 0, removedBlobs: 1 });
+  assert.deepEqual(await history.prune(), { removedRuns: 0, removedBlobs: 1, keptCopies: 0 });
   saveHistorySettings(stateDir, { maxRuns: 100, maxMegabytes: 1.5 });
-  assert.deepEqual(await history.prune(), { removedRuns: 1, removedBlobs: 1 });
+  assert.deepEqual(await history.prune(), { removedRuns: 1, removedBlobs: 1, keptCopies: 0 });
   assert.equal(history.readRun(old.id), undefined);
   saveHistorySettings(stateDir, { maxRuns: 100, maxMegabytes: 0.5 });
-  assert.deepEqual(await history.prune(), { removedRuns: 0, removedBlobs: 0 });
+  assert.deepEqual(await history.prune(), { removedRuns: 0, removedBlobs: 0, keptCopies: 0 });
   assert.equal(history.readRun(newest.id).id, newest.id);
 });
 
@@ -230,7 +273,7 @@ test("cleaning up a full history leaves the hub's mutex to others and lets this 
     turns += 1;
     if (existsSync(mutex)) held += 1;
   }
-  assert.deepEqual(await pruning, { removedRuns: 3, removedBlobs: 300 });
+  assert.deepEqual(await pruning, { removedRuns: 3, removedBlobs: 300, keptCopies: 0 });
   assert.ok(turns >= 5, `other work got ${turns} turns`);
   assert.ok(held <= 2, `the mutex was held in ${held} of ${turns} turns`);
 });
@@ -242,12 +285,12 @@ test("after a call the history is only looked through now and then, or when it i
   saveHistorySettings(stateDir, { maxRuns: 20 });
   const add = async (count) => { for (let index = 0; index < count; index += 1) await history.saveRun(makeRun()); };
   await add(1);
-  assert.deepEqual(await history.pruneIfDue(), { removedRuns: 0, removedBlobs: 0 }, "the first time");
+  assert.deepEqual(await history.pruneIfDue(), { removedRuns: 0, removedBlobs: 0, keptCopies: 0 }, "the first time");
   await add(21);
   clock += 60_000;
   assert.equal(await history.pruneIfDue(), undefined, "two over the limit can wait");
   await add(1);
-  assert.deepEqual(await history.pruneIfDue(), { removedRuns: 3, removedBlobs: 0 }, "a tenth over the limit");
+  assert.deepEqual(await history.pruneIfDue(), { removedRuns: 3, removedBlobs: 0, keptCopies: 0 }, "a tenth over the limit");
   clock += 11 * 60_000;
-  assert.deepEqual(await history.pruneIfDue(), { removedRuns: 0, removedBlobs: 0 }, "ten minutes later");
+  assert.deepEqual(await history.pruneIfDue(), { removedRuns: 0, removedBlobs: 0, keptCopies: 0 }, "ten minutes later");
 });

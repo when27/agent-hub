@@ -144,7 +144,8 @@ anything lands, and a file that changes in the last moment is never overwritten.
 
 Without a saved command, the merger runs your project's tests after every merge. It skips that only when the result is
 exactly one worker's copy and that worker already ran them. It's quicker and safer when the hub does it, because then it
-sees the exit code itself. You save the commands once per project, in a terminal:
+sees the exit code itself. If the merger reports no test run, it is asked again, and after three tries your agent decides
+whether to take the result untested. You save the commands once per project, in a terminal:
 
 ```powershell
 agent-hub workspaces add game C:\code\game
@@ -184,6 +185,10 @@ it cleanly, and the run can be continued later, from a chat or here. The setting
 a chat of the project, with the caller name the run started with. Only one chat or terminal drives a run at a time:
 the lock in `state/driver` decides, and the other side says who holds it.
 
+If landing stops halfway at a file that is locked or in the way, `parts_land` (or `agent-hub parts land ID`) picks it up
+where it left off. `parts_end` with `discard: true` (or `agent-hub parts end ID --discard`) takes the landing back first
+and then deletes the copies. A file that you changed meanwhile stays as it is, and you're told which one.
+
 The copies lie in `.agent-hub/parts` in your home folder until `parts_end` deletes them. Old ones show up in
 the [cleanup](update-manager.md).
 
@@ -222,7 +227,7 @@ These are actions of the [`pipeline` tool](#the-pipeline-tool). They only exist 
 | `parts_run` | Works until there's a question or a result. Takes `answers` by question number, and `apply` with the numbers of the simplifications to take. A long wait becomes a job for `wait_jobs`. Cancelling it pauses the run |
 | `parts_land` | Brings a finished run into the project |
 | `parts_status` | Shows where every part is, or lists the project's runs without a `run_id` |
-| `parts_end` | Gives up one `part`, or deletes the copies of the whole run. Work that never landed is only deleted with `discard: true` |
+| `parts_end` | Gives up one `part`, or deletes the copies of the whole run. Work that never landed is only deleted with `discard: true`, which also takes back a landing that stopped halfway |
 
 ## Dynamic capacity and specialists
 

@@ -111,6 +111,13 @@ export function killTree(child) {
   } catch { /* already gone */ }
 }
 
+/** As killTree, and lets go of the output: something that the helper started may live on and keep it open. */
+export function killAndLetGo(child) {
+  killTree(child);
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+}
+
 /** Stop this program with the hub if it is still running then. When the hub is killed, too, except for one that `isBrief`. */
 export function trackChild(child, { isBrief = false } = {}) {
   installExitHook();
@@ -360,7 +367,7 @@ class Worker {
     this.onGone(this);
     if (!this.alive) return;
     try { this.child.stdin.end(); } catch { /* already closed */ }
-    this.forceTimer = setTimeout(() => killTree(this.child), this.graceMs);
+    this.forceTimer = setTimeout(() => killAndLetGo(this.child), this.graceMs);
   }
 }
 
@@ -392,7 +399,7 @@ export class WorkerPool {
       // so wait until the old one has let go of it (at most the grace period, then it is killed).
       const sameSession = Boolean(sessionId && worker.id === sessionId && worker.alive);
       worker.retire();
-      if (sameSession) await worker.exited;
+      if (sameSession) await this.waitUntilExited(worker, signal);
       if (this.closed) throw new Error("worker pool is closed.");
       worker = undefined;
     }
@@ -415,6 +422,35 @@ export class WorkerPool {
     if (this.closed) worker.retire();
     else worker.armIdle(this.idleMs);
     return { id, text, reused, pid };
+  }
+
+  // Wait for a retired worker to exit, at most its grace period plus one close grace. Its pipes
+  // can stay open after a kill, and the caller's signal must still cancel the wait.
+  waitUntilExited(worker, signal) {
+    if (signal?.aborted) return Promise.reject(cancelledError());
+    const limitMs = this.graceMs + GRACE_MS;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (error) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(() => {
+        killAndLetGo(worker.child);
+        finish(new Error(`Worker did not exit within ${limitMs} ms.`));
+      }, limitMs);
+      timer.unref?.();
+      const onAbort = () => {
+        killAndLetGo(worker.child);
+        finish(cancelledError());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      worker.exited.then(() => finish());
+    });
   }
 
   // Keep at most maxWorkers processes: drop the least recently used idle one.

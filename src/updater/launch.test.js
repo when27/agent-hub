@@ -86,7 +86,13 @@ function writeScript(file, text) {
 
 function makeFixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "hub launch ")));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 }));
+  const children = new Set();
+  t.after(async () => {
+    // A test that failed before awaiting its launcher still has it running here, holding the folder.
+    for (const child of children) child.kill();
+    await Promise.all([...children].map((child) => new Promise((resolve) => child.once("close", resolve))));
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 });
+  });
   const home = join(base, "home with 'quote");
   const payload = join(base, "launcher files", "payload");
   const tools = join(base, "fake tools");
@@ -121,11 +127,12 @@ function makeFixture(t) {
     const child = spawn(posix.shell, [launcher, ...args], {
       cwd: base, env: { ...env, ...extraEnv }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120000,
     });
+    children.add(child);
     let stdout = "", stderr = "";
     child.stdout.on("data", (data) => (stdout += data));
     child.stderr.on("data", (data) => (stderr += data));
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.on("error", (error) => { children.delete(child); reject(error); });
+    child.on("close", (status) => { children.delete(child); resolve({ status, stdout, stderr }); });
   });
   const assertOnlyRuntime = () => assert.deepEqual(fs.readdirSync(runtime), [archiveFolder]);
   return { base, home, runtime, tools, start, writeManifest, assertOnlyRuntime };
@@ -146,6 +153,15 @@ test("launch.sh installs its runtime once and passes arguments through unchanged
   assert.equal(second.stdout, "<gui>\n");
   assert.doesNotMatch(second.stderr, /Verifying Node\.js/);
   assertOnlyRuntime();
+});
+
+test("launch.sh resolves a relative AGENT_HUB_NODE before changing folder", options, async (t) => {
+  const { start } = makeFixture(t);
+  const result = await start(["doctor"], {
+    AGENT_HUB_NODE: "staging/" + archiveFolder + "/bin/node",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "<doctor>\n");
 });
 
 for (const mkdir of ["this system's mkdir", "a mkdir that is not atomic"])

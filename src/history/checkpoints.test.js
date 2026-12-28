@@ -260,6 +260,22 @@ test(".env is never read or copied, and a changed sensitive file is reported as 
   assert.equal(plan.items.length, 0);
 });
 
+test("credential files such as .npmrc, .netrc and server.key are never copied into history", (t) => {
+  const { folder, stateDir } = tempBase(t);
+  const names = [".npmrc", ".netrc", ".pgpass", ".auth.json", "server.key", "cert.pem", "server.key.gz"];
+  for (const name of names) writeRel(folder, name, "SENSITIVE_VALUE");
+  const scan = scanFolder(folder);
+  for (const name of names) {
+    assert.equal(scan.files.get(name).hash, null, name);
+    assert.equal(scan.files.get(name).reason, "sensitive", name);
+  }
+  const token = beginCheckpoint({ stateDir, folder });
+  const checkpoint = finishCheckpoint(token);
+  assert.equal(checkpoint.state, "ready");
+  assert.deepEqual(checkpoint.files, []);
+  assert.equal(existsSync(historyPaths(stateDir).blobs), false);
+});
+
 test("a file replaced by a folder, and a folder replaced by a file, is a conflict even with force", (t) => {
   { // file -> folder
     const { folder, stateDir } = tempBase(t);
@@ -393,6 +409,31 @@ test("limits and missing checkpoint produce clear non-undoable results", (t) => 
   const none = planUndo({ folder, checkpoint: null }, { folder });
   assert.equal(none.ok, false);
   assert.match(none.reason, /no checkpoint/i);
+});
+
+test("beginCheckpoint limits are kept in the token and used again when finishing", (t) => {
+  {
+    const { folder, stateDir } = tempBase(t);
+    writeRel(folder, "one.txt", "one");
+    const token = beginCheckpoint({ stateDir, folder, limits: { maxFiles: 2 } });
+    assert.equal(token.state, "ready");
+    writeRel(folder, "two.txt", "two");
+    writeRel(folder, "three.txt", "three");
+    const checkpoint = finishCheckpoint(token);
+    assert.equal(checkpoint.state, "too_large");
+    assert.match(checkpoint.reason, /more than 2 files/);
+  }
+  {
+    const { folder, stateDir } = tempBase(t);
+    writeRel(folder, "a.txt", "small");
+    const token = beginCheckpoint({ stateDir, folder, limits: { maxHashBytes: 20 } });
+    assert.equal(token.state, "ready");
+    writeRel(folder, "a.txt", "x".repeat(100));
+    const checkpoint = finishCheckpoint(token);
+    assert.equal(checkpoint.state, "ready");
+    assert.deepEqual(checkpoint.files, []);
+    assert.deepEqual(checkpoint.notCovered, ["a.txt"]);
+  }
 });
 
 test("a run that edits .gitignore never turns files that were already there into files to delete", (t) => {

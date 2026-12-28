@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { WINDOW_VERSION, readWindowRecord, windowPaths, writeWindowRecord } from "./protocol.js";
 import { saveSettings } from "./settings.js";
 import { ensureWindow, sendReport, showWindow } from "./launch.js";
+import { fakeHttpServer, withEnv } from "../../dev/test-kit.js";
 
 const CONFIG = { harnessHub: { enabled: true } };
 
@@ -28,30 +28,6 @@ function cleanEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-function withEnv(values, fn) {
-  const saved = {};
-  for (const key of Object.keys(values)) {
-    saved[key] = process.env[key];
-    if (values[key] === undefined) delete process.env[key];
-    else process.env[key] = values[key];
-  }
-  const restore = () => {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-  try {
-    const result = fn();
-    if (result && typeof result.then === "function") return result.finally(restore);
-    restore();
-    return result;
-  } catch (err) {
-    restore();
-    throw err;
-  }
-}
-
 async function waitUntil(predicate, timeout = 5000, label = "condition") {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -60,33 +36,6 @@ async function waitUntil(predicate, timeout = 5000, label = "condition") {
     await delay(5);
   }
   throw new Error(`timed out waiting for ${label}`);
-}
-
-async function fakeServer(t, handler) {
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8");
-      let body;
-      try { body = raw ? JSON.parse(raw) : undefined; } catch { body = undefined; }
-      const entry = { method: req.method, url: req.url, headers: req.headers, body, raw };
-      requests.push(entry);
-      if (handler && handler({ req, res, entry, requests }) === true) return;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end('{"ok":true}');
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(async () => {
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(() => resolve()));
-  });
-  return { server, port: server.address().port, requests, token: "launch-token" };
 }
 
 function readyRecord(port, token, extra = {}) {
@@ -117,7 +66,7 @@ const report = (extra = {}) => ({
 
 test("sendReport posts to a ready window and respects its answer", async (t) => {
   const dir = tempDir(t);
-  const server = await fakeServer(t, ({ res, requests }) => {
+  const server = await fakeHttpServer(t, ({ res, requests }) => {
     if (requests.length === 2) {
       res.writeHead(403, { "Content-Type": "application/json" });
       res.end("{}");
@@ -206,6 +155,7 @@ test("a started window keeps home and config env vars but strips secrets", async
     AGENT_HUB_STATE_DIR: dir,
     AGENT_HUB_NATIVE: "0",
     AGENT_HUB_NATIVE_UI: "C:\\hub\\native\\harness-hub-ui.exe",
+    NODE_USE_ENV_PROXY: "1",
     GEMINI_API_KEY: "secret-gemini-key",
     OPENAI_API_KEY: "secret-openai-key",
   }, () => sendReport(dir, report(), options));
@@ -217,6 +167,7 @@ test("a started window keeps home and config env vars but strips secrets", async
   assert.equal(captured[0].AGENT_HUB_STATE_DIR, dir);
   assert.equal(captured[0].AGENT_HUB_NATIVE, "0");
   assert.equal(captured[0].AGENT_HUB_NATIVE_UI, "C:\\hub\\native\\harness-hub-ui.exe");
+  assert.equal(captured[0].NODE_USE_ENV_PROXY, "1");
   assert.equal(captured[0].GEMINI_API_KEY, undefined);
   assert.equal(captured[0].OPENAI_API_KEY, undefined);
 });
@@ -312,7 +263,7 @@ test("sendReport respects open, none, closedFor, enabled, window off and depth",
 
 test("sendReport falls back for a 410 or silent ready window only on prompts", async (t) => {
   const dir = tempDir(t);
-  const closing = await fakeServer(t, ({ res }) => {
+  const closing = await fakeHttpServer(t, ({ res }) => {
     res.writeHead(410, { "Content-Type": "application/json" });
     res.end('{"exiting":true}');
     return true;
@@ -329,7 +280,7 @@ test("sendReport falls back for a 410 or silent ready window only on prompts", a
   assert.equal(spawns, 1, "a prompt starts one after a 410");
 
   const hanging = tempDir(t);
-  const hangServer = await fakeServer(t, () => true); // never answers
+  const hangServer = await fakeHttpServer(t, () => true); // never answers
   writeWindowRecord(hanging, readyRecord(hangServer.port, hangServer.token));
   let hangSpawns = 0;
   const started = Date.now();
@@ -545,7 +496,7 @@ test("a nested hub feeds an opening window but never starts one", async (t) => {
 
 test("showWindow raises a ready window or starts one with --force whatever the records say", async (t) => {
   const dir = tempDir(t);
-  const server = await fakeServer(t);
+  const server = await fakeHttpServer(t);
   writeWindowRecord(dir, readyRecord(server.port, server.token));
   let spawns = 0;
   assert.equal(await showWindow(dir, { spawnImpl: () => { spawns += 1; return fakeChild(); }, script: "fake-window.js" }), true);
@@ -562,7 +513,7 @@ test("showWindow raises a ready window or starts one with --force whatever the r
   const spawned = [];
   const states = [];
   const page = { open: false };
-  const started = await fakeServer(t, ({ res, requests }) => {
+  const started = await fakeHttpServer(t, ({ res, requests }) => {
     page.open = requests.length > 2;
     res.end(JSON.stringify({ ok: true, open: page.open }));
     return true;
@@ -587,7 +538,7 @@ test("showWindow raises a ready window or starts one with --force whatever the r
   assert.equal(spawned[0].opts.stdio, "ignore");
 
   const refused = tempDir(t);
-  const refusing = await fakeServer(t, ({ res }) => {
+  const refusing = await fakeHttpServer(t, ({ res }) => {
     res.writeHead(500, { "Content-Type": "application/json" });
     res.end("{}");
     return true;
@@ -612,7 +563,7 @@ test("showWindow raises a ready window or starts one with --force whatever the r
     spawnImpl: () => { openingSpawns += 1; return fakeChild(); },
   });
   await delay(20);
-  const openingServer = await fakeServer(t);
+  const openingServer = await fakeHttpServer(t);
   writeWindowRecord(openingDir, readyRecord(openingServer.port, openingServer.token, { id: "opening" }));
   assert.equal(await opening, true);
   assert.equal(openingSpawns, 0);
@@ -640,7 +591,7 @@ test("showWindow is false when the started window finds no way to show itself, o
   assert.equal(await start(gone, () => setTimeout(() => rmSync(windowPaths(gone).record), 20)), false);
 
   const silent = tempDir(t);
-  const noPage = await fakeServer(t, ({ res }) => { res.end('{"ok":true,"open":false}'); return true; });
+  const noPage = await fakeHttpServer(t, ({ res }) => { res.end('{"ok":true,"open":false}'); return true; });
   assert.equal(await start(silent, (id) => {
     setTimeout(() => writeWindowRecord(silent, readyRecord(noPage.port, noPage.token, { id })), 20);
   }, { openTimeoutMs: 200 }), false);
@@ -750,13 +701,13 @@ test("the window of a later version is left alone, unless it is dead", async (t)
 test("opening by hand does not replace a later window that came while the old one failed", async (t) => {
   const dir = tempDir(t);
   const later = { v: WINDOW_VERSION + 1, id: "later", state: "ready", pid: process.pid, at: Date.now() };
-  const second = await fakeServer(t, ({ res }) => {
+  const second = await fakeHttpServer(t, ({ res }) => {
     writeWindowRecord(dir, later);
     res.writeHead(500);
     res.end();
     return true;
   });
-  const first = await fakeServer(t, ({ res }) => {
+  const first = await fakeHttpServer(t, ({ res }) => {
     writeWindowRecord(dir, readyRecord(second.port, second.token));
     res.writeHead(500);
     res.end();

@@ -4,20 +4,16 @@ use crate::layout::{
 };
 use crate::state::cards::{CanvasChoice, CardChoice, CardColor, CardMarks};
 use crate::state::{Node, NodeKind, NodeRole, NodeStatus, RunsIn, Tree};
+use crate::test_support::context;
 use crate::theme::Palette;
 use eframe::egui;
 use eframe::egui::Color32;
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
 const VIEW: egui::Vec2 = egui::vec2(800.0, 600.0);
 /// Beside the cards of [`tree_two`] when they are fitted into [`VIEW`].
 const EMPTY_SPOT: egui::Pos2 = egui::pos2(60.0, 300.0);
-
-fn context() -> egui::Context {
-    let ctx = egui::Context::default();
-    crate::new_look::init(&ctx);
-    ctx
-}
 
 fn light() -> Palette {
     crate::new_look::theme::Look::of(egui::Theme::Light).palette()
@@ -47,29 +43,14 @@ fn make_node(
         } else {
             String::new()
         },
-        model: String::new(),
-        effort: String::new(),
-        access: String::new(),
-        folder: String::new(),
-        folder_full: String::new(),
-        own_folder: String::new(),
-        doing: String::new(),
-        prompt: String::new(),
-        steps: 0.0,
         steps_label: "1 step".to_string(),
-        review_label: None,
-        started_at: 0.0,
-        ended_at: None,
-        status: NodeStatus::Idle,
         status_text: "Idle".to_string(),
         running,
-        order: 0.0,
-        runs_in: None,
         harness: match kind {
             NodeKind::Session => "claude".to_owned(),
             NodeKind::Call => "deepseek".to_owned(),
         },
-        app_title: String::new(),
+        ..crate::state::plain_node()
     }
 }
 
@@ -136,6 +117,33 @@ fn run_frame(
     screen: egui::Vec2,
     events: Vec<egui::Event>,
 ) -> Vec<CanvasAction> {
+    frame_output(
+        ctx,
+        canvas,
+        trees,
+        hidden,
+        selected,
+        palette,
+        show_minimap,
+        now_ms,
+        screen,
+        events,
+    )
+    .0
+}
+
+fn frame_output(
+    ctx: &egui::Context,
+    canvas: &mut Canvas,
+    trees: &[Tree],
+    hidden: &HashMap<String, usize>,
+    selected: Option<&str>,
+    palette: &Palette,
+    show_minimap: bool,
+    now_ms: f64,
+    screen: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> (Vec<CanvasAction>, Duration) {
     let marks = CardMarks::default();
     let input = CanvasInput {
         trees,
@@ -157,8 +165,9 @@ fn run_frame(
     let output = ctx.run_ui(raw, |ui| {
         actions = canvas.show(ui, &input);
     });
+    let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     output.drop_without_applying_deltas();
-    actions
+    (actions, delay)
 }
 
 fn idle(
@@ -1082,6 +1091,130 @@ fn ctrl_wheel_zoom_in_canvas_matches_the_page() {
             "one wheel event must not keep zooming on later frames"
         );
     }
+}
+
+#[test]
+fn wheel_over_the_minimap_pans_and_zooms_the_canvas() {
+    let trees = vec![tree_two()];
+    let hidden = HashMap::new();
+    let palette = &light();
+    let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, VIEW);
+    let over_minimap = super::minimap::minimap_rect(view_rect).center();
+    let wheel = |delta_y: f32, modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta_y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    };
+
+    let ctx = context();
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    bring_up_minimap(&mut canvas);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
+    let before = canvas.view.transform;
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(over_minimap), wheel(6.0, egui::Modifiers::NONE)],
+    );
+    assert!(!canvas.is_following());
+    assert!(approx(canvas.view.transform.x, before.x));
+    assert!(approx(canvas.view.transform.y, before.y + 6.0));
+
+    let ctx = context();
+    ctx.options_mut(|options| options.input_options.scroll_zoom_speed = 0.0);
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 0.0);
+    bring_up_minimap(&mut canvas);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 16.0);
+    let before = canvas.view.transform;
+    let _ = run_frame(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        100.0,
+        VIEW,
+        vec![move_to(over_minimap), wheel(10.0, egui::Modifiers::CTRL)],
+    );
+    let expected = before.scale * (10.0_f64 * 0.002).exp();
+    assert!(approx(canvas.view.transform.scale, expected));
+}
+
+#[test]
+fn running_time_repaints_each_second_only_where_it_is_drawn() {
+    let ctx = context();
+    crate::new_look::motion::set_reduced(&ctx, true);
+    let hidden = HashMap::new();
+    let palette = &light();
+    let mut root = make_node(
+        "session:s1",
+        None,
+        NodeKind::Session,
+        NodeRole::Architect,
+        false,
+    );
+    root.started_at = 1000.0;
+    let mut helper = make_node(
+        "call:c1",
+        Some("session:s1"),
+        NodeKind::Call,
+        NodeRole::Implementor,
+        true,
+    );
+    helper.started_at = 1000.0;
+    let trees = vec![Tree {
+        key: "s1".to_string(),
+        root_id: Some("session:s1".to_string()),
+        nodes: vec![root, helper],
+    }];
+    let mut canvas = Canvas::default();
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 10_000.0);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 10_016.0);
+    let (_, near_delay) = frame_output(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        10_032.0,
+        VIEW,
+        Vec::new(),
+    );
+    assert_eq!(near_delay, Duration::from_millis(super::REPAINT_TIMER_MS));
+    canvas.zoom_by(0.5);
+    let _ = idle(&ctx, &mut canvas, &trees, &hidden, palette, VIEW, 10_048.0);
+    let (_, middle_delay) = frame_output(
+        &ctx,
+        &mut canvas,
+        &trees,
+        &hidden,
+        None,
+        palette,
+        true,
+        10_064.0,
+        VIEW,
+        Vec::new(),
+    );
+    assert!(approx(canvas.view.transform.scale, 0.5));
+    assert!(
+        middle_delay > Duration::from_millis(super::REPAINT_TIMER_MS),
+        "the hidden running time must not wake the window: {middle_delay:?}"
+    );
 }
 
 #[test]

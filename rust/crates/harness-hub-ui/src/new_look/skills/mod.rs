@@ -82,7 +82,6 @@ impl Page {
         let list = List {
             name: "Skills",
             hint: "Find a skill",
-            icon: icon::FILE,
             folders: &folders,
             open: open.as_deref(),
             note: &note,

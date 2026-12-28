@@ -96,9 +96,17 @@ test("connections, triggers, plugins, remotes and history keep their settings in
 
 test("a helper cannot use the commands that change settings or start other work", (t) => {
   const { base, run } = setup(t);
-  for (const command of ["plugins", "history", "workspaces", "triggers", "connections", "remotes", "work", "parts"]) {
+  for (const command of [
+    "plugins", "history", "workspaces", "triggers", "connections", "remotes", "work", "parts", "presets", "serve",
+  ]) {
     const refused = run([command, "list"], { env: { AGENT_HUB_DEPTH: "1" } });
     assert.equal(refused.code, 1, command);
+    assert.match(refused.err, /not for a helper/);
+    assert.equal(refused.out, "");
+  }
+  for (const args of [["presets", "export"], ["presets", "import", "file.json", "--dry-run"], ["serve", "autostart", "status"]]) {
+    const refused = run(args, { env: { AGENT_HUB_DEPTH: "1" } });
+    assert.equal(refused.code, 1, args.join(" "));
     assert.match(refused.err, /not for a helper/);
     assert.equal(refused.out, "");
   }

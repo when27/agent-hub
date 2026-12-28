@@ -312,7 +312,7 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-fn is_https_url(url: &str) -> bool {
+pub(super) fn is_https_url(url: &str) -> bool {
     url.get(..6)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:"))
 }

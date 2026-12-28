@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Must be raised together with `NATIVE_API_VERSION` in `src/native-files.js`
 /// whenever an export changes incompatibly; the JavaScript loader refuses an
 /// addon with another number.
-pub const NATIVE_API_VERSION: u32 = 5;
+pub const NATIVE_API_VERSION: u32 = 6;
 
 #[napi(catch_unwind)]
 pub fn native_api_version() -> u32 {
@@ -770,38 +770,6 @@ impl NativeAstIndex {
         self.closed.store(true, Ordering::Release);
         close_ast_core_if_available(&self.inner);
     }
-}
-
-#[napi(catch_unwind)]
-pub fn analyze_file(
-    rel_path: String,
-    text: String,
-    options: Option<AstLimitsOptions>,
-) -> napi::Result<Option<AstAnalysisResultJs>> {
-    let limits = ast_limits_from_options(options);
-    ast::analyze_file(&rel_path, &text, &limits)
-        .map(|result| result.map(ast_analysis_to_js))
-        .map_err(napi::Error::from_reason)
-}
-
-#[napi(catch_unwind)]
-pub fn analyze_files_batch(
-    items: Vec<AstBatchInput>,
-    options: Option<AstLimitsOptions>,
-) -> napi::Result<Vec<Option<AstAnalysisResultJs>>> {
-    let limits = ast_limits_from_options(options);
-    let pairs: Vec<(String, String)> = items
-        .into_iter()
-        .map(|item| (item.rel_path, item.text))
-        .collect();
-    ast::analyze_files_batch(&pairs, &limits)
-        .map(|results| {
-            results
-                .into_iter()
-                .map(|result| result.map(ast_analysis_to_js))
-                .collect()
-        })
-        .map_err(napi::Error::from_reason)
 }
 
 #[napi(catch_unwind)]

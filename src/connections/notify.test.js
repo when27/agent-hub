@@ -280,6 +280,39 @@ test("a server that never answers costs its time limit, not every later message"
   assert.match(lines.join("\n"), /"dead": work\.done failed/);
 });
 
+test("retry waits and the close deadline keep the program alive until they are done", async (t) => {
+  const stateDir = tempState(t);
+  await saveConnection(stateDir, "hook", { urlEnv: "HOOK_URL", events: ["work.done"] });
+  const originalSetTimeout = globalThis.setTimeout;
+  const timers = [];
+  globalThis.setTimeout = (callback, ms, ...args) => {
+    const handle = originalSetTimeout(callback, ms, ...args);
+    timers.push({ handle, ms });
+    return handle;
+  };
+  t.after(() => { globalThis.setTimeout = originalSetTimeout; });
+  let calls = 0;
+  const fetch = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("network down");
+    return new Response("ok", { status: 200 });
+  };
+  try {
+    const notifier = createNotifier({
+      stateDir, env: { HOOK_URL: "https://hooks.example/hook" }, fetch, log: () => {}, retryDelaysMs: [1],
+    });
+    notifier.notify("work.done", { title: "Retry" });
+    await notifier.close();
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  assert.equal(calls, 2, "the retry ran after the first attempt failed");
+  assert.ok(timers.length >= 2, "the retry wait and the close deadline timers were created");
+  for (const { handle, ms } of timers) {
+    assert.equal(handle.hasRef(), true, `timer of ${ms} ms must keep the program alive`);
+  }
+});
+
 test("a time limit with a fraction of a millisecond still sends", async (t) => {
   const stateDir = tempState(t);
   await saveConnection(stateDir, "short", { urlEnv: "HOOK", events: ["work.done"], timeoutSec: 1.23456 });

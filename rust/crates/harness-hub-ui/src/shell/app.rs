@@ -101,9 +101,10 @@ struct PageData {
     tools: Loaded<Tools>,
     busy: Option<&'static str>,
     manager_pending: bool,
-    error: Option<String>,
-    presets_error: Option<String>,
 }
+
+/// The only note that is a warning.
+pub const OFFLINE_NOTE: &str = "Connection lost. Trying again…";
 
 /// Opt-in UI callback rate. Never run a busy repaint loop during normal use.
 pub(crate) struct Benchmark {
@@ -313,32 +314,16 @@ impl ShellApp {
                 }
                 if page_saved || setting_saved {
                     self.status_message = None;
-                    self.data.error = None;
-                    self.data.presets_error = None;
                 }
             }
             ClientEvent::SettingFailed { id, message } => {
                 if self.page_saves.remove(&id) {
-                    self.save_error(message);
+                    self.status_message = Some(message);
                 } else if let Some(message) = self.settings.on_failed(id, message) {
-                    self.save_error(message);
+                    self.status_message = Some(message);
                 }
             }
-        }
-    }
-
-    fn save_error(&mut self, message: String) {
-        match self.page {
-            View::Settings => self.data.error = Some(message),
-            View::Presets => self.data.presets_error = Some(message),
-            View::Canvas
-            | View::Plugins
-            | View::Skills
-            | View::Tools
-            | View::Terminal
-            | View::Changelog => {
-                self.status_message = Some(message);
-            }
+            ClientEvent::ClearFailed(message) => self.show_note(message, false, now_ms),
         }
     }
 
@@ -349,19 +334,6 @@ impl ShellApp {
             text: text.into(),
             hide_at_ms: (!stays).then_some(now_ms + NOTE_MS),
         });
-    }
-
-    fn clear_page_save_error(&mut self) {
-        match self.page {
-            View::Settings => self.data.error = None,
-            View::Presets => self.data.presets_error = None,
-            View::Canvas
-            | View::Plugins
-            | View::Skills
-            | View::Tools
-            | View::Terminal
-            | View::Changelog => {}
-        }
     }
 
     /// Apply `settings` from a `POST /settings` answer like a settings stream message.
@@ -404,7 +376,6 @@ impl ShellApp {
         };
         let (id, value) = self.settings.choose(key, value);
         self.status_message = None;
-        self.clear_page_save_error();
         let mut patch = serde_json::Map::new();
         patch.insert(key.to_owned(), value);
         self.client.send(ClientCommand::SaveSettings {
@@ -422,7 +393,7 @@ impl ShellApp {
             });
             return;
         }
-        self.clear_page_save_error();
+        self.status_message = None;
         // The stream is authoritative for multi-key patches such as Reset all.
         let id = self.settings.patch_id();
         self.page_saves.insert(id);
@@ -529,7 +500,6 @@ impl ShellApp {
                 if data.busy.is_some() {
                     return;
                 }
-                data.error = None;
                 data.busy = Some(match request {
                     Request::Update => "update",
                     Request::Restart => "restart",
@@ -646,9 +616,7 @@ impl ShellApp {
                 } else if matches!(request, Request::Changelog) {
                     data.changelog_error = Some(message.clone());
                     self.status_message = Some(message);
-                } else if owns_busy {
-                    data.error = Some(message);
-                } else if busy_kind.is_none() {
+                } else if owns_busy || busy_kind.is_none() {
                     self.status_message = Some(message);
                 }
             }
@@ -1022,9 +990,7 @@ impl ShellApp {
 
     /// The window has one place for all it says, so what failed goes there like a note: the newest one is shown.
     pub(crate) fn errors_to_note(&mut self, now_ms: f64) {
-        let (status, error) = (self.status_message.take(), self.data.error.take());
-        let of_presets = self.data.presets_error.take();
-        if let Some(message) = status.or(error).or(of_presets) {
+        if let Some(message) = self.status_message.take() {
             self.show_note(message, false, now_ms);
         }
     }
@@ -1035,7 +1001,7 @@ impl ShellApp {
         if let Some(note) = &self.note {
             return Some((&note.text, note.hide_at_ms));
         }
-        (!self.connected).then_some(("Connection lost. Trying again…", None))
+        (!self.connected).then_some((OFFLINE_NOTE, None))
     }
 
     fn hide_old_note(&mut self, now_ms: f64) {
@@ -1133,9 +1099,6 @@ impl ShellApp {
             self.toggle_terminal();
             return;
         }
-        if actions.clear_selection && !ctx.text_edit_focused() {
-            self.view.clear_selection();
-        }
         if actions.toggle_sidebar {
             self.sidebar = self.sidebar.next();
         }
@@ -1144,6 +1107,9 @@ impl ShellApp {
         }
         if self.page != View::Canvas {
             return;
+        }
+        if actions.clear_selection && !ctx.text_edit_focused() {
+            self.view.clear_selection();
         }
         if actions.fit {
             self.canvas.fit();

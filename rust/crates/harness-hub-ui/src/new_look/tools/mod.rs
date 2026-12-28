@@ -6,7 +6,6 @@ pub mod model;
 mod tests;
 
 use super::badge::joined;
-use super::icon;
 use super::library::model::{Span, Uses, used_text};
 use super::library::{Asked, BoardAsked, BoardFacts, Library, List, show_board};
 use super::page::{show_head, show_lead, show_text, show_text_as, speak};
@@ -46,7 +45,6 @@ impl Page {
         let list = List {
             name: "Tools",
             hint: "Find a tool",
-            icon: icon::TOOLS,
             folders: &folders,
             open: self.open.as_deref(),
             note: &note,

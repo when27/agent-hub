@@ -807,6 +807,15 @@ test("self-call and depth guards follow askAgent's rules", async () => {
   assert.equal(allowed.readOnly, true);
   assert.equal(allowed.callRole, "auditor");
   assert.equal(allowed.policy.reasonCode, "not_editing");
+  const upperCfg = makeConfig({ Fake: makeAgent() });
+  await refusal(
+    prepareDelegation(upperCfg, "Fake", baseOptions({ caller: "fake", depth: 1, readOnly: true }), env),
+    /^Fake cannot call itself through the hub\.$/,
+  );
+  const upperAllowed = await prepareDelegation(upperCfg, "Fake", baseOptions({
+    caller: "FAKE", depth: 1, readOnly: true, allowSelfCall: true,
+  }), env);
+  assert.equal(upperAllowed.readOnly, true);
   // Caller and depth can come from the injected environment, normalized like currentCaller/currentDepth.
   const envValues = { ...makeEnv().env, caller: "FAKE", depth: "1", inheritedReadOnly: true };
   const fromEnv = await prepareDelegation(cfg, "fake", { prompt: "q", cwd: work, allowSelfCall: true }, envValues);

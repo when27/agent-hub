@@ -8,14 +8,9 @@ use crate::client::{ClientCommand, ClientEvent, Request};
 use crate::shell::app::ShellApp;
 use crate::shell::tests::*;
 use crate::shell::{sidebar, terminal};
+use crate::test_support::{collect_text_positions, collect_texts};
 use eframe::egui;
 use hub_protocol::*;
-
-fn collect_texts(shape: &egui::Shape, texts: &mut Vec<String>) {
-    let mut placed = Vec::new();
-    collect_text_positions(shape, &mut placed);
-    texts.extend(placed.into_iter().map(|(text, _)| text));
-}
 
 fn window_with_terminal(
     focused: bool,
@@ -1020,20 +1015,39 @@ fn a_restart_names_the_terminal_and_the_unsaved_skill_in_one_question() {
         window.app.request(Request::Restart);
         next_frame(&mut window, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
         let texts = frame_text_centers(&mut window, &ctx, &mut time);
-        let text = texts
-            .into_iter()
-            .map(|(text, _)| text)
+        let joined = texts
+            .iter()
+            .map(|(text, _)| text.as_str())
             .collect::<Vec<_>>()
             .join("|");
         assert!(
-            text.contains("They're lost when Harness Hub restarts."),
-            "{text}"
+            joined.contains("They're lost when Harness Hub restarts."),
+            "{joined}"
         );
         assert_eq!(
-            text.contains("The terminal is still open."),
+            joined.contains("The terminal is still open."),
             is_running,
-            "{text}"
+            "{joined}"
         );
+        if is_running {
+            let terminal =
+                "The terminal is still open. Its programs end when Harness Hub restarts.";
+            let skill =
+                "A skill has changes that aren't saved. They're lost when Harness Hub restarts.";
+            let y_of = |wanted: &str| {
+                texts
+                    .iter()
+                    .find(|(text, _)| text == wanted)
+                    .map(|(_, pos)| pos.y)
+                    .unwrap_or_else(|| panic!("missing {wanted:?} in {joined}"))
+            };
+            let terminal_y = y_of(terminal);
+            let skill_y = y_of(skill);
+            assert!(
+                skill_y > terminal_y + 18.0,
+                "the two warnings are two paragraphs: {terminal_y} and {skill_y}"
+            );
+        }
         assert!(!take_requested_commands(&mut commands).contains(&Request::Restart));
         click_app_exact(&mut window, &ctx, &mut time, "Continue");
         assert!(take_requested_commands(&mut commands).contains(&Request::Restart));
@@ -1218,7 +1232,7 @@ fn card_menu_pins_highlights_copies_updates_and_closes() {
             request: Request::ClientUpdate("deepseek"),
             result: Ok(serde_json::json!({ "ok": true, "message": "Updated DeepSeek Harness." })),
         },
-        crate::shell::logic::now_unix_ms(),
+        time * 1000.0,
     );
     assert_eq!(window.app.test_note(), Some("Updated DeepSeek Harness."));
     let texts = menu_texts(&mut window, &ctx, &mut time);
@@ -1228,7 +1242,7 @@ fn card_menu_pins_highlights_copies_updates_and_closes() {
             request: Request::ClientUpdate("deepseek"),
             result: Err("Another update is running.".to_owned()),
         },
-        crate::shell::logic::now_unix_ms(),
+        time * 1000.0,
     );
     assert_eq!(window.app.test_note(), Some("Another update is running."));
 

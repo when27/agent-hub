@@ -14,7 +14,6 @@ import {
   isDescendantPath,
   normalizeScopePath,
   pathsOverlap,
-  pruneExpiredLocks,
   readLocks,
   releaseFolderLock,
   runMutexPath,
@@ -162,7 +161,6 @@ test("withRunLock breaks a mutex left by a dead process or a stalled holder", (t
 test("readLocks returns empty partitions when locks.json is absent", (t) => {
   const { runDir } = tempRun(t);
   assert.deepEqual(readLocks(runDir, { now: 1000 }), { active: [], expired: [] });
-  assert.deepEqual(pruneExpiredLocks(runDir, { now: 1000 }), { active: [], expired: [] });
 });
 
 test("acquireFolderLock refuses a missing run.json and allows allowUninitialized for initRun", (t) => {
@@ -363,17 +361,16 @@ test("expired locks are partitioned strictly after expiresAt and pruned before a
   assert.equal(remaining.expired.length, 0);
 });
 
-test("pruneExpiredLocks drops only expired locks and persists the result", (t) => {
+test("acquiring a lock drops only expired locks and persists the result", (t) => {
   const { runDir } = tempRun(t);
   acquireFolderLock(runDir, { workerId: "worker_01", paths: ["src/a"], ttlMs: 5000, now: () => 1000 });
   acquireFolderLock(runDir, { workerId: "worker_02", paths: ["src/b"], ttlMs: 50_000, now: () => 1000 });
-  const pruned = pruneExpiredLocks(runDir, { now: () => 7000 });
-  assert.deepEqual(pruned.expired.map(lock => lock.workerId), ["worker_01"]);
-  assert.deepEqual(pruned.active.map(lock => lock.workerId), ["worker_02"]);
+  const acquired = acquireFolderLock(runDir, { workerId: "worker_01", paths: ["src/c"], ttlMs: 50_000, now: () => 7000 });
+  assert.deepEqual(acquired.expired.map(lock => lock.workerId), ["worker_01"]);
   const persisted = JSON.parse(fs.readFileSync(path.join(runDir, "locks.json"), "utf8"));
   assert.equal(persisted.version, 1);
-  assert.equal(persisted.locks.length, 1);
-  assert.equal(persisted.locks[0].workerId, "worker_02");
+  assert.deepEqual(persisted.locks.map(lock => lock.workerId).sort(), ["worker_01", "worker_02"]);
+  assert.deepEqual(readLocks(runDir, { now: () => 7000 }).active.map(lock => lock.workerId).sort(), ["worker_01", "worker_02"]);
 });
 
 test("heartbeatFolderLock extends expiry and rejects missing or expired locks", (t) => {

@@ -246,8 +246,10 @@ export function openSession({
           id, scope: childScope, created: previous?.created ?? start, updated: now(),
           calls: (previous?.calls ?? 0) + 1, ...nextContext(base, usage, policy),
         }), { mode: 0o600 });
+      } catch {
+        // Session bookkeeping must never turn an answered call into a failure.
       } finally {
-        unlinkSync(lock);
+        try { unlinkSync(lock); } catch { /* already gone, or held: the sweep clears an old lock */ }
       }
     },
     // The call never started (a guard refused it): give the conversation back untouched.

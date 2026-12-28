@@ -1511,53 +1511,6 @@ fn malformed_code_is_bounded_and_does_not_panic() {
 }
 
 #[test]
-fn analyze_files_batch_matches_serial_and_preserves_order() {
-    let limits = AstLimits::default();
-    let mut items: Vec<(String, String)> = Vec::new();
-    for i in 0..24usize {
-        items.push((
-            format!("src/mod{i}.ts"),
-            format!("export function run{i}() {{ return helper{i}(); }}"),
-        ));
-        items.push((
-            format!("pkg/mod{i}.py"),
-            format!("def run{i}():\n    return helper{i}()\n"),
-        ));
-    }
-    items.push((
-        "src/App.tsx".to_string(),
-        "export const App = () => <div />;".to_string(),
-    ));
-    items.push(("src/empty.js".to_string(), String::new()));
-    items.push(("README.md".to_string(), "not code".to_string()));
-    items.push((
-        "tools/mod.ps1".to_string(),
-        "function Get-Thing {\n  return 1\n}\n".to_string(),
-    ));
-    let batch = analyze_files_batch(&items, &limits).expect("analyze_files_batch succeeds");
-    assert_eq!(batch.len(), items.len());
-    for (item_index, item) in items.iter().enumerate() {
-        let serial = analyze_file(&item.0, &item.1, &limits).expect("analyze_file succeeds");
-        assert_eq!(batch[item_index], serial, "batch mismatch at {item_index}");
-    }
-    for i in 0..24usize {
-        let ts = batch[i * 2].as_ref().expect("ts result");
-        assert_eq!(symbol(ts, &format!("run{i}")).name, format!("run{i}"));
-        let py = batch[i * 2 + 1].as_ref().expect("python result");
-        assert_eq!(symbol(py, &format!("run{i}")).name, format!("run{i}"));
-    }
-    assert_eq!(
-        batch.last().unwrap(),
-        &analyze_file(
-            "tools/mod.ps1",
-            "function Get-Thing {\n  return 1\n}\n",
-            &limits
-        )
-        .expect("analyze_file succeeds")
-    );
-}
-
-#[test]
 fn analyze_tree_sitter_file_checks_language_and_limits() {
     let limits = AstLimits::default();
     assert_eq!(

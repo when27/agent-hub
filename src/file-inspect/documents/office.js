@@ -268,7 +268,7 @@ function docxContent(reader, directory) {
       }
       continue;
     }
-    if (name === "w:tc" && row) {
+    if (name === "w:tc" && row && tableDepth === 1) {
       if (token.kind === "open") {
         cell = true;
         cellText = "";

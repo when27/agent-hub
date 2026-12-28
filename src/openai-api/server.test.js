@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentFailure, HubRefusal } from "../runner.js";
-import { createOpenAiServer } from "./server.js";
+import { createOpenAiServer, isAllowedHost } from "./server.js";
 import { createRandom } from "../../dev/generated-input.js";
 
 const KEY = `ahk_${"k".repeat(43)}`;
@@ -70,7 +70,7 @@ function deferred() {
 
 async function start(t, { config = makeConfig(), ask = async () => "answer", limits, key = KEY } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "agent-hub-openai-"));
-  const server = createOpenAiServer({ config, cwd: dir, key, ask, now: OLD_NOW, limits });
+  const server = createOpenAiServer({ config, cwd: dir, key, ask, now: OLD_NOW, limits, stateDir: join(dir, "state") });
   const address = await server.listen(0);
   t.after(async () => {
     await server.close();
@@ -180,6 +180,43 @@ test("GET /v1/models hides the calling agent", async (t) => {
   assert.ok(ids.includes("deepseek"));
 });
 
+test("GET /v1/models follows the workspace settings of the cwd folder", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "agent-hub-openai-workspace-"));
+  const stateDir = join(base, "state");
+  const project = join(base, "project");
+  mkdirSync(join(stateDir, "local"), { recursive: true });
+  mkdirSync(project);
+  writeFileSync(join(stateDir, "local", "workspaces.json"), JSON.stringify({
+    version: 1,
+    workspaces: {
+      project: {
+        path: project,
+        settings: { agents: { deepseek: { enabled: false, model: "small", effort: "low" } } },
+      },
+    },
+  }));
+  const server = createOpenAiServer({
+    config: makeConfig(), cwd: project, key: KEY, ask: async () => "ok", now: OLD_NOW, stateDir,
+  });
+  const address = await server.listen(0);
+  t.after(async () => {
+    await server.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+  const list = await request(address.port);
+  assert.equal(list.status, 200);
+  assert.deepEqual(JSON.parse(list.text).data.map((model) => model.id), ["gemini"]);
+  for (const model of ["deepseek", "deepseek:alibaba"]) {
+    const res = await request(address.port, {
+      method: "POST",
+      path: "/v1/chat/completions",
+      body: { model, messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(res.status, 404, model);
+    assert.equal(errorOf(res).code, "model_not_found", model);
+  }
+});
+
 test("requires a bearer key on every route", async (t) => {
   const { port } = await start(t);
   const missing = await request(port, { auth: null });
@@ -210,6 +247,26 @@ test("rejects foreign Host headers and accepts localhost", async (t) => {
   }
   const ok = await request(port, { headers: { Host: `localhost:${port}` } });
   assert.equal(ok.status, 200);
+});
+
+test("a Host without a port is accepted only when the server listens on port 80", () => {
+  assert.equal(isAllowedHost("127.0.0.1", 80), true);
+  assert.equal(isAllowedHost("localhost", 80), true);
+  assert.equal(isAllowedHost("LOCALHOST:80", 80), true);
+  assert.equal(isAllowedHost("127.0.0.1:80", 80), true);
+  for (const [host, port] of [
+    ["127.0.0.1", 8080],
+    ["localhost", 8080],
+    ["127.0.0.1:8080", 80],
+    ["localhost:8080", 80],
+    ["127.0.0.1:80", 8080],
+    ["127.0.0.1.evil", 80],
+    ["evil.example", 80],
+    ["[::1]", 80],
+    [undefined, 80],
+  ]) {
+    assert.equal(isAllowedHost(host, port), false, `${host} on ${port}`);
+  }
 });
 
 test("rejects every request with an Origin header and never sends CORS headers", async (t) => {
@@ -1453,7 +1510,7 @@ test("validation: factory options and listen port are checked", async () => {
   const file = join(dir, "not-a-folder.txt");
   writeFileSync(file, "x");
   try {
-    const valid = { config: makeConfig(), key: KEY, ask: async () => "ok", cwd: dir };
+    const valid = { config: makeConfig(), key: KEY, ask: async () => "ok", cwd: dir, stateDir: join(dir, "state") };
     assert.throws(() => createOpenAiServer(), { name: "TypeError", message: /config with an agents object/ });
     assert.throws(() => createOpenAiServer({ ...valid, config: {} }), { name: "TypeError", message: /config with an agents object/ });
     assert.throws(() => createOpenAiServer({ ...valid, config: { agents: [] } }), { name: "TypeError", message: /config with an agents object/ });
@@ -1798,6 +1855,7 @@ test("listen rejects a port already in use and the first server keeps working", 
     key: KEY,
     ask: async () => "ok",
     now: OLD_NOW,
+    stateDir: join(dir, "state"),
   });
   const first = makeServer();
   const second = makeServer();

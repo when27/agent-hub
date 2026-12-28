@@ -2,9 +2,10 @@
 // alibaba-deepseek provider. dsh has no model or effort flag, so each call gets a small patch layer that
 // names the model (and effort) for the default-model plugin. dsh/alibaba.patch.yml defines the provider.
 // The same generated layers also call safe literal providers saved in the desktop or headless DSH profile.
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { writeTextFile } from "./harness-hub/protocol.js";
 import { dshProfileSnapshot } from "./dsh-models.js";
 
 export const ALIBABA_PROVIDER = "alibaba-deepseek";
@@ -112,14 +113,10 @@ export function writeDshPatch(text, outDir) {
   const hash = createHash("sha256").update(text).digest("hex");
   const path = join(outDir, `${hash}.patch.yml`);
   if (existsSync(path)) return path;
-  mkdirSync(outDir, { recursive: true });
-  // Unique temp file, then rename, so a concurrent call never reads half a file.
-  const temp = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, text, { mode: 0o600 });
-    renameSync(temp, path);
+    writeTextFile(path, text);
   } catch (error) {
-    rmSync(temp, { force: true });
+    // Another hub process won the race with the same content.
     if (!existsSync(path)) throw error;
   }
   return path;

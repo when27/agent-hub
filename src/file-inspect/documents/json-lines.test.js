@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bufferReader } from "../reader.js";
-import { jsonLinesParser } from "./json-lines.js";
+import { MAX_KEYS, MAX_LINES, jsonLinesParser } from "./json-lines.js";
 
 const sample = [
   "{\"a\":1,\"b\":true}",
@@ -41,4 +41,21 @@ test("cuts long lines at 300 characters and handles an empty file", () => {
   const empty = jsonLinesParser.inspect(bufferReader(Buffer.alloc(0)), { name: "e.jsonl", offset: 0, limit: 5 });
   assert.equal(empty.facts[0][1], "0");
   assert.deepEqual(empty.lists[2].rows, []);
+});
+
+test("remembers only the first keys of a huge object and says so", () => {
+  const keys = Array.from({ length: MAX_KEYS + 5 }, (_, index) => `"k${index}":${index}`);
+  const report = jsonLinesParser.inspect(bufferReader(Buffer.from(`{${keys.join(",")}}`, "utf8")), { name: "wide.jsonl", offset: 0, limit: 5 });
+  const facts = Object.fromEntries(report.facts);
+  assert.equal(facts.Keys, String(MAX_KEYS));
+  assert.equal(report.notes.includes(`Only the first ${MAX_KEYS} keys are counted.`), true);
+  assert.equal(report.lists[0].total, MAX_KEYS);
+});
+
+test("stops reading lines at the line limit and says so", () => {
+  const text = "{}\n".repeat(MAX_LINES + 5);
+  const report = jsonLinesParser.inspect(bufferReader(Buffer.from(text, "utf8")), { name: "long.jsonl", offset: 0, limit: 5 });
+  const facts = Object.fromEntries(report.facts);
+  assert.equal(facts.Lines, String(MAX_LINES));
+  assert.equal(report.notes.includes(`Only the first ${MAX_LINES} lines are read.`), true);
 });

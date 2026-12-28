@@ -94,6 +94,21 @@ fn choosing_another_version_works_with_a_click_and_with_arrow_keys() {
     assert!(has(&harness, "This version is about runs of parts"));
     assert!(is_chosen(&harness, "0.11.0, 2026-12-25"));
     assert_eq!(focused(&harness).as_deref(), Some("0.11.0, 2026-12-25"));
+
+    then(&mut harness, "key ArrowUp");
+    assert!(is_chosen(&harness, "0.9.0, 2026-12-22"));
+    assert_eq!(focused(&harness).as_deref(), Some("0.9.0, 2026-12-22"));
+
+    then(&mut harness, "key ArrowDown");
+    assert!(is_chosen(&harness, "0.11.0, 2026-12-25"));
+
+    then(&mut harness, "key End");
+    assert!(is_chosen(&harness, "0.9.0, 2026-12-22"));
+    assert_eq!(focused(&harness).as_deref(), Some("0.9.0, 2026-12-22"));
+
+    then(&mut harness, "key Home");
+    assert!(is_chosen(&harness, "0.11.0, 2026-12-25"));
+    assert_eq!(focused(&harness).as_deref(), Some("0.11.0, 2026-12-25"));
 }
 
 #[test]
@@ -366,4 +381,45 @@ fn splits_a_changelog_into_versions_dates_and_odd_headings() {
     assert_eq!(resolve_chosen(&views, Some("Unreleased")), 2);
     assert_eq!(resolve_chosen(&views, Some("big change")), 3);
     assert_eq!(resolve_chosen(&views, Some("not there")), 1);
+}
+
+#[test]
+fn split_headings_follow_the_page_rule() {
+    for (text, label, date) in [
+        ("0.11.0 (2026-12-25)", "0.11.0", Some("2026-12-25")),
+        ("0.10.0", "0.10.0", None),
+        ("1.2.3 Notes", "1.2.3 Notes", None),
+        ("1.2.3 (2026-12-25) extra", "1.2.3 (2026-12-25) extra", None),
+        ("0.10.0 ()", "0.10.0", None),
+        ("0.10.0 (a) (b)", "0.10.0 (a)", Some("b")),
+        ("(2026-12-25)", "(2026-12-25)", Some("2026-12-25")),
+    ] {
+        assert_eq!(
+            split_version_date(text),
+            (label.to_owned(), date.map(str::to_owned)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn heading_links_keep_the_address_the_page_shows() {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        markdown: String,
+        headings: Vec<String>,
+    }
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../../../fixtures/changelog.json"))
+            .expect("the fixture is readable");
+    let parsed = ParsedChangelog::parse(&fixture.markdown, "");
+    let headings: Vec<String> = parsed
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Heading { inlines, .. } => Some(inline_text(inlines)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headings, fixture.headings);
 }

@@ -2,7 +2,8 @@
 
 //! Native port of the line-oriented symbol extraction in `src/symbols.js`.
 
-use crate::ast::{self, clean_kind, js_trim};
+use crate::ast::{self, clean_kind, is_js_whitespace_unit, js_trim};
+use crate::filters::extname_js;
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -64,7 +65,7 @@ fn js_regex(pattern: &str) -> Regex {
 }
 
 fn language_for_path(rel_path: &str) -> Option<&'static str> {
-    let ext = path_extname(rel_path).to_lowercase();
+    let ext = extname_js(rel_path).to_lowercase();
     match ext.as_str() {
         ".js" | ".mjs" | ".cjs" | ".jsx" | ".ts" | ".mts" | ".cts" | ".tsx" | ".vue"
         | ".svelte" | ".astro" => Some("js"),
@@ -90,70 +91,6 @@ fn language_for_path(rel_path: &str) -> Option<&'static str> {
         ".sh" | ".bash" | ".zsh" | ".ps1" | ".psm1" => Some("shell"),
         _ => None,
     }
-}
-
-/// Port of Node's `path.extname(path).toLowerCase()` for the current platform.
-fn path_extname(path: &str) -> &str {
-    fn is_separator(byte: u8) -> bool {
-        byte == b'/' || (cfg!(windows) && byte == b'\\')
-    }
-    let bytes = path.as_bytes();
-    let mut start_dot: isize = -1;
-    let mut start_part: usize = 0;
-    let mut end: isize = -1;
-    let mut matched_slash = true;
-    let mut pre_dot_state: i32 = 0;
-    let mut i = bytes.len() as isize - 1;
-    while i >= 0 {
-        let code = bytes[i as usize];
-        if is_separator(code) {
-            if !matched_slash {
-                start_part = i as usize + 1;
-                break;
-            }
-            i -= 1;
-            continue;
-        }
-        if end == -1 {
-            matched_slash = false;
-            end = i + 1;
-        }
-        if code == b'.' {
-            if start_dot == -1 {
-                start_dot = i;
-            } else if pre_dot_state != 1 {
-                pre_dot_state = 1;
-            }
-        } else if start_dot != -1 {
-            pre_dot_state = -1;
-        }
-        i -= 1;
-    }
-    if start_dot == -1
-        || end == -1
-        || pre_dot_state == 0
-        || (pre_dot_state == 1 && start_dot == end - 1 && start_dot == start_part as isize + 1)
-    {
-        return "";
-    }
-    &path[start_dot as usize..end as usize]
-}
-
-fn is_js_whitespace_unit(unit: u16) -> bool {
-    matches!(
-        unit,
-        0x0009..=0x000D
-            | 0x0020
-            | 0x00A0
-            | 0x1680
-            | 0x2000..=0x200A
-            | 0x2028
-            | 0x2029
-            | 0x202F
-            | 0x205F
-            | 0x3000
-            | 0xFEFF
-    )
 }
 
 fn clean_name(name: &str) -> String {
@@ -1708,11 +1645,11 @@ function Set-Thing() {
         assert_eq!(language_for_path("README"), None);
         assert_eq!(language_for_path("notes.txt"), None);
         assert_eq!(language_for_path(""), None);
-        assert_eq!(path_extname("foo."), ".");
-        assert_eq!(path_extname(".."), "");
-        assert_eq!(path_extname("..."), ".");
-        assert_eq!(path_extname(".index.js"), ".js");
-        assert_eq!(path_extname("dir/.js"), "");
+        assert_eq!(extname_js("foo."), ".");
+        assert_eq!(extname_js(".."), "");
+        assert_eq!(extname_js("..."), ".");
+        assert_eq!(extname_js(".index.js"), ".js");
+        assert_eq!(extname_js("dir/.js"), "");
 
         for (ext, family) in [
             (".mjs", "js"),

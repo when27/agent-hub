@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { forRounds } from "../../../dev/generated-input.js";
+import { createRandom } from "../../../dev/generated-input.js";
 import {
   COL_GAP,
   FIT_MIN_SCALE,
@@ -269,15 +269,14 @@ describe("layout", () => {
   });
 
   it("never overlaps, crosses a node or shows less than one long row, whatever the chats and the window", () => {
-    let seed = 7;
-    const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const random = createRandom(7);
     const zoom = ({ bounds }, view) => Math.max(bounds.w / view.w, bounds.h / view.h, 1);
     for (let round = 0; round < 60; round += 1) {
-      const trees = chats(Array.from({ length: 1 + Math.floor(random() * 6) }, () => Math.floor(random() * 9)));
+      const trees = chats(Array.from({ length: 1 + random.int(6) }, () => random.int(9)));
       for (const { nodes } of trees) {
-        for (const node of nodes.slice(2)) if (random() < 0.3) node.parentId = nodes[1].id;
+        for (const node of nodes.slice(2)) if (random.chance(0.3)) node.parentId = nodes[1].id;
       }
-      const view = { w: 300 + random() * 2500, h: 250 + random() * 1300 };
+      const view = { w: 300 + random.int(2500), h: 250 + random.int(1300) };
       const laid = computeLayout(trees, null, null, null, { view });
       assertApart(laid.positions);
       assertClear(laid);
@@ -286,7 +285,7 @@ describe("layout", () => {
 
       // Then a chat closes and the window changes: still apart, and laying out the same again moves nothing.
       const left = trees.filter((_, index) => index !== 1);
-      const next = { w: 300 + random() * 2500, h: 250 + random() * 1300 };
+      const next = { w: 300 + random.int(2500), h: 250 + random.int(1300) };
       const moved = computeLayout(left, null, null, laid.anchors, { view: next });
       assertApart(moved.positions);
       const again = computeLayout(left, null, null, moved.anchors, { view: next });
@@ -428,6 +427,13 @@ describe("layout", () => {
       `fit bounds on screen: ${left},${top} -> ${right},${bottom}`);
     assert.equal(computeFitTransform(bounds, viewW, viewH).scale, 0.25, "default fit keeps the manual clamp");
     assert.equal(zoomAtPoint({ x: 0, y: 0, scale: fit.scale }, fit.scale * 0.5, 400, 300).scale, 0.25);
+
+    // The old scale is used as it is, even below the manual minimum, so the point under the pointer stays put.
+    const start = { x: 10, y: 20, scale: 0.15 };
+    const zoomed = zoomAtPoint(start, 0.25, 100, 200);
+    assert.equal(zoomed.scale, 0.25);
+    assert.ok(Math.abs((100 - zoomed.x) / zoomed.scale - (100 - start.x) / start.scale) < 0.001);
+    assert.ok(Math.abs((200 - zoomed.y) / zoomed.scale - (200 - start.y) / start.scale) < 0.001);
   });
 
   it("detects segment/rect intersection and builds rounded orthogonal paths", () => {

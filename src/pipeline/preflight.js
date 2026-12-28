@@ -2,19 +2,15 @@
 // It never starts agents, reads secrets or mutates settings.
 import { commandExists, effortOptionsFor, supportsReadOnly } from "../config.js";
 import { ALLOWED_MODELS } from "../gemini.js";
+import { isPlainObject } from "../harness-hub/protocol.js";
 import {
   PRESET_ROLE_SETTING_MAP,
   normalizePreset,
   normalizeRoleOverride,
   presetWorkerLimit,
+  readerCandidates,
   resolvePreset,
 } from "./presets.js";
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function normalizePreflightOverrides(input) {
   const overrides = {};
@@ -82,9 +78,8 @@ function buildRoleSpecs(preset) {
     if (preset.reader?.agent) {
       add("reader", PRESET_ROLE_SETTING_MAP.reader, routeFields(preset.reader), true);
     } else {
-      const alternatives = (Array.isArray(preset.reader?.agents) ? preset.reader.agents : [])
-        .filter((agent) => typeof agent === "string" && agent);
-      add("reader", PRESET_ROLE_SETTING_MAP.reader, { agent: alternatives[0] || "gemini" }, true, alternatives);
+      const alternatives = readerCandidates(preset);
+      add("reader", PRESET_ROLE_SETTING_MAP.reader, { agent: alternatives[0] }, true, alternatives);
     }
     add("auditor", PRESET_ROLE_SETTING_MAP.auditor, routeFields(preset.auditor), true);
   }

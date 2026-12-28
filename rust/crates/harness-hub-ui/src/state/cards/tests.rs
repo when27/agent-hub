@@ -12,33 +12,13 @@ fn base_node(id: &str, kind: NodeKind) -> Node {
         call_id: (kind == NodeKind::Call)
             .then(|| id.strip_prefix("call:").unwrap_or(id).to_owned()),
         session_key: "s1".to_owned(),
-        parent_id: None,
         role: match kind {
             NodeKind::Session => NodeRole::Architect,
             NodeKind::Call => NodeRole::Implementor,
         },
         title: id.to_owned(),
-        subtitle: String::new(),
-        model: String::new(),
-        effort: String::new(),
-        access: String::new(),
-        folder: String::new(),
-        folder_full: String::new(),
-        own_folder: String::new(),
-        doing: String::new(),
-        prompt: String::new(),
-        steps: 0.0,
-        steps_label: String::new(),
-        review_label: None,
-        started_at: 0.0,
-        ended_at: None,
-        status: NodeStatus::Idle,
         status_text: "idle".to_owned(),
-        running: false,
-        order: 0.0,
-        runs_in: None,
-        harness: String::new(),
-        app_title: String::new(),
+        ..crate::state::plain_node()
     }
 }
 

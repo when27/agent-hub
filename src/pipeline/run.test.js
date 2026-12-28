@@ -7,7 +7,6 @@ import path from "node:path";
 import {
   MAX_LISTED_RUNS,
   MAX_WORKERS,
-  STAGES,
   TEMPORARY_DIR,
   assertContained,
   compileRun,
@@ -1046,7 +1045,6 @@ test("full run flow: reports, compile, blind billboard vault, verdict and status
   assert.equal(status.billboard.slots.glm.blockingCount, 0);
   assert.equal(status.verdict.summary, "Ready to push.");
   assert.equal(status.verdict.approvePush, true);
-  assert.deepEqual(STAGES.includes(status.stage), true);
 });
 
 /** A High run whose billboard is complete, ready for the final verdict. */
@@ -1210,13 +1208,13 @@ test("assertContained and readBoundedFile reject symlinks, junctions, escapes an
 test("index.js re-exports the pipeline public API", () => {
   for (const name of [
     "PRESET_IDS", "PRESETS", "getPreset", "normalizePreset", "formatPresetGuide",
-    "PRESET_ROLE_SETTING_MAP", "PRESET_OVERRIDE_SETTING_KEYS", "formatPresetGuideFromSettings",
-    "resolveRoleRoute", "presetWorkerLimit", "preflightPreset",
+    "PRESET_ROLE_SETTING_MAP", "PRESET_OVERRIDE_SETTING_KEYS",
+    "presetWorkerLimit", "preflightPreset",
     "DEFAULT_LOCK_TTL_MS", "normalizeScopePath", "pathsOverlap", "readLocks", "acquireFolderLock",
     "withRunLock", "isDescendantPath",
     "BILLBOARD_SLOTS", "BILLBOARD_FILES", "validateFinding", "submitBillboardNote", "readBillboardNotes",
     "submitFinalVerdict", "startPatchCycle", "vaultDirForRun",
-    "TEMPORARY_DIR", "MAX_WORKERS", "STAGES", "resolveRunDir", "assertContained", "readBoundedFile",
+    "TEMPORARY_DIR", "MAX_WORKERS", "resolveRunDir", "assertContained", "readBoundedFile",
     "initRun", "submitWorkerReport", "compileRun", "getRunStatus", "listRuns", "registerProjectRoot",
   ]) {
     assert.notEqual(pipeline[name], undefined, name);

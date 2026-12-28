@@ -343,7 +343,7 @@ test("a run with work that never landed is only deleted when that is said", asyn
     return true;
   });
   assert.ok(fs.existsSync(run.parts.api));
-  assert.deepEqual(await endRun({ ...run, discard: true }, run.context), { run: run.run, outcome: "ended" });
+  assert.deepEqual(await endRun({ ...run, discard: true }, run.context), { run: run.run, outcome: "ended", kept: [] });
   assert.deepEqual(fs.readdirSync(path.join(base, "parts")), []);
   assert.throws(() => runStatus(run), refusal("no_run"));
 });
@@ -476,10 +476,56 @@ test("landing stops at a locked file and goes on when it is free", { skip: !IS_W
   assert.match(`${answer.stopped.path} ${answer.stopped.reason}`, /b\.txt .*EPERM/);
   assert.equal(runStatus(run).state, "landing");
   await assert.rejects(run.merge("one"), refusal("landing"));
-  await assert.rejects(endRun({ ...run, discard: true }, run.context), refusal("landing"));
+  await assert.rejects(endRun(run, run.context), (error) => {
+    assert.equal(error.code, "landing");
+    assert.match(error.message, /parts_land[^]*agent-hub parts land /);
+    assert.match(error.message, /parts_end[^]*discard: true[^]*agent-hub parts end [^]+--discard/);
+    return true;
+  });
   t.mock.restoreAll();
   assert.equal((await run.land()).outcome, "landed");
   assert.deepEqual(listFiles(project), { "a.txt": "2\n", "b.txt": "2\n", "c.txt": "2\n" });
+});
+
+test("ending a stopped landing with discard takes the landing back first and then ends the run", async (t) => {
+  const { project, run } = await newCase(t, { "a.txt": "1\n", "b.txt": "1\n" }, ["one"]);
+  writeFiles(run.parts.one, { "a.txt": "2\n", "b.txt": "2\n" });
+  await run.accept("one");
+  const real = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === path.join(project, "b.txt")) throw Object.assign(new Error("locked"), { code: "EPERM" });
+    return real(from, to);
+  });
+  assert.equal((await run.land()).outcome, "stopped");
+  assert.equal(runStatus(run).state, "landing");
+  assert.equal(listFiles(project)["a.txt"], "2\n");
+  t.mock.restoreAll();
+  assert.deepEqual(await endRun({ ...run, discard: true }, run.context), { run: run.run, outcome: "ended", kept: [] });
+  assert.deepEqual(listFiles(project), { "a.txt": "1\n", "b.txt": "1\n" });
+  assert.equal(fs.existsSync(run.runDir), false);
+});
+
+test("ending a stopped landing leaves a file that the user changed meanwhile, and stays when a file is locked", async (t) => {
+  const { project, run } = await newCase(t, { "a.txt": "1\n", "b.txt": "1\n", "c.txt": "1\n" }, ["one"]);
+  writeFiles(run.parts.one, { "a.txt": "2\n", "b.txt": "2\n", "c.txt": "2\n" });
+  await run.accept("one");
+  const lock = (name) => {
+    const real = fs.renameSync;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === path.join(project, name)) throw Object.assign(new Error("locked"), { code: "EPERM" });
+      return real(from, to);
+    });
+  };
+  lock("c.txt");
+  assert.equal((await run.land()).outcome, "stopped");
+  t.mock.restoreAll();
+  writeFiles(project, { "a.txt": "mine\n" });
+  lock("b.txt");
+  await assert.rejects(endRun({ ...run, discard: true }, run.context), (error) => error.code === "landing" && /b\.txt/.test(error.message));
+  t.mock.restoreAll();
+  assert.equal(runStatus(run).state, "landing");
+  assert.deepEqual(await endRun({ ...run, discard: true }, run.context), { run: run.run, outcome: "ended", kept: ["a.txt"] });
+  assert.deepEqual(listFiles(project), { "a.txt": "mine\n", "b.txt": "1\n", "c.txt": "1\n" });
 });
 
 test("a part's changes in an inner repository land in its working tree, never in a .git folder", async (t) => {

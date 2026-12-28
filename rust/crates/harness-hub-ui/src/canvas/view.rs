@@ -2,7 +2,7 @@
 
 use crate::layout::{
     Alignment, Bounds, Point, Positions, Rect, Transform, clamp_scale, compute_alignment_guides,
-    js_round, reveal_transform, zoom_at_point,
+    js_round, reveal_transform, usable_scale, zoom_at_point,
 };
 
 pub const DRAG_THRESHOLD_PX: f64 = 5.0;
@@ -10,7 +10,6 @@ pub const GRID_STEP: f64 = 20.0;
 pub const GUIDE_HIDE_MS: f64 = 800.0;
 pub const MIN_ZOOM_FACTOR: f64 = 0.85;
 pub const MAX_ZOOM_FACTOR: f64 = 1.18;
-pub const MIN_TEXT_SCALE: f64 = 0.4;
 /// Matches `Math.exp(-deltaY * 0.002)` in `page/canvas.js`, in egui's content-movement direction.
 pub const WHEEL_ZOOM_SPEED: f64 = 0.002;
 
@@ -63,11 +62,7 @@ pub fn draft_drag_rect(
     scale: f64,
     shift: bool,
 ) -> Rect {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+    let scale = usable_scale(scale);
     let mut next_x = origin.x + (pointer.x - start.x) / scale;
     let mut next_y = origin.y + (pointer.y - start.y) / scale;
     if shift {
@@ -135,12 +130,19 @@ pub fn reveal_for_rect(transform: Transform, rect: Rect, view_w: f64, view_h: f6
     reveal_transform(transform, rect, view_w, view_h)
 }
 
-fn safe_view_size(value: f64, fallback: f64) -> f64 {
-    if value.is_finite() && value > 0.0 {
-        value
+/// The view size, using 800 x 600 for a value that is missing or not above 0.
+pub(super) fn safe_view_size(width: f64, height: f64) -> (f64, f64) {
+    let width = if width.is_finite() && width > 0.0 {
+        width
     } else {
-        fallback
-    }
+        800.0
+    };
+    let height = if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        600.0
+    };
+    (width, height)
 }
 
 /// Zoom around the centre of the view.
@@ -148,9 +150,10 @@ pub fn zoom_at_center(transform: Transform, factor: f64, view_w: f64, view_h: f6
     if !factor.is_finite() || factor <= 0.0 {
         return transform;
     }
+    let (view_w, view_h) = safe_view_size(view_w, view_h);
     let center = Point {
-        x: safe_view_size(view_w, 800.0) / 2.0,
-        y: safe_view_size(view_h, 600.0) / 2.0,
+        x: view_w / 2.0,
+        y: view_h / 2.0,
     };
     let next = clamp_scale(transform.scale * factor);
     zoom_at_point(transform, next, center)
@@ -158,20 +161,17 @@ pub fn zoom_at_center(transform: Transform, factor: f64, view_w: f64, view_h: f6
 
 /// Reset the zoom to 100% around the centre of the view.
 pub fn reset_zoom_at_center(transform: Transform, view_w: f64, view_h: f64) -> Transform {
+    let (view_w, view_h) = safe_view_size(view_w, view_h);
     let center = Point {
-        x: safe_view_size(view_w, 800.0) / 2.0,
-        y: safe_view_size(view_h, 600.0) / 2.0,
+        x: view_w / 2.0,
+        y: view_h / 2.0,
     };
     zoom_at_point(transform, 1.0, center)
 }
 
 /// Centre one node in the view without changing the zoom level (`focusNode`).
 pub fn center_on_rect(transform: Transform, rect: Rect, view_w: f64, view_h: f64) -> Transform {
-    let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
-        transform.scale
-    } else {
-        1.0
-    };
+    let scale = usable_scale(transform.scale);
     Transform {
         x: view_w / 2.0 - (rect.x + rect.w / 2.0) * scale,
         y: view_h / 2.0 - (rect.y + rect.h / 2.0) * scale,
@@ -189,11 +189,7 @@ pub fn is_bounds_outside_viewport(
     if !(view_w.is_finite() && view_h.is_finite() && view_w > 0.0 && view_h > 0.0) {
         return false;
     }
-    let safe_scale = if transform.scale.is_finite() && transform.scale > 0.0 {
-        transform.scale
-    } else {
-        1.0
-    };
+    let safe_scale = usable_scale(transform.scale);
     let x = if transform.x.is_finite() {
         transform.x
     } else {

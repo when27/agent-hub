@@ -1,6 +1,7 @@
 // Shown to main agents: which helper suits which job when the user names none.
 import { effortOptionsFor, loadConfig, supportsReadOnly } from "./config.js";
 import { ALLOWED_MODELS } from "./gemini.js";
+import { isPlainObject } from "./harness-hub/protocol.js";
 
 export const HELPER_JOBS_LIMIT = 700;
 const MAX_JOBS = 6;
@@ -14,12 +15,6 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const HEADER = "[agent-hub helper jobs] When the user wants a helper but names none, pick by job. " +
   "A helper the user names wins, then the operation preset. This is advice. Skip a job whose tool you do not have.";
 
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 function clipped(value) {
   let text;
   if (typeof value === "string") text = value;
@@ -32,12 +27,12 @@ function clipped(value) {
   return text.length > MAX_QUOTED ? text.slice(0, MAX_QUOTED) + "…" : text;
 }
 
-function quoted(value) {
+export function quoted(value) {
   return JSON.stringify(clipped(value))
     .replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
-function allowed(values) {
+export function allowed(values) {
   if (!values.length) return "none";
   const text = values.map((value) => quoted(value).slice(1, -1)).join(", ");
   return text.length > 200 ? text.slice(0, 200) + "…" : text;

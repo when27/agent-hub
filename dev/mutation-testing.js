@@ -45,7 +45,7 @@ export function findMutants(source) {
     } else if (ts.isConditionalExpression(node)) {
       add(node, `(${node.whenTrue.getText(file)})`, "always the first choice");
       add(node, `(${node.whenFalse.getText(file)})`, "always the second choice");
-    } else if (ts.isNumericLiteral(node) && !ts.isPropertyAssignment(node.parent.parent ?? node)) {
+    } else if (ts.isNumericLiteral(node) && node.parent.name !== node) {
       add(node, `(${node.text} + 1)`, `${node.getText(file)} becomes one more`);
     } else if (node.kind === ts.SyntaxKind.TrueKeyword) add(node, "false", "true becomes false");
     else if (node.kind === ts.SyntaxKind.FalseKeyword) add(node, "true", "false becomes true");

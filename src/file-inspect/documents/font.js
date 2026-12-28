@@ -7,6 +7,7 @@ const MAX_NAME_TABLE = 1024 * 1024;
 const MAX_COMPRESSED_TABLE = 1024 * 1024;
 const MAX_TABLES = 1024;
 const MAX_COLLECTION_FONTS = 256;
+const MAC_ROMAN = new TextDecoder("macintosh");
 
 function sanitize(text) {
   return String(text).replace(/[\u0000-\u001f\u007f]/g, "?");
@@ -36,6 +37,8 @@ function readNameTable(reader, offset, tableLength) {
     let text;
     if (platform === 0 || platform === 3) {
       text = utf16beText(bytes);
+    } else if (platform === 1) {
+      text = MAC_ROMAN.decode(bytes);
     } else {
       text = bytes.toString("latin1");
     }
@@ -156,7 +159,15 @@ export const fontParser = {
 
   matches(reader) {
     return safeMatch(() => {
-      if (reader.startsWith("OTTO") || reader.startsWith("wOFF") || reader.startsWith("wOF2") || reader.startsWith("ttcf")) return true;
+      const plausible = (tables) => tables > 0 && tables <= MAX_TABLES;
+      if (reader.startsWith("OTTO")) return reader.size >= 12 && plausible(reader.u16(4, "big"));
+      if (reader.startsWith("wOFF")) return reader.size >= 44 && plausible(reader.u16(12, "big"));
+      if (reader.startsWith("wOF2")) return reader.size >= 48 && plausible(reader.u16(12, "big"));
+      if (reader.startsWith("ttcf")) {
+        if (reader.size < 12) return false;
+        const count = reader.u32(8, "big");
+        return count > 0 && count <= MAX_COLLECTION_FONTS;
+      }
       if (!reader.startsWith([0x00, 0x01, 0x00, 0x00]) && !reader.startsWith("true")) return false;
       // Other files start with these four bytes too, such as old Access databases.
       const tables = reader.u16(4, "big");

@@ -68,6 +68,20 @@ test("a merger that reports no test is asked for one, and one that reports a fai
   assert.equal(place.calls.filter(({ role }) => role === "merger").length, 3);
 });
 
+test("a merger that reports no test three times is not merged untested until the architect says so", async () => {
+  const place = setUp({ play: { merger: () => result({ commands: [] }) } });
+  const { driver, runDir } = await begin(place, { a: "a" });
+  assert.equal(await news(driver), "asking");
+  assert.equal(place.calls.filter(({ role }) => role === "merger").length, 3);
+  assert.equal(readRun(runDir).settled.length, 0, "nothing was merged without a test");
+  const asked = question(driver);
+  assert.equal(asked.place, "merge");
+  assert.match(asked.text, /No test was reported/);
+  driver.answer({ 1: "accept" });
+  assert.equal(await news(driver), "ready");
+  assert.match(readRun(runDir).settled[0].untested, /architect took it/);
+});
+
 test("an answer without a valid block is asked for once more, and then the architect is asked", async () => {
   const place = setUp({ play: {
     "implementor a": ({ write, call, prompt }) => {

@@ -243,6 +243,10 @@ test("impact_analysis is transitive, depth-bounded and cycle-safe for symbols an
   assert.doesNotMatch(fileImpact, /c\.js: 1/);
   assert.ok(fileImpact.split("\n").length <= 5);
 
+  const shallowFileImpact = queryGraph(importCycle, "impact_analysis", { path: "c.js", depth: 1 });
+  assert.match(shallowFileImpact, /^b\.js: 1 c\.js$/m);
+  assert.doesNotMatch(shallowFileImpact, /depth limit 1 reached/);
+
   const noDepth = queryGraph(importCycle, "impact_analysis", { path: "c.js", depth: 0 });
   assert.match(noDepth, /depth 0/);
   assert.match(queryGraph(importCycle, "impact_analysis", { path: "nope.js" }), /File not found in graph/);

@@ -13,6 +13,7 @@ import { root } from "./platform.js";
 const bootstrapScript = fileURLToPath(new URL("../../packaging/bootstrap.mjs", import.meta.url));
 const runtimeManifest = fs.readFileSync(join(root, "packaging", "node-runtime.json"), "utf8");
 let runCounter = 0;
+const runningChildren = new Set();
 
 function hash(data) {
   return createHash("sha256").update(data).digest("hex");
@@ -20,7 +21,12 @@ function hash(data) {
 
 function baseFixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "hub installer ")));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(async () => {
+    // A test that failed before awaiting its launcher still has it running here, holding the folder.
+    for (const child of runningChildren) child.kill();
+    await Promise.all([...runningChildren].map((child) => new Promise((resolve) => child.once("close", resolve))));
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
   const home = join(base, "home with space");
   fs.mkdirSync(home, { recursive: true });
   return { base, home };
@@ -74,9 +80,13 @@ function startBootstrap(base, home, payload, nodeArguments = []) {
     timeout: 60000,
   });
   fs.closeSync(errFd);
+  runningChildren.add(child);
   return new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stderr: fs.readFileSync(errFile, "utf8") }));
+    child.on("error", (error) => { runningChildren.delete(child); reject(error); });
+    child.on("close", (status) => {
+      runningChildren.delete(child);
+      resolve({ status, stderr: fs.readFileSync(errFile, "utf8") });
+    });
   });
 }
 
@@ -312,6 +322,63 @@ test("an interrupted fresh install is repaired without changing other files", (t
   assert.equal(fs.readFileSync(appFile(home, "src/a.js"), "utf8"), "a1\n");
   assert.equal(fs.readFileSync(appFile(home, "src/b.js"), "utf8"), "b1\n");
   assert.equal(readMarker(home).status, "complete");
+});
+
+test("a fresh app folder with only the marker's own temporary file installs normally", (t) => {
+  const { base, home } = baseFixture(t);
+  const payload = makePayload(baseFiles({ "src/a.js": "a1\n" }));
+  const appDir = join(home, ".agent-hub", "app");
+  fs.mkdirSync(appDir, { recursive: true });
+  const temporary = join(
+    appDir,
+    ".agent-hub-package.json.12345.11111111-1111-1111-1111-111111111111.tmp",
+  );
+  fs.writeFileSync(temporary, '{"schema":1');
+  ok(runBootstrap(base, home, payload));
+  assert.equal(fs.readFileSync(appFile(home, "src/a.js"), "utf8"), "a1\n");
+  assert.equal(readMarker(home).status, "complete");
+  assert.equal(fs.existsSync(temporary), false, "the launcher's own temporary marker file is removed");
+});
+
+test("a fresh app folder with a marker temporary file and another file is refused and left alone", (t) => {
+  const { base, home } = baseFixture(t);
+  const payload = makePayload(baseFiles({ "src/a.js": "a1\n" }));
+  const appDir = join(home, ".agent-hub", "app");
+  fs.mkdirSync(appDir, { recursive: true });
+  const temporary = join(
+    appDir,
+    ".agent-hub-package.json.12345.11111111-1111-1111-1111-111111111111.tmp",
+  );
+  const other = join(appDir, "notes.txt");
+  fs.writeFileSync(temporary, "partial");
+  fs.writeFileSync(other, "keep");
+  const result = runBootstrap(base, home, payload);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Move the app folder aside/);
+  assert.equal(fs.readFileSync(temporary, "utf8"), "partial");
+  assert.equal(fs.readFileSync(other, "utf8"), "keep");
+});
+
+test("a fresh app folder is refused for a marker temporary name that is not a regular own file", (t) => {
+  const { base } = baseFixture(t);
+  const payload = makePayload(baseFiles({ "src/a.js": "a1\n" }));
+  const cases = [
+    ["a directory", ".agent-hub-package.json.12345.11111111-1111-1111-1111-111111111111.tmp", "dir"],
+    ["a near-miss file", ".agent-hub-package.json.12345.not-a-uuid.tmp", "file"],
+  ];
+  for (let index = 0; index < cases.length; index++) {
+    const [what, name, kind] = cases[index];
+    const home = join(base, "case-" + index);
+    const appDir = join(home, ".agent-hub", "app");
+    fs.mkdirSync(appDir, { recursive: true });
+    const target = join(appDir, name);
+    if (kind === "dir") fs.mkdirSync(target);
+    else fs.writeFileSync(target, "keep");
+    const result = runBootstrap(base, home, payload);
+    assert.equal(result.status, 1, what);
+    assert.match(result.stderr, /Move the app folder aside/, what);
+    assert.equal(fs.existsSync(target), true, what + " is left alone");
+  }
 });
 
 test("a newer installed copy is kept and reported", (t) => {

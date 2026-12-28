@@ -29,11 +29,6 @@
   align-items: flex-start;
 }
 
-.stack {
-  display: flex;
-  flex-direction: column;
-}
-
 .field,
 .list {
   width: 210px;

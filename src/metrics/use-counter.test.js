@@ -8,11 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 import { HUB_ROOT } from "../config.js";
-import { createHubServer } from "../hub-server.js";
+import { connectHub } from "../../dev/test-kit.js";
 import {
   USE_COUNTS_MAX_BYTES,
   USE_COUNTS_MAX_DAYS,
@@ -399,19 +397,6 @@ test("in a test run without a state folder nothing is counted into the checkout"
     else process.env.AGENT_HUB_STATE_DIR = saved;
   }
 });
-
-async function connectHub(t, options) {
-  const hub = await createHubServer({ registerAgentTools: () => {}, ...options });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "use-counter-test", version: "1" });
-  await Promise.all([hub.server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
-    await client.close().catch(() => {});
-    await hub.server.close().catch(() => {});
-    await hub.closeWorkspace().catch(() => {});
-  });
-  return { ...hub, client };
-}
 
 test("createHubServer counts every registered tool and flushes on close", async (t) => {
   const stateDir = tempDir(t);

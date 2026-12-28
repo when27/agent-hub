@@ -27,7 +27,10 @@ test("a read-only DeepSeek gets only reading tools, also with options for that m
     assert.equal(limitReading(shipped[name]), shipped[name]);
   }
   const READING = ["--patch", "{dshTools:read-only}"], APP = ["--permission-mode", "read-only"];
-  for (const own of [["--patch", "mine.yml"], [...READING, "--patch", "mine.yml"], ["--patch", "a.yml", "--patch", "b.yml"]]) {
+  for (const own of [
+    ["--patch", "mine.yml"], ["--patch=mine.yml"], ["--patch=a.yml", "--patch", "b.yml"],
+    ["--patch", "a.yml", "--patch=b.yml"], [...READING, "--patch", "mine.yml"], ["--patch", "a.yml", "--patch", "b.yml"],
+  ]) {
     const agent = { ...shipped.deepseek, modeArgs: { read: [...own, ...APP] } };
     assert.deepEqual(limitReading(agent).modeArgs.read, [...own, ...READING, ...APP], "after the user's own patches, which it has to win against");
   }

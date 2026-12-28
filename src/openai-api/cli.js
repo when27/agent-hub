@@ -143,7 +143,7 @@ export async function serveCommand(args, {
   try {
     apiKey = await loadOrCreateApiKey(stateDir);
     server = createOpenAiServer({
-      config, cwd: folder, key: apiKey.key, ask,
+      config, cwd: folder, key: apiKey.key, ask, stateDir,
       workRoutes: { handle: (request) => background?.workRoutes.handle(request) },
       webhook: (request) => background?.webhook(request),
     });

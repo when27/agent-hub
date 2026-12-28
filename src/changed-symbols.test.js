@@ -390,3 +390,42 @@ test("decorators, overloads, oversized old versions and files hidden by a parent
     await parent.server.close();
   }
 });
+
+test("changed_symbols reports a removed function in a renamed file when the caller imports the new path", async t => {
+  const { connect, write, repoRoot } = await changedSymbolsFixture(t);
+  git(repoRoot, ["init", "-b", "main"]);
+  write("src/oldName.js", [
+    "export function gone() { return 1; }",
+    "export function kept() { return 2; }",
+  ].join("\n") + "\n");
+  write("src/useNew.js", [
+    "import { gone, kept } from './oldName';",
+    "export function callsGone() { return gone() + kept(); }",
+  ].join("\n") + "\n");
+  write("src/unrelated.js", "export class Other {\n  gone() { return 3; }\n}\n");
+  write("src/unrelatedUse.js", [
+    "import { kept } from './oldName';",
+    "import { Other } from './unrelated';",
+    "export function callsUnrelated() { return new Other().gone() + kept(); }",
+  ].join("\n") + "\n");
+  git(repoRoot, ["add", "."]);
+  git(repoRoot, ["commit", "-m", "init"]);
+
+  git(repoRoot, ["mv", "src/oldName.js", "src/newName.js"]);
+  write("src/newName.js", "export function kept() { return 2; }\n");
+  write("src/useNew.js", [
+    "import { gone, kept } from './newName';",
+    "export function callsGone() { return gone() + kept(); }",
+  ].join("\n") + "\n");
+  write("src/unrelatedUse.js", [
+    "import { kept } from './newName';",
+    "import { Other } from './unrelated';",
+    "export function callsUnrelated() { return new Other().gone() + kept(); }",
+  ].join("\n") + "\n");
+
+  const { call } = await connect();
+  await call("project_index", { action: "activate", path: "." });
+  const out = await call("changed_symbols", {});
+  assert.match(out, /^  gone \(was in src\/oldName\.js\): src\/useNew\.js:2 callsGone$/m);
+  assert.doesNotMatch(out, /callsUnrelated/);
+});

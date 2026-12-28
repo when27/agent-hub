@@ -108,7 +108,7 @@ function passageTokensJs(name, text, sections) {
     (_, i) => ({ startLine: i * 48 + 1, endLine: Math.min(lines.length, (i + 1) * 48) }));
   for (const {startLine, endLine} of ranges.slice(0, 256)) {
     if (!budget) break;
-    const body = lines.slice(startLine - 1, endLine).join("\n");
+    const body = lines.slice(Math.max(0, startLine - 1), endLine).join("\n");
     const tokens = hashes(name + "\n" + body, budget);
     budget -= tokens.length;
     if (tokens.length) passages.push({ startLine, endLine, words: tokens.join(" ") });
@@ -132,17 +132,18 @@ function hashes(text, max) {
 export function passageTokens(name, text, sections) {
   const sourceName = String(name);
   const sourceText = String(text);
+  const normalizedSections = normalizePassageSections(sections);
   const native = loadNativeSearch();
   if (typeof native?.passageTokens === "function" && canUseNativePassageTokens(sourceName, sourceText)) {
     try {
-      const res = native.passageTokens(sourceName, sourceText, normalizePassageSections(sections));
+      const res = native.passageTokens(sourceName, sourceText, normalizedSections);
       const passages = nativePassagesResult(res);
       if (passages) return passages;
     } catch {
       // A broken addon must never break the pure-JS path.
     }
   }
-  return passageTokensJs(sourceName, sourceText, sections);
+  return passageTokensJs(sourceName, sourceText, normalizedSections);
 }
 
 export function passageTokensBatch(inputs) {

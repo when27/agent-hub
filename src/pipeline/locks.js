@@ -22,14 +22,14 @@ const MUTEX_BUSY_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 const heldRunLocks = new Map();
 
-function createError(code, message, extra = {}) {
+export function createError(code, message, extra = {}) {
   const error = new Error(message);
   error.code = code;
   Object.assign(error, extra);
   return error;
 }
 
-function currentTime(now) {
+export function currentTime(now) {
   if (typeof now === "function") return now();
   return Number.isFinite(now) ? now : Date.now();
 }
@@ -285,10 +285,6 @@ function pruneExpiredLocksUnsafe(runDir, { now = Date.now } = {}) {
   const partition = readLocks(runDir, { now });
   if (partition.expired.length) writeLocks(runDir, partition.active);
   return partition;
-}
-
-export function pruneExpiredLocks(runDir, { now = Date.now } = {}) {
-  return withRunLock(runDir, () => pruneExpiredLocksUnsafe(runDir, { now }));
 }
 
 function validateWorkerId(workerId) {

@@ -3,7 +3,7 @@
 // inheritance, logging) applies to it unchanged.
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HUB_ROOT, callableAgents, currentDepth } from "./config.js";
+import { HUB_ROOT, callableAgents, currentDepth, sameAgentName } from "./config.js";
 import { MAX_TIMEOUT_SEC } from "./delegation/prepare.js";
 import { markedSections } from "./marked-sections.js";
 import { HubRefusal, askAgent, folderSettings, helperSkillsPrompt, supportsReadOnly } from "./runner.js";
@@ -29,7 +29,7 @@ export function panelMembers(config, caller, requested) {
   return [...new Set(requested)].map((name) => {
     const agent = config.agents[name];
     const problem = !agent ? "unknown agent"
-      : name === caller ? "that is you"
+      : sameAgentName(name, caller) ? "that is you"
       : !callable.has(name) ? "disabled in agents.config.json"
       : !supportsReadOnly(agent) ? "has no read-only mode"
       : undefined;
@@ -243,7 +243,7 @@ export async function askBlindBillboard(config, {
 
   const pendingDefs = slotDefs.filter((def) => existingSlots[def.slot]?.status !== "locked");
   const fullPrompt = buildBlindBillboardPrompt({ ...context, extraPrompt: prompt });
-  const callableDefs = pendingDefs.filter((slot) => slot.agent !== caller);
+  const callableDefs = pendingDefs.filter((slot) => !sameAgentName(slot.agent, caller));
 
   // Overrides can point several slots at one agent, so run one wave per agent with its own options.
   const waves = [];
@@ -317,7 +317,7 @@ export async function askBlindBillboard(config, {
     }
     const res = resultsBySlot.get(def.slot);
     if (!res || res.answer === undefined) {
-      const isCallerSlot = def.agent === caller;
+      const isCallerSlot = sameAgentName(def.agent, caller);
       if (!isCallerSlot) attemptedCount += 1;
       const hint = isCallerSlot
         ? `caller is ${caller}; submit your own blind note via pipeline {"action":"submit_note","run_id":"${runId}","slot":"${def.slot}",...}`

@@ -186,6 +186,12 @@ test("allow list defaults to GET and HEAD; an explicit list is the whole rule", 
   assert.equal(await allowed(["GET /x/*/z"], "GET", "/x/y/z"), true);
   assert.equal(await allowed(["GET /x/*/z"], "GET", "/x/z"), false);
   assert.equal(await allowed(["GET /x/*/z"], "GET", "/x/y/w/z"), false);
+  assert.equal(await allowed(["GET /a/*/**"], "GET", "/a/x"), true);
+  assert.equal(await allowed(["GET /a/*/**"], "GET", "/a/x/y"), true);
+  assert.equal(await allowed(["GET /a/*/**"], "GET", "/a/x/"), true);
+  assert.equal(await allowed(["GET /a/*/**"], "GET", "/a"), false);
+  assert.equal(await allowed(["GET /a/*/**"], "GET", "/a/"), false);
+  assert.equal(await allowed(["GET /a/*/**"], "GET", "/ab/x"), false);
   assert.equal(await allowed(["POST /prompt"], "POST", "/prompt"), true);
   assert.equal(await allowed(["POST /prompt"], "POST", "/prompt/"), true);
   assert.equal(await allowed(["POST /prompt"], "POST", "/prompt/x"), false);

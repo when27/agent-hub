@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -161,10 +161,10 @@ pub(crate) fn parse_line(line: &str) -> Option<LineEvent> {
     }
 }
 
-/// A running Node child. Dropping it closes stdin; it is never killed or waited for.
+/// A running Node child. Dropping it closes stdin, which ends the service; it is never killed.
 pub(crate) struct ProcessHandle {
     pub(crate) events: Receiver<ProcessEvent>,
-    _child: Child,
+    _stdin: ChildStdin,
 }
 
 /// The shared Node command setup: the hub folder as working directory, no stderr output, and on
@@ -192,15 +192,20 @@ pub(crate) fn spawn(
         .stdout(Stdio::piped());
     let failed = || "Could not start the manager service.".to_string();
     let mut child = command.spawn().map_err(|_| failed())?;
+    let stdin = child.stdin.take().ok_or_else(failed)?;
     let stdout = child.stdout.take().ok_or_else(failed)?;
     let (sender, events) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("agent-hub-manager-process".to_string())
-        .spawn(move || read_lines(stdout, sender, wake))
+        .spawn(move || {
+            read_lines(stdout, sender, wake);
+            // macOS and Linux keep an ended process in their list until somebody asks how it ended.
+            let _ = child.wait();
+        })
         .map_err(|_| failed())?;
     Ok(ProcessHandle {
         events,
-        _child: child,
+        _stdin: stdin,
     })
 }
 
@@ -216,12 +221,16 @@ pub(crate) fn launch_window(settings: &Settings) -> bool {
         return false;
     };
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
-    wait_until(deadline, LAUNCH_POLL_INTERVAL, || match child.try_wait() {
+    let result = wait_until(deadline, LAUNCH_POLL_INTERVAL, || match child.try_wait() {
         Ok(Some(status)) => Some(status.success()),
         Ok(None) => None,
         Err(_) => Some(false),
-    })
-    .unwrap_or(false)
+    });
+    if result.is_none() {
+        // It goes on, and somebody has to ask how it ended here too.
+        let _ = std::thread::Builder::new().spawn(move || child.wait());
+    }
+    result.unwrap_or(false)
 }
 
 pub(crate) fn wait_until<T>(

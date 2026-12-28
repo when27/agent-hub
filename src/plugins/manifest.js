@@ -341,24 +341,18 @@ export function readPlugin(folder) {
     const roles = roleList(manifest.roles, problems);
     if (problems.length > 0) return { ok: false, error: problems[0] };
 
-    // Markdown files anywhere in the plugin are untrusted text too.
-    for (const file of files) {
-      if (!file.relPath.toLowerCase().endsWith(".md")) continue;
-      const read = readTextFile(file, `Markdown file ${file.relPath}`);
-      if (read.error) return { ok: false, error: read.error };
-      if (MULTILINE_CONTROL_PATTERN.test(read.text)) {
-        return {
-          ok: false,
-          error: `Markdown file ${file.relPath} must not contain control characters other than line breaks and tabs.`,
-        };
-      }
-    }
-    for (const file of files) {
-      if (!file.relPath.toLowerCase().endsWith(".txt")) continue;
-      const read = readTextFile(file, `Text file ${file.relPath}`);
-      if (read.error) return { ok: false, error: read.error };
-      if (CONTROL_PATTERN.test(read.text.trim())) {
-        return { ok: false, error: `Text file ${file.relPath} must not contain control characters.` };
+    // Texts anywhere in the plugin are untrusted too.
+    for (const [ending, kind] of [[".md", "Markdown"], [".txt", "Text"]]) {
+      for (const file of files) {
+        if (!file.relPath.toLowerCase().endsWith(ending)) continue;
+        const read = readTextFile(file, `${kind} file ${file.relPath}`);
+        if (read.error) return { ok: false, error: read.error };
+        if (MULTILINE_CONTROL_PATTERN.test(read.text)) {
+          return {
+            ok: false,
+            error: `${kind} file ${file.relPath} must not contain control characters other than line breaks and tabs.`,
+          };
+        }
       }
     }
 

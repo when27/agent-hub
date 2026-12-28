@@ -880,7 +880,7 @@ fn immediate_actions_send_the_contract_payload_without_a_question() {
         (ButtonId::CheckUpdate, json!({"action":"check"})),
         (
             ButtonId::PreviewUpdate,
-            json!({"action":"update","dryRun":true}),
+            json!({"action":"update","dryRun":true,"local":false,"embeddings":false}),
         ),
         (ButtonId::Cleanup, json!({"action":"cleanup","dryRun":true})),
         (
@@ -915,6 +915,14 @@ fn immediate_actions_send_the_contract_payload_without_a_question() {
         assert_eq!(last_call(&mut state).payload, payload, "{button:?}");
         assert!(!state.controls_enabled(), "{button:?}");
     }
+    let mut preview = idle_state();
+    preview.keep_local = true;
+    preview.include_embeddings = true;
+    assert!(preview.click(ButtonId::PreviewUpdate, 0.0));
+    assert_eq!(
+        last_call(&mut preview).payload,
+        json!({"action":"update","dryRun":true,"local":true,"embeddings":true})
+    );
     for mode in ["auto", "js", "rust"] {
         let mut state = idle_state();
         state.variant_choice = mode.to_string();
@@ -1514,8 +1522,7 @@ fn running_line_closes_the_window_and_drops_the_handles() {
 }
 
 fn app_context(dark: bool) -> egui::Context {
-    let ctx = egui::Context::default();
-    crate::new_look::init(&ctx);
+    let ctx = crate::test_support::context();
     ctx.set_theme(if dark {
         egui::ThemePreference::Dark
     } else {

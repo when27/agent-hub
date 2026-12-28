@@ -57,7 +57,7 @@ function parseFooter(reader) {
     pos += 32;
   }
   if (!reader.has(indexOffset, indexSize)) throw new FormatError("The PAK index lies outside the file.");
-  return { footer, version, indexEncrypted, indexOffset, indexSize, frozen, compressionNames };
+  return { version, indexEncrypted, indexOffset, indexSize, frozen, compressionNames };
 }
 
 function methodName(version, method, names) {

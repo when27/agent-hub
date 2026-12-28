@@ -2,7 +2,7 @@
 // CanvasController (../canvas.js), which keeps the drag, selection, layout and lines.
 import { CanvasController } from "../canvas.js";
 import { formatElapsed, isPanelMember, roleLabel } from "../model.js";
-import { crewShown, hasJustJoined, isTeamDone, ROLE_ICONS, stepMarks, zoomStep } from "./frame-model.js";
+import { crewLabel, crewShown, hasJustJoined, isTeamDone, ROLE_ICONS, zoomStep } from "./frame-model.js";
 import { DONE_MS, JOIN_LINE_MS, JOIN_MS, move, popIn, turnMs } from "./motion.js";
 import { fillCrewBadge, make, makeBadge, makeIcon } from "./sidebar.js";
 
@@ -223,10 +223,9 @@ export class TeamCanvas extends CanvasController {
     const reviewText = make("span", "card-review-text");
     review.append(makeIcon("checklist"), reviewText);
     const steps = make("div", "card-steps");
-    const marks = make("div", "card-step-marks");
     const stepsLabel = make("span", "card-steps-label");
     const elapsed = make("span", "card-elapsed");
-    steps.append(marks, stepsLabel, elapsed);
+    steps.append(stepsLabel, elapsed);
     body.append(title, folder, crew, doing, review, steps);
 
     const runsIn = make("div", "card-runs-in hidden");
@@ -281,7 +280,6 @@ export class TeamCanvas extends CanvasController {
       doing,
       review,
       reviewText,
-      marks,
       stepsLabel,
       elapsed,
       runsIn,
@@ -301,7 +299,6 @@ export class TeamCanvas extends CanvasController {
       wasDone: null,
       lastStatus: null,
       lastRole: null,
-      lastMarks: "",
       lastCrew: "",
       lastCollapse: "",
     };
@@ -397,12 +394,6 @@ export class TeamCanvas extends CanvasController {
     setText(entry.reviewText, review);
     setTitle(entry.review, review);
 
-    const marks = stepMarks(node.steps, node.running);
-    const marksKey = marks.map((current) => (current ? "1" : "0")).join("");
-    if (entry.lastMarks !== marksKey) {
-      entry.lastMarks = marksKey;
-      entry.marks.replaceChildren(...marks.map((current) => make("span", current ? "card-step is-current" : "card-step")));
-    }
     setText(entry.stepsLabel, node.stepsLabel ?? "");
     setText(entry.elapsed, formatElapsed(node.startedAt, node.endedAt));
 
@@ -467,9 +458,11 @@ export class TeamCanvas extends CanvasController {
     }
     const shown = crewShown(crew, CREW_MOST, this.selectedId);
     const hidden = Math.max(0, crew.length - shown.length);
+    const label = crew.map((helper) => `${roleLabel(helper.role)} ${helper.statusText}`).join(", ");
     const key = JSON.stringify([
       this.selectedId,
       hidden,
+      label,
       shown.map((helper) => [helper.id, helper.role, helper.status, helper.statusText, helper.title]),
     ]);
     if (entry.lastCrew === key) return;
@@ -482,7 +475,7 @@ export class TeamCanvas extends CanvasController {
       children.push(more);
     }
     entry.crew.replaceChildren(...children);
-    entry.crew.setAttribute("aria-label", crew.map((helper) => `${roleLabel(helper.role)} ${helper.statusText}`).join(", "));
+    entry.crew.setAttribute("aria-label", label);
     if (focusedId) {
       [...entry.crew.querySelectorAll("button")].find((button) => button.dataset.nodeId === focusedId)?.focus({ preventScroll: true });
     }
@@ -492,8 +485,7 @@ export class TeamCanvas extends CanvasController {
     const button = make("button", "card-crew-btn");
     button.type = "button";
     button.dataset.nodeId = helper.id;
-    const state = helper.statusText ? ` ${helper.statusText}` : "";
-    const label = `${roleLabel(helper.role)}${state}: ${helper.title ?? ""}`;
+    const label = crewLabel(helper);
     setAttr(button, "title", label);
     setAttr(button, "aria-label", label);
     setAttr(button, "aria-pressed", String(helper.id === this.selectedId));

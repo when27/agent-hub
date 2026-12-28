@@ -18,7 +18,7 @@ pub const MIN_SCALE: f64 = 0.25;
 pub const FIT_MIN_SCALE: f64 = 0.04;
 pub const MAX_SCALE: f64 = 2.0;
 
-const CORNER_R: f64 = 8.0;
+pub const CORNER_R: f64 = 8.0;
 const BAR_OFFSET: f64 = 28.0;
 const BAR_DROP: f64 = ROW_GAP - BAR_OFFSET;
 const ROUTE_CLEAR: f64 = COL_GAP / 2.0;
@@ -526,6 +526,15 @@ pub fn clamp_scale(scale: f64) -> f64 {
     js_min(MAX_SCALE, js_max(MIN_SCALE, scale))
 }
 
+/// A scale that can be used in maths: finite and above 0, otherwise 1.0.
+pub fn usable_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 /// `computeFitTransform` with its default padding of 48, largest scale of 1 and `minScale`
 /// option. Manual zoom keeps using `clamp_scale` (`MIN_SCALE`), not this lower bound.
 pub fn compute_fit_transform_with_min_scale(
@@ -560,12 +569,6 @@ pub fn compute_fit_transform_with_min_scale(
     Transform { x, y, scale }
 }
 
-/// `computeFitTransform` with its default padding of 48, largest scale of 1 and default
-/// `minScale = MIN_SCALE`.
-pub fn compute_fit_transform(bounds: &Bounds, view_w: f64, view_h: f64) -> Transform {
-    compute_fit_transform_with_min_scale(bounds, view_w, view_h, MIN_SCALE)
-}
-
 /// `revealTransform` with its default margin of 24.
 pub fn reveal_transform(transform: Transform, rect: Rect, view_w: f64, view_h: f64) -> Transform {
     let margin = 24.0;
@@ -586,7 +589,7 @@ pub fn reveal_transform(transform: Transform, rect: Rect, view_w: f64, view_h: f
 
 pub fn zoom_at_point(transform: Transform, next_scale: f64, point: Point) -> Transform {
     let scale = clamp_scale(next_scale);
-    let old_scale = clamp_scale(transform.scale);
+    let old_scale = usable_scale(transform.scale);
     let old_x = if transform.x.is_finite() {
         transform.x
     } else {

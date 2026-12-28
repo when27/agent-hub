@@ -1,227 +1,16 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { dispatch, FakeElement, useFakePage } from "../../../dev/new-look/fake-page.js";
 import { applyMessage, createState } from "./model.js";
 import { OtherProgramsList } from "./programs.js";
 import { ContextMenu } from "./menu.js";
 
-function blurIfInside(nodes) {
-  const doc = globalThis.document;
-  if (!doc?.activeElement) return;
-  if (nodes.some((node) => node === doc.activeElement || (node instanceof FakeElement && node.contains(doc.activeElement)))) {
-    doc.activeElement = doc.body;
-  }
-}
-
-function addListener(target, type, fn, options = {}) {
-  if (options?.signal?.aborted) return;
-  if (!target.listeners.has(type)) target.listeners.set(type, []);
-  target.listeners.get(type).push({ fn, signal: options?.signal ?? null });
-  if (options?.signal) {
-    options.signal.addEventListener("abort", () => removeListener(target, type, fn), { once: true });
-  }
-}
-
-function removeListener(target, type, fn) {
-  const list = target.listeners.get(type);
-  if (!list) return;
-  const index = list.findIndex((entry) => entry.fn === fn);
-  if (index >= 0) list.splice(index, 1);
-  if (list.length === 0) target.listeners.delete(type);
-}
-
-function matchesSelector(element, selector) {
-  const match = /^([a-z0-9-]+)?(?:\[([a-z0-9-]+)(?:="([^"]*)")?\])?$/.exec(selector);
-  if (!match) return false;
-  const [, tag, attribute, value] = match;
-  if (tag && element.tag !== tag) return false;
-  if (!attribute) return true;
-  const dataKey = attribute.startsWith("data-")
-    ? attribute.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
-    : null;
-  const actual = dataKey && Object.hasOwn(element.dataset, dataKey)
-    ? String(element.dataset[dataKey])
-    : element.attributes.get(attribute);
-  if (actual === undefined || actual === null) return false;
-  return value === undefined || actual === value;
-}
-
-class FakeElement {
-  constructor(tag) {
-    this.tag = tag;
-    this.parent = null;
-    this.children = [];
-    this._text = "";
-    this._className = "";
-    this._classes = new Set();
-    this.dataset = {};
-    this.style = {};
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this.offsetWidth = 200;
-    this.offsetHeight = 120;
-    this.rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-    const element = this;
-    this.classList = {
-      add(...names) { for (const name of names) element._classes.add(name); element._syncClassName(); },
-      remove(...names) { for (const name of names) element._classes.delete(name); element._syncClassName(); },
-      toggle(name, force) {
-        const on = force === undefined ? !element._classes.has(name) : Boolean(force);
-        if (on) element._classes.add(name);
-        else element._classes.delete(name);
-        element._syncClassName();
-        return on;
-      },
-      contains(name) { return element._classes.has(name); },
-    };
-    this.className = "";
-  }
-  get className() { return this._className; }
-  set className(value) {
-    this._className = String(value ?? "");
-    this._classes = new Set(this._className.split(/\s+/).filter(Boolean));
-  }
-  _syncClassName() { this._className = [...this._classes].join(" "); }
-  get textContent() {
-    if (this.children.length === 0) return this._text;
-    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
-  }
-  set textContent(value) {
-    blurIfInside(this.children);
-    for (const child of this.children) if (child instanceof FakeElement) child.parent = null;
-    this._text = String(value ?? "");
-    this.children = this._text === "" ? [] : [this._text];
-  }
-  appendChild(child) {
-    if (child instanceof FakeElement && child.parent) {
-      const siblings = child.parent.children;
-      const index = siblings.indexOf(child);
-      if (index >= 0) siblings.splice(index, 1);
-    }
-    if (child instanceof FakeElement) child.parent = this;
-    this.children.push(child);
-    return child;
-  }
-  append(...nodes) { for (const node of nodes) this.appendChild(node); }
-  replaceChildren(...nodes) {
-    blurIfInside(this.children);
-    for (const child of this.children) if (child instanceof FakeElement) child.parent = null;
-    this.children = [];
-    this._text = "";
-    for (const node of nodes) this.appendChild(node);
-  }
-  remove() {
-    if (!this.parent) return;
-    blurIfInside([this]);
-    const siblings = this.parent.children;
-    const index = siblings.indexOf(this);
-    if (index >= 0) siblings.splice(index, 1);
-    this.parent = null;
-  }
-  contains(node) {
-    if (node === this) return true;
-    if (!(node instanceof FakeElement)) return false;
-    let current = node.parent;
-    while (current) {
-      if (current === this) return true;
-      current = current.parent;
-    }
-    return false;
-  }
-  querySelectorAll(selector) {
-    const out = [];
-    const visit = (node) => {
-      for (const child of node.children) {
-        if (!(child instanceof FakeElement)) continue;
-        if (matchesSelector(child, selector)) out.push(child);
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
-  }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-  addEventListener(type, fn, options) { addListener(this, type, fn, options); }
-  removeEventListener(type, fn) { removeListener(this, type, fn); }
-  listenerCount(type) { return this.listeners.get(type)?.length ?? 0; }
-  focus() {
-    if (!this.isConnected) return;
-    globalThis.document.activeElement = this;
-  }
-  get isConnected() {
-    let current = this;
-    while (current) {
-      if (current === globalThis.document) return true;
-      current = current.parent;
-    }
-    return false;
-  }
-  getBoundingClientRect() { return this.rect; }
-}
-
-class FakeDocument {
-  constructor() {
-    this.listeners = new Map();
-    this.body = new FakeElement("body");
-    this.body.parent = this;
-    this.activeElement = this.body;
-  }
-  createElement(tag) { return new FakeElement(tag); }
-  addEventListener(type, fn, options) { addListener(this, type, fn, options); }
-  removeEventListener(type, fn) { removeListener(this, type, fn); }
-  listenerCount(type) { return this.listeners.get(type)?.length ?? 0; }
-}
-
-class FakeWindow {
-  constructor() {
-    this.innerWidth = 1000;
-    this.innerHeight = 800;
-    this.listeners = new Map();
-  }
-  addEventListener(type, fn, options) { addListener(this, type, fn, options); }
-  removeEventListener(type, fn) { removeListener(this, type, fn); }
-  listenerCount(type) { return this.listeners.get(type)?.length ?? 0; }
-}
-
-function dispatch(target, type, props = {}) {
-  const event = {
-    type,
-    target,
-    currentTarget: null,
-    defaultPrevented: false,
-    stopped: false,
-    preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { this.stopped = true; },
-    ...props,
-  };
-  for (let node = target; node; node = node.parent ?? null) {
-    event.currentTarget = node;
-    for (const entry of [...(node.listeners?.get(type) ?? [])]) entry.fn.call(node, event);
-    if (event.stopped) break;
-  }
-  return event;
-}
-
-let realDocument;
-let realWindow;
+useFakePage();
 let pageDocument;
 let pageWindow;
-
 beforeEach(() => {
-  realDocument = globalThis.document;
-  realWindow = globalThis.window;
-  pageDocument = new FakeDocument();
-  pageWindow = new FakeWindow();
-  globalThis.document = pageDocument;
-  globalThis.window = pageWindow;
-});
-
-afterEach(() => {
-  if (realDocument === undefined) delete globalThis.document;
-  else globalThis.document = realDocument;
-  if (realWindow === undefined) delete globalThis.window;
-  else globalThis.window = realWindow;
+  pageDocument = globalThis.document;
+  pageWindow = globalThis.window;
 });
 
 const processRecord = (id, parts = {}) => ({
@@ -287,14 +76,14 @@ describe("OtherProgramsList", () => {
     assert.equal(claude.type, "button");
     assert.equal(claude.title, "MCP native · PID 5204 · Working");
     assert.deepEqual(spansOf(claude), [
-      ["program-dot is-mcp", ""],
+      ["program-dot", ""],
       ["program-name", "Claude Code"],
       ["program-pid", "5204"],
       ["program-note", "Open, no active chat"],
     ]);
     assert.equal(other.title, "Foreign AI · Session · no PID · Idle");
     assert.deepEqual(spansOf(other), [
-      ["program-dot is-foreign", ""],
+      ["program-dot", ""],
       ["program-name", "Other app"],
     ]);
   });

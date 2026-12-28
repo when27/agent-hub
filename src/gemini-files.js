@@ -120,7 +120,6 @@ const BLOCKED_EXACT_FILES = new Set([
   "pipfile.lock",
   "go.sum",
   "gemini-budget.json",
-  ...SECRET_EXACT_FILES,
 ]);
 
 const SECRET_NAME_PATTERNS = [
@@ -138,7 +137,6 @@ const SECRET_NAME_PATTERNS = [
 ];
 
 const SENSITIVE_NAME_PATTERNS = [
-  ...SECRET_NAME_PATTERNS,
   /shadow/i,
   /\.min\.(js|css)$/i,
   /\.bundle\.js$/i,
@@ -158,7 +156,7 @@ export function normalizeForCompare(p) {
 
 export function isWithinRoot(rootReal, candidate) {
   const rel = path.relative(normalizeForCompare(rootReal), normalizeForCompare(candidate));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 export function isBlockedSegment(segment) {
@@ -193,11 +191,9 @@ export function isSecretFileName(name) {
 
 export function isSensitiveFileName(name) {
   const lower = name.toLowerCase();
-  if (BLOCKED_EXACT_FILES.has(lower)) return true;
-  for (const re of SENSITIVE_NAME_PATTERNS) {
-    if (re.test(lower)) return true;
-  }
-  return false;
+  return BLOCKED_EXACT_FILES.has(lower)
+    || isSecretFileName(name)
+    || SENSITIVE_NAME_PATTERNS.some((pattern) => pattern.test(lower));
 }
 
 export function isAllowedFileName(name) {
@@ -423,6 +419,10 @@ function walkAllowedFiles(rootReal, startDir, startRel, { maxFiles, onFile }) {
 
   function visit(dirPath, relPrefix, depth) {
     if (stop) return;
+    if (depth > LIMITS.MAX_DEPTH) {
+      truncated = true;
+      return;
+    }
     let names;
     try {
       names = fs.readdirSync(dirPath);
@@ -464,10 +464,6 @@ function walkAllowedFiles(rootReal, startDir, startRel, { maxFiles, onFile }) {
       const relPath = relPrefix ? `${relPrefix}/${name}` : name;
       if (lst.isDirectory()) {
         if (isBlockedDirName(name)) continue;
-        if (depth >= LIMITS.MAX_DEPTH) {
-          truncated = true;
-          continue;
-        }
         visit(entryPath, relPath, depth + 1);
       } else if (lst.isFile()) {
         if (!isAllowedFileName(name)) continue;
@@ -487,7 +483,7 @@ function walkAllowedFiles(rootReal, startDir, startRel, { maxFiles, onFile }) {
     }
   }
 
-  visit(startDir, startRel, 0);
+  visit(startDir, startRel, startRel ? startRel.split("/").length : 0);
   return { truncated };
 }
 
@@ -588,7 +584,7 @@ export function createReader(cwd) {
       return {
         path: resolved.relPath,
         startLine,
-        endLine: totalLines === 0 ? 0 : startLine - 1,
+        endLine: totalLines,
         totalLines,
         truncated: false,
         content: "",

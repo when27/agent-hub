@@ -202,6 +202,13 @@ if [ -n "${AGENT_HUB_NODE:-}" ]; then
       if ! command -v "$AGENT_HUB_NODE" >/dev/null 2>&1; then
         fail "The Node path in AGENT_HUB_NODE was not found. Set it to Node.js 24 or newer, or clear it and run the launcher again."
       fi
+      AGENT_HUB_NODE=$(command -v "$AGENT_HUB_NODE")
+      ;;
+  esac
+  case "$AGENT_HUB_NODE" in
+    /*) ;;
+    *)
+      AGENT_HUB_NODE=$(CDPATH= cd -P -- "$(dirname -- "$AGENT_HUB_NODE")" && pwd)/$(basename -- "$AGENT_HUB_NODE")
       ;;
   esac
   nodeExe=$AGENT_HUB_NODE

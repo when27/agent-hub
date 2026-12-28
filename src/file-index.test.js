@@ -6,11 +6,9 @@ import path from "node:path";
 import {
   INDEX_LIMITS,
   WORKSPACE_ROOT_ENV,
-  clearFileIndexes,
   createFileIndex,
   findFilesRoot,
   formatFindFilesResult,
-  getFileIndex,
   scanWorkspacePaths,
 } from "./file-index.js";
 import { createProjectIndex } from "./project-index.js";
@@ -28,23 +26,17 @@ function tempDir(t, prefix) {
   return dir;
 }
 
-test("index is lazy and reused per canonical root", (t) => {
+test("index is lazy until the first find", (t) => {
   const root = tempDir(t, "hub-index-reuse-");
   writeFixture(root, "src/app.js");
-  clearFileIndexes();
-  t.after(clearFileIndexes);
 
-  const first = getFileIndex(root);
-  assert.equal(first.stats().scans, 0);
-  assert.equal(first.stats().indexed, 0);
-  assert.deepEqual(first.find({ query: "app" }).matches, ["src/app.js"]);
-  assert.equal(first.stats().scans, 1);
-
-  const second = getFileIndex(root);
-  assert.equal(second, first);
-  assert.equal(getFileIndex(root + path.sep), first);
-  assert.deepEqual(first.find({ query: "app" }).matches, ["src/app.js"]);
-  assert.equal(first.stats().scans, 1, "a fresh cached index should not rescan");
+  const index = createFileIndex(root);
+  assert.equal(index.stats().scans, 0);
+  assert.equal(index.stats().indexed, 0);
+  assert.deepEqual(index.find({ query: "app" }).matches, ["src/app.js"]);
+  assert.equal(index.stats().scans, 1);
+  assert.deepEqual(index.find({ query: "app" }).matches, ["src/app.js"]);
+  assert.equal(index.stats().scans, 1, "a fresh index should not rescan");
 });
 
 test("partial and fuzzy matches are ranked compactly over relative paths", (t) => {
@@ -578,7 +570,7 @@ test("a folder locked after the first scan is counted on a refresh that reuses i
   if (!isLocked) t.skip("this account may read every folder");
 });
 
-test("cache reuse respects remaining entry budget, dirent kind swaps, zero clock and getFileIndex identity", (t) => {
+test("cache reuse respects remaining entry budget, dirent kind swaps and zero clock", (t) => {
   // 1. Cached directory whose entryCount exceeds remaining budget falls back to bounded scan.
   const budgetRoot = tempDir(t, "hub-index-budget-fallback-");
   writeFixture(budgetRoot, "a/one.js");
@@ -620,23 +612,4 @@ test("cache reuse respects remaining entry budget, dirent kind swaps, zero clock
   assert.deepEqual(zeroIndex.find({ query: "zero" }).matches, ["zero.js"]);
   assert.deepEqual(zeroIndex.find({ query: "zero" }).matches, ["zero.js"]);
   assert.equal(zeroIndex.stats().scans, 1);
-
-  // 4. Custom options do not overwrite the shared default index, and same-path folder replacement
-  // yields a working index for new callers while the old index continues to fail closed.
-  const sharedRoot = tempDir(t, "hub-index-shared-");
-  writeFixture(sharedRoot, "a.js");
-  writeFixture(sharedRoot, "b.js");
-  clearFileIndexes();
-  t.after(clearFileIndexes);
-  const shared = getFileIndex(sharedRoot);
-  const bounded = getFileIndex(sharedRoot, { maxFiles: 1 });
-  assert.notEqual(bounded, shared);
-  assert.equal(getFileIndex(sharedRoot), shared);
-  assert.equal(shared.find({ query: ".js" }).matches.length, 2);
-
-  replaceFolder(sharedRoot, "recreated.js");
-  assert.match(shared.find({ query: "a" }).error, /identity changed/);
-  const refreshed = getFileIndex(sharedRoot);
-  assert.notEqual(refreshed, shared);
-  assert.deepEqual(refreshed.find({ query: "recreated" }).matches, ["recreated.js"]);
 });

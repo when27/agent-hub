@@ -1,10 +1,11 @@
 // Antigravity takes per-session settings from a JSON file (agy --settings). The templates in agy/
 // use {home} and {hubRoot} so the repo stays machine-independent; this expands them into a file
 // under local/agy/ named by its content hash, so concurrent calls never see a half-written file.
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agyDenyRules } from "./delegation/action-gates.js";
+import { writeTextFile } from "./harness-hub/protocol.js";
 import { realHome } from "./updater/platform.js";
 
 const TEMPLATES = new Set(["edit", "read-only"]);
@@ -74,14 +75,9 @@ export function agySettingsPath(name, { hubRoot, home, folder, outDir = join(hub
   const path = join(outDir, `${name}-${hash}.json`);
   // Same content, same name: an existing file is already right, and agy may have it open.
   if (existsSync(path)) return path;
-  mkdirSync(outDir, { recursive: true });
-  // Write a unique temp file and rename it into place, so a reader never sees half a file.
-  const temp = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, text);
-    renameSync(temp, path);
+    writeTextFile(path, text);
   } catch (error) {
-    rmSync(temp, { force: true });
     // Another hub process won the race with the same content.
     if (!existsSync(path)) throw error;
   }

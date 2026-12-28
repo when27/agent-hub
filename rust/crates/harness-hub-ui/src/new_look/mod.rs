@@ -255,11 +255,8 @@ impl Window {
         let app = &mut self.app;
         app.view.start_frame(app.state.visible(), show, now_ms);
         let teams = teams(&all.chats, &all.trees);
-        let chosen = app.view.selected().map(str::to_owned).and_then(|id| {
-            let content = panel::model::content(app.state.visible(), &all.trees, &id, now_ms)?;
-            Some((id, content))
-        });
-        if chosen.is_none() {
+        let selected = app.view.selected().map(str::to_owned);
+        if selected.is_none() {
             self.details.close();
         }
 
@@ -273,6 +270,14 @@ impl Window {
         let page = egui::CentralPanel::default().frame(egui::Frame::new().fill(look.frame));
         match self.app.page {
             Page::Canvas => {
+                let chosen = selected.and_then(|id| {
+                    let content =
+                        panel::model::content(self.app.state.visible(), &all.trees, &id, now_ms)?;
+                    Some((id, content))
+                });
+                if chosen.is_none() {
+                    self.details.close();
+                }
                 let asked;
                 (asked, found) = self.show_canvas_bars(ui, look, window_width);
                 action = action.or(asked);
@@ -568,10 +573,8 @@ impl Window {
             let presets = &canvas::EMPTY_PRESETS[..];
             let ((title, body), presets) = if self.all.trees.is_empty() {
                 (canvas::NO_CHATS_TEXT, presets)
-            } else if !app.view.marks().closed.is_empty() {
-                (CLOSED_CARDS_TEXT, &[][..])
             } else {
-                (canvas::NOTHING_SHOWN_TEXT, presets)
+                (CLOSED_CARDS_TEXT, &[][..])
             };
             let place = egui::UiBuilder::new().max_rect(area);
             let mut place = ui.new_child(place);

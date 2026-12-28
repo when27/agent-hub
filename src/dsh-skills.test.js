@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { windowPaths, writeWindowRecord } from "./harness-hub/protocol.js";
 import { apply } from "../dsh/skills.js";
+import { fakeHttpServer, withEnv } from "../dev/test-kit.js";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "dsh-skills-"));
@@ -23,51 +23,6 @@ async function waitUntil(predicate, timeout = 5000, label = "condition") {
     await delay(5);
   }
   throw new Error(`timed out waiting for ${label}`);
-}
-
-async function withEnv(values, fn) {
-  const saved = {};
-  for (const key of Object.keys(values)) {
-    saved[key] = process.env[key];
-    if (values[key] === undefined) delete process.env[key];
-    else process.env[key] = values[key];
-  }
-  const restore = () => {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-  try {
-    const result = await fn();
-    restore();
-    return result;
-  } catch (err) {
-    restore();
-    throw err;
-  }
-}
-
-async function fakeWindow(t) {
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
-      requests.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end('{"ok":true}');
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(async () => {
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(() => resolve()));
-  });
-  return { requests, port: server.address().port, token: "dsh-token" };
 }
 
 function setup(t, server) {
@@ -107,7 +62,7 @@ test("apply works without events and when registering listeners throws", () => {
 });
 
 test("user messages become prompt reports and subagent prompts are skipped", async (t) => {
-  const server = await fakeWindow(t);
+  const server = await fakeHttpServer(t);
   const { env, listeners, ctx } = setup(t, server);
   await withEnv(env, async () => {
     apply(ctx);
@@ -148,7 +103,7 @@ test("user messages become prompt reports and subagent prompts are skipped", asy
 });
 
 test("a changed model selection sends active reports once per change", async (t) => {
-  const server = await fakeWindow(t);
+  const server = await fakeHttpServer(t);
   const { env, ctx, provider } = setup(t, server);
   await withEnv(env, async () => {
     apply(ctx);
@@ -176,7 +131,7 @@ test("a changed model selection sends active reports once per change", async (t)
 });
 
 test("idle status sends stop for its session even without a prompt", async (t) => {
-  const server = await fakeWindow(t);
+  const server = await fakeHttpServer(t);
   const { env, listeners, ctx } = setup(t, server);
   await withEnv(env, async () => {
     apply(ctx);
@@ -198,7 +153,7 @@ test("idle status sends stop for its session even without a prompt", async (t) =
   });
 });
 test("subagents send no model, and a model nobody heard is sent again", async (t) => {
-  const server = await fakeWindow(t);
+  const server = await fakeHttpServer(t);
   const { env, ctx, provider } = setup(t, server);
   await withEnv(env, async () => {
     apply(ctx);

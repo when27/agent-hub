@@ -1,6 +1,6 @@
 // Windows PE programs and libraries: headers, sections, exports and imported DLLs.
 import { FormatError } from "../reader.js";
-import { formatSize, pageOf, safeMatch } from "../format.js";
+import { cleanName, formatSize, pageOf, safeMatch } from "../format.js";
 
 const MACHINES = new Map([[0x14c, "x86"], [0x8664, "x86-64"], [0xaa64, "ARM64"], [0x1c0, "ARM"], [0x1c4, "ARMv7"], [0x200, "IA-64"]]);
 const SUBSYSTEMS = new Map([[1, "Native"], [2, "Windows GUI"], [3, "Windows console"], [5, "OS/2 console"], [7, "POSIX console"],
@@ -10,10 +10,6 @@ const SUBSYSTEMS = new Map([[1, "Native"], [2, "Windows GUI"], [3, "Windows cons
 const MAX_EXPORT_NAMES = 10000;
 const MAX_IMPORT_DESCRIPTORS = 1024;
 const MAX_THUNKS = 10000;
-
-function sanitize(text) {
-  return String(text).replace(/[\u0000-\u001f\u007f]/g, "?");
-}
 
 function rvaToOffset(sections, rva) {
   for (const section of sections) {
@@ -62,7 +58,7 @@ function parseHeaders(reader) {
     const nameBytes = reader.bytes(at, 8);
     const end = nameBytes.indexOf(0);
     sections.push({
-      name: sanitize(nameBytes.toString("latin1", 0, end === -1 ? 8 : end)),
+      name: cleanName(nameBytes.toString("latin1", 0, end === -1 ? 8 : end)),
       virtualSize: reader.u32(at + 8),
       virtualAddress: reader.u32(at + 12),
       sizeOfRawData: reader.u32(at + 16),
@@ -90,7 +86,7 @@ function readExportNames(reader, header, notes) {
     if (entryOffset + 4 > reader.size) throw new FormatError("The PE export name table is cut off.");
     const nameOffset = rvaToOffset(header.sections, reader.u32(entryOffset));
     if (nameOffset < 0) throw new FormatError("A PE export name points outside the file.");
-    names.push(sanitize(reader.cString(nameOffset, 1024, "latin1").text));
+    names.push(cleanName(reader.cString(nameOffset, 1024, "latin1").text));
   }
   return names;
 }
@@ -116,7 +112,7 @@ function readImports(reader, header, notes) {
     if (nameRva === 0) continue;
     const nameOffset = rvaToOffset(header.sections, nameRva);
     if (nameOffset < 0) throw new FormatError("A PE import name points outside the file.");
-    const dll = sanitize(reader.cString(nameOffset, 1024, "latin1").text);
+    const dll = cleanName(reader.cString(nameOffset, 1024, "latin1").text);
     const thunkRva = originalFirstThunk || firstThunk;
     let functionCount = 0;
     if (thunkRva !== 0) {

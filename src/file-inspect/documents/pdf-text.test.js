@@ -531,6 +531,141 @@ test("ToUnicode CMaps decode one-byte and two-byte codes", () => {
   assert.match(allText(inspectPdf(two)), /Hijklm/);
 });
 
+test("CMaps use the first matching codespace range across code widths", () => {
+  for (const [ranges, expected] of [
+    [["<4141> <4141>", "<41> <41>"], "B"],
+    [["<41> <41>", "<4141> <4141>"], "AA"],
+  ]) {
+    const cmap = streamBody([
+      "begincmap",
+      "2 begincodespacerange",
+      ...ranges,
+      "endcodespacerange",
+      "2 beginbfchar",
+      "<41> <0041>",
+      "<4141> <0042>",
+      "endbfchar",
+      "endcmap",
+    ].join("\n"));
+    const bytes = textPdf("BT /F1 12 Tf 72 700 Td <4141> Tj ET", {
+      fontBody: "<< /Type /Font /Subtype /Type0 /BaseFont /Identity /Encoding /Identity-H /ToUnicode 6 0 R >>",
+      extraObjects: [{ num: 6, body: cmap }],
+    });
+    assert.deepEqual(textRows(inspectPdf(bytes)).slice(1), [expected], ranges.join(" | "));
+  }
+  const wideCmap = streamBody([
+    "begincmap",
+    "1 begincodespacerange",
+    "<00000041> <00000041>",
+    "endcodespacerange",
+    "1 beginbfchar",
+    "<00000041> <0044>",
+    "endbfchar",
+    "endcmap",
+  ].join("\n"));
+  const wide = textPdf("BT /F1 12 Tf 72 700 Td <00000041> Tj ET", {
+    fontBody: "<< /Type /Font /Subtype /Type0 /BaseFont /Identity /Encoding /Identity-H /ToUnicode 6 0 R >>",
+    extraObjects: [{ num: 6, body: wideCmap }],
+  });
+  assert.deepEqual(textRows(inspectPdf(wide)).slice(1), ["D"]);
+
+  const manyRanges = streamBody([
+    "begincmap",
+    "10 begincodespacerange",
+    ...Array.from({ length: 8 }, () => "<0000> <0000>"),
+    "<8140> <9FFC>",
+    "<0000> <0000>",
+    "endcodespacerange",
+    "2 beginbfchar",
+    "<82> <0042>",
+    "<8180> <0043>",
+    "endbfchar",
+    "endcmap",
+  ].join("\n"));
+  const many = textPdf("BT /F1 12 Tf 72 700 Td <82008180> Tj ET", {
+    fontBody: "<< /Type /Font /Subtype /Type0 /BaseFont /Identity /Encoding /Identity-H /ToUnicode 6 0 R >>",
+    extraObjects: [{ num: 6, body: manyRanges }],
+  });
+  assert.deepEqual(textRows(inspectPdf(many)).slice(1), ["BC"]);
+});
+
+test("CMap decoding stops at the text limit", () => {
+  const cmap = streamBody([
+    "begincmap",
+    "1 begincodespacerange",
+    "<41> <41>",
+    "endcodespacerange",
+    "1 beginbfchar",
+    "<41> <0041>",
+    "endbfchar",
+    "endcmap",
+  ].join("\n"));
+  const bytes = textPdf(`BT /F1 12 Tf 72 700 Td (${"A".repeat(100001)}B) Tj ET`, {
+    fontBody: "<< /Type /Font /Subtype /Type0 /BaseFont /Identity /Encoding /Identity-H /ToUnicode 6 0 R >>",
+    extraObjects: [{ num: 6, body: cmap }],
+  });
+  const page = extractPdfText(bufferReader(bytes), { page: null }).pages[0];
+  assert.equal(page.truncated, true);
+  assert.equal(page.missingChars, false);
+});
+
+test("a hostile ToUnicode CMap decodes within the time limit", () => {
+  const ranges = Array.from({ length: 64 }, () => "<41414100> <41414100>").join("\n");
+  const cmap = streamBody(`begincmap\n64 begincodespacerange\n${ranges}\nendcodespacerange\nendcmap`);
+  const content = Buffer.from(`BT /F1 12 Tf 72 700 Td ${Array.from({ length: 4 }, () => `(${"A".repeat(1_000_000)}) Tj`).join(" ")} ET`, "latin1");
+  const pages = Array.from({ length: 4 }, (_, index) => ({
+    num: 100 + index,
+    body: `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 200 0 R >>`,
+  }));
+  const bytes = buildClassicPdf([
+    { num: 1, body: "<< /Type /Catalog /Pages 2 0 R >>" },
+    { num: 2, body: "<< /Type /Pages /Kids [100 0 R 101 0 R 102 0 R 103 0 R] /Count 4 >>" },
+    { num: 4, body: "<< /Type /Font /Subtype /Type0 /BaseFont /Identity /Encoding /Identity-H /ToUnicode 6 0 R >>" },
+    { num: 6, body: cmap },
+    ...pages,
+    { num: 200, body: streamBody(deflateSync(content), "/Filter /FlateDecode") },
+  ]);
+  const started = performance.now();
+  const result = extractPdfText(bufferReader(bytes), { page: null });
+  const elapsed = performance.now() - started;
+  assert.equal(result.pages.length, 4);
+  assert.equal(result.pages[0].error, false);
+  assert.ok(elapsed < 5000, `hostile CMap decode took ${Math.round(elapsed)} ms`);
+});
+
+test("a damaged ToUnicode stream makes only its own font unreadable", () => {
+  const damaged = [
+    streamBody("begincmap\n<0041\nendcmap"),
+    streamBody("not a character map", "/Filter /UnknownDecode"),
+    streamBody(Buffer.alloc(1024 * 1024 + 1, 0x20)),
+  ];
+  for (const cmap of damaged) {
+    const bytes = textPdf("BT /F1 12 Tf 72 700 Td (Good) Tj /F2 12 Tf <0041> Tj ET", {
+      resources: "<< /Font << /F1 4 0 R /F2 6 0 R >> >>",
+      extraObjects: [
+        { num: 6, body: "<< /Type /Font /Subtype /Type0 /BaseFont /Identity /Encoding /Identity-H /ToUnicode 7 0 R >>" },
+        { num: 7, body: cmap },
+      ],
+    });
+    const result = extractPdfText(bufferReader(bytes), { page: null });
+    assert.equal(result.pages[0].error, false);
+    assert.equal(result.pages[0].text, "Good");
+    assert.equal(result.pages[0].unreadable, true);
+    assert.ok(result.notes.some((note) => /font without a character map/i.test(note)));
+  }
+  const simple = textPdf("BT /F1 12 Tf 72 700 Td (Good) Tj /F2 12 Tf (Bad) Tj ET", {
+    resources: "<< /Font << /F1 4 0 R /F2 6 0 R >> >>",
+    extraObjects: [
+      { num: 6, body: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 7 0 R >>" },
+      { num: 7, body: damaged[0] },
+    ],
+  });
+  const simpleResult = extractPdfText(bufferReader(simple), { page: null });
+  assert.equal(simpleResult.pages[0].error, false);
+  assert.equal(simpleResult.pages[0].text, "Good");
+  assert.equal(simpleResult.pages[0].unreadable, true);
+});
+
 test("simple fonts use WinAnsi, MacRoman, Standard and Differences", () => {
   const winAnsi = textPdf("BT /F1 12 Tf 72 700 Td (caf\\351 \\200) Tj ET");
   assert.match(allText(inspectPdf(winAnsi)), /café €/);

@@ -1549,33 +1549,15 @@ fn synced_state_close_is_visible_while_syncing() {
 fn test_node(id: &str, parent_id: Option<&str>) -> Node {
     Node {
         id: id.to_string(),
-        kind: NodeKind::Call,
         call_id: Some(id.to_string()),
         session_key: "claude:s1".to_string(),
         parent_id: parent_id.map(str::to_string),
         role: NodeRole::Implementor,
         title: id.to_string(),
-        subtitle: String::new(),
-        model: String::new(),
-        effort: String::new(),
-        access: String::new(),
-        folder: String::new(),
-        folder_full: String::new(),
-        own_folder: String::new(),
-        doing: String::new(),
-        prompt: String::new(),
-        steps: 0.0,
-        steps_label: String::new(),
-        review_label: None,
-        started_at: 0.0,
-        ended_at: None,
         status: NodeStatus::Working,
         status_text: "working".to_string(),
         running: true,
-        order: 0.0,
-        runs_in: None,
-        harness: String::new(),
-        app_title: String::new(),
+        ..plain_node()
     }
 }
 
@@ -2481,31 +2463,26 @@ fn hidden_cards_do_not_move_their_program_into_other_programs() {
     let mut marks = crate::state::cards::CardMarks::default();
     crate::state::cards::close_card(&mut marks, find_node(&before, "session:claude:s1"));
     let after = state.canvas_trees_with_marks(ShowMode::All, NOW, &marks);
-    assert!(
-        after
+    let ids = |trees: &[Tree]| -> Vec<String> {
+        trees
             .iter()
             .flat_map(|tree| &tree.nodes)
-            .all(|node| node.id != "session:claude:s1")
-    );
+            .map(|node| node.id.clone())
+            .collect()
+    };
+    assert!(ids(&after).is_empty(), "{:?}", ids(&after));
     assert!(state.other_programs().is_empty());
 
     let visible = state.visible_trees(ShowMode::All, NOW);
     let collapsed: HashSet<String> = ["session:claude:s1".to_owned()].into_iter().collect();
     let (folded, _) = filter_collapsed(&visible, &collapsed);
-    assert!(
-        folded
-            .iter()
-            .flat_map(|tree| &tree.nodes)
-            .all(|node| node.id != "call:h")
-    );
+    assert_eq!(ids(&folded), vec!["session:claude:s1".to_owned()]);
     assert!(state.other_programs().is_empty());
 
     let active = state.visible_trees(ShowMode::Active, NOW);
-    assert!(
-        active
-            .iter()
-            .flat_map(|tree| &tree.nodes)
-            .all(|node| node.id != "call:h_end")
+    assert_eq!(
+        ids(&active),
+        vec!["session:claude:s1".to_owned(), "call:h".to_owned()]
     );
     assert!(state.other_programs().is_empty());
 }

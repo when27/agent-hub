@@ -1,6 +1,7 @@
 // The `presets` CLI command, moved out of bin/hub.js so it can be tested without child processes.
 // Returns the exit code (0 ok, 1 failed, 2 wrong usage) and never calls process.exit.
 import { readFileSync, statSync } from "node:fs";
+import { presetGuideOptions } from "../config.js";
 import { readSettings, updateSettings } from "../harness-hub/settings.js";
 import {
   MAX_PORTABLE_PRESET_BYTES,
@@ -61,7 +62,7 @@ function unknownTemplate(id, plugins) {
   return `Unknown template ${JSON.stringify(id)}. Choose one of: ${listPresetTemplates(plugins).map((template) => template.id).join(", ")}.`;
 }
 
-function runListOrGuide(presetName, extra, { stdout, stderr, usage }) {
+function runListOrGuide(presetName, extra, { config, stdout, stderr, usage }) {
   if (extra.length) return usage("Usage: node bin/hub.js presets [low|medium|high]");
   const names = Object.keys(PRESETS);
   if (!presetName) {
@@ -76,7 +77,7 @@ function runListOrGuide(presetName, extra, { stdout, stderr, usage }) {
     writeLine(stderr, `Unknown preset ${JSON.stringify(presetName)}. Choose one of: ${names.join(", ")}.`);
     return 2;
   }
-  writeLine(stdout, formatPresetGuide(getPreset(presetName)));
+  writeLine(stdout, formatPresetGuide(getPreset(presetName), {}, { agents: presetGuideOptions("", () => config).agents }));
   return 0;
 }
 

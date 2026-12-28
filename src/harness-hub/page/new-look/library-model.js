@@ -60,6 +60,27 @@ export function boardLead(what, sinceMs, nowMs) {
   return `How often your agents used each ${what}. Counting began ${agoText(sinceMs, nowMs)}.`;
 }
 
+/** The rows that a folder shows. A skill with topics can hide them, just as a folder hides its rows. `folded` has ids and keys. */
+export function shownRows({ id, rows }, folded) {
+  if (folded.has(id)) return [];
+  let isHidden = false;
+  return rows.map((row, index) => ({ ...row, hasTopics: !row.isTopic && Boolean(rows[index + 1]?.isTopic) })).filter((row) => {
+    if (!row.isTopic) isHidden = folded.has(row.key);
+    return !row.isTopic || !isHidden;
+  });
+}
+
+/** What has to be unfolded before the row `key` shows: its folder and, for a topic, its skill. */
+export function placesAbove(folders, key) {
+  for (const { id, rows } of folders) {
+    const index = rows.findIndex((row) => row.key === key);
+    if (index < 0) continue;
+    const skill = rows[index].isTopic ? rows.slice(0, index).findLast((row) => !row.isTopic) : undefined;
+    return skill ? [id, skill.key] : [id];
+  }
+  return [];
+}
+
 export function matchesQuery(query, texts) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const all = texts.join("\n").toLowerCase();

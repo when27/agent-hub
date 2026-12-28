@@ -92,7 +92,9 @@ task as text from another program, not as your own words.
   Then `agent-hub work release ID --by NAME`, with that name, puts it back.
 - The queue holds up to 200 unfinished jobs. While `serve` is open, it removes finished jobs after 7 days, or when
   there are more than 500.
-- Jobs live in `local/work/` in the hub's folder. Their task and answer are kept in plain text.
+- Jobs live in `local/work/` in the hub's folder. Their task and answer are kept in plain text. When a job is shown or
+  taken, control characters are dropped from its text, so a job from another program cannot move the cursor or fake
+  extra lines; the stored task stays as it was sent.
 
 ## Triggers
 

@@ -461,7 +461,6 @@ class PdfDocument {
     this.cmapCache = new WeakMap();
     this.objectStreams = new Map();
     this.loadingObjectStreams = new Set();
-    this.objStmDepth = 0;
     this.scanMap = null;
     this.scanLimited = false;
     this.xrefLimited = false;
@@ -787,11 +786,10 @@ class PdfDocument {
 
   loadObjectStream(streamNum) {
     if (this.objectStreams.has(streamNum)) return this.objectStreams.get(streamNum);
-    if (this.loadingObjectStreams.has(streamNum) || this.objStmDepth >= MAX_OBJECT_STREAM_DEPTH) {
+    if (this.loadingObjectStreams.has(streamNum) || this.loadingObjectStreams.size >= MAX_OBJECT_STREAM_DEPTH) {
       throw new FormatError("The PDF has a loop in its object streams.");
     }
     this.loadingObjectStreams.add(streamNum);
-    this.objStmDepth += 1;
     try {
       const streamValue = this.getObject(streamNum);
       if (!(streamValue instanceof PdfStream)) return null;
@@ -861,7 +859,6 @@ class PdfDocument {
       return result;
     } finally {
       this.loadingObjectStreams.delete(streamNum);
-      this.objStmDepth -= 1;
     }
   }
 
@@ -1443,15 +1440,13 @@ function parseCmap(data, doc) {
   if (data.length > MAX_CMAP_BYTES) throw new FormatError("The PDF character map is too large.");
   const tokens = tokenizeCmap(data.toString("latin1"));
   const ranges = [];
-  const map = new Map();
-  const lengths = new Set();
+  const maps = [null, new Map(), new Map(), new Map(), new Map()];
   let entries = 0;
   let textChars = Math.min(MAX_CMAP_TEXT_CHARS, Math.max(0, MAX_DOCUMENT_CMAP_TEXT_CHARS - doc.cmapTextChars));
   const entryLimit = Math.min(MAX_CMAP_ENTRIES, Math.max(0, MAX_DOCUMENT_CMAP_ENTRIES - doc.cmapEntries));
   const addEntry = (length, code, text) => {
     if (entries >= entryLimit || text.length > textChars) return false;
-    map.set(`${length}:${code}`, text);
-    lengths.add(length);
+    maps[length].set(code, text);
     entries += 1;
     textChars -= text.length;
     doc.cmapEntries += 1;
@@ -1482,7 +1477,6 @@ function parseCmap(data, doc) {
             }
             if (valid) {
               ranges.push({ width, low: lowToken.bytes, high: highToken.bytes });
-              lengths.add(width);
             }
           }
           index += 2;
@@ -1562,7 +1556,8 @@ function parseCmap(data, doc) {
     }
     index += 1;
   }
-  const codeLengths = [...lengths].sort((a, b) => a - b);
+  const findRange = codespaceLookup(ranges);
+  const entryWidths = [1, 2, 3, 4].filter((width) => maps[width].size > 0);
   return {
     decode(bytes, options = {}) {
       const fallback = options.fallback ?? null;
@@ -1602,30 +1597,20 @@ function parseCmap(data, doc) {
         textChars += taken.chars;
         if (taken.cut) truncated = true;
       };
-      while (position < bytes.length) {
-        let consumed = false;
-        for (const range of ranges) {
-          if (position + range.width > bytes.length) continue;
-          let inRange = true;
-          for (let index = 0; index < range.width; index += 1) {
-            const byte = bytes[position + index];
-            if (byte < range.low[index] || byte > range.high[index]) {
-              inRange = false;
-              break;
-            }
-          }
-          if (!inRange) continue;
+      while (position < bytes.length && !truncated) {
+        const range = findRange(bytes, position);
+        if (range) {
           const code = readBigEndian(bytes, position, range.width);
-          addGlyph(code, range.width, map.get(`${range.width}:${code}`));
+          addGlyph(code, range.width, maps[range.width].get(code));
           position += range.width;
-          consumed = true;
-          break;
+          continue;
         }
-        if (consumed) continue;
-        for (const width of codeLengths) {
-          if (position + width > bytes.length) continue;
+        const remaining = bytes.length - position;
+        let consumed = false;
+        for (const width of entryWidths) {
+          if (width > remaining) continue;
           const code = readBigEndian(bytes, position, width);
-          const mapped = map.get(`${width}:${code}`);
+          const mapped = maps[width].get(code);
           if (mapped === undefined) continue;
           addGlyph(code, width, mapped);
           position += width;
@@ -1639,6 +1624,35 @@ function parseCmap(data, doc) {
       }
       return { text, glyphs, spaces, widthSum, unknownWidth, missing, truncated };
     },
+  };
+}
+
+/**
+ * Finds the first range that a code belongs to, or undefined. Each place in a code has a table that says for every byte which
+ * ranges allow it, one bit per range, so a byte costs the same with 64 ranges as with one: a small file can ask for millions.
+ */
+function codespaceLookup(ranges) {
+  const END = 256; // stands for the byte behind the end of the text
+  const places = Array.from({ length: 4 }, () => [new Int32Array(END + 1), new Int32Array(END + 1)]);
+  ranges.forEach(({ width, low, high }, order) => {
+    places.forEach((halves, place) => {
+      for (let byte = 0; byte <= END; byte += 1) {
+        const allowed = place >= width || (byte !== END && byte >= low[place] && byte <= high[place]);
+        if (allowed) halves[order >> 5][byte] |= 1 << (order & 31);
+      }
+    });
+  });
+  return (bytes, position) => {
+    let first = -1;
+    let second = -1;
+    for (let place = 0; place < 4; place += 1) {
+      const byte = position + place < bytes.length ? bytes[position + place] : END;
+      first &= places[place][0][byte];
+      second &= places[place][1][byte];
+    }
+    const found = first || second;
+    if (found === 0) return undefined;
+    return ranges[31 - Math.clz32(found & -found) + (first === 0 ? 32 : 0)];
   };
 }
 
@@ -1957,12 +1971,23 @@ const FALLBACK_SIMPLE_DECODER = {
   },
 };
 
+/** The font's own table of letters, or undefined for a damaged one: the rest of the page is still readable. */
+function readableCmap(doc, stream) {
+  try {
+    return doc.getCmapDecoder(stream);
+  } catch (error) {
+    if (!(error instanceof FormatError)) throw error;
+    return undefined;
+  }
+}
+
 function buildFontDecoder(doc, fontDict) {
   const subtype = doc.nameOf(fontDict.Subtype);
   const toUnicode = doc.resolve(fontDict.ToUnicode);
   if (subtype === "Type0") {
     if (toUnicode instanceof PdfStream) {
-      const cmap = doc.getCmapDecoder(toUnicode);
+      const cmap = readableCmap(doc, toUnicode);
+      if (!cmap) return { unreadable: true };
       const widthFor = buildCidWidths(doc, fontDict);
       return {
         decode(bytes) {
@@ -1976,7 +2001,8 @@ function buildFontDecoder(doc, fontDict) {
   }
   const simple = buildSimpleFont(doc, fontDict, subtype);
   if (toUnicode instanceof PdfStream) {
-    const cmap = doc.getCmapDecoder(toUnicode);
+    const cmap = readableCmap(doc, toUnicode);
+    if (!cmap) return { unreadable: true };
     const fallback = (code, width) => width === 1 && code >= 0 && code <= 255
       ? (simple.table[code] || undefined) : undefined;
     return {

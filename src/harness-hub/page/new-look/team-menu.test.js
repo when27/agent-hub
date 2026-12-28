@@ -1,39 +1,9 @@
-import test, { afterEach, beforeEach } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
+import { useFakePage } from "../../../../dev/new-look/fake-page.js";
 import { TeamMenu } from "./team-menu.js";
 
-class FakeElement {
-  constructor(tag) {
-    this.tag = tag;
-    this.children = [];
-    this.className = "";
-    this.dataset = {};
-    this.attributes = new Map();
-  }
-  get textContent() {
-    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
-  }
-  set textContent(value) {
-    const text = String(value ?? "");
-    this.children = text === "" ? [] : [text];
-  }
-  appendChild(child) { this.children.push(child); return child; }
-  append(...nodes) { for (const node of nodes) this.children.push(node); }
-  prepend(child) { this.children.unshift(child); }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-  addEventListener() {}
-}
-
-let realDocument;
-beforeEach(() => {
-  realDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
-});
-afterEach(() => {
-  if (realDocument === undefined) delete globalThis.document;
-  else globalThis.document = realDocument;
-});
+useFakePage();
 
 test("a menu item gets its icon before the words and its key after them", () => {
   const menu = new TeamMenu();

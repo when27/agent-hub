@@ -1,16 +1,15 @@
 // Loads agents.config.json and answers questions about the agents in it.
-import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { dirname, join, posix, resolve, win32 } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agySettingsPath } from "./agy-settings.js";
 import { DSH_READ_TOOLS, dshAllowedTools, parseActions } from "./delegation/action-gates.js";
 import { dshRoutePath, dshToolsPatch, parseRoutePlaceholder, writeDshPatch } from "./dsh-route.js";
+import { isPlainObject } from "./harness-hub/protocol.js";
 import { roleOverrideError } from "./pipeline/presets.js";
-import { realHome } from "./updater/platform.js";
-import { buildHubPath, envValue, pathKey } from "./hub-path.js";
-import { findCommand } from "./executable-lookup.js";
-export { buildHubPath };
+import { envValue, pathKey } from "./hub-path.js";
+import { hubPath } from "./program-path.js";
+export { commandExists } from "./program-path.js";
 
 export const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const WORKSPACE_ROOT_ENV = "AGENT_HUB_WORKSPACE_ROOT";
@@ -121,12 +120,6 @@ export function hubArgument(value, { helperEnv } = {}) {
 
 const WINDOW_KEYS = Object.freeze(["enabled", "renderer"]);
 const WINDOW_RENDERERS = Object.freeze(["auto", "native", "browser"]);
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function shortValue(value) {
   let text;
@@ -258,54 +251,33 @@ export function hasWorkerChain(load = loadConfig) {
   }
 }
 
+/**
+ * What a preset guide for `caller` has to know: whether runs of parts are on, and which agents can be called at all.
+ * Without readable settings `agents` is undefined, and the guide names the usual ones.
+ */
+export function presetGuideOptions(caller = currentCaller(), load = loadConfig) {
+  try {
+    const config = load();
+    return { caller, hasChain: hasWorkerChain(() => config), agents: callableAgents(config, caller).map(([name]) => name) };
+  } catch {
+    return { caller, hasChain: false };
+  }
+}
+
 /** Which agent is running this hub process (set in each agent's MCP config), so it never calls itself. */
 export function currentCaller() {
   return (process.env.AGENT_HUB_CALLER || "unknown").toLowerCase();
+}
+
+/** True when two agent names mean the same agent, whatever the letter case of the key in agents.config.json. */
+export function sameAgentName(a, b) {
+  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 }
 
 /** How many hub hops deep this process is. 0 = started directly by an agent the user is talking to. */
 export function currentDepth(env = process.env) {
   const n = Number.parseInt(env?.AGENT_HUB_DEPTH || "0", 10);
   return Number.isFinite(n) && n >= 0 ? n : 0;
-}
-
-// --- PATH ---
-// Agents start the hub with the PATH they were started with. A CLI installed afterwards (winget adds it
-// to the user PATH) stays invisible until every app restarts. On Windows, add the PATH entries saved in
-// the registry, so a fresh install works at once.
-
-let cachedPath;
-
-export function hubPath(options) {
-  if (!options && cachedPath !== undefined) return cachedPath;
-  const platform = options?.platform ?? process.platform;
-  const env = options?.env ?? process.env;
-  const saved = options?.saved ?? (platform === "win32" && !options
-    ? [
-        readRegistryPath("HKCU\\Environment"),
-        readRegistryPath("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),
-      ]
-    : []);
-  const result = buildHubPath({
-    current: env[pathKey(env)] || "",
-    platform,
-    env,
-    home: options?.home ?? realHome(),
-    execPath: options?.execPath ?? process.execPath,
-    exists: options?.exists ?? existsSync,
-    saved,
-  });
-  if (!options) cachedPath = result;
-  return result;
-}
-
-function readRegistryPath(key) {
-  // By its full path: a bare name is first looked for in the current folder, which can be any project.
-  const reg = win32.join(envValue(process.env, "SystemRoot") || "C:\\Windows", "System32", "reg.exe");
-  const r = spawnSync(reg, ["query", key, "/v", "Path"], { encoding: "utf8", windowsHide: true });
-  if (r.status !== 0) return "";
-  const m = r.stdout.match(/^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/im);
-  return m ? m[1].trim() : "";
 }
 
 const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
@@ -317,8 +289,11 @@ const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
 export function hubEnv(extra = {}, without = []) {
   const env = { ...process.env };
   const key = pathKey(env);
-  const removed = new Set(["PATH", ...without.map((name) => name.toUpperCase())]);
-  for (const k of Object.keys(env)) if (removed.has(k.toUpperCase())) delete env[k];
+  const removed = new Set(without.map((name) => name.toUpperCase()));
+  for (const k of Object.keys(env)) {
+    // On Linux and macOS PATH and path are different variables; only Windows ignores the case.
+    if (k === key || (process.platform === "win32" && k.toUpperCase() === "PATH") || removed.has(k.toUpperCase())) delete env[k];
+  }
   env[key] = hubPath();
   delete env.AGENT_HUB_TRACE; // a debugging switch for this hub only, not for the helpers it starts
   // npm's .cmd files start a bare "node", which cmd.exe would first look for in the project folder.
@@ -326,53 +301,7 @@ export function hubEnv(extra = {}, without = []) {
   return { ...env, ...extra };
 }
 
-const commandCache = new Map();
-
-export function clearCommandCache() {
-  commandCache.clear();
-  cachedPath = undefined;
-}
-
-/** The file that `command` starts, or undefined. */
-export function findExecutableOnPath(command, pathValue, platform = process.platform) {
-  if (typeof command !== "string" || command.trim() === "") return undefined;
-  const delimiter = platform === "win32" ? ";" : ":";
-  const paths = platform === "win32" ? win32 : posix;
-  const candidates = command.includes("/") || command.includes("\\")
-    ? [command]
-    : String(pathValue || "").split(delimiter).filter(Boolean).map((folder) => paths.join(folder, command));
-  for (const candidate of candidates) {
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      if (platform !== "win32") accessSync(candidate, fsConstants.X_OK);
-      return candidate;
-    } catch {
-      // Try the next PATH entry.
-    }
-  }
-  return undefined;
-}
-
-/** True when `command` resolves on the hub's PATH. */
-export function commandExists(command, options) {
-  if (!options && commandCache.has(command)) return commandCache.get(command);
-  const platform = options?.platform ?? process.platform;
-  let found;
-  if (platform === "win32") {
-    const env = { ...process.env, ...(options?.env ?? {}) };
-    const envPath = options?.path ?? (options ? env[pathKey(env)] || "" : hubPath());
-    found = findCommand(command, { env, platform, path: envPath }) !== undefined;
-  } else {
-    const pathValue = options?.path ?? (options?.env
-      ? buildHubPath({ current: options.env[pathKey(options.env)] || "", platform, env: options.env })
-      : hubPath());
-    found = findExecutableOnPath(command, pathValue, platform) !== undefined;
-  }
-  if (!options) commandCache.set(command, found);
-  return found;
-}
-
 /** Agents this process may call: enabled, and not the caller itself. */
 export function callableAgents(config, caller = currentCaller()) {
-  return Object.entries(config.agents).filter(([name, agent]) => agent.enabled && name !== caller);
+  return Object.entries(config.agents).filter(([name, agent]) => agent.enabled && !sameAgentName(name, caller));
 }

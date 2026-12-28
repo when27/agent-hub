@@ -1,24 +1,34 @@
 // What the Skills and the Tools page share: the list with a search beside the details, and the leader board.
 import { makeButton } from "./controls.js";
-import { SPANS, boardLead, leaderBoard } from "./library-model.js";
+import { SPANS, boardLead, leaderBoard, placesAbove, shownRows } from "./library-model.js";
 import { byId, make, makeIcon } from "./sidebar.js";
 
-/** Replaces what `el` holds, and gives the keyboard back to the button with the same `data-key`. */
+/** Replaces what `el` holds, and gives the keyboard back to the button with the same `data-key` or `data-fold`. */
 function redraw(el, children) {
-  const focusedKey = el.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  const { key, fold } = el.contains(document.activeElement) ? document.activeElement.dataset : {};
   el.replaceChildren(...children);
-  if (focusedKey === undefined) return;
-  [...el.querySelectorAll("button")].find((button) => button.dataset.key === focusedKey)?.focus({ preventScroll: true });
+  if (key === undefined && fold === undefined) return;
+  [...el.querySelectorAll("button")].find(({ dataset }) => dataset.key === key && dataset.fold === fold)?.focus({ preventScroll: true });
 }
 
-function makeRow({ key, title, isTopic, count, isUnsaved }, icon, isOpen) {
+/** A button that shows or hides what belongs to `id`. */
+function makeFold(className, id, isFolded) {
+  const button = make("button", className);
+  button.type = "button";
+  button.dataset.fold = id;
+  button.setAttribute("aria-expanded", String(!isFolded));
+  button.append(makeIcon(isFolded ? "caret-right" : "caret-down"));
+  return button;
+}
+
+function makeRow({ key, title, isTopic, count, isUnsaved }, isOpen) {
   const button = make("button", "library-row");
   button.type = "button";
   button.dataset.key = key;
   button.classList.toggle("is-topic", isTopic);
   button.title = title;
   if (isOpen) button.setAttribute("aria-current", "true");
-  button.append(makeIcon(icon), make("span", "library-name", title));
+  button.append(make("span", "library-name", title));
   if (isUnsaved) button.append(make("span", "library-unsaved", "Not saved"));
   if (count > 0) {
     const number = make("span", "library-count", String(count));
@@ -49,8 +59,11 @@ export class ListNote {
 
 /** The two halves of the page. `onOpen(key)` gets "" for the leader board and null to go back to the list in a narrow window. */
 export class Library {
-  constructor({ rootId, name, searchText, icon, top = [], onOpen, onQuery, onRetry }) {
-    this.icon = icon;
+  constructor({ rootId, name, searchText, top = [], onOpen, onQuery, onRetry }) {
+    this.folders = [];
+    this.openKey = null;
+    this.folded = new Set(); // ids of folders and keys of skills, until the window closes
+    this.mustUnfold = false; // what was opened last still has to be brought into sight
     this.drawn = "";
     this.search = make("input");
     Object.assign(this.search, { type: "search", placeholder: searchText, autocomplete: "off", spellcheck: false });
@@ -63,8 +76,12 @@ export class Library {
 
     this.rows = make("div", "library-rows");
     this.rows.addEventListener("click", (event) => {
-      const key = event.target.closest("button")?.dataset.key;
-      if (key !== undefined) onOpen(key);
+      const { key, fold } = event.target.closest("button")?.dataset ?? {};
+      if (key !== undefined) {
+        this.mustUnfold = true;
+        onOpen(key);
+      }
+      if (fold !== undefined) this.toggle(fold);
     });
     const list = make("nav", "library-list");
     list.setAttribute("aria-label", name);
@@ -74,11 +91,11 @@ export class Library {
     this.back.addEventListener("click", () => onOpen(null));
     this.detail = make("div", "library-detail");
     this.note = new ListNote(onRetry);
-    const side = make("section", "library-side");
-    side.append(this.back, this.detail);
+    this.side = make("section", "library-side");
+    this.side.append(this.back, this.detail);
 
     this.el = make("div", "library");
-    this.el.append(this.note.el, list, side);
+    this.el.append(this.note.el, list, this.side);
     byId(rootId).append(this.el);
   }
 
@@ -86,25 +103,62 @@ export class Library {
   render(folders, openKey, note, isError) {
     this.el.classList.toggle("is-list", openKey === null);
     this.note.render(note, isError);
-    const drawn = JSON.stringify([folders, openKey]);
-    if (drawn === this.drawn) return;
-    this.drawn = drawn;
-    const board = makeRow({ key: "", title: "Leader board", isTopic: false, count: 0, isUnsaved: false }, "trophy", !openKey);
-    redraw(this.rows, [board, ...folders.map((folder) => this.makeFolder(folder, openKey))]);
+    if (openKey !== this.openKey) {
+      this.mustUnfold = true;
+      this.side.scrollTop = 0;
+    }
+    Object.assign(this, { folders, openKey });
+    // The leader board, a new skill and a search open rows that may be folded away. A search leaves out the skill of a topic.
+    if (this.mustUnfold && !this.isSearching) {
+      placesAbove(folders, openKey).forEach((id) => this.folded.delete(id));
+      this.mustUnfold = false;
+    }
+    this.drawRows();
   }
 
-  makeFolder({ id, title, empty, rows }, openKey) {
+  get isSearching() {
+    return this.search.value.trim() !== "";
+  }
+
+  toggle(id) {
+    if (!this.folded.delete(id)) this.folded.add(id);
+    this.drawRows();
+  }
+
+  drawRows() {
+    const { folders, openKey, isSearching } = this;
+    const drawn = JSON.stringify([folders, openKey, [...this.folded], isSearching]);
+    if (drawn === this.drawn) return;
+    this.drawn = drawn;
+    const board = makeRow({ key: "", title: "Leader board", isTopic: false, count: 0, isUnsaved: false }, !openKey);
+    board.prepend(makeIcon("trophy"));
+    redraw(this.rows, [board, ...folders.map((folder) => this.makeFolder(folder, isSearching))]);
+  }
+
+  /** A search shows everything it finds, so nothing can be folded meanwhile. */
+  makeFolder(folder, isSearching) {
+    const { id, title, empty } = folder;
+    const folded = isSearching ? new Set() : this.folded;
     const el = make("section", "library-folder");
     const head = make("h2");
     head.id = `${this.el.parentElement.id}-${id}`;
-    head.append(makeIcon("folder"), make("span", "library-name", title));
+    const fold = makeFold("library-head", id, folded.has(id));
+    fold.disabled = isSearching;
+    fold.append(makeIcon("folder"), make("span", "library-name", title));
+    head.append(fold);
     el.setAttribute("aria-labelledby", head.id);
     el.append(head);
+    if (folded.has(id)) return el;
     if (empty) el.append(make("p", "library-empty", empty));
     const list = make("ul");
-    for (const row of rows) {
+    for (const row of shownRows(folder, folded)) {
       const item = make("li");
-      item.append(makeRow(row, this.icon, row.key === openKey));
+      item.append(makeRow(row, row.key === this.openKey));
+      if (row.hasTopics && !isSearching) {
+        const topics = makeFold("library-fold", row.key, folded.has(row.key));
+        topics.setAttribute("aria-label", `Topics of ${row.title}`);
+        item.append(topics);
+      }
       list.append(item);
     }
     el.append(list);

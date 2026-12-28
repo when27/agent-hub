@@ -62,15 +62,6 @@ impl ProcessState {
             _ => None,
         }
     }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Loading => "loading",
-            Self::Ready => "ready",
-            Self::Unavailable => "unavailable",
-            Self::Empty => "empty",
-        }
-    }
 }
 
 /// Where a process was discovered. Only live hub evidence makes it MCP-native.
@@ -82,17 +73,6 @@ pub enum ProcessSource {
     Unknown,
 }
 
-impl ProcessSource {
-    /// The lowercase identifier used by filters and serialized canvas nodes.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Mcp => "mcp",
-            Self::Foreign => "foreign",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
 /// Reported activity of one process instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,16 +80,6 @@ pub enum ProcessStatus {
     Working,
     Idle,
     Unknown,
-}
-
-impl ProcessStatus {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Working => "working",
-            Self::Idle => "idle",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 /// One AI process instance, normalized like `normalizeProcessEntry` in `page/model.js`.
@@ -234,7 +204,6 @@ pub struct InfoPatch {
     pub session: Option<Option<String>>,
     pub role: Option<Option<Role>>,
     pub read_only: Option<bool>,
-    pub resumed: Option<bool>,
     pub started: Option<f64>,
 }
 
@@ -623,7 +592,6 @@ fn convert_info(info: &Map<String, Value>) -> InfoPatch {
         session: nullable_string("session"),
         role,
         read_only: info.get("readOnly").and_then(Value::as_bool),
-        resumed: info.get("resumed").and_then(Value::as_bool),
         started: finite_number(info.get("started")),
     }
 }

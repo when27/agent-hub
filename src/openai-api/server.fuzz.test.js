@@ -151,6 +151,7 @@ async function startServer(t, { ask, limits } = {}) {
     ask,
     now: () => 1700000000000,
     limits,
+    stateDir: join(dir, "state"),
   });
   const address = await server.listen(0);
   t.after(async () => {

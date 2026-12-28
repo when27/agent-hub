@@ -269,10 +269,6 @@ function queryMatchesSymbol(symbol, query) {
 
 function relationTargetMatchesQuery(target, query) {
   if (!target || !query) return false;
-  if (target === query) return true;
-  if (query.includes(".")) {
-    if (target.endsWith(`.${query}`) || query.endsWith(`.${target}`)) return true;
-  }
   return targetKeyFor(target) === targetKeyFor(query);
 }
 
@@ -811,6 +807,36 @@ function recordsNaming(defs, recordsByTargetKey) {
   return names.size === 1 ? recordsByTargetKey.get([...names][0]) ?? [] : null;
 }
 
+function formatSiteQuery(graph, {
+  tool, countNoun, foundNoun, symbol, pathArg, displayName, displayPath, defs, matches, limit,
+}) {
+  const total = matches.length;
+  const selected = matches.slice(0, limit);
+  const lines = [];
+  const countText = total ? `: ${total} ${total === 1 ? countNoun : countNoun + "s"}` : "";
+  lines.push(queryHeader(tool, displayName, displayPath, countText, defs, total > 0));
+  if (defs.pathHadNoDefinition) {
+    lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
+  }
+  for (const line of definitionLines(defs.selected, defs.identities.length > 1)) lines.push(line);
+  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
+  const hasAmbiguous = appendGroupedSites(lines,
+    selected.map(item => relationItem(graph, item.record, item.match, showTargetQualifier)));
+  if (!total) {
+    lines.push(`No ${foundNoun}s found for "${displayName}".`);
+    if (defs.identities.length === 0) {
+      const suggestions = suggestSymbols(graph.allSymbols, symbol, 3);
+      if (suggestions.length) lines.push(`Did you mean: ${suggestions.join(", ")}`);
+    }
+  }
+  const notes = [];
+  if (total > selected.length) notes.push(`showing ${selected.length} of ${total} ${foundNoun}s (limit ${limit})`);
+  if (hasAmbiguous) notes.push("? = ambiguous target");
+  const noteLine = formatNotes(notes);
+  if (noteLine) lines.push(noteLine);
+  return capOutput(lines);
+}
+
 function runFindReferences(graph, symbol, pathArg, limit, { skipTests = false, targetSymbol = null } = {}) {
   const defs = findDefinitionMatches(graph, symbol, pathArg, targetSymbol);
   const displayName = targetSymbol ? targetSymbol.qualified : symbol;
@@ -827,31 +853,10 @@ function runFindReferences(graph, symbol, pathArg, limit, { skipTests = false, t
     (a.record.column ?? 0) - (b.record.column ?? 0) ||
     a.record.kind.localeCompare(b.record.kind) ||
     a.record.target.localeCompare(b.record.target));
-  const total = matches.length;
-  const selected = matches.slice(0, limit);
-  const lines = [];
-  const countText = total ? `: ${total} ${total === 1 ? "reference" : "references"}` : "";
-  lines.push(queryHeader("find_references", displayName, displayPath, countText, defs, total > 0));
-  if (defs.pathHadNoDefinition) {
-    lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
-  }
-  for (const line of definitionLines(defs.selected, defs.identities.length > 1)) lines.push(line);
-  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
-  const hasAmbiguous = appendGroupedSites(lines,
-    selected.map(item => relationItem(graph, item.record, item.match, showTargetQualifier)));
-  if (!total) {
-    lines.push(`No references found for "${displayName}".`);
-    if (defs.identities.length === 0) {
-      const suggestions = suggestSymbols(graph.allSymbols, symbol, 3);
-      if (suggestions.length) lines.push(`Did you mean: ${suggestions.join(", ")}`);
-    }
-  }
-  const notes = [];
-  if (total > selected.length) notes.push(`showing ${selected.length} of ${total} references (limit ${limit})`);
-  if (hasAmbiguous) notes.push("? = ambiguous target");
-  const noteLine = formatNotes(notes);
-  if (noteLine) lines.push(noteLine);
-  return capOutput(lines);
+  return formatSiteQuery(graph, {
+    tool: "find_references", countNoun: "reference", foundNoun: "reference",
+    symbol, pathArg, displayName, displayPath, defs, matches, limit,
+  });
 }
 
 function findMatchingCallRecords(graph, defs, displayName, { skipTests = false, excludeTargetId = null } = {}) {
@@ -924,31 +929,10 @@ function runFindCallers(graph, symbol, pathArg, limit, { skipTests = false, targ
     a.record.line - b.record.line ||
     (a.record.column ?? 0) - (b.record.column ?? 0) ||
     a.record.target.localeCompare(b.record.target));
-  const total = matches.length;
-  const selected = matches.slice(0, limit);
-  const lines = [];
-  const countText = total ? `: ${total} ${total === 1 ? "call" : "calls"}` : "";
-  lines.push(queryHeader("find_callers", displayName, displayPath, countText, defs, total > 0));
-  if (defs.pathHadNoDefinition) {
-    lines.push(`No definition found in ${pathArg}; searching definitions elsewhere.`);
-  }
-  for (const line of definitionLines(defs.selected, defs.identities.length > 1)) lines.push(line);
-  const showTargetQualifier = defs.identities.length > 1 || defs.pathHadNoDefinition;
-  const hasAmbiguous = appendGroupedSites(lines,
-    selected.map(item => relationItem(graph, item.record, item.match, showTargetQualifier)));
-  if (!total) {
-    lines.push(`No callers found for "${displayName}".`);
-    if (defs.identities.length === 0) {
-      const suggestions = suggestSymbols(graph.allSymbols, symbol, 3);
-      if (suggestions.length) lines.push(`Did you mean: ${suggestions.join(", ")}`);
-    }
-  }
-  const notes = [];
-  if (total > selected.length) notes.push(`showing ${selected.length} of ${total} callers (limit ${limit})`);
-  if (hasAmbiguous) notes.push("? = ambiguous target");
-  const noteLine = formatNotes(notes);
-  if (noteLine) lines.push(noteLine);
-  return capOutput(lines);
+  return formatSiteQuery(graph, {
+    tool: "find_callers", countNoun: "call", foundNoun: "caller",
+    symbol, pathArg, displayName, displayPath, defs, matches, limit,
+  });
 }
 
 function collectDependencyEntries(graph, targetFiles, depth) {
@@ -959,10 +943,6 @@ function collectDependencyEntries(graph, targetFiles, depth) {
   const queue = targetFiles.map((filePath) => ({ filePath, depth: 0 }));
   while (queue.length) {
     const current = queue.shift();
-    if (current.depth >= depth) {
-      if ((graph.importsByFile.get(current.filePath)?.length ?? 0) > 0) depthLimited = true;
-      continue;
-    }
     const nextDepth = current.depth + 1;
     const imports = graph.importsByFile.get(current.filePath) ?? [];
     for (const entry of imports) {
@@ -1156,10 +1136,6 @@ function collectSymbolImpactEntries(graph, rootNodes, depth, skipTests = false) 
   };
   while (queue.length) {
     const node = queue.shift();
-    if (node.depth >= depth) {
-      if ((graph.usagesByTargetKey.get(node.name)?.length ?? 0) > 0) depthLimited = true;
-      continue;
-    }
     const records = graph.usagesByTargetKey.get(node.name) ?? [];
     for (const record of records) {
       if (skipTests && isTestFile(record.filePath)) continue;
@@ -1319,10 +1295,6 @@ function runFileImpact(graph, pathArg, depth, limit, skipTests = false) {
   const queue = [{ filePath: pathArg, depth: 0 }];
   while (queue.length) {
     const current = queue.shift();
-    if (current.depth >= depth) {
-      if ((graph.reverseImports.get(current.filePath)?.length ?? 0) > 0) depthLimited = true;
-      continue;
-    }
     const nextDepth = current.depth + 1;
     const edges = graph.reverseImports.get(current.filePath) ?? [];
     for (const edge of edges) {
@@ -1369,7 +1341,7 @@ function runFileImpact(graph, pathArg, depth, limit, skipTests = false) {
   if (!total) lines.push(`No impacted dependents found for ${pathArg}.`);
   const notes = [];
   if (searchTruncated) notes.push("impact search truncated");
-  if (depthLimited) notes.push(`depth limit ${depth} reached`);
+  if (depthLimited && depth !== 1) notes.push(`depth limit ${depth} reached`);
   if (total > selected.length) notes.push(`showing ${selected.length} of ${total} impacts (limit ${limit})`);
   const noteLine = formatNotes(notes);
   if (noteLine) lines.push(noteLine);

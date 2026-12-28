@@ -4,9 +4,10 @@
 use super::super::controls::{
     Button, HEIGHT, Row, SwitchKind, list, open_list, switch, switch_width,
 };
-use super::super::theme::{Icon, Look, MEDIUM, PAGE_TITLE, layout};
+use super::super::theme::{Icon, Look, PAGE_TITLE, SMALL, layout};
 use super::super::{icon, paint_text};
 use super::{Action, BUTTON_GAP, NARROW_BAR, paint_edge, side_of};
+use crate::shell::app::OFFLINE_NOTE;
 use eframe::egui::{
     Align, Layout, Response, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
@@ -202,28 +203,32 @@ impl TopBar<'_> {
             let cursor = bar_ui.cursor().min.x;
             let room = (right_start - gap - cursor).max(0.0);
             if room >= NOTE_MIN_ROOM {
-                let (piece_w, word) = if room >= NOTE_FULL_ROOM {
-                    let text_w = (room - NOTE_ICON - NOTE_GAP).max(0.0);
-                    let word = layout(bar_ui.painter(), note, MEDIUM, look.warn, text_w, 1);
-                    (NOTE_ICON + NOTE_GAP + word.size().x, Some(word))
+                let is_warning = note == OFFLINE_NOTE;
+                let (color, icon_size, text_left) = if is_warning {
+                    (look.warn, NOTE_ICON, NOTE_ICON + NOTE_GAP)
                 } else {
-                    (NOTE_ICON, None)
+                    (look.fg2, 0.0, 0.0)
                 };
-                let height = word
-                    .as_ref()
-                    .map_or(NOTE_ICON, |word| word.size().y.max(NOTE_ICON));
-                let (rect, response) =
-                    bar_ui.allocate_exact_size(vec2(piece_w, height), Sense::hover());
+                // In a narrow bar the sign alone has to do.
+                let word = (!is_warning || room >= NOTE_FULL_ROOM).then(|| {
+                    let text_w = (room - text_left).max(0.0);
+                    layout(bar_ui.painter(), note, SMALL, color, text_w, 1)
+                });
+                let size = word.as_ref().map_or(vec2(icon_size, icon_size), |word| {
+                    vec2(text_left + word.size().x, word.size().y.max(icon_size))
+                });
+                let (rect, response) = bar_ui.allocate_exact_size(size, Sense::hover());
                 let center_y = rect.center().y.round();
-                let icon_center = pos2((rect.left() + NOTE_ICON / 2.0).round(), center_y);
-                let painter = bar_ui.painter();
-                icon::REFRESH.paint(painter, icon_center, NOTE_ICON, look.warn);
+                if is_warning {
+                    let icon_center = pos2((rect.left() + NOTE_ICON / 2.0).round(), center_y);
+                    icon::REFRESH.paint(bar_ui.painter(), icon_center, NOTE_ICON, color);
+                }
                 if let Some(word) = word {
                     let text_at = pos2(
-                        (rect.left() + NOTE_ICON + NOTE_GAP).round(),
+                        (rect.left() + text_left).round(),
                         (center_y - word.size().y / 2.0).round(),
                     );
-                    paint_text(painter, text_at, word);
+                    paint_text(bar_ui.painter(), text_at, word);
                 }
                 let response = response.on_hover_text(note);
                 response
@@ -279,7 +284,7 @@ impl TopBar<'_> {
                 switch(
                     &mut right_ui,
                     look,
-                    "Show helpers",
+                    "Which helpers to show",
                     &SHOW_CHOICES,
                     show_chosen,
                     SwitchKind::Normal,
@@ -289,7 +294,7 @@ impl TopBar<'_> {
                 list(
                     &mut right_ui,
                     look,
-                    "Show helpers",
+                    "Which helpers to show",
                     &SHOW_CHOICES,
                     show_chosen,
                     SHOW_LIST_WIDTH,

@@ -62,6 +62,25 @@ test("contentless BM25 handles compounds, filtering, replacement and deletion", 
   assert.equal(db.prepare("SELECT count(*) n FROM terms").get().n, 0);
 });
 
+test("passageTokens clamps zero and negative section lines before reading lines", () => {
+  const text = "first\nsecond\nthird";
+  const passages = sections => passageTokens("x.js", text, sections)
+    .map(({ startLine, endLine, words }) => ({ startLine, endLine, words }));
+  const reference = passages([{ startLine: 1, endLine: 2 }]);
+  assert.equal(reference[0].words.split(" ").length, 4);
+
+  assert.deepEqual(passages([{ startLine: 0, endLine: 2 }]), [
+    { startLine: 0, endLine: 2, words: reference[0].words },
+  ]);
+  assert.deepEqual(passages([{ startLine: -1, endLine: 2 }]), [
+    { startLine: 0, endLine: 2, words: reference[0].words },
+  ]);
+  const emptyWords = passageTokens("x.js", "", undefined)[0].words;
+  assert.deepEqual(passages([{ startLine: 1, endLine: -1 }]), [
+    { startLine: 1, endLine: 0, words: emptyWords },
+  ]);
+});
+
 test("keyword strength is the share of query words the passage contains", async t => {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(":memory:");

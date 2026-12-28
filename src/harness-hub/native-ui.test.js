@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   chooseNativeUi, closeNativeUi, findNativeUi, launchNativeUi, nativeUiCandidates,
 } from "./native-ui.js";
@@ -85,6 +85,22 @@ test("native window lookup uses the packaged path or the explicit override", () 
     }),
     "/opt/window",
     "an explicit override still works on an unsupported platform",
+  );
+});
+
+test("a relative AGENT_HUB_NATIVE_UI path is resolved against the current folder", () => {
+  const relative = join("some-folder", "window-program");
+  const expected = resolve(relative);
+  assert.deepEqual(
+    nativeUiCandidates({ platform: process.platform, env: { AGENT_HUB_NATIVE_UI: relative }, hubRoot: "/hub", version: "1.2.3" }),
+    [expected],
+  );
+  assert.equal(
+    findNativeUi({
+      platform: process.platform, env: { AGENT_HUB_NATIVE_UI: relative }, hubRoot: "/hub", version: "1.2.3",
+      exists: (path) => path === expected,
+    }),
+    expected,
   );
 });
 

@@ -1077,10 +1077,10 @@
       $("#setup").hidden = false;
       $("#setup-cancel").hidden = firstRun;
       $("#setup-submit").textContent = firstRun ? "Set up Agent Hub" : "Install selected agents";
-      $("#page-title").textContent = firstRun ? "Set up Agent Hub" : "Add an agent";
+      $("#page-title").textContent = firstRun ? "Set up Agent Hub" : "Agents";
       $("#page-note").textContent = firstRun
         ? "Choose the agents and projects folder to prepare this computer."
-        : "Choose the agents to add, then run Install again.";
+        : "Choose the agents to add and install their integrations.";
       buildClientList();
     }
     function renderNextSteps(selectedIds) {
@@ -1152,9 +1152,11 @@
           action,
           dryRun,
           setting: setting ?? ($("#notify").checked ? "on" : "off"),
-          local: $("#local").checked,
-          embeddings: $("#model").checked,
         };
+        if (["update", "install", "repair"].includes(action)) {
+          payload.local = $("#local").checked;
+          payload.embeddings = $("#model").checked;
+        }
         if (action === "cleanup" && confirmed) {
           payload.confirmed = true;
           payload.planId = planId;
@@ -1297,10 +1299,17 @@
       button.onclick = () => {
         const action = button.dataset.a;
         const dry = !!button.dataset.preview;
+        const questions = {
+          update: "Apply update",
+          install: "Install integrations",
+          repair: "Repair integrations",
+          rollback: "Roll back the last change",
+          uninstall: "Uninstall integrations",
+        };
         if (
           !dry &&
           !["check", "doctor"].includes(action) &&
-          !confirm(button.textContent + "? This can change your local installation.")
+          !confirm((questions[action] ?? button.textContent) + "? This can change your local installation.")
         ) {
           return;
         }

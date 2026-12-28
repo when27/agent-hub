@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import http from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT } from "./config.js";
@@ -33,7 +35,7 @@ function setup(t, extra = {}) {
   const connect = async (env = {}) => {
     const client = new Client({ name: "extension-tools-test", version: "1" });
     clients.push(client);
-    await client.connect(new StdioClientTransport({
+    const transport = new StdioClientTransport({
       command: process.execPath,
       args: [join(HUB_ROOT, "src", "server.js")],
       cwd: project,
@@ -41,9 +43,11 @@ function setup(t, extra = {}) {
         AGENT_HUB_CONFIG: configPath, AGENT_HUB_CALLER: "claude", AGENT_HUB_STATE_DIR: base, AGENT_HUB_MANAGER_PROBE: "1",
         ...(process.platform === "win32" ? { PATHEXT: process.env.PATHEXT } : {}), ...env,
       },
-    }));
+    });
+    await client.connect(transport);
     const { tools } = await client.listTools();
     return {
+      transport,
       tools: new Map(tools.map((tool) => [tool.name, tool])),
       call: async (name, args = {}) => {
         const result = await client.callTool({ name, arguments: args });
@@ -73,6 +77,31 @@ test("the work tool hands a waiting job to the chat and takes its answer", async
   await call("work", { action: "finish", id, answer: "All fine." });
   assert.equal(queue.get(id).state, "done");
   assert.equal(queue.get(id).answer, "All fine.");
+});
+
+test("the hub ends with its chat, even while a notification waits for another try", async (t) => {
+  const { base, connect } = setup(t, { workQueue: { enabled: true } });
+  await saveConnection(base, "phone", { urlEnv: "HUB_TEST_HOOK", events: ["*"] });
+  let asked = 0;
+  const server = http.createServer((req, res) => {
+    asked += 1;
+    res.writeHead(429, { "Retry-After": "30" }).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const queue = createWorkQueue({ stateDir: base });
+  const { id } = await queue.submit({ title: "Look", source: "test", task: "Check the log." });
+  const { call, transport } = await connect({ HUB_TEST_HOOK: `http://127.0.0.1:${server.address().port}/` });
+  await call("work", { action: "take" });
+  await call("work", { action: "finish", id, answer: "All fine." });
+  for (let tries = 0; tries < 250 && asked === 0; tries += 1) await delay(20);
+  assert.equal(asked, 1);
+  // Ended here, because client.close() would stop the process by force.
+  const child = transport._process;
+  const ended = new Promise((resolve) => child.once("exit", resolve));
+  child.stdin.end();
+  const late = delay(10_000, "still running", { ref: false });
+  assert.notEqual(await Promise.race([ended, late]), "still running");
 });
 
 test("a saved connection gives app_request, limited to that connection", async (t) => {

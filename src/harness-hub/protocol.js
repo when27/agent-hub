@@ -6,6 +6,13 @@ import { basename, dirname, join } from "node:path";
 
 export const WINDOW_VERSION = 2;
 export const CLOSED_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+/** How often and how long hubs look for the window, and how long a starting or unusable window is believed. */
+export const WINDOW_TIMING = Object.freeze({
+  pollMs: 100,
+  waitMs: 15000,
+  startingStaleMs: 20000,
+  noneCooldownMs: 10 * 60 * 1000,
+});
 
 /** The harnesses the window recognises, by AGENT_HUB_CALLER name. */
 export const HARNESSES = Object.freeze({
@@ -23,7 +30,10 @@ export const SESSION_EVENTS = Object.freeze(["prompt", "active", "stop"]);
 /** What a chat reports about the audit and debloat steps of its code changes. */
 export const REVIEW_STATES = Object.freeze(["done", "missing", "skipped"]);
 
-const LIMITS = Object.freeze({ id: 128, folder: 120, model: 120, effort: 40, prompt: 20000, path: 4096 });
+export const LIMITS = Object.freeze({ id: 128, folder: 120, model: 120, effort: 40, prompt: 20000, path: 4096 });
+export const HARNESS_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+export const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
+export const ITEM_STATES = new Set(["running", "done", "failed"]);
 
 // Elsewhere these codes mean a real problem that waiting does not solve.
 const BUSY_CODES = new Set(process.platform === "win32" ? ["EPERM", "EACCES", "EBUSY"] : []);
@@ -58,7 +68,7 @@ export function folderLabel(folder) {
 export function normalizeOrigin(raw) {
   if (!isPlainObject(raw)) return undefined;
   const harness = typeof raw.harness === "string" ? raw.harness.toLowerCase() : "";
-  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(harness)) return undefined;
+  if (!HARNESS_PATTERN.test(harness)) return undefined;
   const out = { harness };
   // An id is compared, so a shortened one would be wrong rather than incomplete.
   if (typeof raw.id === "string" && raw.id && raw.id.length <= LIMITS.id) out.id = raw.id;

@@ -38,10 +38,6 @@ pub const NO_CHATS_TEXT: (&str, &str) = (
     "Waiting for a chat",
     "Send a prompt in Claude Code, Codex, Antigravity or DeepSeek Harness, and its team shows up here.",
 );
-pub const NOTHING_SHOWN_TEXT: (&str, &str) = (
-    "Nothing to show right now",
-    "Choose All at the top to see everything.",
-);
 
 pub fn line_style(look: &Look) -> EdgeStyle {
     EdgeStyle {

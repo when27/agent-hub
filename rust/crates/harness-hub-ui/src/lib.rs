@@ -9,4 +9,6 @@ pub mod manager;
 pub mod new_look;
 pub mod shell;
 mod state;
+#[cfg(test)]
+mod test_support;
 mod theme;

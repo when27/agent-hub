@@ -14,8 +14,8 @@ import {
   readTree, requireGit, saveCopy, saveProject, setRef, someOf, writeCopy,
 } from "./repository.js";
 import {
-  EDITS, YOUR_CHANGES, applyEvent, holdRun, needCandidate, needLandable, needMergeable, newRun, newRunFolder, partsRoot, readRun,
-  removeEmptyParent, requirePartNames, runPaths, writeRun,
+  EDITS, YOUR_CHANGES, applyEvent, holdRun, landingInterruptedMessage, needCandidate, needLandable, needMergeable, newRun, newRunFolder,
+  partsRoot, readRun, removeEmptyParent, requirePartNames, runPaths, writeRun,
 } from "./store.js";
 
 // These names are written into conflict markers, so the leftovers of a conflict can be told from other text.
@@ -511,20 +511,22 @@ export function land({ runDir, owner }, context) {
   });
 }
 
+async function takeBack(step, context) {
+  const { landing } = step.run;
+  if (!landing) throw new PartsError("not_landed", "This run has not landed, so there is nothing to take back.");
+  return holdFolders([step.run.project], context, async () => {
+    const changes = reverseChanges(await changesOf(step.paths.repo, landing));
+    // With the id of the landing, so that a temporary file it left behind goes too.
+    const result = await writeProject(step, changes, { id: landing.id, skipForeign: true, newFolders: landing.newFolders });
+    if (result.stopped) return { outcome: "stopped", stopped: result.stopped };
+    step.save({ type: "takenBack" });
+    return { outcome: "taken back", kept: result.foreign };
+  });
+}
+
 /** Puts the old files back. A file that is neither the old nor the landed version is the user's and stays. */
 export function takeBackLanding({ runDir, owner }, context) {
-  return withRun({ runDir, owner }, context, async (step) => {
-    const { landing } = step.run;
-    if (!landing) throw new PartsError("not_landed", "This run has not landed, so there is nothing to take back.");
-    return holdFolders([step.run.project], context, async () => {
-      const changes = reverseChanges(await changesOf(step.paths.repo, landing));
-      // With the id of the landing, so that a temporary file it left behind goes too.
-      const result = await writeProject(step, changes, { id: landing.id, skipForeign: true, newFolders: landing.newFolders });
-      if (result.stopped) return { outcome: "stopped", stopped: result.stopped };
-      step.save({ type: "takenBack" });
-      return { outcome: "taken back", kept: result.foreign };
-    });
-  });
+  return withRun({ runDir, owner }, context, (step) => takeBack(step, context));
 }
 
 // ---- Status and end -----------------------------------------------------------------------------------------------
@@ -573,12 +575,21 @@ async function unlandedWork({ run, paths }) {
 
 /**
  * Deletes a run with all its copies. With work in it that never landed it refuses and names that work, unless `discard`
- * says that it can go.
+ * says that it can go. A landing that stopped halfway is taken back first: `kept` names the files that somebody changed
+ * since, which stay as they are.
  */
 export function endRun({ runDir, owner, discard = false }, context) {
-  return withRun({ runDir, owner }, context, (step) => {
+  return withRun({ runDir, owner }, context, async (step) => {
     const { run, paths } = step;
-    if (run.state === "landing") throw new PartsError("landing", "Landing was interrupted. Continue it or take it back first.");
+    let kept = [];
+    if (run.state === "landing") {
+      if (!discard) throw new PartsError("landing", landingInterruptedMessage(run.id));
+      const { stopped, kept: changed = [] } = await takeBack(step, context);
+      if (stopped) {
+        throw new PartsError("landing", `The landing could not be taken back at ${stopped.path} (${stopped.reason}). Clear the way for this file, then end the run again.`);
+      }
+      kept = changed.map(({ path: file }) => file);
+    }
     const folders = [paths.merged, ...Object.keys(run.parts).map(paths.part)];
     return holdFolders(folders, context, async () => {
       if (!discard && run.state !== "ending") {
@@ -591,7 +602,7 @@ export function endRun({ runDir, owner, discard = false }, context) {
       step.save({ type: "ending" });
       // The state goes last, so that an interrupted end can be repeated.
       for (const folder of [paths.parts, paths.merged, paths.repo]) removeRunFolder(runDir, folder);
-      return { run: run.id, outcome: "ended" };
+      return { run: run.id, outcome: "ended", kept };
     });
   }, { isEnding: true }).then((answer) => {
     const folder = canonical(runDir);

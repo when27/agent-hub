@@ -15,6 +15,7 @@ import { spawn } from "cross-spawn"; // starts claude.cmd on Windows too
 import { exportFixture, prepareRepository, removeEntry, resolveCommit, runGit } from "../../bin/benchmark-tasks.js";
 import { programFile } from "../../src/executable-lookup.js";
 import { writeJsonFile as saveJson } from "../../src/harness-hub/protocol.js";
+import { readSettings } from "../../src/harness-hub/settings.js";
 import { killTree, trackChild } from "../../src/workers.js";
 import { WAYS, checkLimits, readCalls, readChat, readTap, summarizeWay, weigh } from "./measure.js";
 
@@ -67,7 +68,7 @@ function prepare(work) {
   if (after === before) throw new Error("The place of the runs of parts was not found in store.js.");
   fs.writeFileSync(store, after);
 
-  const team = Object.entries(readJson(join(HUB, "local", "harness-hub.json"))).filter(([name]) => name.startsWith("preset"));
+  const team = Object.entries(readSettings(HUB)).filter(([name]) => name.startsWith("preset"));
   saveJson(join(work, "team.json"), { ...Object.fromEntries(team), preset: "medium" });
   fs.copyFileSync(join(HUB, "agents.config.json"), join(work, "config.json"));
 }
@@ -183,10 +184,11 @@ async function start(work, name, task, way) {
   const run = { name, task, way, model: ARCHITECT, startedAt: new Date().toISOString() };
   saveJson(join(folder, "run.json"), run);
 
+  const claude = programFile("claude");
   const stopRecording = recordParts(folder);
   const began = performance.now();
   const logs = ["chat.jsonl", "errors.txt"].map((file) => fs.openSync(join(folder, file), "w"));
-  const child = spawn(programFile("claude"), [
+  const child = spawn(claude, [
     "-p", "--output-format", "stream-json", "--verbose", "--model", ARCHITECT, "--permission-mode", "auto", "--permission-prompts", "none",
     "--allowedTools", "mcp__agent-hub", "--setting-sources", "project", "--settings", join(folder, "settings.json"),
     "--strict-mcp-config", "--mcp-config", join(folder, "mcp.json"),

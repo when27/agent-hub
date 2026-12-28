@@ -53,60 +53,79 @@ function detectSeparator(text, name) {
 function parseDelimited(text, separator, notes) {
   const rows = [];
   let row = [];
-  let field = "";
-  let inQuotes = false;
   let tooWide = false;
   let stopped = false;
   let index = 0;
-  const pushField = () => {
+  const length = text.length;
+  const pushField = (field) => {
     if (row.length < MAX_COLUMNS) row.push(field);
     else tooWide = true;
-    field = "";
   };
-  const pushRow = () => {
-    pushField();
+  const pushRow = (field) => {
+    pushField(field);
     if (!(row.length === 1 && row[0] === "")) {
       if (rows.length < MAX_ROWS) rows.push(row);
       else stopped = true;
     }
     row = [];
   };
-  while (index < text.length && !stopped) {
-    const ch = text[index];
-    if (inQuotes) {
-      if (ch === "\"") {
-        if (text[index + 1] === "\"") {
-          field += "\"";
-          index += 2;
-          continue;
+  const endOfField = (start) => {
+    let end = start;
+    while (end < length) {
+      const ch = text[end];
+      if (ch === separator || ch === "\n" || ch === "\r") break;
+      end += 1;
+    }
+    return end;
+  };
+  while (index < length && !stopped) {
+    let field;
+    let next;
+    if (text[index] === "\"") {
+      let at = index + 1;
+      let contentEnd = length;
+      let closed = false;
+      let hadDoubles = false;
+      while (at < length) {
+        const quote = text.indexOf("\"", at);
+        if (quote === -1) break;
+        let runEnd = quote;
+        while (runEnd < length && text[runEnd] === "\"") runEnd += 1;
+        if (runEnd - quote >= 2) hadDoubles = true;
+        if ((runEnd - quote) % 2 === 1) {
+          contentEnd = runEnd - 1;
+          at = runEnd;
+          closed = true;
+          break;
         }
-        inQuotes = false;
-      } else {
-        field += ch;
+        at = runEnd;
       }
+      if (!closed) at = length;
+      let quoted = text.slice(index + 1, contentEnd);
+      if (hadDoubles) quoted = quoted.replace(/""/g, "\"");
+      const tail = endOfField(at);
+      field = at < tail ? quoted + text.slice(at, tail) : quoted;
+      next = tail;
+    } else {
+      next = endOfField(index);
+      field = text.slice(index, next);
+    }
+    index = next;
+    if (index < length && text[index] === separator) {
+      pushField(field);
       index += 1;
       continue;
     }
-    if (ch === "\"" && field === "") {
-      inQuotes = true;
+    if (index < length) {
+      if (text[index] === "\r" && text[index + 1] === "\n") index += 1;
+      pushRow(field);
       index += 1;
       continue;
     }
-    if (ch === separator) {
-      pushField();
-      index += 1;
-      continue;
-    }
-    if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[index + 1] === "\n") index += 1;
-      pushRow();
-      index += 1;
-      continue;
-    }
-    field += ch;
-    index += 1;
+    if (field !== "" || row.length > 0) pushRow(field);
+    break;
   }
-  if (!stopped && (field !== "" || row.length > 0)) pushRow();
+  if (!stopped && row.length > 0) pushRow("");
   if (stopped) notes.push(`Only the first ${MAX_ROWS} rows are parsed.`);
   if (tooWide) notes.push(`Rows with more than ${MAX_COLUMNS} columns were cut.`);
   return rows;
@@ -169,9 +188,10 @@ export const tableParser = {
     const { text, encoding } = decodeWithBom(buffer, notes);
     const separator = detectSeparator(text, options.name);
     const rows = parseDelimited(text, separator, notes);
+    const separatorLabel = separator === "," ? "comma" : separator === ";" ? "semicolon" : separator === "\t" ? "tab" : "pipe";
     if (rows.length === 0) {
       return {
-        facts: [["Separator", separator], ["Columns", "0"], ["Rows", "0"], ["Encoding", encoding]],
+        facts: [["Separator", separatorLabel], ["Columns", "0"], ["Rows", "0"], ["Encoding", encoding]],
         lists: [],
         notes,
       };
@@ -191,7 +211,6 @@ export const tableParser = {
       const empty = values.filter((value) => value.trim() === "").length;
       return `${name}  ${guessColumnType(values)}  ${empty} empty`;
     };
-    const separatorLabel = separator === "," ? "comma" : separator === ";" ? "semicolon" : separator === "\t" ? "tab" : "pipe";
     return {
       facts: [
         ["Separator", separatorLabel],

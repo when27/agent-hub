@@ -255,6 +255,26 @@ test("saved DSH routes resolve fresh from safe literal llm-pi-ai entries and rej
   assert.equal((await resolveDshRoute({ provider: "lab", model: "new-model" }, { home })).ok, true);
 });
 
+test("a later disabled provider entry removes the earlier definition", async t => {
+  const { home } = dshFixture(t, `- id: llm-pi-ai
+  config:
+    providers:
+      lab:
+        apiKeyEnv: LAB_KEY
+        api: openai-responses
+        baseURL: https://lab.invalid/v1
+        models:
+          - id: model/a
+- id: llm-pi-ai
+  config:
+    providers:
+      lab:
+        disabled: true
+`);
+  assert.equal((await resolveDshRoute({ provider: "lab", model: "model/a" }, { home })).ok, false);
+  assert.deepEqual(await dshProfiles(home), []);
+});
+
 test("saved DSH routes refuse ambiguity, missing profiles and malformed profiles without falling back", async t => {
   const { home, save } = dshFixture(t);
   save("headless", `- id: llm-pi-ai

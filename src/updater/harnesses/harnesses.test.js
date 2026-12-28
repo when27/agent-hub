@@ -12,6 +12,7 @@ import { parse as parseToml } from "smol-toml";
 import { parseDocument } from "yaml";
 import { planHarnesses } from "./index.js";
 import { discoverAdapters } from "./adapters.js";
+import { collectManagedDshRoots } from "./dsh-profiles.js";
 import {
   buildHookHandler, collectMarkedHookRoots, createAntigravityHooksTransform,
   createJsonHooksTransform, windowsShortPath,
@@ -1598,6 +1599,23 @@ test("keeps the single-quoted command outside Windows when a path has spaces and
   }
 });
 
+test("keeps the single-quoted command outside Windows when a path has curly quotes", () => {
+  const root = "/Users/a\u201cq\u201d/hub";
+  const nodeCommand = "/opt/node 24/node";
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const expected = `${quote(nodeCommand)} ${quote(`${root}/bin/skill-hook.js`)} --agent-hub-managed`;
+  for (const platform of ["linux", "darwin"]) {
+    for (const client of ["claude", "codex", "antigravity"]) {
+      const handler = buildHookHandler({
+        root, nodeCommand, client, platform, shortPath: () => null,
+      });
+      assert.deepEqual(handler, { type: "command", command: expected, timeout: 10 }, `${platform} ${client}`);
+      const text = JSON.stringify({ hooks: { SessionStart: [{ hooks: [handler] }] } });
+      assert.deepEqual(collectMarkedHookRoots(text, "settings.json"), [root], `${platform} ${client}`);
+    }
+  }
+});
+
 test("recognizes and removes every managed hook command form", async () => {
   const ws = makeWorkspace();
   try {
@@ -2573,6 +2591,57 @@ test("settings that start with a byte order mark are updated and removed like ot
     for (const file of files) assert.match(read(file), /other-node/, file);
     await planHarnesses({ ...options, uninstall: true });
     for (const file of files) assert.doesNotMatch(read(file), /other-node/, file);
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("DeepSeek profiles that start with a byte order mark install, update and uninstall", async () => {
+  const ws = makeWorkspace();
+  const mark = "\uFEFF";
+  try {
+    fixture(ws);
+    const files = [
+      join(ws.home, ".dsh", "profiles", "desktop", "cordis.patch.yml"),
+      join(ws.home, ".dsh", "profiles", "headless", "cordis.patch.yml"),
+    ];
+    for (const file of files) write(file, mark + read(file));
+    const options = optionsFor(ws, { commandExists: () => false });
+    await planHarnesses(options);
+    for (const file of files) {
+      assert.equal(read(file).startsWith(mark), true, file);
+      assert.match(read(file), /agent-hub:skills/, file);
+    }
+    assert.match(read(files[0]), /mcp-agent-hub/);
+    await planHarnesses({ ...options, nodeCommand: join(ws.dir, "other-node") });
+    assert.equal(read(files[0]).startsWith(mark), true, files[0]);
+    assert.match(read(files[0]), /other-node/);
+    assert.equal(read(files[1]).startsWith(mark), true, files[1]);
+    await planHarnesses({ ...options, uninstall: true });
+    for (const file of files) {
+      assert.equal(read(file).startsWith(mark), true, file);
+      assert.doesNotMatch(read(file), /agent-hub/, file);
+    }
+  } finally {
+    rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
+
+test("collectManagedDshRoots reads a DeepSeek profile that starts with a byte order mark", () => {
+  const ws = makeWorkspace();
+  try {
+    const oldRoot = join(ws.dir, "old hub");
+    const url = pathToFileURL(join(oldRoot, "dsh", "skills.js")).href;
+    const text = [
+      "\uFEFF- insert:",
+      "    - id: agent-hub-skills",
+      `      name: "${url}"`,
+      "",
+    ].join("\n");
+    assert.deepEqual(
+      collectManagedDshRoots(text, { path: "cordis.patch.yml", mcp: null, root: ws.root }),
+      [oldRoot.replaceAll("\\", "/")],
+    );
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
   }

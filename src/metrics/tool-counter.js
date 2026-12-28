@@ -94,8 +94,11 @@ function codexMcpIdentity(item) {
   return digest(`codex:mcp:${server}\u0000${tool}`);
 }
 
-function scalarId(value) {
-  if (typeof value === "string") return value.trim() ? value.slice(0, MAX_ID_CHARS) : "";
+export function scalarId(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, MAX_ID_CHARS) : "";
+  }
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return "";
 }
@@ -108,7 +111,7 @@ function firstId(...values) {
   return "";
 }
 
-function digest(key) {
+export function digest(key) {
   return createHash("sha256").update(key).digest("base64url").slice(0, 22);
 }
 

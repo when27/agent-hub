@@ -2,6 +2,68 @@
 
 What's new in each version of Agent Hub, newest first.
 
+## Unreleased
+
+This version is a big clean-up. We read every part of Agent Hub again, fixed what turned up, and removed code that nothing used.
+Long lists in Harness Hub can be folded away now, too.
+
+### Changed
+
+- The lists of **Skills** and **Tools** in Harness Hub are easier to read. Titles stand out from what is below them, and a click
+  on a title folds its list away. A skill with topics has an arrow that does the same.
+- A helper's card no longer has a row of short bars beside its steps. They looked like progress but were full after six steps, and
+  nobody knows beforehand how many steps a job takes. The number of steps and the time are still there.
+
+### Fixed
+
+Your private files:
+
+- Files that hold keys, such as `.npmrc`, `server.key` or `cert.pem`, could end up in the undo copies of the history and in the
+  changes a reviewer gets to see. The same went for a file such as `config.env` after you gave it a harmless name. They're left
+  out now.
+- `agent-hub history remove` left copies of your files behind. Now they go with the call.
+
+Installing and updating:
+
+- On a computer that never had Agent Hub, the setup page could stop with "Cannot find package 'yaml'" instead of opening.
+- After an installation or an update that was cut off at a bad moment, for example by a power cut, every later one could be
+  refused. The next one now simply starts over.
+- A settings file saved with Windows Notepad could stop an update, switch off the settings of your projects, or make the
+  manager show the wrong state.
+
+Helpers:
+
+- An answer could be lost on Windows when a virus scanner held one of the hub's small files for a moment.
+- When a helper was done but had left a program running, the hub waited until the time limit and then said that the helper had
+  run out of time.
+- Models that you saved in DeepSeek Harness were sometimes offered but refused when a chat used them.
+- A preset could tell your chats to ask a reader that you had switched off. It names one that is on.
+- Helpers could still change your presets or switch on `serve` at login through the command line. Only you can.
+- Notifications that didn't get through at once weren't tried again when a command ended quickly.
+- In runs of parts, an empty report from the merger could count as a finished merge without a test. A run whose landing stopped
+  halfway can be ended now: `agent-hub parts end ID --discard` puts your files back first.
+
+Reading and searching files:
+
+- A small file made to cause trouble could keep the hub busy for half a minute or fill its memory. PDF, 7-Zip, tar, JSON lines,
+  table and WebAssembly files all have firm limits now.
+- One damaged font no longer hides the text of the whole page of a PDF.
+- When you rename a file and remove a function from it, `changed_symbols` also finds the callers that use the new name.
+
+Harness Hub:
+
+- Zooming with many cards on the canvas made the view jump.
+- Saving a template with many roles failed because it was too long.
+- A skill you were still writing could disappear: when its file was removed elsewhere, or when it only had a name so far. The
+  window keeps it, or asks.
+- In the native window, a failed **Clear** says so, the wheel works above the small overview map, and Escape on another page
+  leaves the canvas alone.
+
+### Upgrading
+
+- Restart your agent apps, and close Harness Hub once and open it again.
+- If you use the history and had such private files in a project, `agent-hub history remove --all` deletes the old copies.
+
 ## 1.0.0 (2026-12-27)
 
 This is version 1.0, and Harness Hub has a new look for it. It shows your agents as a team: every helper has a badge with its own

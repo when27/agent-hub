@@ -1,4 +1,5 @@
 // ZIP archives: end-of-central-directory record, ZIP64 records and the central directory.
+import { crc32 } from "node:zlib";
 import { FormatError, bufferReader } from "../reader.js";
 import { MAX_ENTRY_BYTES, cleanName, findEntry, formatSize, inflateBounded, pageOf, safeMatch } from "../format.js";
 
@@ -171,9 +172,20 @@ export function readZipEntry(reader, entry) {
   if (!reader.has(dataOffset, entry.compSize)) throw new FormatError("The zip entry data is cut off.");
   if (entry.method === 0) {
     if (entry.compSize > MAX_ENTRY_BYTES) throw new FormatError(`The file is over the limit of ${formatSize(MAX_ENTRY_BYTES)}.`);
-    return reader.bytes(dataOffset, entry.compSize);
+    const data = reader.bytes(dataOffset, entry.compSize);
+    return checkZipEntry(data, entry);
   }
-  return inflateBounded(reader.bytes(dataOffset, entry.compSize), { raw: true, maxBytes: MAX_ENTRY_BYTES });
+  return checkZipEntry(inflateBounded(reader.bytes(dataOffset, entry.compSize), { raw: true, maxBytes: MAX_ENTRY_BYTES }), entry);
+}
+
+function checkZipEntry(data, entry) {
+  if (data.length !== entry.uncompSize) {
+    throw new FormatError("The unpacked size of the file does not match the size the archive lists.");
+  }
+  if (crc32(data) !== entry.crc32) {
+    throw new FormatError("The CRC of the file does not match; the file data is damaged.");
+  }
+  return data;
 }
 
 function describeEntry(entry) {

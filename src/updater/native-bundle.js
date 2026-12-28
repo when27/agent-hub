@@ -24,13 +24,6 @@ const PROBE_TIMEOUT_MS = 20000;
 const VERSION_PATTERN = /^\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?$/;
 const LOCKED_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const CLOSE_GUIDANCE = "Close the Harness Hub window and agent apps, then run agent-hub repair.";
-const ALLOWED_NATIVE_NAMES = new Set([
-  NATIVE_LICENSES_NAME,
-  ...NATIVE_TARGETS.flatMap((target) => {
-    const [platform, arch] = target.split("-");
-    return [nativeSearchFilename(platform, arch), nativeUiFilename(platform)];
-  }),
-]);
 
 function damagedPins() {
   return new Error("packaging/native-bundles.json is damaged.");
@@ -104,8 +97,7 @@ export function readNativeBundle(hubRoot, { platform = process.platform, arch = 
 }
 
 function allowedNamesForBundle(bundle) {
-  if (bundle?.file === undefined) return [...ALLOWED_NATIVE_NAMES];
-  if (typeof bundle.file !== "string") return null;
+  if (typeof bundle?.file !== "string") return null;
   const match = /^agent-hub-native-(.+)\.tar\.gz$/.exec(bundle.file);
   if (!match || !NATIVE_TARGETS.includes(match[1])) return null;
   const [platform, arch] = match[1].split("-");

@@ -10,10 +10,14 @@ use super::page::{HEAD_GAP, Scroll, child, show_head, show_lead, show_text, spea
 use super::theme::{HEADING, Icon, Look, MEDIUM, MONO, SMALL, STRONG, TEXT, TextKind, layout};
 use super::{icon, motion, paint_text};
 use eframe::egui::{
-    Align2, Color32, CursorIcon, Margin, Rect, Response, Role, Sense, Ui, UiBuilder, Vec2,
-    WidgetInfo, pos2, vec2,
+    Align2, Color32, CursorIcon, Id, Margin, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder,
+    Vec2, WidgetInfo, pos2, vec2,
 };
-use model::{Board, BoardRow, ByName, FileRow, Folder, Span, board_lead, leader_board};
+use model::{
+    Board, BoardRow, ByName, FileRow, Folder, Span, board_lead, leader_board, places_above,
+    shown_rows,
+};
+use std::collections::BTreeSet;
 
 /// With the line at its right edge.
 const LIST_WIDTH: f32 = 292.0;
@@ -31,13 +35,21 @@ const ROWS_MARGIN: Margin = Margin {
 };
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_SIDE: f32 = 10.0;
-const FILE_INDENT: f32 = 26.0;
-const TOPIC_INDENT: f32 = 50.0;
+const FILE_INDENT: f32 = 42.0;
+const TOPIC_INDENT: f32 = 58.0;
 const ROW_GAP: f32 = 8.0;
 const ROW_RADIUS: u8 = 6;
 const ICON_SIZE: f32 = 16.0;
-const FOLDER_GAP: f32 = 14.0;
-const FOLDER_HEIGHT: f32 = 28.0;
+/// Above and below the line that parts two folders.
+const FOLDER_GAP: f32 = 8.0;
+const FOLDER_HEIGHT: f32 = 32.0;
+const ARROW_SIZE: f32 = 12.0;
+/// From the left edge to the line that ties the rows to their title. It stands below the middle of its arrow.
+const GUIDE_LEFT: f32 = 15.0;
+/// The arrow of a skill with topics, in the room before its name.
+const FOLD_LEFT: f32 = 20.0;
+const FOLD_SIZE: Vec2 = vec2(20.0, 24.0);
+const FOLD_RADIUS: u8 = 4;
 
 const SIDE_MARGIN: Margin = Margin {
     left: 26,
@@ -72,7 +84,6 @@ pub struct List<'a> {
     /// What is in it, such as "Skills".
     pub name: &'a str,
     pub hint: &'a str,
-    pub icon: Icon,
     pub folders: &'a [Folder],
     /// The key of the row that is open, "" for the leader board, or None for the list alone in a narrow window.
     pub open: Option<&'a str>,
@@ -106,6 +117,12 @@ pub struct Side {
 #[derive(Default)]
 pub struct Library {
     pub query: String,
+    /// Ids of folders and keys of skills, until the window closes.
+    folded: BTreeSet<String>,
+    /// What was open in the last frame.
+    open: Option<String>,
+    /// It still has to be brought into sight.
+    must_unfold: bool,
     rows: Scroll,
     side: Scroll,
 }
@@ -119,6 +136,18 @@ impl Library {
         list: &List<'_>,
         details: impl FnOnce(&mut Ui, &Side),
     ) -> Option<Asked> {
+        if self.open.as_deref() != list.open {
+            self.open = list.open.map(str::to_owned);
+            self.must_unfold = true;
+        }
+        // The leader board, a new skill and a search open rows that may be folded away. A search leaves out the skill of a
+        // topic.
+        if self.must_unfold && !self.is_searching() {
+            for place in places_above(list.folders, list.open.unwrap_or_default()) {
+                self.folded.remove(place);
+            }
+            self.must_unfold = false;
+        }
         let mut area = ui.max_rect();
         let is_wide = area.width() >= ONE_PART_BELOW;
         let mut asked = None;
@@ -146,6 +175,10 @@ impl Library {
             asked = asked.or(self.show_side(ui, look, list, place, details));
         }
         asked
+    }
+
+    fn is_searching(&self) -> bool {
+        !self.query.trim().is_empty()
     }
 
     fn show_list(
@@ -177,12 +210,24 @@ impl Library {
         let builder = UiBuilder::new().id_salt("list-rows").max_rect(rows);
         let mut ui = ui.new_child(builder);
         ui.shrink_clip_rect(rows);
-        let opened =
+        // A search shows everything it finds, so nothing can be folded meanwhile.
+        let folded = (!self.is_searching()).then_some(&self.folded);
+        let clicked =
             self.rows
                 .show_within(&mut ui, list.name, ROWS_MARGIN, f32::INFINITY, |ui, _| {
-                    show_rows(ui, look, list)
+                    show_rows(ui, look, list, folded)
                 });
-        asked.or(opened.map(Asked::Open))
+        match clicked {
+            Some(Clicked::Row(key)) => {
+                self.must_unfold = true;
+                return asked.or(Some(Asked::Open(key)));
+            }
+            Some(Clicked::Fold(id)) if !self.folded.remove(&id) => {
+                self.folded.insert(id);
+            }
+            _ => {}
+        }
+        asked
     }
 
     fn show_side(
@@ -244,7 +289,20 @@ pub fn show_list_note(ui: &mut Ui, look: &Look, note: &str, is_error: bool) -> b
     retry.show(ui, look).clicked()
 }
 
-fn show_rows(ui: &mut Ui, look: &Look, list: &List<'_>) -> Option<String> {
+enum Clicked {
+    /// The key of a row, or "" for the leader board.
+    Row(String),
+    /// The id of a folder or the key of a skill, to hide or show what belongs to it.
+    Fold(String),
+}
+
+/// `folded` is missing while somebody searches.
+fn show_rows(
+    ui: &mut Ui,
+    look: &Look,
+    list: &List<'_>,
+    folded: Option<&BTreeSet<String>>,
+) -> Option<Clicked> {
     let board = FileRow {
         key: String::new(),
         title: "Leader board".to_owned(),
@@ -254,14 +312,27 @@ fn show_rows(ui: &mut Ui, look: &Look, list: &List<'_>) -> Option<String> {
     };
     let open = list.open.unwrap_or_default();
     let mut clicked = None;
-    let mut show = |ui: &mut Ui, row: &FileRow, icon, indent| {
-        if show_row(ui, look, row, icon, indent, row.key == open).clicked() {
-            clicked = Some(row.key.clone());
-        }
-    };
-    show(ui, &board, icon::TROPHY, ROW_SIDE);
+    if show_row(
+        ui,
+        look,
+        &board,
+        Some(icon::TROPHY),
+        ROW_SIDE,
+        open.is_empty(),
+    )
+    .clicked()
+    {
+        clicked = Some(Clicked::Row(String::new()));
+    }
+    let none = BTreeSet::new();
     for folder in list.folders {
-        show_folder_head(ui, look, &folder.title);
+        let is_folded = folded.map(|folded| folded.contains(&folder.id));
+        if show_folder_head(ui, look, folder, is_folded) {
+            clicked = Some(Clicked::Fold(folder.id.clone()));
+        }
+        if is_folded == Some(true) {
+            continue;
+        }
         if !folder.empty.is_empty() {
             ui.add_space(2.0);
             ui.horizontal_top(|ui| {
@@ -271,30 +342,104 @@ fn show_rows(ui: &mut Ui, look: &Look, list: &List<'_>) -> Option<String> {
             });
             ui.add_space(6.0);
         }
-        for row in &folder.rows {
+        for (row, has_topics) in shown_rows(folder, folded.unwrap_or(&none)) {
             let indent = if row.is_topic {
                 TOPIC_INDENT
             } else {
                 FILE_INDENT
             };
-            show(ui, row, list.icon, indent);
+            let is_open = row.key == open;
+            let response = show_row(ui, look, row, None, indent, is_open);
+            paint_guide(ui, look, response.rect, is_open);
+            if response.clicked() {
+                clicked = Some(Clicked::Row(row.key.clone()));
+            }
+            // After the row, so that it gets the click.
+            if let Some(folded) = folded.filter(|_| has_topics)
+                && show_topics_fold(ui, look, row, response.rect, folded.contains(&row.key))
+            {
+                clicked = Some(Clicked::Fold(row.key.clone()));
+            }
         }
     }
     clicked
 }
 
-fn show_folder_head(ui: &mut Ui, look: &Look, title: &str) {
+fn paint_arrow(ui: &Ui, center: Pos2, color: Color32, is_folded: bool) {
+    let arrow = if is_folded {
+        icon::CARET_RIGHT
+    } else {
+        icon::CARET_DOWN
+    };
+    arrow.paint(ui.painter(), center.round(), ARROW_SIZE, color);
+}
+
+/// The title of a folder, which hides or shows its rows. `is_folded` is missing while it can't. Returns whether it was
+/// clicked.
+fn show_folder_head(ui: &mut Ui, look: &Look, folder: &Folder, is_folded: Option<bool>) -> bool {
+    ui.add_space(FOLDER_GAP);
+    let (_, line) = ui.allocate_space(vec2(ui.available_width(), 1.0));
+    ui.painter().rect_filled(line, 0, look.line);
     ui.add_space(FOLDER_GAP);
     let (_, place) = ui.allocate_space(vec2(ui.available_width(), FOLDER_HEIGHT));
-    let id = ui.make_persistent_id(("folder", title));
-    ui.interact(place, id, Sense::hover())
-        .widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
-    let painter = ui.painter();
-    let center = place.left_center() + vec2(ROW_SIDE + ICON_SIZE / 2.0, 0.0);
-    icon::FOLDER.paint(painter, center.round(), ICON_SIZE, look.fg2);
-    let left = place.left() + ROW_SIDE + ICON_SIZE + ROW_GAP;
+    let id = ui.make_persistent_id(("folder", &folder.id));
+    let mut is_clicked = false;
+    if let Some(is_folded) = is_folded {
+        let response = clickable(ui, look, place, id, ROW_RADIUS);
+        response
+            .widget_info(|| WidgetInfo::selected(Role::Button, true, !is_folded, &folder.title));
+        is_clicked = response.clicked();
+    } else {
+        ui.interact(place, id, Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(Role::Heading, true, &folder.title));
+    }
+    let mut left = place.left() + ROW_SIDE;
+    if let Some(is_folded) = is_folded {
+        let center = pos2(left + ARROW_SIZE / 2.0, place.center().y);
+        paint_arrow(ui, center, look.fg3, is_folded);
+    }
+    left += ARROW_SIZE + ROW_GAP;
+    let center = pos2(left + ICON_SIZE / 2.0, place.center().y);
+    icon::FOLDER.paint(ui.painter(), center.round(), ICON_SIZE, look.fg);
+    left += ICON_SIZE + ROW_GAP;
     let room = place.right() - ROW_SIDE - left;
-    paint_beside(ui, left, place, title, HEADING, look.fg2, room);
+    paint_beside(ui, left, place, &folder.title, HEADING, look.fg, room);
+    is_clicked
+}
+
+/// A place to click that lights up under the pointer.
+fn clickable(ui: &Ui, look: &Look, place: Rect, id: Id, radius: u8) -> Response {
+    let response = ui
+        .interact(place, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let ground = motion::hover(&response, Color32::TRANSPARENT, look.raised);
+    ui.painter().rect_filled(place, radius, ground);
+    focus_ring_inside(ui, look, &response);
+    response
+}
+
+/// The line that ties a row to its title. The part beside the open row is marked.
+fn paint_guide(ui: &Ui, look: &Look, row: Rect, is_open: bool) {
+    let left = row.left() + GUIDE_LEFT;
+    let line = Rect::from_min_size(pos2(left, row.top()), vec2(1.0, row.height()));
+    ui.painter().rect_filled(line, 0, look.line);
+    if is_open {
+        let mark = line.expand2(vec2(1.0, -5.0));
+        ui.painter().rect_filled(mark, 2, look.accent_line);
+    }
+}
+
+/// The arrow of a skill with topics. Returns whether it was clicked.
+fn show_topics_fold(ui: &mut Ui, look: &Look, row: &FileRow, place: Rect, is_folded: bool) -> bool {
+    let left = place.left() + FOLD_LEFT;
+    let place = Rect::from_center_size(pos2(left + FOLD_SIZE.x / 2.0, place.center().y), FOLD_SIZE);
+    let id = ui.make_persistent_id(("topics", &row.key));
+    let response = clickable(ui, look, place, id, FOLD_RADIUS);
+    let spoken = format!("Topics of {}", row.title);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, !is_folded, &spoken));
+    let color = motion::hover(&response, look.fg3, look.fg);
+    paint_arrow(ui, place.center(), color, is_folded);
+    response.clicked()
 }
 
 /// One line of text in the middle of the height of `row`.
@@ -334,7 +479,7 @@ fn show_row(
     ui: &mut Ui,
     look: &Look,
     row: &FileRow,
-    icon: Icon,
+    icon: Option<Icon>,
     indent: f32,
     is_open: bool,
 ) -> Response {
@@ -365,9 +510,13 @@ fn show_row(
     } else {
         motion::hover(&response, look.fg2, look.fg)
     };
-    let icon_color = if is_open { look.accent_line } else { color };
-    let center = place.left_center() + vec2(indent + ICON_SIZE / 2.0, 0.0);
-    icon.paint(ui.painter(), center.round(), ICON_SIZE, icon_color);
+    let mut left = place.left() + indent;
+    if let Some(icon) = icon {
+        let icon_color = if is_open { look.accent_line } else { color };
+        let center = pos2(left + ICON_SIZE / 2.0, place.center().y);
+        icon.paint(ui.painter(), center.round(), ICON_SIZE, icon_color);
+        left += ICON_SIZE + ROW_GAP;
+    }
     let mut right = place.right() - ROW_SIDE;
     if row.count > 0 {
         let count = row.count.to_string();
@@ -376,7 +525,6 @@ fn show_row(
     if row.is_unsaved {
         right = paint_at_right(ui, right, place, "Not saved", SMALL, look.warn) - ROW_GAP;
     }
-    let left = place.left() + indent + ICON_SIZE + ROW_GAP;
     let title = layout(ui.painter(), &row.title, MEDIUM, color, right - left, 1);
     let is_cut = title.elided;
     let top = place.center().y - title.size().y / 2.0;
@@ -465,24 +613,18 @@ fn show_board_row(
         false => row.details.clone(),
     };
     let spoken = format!("{rank}. {}, {}, {details}", row.name, times(row.count));
-    let mut ground = Color32::TRANSPARENT;
     let mut is_clicked = false;
     if row.is_gone {
         speak(ui, place, &spoken);
     } else {
         let id = ui.make_persistent_id(("board", &row.name));
-        let response = ui
-            .interact(place, id, Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+        let response = clickable(ui, look, place, id, ROW_RADIUS);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
-        focus_ring_inside(ui, look, &response);
-        ground = motion::hover(&response, ground, look.raised);
         is_clicked = response.clicked();
     }
     if !ui.is_rect_visible(place) {
         return is_clicked;
     }
-    ui.painter().rect_filled(place, ROW_RADIUS, ground);
 
     paint_at_right(
         ui,

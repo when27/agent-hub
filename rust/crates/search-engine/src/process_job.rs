@@ -89,32 +89,56 @@ pub use job::{end, hold};
 #[cfg(all(test, windows))]
 mod tests {
     use super::{end, hold};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn a_held_program_ends_with_its_job_and_no_other() {
-        let start = || {
+    /// Ends a held program when it goes out of scope, so an assertion that fails early leaves no ping running.
+    struct Held {
+        child: Child,
+        number: u32,
+    }
+
+    impl Held {
+        fn start() -> Self {
             let child = Command::new("ping")
                 .args(["-n", "60", "127.0.0.1"])
                 .stdout(Stdio::null())
                 .spawn()
                 .expect("ping starts");
             let number = hold(child.id());
-            (child, number)
-        };
-        let (mut first, one) = start();
-        let (mut second, two) = start();
+            Self { child, number }
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if self.number != 0 {
+                let _ = end(self.number);
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[test]
+    fn a_held_program_ends_with_its_job_and_no_other() {
+        let mut first = Held::start();
+        let mut second = Held::start();
+        let (one, two) = (first.number, second.number);
         assert!(one != 0 && two != 0 && one != two);
-        assert!(first.try_wait().expect("state").is_none());
+        assert!(first.child.try_wait().expect("state").is_none());
         let started = Instant::now();
         assert!(end(one));
-        first.wait().expect("ping ends");
+        first.child.wait().expect("ping ends");
         assert!(started.elapsed() < Duration::from_secs(20));
         assert!(!end(one), "it is held only once");
-        assert_eq!(hold(first.id()), 0, "a program that ended cannot be held");
-        assert!(second.try_wait().expect("state").is_none());
+        assert_eq!(
+            hold(first.child.id()),
+            0,
+            "a program that ended cannot be held"
+        );
+        assert!(second.child.try_wait().expect("state").is_none());
         assert!(end(two));
-        second.wait().expect("ping ends");
+        second.child.wait().expect("ping ends");
     }
 }

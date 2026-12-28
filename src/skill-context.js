@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { coreRules, readSkills, skillIndex } from "./skills.js";
-import { HUB_ROOT, currentCaller, currentDepth, hasWorkerChain, readHelperSettings } from "./config.js";
+import { HUB_ROOT, currentCaller, currentDepth, presetGuideOptions, loadConfig, readHelperSettings } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { readHelperJobsGuide } from "./helper-jobs.js";
 import { indexDatabasePath } from "./project-index.js";
@@ -36,23 +36,8 @@ export const purposeGuide = [
   "- A preset is the team the user chose for this work. Skipping it ignores their choice, so follow it without being asked again.",
 ].join("\n");
 
-export const findFilesGuide = "Use find_files to locate workspace files by a partial or fuzzy relative path: " +
-  'find_files {"query":"..."} (optional limit, refresh). It returns ranked relative source paths, not contents.';
-
-export const findSymbolGuide = "Use find_symbol to find workspace symbols with file:line:column locations: " +
-  'find_symbol {"name":"..."} (optional kind, limit, refresh). It returns symbol metadata, not contents.';
-
-export const semanticSearchGuide = "Use semantic_search to find files or chunks by meaning with opt-in local embeddings " +
-  'stored in a project index: semantic_search {"query":"..."} (optional limit, refresh). It returns paths, line ranges ' +
-  "and scores, not contents.";
-
 export const largeIndexGuide = "If project_index warns that indexing will exceed 10,000 files, ask the user whether to proceed and wait. " +
   "Only after explicit approval for that project, retry the same action with allow_large:true. If declined or unattended, leave the index unchanged.";
-
-export const projectIndexGuide = "Use project_index to manage persisted per-project indexes for this connection: " +
-  '{"action":"status"|"list"|"activate"|"refresh"|"deactivate"} with a relative path inside the startup folder ' +
-  '(e.g. {"action":"activate","path":"agent-hub"}). The active project controls find_files, find_symbol and ' +
-  'semantic_search; refresh with embeddings:true opts into local neural embeddings. ' + largeIndexGuide;
 
 const LOOKUP_TOOL_LINES = {
   find_files: "find_files: workspace paths matching a partial or fuzzy name.",
@@ -187,11 +172,11 @@ export function findFilesAvailable() {
 const defaultStateDir = () => process.env.AGENT_HUB_STATE_DIR || HUB_ROOT;
 
 /** Active operation preset note for main agents, or undefined when unset (no default). */
-export function readOperationPresetGuide(stateDir = defaultStateDir(), { caller = currentCaller(), hasChain = hasWorkerChain() } = {}) {
+export function readOperationPresetGuide(stateDir = defaultStateDir(), { caller = currentCaller(), load = loadConfig } = {}) {
   try {
     const saved = readSettings(stateDir);
     if (!saved.preset) return undefined;
-    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), { caller, hasChain });
+    const guide = formatPresetGuide(saved.preset, presetOverridesFromSettings(saved), presetGuideOptions(caller, load));
     return guide ? `[agent-hub operation preset] ${guide}` : undefined;
   } catch {
     return undefined;
@@ -211,7 +196,7 @@ export function presetReplacesJobs(stateDir = defaultStateDir()) {
 export function helperGuides(config, { caller = currentCaller(), stateDir = defaultStateDir(), withPreset = true } = {}) {
   return [
     withPreset && presetReplacesJobs(stateDir) ? undefined : readHelperJobsGuide(config, { caller }),
-    withPreset ? readOperationPresetGuide(stateDir, { caller, hasChain: config ? hasWorkerChain(() => config) : hasWorkerChain() }) : undefined,
+    withPreset ? readOperationPresetGuide(stateDir, { caller, load: config ? () => config : loadConfig }) : undefined,
   ].filter(Boolean);
 }
 

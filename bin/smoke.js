@@ -26,7 +26,6 @@ if (currentDepth() > 0) {
   console.error("Run the smoke test directly, not from a helper the hub started.");
   process.exit(2);
 }
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { killAllChildren(); process.exit(130); });
 
 // --- options ---
 const argv = process.argv.slice(2);
@@ -36,6 +35,20 @@ const quick = has("--quick");
 const keep = has("--keep");
 const groups = new Set((option("--only") ?? "agents,lock,timeout,nested,mcp").split(",").map((g) => g.trim()));
 const timeoutSec = Number(option("--timeout") ?? 300);
+const agentsFlag = argv.find((arg) => arg === "--agents" || arg.startsWith("--agents="));
+let wanted;
+if (agentsFlag !== undefined) {
+  const value = agentsFlag === "--agents"
+    ? argv[argv.indexOf("--agents") + 1]
+    : agentsFlag.slice("--agents=".length);
+  wanted = value && !value.startsWith("-")
+    ? value.split(",").map((a) => a.trim()).filter(Boolean)
+    : [];
+  if (!wanted.length) {
+    console.error("--agents needs a comma-separated list of agent names.");
+    process.exit(2);
+  }
+}
 
 process.env.AGENT_HUB_CALLER = "smoke";
 process.env.AGENT_HUB_WINDOW = "0";
@@ -45,13 +58,26 @@ const config = loadConfig();
 const cliAgents = Object.entries(config.agents)
   .filter(([, a]) => a.enabled && a.provider !== "gemini" && commandExists(a.command))
   .map(([name]) => name);
-const wanted = option("--agents")?.split(",").map((a) => a.trim()).filter(Boolean);
-const agents = wanted ? wanted.filter((a) => cliAgents.includes(a)) : cliAgents;
-const missing = (wanted ?? []).filter((a) => !cliAgents.includes(a));
+if (wanted) {
+  const missing = wanted.filter((a) => !cliAgents.includes(a));
+  if (missing.length) {
+    console.error(
+      `Unknown or unavailable agent${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}. ` +
+        `Available: ${cliAgents.join(", ") || "none"}.`,
+    );
+    process.exit(2);
+  }
+}
+const agents = wanted ?? cliAgents;
 
 const runId = randomUUID().slice(0, 8);
 const root = mkdtempSync(join(tmpdir(), "agent-hub-smoke-"));
 const pool = new WorkerPool({ idleMs: 60000, maxWorkers: 4 });
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+  killAllChildren();
+  if (!keep) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  process.exit(130);
+});
 
 // --- reporting ---
 const results = [];
@@ -267,7 +293,7 @@ async function mcpChecks() {
       const expected = ["get_skills", "find_files", "find_symbol", "semantic_search", "project_index",
         "keyword_search", "hybrid_search", "find_references", "find_callers", "find_dependencies", "impact_analysis", "get_symbol_source",
         "file_outline", "inspect_file", "text_search", "symbol_context", "changed_symbols", "lsp_lookup",
-        "list_agents", "list_models", "ask_panel", "pipeline", ...agents.map((a) => `ask_${a}`)];
+        "list_agents", "list_models", "wait_jobs", "ask_panel", "pipeline", ...agents.map((a) => `ask_${a}`)];
       const absent = expected.filter((n) => !names.includes(n));
       if (absent.length) throw new Error(`missing: ${absent.join(", ")}`);
       if (names.includes("delegate_search")) throw new Error("delegate_search must not be offered at depth zero");
@@ -361,7 +387,6 @@ async function mcpChecks() {
 
 // --- run ---
 console.log(`agent-hub smoke test: ${agents.join(", ") || "no agents"}${quick ? " (quick)" : ""}. Work folders under ${root}\n`);
-for (const name of missing) results.push({ name: `${name}: available`, status: "SKIP", sec: 0, detail: "not enabled or not on PATH" });
 try {
   if (groups.has("agents")) await inParallel(agents, Math.max(1, (config.maxInFlight ?? 3) - 1), agentChecks);
   if (groups.has("lock")) await lockCheck();

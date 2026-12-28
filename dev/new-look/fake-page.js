@@ -11,6 +11,29 @@ function makeStyle() {
   };
 }
 
+function addListener(target, type, listener, options = {}) {
+  if (options?.signal?.aborted) return;
+  if (!target.listeners.has(type)) target.listeners.set(type, []);
+  target.listeners.get(type).push(listener);
+  options?.signal?.addEventListener("abort", () => removeListener(target, type, listener), { once: true });
+}
+
+function removeListener(target, type, listener) {
+  const list = target.listeners.get(type);
+  if (!list) return;
+  const index = list.indexOf(listener);
+  if (index >= 0) list.splice(index, 1);
+  if (list.length === 0) target.listeners.delete(type);
+}
+
+function withListeners(target) {
+  target.listeners = new Map();
+  target.addEventListener = (type, listener, options) => addListener(target, type, listener, options);
+  target.removeEventListener = (type, listener) => removeListener(target, type, listener);
+  target.listenerCount = (type) => target.listeners.get(type)?.length ?? 0;
+  return target;
+}
+
 export class FakeElement {
   constructor(tag) {
     this.tag = tag;
@@ -19,7 +42,7 @@ export class FakeElement {
     this.children = [];
     this.dataset = {};
     this.attributes = new Map();
-    this.listeners = new Map();
+    withListeners(this);
     this.classes = new Set();
     this.moves = [];
     this.chosen = "";
@@ -30,7 +53,9 @@ export class FakeElement {
     this.disabled = false;
     this.tabIndex = -1;
     this.scrollTop = this.scrollHeight = this.clientHeight = 0;
-    this.offsetWidth = this.offsetHeight = 0;
+    this.offsetWidth = 200;
+    this.offsetHeight = 120;
+    this.rect = { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 };
     const { classes } = this;
     this.classList = {
       add(...names) { for (const name of names) classes.add(name); },
@@ -95,7 +120,7 @@ export class FakeElement {
   }
   remove() {
     if (!this.parent) return;
-    if (this.contains(document.activeElement)) document.activeElement = null;
+    if (this.contains(document.activeElement)) document.activeElement = document.body;
     this.parent.children.splice(this.parent.children.indexOf(this), 1);
     this.parent = null;
   }
@@ -104,17 +129,11 @@ export class FakeElement {
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   hasAttribute(name) { return this.attributes.has(name); }
   removeAttribute(name) { this.attributes.delete(name); }
-  addEventListener(type, listener) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
-  removeEventListener(type, listener) {
-    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((other) => other !== listener));
-  }
   /** What was asked to move is in `moves`. */
   animate(frames, options) { this.moves.push({ frames, options }); }
   getTotalLength() { return 120; }
   setPointerCapture() {}
-  getBoundingClientRect() { return { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 }; }
+  getBoundingClientRect() { return this.rect; }
   focus() { document.activeElement = this; }
 
   contains(node) {
@@ -167,7 +186,7 @@ export function dispatch(target, type, props = {}) {
   };
   for (let node = target; node && !event.stopped; node = node.parent) {
     event.currentTarget = node;
-    for (const listener of node.listeners.get(type) ?? []) listener.call(node, event);
+    for (const listener of [...(node.listeners?.get(type) ?? [])]) listener.call(node, event);
   }
   return event;
 }
@@ -179,15 +198,17 @@ export function useFakePage() {
   beforeEach(() => {
     elements.clear();
     for (const name of ["document", "window"]) real[name] = globalThis[name];
-    globalThis.document = {
+    globalThis.document = withListeners({
       activeElement: null,
       body: new FakeElement("body"),
-      addEventListener() {},
       createElement: (tag) => new FakeElement(tag),
       createTextNode: (text) => text,
       getElementById: (id) => elements.get(id) ?? null,
-    };
-    globalThis.window = { innerWidth: 1000, innerHeight: 800, addEventListener() {}, matchMedia: () => ({ matches: false }) };
+    });
+    globalThis.document.body.parent = globalThis.document;
+    globalThis.window = withListeners({
+      innerWidth: 1000, innerHeight: 800, matchMedia: () => ({ matches: false }),
+    });
   });
   afterEach(() => {
     for (const name of ["document", "window"]) {

@@ -16,22 +16,8 @@ export function answerText(name, request, answer) {
 }
 
 function connectionEntries(list) {
-  if (list && typeof list === "object" && !Array.isArray(list) && list.connections && typeof list.connections === "object") {
-    return Object.entries(list.connections);
-  }
-  if (Array.isArray(list)) {
-    const entries = [];
-    for (const item of list) {
-      if (Array.isArray(item)) entries.push([String(item[0] ?? ""), item[1]]);
-      else if (item && typeof item === "object") {
-        const name = typeof item.name === "string" ? item.name : "";
-        entries.push([name, item.connection && typeof item.connection === "object" ? item.connection : item]);
-      }
-    }
-    return entries;
-  }
-  if (list && typeof list === "object") return Object.entries(list);
-  return [];
+  const connections = list?.connections;
+  return connections && typeof connections === "object" && !Array.isArray(connections) ? Object.entries(connections) : [];
 }
 
 function fromEnv(env, envName) {

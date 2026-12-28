@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createHubServer } from "../hub-server.js";
 import { listHubTools } from "./tool-list.js";
+import { withEnv } from "../../dev/test-kit.js";
 
 function tempDir(t, prefix = "hub-tool-list-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -35,22 +36,6 @@ function makeConfig(extra = {}) {
     },
     ...extra,
   };
-}
-
-function withEnv(env, fn) {
-  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  return Promise.resolve()
-    .then(fn)
-    .finally(() => {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    });
 }
 
 function allTools(list) {

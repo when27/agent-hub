@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setMaxListeners } from "node:events";
 import { z } from "zod";
-import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, fallbackError, hasWorkerChain } from "./config.js";
+import { HUB_ROOT, callableAgents, commandExists, currentCaller, currentDepth, effortOptions, loadConfig, modelAliasEntries, harnessHubError, fallbackError, hasWorkerChain, presetGuideOptions, sameAgentName } from "./config.js";
 import { askWithFallback } from "./fallback.js";
 import { HubRefusal, folderSettings, inheritedReadOnly, supportsReadOnly } from "./runner.js";
 import { ALLOWED_MODELS } from "./gemini.js";
@@ -136,11 +136,9 @@ export function roleSchema(roles = []) {
 }
 
 /** The tools that reach beyond this chat. Each one is offered only when the user has set it up. */
-function outsideTools(config, { stateDir, by }) {
+function outsideTools({ stateDir, by, notifier }) {
   const tools = [];
-  if (config.workQueue?.enabled === true) {
-    tools.push(workTool({ queue: announcedQueue(createWorkQueue({ stateDir }), createNotifier({ stateDir })), by }));
-  }
+  if (notifier) tools.push(workTool({ queue: announcedQueue(createWorkQueue({ stateDir }), notifier), by }));
   const appRequest = appRequestTool({ stateDir });
   if (appRequest) tools.push(appRequest);
   return tools;
@@ -160,18 +158,18 @@ function workspaceLines(stateDir, active, problem) {
 }
 
 const PIPELINE_ROLE_PARAMS = [
-  ["worker", "worker"],
-  ["reader", "reader"],
-  ["auditor", "auditor"],
-  ["architect", "architect"],
-  ["orchestrator", "orchestrator"],
-  ["compiler", "compiler"],
-  ["billboard_glm", "billboardGlm"],
-  ["billboard_qwen", "billboardQwen"],
-  ["billboard_opus", "billboardOpus"],
-  ["billboard_neon", "billboardNeon"],
-  ["test_writer", "testWriter"],
-  ["debloater", "debloater"],
+  ["worker", "worker", 'Preferred worker model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'],
+  ["reader", "reader", 'Preferred reader model override for set_preset, or "default" to reset.'],
+  ["auditor", "auditor", 'Preferred auditor model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'],
+  ["architect", "architect", 'Preferred architect/planner model override for set_preset, or "default" to reset.'],
+  ["orchestrator", "orchestrator", 'Preferred High orchestrator model override for set_preset, or "default" to reset.'],
+  ["compiler", "compiler", 'Preferred High compiler/gate model override for set_preset, or "default" to reset.'],
+  ["billboard_glm", "billboardGlm", 'High Blind Billboard GLM slot model override for set_preset, or "default" to reset.'],
+  ["billboard_qwen", "billboardQwen", 'High Blind Billboard Qwen slot model override for set_preset, or "default" to reset.'],
+  ["billboard_opus", "billboardOpus", 'High Blind Billboard Opus slot model override for set_preset, or "default" to reset.'],
+  ["billboard_neon", "billboardNeon", 'High Blind Billboard Neon slot model override for set_preset, or "default" to reset.'],
+  ["test_writer", "testWriter", 'Preferred Test Writer model override for set_preset, or "default" to reset.'],
+  ["debloater", "debloater", 'Preferred Debloater model override for set_preset, or "default" to reset.'],
 ];
 
 function presetRoleSettings(settings) {
@@ -209,10 +207,12 @@ export function registerAgentTools(server, {
   const waitSecDefault = defaultWaitSec(caller);
   const maxRpcSec = caller === "antigravity" ? MAX_ANTIGRAVITY_RPC_SEC : null;
   const hasChain = depth === 0 && hasWorkerChain(() => config);
+  const guideOptions = { ...presetGuideOptions(caller, () => config), hasChain };
   const chain = hasChain && !listOnly ? createPartsActions({ config, stateDir, caller, reader, jobRegistry }) : undefined;
-  const guideOptions = { caller, hasChain };
+  const notifier = depth === 0 && !readOnly && config.workQueue?.enabled === true ? createNotifier({ stateDir }) : undefined;
   const shutdown = listOnly ? undefined : onShutdown(() => {
     stopping.abort();
+    notifier?.close();
     chain?.close();
     jobRegistry.close();
     reader.close();
@@ -257,7 +257,7 @@ export function registerAgentTools(server, {
         .map(([key, label]) => ({ key, label, problem: fallbackError(settings, key) }));
       const lines = Object.entries(settings.agents).map(([name, agent]) => {
         const reasons = [];
-        if (name === caller) reasons.push("this is you");
+        if (sameAgentName(name, caller)) reasons.push("this is you");
         if (!agent.enabled) reasons.push("disabled in config");
         if (agent.enabled && agent.provider !== "gemini" && !commandExists(agent.command)) reasons.push(`"${agent.command}" not on PATH`);
         if (inheritedReadOnly() && !supportsReadOnly(agent)) reasons.push("no read-only mode, and you were started read-only");
@@ -275,7 +275,7 @@ export function registerAgentTools(server, {
       lines.push("", `You are: ${caller}. Hub depth: ${currentDepth()} of ${settings.maxDepth}.`);
       const savedSettings = readSettings(process.env.AGENT_HUB_STATE_DIR || HUB_ROOT);
       if (savedSettings.preset) {
-        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings), guideOptions);
+        const presetGuide = formatPresetGuide(savedSettings.preset, presetOverridesFromSettings(savedSettings), { ...presetGuideOptions(caller, () => settings), hasChain });
         if (presetGuide) lines.push("", `[agent-hub operation preset] ${presetGuide}`);
       }
       if (inheritedReadOnly()) lines.push("You were started read-only, so every call you make is read-only too.");
@@ -471,14 +471,14 @@ export function registerAgentTools(server, {
   }
 
   if (depth === 0 && !readOnly) {
-    for (const { name, handler, ...tool } of outsideTools(config, { stateDir, by: `${caller}-${scope.slice(0, 8)}` })) {
+    for (const { name, handler, ...tool } of outsideTools({ stateDir, by: `${caller}-${scope.slice(0, 8)}`, notifier })) {
       server.registerTool(name, tool, handler);
     }
   }
 
   // One question to several agents at once, read-only, answers side by side. Offered only to agents
   // the user runs directly: helpers the hub started cannot fan out into more panels.
-  const panelNames = Object.keys(config.agents).filter((name) => name !== caller);
+  const panelNames = Object.keys(config.agents).filter((name) => !sameAgentName(name, caller));
   const defaultPanel = panelMembers(config, caller).map((m) => m.name);
   if (depth === 0 && panelNames.length) {
     server.registerTool(
@@ -665,18 +665,9 @@ export function registerAgentTools(server, {
           ]).describe("Pipeline or preset action to run."),
           cwd: z.string().optional().describe("Absolute project root folder. Defaults to the hub's working folder."),
           preset: z.enum([...PRESET_IDS, "none"]).optional().describe("Preset name for preset_info, set_preset, preflight, or init."),
-          worker: roleOverrideSchema.optional().describe('Preferred worker model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'),
-          reader: roleOverrideSchema.optional().describe('Preferred reader model override for set_preset, or "default" to reset.'),
-          auditor: roleOverrideSchema.optional().describe('Preferred auditor model override for set_preset ({ agent, model?, effort?, alibaba?, provider?, profile?, label? }) or "default" to reset.'),
-          architect: roleOverrideSchema.optional().describe('Preferred architect/planner model override for set_preset, or "default" to reset.'),
-          orchestrator: roleOverrideSchema.optional().describe('Preferred High orchestrator model override for set_preset, or "default" to reset.'),
-          compiler: roleOverrideSchema.optional().describe('Preferred High compiler/gate model override for set_preset, or "default" to reset.'),
-          billboard_glm: roleOverrideSchema.optional().describe('High Blind Billboard GLM slot model override for set_preset, or "default" to reset.'),
-          billboard_qwen: roleOverrideSchema.optional().describe('High Blind Billboard Qwen slot model override for set_preset, or "default" to reset.'),
-          billboard_opus: roleOverrideSchema.optional().describe('High Blind Billboard Opus slot model override for set_preset, or "default" to reset.'),
-          billboard_neon: roleOverrideSchema.optional().describe('High Blind Billboard Neon slot model override for set_preset, or "default" to reset.'),
-          test_writer: roleOverrideSchema.optional().describe('Preferred Test Writer model override for set_preset, or "default" to reset.'),
-          debloater: roleOverrideSchema.optional().describe('Preferred Debloater model override for set_preset, or "default" to reset.'),
+          ...Object.fromEntries(PIPELINE_ROLE_PARAMS.map(([param, , description]) => [
+            param, roleOverrideSchema.optional().describe(description),
+          ])),
           run_id: z.string().optional().describe("Run ID under temporary/ (e.g. run_01). Auto-assigned by init if omitted."),
           task_spec: z.string().optional().describe("Master task spec Markdown for init."),
           assignments: z.array(pipelineAssignment).optional().describe("Worker folder ownership assignments for init."),

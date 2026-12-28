@@ -33,7 +33,7 @@ function nativeExecutableExists(path, platform) {
 function readWindowRenderer(baseRoot, env = {}) {
   try {
     const path = env.AGENT_HUB_CONFIG || join(baseRoot, "agents.config.json");
-    const config = JSON.parse(readFileSync(path, "utf8"));
+    const config = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
     const setting = config?.harnessHub;
     if (!setting || typeof setting !== "object" || Array.isArray(setting)) return "auto";
     if (Object.keys(setting).some((key) => key !== "enabled" && key !== "renderer")) return "auto";

@@ -20,6 +20,11 @@ export const ROLE_ICONS = Object.freeze({
 
 const hasFailed = (node) => node.status === "failed" || node.status === "timeout";
 
+/** What the small badge of a helper says when it is pointed at or read out. */
+export function crewLabel({ role, title, statusText }) {
+  return `${roleLabel(role)}${statusText ? ` ${statusText}` : ""}: ${title ?? ""}`;
+}
+
 /**
  * The helpers that a strip with room for `most` shows, in their own order. The selected one gets a place first, then
  * failed ones, then those at work, then the newest.
@@ -55,12 +60,6 @@ export function filterChoices(nodes, chosen) {
 }
 
 export const countText = (count) => `${count} ${count === 1 ? "card" : "cards"}`;
-
-/** The step marks of a card: at most the six newest, with the last one marked current while the node runs. */
-export function stepMarks(steps, isRunning) {
-  const count = Number.isFinite(steps) ? Math.min(6, Math.max(0, Math.floor(steps))) : 0;
-  return Array.from({ length: count }, (_, index) => Boolean(isRunning) && index === count - 1);
-}
 
 /** How much detail a card shows at this zoom: near from 0.7, middle from 0.4 up to 0.7, far below 0.4. */
 export function zoomStep(scale) {

@@ -1,6 +1,6 @@
 // Text configuration files: encoding detection, sections, keys and values.
 import { pageOf, safeMatch } from "../format.js";
-import { MAX_ENTRIES, MAX_STRING_BYTES, hasExtension } from "./common.js";
+import { MAX_ENTRIES, MAX_STRING_BYTES } from "./common.js";
 
 const EXTENSIONS = [".ini", ".cfg", ".conf", ".inf", ".properties", ".editorconfig"];
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -133,7 +133,8 @@ export const iniParser = {
   extensions: EXTENSIONS,
   matches(reader, name) {
     return safeMatch(() => {
-      if (!hasExtension(name, EXTENSIONS)) return false;
+      const lower = String(name ?? "").toLowerCase();
+      if (!EXTENSIONS.some((extension) => lower.endsWith(extension))) return false;
       if (reader.size === 0) return true;
       const bytes = reader.bytes(0, Math.min(4096, reader.size));
       if (bytes.indexOf(0) === -1) return true;

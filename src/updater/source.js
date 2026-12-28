@@ -14,6 +14,7 @@ import {
 export const PACKAGE_MARKER = ".agent-hub-package.json";
 export const RELEASE_API = "https://api.github.com/repos/when27/agent-hub/releases/latest";
 export const RELEASES_PAGE = "https://github.com/when27/agent-hub/releases/latest";
+const TRUSTED_RELEASE_URL = /^https:\/\/github\.com\/when27\/agent-hub\//i;
 
 export function packageMarker(base = root) {
   const file = join(base, PACKAGE_MARKER);
@@ -69,12 +70,12 @@ export function upstream(cwd = root) {
   if (!trustedOrigin(url)) return null;
   return url;
 }
-function versionParts(value) {
+export function versionParts(value) {
   const match = /^v?(\d+(?:\.\d+)*)(?:[-+].*)?$/i.exec(String(value ?? "").trim());
   if (!match) return null;
   return match[1].split(".").map(Number);
 }
-function compareVersionParts(left, right) {
+export function compareVersionParts(left, right) {
   const length = Math.max(left.length, right.length);
   for (let index = 0; index < length; index++) {
     const a = left[index] ?? 0;
@@ -86,6 +87,37 @@ function compareVersionParts(left, right) {
 function malformedRelease() {
   return { available: false, malformed: true, warning: "GitHub returned unexpected release information." };
 }
+export async function fetchLatestRelease({ fetch: fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  let response;
+  try {
+    response = await fetchImpl(RELEASE_API, {
+      redirect: "error",
+      headers: { "User-Agent": "agent-hub", Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { error: "network" };
+  }
+  if (!response || typeof response.status !== "number") return { error: "malformed" };
+  if (response.status === 404) return { error: "notFound" };
+  const success = response.ok === true || (response.status >= 200 && response.status < 300);
+  if (!success) return { error: "status", status: response.status };
+  let release;
+  try {
+    release = await response.json();
+  } catch {
+    return { error: "malformed" };
+  }
+  if (!release || typeof release !== "object" || Array.isArray(release)) return { error: "malformed" };
+  if (release.draft || release.prerelease) return { error: "malformed" };
+  const tag = typeof release.tag_name === "string" ? release.tag_name.trim() : "";
+  const version = releaseVersionFromTag(tag);
+  if (!tag || !version || !versionParts(version)) return { error: "malformed" };
+  const url = typeof release.html_url === "string" && TRUSTED_RELEASE_URL.test(release.html_url)
+    ? release.html_url
+    : RELEASES_PAGE;
+  return { tag, version, url, release };
+}
 export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.fetch } = {}) {
   const marker = packageMarker(cwd);
   if (marker) {
@@ -96,60 +128,35 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
     if (typeof fetchImpl !== "function") {
       return { ...base, available: false, warning: "Cannot check for releases. Check the internet connection and try again." };
     }
-    let response;
-    try {
-      response = await fetchImpl(RELEASE_API, {
-        redirect: "error",
-        headers: { "User-Agent": "agent-hub", Accept: "application/vnd.github+json" },
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch {
+    const latest = await fetchLatestRelease({ fetch: fetchImpl, timeoutMs: 15000 });
+    if (latest.error === "network") {
       return { ...base, available: false, warning: "Cannot reach GitHub to check for a new release. Check the internet connection." };
     }
-    if (!response || typeof response.status !== "number") return { ...base, ...malformedRelease() };
-    if (response.status === 404) {
+    if (latest.error === "malformed") return { ...base, ...malformedRelease() };
+    if (latest.error === "notFound") {
       return { ...base, available: false, notFound: true, message: "No published release yet" };
     }
-    const success = response.ok === true ||
-      (typeof response.status === "number" && response.status >= 200 && response.status < 300);
-    if (!success) {
-      return { ...base, available: false, warning: `Cannot check for a new release (GitHub answered ${response.status}).` };
+    if (latest.error === "status") {
+      return { ...base, available: false, warning: `Cannot check for a new release (GitHub answered ${latest.status}).` };
     }
-    let release;
-    try {
-      release = await response.json();
-    } catch {
-      return { ...base, ...malformedRelease() };
-    }
-    if (!release || typeof release !== "object" || Array.isArray(release))
-      return { ...base, ...malformedRelease() };
-    if (release.draft || release.prerelease) return { ...base, ...malformedRelease() };
-    const tag = typeof release?.tag_name === "string" ? release.tag_name.trim() : "";
-    const version = releaseVersionFromTag(tag);
-    const latestParts = version ? versionParts(version) : null;
     const installedParts = versionParts(installed);
-    if (!tag || !latestParts || !installedParts) return { ...base, ...malformedRelease() };
-    const releaseUrl =
-      typeof release.html_url === "string" &&
-      /^https:\/\/github\.com\/when27\/agent-hub\//i.test(release.html_url)
-        ? release.html_url
-        : RELEASES_PAGE;
+    if (!installedParts) return { ...base, ...malformedRelease() };
     // Bootstrap records the target version before it starts replacing files.
-    const comparison = compareVersionParts(latestParts, installedParts);
+    const comparison = compareVersionParts(versionParts(latest.version), installedParts);
     if (comparison > 0 || (comparison === 0 && installing)) {
-      const asset = findReleaseAsset(release, tag);
+      const asset = findReleaseAsset(latest.release, latest.tag);
       return {
         ...base,
-        latest: tag,
+        latest: latest.tag,
         available: true,
-        url: releaseUrl,
+        url: latest.url,
         ...(asset ? { asset } : {}),
-        message: `Agent Hub ${version} is available at ${releaseUrl}. Run update or open the manager to install it. Your settings and indexes are kept.`,
+        message: `Agent Hub ${latest.version} is available at ${latest.url}. Run update or open the manager to install it. Your settings and indexes are kept.`,
       };
     }
     if (marker.status === "installing")
       return { ...base, available: false, warning: "Interrupted update. Retry with the matching release." };
-    return { ...base, latest: tag, available: false, url: releaseUrl, message: "Up to date" };
+    return { ...base, latest: latest.tag, available: false, url: latest.url, message: "Up to date" };
   }
   if (!upstream(cwd)) throw new Error("Expected the official when27/agent-hub origin.");
   const remote = git(["ls-remote", "--exit-code", "origin", "refs/heads/main"], cwd)?.split(/\s/)[0];

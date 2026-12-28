@@ -13,6 +13,8 @@ import { snapshotPath } from "./snapshot.js";
 import { addPlugin, enablePlugin } from "../plugins/store.js";
 import { SKILLS_BODY_LIMIT } from "./skill-routes.js";
 import { SKILL_TEXT_LIMIT } from "./skill-files.js";
+import { PRESET_OVERRIDE_SETTING_KEYS } from "../pipeline/presets.js";
+import { openStream } from "../../dev/test-kit.js";
 
 const INDEX = '<html lang="en"><head><title>tiny</title></head><body>tiny page</body></html>';
 const APP_JS = "export const app = 1;\n";
@@ -127,49 +129,6 @@ function rawRequest(port, { method = "GET", path = "/", headers = {}, body } = {
     if (body !== undefined) req.write(body);
     req.end();
   });
-}
-
-function openStream(t, port, viewToken) {
-  const lines = [];
-  let response;
-  const ready = new Promise((resolve) => { response = resolve; });
-  const req = http.request({
-    host: "127.0.0.1", port, method: "GET", path: "/stream",
-    headers: { Host: `127.0.0.1:${port}`, Cookie: `ah_view=${viewToken}` },
-  }, (res) => {
-    response(res);
-    res.setEncoding("utf8");
-    let buffer = "";
-    res.on("data", (chunk) => {
-      buffer += chunk;
-      let at;
-      while ((at = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, at);
-        buffer = buffer.slice(at + 1);
-        if (!line) continue;
-        try { lines.push(JSON.parse(line)); } catch { /* not our line */ }
-      }
-    });
-    res.on("error", () => {});
-  });
-  req.on("error", () => {});
-  req.end();
-  const close = () => { try { req.destroy(); } catch { /* gone */ } };
-  t.after(close);
-  return {
-    lines,
-    ready,
-    close,
-    async waitFor(predicate, timeout = 5000) {
-      const deadline = Date.now() + timeout;
-      while (Date.now() < deadline) {
-        const found = lines.find(predicate);
-        if (found !== undefined) return found;
-        await delay(5);
-      }
-      throw new Error("timed out waiting for a stream line; got " + JSON.stringify(lines));
-    },
-  };
 }
 
 async function feed(ctx, calls, extra = {}) {
@@ -415,7 +374,7 @@ test("hub and page tokens are never accepted in place of each other", async (t) 
 
 test("stream hello and snapshots; feed v2 calls match chats; origin and transcript stay out of the page", async (t) => {
   const ctx = await withCookie(t);
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   const hello = await stream.waitFor((line) => line.type === "hello");
   assert.deepEqual(hello, {
     type: "hello",
@@ -504,7 +463,7 @@ test("stream hello and snapshots; feed v2 calls match chats; origin and transcri
   const ids = stream.lines.filter((line) => ["hello", "synced"].includes(line.type)).map((line) => line.type);
   assert.deepEqual(ids, ["hello", "synced"]);
   // On a new stream the session snapshot comes first, then the call snapshots.
-  const second = openStream(t, ctx.port, ctx.viewToken);
+  const second = openStream(t, ctx.port, ctx.cookie);
   await second.waitFor((line) => line.type === "hello");
   const kinds = second.lines.map((line) => line.type);
   assert.ok(kinds.indexOf("session") < kinds.indexOf("change"));
@@ -517,7 +476,7 @@ test("stream hello and snapshots; feed v2 calls match chats; origin and transcri
 
 test("session route validates and reports, takes over the implicit chat, and moves calls before session-gone", async (t) => {
   const ctx = await withCookie(t);
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
 
   const info = { caller: "terminal", folder: "C:\\work\\alpha", started: 1_000_000, origin: { harness: "claude", pid: 100 } };
@@ -558,7 +517,7 @@ test("session route validates and reports, takes over the implicit chat, and mov
 
 test("one feed request with several calls sends the process list once", async (t) => {
   const ctx = await withCookie(t, { isAlive: () => true });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   ctx.advance(5);
   const info = { origin: { harness: "claude", id: "s1", pid: 100 } };
@@ -571,7 +530,7 @@ test("one feed request with several calls sends the process list once", async (t
 test("settings are validated, saved, applied, broadcast, and alwaysOnTop is announced", async (t) => {
   const seen = [];
   const ctx = await withCookie(t, { onSettings: (next, change, previous) => seen.push({ next, change, previous }) });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
 
   const invalid = await fetch(`${ctx.base}/settings`, {
@@ -585,7 +544,7 @@ test("settings are validated, saved, applied, broadcast, and alwaysOnTop is anno
   assert.equal(unknown.status, 400);
   assert.ok((await unknown.json()).error);
   const tooBig = await fetch(`${ctx.base}/settings`, {
-    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ theme: "dark", pad: "x".repeat(3000) }),
+    method: "POST", headers: pageHeaders(ctx), body: JSON.stringify({ theme: "dark", pad: "x".repeat(16 * 1024) }),
   });
   assert.equal(tooBig.status, 413);
   assert.equal((await fetch(`${ctx.base}/settings`, {
@@ -610,9 +569,40 @@ test("settings are validated, saved, applied, broadcast, and alwaysOnTop is anno
   assert.deepEqual(seen[0].change, { theme: "dark", alwaysOnTop: true });
 });
 
+test("POST /settings accepts overrides for every role at their largest valid sizes", async (t) => {
+  const ctx = await withCookie(t);
+  const change = {};
+  for (const key of PRESET_OVERRIDE_SETTING_KEYS) {
+    change[key] = {
+      agent: "a".repeat(32),
+      model: "m".repeat(120),
+      effort: "e".repeat(32),
+      provider: "p".repeat(64),
+      profile: "desktop",
+      label: "中".repeat(120),
+    };
+  }
+  const body = JSON.stringify(change);
+  assert.ok(Buffer.byteLength(body, "utf8") > 2048, "larger than the limit for the other routes");
+  const response = await fetch(`${ctx.base}/settings`, {
+    method: "POST", headers: pageHeaders(ctx), body,
+  });
+  assert.equal(response.status, 200);
+  const answer = await response.json();
+  assert.equal(answer.ok, true);
+  for (const key of PRESET_OVERRIDE_SETTING_KEYS) {
+    assert.equal(answer.settings[key].agent, "a".repeat(32), key);
+    assert.equal(answer.settings[key].model, "m".repeat(120), key);
+    assert.equal(answer.settings[key].provider, "p".repeat(64), key);
+    assert.equal(answer.settings[key].profile, "desktop", key);
+    assert.equal(answer.settings[key].label, "中".repeat(120), key);
+  }
+  assert.equal(ctx.hubWindow.settings().presetWorker.label, "中".repeat(120));
+});
+
 test("settingsRev starts at 0 in hello, increments on POST /settings and disk sync, and matches broadcasts", async (t) => {
   const ctx = await withCookie(t);
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   const hello = await stream.waitFor((line) => line.type === "hello");
   assert.equal(hello.settingsRev, 0);
 
@@ -653,7 +643,7 @@ test("window bounds, clear, and show routes behave and broadcast", async (t) => 
   const boundsSeen = [];
   let shown = 0;
   const ctx = await withCookie(t, { onBounds: (bounds) => boundsSeen.push(bounds), onShow: () => { shown += 1; } });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
 
   const badBounds = await fetch(`${ctx.base}/window`, {
@@ -692,7 +682,7 @@ test("window bounds, clear, and show routes behave and broadcast", async (t) => 
   assert.equal(cleared.status, 200);
   const dropped = await stream.waitFor((line) => line.type === "drop");
   assert.deepEqual(dropped.ids, ["unrelated"]);
-  const snapshot = openStream(t, ctx.port, ctx.viewToken);
+  const snapshot = openStream(t, ctx.port, ctx.cookie);
   await snapshot.waitFor((line) => line.type === "hello");
   const ids = snapshot.lines.filter((line) => line.type === "change").map((line) => line.change.id);
   assert.deepEqual([...ids].sort(), ["grand", "parent", "running"]);
@@ -700,7 +690,7 @@ test("window bounds, clear, and show routes behave and broadcast", async (t) => 
 
 test("clear keeps finished calls named in keep with their parents, and refuses bad or oversized bodies", async (t) => {
   const ctx = await withCookie(t);
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   const origin = { harness: "claude", id: "s1", pid: 100 };
   await feed(ctx, [
@@ -719,7 +709,7 @@ test("clear keeps finished calls named in keep with their parents, and refuses b
   const oversized = await clear(JSON.stringify({ keep: ["x".repeat(64 * 1024)] }));
   assert.equal(oversized.status, 413);
 
-  const before = openStream(t, ctx.port, ctx.viewToken);
+  const before = openStream(t, ctx.port, ctx.cookie);
   await before.waitFor((line) => line.type === "synced");
   assert.deepEqual(
     before.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(),
@@ -730,7 +720,7 @@ test("clear keeps finished calls named in keep with their parents, and refuses b
   assert.equal(kept.status, 200);
   const dropped = await stream.waitFor((line) => line.type === "drop");
   assert.deepEqual(dropped.ids, ["other"]);
-  const after = openStream(t, ctx.port, ctx.viewToken);
+  const after = openStream(t, ctx.port, ctx.cookie);
   await after.waitFor((line) => line.type === "synced");
   assert.deepEqual(
     after.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(),
@@ -738,7 +728,7 @@ test("clear keeps finished calls named in keep with their parents, and refuses b
   );
   assert.equal((await clear(JSON.stringify({ only: ["pinned", "root"] }))).status, 200);
   await stream.waitFor((line) => line.type === "drop" && line.ids.includes("pinned"));
-  const last = openStream(t, ctx.port, ctx.viewToken);
+  const last = openStream(t, ctx.port, ctx.cookie);
   await last.waitFor((line) => line.type === "synced");
   assert.deepEqual(last.lines.filter((line) => line.type === "change").map((line) => line.change.id).sort(), ["parent", "root"]);
 });
@@ -807,7 +797,7 @@ test("simultaneous numbered settings writes always keep the newest value", async
 
 test("server enforces text, item, hub and signature limits", async (t) => {
   const ctx = await withCookie(t);
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   await feed(ctx, [{
     id: "big",
@@ -832,7 +822,7 @@ test("server enforces text, item, hub and signature limits", async (t) => {
     id: "big",
     items: Array.from({ length: 401 }, (_, index) => ({ key: `n${index}`, kind: "text", text: "x" })),
   }]);
-  const later = openStream(t, ctx.port, ctx.viewToken);
+  const later = openStream(t, ctx.port, ctx.cookie);
   const laterChange = await later.waitFor((line) => line.type === "change" && line.change.id === "big");
   assert.equal(laterChange.change.items.length, 400);
   assert.equal(laterChange.change.items[0].key, "n1");
@@ -843,7 +833,7 @@ test("server enforces text, item, hub and signature limits", async (t) => {
   }));
   const response = await feed(ctx2, calls);
   assert.equal(response.status, 200);
-  const snapshot = openStream(t, ctx2.port, ctx2.viewToken);
+  const snapshot = openStream(t, ctx2.port, ctx2.cookie);
   await snapshot.waitFor((line) => line.type === "change" && line.change.id === "c80");
   const kept = snapshot.lines.filter((line) => line.type === "change").map((line) => line.change.id);
   assert.equal(kept.length, 80);
@@ -854,7 +844,7 @@ test("server enforces text, item, hub and signature limits", async (t) => {
 test("a hub whose pid died or went quiet has its calls stopped, and a later record revives them", async (t) => {
   let alive = true;
   const ctx = await withCookie(t, { isAlive: (pid) => (pid === 111 ? alive : true), feedStaleMs: 100 });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }], { hub: "hubA", pid: 111 });
   await stream.waitFor((line) => line.type === "change" && line.change.id === "c1");
@@ -893,7 +883,7 @@ test("the user closing the window ends it after three seconds without a stream, 
     onExitRequest: (reason) => { reasons.push(reason); return true; },
     onExit: () => { exited += 1; },
   });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }]);
   assert.equal(ctx.hubWindow.runningCount(), 1);
@@ -917,7 +907,7 @@ test("a window that showed nothing is forgotten even before its stream has close
   const ctx = await withCookie(t, {
     onExitRequest: (reason) => { reasons.push(reason); return true; },
   });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   assert.equal(ctx.hubWindow.isPageConnected(), true);
   // Its process can be reported gone while the server still holds its stream.
@@ -929,7 +919,7 @@ test("a window that showed nothing is forgotten even before its stream has close
   ctx.check();
   await delay(10);
   assert.deepEqual(reasons, [], "the closed stream of a window that showed nothing is no window close");
-  const next = openStream(t, ctx.port, ctx.viewToken);
+  const next = openStream(t, ctx.port, ctx.cookie);
   await next.waitFor((line) => line.type === "hello");
   assert.equal(ctx.hubWindow.isPageConnected(), true, "the next window connects as usual");
 });
@@ -939,13 +929,13 @@ test("a stream that reconnects within three seconds keeps the window open; a bro
   const ctx = await withCookie(t, {
     onExitRequest: (reason) => { reasons.push(reason); return true; },
   });
-  const first = openStream(t, ctx.port, ctx.viewToken);
+  const first = openStream(t, ctx.port, ctx.cookie);
   await first.waitFor((line) => line.type === "hello");
   first.close();
   await waitFor(() => ctx.hubWindow.streamCount() === 0, 3000, "the first stream to close");
   ctx.advance(1000);
   ctx.check();
-  const second = openStream(t, ctx.port, ctx.viewToken);
+  const second = openStream(t, ctx.port, ctx.cookie);
   await second.waitFor((line) => line.type === "hello");
   ctx.advance(5000);
   ctx.check();
@@ -985,7 +975,7 @@ test("closeWithHarnesses closes ten seconds after the last harness, call and wor
     harnessQuietMs: 100,
     onExitRequest: (reason) => { reasons.push(reason); return true; },
   });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   // The watcher does not know the state yet.
   ctx.advance(5000);
@@ -1073,7 +1063,7 @@ test("sleep jumps restart the waiting times instead of closing or making hubs st
     isAlive: () => true,
     onExitRequest: (reason) => { reasons.push(reason); return true; },
   });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   await feed(ctx, [{ id: "c1", reset: true, info: { origin: { harness: "claude", id: "s1", pid: 100 } } }]);
 
@@ -1108,7 +1098,7 @@ test("model probing runs while working and once at stop", async (t) => {
     readModel: () => { calls += 1; return { model, effort: "high" }; },
     transcriptMtime: () => 77,
   });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   await report(ctx, {
     harness: "claude", id: "s1", event: "prompt", pid: 100, transcript: "/tmp/probe.jsonl", at: 1,
@@ -1138,7 +1128,7 @@ test("model probing runs while working and once at stop", async (t) => {
 test("process gone closes the chat and clears a hub's calls on a stale heartbeat", async (t) => {
   let alive = true;
   const ctx = await withCookie(t, { isAlive: (pid) => (pid === 500 ? alive : true) });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   await report(ctx, { harness: "claude", id: "s1", event: "prompt", pid: 500, at: 1 });
   await stream.waitFor((line) => line.type === "session" && line.session.status === "working");
@@ -1572,7 +1562,7 @@ test("launch update check broadcasts on the stream, shows in hello, caches, and 
       };
     },
   });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   const hello = await stream.waitFor((line) => line.type === "hello");
   assert.equal(hello.type, "hello");
   assert.equal(Object.hasOwn(hello, "update"), false, "hello has no update before the check finishes");
@@ -1584,7 +1574,7 @@ test("launch update check broadcasts on the stream, shows in hello, caches, and 
   assert.equal(updateLine.update.latestTag, "v10.0.0");
   assert.equal(updateLine.update.forced, false);
 
-  const second = openStream(t, ctx.port, ctx.viewToken);
+  const second = openStream(t, ctx.port, ctx.cookie);
   const secondHello = await second.waitFor((line) => line.type === "hello");
   assert.equal(secondHello.update.latestVersion, "10.0.0");
   assert.equal(secondHello.update.available, true);
@@ -1826,7 +1816,7 @@ test("POST /update needs cookie and origin, rejects concurrency, and reports 501
 test("processes event follows harnesses in the initial stream, updates on live activity, and reports discovery failures", async (t) => {
   const alive = new Set([100, 200, 300]);
   const ctx = await withCookie(t, { isAlive: (pid) => alive.has(pid), snapshotDebounceMs: 60_000 });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "hello");
   const initialHarnesses = await stream.waitFor((line) => line.type === "harnesses");
   const initialProcesses = await stream.waitFor((line) => line.type === "processes");
@@ -1841,7 +1831,7 @@ test("processes event follows harnesses in the initial stream, updates on live a
   await stream.waitFor((line) => line.type === "agentApps" && line.text === "Last check: done.");
   assert.deepEqual(stream.lines.filter((line) => line.type === "agentApps").map((line) => line.text),
     ["", "Looking for updates…", "Last check: done."], "sent on connecting and when it changes");
-  const later = openStream(t, ctx.port, ctx.viewToken);
+  const later = openStream(t, ctx.port, ctx.cookie);
   assert.deepEqual(await later.waitFor((line) => line.type === "agentApps"), { type: "agentApps", text: "Last check: done." });
 
   assert.equal((await report(ctx, {
@@ -1899,7 +1889,7 @@ test("processes event follows harnesses in the initial stream, updates on live a
 test("an open app keeps its closed chats until the app closes, and a helper's process names its call", async (t) => {
   const alive = new Set([10, 12, 60]);
   const ctx = await withCookie(t, { isAlive: (pid) => alive.has(pid), snapshotDebounceMs: 60_000 });
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   const app = { pid: 10, parents: [1], name: "Claude", path: "C:\\Program Files\\WindowsApps\\Claude_1.0_x64__pz\\app\\Claude.exe", window: true };
   const own = { pid: 12, parents: [10, 1], name: "claude", path: "C:\\claude-code\\claude.exe", window: false };
   const helper = { pid: 60, parents: [12, 10, 1], name: "agy", path: "C:\\agy\\agy.exe", window: false };
@@ -1980,7 +1970,6 @@ test("restart restores sanitized sessions and process inventory, reconciles live
     });
     assert.equal(response.status, 200);
     ctx.cookie = response.headers.get("set-cookie").split(";")[0];
-    ctx.viewToken = ctx.cookie.slice("ah_view=".length);
     booted.push(hubWindow);
     return ctx;
   };
@@ -2043,7 +2032,7 @@ test("restart restores sanitized sessions and process inventory, reconciles live
   await a.hubWindow.close();
   clock.t += 1000;
   const b = await boot();
-  const streamB = openStream(t, b.port, b.viewToken);
+  const streamB = openStream(t, b.port, b.cookie);
   await streamB.waitFor((line) => line.type === "synced");
   const restoredProcesses = streamB.lines.find((line) => line.type === "processes");
   assert.equal(restoredProcesses.state, "loading");
@@ -2095,7 +2084,7 @@ test("restart restores sanitized sessions and process inventory, reconciles live
   await b.hubWindow.close();
   clock.t += 1000;
   const quiet = await boot();
-  const streamQuiet = openStream(t, quiet.port, quiet.viewToken);
+  const streamQuiet = openStream(t, quiet.port, quiet.cookie);
   await streamQuiet.waitFor((line) => line.type === "synced");
   const quietProcesses = streamQuiet.lines.find((line) => line.type === "processes").processes;
   assert.deepEqual(quietProcesses.map((entry) => entry.pid).sort((x, y) => x - y), [100, 300, 400]);
@@ -2107,7 +2096,7 @@ test("restart restores sanitized sessions and process inventory, reconciles live
   // A snapshot older than its short lifetime is ignored on the next start.
   clock.t += 30 * 60 * 1000 + 1000;
   const c = await boot();
-  const streamC = openStream(t, c.port, c.viewToken);
+  const streamC = openStream(t, c.port, c.cookie);
   await streamC.waitFor((line) => line.type === "synced");
   assert.deepEqual(streamC.lines.find((line) => line.type === "processes"), { type: "processes", state: "loading", processes: [] });
   assert.equal(streamC.lines.some((line) => line.type === "session"), false);
@@ -2149,7 +2138,6 @@ test("snapshot write failures never break the window and clearSnapshot prevents 
     });
     assert.equal(response.status, 200);
     ctx.cookie = response.headers.get("set-cookie").split(";")[0];
-    ctx.viewToken = ctx.cookie.slice("ah_view=".length);
     booted.push(hubWindow);
     return ctx;
   };
@@ -2170,7 +2158,7 @@ test("snapshot write failures never break the window and clearSnapshot prevents 
   ctx.hubWindow.setProcesses([{ pid: 100, name: "claude", path: "C:\\tools\\claude.exe", window: false }]);
   assert.equal(ctx.hubWindow.flushSnapshot(), false);
   assert.equal(ctx.hubWindow.processes().state, "ready");
-  const stream = openStream(t, ctx.port, ctx.viewToken);
+  const stream = openStream(t, ctx.port, ctx.cookie);
   await stream.waitFor((line) => line.type === "processes" && line.state === "ready");
   await stream.waitFor((line) => line.type === "session" && line.session.key === "claude:s1");
 
@@ -2190,7 +2178,7 @@ test("snapshot write failures never break the window and clearSnapshot prevents 
   await ctx.hubWindow.close();
   clock.t += 1000;
   const second = await boot();
-  const secondStream = openStream(t, second.port, second.viewToken);
+  const secondStream = openStream(t, second.port, second.cookie);
   await secondStream.waitFor((line) => line.type === "synced");
   assert.equal(secondStream.lines.some((line) => line.type === "session"), false);
   assert.deepEqual(secondStream.lines.find((line) => line.type === "processes"),

@@ -287,7 +287,6 @@ export function createState() {
     pipeline: { runs: [], activeRunId: null },
     models: { loading: false, error: null, workers: [], auditors: [], agents: [], generatedAt: null },
     callSeq: 0,
-    lastEventAt: 0,
   };
 }
 
@@ -959,10 +958,6 @@ function ensureCall(state, id) {
     items: [],
     itemMap: new Map(),
     end: null,
-    rev: 0,
-    promptRev: 0,
-    itemsRev: 0,
-    endRev: 0,
   };
   state.calls.set(id, call);
   return call;
@@ -977,7 +972,6 @@ function mergeCallInfo(call, info) {
     if (call.info[key] !== info[key]) {
       call.info[key] = info[key];
       changed = true;
-      if (key === "prompt") call.promptRev += 1;
     }
   };
 
@@ -1037,7 +1031,6 @@ function applyItemOps(call, ops) {
         text: typeof op.text === "string" ? op.text : "",
         state: ITEM_STATES.has(op.state) ? op.state : undefined,
         detail: typeof op.detail === "string" ? op.detail : "",
-        rev: 1,
       };
       call.items.push(item);
       call.itemMap.set(item.key, item);
@@ -1068,12 +1061,10 @@ function applyItemOps(call, ops) {
         itemChanged = true;
       }
       if (itemChanged) {
-        existing.rev += 1;
         changed = true;
       }
     }
   }
-  if (changed) call.itemsRev += 1;
   return changed;
 }
 
@@ -1090,8 +1081,6 @@ export function applyChange(state, change) {
     call.itemMap.clear();
     call.end = null;
     call.doing = "";
-    call.itemsRev += 1;
-    call.endRev += 1;
     changed = true;
   }
 
@@ -1116,27 +1105,21 @@ export function applyChange(state, change) {
       error: typeof change.end.error === "string" ? change.end.error : "",
     };
     call.end = nextEnd;
-    call.endRev += 1;
-    call.itemsRev += 1;
     changed = true;
   }
 
-  if (changed) call.rev += 1;
   return { changed, kind: "change", id: call.id };
 }
 
-export function applyMessage(state, msg, nowMs = Date.now()) {
+export function applyMessage(state, msg) {
   if (!isPlainObject(msg) || typeof msg.type !== "string") {
     return { changed: false, kind: "ignored" };
   }
-  state.lastEventAt = nowMs;
 
   switch (msg.type) {
     case "hello": {
       state.hello = {
-        v: Number.isFinite(msg.v) ? msg.v : 2,
         version: typeof msg.version === "string" ? msg.version : "",
-        platform: typeof msg.platform === "string" ? msg.platform : "",
         canPin: Boolean(msg.canPin),
       };
       if (Object.hasOwn(msg, "update")) {
@@ -1426,7 +1409,6 @@ export function getVisibleTrees(state, showMode = state.settings.show, pinnedIds
         startedAt: call.info.started || Date.now(),
         updatedAt: call.info.started || Date.now(),
         implicit: true,
-        synthetic: true,
       };
       sessionMap.set(key, synthetic);
       sessionList.push(synthetic);

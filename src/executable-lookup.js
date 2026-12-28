@@ -16,8 +16,8 @@ function executableFile(file, platform) {
 }
 
 /** The file names Windows would start for a command. The bare name comes last: next to codex.cmd, npm's codex is a shell script. */
-function windowsNames(command, env) {
-  const extensions = String(envValue(env, "PATHEXT") || ".COM;.EXE;.BAT;.CMD")
+function windowsNames(command, env, platform = "win32") {
+  const extensions = String(envValue(env, "PATHEXT", platform) || ".COM;.EXE;.BAT;.CMD")
     .split(";")
     .map((entry) => entry.trim())
     .filter(Boolean);
@@ -28,7 +28,7 @@ function windowsNames(command, env) {
 
 /** Build the pure, filesystem-only PATH used by executable lookups. */
 export function expandedExecutablePath({ env = process.env, platform = process.platform, home = realHome(), execPath = process.execPath } = {}) {
-  const currentPath = String(envValue(env, "PATH") || "");
+  const currentPath = String(envValue(env, "PATH", platform) || "");
   return buildHubPath({ current: currentPath, platform, env, home, execPath, saved: [] });
 }
 
@@ -48,7 +48,7 @@ export function findCommand(command, {
     const trimmed = typeof command === "string" ? command.trim() : "";
     if (!trimmed || trimmed.length > 1000 || trimmed.includes("\0")) return undefined;
     const paths = platform === "win32" ? win32 : posix;
-    const namesOf = (name) => (platform === "win32" ? windowsNames(name, env) : [name]);
+    const namesOf = (name) => (platform === "win32" ? windowsNames(name, env, platform) : [name]);
     if (trimmed.includes("/") || trimmed.includes("\\")) {
       const base = paths.isAbsolute(trimmed) ? trimmed : paths.resolve(cwd, trimmed);
       return namesOf(paths.basename(base)).map((name) => paths.join(paths.dirname(base), name))
@@ -88,7 +88,7 @@ export function commandAvailable(command, options) {
  */
 export function programFile(command, env = process.env, platform = process.platform) {
   if (platform !== "win32" || /[\\/]/.test(command)) return command;
-  const file = findCommand(command, { env, platform, path: envValue(env, "PATH") ?? envValue(process.env, "PATH") });
+  const file = findCommand(command, { env, platform, path: envValue(env, "PATH", platform) ?? envValue(process.env, "PATH", platform) });
   if (!file) throw Object.assign(new Error(`"${command}" was not found on PATH`), { code: "ENOENT" });
   return file;
 }

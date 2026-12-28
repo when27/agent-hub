@@ -12,6 +12,11 @@ let runCounter = 0;
 try {
   const config = join(home, ".codex");
   fs.mkdirSync(config);
+  const localAppData = join(home, "AppData", "Local");
+  const appData = join(home, "AppData", "Roaming");
+  const xdgConfig = join(home, ".config");
+  const xdgData = join(home, ".local", "share");
+  for (const dir of [localAppData, appData, xdgConfig, xdgData]) fs.mkdirSync(dir, { recursive: true });
   const inherited = {};
   for (const [key, value] of Object.entries(process.env))
     if (!key.startsWith("AGENT_HUB_")) inherited[key] = value;
@@ -19,6 +24,10 @@ try {
     ...inherited,
     USERPROFILE: home,
     HOME: home,
+    APPDATA: appData,
+    LOCALAPPDATA: localAppData,
+    XDG_CONFIG_HOME: xdgConfig,
+    XDG_DATA_HOME: xdgData,
     CODEX_HOME: config,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
     DSH_HOME: join(home, ".dsh"),
@@ -74,7 +83,18 @@ try {
   assert.equal(fs.existsSync(settings), false);
   run("install", "--harness", "codex");
   assert.match(fs.readFileSync(settings, "utf8"), /AGENT_HUB_STATE_DIR/);
-  run("doctor");
+  const doctor = runWith(launcher, env, ["doctor", "--json"]);
+  assert.ok(
+    [0, 2].includes(doctor.status),
+    "launcher doctor failed: " + doctor.stderr + doctor.stdout,
+  );
+  const events = JSON.parse(doctor.stdout);
+  assert.deepEqual(events.filter((event) => event.status === "planned"), []);
+  assert.equal(
+    doctor.status,
+    events.some((event) => event.status === "warning") ? 2 : 0,
+    "doctor exit code must match its warnings",
+  );
   run("uninstall");
   assert.doesNotMatch(fs.readFileSync(settings, "utf8"), /mcp_servers\.agent-hub/);
   assert.equal(fs.existsSync(join(home, ".agent-hub", "app")), false);

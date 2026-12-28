@@ -180,6 +180,15 @@ fn a_new_skill_is_sent_once_and_then_opens_as_a_file() {
 }
 
 #[test]
+fn a_new_skill_with_only_a_name_has_unsaved_text() {
+    let mut desk = desk(&[]);
+    desk.add_draft(Dropped::default());
+    assert!(!desk.has_unsaved(), "an empty new skill is nothing to lose");
+    desk.draft_mut().unwrap().name = "notes".to_owned();
+    assert!(desk.has_unsaved(), "a name alone would be lost");
+}
+
+#[test]
 fn a_refused_change_keeps_the_text_and_says_why() {
     let mut desk = desk(&["notes"]);
     let call = desk.open(Some("my/notes/SKILL.md"));
@@ -236,6 +245,63 @@ fn a_list_that_is_older_than_a_change_is_left_out() {
         desk.hear_list(Skills::parse(list(&["notes"])));
         assert_eq!(names(&desk), json!(["my-notes"]), "this one is newer");
     }
+}
+
+/// The changed text of `other`, whose file is gone, became a new skill.
+fn assert_other_is_kept(desk: &Desk) {
+    let lost = desk
+        .drafts
+        .iter()
+        .find(|draft| draft.is_new)
+        .expect("the changed text of the gone file is kept");
+    assert_eq!(
+        (lost.name.as_str(), lost.text.as_str()),
+        ("other", "Changed")
+    );
+    assert!(
+        lost.error.starts_with("This skill was removed"),
+        "{}",
+        lost.error
+    );
+}
+
+#[test]
+fn a_save_keeps_another_changed_text_whose_file_is_gone() {
+    let mut desk = desk(&["notes", "other"]);
+    let call = desk.open(Some("my/notes/SKILL.md"));
+    answer(&mut desk, call, "Old");
+    desk.draft_mut().unwrap().text = "New".to_owned();
+    let call = desk.open(Some("my/other/SKILL.md"));
+    answer(&mut desk, call, "Other");
+    desk.draft_mut().unwrap().text = "Changed".to_owned();
+    assert!(
+        desk.open(Some("my/notes/SKILL.md")).is_none(),
+        "the changed text is not read over"
+    );
+    let (id, _) = desk.save().unwrap();
+    let saved = json!({ "ok": true, "key": "my/notes/SKILL.md", "skills": list(&["notes"]) });
+    let heard = desk.hear(id, Ok(saved));
+    assert!(heard.note.starts_with("Saved."));
+    assert!(heard.call.is_some(), "the saved text opens again");
+    assert_other_is_kept(&desk);
+}
+
+#[test]
+fn a_remove_keeps_another_changed_text_whose_file_is_gone() {
+    let mut desk = desk(&["notes", "other"]);
+    let call = desk.open(Some("my/notes/SKILL.md"));
+    answer(&mut desk, call, "Text");
+    let call = desk.open(Some("my/other/SKILL.md"));
+    answer(&mut desk, call, "Other");
+    desk.draft_mut().unwrap().text = "Changed".to_owned();
+    let call = desk.open(Some("my/notes/SKILL.md"));
+    answer(&mut desk, call, "Text");
+    assert!(desk.remove().is_none());
+    let (id, _) = desk.remove().unwrap();
+    let heard = desk.hear(id, Ok(json!({ "ok": true, "skills": list(&[]) })));
+    assert_eq!(heard.note, "my-notes is removed.");
+    assert_eq!(desk.open.as_deref(), Some(""));
+    assert_other_is_kept(&desk);
 }
 
 #[test]

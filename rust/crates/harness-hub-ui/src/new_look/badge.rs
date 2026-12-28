@@ -1,4 +1,4 @@
-//! The parts that several places of the new look share: role badges, state symbols, the crew strip and step marks.
+//! The parts that several places of the new look share: role badges, state symbols and the crew strip.
 
 use super::paint_text;
 use super::theme::{Icon, Look, SMALL, STRONG, TextKind, layout, role_icon, status_icon};
@@ -194,8 +194,11 @@ pub fn joined(parts: &[&str]) -> String {
 
 /// The words a screen reader gets for a helper, such as "Reader done: Find the payment code".
 pub fn spoken(node: &Node) -> String {
-    let status = node.status_text.to_lowercase();
-    format!("{} {status}: {}", node.role.label(), node.title)
+    if node.status_text.is_empty() {
+        format!("{}: {}", node.role.label(), node.title)
+    } else {
+        format!("{} {}: {}", node.role.label(), node.status_text, node.title)
+    }
 }
 
 /// A small badge with the symbol of its state in the corner. All of it grows with `rect`.
@@ -348,40 +351,4 @@ pub fn crew_strip(
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &spoken));
     }
     clicked
-}
-
-/// One slanted mark per step, at most the six newest, the current one longer and blue.
-/// `left` is the middle of the left edge. Returns where the marks end, with the gap behind them.
-pub fn step_marks(
-    painter: &Painter,
-    left: Pos2,
-    look: &Look,
-    steps: usize,
-    is_running: bool,
-    scale: f32,
-) -> f32 {
-    let (height, slant) = (5.0 * scale, 0.9 * scale);
-    let count = steps.min(6);
-    let mut x = left.x;
-    for index in 0..count {
-        let is_current = is_running && index + 1 == count;
-        let (width, color) = if is_current {
-            (20.0 * scale, look.working)
-        } else {
-            (12.0 * scale, look.fg3)
-        };
-        let (top, bottom) = (left.y - height / 2.0, left.y + height / 2.0);
-        painter.add(Shape::convex_polygon(
-            vec![
-                pos2(x + slant, top),
-                pos2(x + width + slant, top),
-                pos2(x + width - slant, bottom),
-                pos2(x - slant, bottom),
-            ],
-            color,
-            Stroke::NONE,
-        ));
-        x += width + 3.0 * scale;
-    }
-    x
 }

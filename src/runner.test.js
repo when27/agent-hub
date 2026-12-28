@@ -34,6 +34,12 @@ process.stdin.on("end", () => {
     setInterval(() => {}, 1000);
     return;
   }
+  if (input.includes("EXITED-PIPES")) {
+    const grandchild = spawn(process.execPath, ["-e", "setTimeout(() => process.stdout.write('late-output\\\\n'), 100); setTimeout(() => process.exit(0), 15000);"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+    writeFileSync(process.env.HUBFAKE_PIDS, JSON.stringify([grandchild.pid]));
+    process.stdout.write(JSON.stringify({ early: true }) + "\\n", () => process.exit(0));
+    return;
+  }
   if (input.includes("GARBAGE")) return console.log("not json");
   if (input.includes("LONG-ANSWER")) {
     const usage = { input_tokens: 7, cache_read_input_tokens: 5, output_tokens: 90000 };
@@ -281,6 +287,24 @@ test("self-calls stay refused except the internal depth-1 read-only option", asy
     (err) => err instanceof HubRefusal && /depth-1/.test(err.message));
 });
 
+test("self-calls match the caller whatever the letter case of the config key", async (t) => {
+  const saved = { caller: process.env.AGENT_HUB_CALLER, depth: process.env.AGENT_HUB_DEPTH };
+  t.after(() => {
+    if (saved.caller === undefined) delete process.env.AGENT_HUB_CALLER;
+    else process.env.AGENT_HUB_CALLER = saved.caller;
+    if (saved.depth === undefined) delete process.env.AGENT_HUB_DEPTH;
+    else process.env.AGENT_HUB_DEPTH = saved.depth;
+  });
+  process.env.AGENT_HUB_CALLER = "Fake";
+  process.env.AGENT_HUB_DEPTH = "1";
+  const cfg = { ...config(fake()), agents: { Fake: fake() } };
+  await assert.rejects(askAgent(cfg, "Fake", { prompt: "q", cwd: work, readOnly: true }),
+    (err) => err instanceof HubRefusal && /cannot call itself/.test(err.message));
+  process.env.AGENT_HUB_DEPTH = "0";
+  await assert.rejects(askAgent(cfg, "Fake", { prompt: "q", cwd: work, readOnly: true, allowSelfCall: true }),
+    (err) => err instanceof HubRefusal && /depth-1/.test(err.message));
+});
+
 test("a self-delegated call ignores a persistent worker pool and runs one-shot", async (t) => {
   const saved = { caller: process.env.AGENT_HUB_CALLER, depth: process.env.AGENT_HUB_DEPTH };
   t.after(() => {
@@ -339,6 +363,22 @@ test("a timeout stops the agent and everything it started, then frees the folder
   assert.deepEqual(pids.filter(isAlive), [], "agent process tree still running");
   assert.ok(existsSync(join(root, "state", "locks")));
   assert.ok(JSON.parse(await ask("after the timeout")).editToken, "edit lock was released");
+});
+
+test("a helper that has ended answers although a program it started keeps the pipes open", async () => {
+  let pids = [];
+  const started = Date.now();
+  try {
+    const answer = await ask("EXITED-PIPES", { timeoutSec: 60 });
+    assert.ok(Date.now() - started < 14000, "waited for the other program");
+    pids = JSON.parse(readFileSync(process.env.HUBFAKE_PIDS, "utf8"));
+    assert.match(answer, /"early":true/);
+    assert.match(answer, /late-output/, "output that came right after the end was lost");
+  } finally {
+    for (const pid of pids) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
 });
 
 test("over-long command-line prompts are refused on Windows", { skip: process.platform !== "win32" }, async () => {

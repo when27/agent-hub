@@ -621,7 +621,11 @@ impl ManagerState {
         match action {
             ActionKind::Doctor => json!({"action":"doctor"}),
             ActionKind::Check => json!({"action":"check"}),
-            ActionKind::Update(true) => json!({"action":"update","dryRun":true}),
+            ActionKind::Update(true) => {
+                let mut payload = flags("update");
+                payload["dryRun"] = json!(true);
+                payload
+            }
             ActionKind::Update(false) => flags("update"),
             ActionKind::Install => flags("install"),
             ActionKind::Repair => flags("repair"),

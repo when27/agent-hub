@@ -394,7 +394,8 @@ fn fixture_views_match() {
             max_x: case.bounds.x + case.bounds.w,
             max_y: case.bounds.y + case.bounds.h,
         };
-        let fit = compute_fit_transform(&bounds, case.view_w, case.view_h);
+        let fit =
+            compute_fit_transform_with_min_scale(&bounds, case.view_w, case.view_h, MIN_SCALE);
         assert_transform_close(case_index, "fit", &fit, &case.fit);
         let fit_min =
             compute_fit_transform_with_min_scale(&bounds, case.view_w, case.view_h, FIT_MIN_SCALE);
@@ -1275,7 +1276,7 @@ fn computes_fit_transform_and_zoom_at_point_clamped_to_range() {
         },
     );
     let bounds = compute_bounds(&positions);
-    let fit = compute_fit_transform(&bounds, 1000.0, 600.0);
+    let fit = compute_fit_transform_with_min_scale(&bounds, 1000.0, 600.0, MIN_SCALE);
     assert!(fit.scale > 0.25 && fit.scale <= 1.0);
     let center_screen_x = fit.x + (bounds.x + bounds.w / 2.0) * fit.scale;
     let center_screen_y = fit.y + (bounds.y + bounds.h / 2.0) * fit.scale;
@@ -2116,7 +2117,7 @@ fn fit_min_scale_may_go_below_manual_zoom_while_manual_zoom_keeps_min_scale() {
     assert_eq!(bounds.h, 3328.0);
 
     // Default computeFitTransform keeps its MIN_SCALE=.25 clamp.
-    let default_fit = compute_fit_transform(&bounds, 800.0, 600.0);
+    let default_fit = compute_fit_transform_with_min_scale(&bounds, 800.0, 600.0, MIN_SCALE);
     assert_eq!(default_fit.scale, MIN_SCALE);
     assert!(
         bounds.h * default_fit.scale > 600.0 - 96.0,
@@ -2148,6 +2149,33 @@ fn fit_min_scale_may_go_below_manual_zoom_while_manual_zoom_keeps_min_scale() {
     assert_eq!(
         zoom_at_point(fit, FIT_MIN_SCALE, Point { x: 400.0, y: 300.0 }).scale,
         MIN_SCALE
+    );
+
+    // The old scale is used as it is, even below the manual minimum, so the point under the pointer stays put.
+    let start = Transform {
+        x: 10.0,
+        y: 20.0,
+        scale: 0.15,
+    };
+    let zoomed = zoom_at_point(start, 0.25, Point { x: 100.0, y: 200.0 });
+    assert_eq!(zoomed.scale, 0.25);
+    let world_x = (100.0 - start.x) / start.scale;
+    let world_y = (200.0 - start.y) / start.scale;
+    assert!(((100.0 - zoomed.x) / zoomed.scale - world_x).abs() < 0.001);
+    assert!(((200.0 - zoomed.y) / zoomed.scale - world_y).abs() < 0.001);
+    let zero = zoom_at_point(
+        Transform {
+            x: 0.0,
+            y: 0.0,
+            scale: 0.0,
+        },
+        0.25,
+        Point { x: 100.0, y: 200.0 },
+    );
+    assert_eq!(
+        (zero.x, zero.y),
+        (75.0, 150.0),
+        "a zero scale falls back to 1"
     );
 
     // minScale normalization matches layout.js: non-finite -> MIN_SCALE, lower bound >= .02,

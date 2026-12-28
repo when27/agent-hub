@@ -3,7 +3,7 @@
 // approvalGates, including when the setting is malformed. The setting is trusted config from
 // agents.config.json; role labels supplied by callers can only tighten a rule, never loosen it.
 // `edit` decides about the whole call. The action gates decide what the helper may do in it: see action-gates.js.
-import { ROLES } from "../harness-hub/protocol.js";
+import { ROLES, isPlainObject } from "../harness-hub/protocol.js";
 import { ACTION_GATES } from "./action-gates.js";
 
 export const APPROVAL_DECISIONS = Object.freeze(["allow", "confirm", "deny"]);
@@ -21,12 +21,6 @@ const REASONS = Object.freeze({
   deny: "This editing call is denied by the delegation policy.",
   notEditing: "Read-only and API calls are not subject to editing approval gates.",
 });
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function allowedDecisions() {
   return APPROVAL_DECISIONS.map((value) => `"${value}"`).join(", ");

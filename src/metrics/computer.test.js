@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { dirname, join } from "node:path";
@@ -1082,6 +1083,31 @@ test("Antigravity missing roots and missing transcripts are handled without fals
   assert.deepEqual(antigravity.toolCalls, { hub: 0, other: 0, unknown: 0 });
   assert.deepEqual(antigravity.skipped, { tooLarge: 0, unreadable: 0, notReached: 0 });
   assert.equal(transcriptReport.limited, false);
+});
+
+test("Antigravity folders that exist but cannot be read are partial, not missing", async (t) => {
+  const { home } = makeHome(t);
+  mkdirSync(join(home, ".gemini"), { recursive: true });
+  const original = fs.lstatSync;
+  fs.lstatSync = (path, ...rest) => {
+    if (typeof path === "string" && /[\\/]\.gemini[\\/]antigravity(-cli)?$/.test(path)) {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    }
+    return original.call(fs, path, ...rest);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.lstatSync = original;
+    syncBuiltinESMExports();
+  });
+  const report = await collect(home);
+  const antigravity = harnessById(report, "antigravity");
+  assert.equal(antigravity.status, "partial");
+  assert.deepEqual(antigravity.toolCalls, { hub: 0, other: 0, unknown: 0 });
+  assert.equal(antigravity.skipped.unreadable, 2);
+  const text = formatComputerStats(report);
+  assert.match(text, /Antigravity: .*not fully read: 2 unreadable/);
+  assert.doesNotMatch(text, /Antigravity: no logs found on this computer/);
 });
 
 test("log file matching, inclusive mtime boundary and newest-first ordering select the right files", async (t) => {

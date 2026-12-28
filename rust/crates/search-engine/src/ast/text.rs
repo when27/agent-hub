@@ -6,21 +6,25 @@ pub(crate) fn utf16_len(value: &str) -> usize {
     value.encode_utf16().count()
 }
 
-fn is_js_whitespace(ch: char) -> bool {
+pub(crate) fn is_js_whitespace_unit(unit: u16) -> bool {
     matches!(
-        ch,
-        '\u{0009}'..='\u{000D}'
-            | '\u{0020}'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        unit,
+        0x0009..=0x000D
+            | 0x0020
+            | 0x00A0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+            | 0xFEFF
     )
+}
+
+pub(crate) fn is_js_whitespace(ch: char) -> bool {
+    u16::try_from(u32::from(ch)).is_ok_and(is_js_whitespace_unit)
 }
 
 /// JavaScript `String.prototype.trim` removes the same Unicode whitespace minus U+0085 and plus U+FEFF.

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { checkPath } from "./transaction.js";
 import { DatabaseSync } from "node:sqlite";
+import { EMBEDDING_CHUNK_VERSION } from "../embedding-chunk-version.js";
 
 // Additive metadata migrations only. Content rebuilds remain in project_index,
 // which owns path validation, model opt-in and the large-project approval gate.
@@ -67,7 +68,7 @@ export function planIndexes(ctx) {
           change(entry, false, false);
         });
       } else ctx.report("indexes", folder.slice(0, 8) + " metadata current");
-      if (meta.get("embeddings_enabled") === "1" && !meta.get("chunk_version")?.endsWith(":3"))
+      if (meta.get("embeddings_enabled") === "1" && !meta.get("chunk_version")?.endsWith(":" + EMBEDDING_CHUNK_VERSION))
         ctx.report("indexes", "Embedding refresh pending at next project activation");
     } catch {
       ctx.report("indexes", folder.slice(0, 8) + " unreadable or unsafe, left unchanged", "warning");

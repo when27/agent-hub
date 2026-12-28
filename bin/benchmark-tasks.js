@@ -16,6 +16,7 @@ import { zstdDecompressSync } from "node:zlib";
 import YAML from "yaml";
 import { DEFAULT_HELPER_TOOLS, HUB_ROOT, helperSettings, hubEnv, loadConfig } from "../src/config.js";
 import { overlaps } from "../src/locks.js";
+import { zstdFrameEnd } from "../src/metrics/zstd-frames.js";
 import { createProjectIndex, indexDatabasePath } from "../src/project-index.js";
 import { buildArgs, effortFor, helperEnvVars, promptNoteFor, routedAgent, run, stdinFor } from "../src/runner.js";
 import { workspaceLookupGuide } from "../src/skill-context.js";
@@ -516,60 +517,22 @@ function isSkippableZstdMagic(magic) {
   return magic >= 0x184d2a50 && magic <= 0x184d2a5f;
 }
 
-/** End offset of one complete zstd or skippable frame at start, or -1 when cut off or invalid. */
-function zstdFrameEnd(buffer, start) {
-  const end = buffer.length;
-  if (start + 4 > end) return -1;
-  const magic = buffer.readUInt32LE(start);
-  if (isSkippableZstdMagic(magic)) {
-    if (start + 8 > end) return -1;
-    const next = start + 8 + buffer.readUInt32LE(start + 4);
-    return next <= end ? next : -1;
-  }
-  if (magic !== 0xfd2fb528) return -1;
-  let at = start + 4;
-  if (at + 1 > end) return -1;
-  const descriptor = buffer[at];
-  at += 1;
-  const contentSizeFlag = descriptor >> 6;
-  const singleSegment = (descriptor >> 5) & 1;
-  const checksumFlag = (descriptor >> 2) & 1;
-  const dictionaryFlag = descriptor & 3;
-  if ((descriptor & 0x08) !== 0) return -1;
-  if (!singleSegment) at += 1;
-  at += [0, 1, 2, 4][dictionaryFlag];
-  if (contentSizeFlag === 0) at += singleSegment ? 1 : 0;
-  else at += [0, 2, 4, 8][contentSizeFlag];
-  if (at > end) return -1;
-  while (at + 3 <= end) {
-    const header = buffer[at] | (buffer[at + 1] << 8) | (buffer[at + 2] << 16);
-    at += 3;
-    const lastBlock = header & 1;
-    const blockType = (header >> 1) & 3;
-    const blockSize = header >>> 3;
-    if (blockType === 3) return -1;
-    at += blockType === 1 ? 1 : blockSize;
-    if (at > end) return -1;
-    if (lastBlock) {
-      if (checksumFlag) at += 4;
-      return at <= end ? at : -1;
-    }
-  }
-  return -1;
-}
-
 /**
  * Decode every complete zstd frame in a DSH session log. Returns the decoded bytes and whether
- * remaining bytes were left undecoded because the last frame was cut off.
+ * remaining bytes were left undecoded because a frame was cut off or damaged.
  */
 export function decodeZstdFrames(buffer) {
   const chunks = [];
   let at = 0;
   while (at < buffer.length) {
     const end = zstdFrameEnd(buffer, at);
-    if (end === -1) return { buffer: Buffer.concat(chunks), truncated: true };
+    if (end === undefined) return { buffer: Buffer.concat(chunks), truncated: true };
     if (!isSkippableZstdMagic(buffer.readUInt32LE(at))) {
-      chunks.push(zstdDecompressSync(buffer.subarray(at, end)));
+      try {
+        chunks.push(zstdDecompressSync(buffer.subarray(at, end)));
+      } catch {
+        return { buffer: Buffer.concat(chunks), truncated: true }; // damaged from here on
+      }
     }
     at = end;
   }
@@ -581,7 +544,7 @@ function sessionHeaderFromBuffer(buffer) {
     let at = 0;
     while (at < buffer.length) {
       const end = zstdFrameEnd(buffer, at);
-      if (end === -1) return null;
+      if (end === undefined) return null;
       if (isSkippableZstdMagic(buffer.readUInt32LE(at))) {
         at = end;
         continue;
@@ -1877,7 +1840,7 @@ async function runOne(worker, job, way, context) {
     };
     const helperEnvFor = (callId, helperReadOnly) => setTempEnv(hubEnv({
       ...helperEnvVars({
-        depth: 0, callId, scope: callId, readOnly: helperReadOnly, sharedSkills: false, editTokens: [],
+        agentName: "deepseek", depth: 0, callId, scope: callId, readOnly: helperReadOnly, sharedSkills: false, editTokens: [],
         workspaceRoot: withTools ? worker.workFolder : "",
       }),
       AGENT_HUB_STATE_DIR: worker.stateDir,

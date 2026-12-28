@@ -4,16 +4,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT, loadConfig } from "./config.js";
 import { apply as applyDeepSeekSkills } from "../dsh/skills.js";
 import { ALLOWED_MODELS } from "./gemini.js";
 import { HELPER_JOBS_LIMIT, helperJobsError, helperJobsGuide, readHelperJobsGuide } from "./helper-jobs.js";
-import { createHubServer } from "./hub-server.js";
-import { clearFileIndexes } from "./file-index.js";
 import { delegationGuide, purposeGuide, helperSkillsNote, skillContext } from "./skill-context.js";
 import { hookOutput } from "./skill-hooks.js";
+import { connectHub, withEnv } from "../dev/test-kit.js";
 
 const shipped = loadConfig(join(HUB_ROOT, "agents.config.json"));
 
@@ -50,30 +48,6 @@ function baseConfig(jobs) {
   };
 }
 
-function withEnv(env, fn) {
-  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  const restore = () => {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  let result;
-  try {
-    result = fn();
-  } catch (error) {
-    restore();
-    throw error;
-  }
-  if (result && typeof result.then === "function") return result.finally(restore);
-  restore();
-  return result;
-}
-
 function tempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -82,20 +56,6 @@ function tempDir(t, prefix) {
 
 function textOf(result) {
   return (result.content ?? []).map((part) => part.text ?? "").join("\n");
-}
-
-async function connectHub(t, options = {}) {
-  const hub = await createHubServer({ registerAgentTools: () => {}, ...options });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "helper-jobs-test", version: "1" });
-  await Promise.all([hub.server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
-    await client.close().catch(() => {});
-    await hub.server.close().catch(() => {});
-    await hub.closeWorkspace().catch(() => {});
-    clearFileIndexes();
-  });
-  return { ...hub, client };
 }
 
 async function withServer({ base, configPath, caller }, fn) {
@@ -737,6 +697,25 @@ test("list_agents shows the job guide at the end and leaves out the caller, disa
     assert.doesNotMatch(text, /^- off \(Disabled agent\)/m);
     assert.ok(text.trimEnd().endsWith("- find (Find code): ask_gemini"), "job guide must be the last block");
     assert.match(text, /Missing CLI.*unavailable.*not on PATH/);
+  });
+});
+
+test("list_agents treats the caller as itself whatever the letter case of its config key", async (t) => {
+  const base = tempDir(t, "hub-helper-jobs-case-");
+  const env = {
+    AGENT_HUB_CALLER: "deepseek", AGENT_HUB_STATE_DIR: base,
+    AGENT_HUB_DEPTH: undefined, AGENT_HUB_MODE: undefined, AGENT_HUB_READ_ONLY: undefined,
+  };
+  await withEnv(env, async () => {
+    const { client } = await connectHub(t, {
+      requested: "full", depth: 0, cwd: base, registerAgentTools: undefined,
+      env,
+      config: { maxDepth: 2, agents: { DeepSeek: { enabled: true, provider: "gemini", title: "DeepSeek", model: "gemini-3.5-flash-lite" } } },
+    });
+    const text = textOf(await client.callTool({ name: "list_agents", arguments: {} }));
+    assert.match(text, /^- DeepSeek \(DeepSeek\): unavailable \(this is you\)/m);
+    const tools = (await client.listTools()).tools.map((tool) => tool.name);
+    assert.ok(!tools.includes("ask_DeepSeek"));
   });
 });
 

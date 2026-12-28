@@ -11,6 +11,8 @@ import {
   acquireFolderLock,
   atomicWriteJson,
   atomicWriteText,
+  createError,
+  currentTime,
   isDescendantPath,
   normalizeScopePath,
   pathsOverlap,
@@ -23,34 +25,11 @@ import { BILLBOARD_FILES, BILLBOARD_SLOTS } from "./billboard.js";
 export const TEMPORARY_DIR = "temporary";
 export const MAX_WORKERS = 6;
 export const MAX_LISTED_RUNS = 25;
-export const STAGES = Object.freeze([
-  "plan",
-  "implement",
-  "compile",
-  "billboard",
-  "reconcile",
-  "debloat",
-  "verify_push",
-  "ready_to_push",
-  "escalated",
-]);
 
 const RUN_ID_PATTERN = /^run_(?:0[1-9]|[1-9]\d{1,3})$/;
 const WORKER_ID_PATTERN = /^worker_0[1-6]$/;
 const MAX_PROJECT_ROOTS = 20;
 const DEFAULT_READ_LIMIT = 16 * 1024 * 1024;
-
-function createError(code, message, extra = {}) {
-  const error = new Error(message);
-  error.code = code;
-  Object.assign(error, extra);
-  return error;
-}
-
-function currentTime(now) {
-  if (typeof now === "function") return now();
-  return Number.isFinite(now) ? now : Date.now();
-}
 
 function validateProjectRoot(projectRoot) {
   if (typeof projectRoot !== "string" || !projectRoot.trim()) {
@@ -183,11 +162,11 @@ export function readBoundedFile(filePath, maxBytes = DEFAULT_READ_LIMIT) {
   return fs.readFileSync(filePath, "utf8");
 }
 
-function runJsonPath(runDir) {
+export function runJsonPath(runDir) {
   return path.join(runDir, "run.json");
 }
 
-function readRunJson(runDir) {
+export function readRunJson(runDir) {
   const file = runJsonPath(runDir);
   assertContained(runDir, file);
   let raw;
@@ -206,7 +185,7 @@ function readRunJson(runDir) {
   }
 }
 
-function writeRunJson(runDir, run) {
+export function writeRunJson(runDir, run) {
   const file = runJsonPath(runDir);
   assertContained(runDir, file);
   atomicWriteJson(file, run);
@@ -244,7 +223,7 @@ export function projectRootForRunDir(runDir) {
   return projectRoot;
 }
 
-function createPendingSlot() {
+export function createPendingSlot() {
   return {
     status: "pending",
     model: "",
@@ -252,7 +231,7 @@ function createPendingSlot() {
   };
 }
 
-function createPendingSlots() {
+export function createPendingSlots() {
   return Object.fromEntries(BILLBOARD_SLOTS.map(slot => [slot, createPendingSlot()]));
 }
 

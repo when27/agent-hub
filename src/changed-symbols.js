@@ -1,6 +1,6 @@
 import { collectCallersForTarget, resolveLocalImport, unresolvedCallsTo } from "./code-graph.js";
 import { openRepository, validateBase } from "./safe-git.js";
-import { buildFilters, formatSignature, splitLines } from "./symbol-map.js";
+import { buildFilters, declBounds, formatSignature, splitLines } from "./symbol-map.js";
 
 const MAX_FILES_COMPARED = 100;
 const DEFAULT_LIMIT = 30;
@@ -14,12 +14,6 @@ const NOTE_RESERVE_CHARS = 500;
 
 function declKey(d) {
   return d.container ? `${d.container}.${d.name}` : d.name;
-}
-
-function declBounds(d) {
-  const start = d.startLine ?? d.line;
-  const end = Number.isInteger(d.endLine) && d.endLine >= start ? d.endLine : start;
-  return { start, end };
 }
 
 function extractOwnLinesAndModule(decls, text) {
@@ -123,7 +117,9 @@ function fileImportsPath(graph, importerPath, targetPath) {
 function callMeansRemoved(graph, call, item, file) {
   const isSameFile = call.filePath === file.path || call.filePath === file.oldPath;
   if (item.isLocal && (!isSameFile || call.via)) return "";
-  if (!isSameFile && !fileImportsPath(graph, call.filePath, file.oldPath)) return "";
+  const importsFile = fileImportsPath(graph, call.filePath, file.oldPath) ||
+    (file.path !== file.oldPath && fileImportsPath(graph, call.filePath, file.path));
+  if (!isSameFile && !importsFile) return "";
   if (call.via === undefined) return "maybe"; // indexed before calls stored what they are made on
   const { container } = item.decl;
   if (!container || item.isLocal) {

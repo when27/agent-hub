@@ -1,10 +1,10 @@
 // Optional per-agent sub-helper: a hub helper may hand one broad search to a cheaper, fixed,
 // read-only call of its own agent. Validation stays lightweight so only connections that need
 // the tool load it (dynamically, from src/hub-server.js) and only then load the runner.
-import { SUB_HELPER_ENV, effortOptionsFor, supportsReadOnly } from "./config.js";
+import { effortOptionsFor, supportsReadOnly } from "./config.js";
+import { allowed, quoted } from "./helper-jobs.js";
+import { isPlainObject } from "./harness-hub/protocol.js";
 import { callSignal, killAllChildren, onShutdown } from "./workers.js";
-
-export { SUB_HELPER_ENV };
 
 export const SUB_HELPER_PROMPT_NOTE =
   "If you expect to open more than five files before you can start, give that search to delegate_search once and check the places it returns. Do small lookups yourself.";
@@ -43,36 +43,8 @@ const SUB_HELPER_KEYS = Object.freeze(["model", "effort"]);
 const MAX_MODEL = 100;
 const CONTROL_OR_SPACE = /[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function clipped(value) {
-  let text;
-  try {
-    text = typeof value === "string" ? value : JSON.stringify(value);
-  } catch {
-    text = undefined;
-  }
-  if (typeof text !== "string") {
-    try { text = String(value); } catch { text = typeof value; }
-  }
-  return text.length > 40 ? text.slice(0, 40) + "…" : text;
-}
-
-function quoted(value) {
-  return JSON.stringify(clipped(value))
-    .replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
-
 function label(agentName) {
   return `subHelper of agent ${quoted(agentName)} in agents.config.json`;
-}
-
-function allowedEfforts(efforts) {
-  return efforts.map((value) => quoted(value).slice(1, -1)).join(", ");
 }
 
 function validateSubHelper(agent, agentName) {
@@ -124,7 +96,7 @@ function validateSubHelper(agent, agentName) {
     }
     if (typeof setting.effort !== "string" || !efforts.includes(setting.effort)) {
       return `${label(agentName)} has invalid effort ${quoted(setting.effort)}. ` +
-        `Agent ${quoted(agentName)} allows: ${allowedEfforts(efforts)}.`;
+        `Agent ${quoted(agentName)} allows: ${allowed(efforts)}.`;
     }
   }
   return undefined;

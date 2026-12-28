@@ -355,7 +355,6 @@ fn parse_line_reads_each_message_type() {
             assert_eq!(info.session, Some(Some("claude:s1".to_owned())));
             assert_eq!(info.role, Some(Some(Role::Planner)));
             assert_eq!(info.read_only, Some(true));
-            assert_eq!(info.resumed, Some(false));
             assert_eq!(info.started, Some(6000.0));
             assert_eq!(
                 change.items,
@@ -633,7 +632,6 @@ fn info_patch_skips_invalid_fields() {
             session: None,
             role: None,
             read_only: None,
-            resumed: None,
             started: None,
         }
     );
@@ -705,7 +703,6 @@ fn info_patch_skips_invalid_fields() {
             session: Some(Some("s".to_owned())),
             role: None,
             read_only: None,
-            resumed: None,
             started: Some(12.5),
         }
     );

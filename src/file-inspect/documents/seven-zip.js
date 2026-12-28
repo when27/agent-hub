@@ -456,12 +456,7 @@ function parseSubStreamsInfo(cursor, info) {
 }
 
 function parseStreamsInfo(cursor, packLimit) {
-  const info = {
-    packPos: 0,
-    packSizes: [],
-    packCrcs: [],
-    folders: [],
-  };
+  const info = emptyStreamsInfo();
   let sawPack = false;
   let sawUnpack = false;
   let sawSubStreams = false;
@@ -553,12 +548,8 @@ function parseNames(data, numFiles) {
   return names;
 }
 
-function fileTimeToMilliseconds(ticks) {
-  const value = Number(ticks / 10000n) - 11644473600000;
-  return Number.isFinite(value) ? value : null;
-}
-
-function parseFileValues(data, numFiles, { name, bitsLabel, externalName, width, read }) {
+/** Times and attributes aren't shown, but damaged ones mean a damaged archive. */
+function checkFileValues(data, numFiles, { name, bitsLabel, externalName, width }) {
   if (data.length < 1) throw new FormatError(`The 7-Zip ${name} are damaged.`);
   let offset = 1;
   const allDefined = data[0];
@@ -575,34 +566,6 @@ function parseFileValues(data, numFiles, { name, bitsLabel, externalName, width,
   if (external !== 0) throw new FormatError(`7-Zip ${externalName} stored outside the header are not supported.`);
   const count = defined === null ? numFiles : countBits(defined);
   if (offset + count * width > data.length) throw new FormatError(`The 7-Zip ${name} are cut off.`);
-  const values = new Array(numFiles).fill(null);
-  let position = offset;
-  for (let index = 0; index < numFiles; index += 1) {
-    if (defined !== null && defined[index] === 0) continue;
-    values[index] = read(data, position);
-    position += width;
-  }
-  return values;
-}
-
-function parseTimes(data, numFiles, label) {
-  return parseFileValues(data, numFiles, {
-    name: `${label} times`,
-    bitsLabel: label,
-    externalName: "file times",
-    width: 8,
-    read: (bytes, position) => fileTimeToMilliseconds(bytes.readBigUInt64LE(position)),
-  });
-}
-
-function parseAttributes(data, numFiles) {
-  return parseFileValues(data, numFiles, {
-    name: "file attributes",
-    bitsLabel: "attributes",
-    externalName: "file attributes",
-    width: 4,
-    read: (bytes, position) => bytes.readUInt32LE(position),
-  });
 }
 
 function parseFilesInfo(cursor) {
@@ -646,13 +609,15 @@ function parseFilesInfo(cursor) {
     if (anti !== null && anti[emptyIndex] !== 0) isAnti[index] = 1;
     emptyIndex += 1;
   }
-  let mtime = null;
   for (const [type, label] of [[ID_CTIME, "creation"], [ID_ATIME, "access"], [ID_MTIME, "modification"]]) {
     if (!properties.has(type)) continue;
-    const values = parseTimes(properties.get(type), numFiles, label);
-    if (type === ID_MTIME) mtime = values;
+    checkFileValues(properties.get(type), numFiles, { name: `${label} times`, bitsLabel: label, externalName: "file times", width: 8 });
   }
-  const attributes = properties.has(ID_WIN_ATTRIBUTES) ? parseAttributes(properties.get(ID_WIN_ATTRIBUTES), numFiles) : null;
+  if (properties.has(ID_WIN_ATTRIBUTES)) {
+    checkFileValues(properties.get(ID_WIN_ATTRIBUTES), numFiles, {
+      name: "file attributes", bitsLabel: "attributes", externalName: "file attributes", width: 4,
+    });
+  }
   const files = [];
   for (let index = 0; index < numFiles; index += 1) {
     files.push({
@@ -660,8 +625,6 @@ function parseFilesInfo(cursor) {
       emptyStream: emptyStream[index] !== 0,
       isEmptyFile: isEmptyFile[index] !== 0,
       isAnti: isAnti[index] !== 0,
-      mtime: mtime === null ? null : mtime[index],
-      attributes: attributes === null ? null : attributes[index],
     });
   }
   return files;
@@ -683,13 +646,10 @@ function buildEntries(files, info) {
         size: 0,
         crc: null,
         isDirectory: !file.isEmptyFile && !file.isAnti,
-        isEmptyFile: file.isEmptyFile,
         isAnti: file.isAnti,
         stream: null,
         encrypted: false,
         unsupported: null,
-        mtime: file.mtime,
-        attributes: file.attributes,
       });
       continue;
     }
@@ -703,13 +663,10 @@ function buildEntries(files, info) {
       size: stream.size,
       crc: stream.crc,
       isDirectory: false,
-      isEmptyFile: false,
       isAnti: false,
       stream,
       encrypted: stream.folder.encrypted,
       unsupported: stream.folder.unsupported,
-      mtime: file.mtime,
-      attributes: file.attributes,
     });
   }
   if (streamIndex !== dataStreams.length) {
@@ -852,11 +809,12 @@ function readerInput(reader, offset, size) {
 
 function inflateFolder(data, expectedSize) {
   try {
-    const output = inflateRawSync(data, { maxOutputLength: Math.max(1, expectedSize) });
+    const { buffer: output, engine } = inflateRawSync(data, { maxOutputLength: Math.max(1, expectedSize), info: true });
     if (output.length !== expectedSize) {
       if (output.length > expectedSize) throw new FormatError("The Deflate data is larger than its folder.");
       throw new FormatError("The Deflate data is cut off.");
     }
+    if (engine.bytesWritten !== data.length) throw new FormatError("The packed data goes on after its end; the archive is damaged.");
     return output;
   } catch (error) {
     if (error instanceof FormatError) throw error;

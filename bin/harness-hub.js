@@ -13,8 +13,8 @@ import { closeBrowser, findBrowser, launchBrowser, saneBounds } from "../src/har
 import { chooseNativeUi, closeNativeUi, launchNativeUi, NATIVE_UI_CANNOT_START } from "../src/harness-hub/native-ui.js";
 import { startHarnessWatcher } from "../src/harness-hub/harness-watch.js";
 import {
-  WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readAnyRecord, readWindowRecord, windowPaths, writeJsonFile,
-  writeWindowRecord,
+  WINDOW_TIMING, WINDOW_VERSION, closedFor, newerWindowRuns, normalizeSession, readAnyRecord, readWindowRecord, windowPaths,
+  writeJsonFile, writeWindowRecord,
 } from "../src/harness-hub/protocol.js";
 import { createWindowServer } from "../src/harness-hub/server.js";
 import { readSettings } from "../src/harness-hub/settings.js";
@@ -38,11 +38,6 @@ const REPORT_MAX_BYTES = 64 * 1024;
 const READY_REQUEST_MS = 2500;
 const CONTACT_TRIES = 2;
 const OWN_RECORD_CHECK_MS = 5000;
-const STARTING_STALE_MS = 20000;
-const STARTING_WAIT_MS = 15000;
-const CLOSING_WAIT_MS = 15000;
-const NONE_TTL_MS = 10 * 60 * 1000;
-const POLL_MS = 100;
 
 function parseArgs(argv) {
   const out = { report: false, force: false };
@@ -86,7 +81,7 @@ if (argv.length === 0) {
 const args = parseArgs(argv);
 if (!args) process.exit(2);
 const nativeOverride = process.env.AGENT_HUB_NATIVE_UI;
-if (typeof nativeOverride === "string" && nativeOverride.trim() && !isAbsolute(nativeOverride)) {
+if (typeof nativeOverride === "string" && nativeOverride.trim()) {
   process.env.AGENT_HUB_NATIVE_UI = resolve(nativeOverride.trim());
 }
 try { process.chdir(tmpdir()); } catch { /* the temp folder is only a safety net */ }
@@ -235,7 +230,7 @@ async function claimWindow() {
         };
         if (newerWindowRuns(stateDir, isAlive)) return { action: "blocked" };
         if (!force) {
-          if (record?.state === "none" && t - Number(record.at ?? 0) <= NONE_TTL_MS) return { action: "blocked" };
+          if (record?.state === "none" && t - Number(record.at ?? 0) <= WINDOW_TIMING.noneCooldownMs) return { action: "blocked" };
           // A report that got lost on the way cannot say which chat it was: the user's choice stays.
           if (record?.state === "closed" && args.report && !normalizedReport) return { action: "blocked" };
           if (record?.state === "closed" && normalizedReport) {
@@ -251,11 +246,11 @@ async function claimWindow() {
         if (record?.state === "starting") {
           if (record.id === id) return { action: "claimed" };
           const pidAlive = isAlive(record.pid);
-          const stale = t - Number(record.at ?? 0) > STARTING_STALE_MS;
+          const stale = t - Number(record.at ?? 0) > WINDOW_TIMING.startingStaleMs;
           const waitedOut = waiting && waiting.id === record.id && waiting.at === record.at && t >= waiting.until;
           if (!pidAlive || stale || waitedOut) return claim();
           if (!waiting || waiting.id !== record.id || waiting.at !== record.at) {
-            waiting = { id: record.id, at: record.at, until: t + STARTING_WAIT_MS };
+            waiting = { id: record.id, at: record.at, until: t + WINDOW_TIMING.waitMs };
           }
           return { action: "wait" };
         }
@@ -278,10 +273,10 @@ async function claimWindow() {
       const outcome = await contactReady(step.record, normalizedReport);
       if (outcome === "alive") return { handed: true };
       if (outcome === "closing") {
-        const deadline = Date.now() + CLOSING_WAIT_MS;
+        const deadline = Date.now() + WINDOW_TIMING.waitMs;
         let gone = false;
         while (Date.now() < deadline) {
-          await delay(POLL_MS);
+          await delay(WINDOW_TIMING.pollMs);
           const current = readWindowRecord(stateDir);
           if (!current || current.id !== step.record.id || current.at !== step.record.at || current.state !== "ready") {
             gone = true;
@@ -294,7 +289,7 @@ async function claimWindow() {
       deadRecord = { id: step.record.id };
       continue;
     }
-    if (step.action === "wait") await delay(POLL_MS);
+    if (step.action === "wait") await delay(WINDOW_TIMING.pollMs);
   }
 }
 

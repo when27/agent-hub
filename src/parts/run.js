@@ -395,7 +395,7 @@ export class RunDriver {
     const commands = lane.tries ? lane.commands : parts[lane.target]?.commands ?? [];
     const failed = commands.filter(({ exitCode }) => exitCode !== 0);
     if (failed.length) return { isPassed: false, report: `These commands failed: ${failed.map(({ command, exitCode }) => `${command} (exit code ${exitCode})`).join(", ")}.` };
-    if (!commands.length && canMergerTest && lane.tries < 2) {
+    if (!commands.length && canMergerTest) {
       return { isPassed: false, report: "No test was reported. Run the project's tests and report them, or say in the summary why there is nothing to run." };
     }
     await confirm(commands.length ? { commands } : { untested: "Nobody could run a test." });
@@ -526,13 +526,15 @@ export class RunDriver {
     if (this.#failure) throw this.#failure;
     const ending = new PartsError("closed", "This run is being ended.");
     this.#failure = ending; // from here on nothing may start in it
+    let answer;
     try {
-      await endRun({ runDir: this.runDir, owner: OWNER, discard }, this.#context);
+      answer = await endRun({ runDir: this.runDir, owner: OWNER, discard }, this.#context);
     } catch (error) {
       if (this.#failure === ending) this.#failure = undefined;
       throw error;
     }
     this.close();
+    return answer;
   }
 
   /** One line about what runs now. */

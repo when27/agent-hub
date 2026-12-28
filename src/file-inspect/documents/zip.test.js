@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deflateRawSync } from "node:zlib";
+import { crc32, deflateRawSync } from "node:zlib";
 import { FormatError, bufferReader } from "../reader.js";
 import { zipParser } from "./zip.js";
 
@@ -19,6 +19,7 @@ function buildZip(entries, { zip64 = false } = {}) {
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc32(raw), 14);
     local.writeUInt32LE(data.length, 18);
     local.writeUInt32LE(raw.length, 22);
     local.writeUInt16LE(name.length, 26);
@@ -29,6 +30,7 @@ function buildZip(entries, { zip64 = false } = {}) {
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc32(raw), 16);
     central.writeUInt32LE(data.length, 20);
     central.writeUInt32LE(raw.length, 24);
     central.writeUInt16LE(name.length, 28);
@@ -113,6 +115,20 @@ test("refuses missing, encrypted and truncated entries", () => {
   assert.throws(() => zipParser.openEntry(bufferReader(damaged), "docs/readme.txt"), FormatError);
   for (const cut of [0, 20, 60, sample.length - 10]) {
     assert.throws(() => zipParser.inspect(bufferReader(sample.subarray(0, cut)), { offset: 0, limit: 10 }), FormatError);
+  }
+});
+
+test("checks the unpacked size and CRC of stored and deflated entries", () => {
+  for (const compress of [false, true]) {
+    const archive = buildZip([{ name: "a.txt", data: "hello world", compress }]);
+    const central = archive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    assert.ok(central >= 0);
+    const badCrc = Buffer.from(archive);
+    badCrc[central + 16] ^= 0x01;
+    assert.throws(() => zipParser.openEntry(bufferReader(badCrc), "a.txt"), /CRC/, `CRC compress=${compress}`);
+    const badSize = Buffer.from(archive);
+    badSize.writeUInt32LE(12, central + 24);
+    assert.throws(() => zipParser.openEntry(bufferReader(badSize), "a.txt"), /size/i, `size compress=${compress}`);
   }
 });
 

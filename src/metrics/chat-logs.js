@@ -4,12 +4,11 @@
 // logged: results contain integer counters and coverage notes only. Every file read is
 // bounded by file, app, line and time limits, symbolic links are skipped and errors never
 // escape as paths or messages.
-import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { zstdDecompressSync } from "node:zlib";
-import { classifyAntigravityCall, classifyCodexMcp, classifyToolName } from "./tool-counter.js";
+import { classifyAntigravityCall, classifyCodexMcp, classifyToolName, digest, scalarId } from "./tool-counter.js";
 import { zstdFrameEnd } from "./zstd-frames.js";
 
 export const HARNESS_DEFINITIONS = Object.freeze([
@@ -32,7 +31,6 @@ export const DEFAULT_COMPUTER_LIMITS = Object.freeze({
 const LIMIT_NAMES = Object.freeze(Object.keys(DEFAULT_COMPUTER_LIMITS));
 const CHUNK_BYTES = 256 * 1024;
 const MAX_WALK_DEPTH = 12;
-const MAX_ID_CHARS = 256;
 const LINE_STOP_CHECK = 512;
 
 /**
@@ -74,10 +72,6 @@ export function createScanContext({ home, env, sinceMs, now, limits }) {
   };
 }
 
-function digest(value) {
-  return createHash("sha256").update(value).digest("base64url").slice(0, 22);
-}
-
 // Node's lstat does not mark a Windows junction as a symbolic link, so also ask the parent
 // directory's directory entry, which does.
 function isLinkedPath(filePath, stat = null) {
@@ -101,12 +95,6 @@ function isLinkedPath(filePath, stat = null) {
     // lstat already succeeded; without a readable parent the lstat result is the best check.
   }
   return false;
-}
-
-function scalarId(value) {
-  if (typeof value === "string") return value.trim() ? value.trim().slice(0, MAX_ID_CHARS) : "";
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return "";
 }
 
 function parseTime(value) {
@@ -695,8 +683,8 @@ function scanAntigravity(context) {
     }
   }
   if (!foundRoot) {
-    result.status = "missing";
-    return result;
+    if (result.skipped.unreadable === 0) result.status = "missing";
+    return finalizeResult(result);
   }
 
   const candidates = selectCandidates(rawCandidates, context.sinceMs, (file) => ({

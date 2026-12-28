@@ -1,10 +1,9 @@
 //! Edge drawing: finished edges first, then the animated running edges on top.
 
 use crate::canvas::paint::world_to_screen;
-use crate::layout::{Edge, PathSegment, Transform, rounded_segments};
+use crate::layout::{CORNER_R, Edge, PathSegment, Transform, rounded_segments, usable_scale};
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-const CORNER_R: f64 = 8.0;
 const BEZIER_STEPS: usize = 8;
 /// One step of the CSS dash flow, in which the dashes move by 2 px; shared with the repaint scheduler.
 pub const DASH_STEP_MS: f64 = 200.0;
@@ -102,11 +101,7 @@ fn edge_visible(
     if edge.points.is_empty() {
         return false;
     }
-    let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
-        transform.scale
-    } else {
-        1.0
-    };
+    let scale = usable_scale(transform.scale);
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;

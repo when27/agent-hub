@@ -38,7 +38,7 @@ You only need the agents you use. The hub skips any CLI that is not on PATH.
 
 | Agent | Install | Sign in | Tested with |
 | --- | --- | --- | --- |
-| Antigravity | `winget install Google.AntigravityCLI` | your Google account in `agy` | `agy` 1.5.27 |
+| Antigravity | `winget install Google.AntigravityCLI` | your Google account in `agy` | `agy` 1.6.4 |
 | Claude Code | `npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code` | `claude auth login` | 2.1.346 |
 | Codex | `npm install -g @openai/codex` | `codex login` | 0.177.4 |
 | DeepSeek Harness | the DeepSeek Harness desktop app; add its `bin` folder to your user PATH | save your key on the app's Models page (DeepSeek API) | |
@@ -296,7 +296,7 @@ This table maps paths in the repository to what they hold.
 | `src/lookup-reminder.js` | Counts a chat's searches and reads without the hub, for the reminder after six. Runs after every tool call, so it loads almost nothing |
 | `src/runner.js` | One call: checks (including the approval gate), locks, running the helper, injecting role contracts, observing tool counts, logging |
 | `src/helper-role.js`, `src/handoff.js` | Role inference, role prompt contracts (auditor, test-writer, merger, debloater) and the validated version 1 structured handoff parser |
-| `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `estimate.js`: the token estimate of a dry run |
+| `src/delegation/` | `prepare.js`: side-effect-free delegation preparation, `publicPreview`, `formatDelegationPreview`, `DelegationRefusal` for dry runs and CLI pre-validation; `policy.js`: `approvalGates` validation, `evaluateDelegationPolicy` and `resolveApproval` for editing approval gates; `action-gates.js`: what each agent loses when deleting, network or Git servers are switched off; `rules.js`: the pure agent, model, effort and skill rules shared by the runner and the dry run; `estimate.js`: the token estimate of a dry run |
 | `src/metrics/` | `tool-counter.js`: bounded `createToolCounter` and `classifyToolName` for observed helper tool events; `token-counter.js`: `createTokenCounter`, the tokens of one call from the same events; `report.js`: `parseSince`, `readCallMetrics`, `formatStatsReport` and coverage notes for `agent-hub stats`; `computer.js` and `chat-logs.js`: tool names counted in the chat logs of four agent apps for `stats --computer`; `use-counter.js`: how often each tool and skill of the hub is used, for the leader boards of Harness Hub |
 | `src/workers.js` | Persistent workers, process-tree kill, output line splitting |
 | `src/helper-guard.js`, `src/helper-guard-main.js`, `src/helper-remains.js`, `src/process-tree.js` | The second process that stops helpers when their hub is killed, what is left of them on Windows, and stopping a program with everything it started |
@@ -306,7 +306,7 @@ This table maps paths in the repository to what they hold.
 | `src/locks.js` | In-flight cap, folder edit locks, the machine-wide mutex |
 | `src/safe-files.js` | Looking at and replacing files in a user's folder without following a link. Shared by undo and landing |
 | `src/parts/` | [Runs of parts](pipeline.md#runs-of-parts): several workers in their own copies of a project, merged one at a time. The run's private repository (`repository.js`), its saved state and which step may follow which (`store.js`), the steps (`actions.js`), writing the result into the project (`land.js`), and which project a copy belongs to (`origin.js`). On top of that the chain: what comes next, without files or agents (`next-steps.js`), doing it (`run.js`), what each helper is told and how its answer is read (`prompts.js`), the project's own test command (`checks.js`), the `parts_*` actions (`tools.js`), and the `agent-hub parts` command (`cli.js`). `src/updater/cleanup.js` lists old runs |
-| `src/executable-lookup.js`, `src/hub-path.js` | Finding an agent's program without starting anything; `programFile` gives the full path to start, because Windows looks for a bare name in the project folder first |
+| `src/executable-lookup.js`, `src/hub-path.js`, `src/program-path.js` | Finding an agent's program without starting anything, and the PATH that the hub gives to programs; `programFile` gives the full path to start, because Windows looks for a bare name in the project folder first |
 | `src/panel.js`, `src/progress.js` | Panels; progress descriptions |
 | `src/fallback.js` | Optional `readOnlyFallback` and `editFallback`: asking another agent when one is unavailable |
 | `src/helper-prompt.js`, `src/marked-sections.js` | The hub's notes before a helper's task, shared with the dry run; headings that text from elsewhere cannot fake. See [Prompt safety](prompt-safety.md) |
@@ -348,7 +348,7 @@ This table maps paths in the repository to what they hold.
 | `packaging/` | Launcher sources: `bootstrap.mjs`, `AgentHub.cs`, `install.ps1`, `launch.sh`, `Info.plist` and `node-runtime.json` (private Node.js version and SHA-256) |
 | `bin/build-manager.js`, `bin/check-launcher.js` | Build the launchers and check them in a disposable home |
 | `bin/build-native.js`, `bin/check-release.js` | Builds the native bundle of this computer with its licence texts; checks that a release has the six bundles its package names |
-| `dev/` | Test tools that are not part of an installation: the Rust checks (`check-rust.js`), seeded input for fuzz and property tests (`generated-input.js`), packers and other parts for made-up archives (`lzma-encoder.js`, `bzip2-encoder.js`, `file-inspect-fixtures.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`, with the models and pipeline runs in `demo-teams.js`, the plugins in `demo-plugins.js`, the skills, tools and their numbers in `demo-library.js`, `demo-browser.js` for pictures of it and `new-look/` for its sheet of colours and controls, its measurements, and `fake-page.js` and `skill-samples.js` for its tests), pictures of the native window (`native-pictures.js`), the tool that cuts the icon fonts (`cut-icons.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), and the comparison of whole teams with real agents (`team-benchmark/`) |
+| `dev/` | Test tools that are not part of an installation: the Rust checks (`check-rust.js`), seeded input for fuzz and property tests (`generated-input.js`), packers and other parts for made-up archives (`lzma-encoder.js`, `bzip2-encoder.js`, `file-inspect-fixtures.js`), the mutation test runner (`mutation-testing.js`), the Harness Hub page with made-up data (`demo-page.js`, with the models and pipeline runs in `demo-teams.js`, the plugins in `demo-plugins.js`, the skills, tools and their numbers in `demo-library.js`, `demo-browser.js` for pictures of it and `new-look/` for its sheet of colours and controls, its measurements, and `fake-page.js` and `skill-samples.js` for its tests), pictures of the native window (`native-pictures.js`), the tool that cuts the icon fonts (`cut-icons.js`), runs of parts by hand (`parts.js`) or in tests (`parts-fixture.js`, `pretend-helpers.js`), what several tests share (`test-kit.js`, and `harness-hub-fixtures.js` for the window), and the comparison of whole teams with real agents (`team-benchmark/`) |
 | `bin/check-fresh-install.js`, `bin/check-fresh-install.sh` | Clean-environment end-to-end check and its Linux container helper |
 | `.github/workflows/` | Manager CI checks, the native build for six systems (`native.yml`) and the [draft release workflow](update-manager.md#publish-a-release) |
 | `dist/` | Built launchers and `checksums.txt` (not in Git) |
@@ -373,11 +373,8 @@ that are easy to break.
 - The prompt contracts for `auditor`, `test-writer`, `merger` and `debloater`, and the shared handoff instruction, live in
   `src/helper-role.js`. `src/runner.js` injects the chosen contract for CLI helpers, but not for the Gemini API reader.
   `read_only`, folder locks and the regular runner guards remain the only permission authority. `src/handoff.js`
-  validates version 1 handoffs. A handoff has only `version`, `requestedRole` (`none`, `test-writer` or `debloater`)
-  and `findings`. Each finding has only `location` (a relative `file:line`), `severity`, `issue`, `action` and
-  `evidence`. `location` is at most 400 characters. `issue`, `action` and `evidence` are single-line text of up to
-  1000, 1000 and 2000 characters. There can be at most 100 findings, and 32 KiB in total. It reads the last fenced
-  JSON block or the whole answer, and it never grants permissions or executes anything.
+  validates the version 1 handoffs described under [Roles and handoffs](agents.md#roles-and-handoffs), and it never
+  grants permissions or executes anything.
 - `skills/testing/` and `skills/auditing/` are guides that focus on the change in a diff.
   `skills/agent-hub-use/` covers specialist roles and handoffs, dynamic presets and preflight, portable presets, long
   runs, dry-run previews, approval gates, status and statistics commands, the runtime variant, terminal and canvas AI

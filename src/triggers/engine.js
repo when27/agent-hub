@@ -10,7 +10,7 @@ import { FINISHED_STATES, sanitizeErrorText } from "../work-queue/store.js";
 import { clearTimerHandle, unrefHandle, watchFiles } from "./files.js";
 import { readBranchHead, readCommitSubjects } from "./git.js";
 import { nextRun, parseSchedule } from "./schedule.js";
-import { readTriggerStates, readTriggers, updateTriggerState } from "./store.js";
+import { DEFAULT_SETTLE_SEC, readTriggerStates, readTriggers, updateTriggerState } from "./store.js";
 import { createSeenStore, handleWebhook } from "./webhook.js";
 
 export const SETTINGS_CHECK_MS = 5000;
@@ -240,7 +240,7 @@ export function createTriggerEngine({
     const watcher = watchFiles({
       folder: trigger.folder,
       patterns: trigger.when.files,
-      settleMs: (trigger.when.settleSec ?? 5) * 1000,
+      settleMs: (trigger.when.settleSec ?? DEFAULT_SETTLE_SEC) * 1000,
       onChange: (paths, total) => {
         void fire(name, { type: "files", paths, total }).catch((error) => {
           logLine(`Trigger "${name}": file event fire failed (${oneLine(error?.message ?? error, 200)}).`);
@@ -376,21 +376,25 @@ export function createTriggerEngine({
     try {
       const head = await readHead({ folder: trigger.folder, branch: trigger.when.branch });
       if (runtime.closed || !running || !leader) return;
+      const state = stateOf(name);
       if (head.error) {
-        if (stateOf(name).lastError !== head.error) logLine(`Trigger "${name}": ${oneLine(head.error, 300)}`);
+        if (state.lastError !== head.error) logLine(`Trigger "${name}": ${oneLine(head.error, 300)}`);
         await updateState(name, { lastError: head.error });
         return;
       }
       const commit = head.commit;
       // The remembered commit counts only for the branch and folder it was seen in, also after a restart.
       const watched = JSON.stringify([trigger.folder, trigger.when.branch]);
-      const state = stateOf(name);
       const previous = state.watched === watched ? state.lastKey : undefined;
       if (!previous) {
-        await updateState(name, { lastKey: commit, watched });
+        await updateState(name, { lastKey: commit, watched, lastError: undefined });
         return;
       }
-      if (previous === commit) return;
+      if (previous === commit) {
+        // Nothing is waiting, so an older error is over. One about handing in a job stays until that works.
+        if (state.lastError !== undefined) await updateState(name, { lastError: undefined });
+        return;
+      }
       const subjects = await readSubjects({ folder: trigger.folder, from: previous, to: commit });
       if (runtime.closed || !running || !leader) return;
       const result = await fire(name, {

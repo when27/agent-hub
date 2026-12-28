@@ -4,9 +4,10 @@
 import fs from "node:fs";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { withMutex } from "../locks.js";
+import { isAlive, LOCK_MAX_AGE_MS, withMutex } from "../locks.js";
 import { isPlainObject, writeJsonFile } from "../harness-hub/protocol.js";
 import { normalizeForCompare } from "../gemini-files.js";
+import { cacheFileNameFor } from "./checkpoints.js";
 import { historyPaths, readHistorySettings } from "./settings.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,6 +37,49 @@ function listRunFiles(runsDir) {
     return fs.readdirSync(runsDir).filter((name) => name.endsWith(".json"));
   } catch {
     return [];
+  }
+}
+
+/** The runner keeps one file per running call in run/; a recent copy may still belong to one of them. */
+function hasRunningCalls(stateDir, now) {
+  const dir = join(stateDir, "run");
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^\d+-.+\.json$/.test(entry.name)) continue;
+    const pid = Number.parseInt(entry.name.split("-")[0], 10);
+    if (!isAlive(pid)) continue;
+    try {
+      if (now() - fs.statSync(join(dir, entry.name)).mtimeMs <= LOCK_MAX_AGE_MS) return true;
+    } catch {
+      // removed while looking
+    }
+  }
+  return false;
+}
+
+function cacheFilesOfRun(run) {
+  if (typeof run?.folder !== "string" || !run.folder) return [];
+  const names = [cacheFileNameFor(run.folder)];
+  try {
+    const real = fs.realpathSync.native ? fs.realpathSync.native(run.folder) : fs.realpathSync(run.folder);
+    names.push(cacheFileNameFor(real));
+  } catch {
+    // the folder is gone, so it has no cache entry left to keep
+  }
+  return names;
+}
+
+function pruneCacheFiles(paths, usedCache) {
+  let names = [];
+  try { names = fs.readdirSync(paths.cache); } catch { /* no cache yet */ }
+  for (const name of names) {
+    if (!/^[0-9a-f]{64}\.json$/i.test(name) || usedCache.has(name)) continue;
+    try { fs.rmSync(join(paths.cache, name), { force: true }); } catch { /* tried again at the next prune */ }
   }
 }
 
@@ -156,6 +200,11 @@ export function createHistory({ stateDir, now = Date.now } = {}) {
           // report the count that really went away; a retry can remove the rest
         }
       }
+      try {
+        fs.rmSync(paths.cache, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+      } catch {
+        // prune removes the entries that keep the runs from staying behind
+      }
     });
     return removed;
   }
@@ -187,10 +236,17 @@ export function createHistory({ stateDir, now = Date.now } = {}) {
     return { runs, runBytes, blobs: blobs.length, blobBytes, totalBytes: runBytes + blobBytes };
   }
 
-  /** Remove what is over the limits. Reading takes seconds in a full history, so only the removal of runs holds the mutex. */
-  async function prune() {
+  /**
+   * Remove what is over the limits. Reading takes seconds in a full history, so only the removal of runs holds the mutex.
+   * With `copiesOnly` every run stays, and unused copies of the last two hours go as well, unless a call runs that may
+   * need them.
+   */
+  async function prune({ copiesOnly = false } = {}) {
     const settings = readHistorySettings(stateDir);
-    const summary = { removedRuns: 0, removedBlobs: 0 };
+    // Asked before the runs are read: a call that ends later has its copies in one of them.
+    const started = now();
+    const callsRunning = copiesOnly && hasRunningCalls(stateDir, now);
+    const summary = { removedRuns: 0, removedBlobs: 0, keptCopies: 0 };
     const pause = pauses();
     const runEntries = [];
     for (const name of listRunFiles(paths.runs)) {
@@ -199,7 +255,10 @@ export function createHistory({ stateDir, now = Date.now } = {}) {
       if (!run) continue; // a damaged run file is skipped, never deleted or fatal
       let size = 0;
       try { size = fs.statSync(file).size; } catch { continue; }
-      runEntries.push({ file, hashes: new Set(referencedHashes(run)), size, at: Number.isFinite(Date.parse(run.at)) ? Date.parse(run.at) : 0 });
+      runEntries.push({
+        file, hashes: new Set(referencedHashes(run)), cacheFiles: cacheFilesOfRun(run), size,
+        at: Number.isFinite(Date.parse(run.at)) ? Date.parse(run.at) : 0,
+      });
       await pause();
     }
     runEntries.sort((a, b) => a.at - b.at || a.file.localeCompare(b.file));
@@ -234,17 +293,23 @@ export function createHistory({ stateDir, now = Date.now } = {}) {
       }
     };
     const maxBytes = Math.floor(settings.maxMegabytes * MB);
-    await withMutex(paths.locks, () => {
+    if (!copiesOnly) await withMutex(paths.locks, () => {
       while (runEntries.length > settings.maxRuns) removeOldestRun();
       // The newest run stays even when it is too large alone: it is the one a user wants to undo.
       while (totalBytes > maxBytes && runEntries.length > 1) removeOldestRun();
     });
-    const cutoff = now() - UNUSED_COPY_MS;
+    const usedCache = new Set();
+    for (const entry of runEntries) for (const name of entry.cacheFiles) usedCache.add(name);
+    pruneCacheFiles(paths, usedCache);
+    const cutoff = copiesOnly && !callsRunning && !hasRunningCalls(stateDir, now) ? started : now() - UNUSED_COPY_MS;
     for (const blob of blobFiles) {
       if (referenced.has(blob.name)) continue;
       try {
         // Looked at again here: a call that needs this copy has renewed its time, and may have saved its run by now.
-        if (fs.statSync(blob.file).mtimeMs >= cutoff) continue;
+        if (Math.floor(fs.statSync(blob.file).mtimeMs) > cutoff) {
+          summary.keptCopies += 1;
+          continue;
+        }
         fs.rmSync(blob.file, { force: true });
         summary.removedBlobs += 1;
       } catch {

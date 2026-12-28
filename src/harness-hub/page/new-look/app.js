@@ -683,6 +683,7 @@ async function connectStream() {
   if (streamAborted) return;
   try {
     const response = await fetch("/stream", { cache: "no-store" });
+    if (response.status === 410) return closeWindow(); // The hub is closing.
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
     setOffline(false);
     retryDelayMs = RETRY_BASE_MS;
@@ -802,20 +803,21 @@ document.addEventListener("keydown", (event) => {
     void skillsPage.save();
     return;
   }
+  const isTyping = event.target.matches?.("input:not([type=radio]), textarea, select") || event.target.isContentEditable;
   if (key === "escape") {
+    if (activePage !== "canvas") return;
     if (event.target === filterBar.search && filterBar.query) {
       event.preventDefault();
       filterBar.clear();
       scheduleRender();
     } else if (panel.endSearch()) {
       event.preventDefault();
-    } else if (panel.nodeId) {
+    } else if (!isTyping && panel.nodeId) {
       event.preventDefault();
       closeDetails();
     }
     return;
   }
-  const isTyping = event.target.matches?.("input:not([type=radio]), textarea, select") || event.target.isContentEditable;
   if (isTyping || event.ctrlKey || event.metaKey || event.altKey) return;
   const act = KEYS[key] ?? (activePage === "canvas" ? CANVAS_KEYS[key] : undefined);
   if (!act) return;

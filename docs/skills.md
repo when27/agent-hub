@@ -96,9 +96,9 @@ still gets the compaction notice. When `includeSharedSkills` is off via `AGENT_H
 workspace tools compaction guide if an assigned workspace root is present.
 
 Antigravity doesn't say when it compacts a chat. So the hook looks for a finished CHECKPOINT in the last 256 KiB of the
-local transcript, and puts an empty file under `local/skill-checkpoints/` so that it reacts only once. If the transcript is
-missing or its format changes, the hook can miss it, and then the global instructions still tell the agent to load its
-skills again. No transcript text is saved or returned. What a hook adds doesn't show up as an MCP call. To check the hook
+local transcript, and puts an empty file under `local/skill-checkpoints/` so that it reacts only once. Files older than 30 days
+go away when a new one is added. If the transcript is missing or its format changes, the hook can miss it, and then the
+global instructions still tell the agent to load its skills again. No transcript text is saved or returned. What a hook adds doesn't show up as an MCP call. To check the hook
 on your computer without a model call, run this in PowerShell:
 
 ```powershell
@@ -192,19 +192,17 @@ default stricter (`allow` < `confirm` < `deny`). If the policy is invalid, editi
 affected. `confirm` requires an interactive local CLI terminal, so it refuses MCP, background and piped calls. See
 [Approval gates](agents.md#approval-gates).
 
-Specialist answers end with one fenced JSON handoff block. The parser reads the last fenced block, or the whole answer
-([src/handoff.js](../src/handoff.js)):
+Specialist answers end with one fenced JSON handoff block, described under
+[Roles and handoffs](agents.md#roles-and-handoffs):
 
 ```json
 {"version":1,"requestedRole":"test-writer","findings":[{"location":"src/parse.js:42","severity":"major","issue":"...","action":"...","evidence":"Concrete failure path..."}]}
 ```
 
 Only confirmed defects with a concrete failure path belong in `findings`. Hypotheses stay outside the schema.
-`severity` uses the pipeline vocabulary `blocking`, `major`, `minor` and `nit`. `requestedRole` is `none`,
-`test-writer` or `debloater`. The parser enforces only the listed keys, relative `file:line` locations, single-line
-text without control characters, at most 100 findings and 32 KiB total. An auditor sets `requestedRole` to
-`test-writer` or `debloater` when follow-up is needed. A Test Writer reports commands, exit codes and skipped checks in
-short lines before the same handoff block. It uses `requestedRole: "none"` when complete.
+An auditor sets `requestedRole` to `test-writer` or `debloater` when follow-up is needed. A Test Writer reports
+commands, exit codes and skipped checks in short lines before the same handoff block. It uses `requestedRole: "none"`
+when complete.
 
 Use exact names from the index. Duplicates are read once. The hub builds every member's skills note before launching a
 panel, so a missing skill or a bad floor cannot trigger a paid call. For mixed panels, only CLI helpers receive skill

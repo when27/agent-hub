@@ -1,5 +1,5 @@
 // Linux ELF programs and libraries: class, byte order, machine, interpreter and needed libraries.
-import { safeMatch } from "../format.js";
+import { cleanName, safeMatch } from "../format.js";
 import { FormatError } from "../reader.js";
 
 const MACHINES = new Map([[2, "SPARC"], [3, "x86"], [8, "MIPS"], [20, "PowerPC"], [21, "PowerPC64"], [40, "ARM"], [62, "x86-64"], [183, "AArch64"], [243, "RISC-V"]]);
@@ -11,10 +11,6 @@ const MAX_NEEDED = 4096;
 
 function word(reader, offset, is64, endian) {
   return is64 ? reader.u64(offset, endian) : reader.u32(offset, endian);
-}
-
-function sanitize(text) {
-  return String(text).replace(/[\u0000-\u001f\u007f]/g, "?");
 }
 
 function vaddrToOffset(segments, vaddr) {
@@ -67,7 +63,7 @@ export const elfParser = {
       else if (pType === 2) dynamicHeaders.push({ offset, filesz });
       else if (pType === 3 && interpreter === null) {
         const length = Math.min(filesz, 1024);
-        interpreter = sanitize(reader.bytes(offset, length).toString("utf8").replace(/\0.*$/, ""));
+        interpreter = cleanName(reader.bytes(offset, length).toString("utf8").replace(/\0.*$/, ""));
       }
     }
     const neededOffsets = [];
@@ -92,7 +88,7 @@ export const elfParser = {
       for (const offset of neededOffsets) {
         if (!Number.isSafeInteger(offset) || offset < 0) throw new FormatError("An ELF library name offset is damaged.");
         if (stringTableSize > 0 && offset >= stringTableSize) throw new FormatError("An ELF library name points outside the string table.");
-        needed.push(sanitize(reader.cString(stringTableOffset + offset, 4096, "utf8").text));
+        needed.push(cleanName(reader.cString(stringTableOffset + offset, 4096, "utf8").text));
       }
     }
     return {

@@ -2,8 +2,8 @@
 //! Native PowerShell declaration and call scanner.
 
 use crate::ast::{
-    AstAnalysisResult, AstLimits, AstRelation, AstSymbol, RootBlock, build_ast_chunks,
-    split_text_lines,
+    AstAnalysisResult, AstLimits, AstRelation, AstSymbol, RootBlock, build_ast_chunks, clean_name,
+    is_js_whitespace_unit, split_text_lines,
 };
 use regex::Regex;
 use std::cmp::Ordering;
@@ -190,19 +190,6 @@ pub fn extract_powershell_document(
     }
 }
 
-fn is_js_whitespace(unit: u16) -> bool {
-    matches!(
-        unit,
-        0x0009 | 0x000A | 0x000B | 0x000C | 0x000D | 0x0020 | 0x00A0 | 0x1680 | 0x2000
-            ..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF
-    )
-}
-
-fn is_js_whitespace_char(ch: char) -> bool {
-    let code = ch as u32;
-    code <= 0xFFFF && is_js_whitespace(code as u16)
-}
-
 fn unit_at(units: &[u16], index: usize) -> Option<u16> {
     units.get(index).copied()
 }
@@ -233,20 +220,6 @@ fn is_ascii_alnum(unit: u16) -> bool {
 
 fn is_ascii_alnum_or_underscore(unit: u16) -> bool {
     is_ascii_alnum(unit) || unit == b'_' as u16
-}
-
-fn clean_name(value: &str, max_length: usize) -> String {
-    let trimmed = value.trim_matches(is_js_whitespace_char);
-    if trimmed.is_empty() || trimmed.encode_utf16().count() > max_length {
-        return String::new();
-    }
-    if trimmed.chars().any(|ch| {
-        let code = ch as u32;
-        code <= 0x001F || code == 0x007F
-    }) {
-        return String::new();
-    }
-    trimmed.to_string()
 }
 
 fn line_starts_for(text: &[u16]) -> Vec<usize> {
@@ -538,7 +511,7 @@ fn declaration_kind(keyword: &str) -> &'static str {
 
 fn skip_whitespace(masked: &[u16], index: usize) -> usize {
     let mut cursor = index;
-    while cursor < masked.len() && is_js_whitespace(masked[cursor]) {
+    while cursor < masked.len() && is_js_whitespace_unit(masked[cursor]) {
         cursor += 1;
     }
     cursor
@@ -551,7 +524,7 @@ fn is_class_header_unit(unit: u16) -> bool {
         || unit == b'[' as u16
         || unit == b']' as u16
         || unit == b',' as u16
-        || is_js_whitespace(unit)
+        || is_js_whitespace_unit(unit)
 }
 
 fn is_enum_type_unit(unit: u16) -> bool {
@@ -620,13 +593,13 @@ fn method_at_brace(
     pairs: &PowerShellPairs,
 ) -> Option<(String, usize)> {
     let mut before = brace_index as isize - 1;
-    while before >= 0 && is_js_whitespace(masked[before as usize]) {
+    while before >= 0 && is_js_whitespace_unit(masked[before as usize]) {
         before -= 1;
     }
     while before >= 0 && masked[before as usize] == b')' as u16 {
         let open_paren = *pairs.paren.backward.get(&(before as usize))?;
         let mut cursor = open_paren as isize - 1;
-        while cursor >= 0 && is_js_whitespace(masked[cursor as usize]) {
+        while cursor >= 0 && is_js_whitespace_unit(masked[cursor as usize]) {
             cursor -= 1;
         }
         let name_end = cursor + 1;
@@ -640,13 +613,13 @@ fn method_at_brace(
         let name_units = &masked[name_offset as usize..name_end as usize];
         let name = units_to_string(name_units);
         let mut colon = name_offset - 1;
-        while colon >= 0 && is_js_whitespace(masked[colon as usize]) {
+        while colon >= 0 && is_js_whitespace_unit(masked[colon as usize]) {
             colon -= 1;
         }
         if colon >= 0 && masked[colon as usize] == b':' as u16 && name.eq_ignore_ascii_case("base")
         {
             before = colon - 1;
-            while before >= 0 && is_js_whitespace(masked[before as usize]) {
+            while before >= 0 && is_js_whitespace_unit(masked[before as usize]) {
                 before -= 1;
             }
             continue;

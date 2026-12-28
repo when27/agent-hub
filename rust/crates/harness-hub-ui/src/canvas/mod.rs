@@ -228,7 +228,7 @@ pub struct Canvas {
     measured: HashMap<String, (String, card::Rows)>,
     last_style: Option<Arc<egui::Style>>,
     last_pixels_per_point: Option<f32>,
-    tree_keys: Vec<(String, Vec<String>)>,
+    tree_keys: Vec<String>,
     child_counts: HashMap<String, usize>,
     running_ids: HashSet<String>,
     placed: HashMap<String, Point>,
@@ -250,7 +250,6 @@ pub struct Canvas {
     last_click: Option<ClickRecord>,
     requests: Vec<view::Request>,
     pending_focus: Option<String>,
-    nudge_guide: Option<(String, Rect)>,
     filter_result: filter::FilterResult,
     keys_suppressed: bool,
     menu: Option<OpenMenu>,
@@ -454,9 +453,8 @@ impl Canvas {
             let over_minimap = snapshot.pointer_pos.is_some_and(|p| {
                 minimap_rect_opt.is_some_and(|minimap_rect| minimap_rect.contains(p))
             });
-            let wheel_over_canvas =
-                canvas_layer_ok && background_response.contains_pointer() && !over_minimap;
-            wheel_can_use = wheel_over_canvas
+            wheel_can_use = canvas_layer_ok
+                && background_response.contains_pointer()
                 && !self.positions.is_empty()
                 && !matches!(&self.gesture, view::Gesture::Node { .. });
 
@@ -599,6 +597,7 @@ impl Canvas {
                 }
             }
 
+            let mut nudge_guide: Option<(String, Rect)> = None;
             // Keyboard focus and Tab reveal for each node, including off-screen ones.
             for (node_id, response, collapse_response) in &all_responses {
                 if response.gained_focus()
@@ -652,7 +651,7 @@ impl Canvas {
                         self.layout_dirty = true;
                         self.guides.clear();
                         self.guides_hide_at_ms = None;
-                        self.nudge_guide = Some((node_id.to_string(), next));
+                        nudge_guide = Some((node_id.to_string(), next));
                     }
                     if snapshot.enter || snapshot.space {
                         actions.push(CanvasAction::Select(node_id.to_string()));
@@ -687,7 +686,7 @@ impl Canvas {
             if self.layout_dirty {
                 self.recompute_layout();
             }
-            if let Some((node_id, fallback)) = self.nudge_guide.take() {
+            if let Some((node_id, fallback)) = nudge_guide {
                 let rect = self.positions.get(&node_id).unwrap_or(fallback);
                 let aligned =
                     compute_alignment_guides(node_id.as_str(), rect, &self.positions, 2.0, false);
@@ -1006,8 +1005,7 @@ impl Canvas {
                 );
             }
 
-            let compact = self.view.transform.scale < view::MIN_TEXT_SCALE;
-            if !compact {
+            if card::Detail::at(scale_f) == card::Detail::Near {
                 'nodes: for tree in input.trees {
                     for node_data in &tree.nodes {
                         if node_data.running
@@ -1430,16 +1428,7 @@ impl Canvas {
                 .extend(joined.map(|node| (node.id.clone(), time)));
         }
         self.sizes = next_sizes;
-        self.tree_keys = input
-            .trees
-            .iter()
-            .map(|tree| {
-                (
-                    tree.key.clone(),
-                    tree.nodes.iter().map(|node| node.id.clone()).collect(),
-                )
-            })
-            .collect();
+        self.tree_keys = input.trees.iter().map(|tree| tree.key.clone()).collect();
         let next_trees: Vec<LayoutTree> = input
             .trees
             .iter()
@@ -1475,7 +1464,6 @@ impl Canvas {
         };
         if gesture_node_gone {
             self.gesture = view::Gesture::None;
-            self.nudge_guide = None;
             self.clear_guides();
         }
         // A drag keeps its live spot while trees stream in, like update() in the page.
@@ -2060,11 +2048,7 @@ fn covered_by_area_above(ui: &egui::Ui, pos: egui::Pos2) -> bool {
 }
 
 /// Compare the trees with the stored layout input without cloning anything first.
-fn trees_match(
-    trees: &[Tree],
-    layout_trees: &[LayoutTree],
-    tree_keys: &[(String, Vec<String>)],
-) -> bool {
+fn trees_match(trees: &[Tree], layout_trees: &[LayoutTree], tree_keys: &[String]) -> bool {
     if trees.len() != layout_trees.len() || trees.len() != tree_keys.len() {
         return false;
     }
@@ -2072,7 +2056,7 @@ fn trees_match(
         .iter()
         .zip(layout_trees.iter())
         .zip(tree_keys.iter())
-        .all(|((tree, layout), (key, _))| {
+        .all(|((tree, layout), key)| {
             tree.key.as_str() == key.as_str()
                 && tree.root_id.as_deref().unwrap_or("") == layout.root_id.as_str()
                 && tree.nodes.len() == layout.nodes.len()

@@ -264,3 +264,61 @@ test("after a failed load a Try again button asks again, and it is hidden withou
   assert.equal(page.error, "");
   assert.equal(retry().classList.contains("hidden"), true);
 });
+
+const rowKeys = (root) => allWithClass(root, "library-row").map((el) => el.dataset.key);
+const headOf = (root, id) => allWithClass(root, "library-head").find((el) => el.dataset.fold === id);
+
+test("a click on a folder's title hides its tools and another click brings them back", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  assert.equal(headOf(root, "search").getAttribute("aria-expanded"), "true");
+  dispatch(headOf(root, "search"), "click");
+  assert.deepEqual(rowKeys(root), ["", "ask_codex"]);
+  assert.equal(headOf(root, "search").getAttribute("aria-expanded"), "false");
+  page.render(NOW); // the next redraw keeps it
+  assert.deepEqual(rowKeys(root), ["", "ask_codex"]);
+  dispatch(headOf(root, "search"), "click");
+  assert.deepEqual(rowKeys(root), ["", "find_files", "text_search", "ask_codex"]);
+});
+
+test("a search shows what is folded away, and nothing can be folded meanwhile", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  dispatch(headOf(root, "search"), "click");
+  const search = walk(root).find((el) => el.tag === "input" && el.getAttribute("aria-label") === "Find a tool");
+  search.value = "find";
+  dispatch(search, "input");
+  assert.deepEqual(rowKeys(root), ["", "find_files"]);
+  assert.equal(headOf(root, "search").disabled, true);
+  search.value = "";
+  dispatch(search, "input");
+  assert.deepEqual(rowKeys(root), ["", "ask_codex"]);
+  assert.equal(headOf(root, "search").disabled, false);
+});
+
+test("a tool that is open already is brought into sight when a search finds it and it is clicked", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  const clickTool = () => dispatch(walk(root).find((el) => el.tag === "button" && el.dataset.key === "find_files"), "click");
+  clickTool();
+  dispatch(headOf(root, "search"), "click");
+  assert.deepEqual(rowKeys(root), ["", "ask_codex"]);
+  const search = walk(root).find((el) => el.tag === "input" && el.getAttribute("aria-label") === "Find a tool");
+  for (const [text, isClicked] of [["find", true], ["", false]]) {
+    search.value = text;
+    dispatch(search, "input");
+    if (isClicked) clickTool();
+  }
+  assert.deepEqual(rowKeys(root), ["", "find_files", "text_search", "ask_codex"]);
+});
+
+test("the leader board unfolds the folder of the tool it opens, which can be folded again", async () => {
+  const { page, root } = await loadedPage();
+  page.render(NOW);
+  dispatch(headOf(root, "search"), "click");
+  dispatch(allWithClass(root, "board-row").find((el) => el.dataset.key === "find_files"), "click");
+  assert.deepEqual(rowKeys(root), ["", "find_files", "text_search", "ask_codex"]);
+  dispatch(headOf(root, "search"), "click");
+  page.render(NOW);
+  assert.deepEqual(rowKeys(root), ["", "ask_codex"]);
+});

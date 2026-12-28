@@ -102,13 +102,19 @@ export function lock(dir) {
 function digest(text) {
   return text === null ? null : hash(text);
 }
+/** The key of the saved backups. Whoever makes a new one holds the manager lock. */
 function getKey(dir, create) {
   const path = join(dir, "backup.key");
   const existing = read(path);
-  if (existing) return Buffer.from(existing, "hex");
+  if (existing !== null && /^[0-9a-f]{64}$/i.test(existing)) return Buffer.from(existing, "hex");
+  // An older version could leave a half-written key. It is only replaced while no saved backup needs it.
+  if (existing !== null && ["pending", "last"].some((name) => fs.existsSync(join(dir, name))))
+    throw new Error(
+      "Rollback paused: the key of the saved backup is damaged. To go on without that backup, delete backup.key, pending and last in " + dir,
+    );
   if (!create) throw new Error("Backup key is unavailable.");
   const key = randomBytes(32);
-  fs.writeFileSync(path, key.toString("hex"), { mode: 0o600, flag: "wx" });
+  atomic(path, key.toString("hex"), existing);
   return key;
 }
 function missingDirectories(file) {
@@ -193,12 +199,12 @@ export class Transaction {
   }
   commit() {
     if (!this.entries.length) {
-      fs.rmSync(this.path, { force: true });
+      retryWhileInUse(() => fs.rmSync(this.path, { force: true }));
       return;
     }
     const last = join(this.dir, "last");
     const prior = fs.existsSync(last) ? new Transaction(this.dir).load(last) : null;
-    fs.renameSync(this.path, last);
+    retryWhileInUse(() => fs.renameSync(this.path, last));
     prior?.discardArtifacts();
   }
   discardArtifacts() {
@@ -242,12 +248,12 @@ export class Transaction {
             else (cfg.mcpServers ??= {})["agent-hub"] = item.before;
             if (item.original === null && digest(current) === item.after) {
               if (read(item.file) !== current) throw new Error("Rollback conflict.");
-              fs.unlinkSync(item.file);
+              retryWhileInUse(() => fs.unlinkSync(item.file));
               removeEmptyDirs(item.createdDirs);
             } else atomic(item.file, JSON.stringify(cfg, null, 2) + "\n", current);
           } else if (item.before === null) {
             if (read(item.file) !== current) throw new Error("Rollback conflict.");
-            fs.unlinkSync(item.file);
+            retryWhileInUse(() => fs.unlinkSync(item.file));
             removeEmptyDirs(item.createdDirs);
           } else atomic(item.file, item.before, current);
         });
@@ -267,8 +273,9 @@ export class Transaction {
         verify();
         actions.push(() => {
           verify();
-          if (fs.existsSync(target)) fs.renameSync(target, join(stage, "replaced"));
-          if (item.existed) fs.renameSync(previous, target);
+          if (fs.existsSync(target))
+            retryWhileInUse(() => fs.renameSync(target, join(stage, "replaced")));
+          if (item.existed) retryWhileInUse(() => fs.renameSync(previous, target));
         });
       } else if (item.kind === "source") {
         if (git(["rev-parse", "HEAD"]) === item.before) continue;
@@ -294,8 +301,8 @@ export class Transaction {
         actions.push(() => {
           checkPath(item.path);
           if (fs.existsSync(item.path) && hash(fs.readFileSync(item.path)) === item.after) {
-            if (item.backup) fs.renameSync(item.backup, item.path);
-            else fs.unlinkSync(item.path);
+            if (item.backup) retryWhileInUse(() => fs.renameSync(item.backup, item.path));
+            else retryWhileInUse(() => fs.unlinkSync(item.path));
           }
         });
       }

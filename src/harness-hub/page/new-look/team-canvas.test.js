@@ -89,6 +89,13 @@ test("the crew strip shows at most eight badges plus the hidden count and keeps 
   assert.equal(shownIds().length, 8);
   assert.ok(shownIds().includes("call:5"));
   assert.equal(more()?.textContent, "+4");
+
+  // A helper that is not shown still changes the group's name.
+  assert.equal(shownIds().includes("call:1"), false);
+  crew[1] = helper("call:1", { role: "auditor" });
+  canvas.updateNodeEntry(entry, node);
+  assert.equal(entry.crew.getAttribute("aria-label").split(", ").length, 12);
+  assert.ok(entry.crew.getAttribute("aria-label").includes("Auditor done"));
 });
 
 test("a click on a crew badge selects that helper and does not bubble to the card", () => {

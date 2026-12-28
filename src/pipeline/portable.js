@@ -2,6 +2,7 @@
 // preset and the twelve role routes between hubs without local preferences, commands or secrets.
 import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
+import { isPlainObject } from "../harness-hub/protocol.js";
 import {
   PRESET_IDS,
   PRESET_OVERRIDE_SETTING_KEYS,
@@ -23,12 +24,6 @@ const PORTABLE_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/;
 const URI_SCHEME_PATTERN = /^(?:file|data|javascript|vbscript|https?|ftp):/i;
 const WINDOWS_DRIVE_PATTERN = /^[A-Za-z]:/;
 const MAX_ERROR_KEY_LENGTH = 80;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function displayKey(key) {
   const text = String(key);

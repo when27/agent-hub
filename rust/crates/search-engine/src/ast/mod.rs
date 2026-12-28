@@ -19,9 +19,11 @@ use tree_sitter::{Language, Parser, Tree};
 
 pub use chunks::build_ast_chunks;
 pub use core::NativeAstIndexCore;
-pub(crate) use text::{clean_kind, clean_name, js_trim};
+pub(crate) use text::{
+    clean_kind, clean_name, is_js_whitespace, is_js_whitespace_unit, js_trim, utf16_len,
+};
 
-use text::{LineIndex, utf16_len};
+use text::LineIndex;
 
 /// Extraction limits matching `AST_LIMITS` in `src/ast-index.js`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +247,7 @@ pub struct AstStats {
 /// The extension mapping matches `EXTENSION_LANGUAGES` in `src/ast-index.js`: `.jsx` maps to
 /// `"javascript"`, while `.tsx` maps to `"tsx"`.
 pub fn ast_language_for_path(rel_path: &str) -> Option<&'static str> {
-    let extension = path_extension(rel_path).to_ascii_lowercase();
+    let extension = crate::filters::extname_js(rel_path).to_ascii_lowercase();
     match extension.as_str() {
         ".js" | ".mjs" | ".cjs" | ".jsx" => Some("javascript"),
         ".ts" | ".mts" | ".cts" => Some("typescript"),
@@ -254,59 +256,6 @@ pub fn ast_language_for_path(rel_path: &str) -> Option<&'static str> {
         ".ps1" | ".psm1" => Some("powershell"),
         _ => None,
     }
-}
-
-/// Node-style `path.extname`: the extension of the final path segment, including its dot.
-fn path_extension(rel_path: &str) -> &str {
-    let chars: Vec<(usize, char)> = rel_path.char_indices().collect();
-    let mut start_dot: Option<usize> = None;
-    let mut start_part = 0usize;
-    let mut end: Option<usize> = None;
-    let mut matched_slash = true;
-    let mut pre_dot_state: i8 = 0;
-
-    let mut position = chars.len();
-    while position > start_part {
-        position -= 1;
-        let character = chars[position].1;
-        if character == '/' || character == '\\' {
-            if !matched_slash {
-                start_part = position + 1;
-                break;
-            }
-            continue;
-        }
-        if end.is_none() {
-            matched_slash = false;
-            end = Some(position + 1);
-        }
-        if character == '.' {
-            if start_dot.is_none() {
-                start_dot = Some(position);
-            } else if pre_dot_state != 1 {
-                pre_dot_state = 1;
-            }
-        } else if start_dot.is_some() {
-            pre_dot_state = -1;
-        }
-    }
-
-    let (Some(start_dot), Some(end)) = (start_dot, end) else {
-        return "";
-    };
-    if pre_dot_state == 0 {
-        return "";
-    }
-    if pre_dot_state == 1 && start_dot + 1 == end && start_dot == start_part + 1 {
-        return "";
-    }
-    let byte_start = chars[start_dot].0;
-    let byte_end = if end < chars.len() {
-        chars[end].0
-    } else {
-        rel_path.len()
-    };
-    &rel_path[byte_start..byte_end]
 }
 
 pub(crate) fn family_for_language(language_id: &str) -> Option<&'static str> {
@@ -380,6 +329,7 @@ pub(crate) fn extract_document(
 /// `limits.max_text_chars` (measured in UTF-16 code units, like JavaScript), and `Err` when
 /// Tree-sitter cannot set the language or parse the text. Uses a thread-local parser so parallel
 /// callers do not contend on a shared parser.
+#[cfg(test)]
 pub fn analyze_tree_sitter_file(
     rel_path: &str,
     text: &str,
@@ -406,6 +356,7 @@ pub fn analyze_tree_sitter_file(
 }
 
 /// Analyze one file from supplied text only; no filesystem access is performed.
+#[cfg(test)]
 pub fn analyze_file(
     rel_path: &str,
     text: &str,
@@ -414,25 +365,13 @@ pub fn analyze_file(
     let Some(language_id) = ast_language_for_path(rel_path) else {
         return Ok(None);
     };
-    if utf16_len(text) > limits.max_text_chars {
-        return Ok(None);
-    }
     if language_id == "powershell" {
+        if utf16_len(text) > limits.max_text_chars {
+            return Ok(None);
+        }
         return Ok(Some(crate::powershell::extract_powershell_document(
             text, rel_path, limits,
         )));
     }
     analyze_tree_sitter_file(rel_path, text, language_id, limits)
-}
-
-/// Analyze many `(rel_path, text)` pairs in parallel, preserving input order.
-pub fn analyze_files_batch(
-    items: &[(String, String)],
-    limits: &AstLimits,
-) -> Result<Vec<Option<AstAnalysisResult>>, String> {
-    use rayon::prelude::*;
-    items
-        .par_iter()
-        .map(|(rel_path, text)| analyze_file(rel_path, text, limits))
-        .collect()
 }

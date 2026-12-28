@@ -33,7 +33,7 @@ test("answerText puts the status line first, then a warning and the body in a ma
   assert.ok(warnings < bodyIndex);
 });
 
-test("formatConnections shows secrets only as env var and set state, for every input shape", () => {
+test("formatConnections shows secrets only as env var and set state", () => {
   const connections = {
     comfy: {
       url: "http://127.0.0.1:8188",
@@ -75,18 +75,10 @@ test("formatConnections shows secrets only as env var and set state, for every i
   assert.ok(text.indexOf("comfy:") < text.indexOf("discord:"));
   assert.ok(text.indexOf("discord:") < text.indexOf("slack-hook:"));
 
-  // The same formatting works with a plain map, [name, connection] pairs and the store result shape.
-  const mapText = formatConnections(connections, { env });
-  assert.equal(mapText, text);
-  const pairText = formatConnections(Object.entries(connections), { env });
-  assert.equal(pairText, text);
-  const objects = Object.entries(connections).map(([name, connection]) => ({ name, connection }));
-  assert.equal(formatConnections(objects, { env }), text);
-
-  assert.equal(formatConnections({}, { env }), "No connections configured.");
-  assert.equal(formatConnections([], { env }), "No connections configured.");
-  assert.match(formatConnections({ bad: null }, { env }), /bad: \(invalid connection\)/);
-  const minimal = formatConnections({ plain: { url: "https://api.example.com" } }, { env: {} });
+  assert.equal(formatConnections({ connections: {}, problems: [] }, { env }), "No connections configured.");
+  assert.match(formatConnections({ connections: { bad: null }, problems: [] }, { env }), /bad: \(invalid connection\)/);
+  const minimal = formatConnections({ connections: { plain: { url: "https://api.example.com" } }, problems: [] }, { env: {} });
   assert.match(minimal, /allow: GET, HEAD \(default\)/);
-  assert.match(formatConnections({ none: { url: "https://api.example.com", allow: [] } }, { env: {} }), /allow: \(none\)/);
+  const none = formatConnections({ connections: { none: { url: "https://api.example.com", allow: [] } }, problems: [] }, { env: {} });
+  assert.match(none, /allow: \(none\)/);
 });

@@ -207,3 +207,25 @@ test("an uncompressed TGA texture is not taken for a Windows cursor, which start
   assert.equal(facts.Size, "4 x 2 pixels");
   assert.equal(pictureParser.matches(bufferReader(tga), "unknown.bin"), false, "no images are listed, so it is no cursor either");
 });
+
+test("an icon with more than 256 images is judged by all of them", () => {
+  const count = 300;
+  const buffer = Buffer.alloc(6 + count * 16);
+  buffer.writeUInt16LE(0, 0);
+  buffer.writeUInt16LE(1, 2);
+  buffer.writeUInt16LE(count, 4);
+  for (let index = 0; index < count - 1; index += 1) {
+    const at = 6 + index * 16;
+    buffer[at] = 1;
+    buffer[at + 1] = 1;
+    buffer.writeUInt16LE(8, at + 6);
+  }
+  const last = 6 + (count - 1) * 16;
+  buffer[last] = 0;
+  buffer[last + 1] = 0;
+  buffer.writeUInt16LE(32, last + 6);
+  const facts = Object.fromEntries(pictureParser.inspect(bufferReader(buffer), { name: "big.ico", offset: 0, limit: 5 }).facts);
+  assert.equal(facts.Images, "300");
+  assert.equal(facts.Size, "256 x 256 pixels");
+  assert.equal(facts["Color depth"], "32-bit");
+});

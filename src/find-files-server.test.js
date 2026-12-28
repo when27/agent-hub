@@ -4,12 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createHubServer } from "./hub-server.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT } from "./config.js";
-import { WORKSPACE_ROOT_ENV, clearFileIndexes, startupFolder } from "./file-index.js";
+import { WORKSPACE_ROOT_ENV, startupFolder } from "./file-index.js";
 import { skillContext } from "./skill-context.js";
+import { connectHub, withEnv } from "../dev/test-kit.js";
 
 function writeFixture(root, relPath, content = "fixture\n") {
   const full = path.join(root, ...relPath.split("/"));
@@ -28,35 +27,6 @@ function textOf(result) {
   return (result.content ?? []).map((part) => part.text ?? "").join("\n");
 }
 
-async function connectHub(t, options) {
-  const hub = await createHubServer({ registerAgentTools: () => {}, ...options });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "find-files-test", version: "1" });
-  await Promise.all([hub.server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
-    await client.close().catch(() => {});
-    await hub.server.close().catch(() => {});
-    clearFileIndexes();
-  });
-  return { ...hub, client };
-}
-
-function withEnv(env, fn) {
-  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  try {
-    return fn();
-  } finally {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
 test("full-mode MCP exposes find_files without cwd, with hint, refresh and failure handling", async (t) => {
   const root = tempDir(t, "hub-find-mcp-full-");
   const outside = tempDir(t, "hub-find-mcp-outside-");
@@ -64,7 +34,6 @@ test("full-mode MCP exposes find_files without cwd, with hint, refresh and failu
   writeFixture(root, "src/app.test.js");
   writeFixture(root, "README.md");
   writeFixture(outside, "outside-target.js");
-  clearFileIndexes();
 
   const hub = await connectHub(t, { requested: "full", depth: 0, cwd: root, env: {} });
   assert.equal(hub.mode, "full");
@@ -149,7 +118,6 @@ test("helper MCP gets find_files scoped to its assigned workspace root only", as
   const cwd = tempDir(t, "hub-find-mcp-cwd-");
   writeFixture(assigned, "inside-target.js");
   writeFixture(cwd, "outside-target.js");
-  clearFileIndexes();
 
   const hub = await connectHub(t, {
     requested: "skills-only",
@@ -183,7 +151,6 @@ test("helper MCP gets find_files scoped to its assigned workspace root only", as
 test("helper tools follow the config list, and unregistered tools fail", async (t) => {
   const assigned = tempDir(t, "hub-find-mcp-config-");
   writeFixture(assigned, "target.js");
-  clearFileIndexes();
   const options = {
     requested: "skills-only",
     depth: 1,
@@ -215,7 +182,6 @@ test("helper tools follow the config list, and unregistered tools fail", async (
 test("broken helper settings fall back to the shipped tools and still start", async (t) => {
   const assigned = tempDir(t, "hub-find-mcp-broken-");
   writeFixture(assigned, "target.js");
-  clearFileIndexes();
   const shipped = ["find_callers", "find_files", "get_skills", "get_symbol_source", "hybrid_search", "text_search"];
   for (const config of [
     { helperTools: "bad" },
@@ -253,7 +219,6 @@ test("explicit skills-only and unassigned or invalid helper roots keep only get_
   const assigned = tempDir(t, "hub-find-mcp-assigned2-");
   writeFixture(root, "app.js");
   writeFixture(assigned, "app.js");
-  clearFileIndexes();
 
   const cases = [
     { requested: "skills-only", depth: 0, cwd: root, env: { [WORKSPACE_ROOT_ENV]: assigned } },
@@ -268,7 +233,6 @@ test("explicit skills-only and unassigned or invalid helper roots keep only get_
     const instructions = hub.client.getInstructions();
     assert.doesNotMatch(instructions, /find_files|\[agent-hub workspace tools\]/);
     assert.match(instructions, /only serves skills\./);
-    clearFileIndexes();
   }
 });
 
@@ -276,7 +240,6 @@ test("helper find_files fails closed when the assigned workspace disappears", as
   const assigned = fs.mkdtempSync(path.join(os.tmpdir(), "hub-find-mcp-gone-"));
   const cwd = tempDir(t, "hub-find-mcp-gone-cwd-");
   writeFixture(assigned, "target.js");
-  clearFileIndexes();
   try {
     const hub = await connectHub(t, {
       requested: "skills-only",
@@ -317,7 +280,6 @@ test("createHubServer derives mode and depth from an explicit env option", async
   const cwd = tempDir(t, "hub-find-mcp-env-cwd-");
   writeFixture(assigned, "from-assigned.js");
   writeFixture(cwd, "from-cwd.js");
-  clearFileIndexes();
 
   const helperHub = await connectHub(t, {
     cwd,

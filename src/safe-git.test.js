@@ -229,12 +229,18 @@ test("unifiedDiff captures tracked and untracked changes while excluding tempora
   const folder = createRepository(base, "diff-repo", {
     "src/a.js": "export const a = 1;\n",
     "config.env": "OLD=1\n",
+    ".npmrc": "//registry.npmjs.org/:_authToken=OLD_NPM_TOKEN\n",
+    "server.key": "OLD_KEY_MATERIAL\n",
+    "certs/cert.pem": "OLD_CERT_MATERIAL\n",
   });
   write(folder, "src/a.js", "export const a = 2;\n");
   write(folder, "src/new.js", "export const b = 3;\n");
   write(folder, "config.env", "API_KEY=SUPER_SECRET_123\n");
   write(folder, "secret-token.txt", "TOP_SECRET_UNTRACKED\n");
   write(folder, "temporary/run_01/task_spec.md", "SECRET_TEMP_ARTIFACT\n");
+  write(folder, ".npmrc", "NPM_AUTH_SECRET\n");
+  write(folder, "server.key", "PRIVATE_KEY_SECRET\n");
+  write(folder, "certs/cert.pem", "CERT_SECRET\n");
 
   const repo = await openRepository(folder);
   try {
@@ -245,7 +251,31 @@ test("unifiedDiff captures tracked and untracked changes while excluding tempora
     assert.match(diff, /\+export const b = 3;/);
     assert.doesNotMatch(diff, /SECRET_TEMP_ARTIFACT|temporary\/run_01/);
     assert.doesNotMatch(diff, /SUPER_SECRET_123|TOP_SECRET_UNTRACKED|config\.env|secret-token\.txt/);
+    assert.doesNotMatch(diff, /NPM_AUTH_SECRET|PRIVATE_KEY_SECRET|CERT_SECRET|\.npmrc|server\.key|cert\.pem/);
     await assert.rejects(repo.unifiedDiff("HEAD", { exclude: ["../outside"] }), /Invalid exclude path/);
+  } finally {
+    repo.close();
+  }
+});
+
+test("unifiedDiff hides both names of a sensitive rename and keeps a file moved out of an excluded folder", async t => {
+  const base = tempFolder(t);
+  const folder = createRepository(base, "rename-repo", {
+    "config.env": "API_KEY=OLD_SECRET\n",
+    "temporary/run.js": "export const fromExcluded = 1;\n",
+    "src/keep.js": "export const keep = 1;\n",
+  });
+  git(folder, "mv", "config.env", "notes.txt");
+  git(folder, "mv", "temporary/run.js", "src/moved-out.js");
+  write(folder, "src/keep.js", "export const keep = 2;\n");
+  const repo = await openRepository(folder);
+  try {
+    const diff = await repo.unifiedDiff("HEAD", { exclude: ["temporary"] });
+    assert.match(diff, /diff --git a\/src\/keep\.js b\/src\/keep\.js/);
+    assert.match(diff, /diff --git a\/src\/moved-out\.js b\/src\/moved-out\.js/);
+    assert.match(diff, /\+export const fromExcluded = 1;/);
+    assert.doesNotMatch(diff, /OLD_SECRET|API_KEY|notes\.txt|config\.env/);
+    assert.doesNotMatch(diff, /temporary\/run\.js/);
   } finally {
     repo.close();
   }

@@ -149,7 +149,7 @@ export function checkAddressPathAgreement(addr, rawPath) {
   }
 }
 
-function declBounds(decl) {
+export function declBounds(decl) {
   const start = Number(decl.startLine ?? decl.line);
   const rawEnd = Number(decl.endLine ?? decl.end_line);
   const end = Number.isInteger(rawEnd) && rawEnd >= start ? rawEnd : start;
@@ -392,6 +392,7 @@ function collectSignatureSpan(lines, startLine, endLine, isPython) {
   let angleDepth = 0;
   let quote = null;
   let escaped = false;
+  let sawAssignment = false;
 
   for (let lineNo = startLine; lineNo <= maxLine; lineNo++) {
     const text = lines[lineNo - 1] ?? "";
@@ -440,7 +441,12 @@ function collectSignatureSpan(lines, startLine, endLine, isPython) {
       if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && angleDepth === 0) {
         if (isPython && ch === ":") return joined;
         if (!isPython && ch === ";") return joined;
-        if (!isPython && ch === "=" && next === ">" && !joined.trimEnd().endsWith(":")) return joined;
+        if (!isPython && ch === "=" && next === ">" && sawAssignment && !joined.trimEnd().endsWith(":")) return joined;
+        if (!isPython && ch === "=" && next !== ">" && next !== "=" && prev !== "=" && prev !== "!" &&
+          prev !== "<" && prev !== ">" && prev !== "+" && prev !== "-" && prev !== "*" && prev !== "/" &&
+          prev !== "%" && prev !== "&" && prev !== "|" && prev !== "^" && prev !== "?" && prev !== "~") {
+          sawAssignment = true;
+        }
       }
       joined += ch;
     }
@@ -457,6 +463,60 @@ function collectSignatureSpan(lines, startLine, endLine, isPython) {
 function cutLabel(text, maxChars) {
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars - 1) + "\u2026";
+}
+
+/** Split `lhs = rhs` at the top-level assignment, ignoring arrows, comparisons and type annotations. */
+function splitTopLevelAssignment(text) {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let angleDepth = 0;
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const prev = i > 0 ? text[i - 1] : "";
+    const next = i + 1 < text.length ? text[i + 1] : "";
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") parenDepth++;
+    else if (ch === ")" && parenDepth > 0) parenDepth--;
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+    else if (ch === "{") braceDepth++;
+    else if (ch === "}" && braceDepth > 0) braceDepth--;
+    else if (ch === "<" && next !== "=" && next !== "<" && prev !== "<") angleDepth++;
+    else if (ch === ">" && prev !== "=" && next !== "=" && angleDepth > 0) angleDepth--;
+    if (ch !== "=" || parenDepth !== 0 || bracketDepth !== 0 || braceDepth !== 0 || angleDepth !== 0) continue;
+    if (next === ">" || next === "=" || prev === "=" || prev === "!" || prev === "<" || prev === ">" ||
+      prev === "+" || prev === "-" || prev === "*" || prev === "/" || prev === "%" || prev === "&" ||
+      prev === "|" || prev === "^" || prev === "?" || prev === "~") continue;
+    return { lhs: text.slice(0, i).trim(), rhs: text.slice(i + 1).trim() };
+  }
+  return null;
+}
+
+/** The end of a JavaScript name in a pattern. `\b` misses names that end with `$`. */
+const NAME_END = "(?![\\w$])";
+
+/** Normalize a function expression or arrow value to `async qualified(params)`. */
+function formatFunctionValue(rhs, qualified) {
+  const fnMatch = rhs.match(/^(async\s+)?(?:function\s*\*?\s*(?:[A-Za-z_$][\w$]*\s*)?)?(\(.*)$/);
+  if (fnMatch) return `${fnMatch[1] ? "async " : ""}${qualified}${fnMatch[2]}`;
+  const singleArgArrow = rhs.match(/^(async\s+)?([a-zA-Z_$][\w$]*)\s*$/);
+  if (singleArgArrow) return `${singleArgArrow[1] ? "async " : ""}${qualified}(${singleArgArrow[2]})`;
+  return "";
 }
 
 /** Format a declaration signature from live file lines according to Plan Part B rules. */
@@ -494,23 +554,21 @@ export function formatSignature(decl, lines, relPath, maxChars = MAX_SIGNATURE_C
     }
   } else {
     sig = sig.replace(/^(?:export\s+(?:default\s+)?|default\s+|declare\s+)+/, "");
-    const varMatch = sig.match(new RegExp(`^(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=\\s*(.+)$`));
-    if (varMatch) {
-      const rhs = varMatch[1].trim();
-      const fnMatch = rhs.match(/^(async\s+)?(?:function\s*\*?\s*)?(\(.*)/);
-      const singleArgArrow = rhs.match(/^(async\s+)?([a-zA-Z_$][\w$]*)\s*$/);
-      if (fnMatch) {
-        sig = `${fnMatch[1] ? "async " : ""}${qualified}${fnMatch[2]}`;
-      } else if (singleArgArrow) {
-        sig = `${singleArgArrow[1] ? "async " : ""}${qualified}(${singleArgArrow[2]})`;
-      } else {
-        return cutLabel(qualified, maxChars);
-      }
+    const varDecl = new RegExp(`^(?:const|let|var)\\s+${escapeRegExp(name)}${NAME_END}`).test(sig);
+    if (varDecl) {
+      const assignment = splitTopLevelAssignment(sig);
+      sig = assignment ? formatFunctionValue(assignment.rhs, qualified) : "";
+      if (!sig) return cutLabel(qualified, maxChars);
     } else {
-      sig = sig.replace(/^(async\s+)?function\s*\*?\s+/, "$1");
-      if (effectiveContainer) {
-        const re = new RegExp(`^((?:async|static|get|set)\\s+)*${escapeRegExp(name)}\\b`);
-        sig = sig.replace(re, `$1${qualified}`);
+      const leading = new RegExp(`^((?:(?:async|static|get|set)\\s+)*)${escapeRegExp(name)}${NAME_END}`);
+      const assignment = decl.container ? splitTopLevelAssignment(sig) : null;
+      const words = assignment?.lhs.match(leading)?.[1];
+      const fieldValue = words === undefined ? "" : formatFunctionValue(assignment.rhs, qualified);
+      if (fieldValue) {
+        sig = words + fieldValue;
+      } else {
+        sig = sig.replace(/^(async\s+)?function\s*\*?\s+/, "$1");
+        if (effectiveContainer) sig = sig.replace(leading, (_, before) => before + qualified);
       }
     }
   }

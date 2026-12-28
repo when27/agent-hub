@@ -1,6 +1,6 @@
 // WebAssembly modules: version, sections, imports and exports. All LEB128 numbers are bounded.
 import { FormatError } from "../reader.js";
-import { pageOf, safeMatch } from "../format.js";
+import { cleanName, pageOf, safeMatch } from "../format.js";
 
 const MAX_WASM_BYTES = 16 * 1024 * 1024;
 const MAX_SECTIONS = 10000;
@@ -32,7 +32,7 @@ function readU32Leb(buffer, offset, limit) {
 function readName(buffer, offset, limit) {
   const length = readU32Leb(buffer, offset, limit);
   if (length.next + length.value > limit) throw new FormatError("A WebAssembly name is cut off.");
-  const text = buffer.toString("utf8", length.next, length.next + length.value).replace(/[\u0000-\u001f\u007f]/g, "?");
+  const text = cleanName(buffer.toString("utf8", length.next, length.next + length.value));
   return { text, next: length.next + length.value };
 }
 
@@ -84,6 +84,8 @@ export const wasmParser = {
     const sections = [];
     const imports = [];
     const exports = [];
+    let importsCapped = false;
+    let exportsCapped = false;
     let offset = 8;
     while (offset < buffer.length) {
       if (sections.length >= MAX_SECTIONS) {
@@ -103,8 +105,11 @@ export const wasmParser = {
       } else if (id === 2) {
         const count = readU32Leb(buffer, payloadStart, payloadEnd);
         let at = count.next;
-        const items = Math.min(count.value, MAX_ITEMS);
-        if (count.value > MAX_ITEMS) notes.push(`Only the first ${MAX_ITEMS} imports are read.`);
+        const items = Math.min(count.value, Math.max(0, MAX_ITEMS - imports.length));
+        if (count.value > items && !importsCapped) {
+          importsCapped = true;
+          notes.push(`Only the first ${MAX_ITEMS} imports are read.`);
+        }
         for (let index = 0; index < items; index += 1) {
           const module = readName(buffer, at, payloadEnd);
           const field = readName(buffer, module.next, payloadEnd);
@@ -116,8 +121,11 @@ export const wasmParser = {
       } else if (id === 7) {
         const count = readU32Leb(buffer, payloadStart, payloadEnd);
         let at = count.next;
-        const items = Math.min(count.value, MAX_ITEMS);
-        if (count.value > MAX_ITEMS) notes.push(`Only the first ${MAX_ITEMS} exports are read.`);
+        const items = Math.min(count.value, Math.max(0, MAX_ITEMS - exports.length));
+        if (count.value > items && !exportsCapped) {
+          exportsCapped = true;
+          notes.push(`Only the first ${MAX_ITEMS} exports are read.`);
+        }
         for (let index = 0; index < items; index += 1) {
           const nameInfo = readName(buffer, at, payloadEnd);
           if (nameInfo.next + 1 > payloadEnd) throw new FormatError("A WebAssembly export is cut off.");

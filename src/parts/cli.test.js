@@ -199,6 +199,32 @@ test("parts end refuses work that never landed until --discard, and unknown ids 
   }
 });
 
+test("parts end takes a stopped landing back with --discard, and without it names the calls to make", async (t) => {
+  const place = setUp();
+  const { run, runDir } = await start(place);
+  assert.equal((await cli(place, ["run", run])).code, 0);
+  const real = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === path.join(place.project, "api.txt")) throw Object.assign(new Error("locked"), { code: "EPERM" });
+    return real(from, to);
+  });
+  const stopped = await cli(place, ["land", run, "--yes"]);
+  assert.equal(stopped.code, 1);
+  assert.match(stopped.stderr, /Nothing was landed at api\.txt/);
+  assert.equal(fs.existsSync(path.join(place.project, "api.txt")), false);
+  t.mock.restoreAll();
+  const refused = await cli(place, ["end", run]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, new RegExp(`parts_land[^]*agent-hub parts land ${run}`));
+  assert.match(refused.stderr, new RegExp(`parts_end[^]*discard: true[^]*agent-hub parts end ${run} --discard`));
+  assert.equal(fs.existsSync(runDir), true);
+  const ended = await cli(place, ["end", run, "--discard"]);
+  assert.equal(ended.code, 0, ended.stderr);
+  assert.match(ended.stdout, /Ended run/);
+  assert.equal(fs.existsSync(runDir), false);
+  assert.deepEqual(listFiles(place.project), { "app.txt": "one\n" });
+});
+
 test("only one chat or terminal drives a run, and the other side is told who holds it", async () => {
   const place = setUp();
   const { run, runDir } = await start(place);

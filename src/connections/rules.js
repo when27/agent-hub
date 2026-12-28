@@ -221,15 +221,15 @@ function splitSegments(path) {
 }
 
 export function pathMatchesPattern(patternPath, requestPath) {
-  if (patternPath.endsWith("/**")) {
-    const prefix = patternPath === "/**" ? "/" : patternPath.slice(0, -3);
-    if (prefix === "/") return true;
-    return requestPath === prefix || requestPath.startsWith(`${prefix}/`);
-  }
   const patternSegments = splitSegments(patternPath);
   const requestSegments = splitSegments(requestPath);
-  if (patternSegments.length !== requestSegments.length) return false;
-  return patternSegments.every((segment, index) => segment === "*" || segment === requestSegments[index]);
+  for (let index = 0; index < patternSegments.length; index += 1) {
+    const segment = patternSegments[index];
+    if (segment === "**") return true;
+    if (index >= requestSegments.length) return false;
+    if (segment !== "*" && segment !== requestSegments[index]) return false;
+  }
+  return patternSegments.length === requestSegments.length;
 }
 
 /** Without allow only GET and HEAD are allowed on all paths; a present allow list is the whole rule. */

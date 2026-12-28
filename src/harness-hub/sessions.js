@@ -1,7 +1,7 @@
 // Chats (architects), matching helper calls to them, and the limits of the window state.
 // Pure state: no timers and no I/O; the clock and process checks are injected.
 import { isAlive as defaultIsAlive } from "../locks.js";
-import { HARNESSES, folderLabel, normalizeOrigin, normalizeReview, normalizeSession } from "./protocol.js";
+import { HARNESSES, LIMITS, folderLabel, normalizeOrigin, normalizeReview, normalizeSession } from "./protocol.js";
 
 export const WINDOW_LIMITS = Object.freeze({
   chats: 30,
@@ -12,8 +12,6 @@ export const WINDOW_LIMITS = Object.freeze({
 const HUBS_KEPT = 100;
 const IDLE_MS = 10 * 60 * 1000;
 const GONE_MS = 20 * 1000;
-const MODEL_MAX = 120;
-const EFFORT_MAX = 40;
 const HUB_ID_MAX = 128;
 const TITLE_MAX = 120;
 const KEY_MAX = 160;
@@ -158,8 +156,8 @@ export function sanitizeSessionSnapshot(raw) {
     pid,
     hubId: typeof raw.hubId === "string" && raw.hubId ? clamp(raw.hubId, HUB_ID_MAX) : null,
     title: clamp(raw.title, TITLE_MAX) ?? titleFor(harness, ""),
-    model: clamp(raw.model, MODEL_MAX),
-    effort: clamp(raw.effort, EFFORT_MAX),
+    model: clamp(raw.model, LIMITS.model),
+    effort: clamp(raw.effort, LIMITS.effort),
     folder: folderOf(raw.folder),
     status: raw.status,
     activeTurn: raw.activeTurn === true,
@@ -361,25 +359,6 @@ export function createSessions({
     return session;
   }
 
-  function resolveSession(call) {
-    if (call.parent) {
-      const parent = calls.get(call.parent);
-      if (parent && parent.sessionKey) return sessions.get(parent.sessionKey);
-    }
-    const origin = call.origin;
-    if (!origin) return undefined;
-    const matched = matchExisting(call);
-    if (matched) return matched;
-    const implicit = implicitFor(call);
-    if (implicit) {
-      if (!implicit.id && origin.id) implicit.id = origin.id;
-      if (!implicit.pid && origin.pid) implicit.pid = origin.pid;
-      if (!implicit.folder && call.folder) implicit.folder = call.folder;
-      return implicit;
-    }
-    return createImplicit(call);
-  }
-
   function moveCallTree(callId, targetKey, moveEvents, affected, visited = new Set()) {
     if (visited.has(callId)) return;
     visited.add(callId);
@@ -579,8 +558,8 @@ export function createSessions({
       target.implicit = false;
       if (normalized.pid) target.pid = normalized.pid;
       if (normalized.folder !== undefined) target.folder = folderOf(normalized.folder);
-      if (normalized.model !== undefined) target.model = clamp(normalized.model, MODEL_MAX);
-      if (normalized.effort !== undefined) target.effort = clamp(normalized.effort, EFFORT_MAX);
+      if (normalized.model !== undefined) target.model = clamp(normalized.model, LIMITS.model);
+      if (normalized.effort !== undefined) target.effort = clamp(normalized.effort, LIMITS.effort);
       if (normalized.transcript !== undefined) target.transcript = normalized.transcript;
       if (normalized.event === "prompt") {
         target.turn += 1;
@@ -607,8 +586,8 @@ export function createSessions({
         pid: normalized.pid ?? null,
         hubId: null,
         title: titleFor(normalized.harness, ""),
-        model: normalized.model !== undefined ? clamp(normalized.model, MODEL_MAX) : null,
-        effort: normalized.effort !== undefined ? clamp(normalized.effort, EFFORT_MAX) : null,
+        model: normalized.model !== undefined ? clamp(normalized.model, LIMITS.model) : null,
+        effort: normalized.effort !== undefined ? clamp(normalized.effort, LIMITS.effort) : null,
         folder: normalized.folder !== undefined ? folderOf(normalized.folder) : "",
         prompt: normalized.event === "prompt" ? (normalized.prompt ?? null) : null,
         status: normalized.event === "stop" ? "idle" : "working",
@@ -690,8 +669,8 @@ export function createSessions({
     if (!session) return result;
     let changed = false;
     if (typeof mtimeMs === "number" && Number.isFinite(mtimeMs) && mtimeMs >= 0) session.transcriptAt = mtimeMs;
-    const nextModel = clamp(model, MODEL_MAX);
-    const nextEffort = clamp(effort, EFFORT_MAX);
+    const nextModel = clamp(model, LIMITS.model);
+    const nextEffort = clamp(effort, LIMITS.effort);
     if (nextModel && nextModel !== session.model) {
       session.model = nextModel;
       changed = true;

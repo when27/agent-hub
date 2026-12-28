@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { FormatError, bufferReader } from "../reader.js";
 import { fontParser } from "./font.js";
 
-function buildSfnt(flavor = "00010000") {
-  const nameText = "Test Font";
-  const utf16 = Buffer.from(nameText, "utf16le").swap16();
-  const nameLength = 18 + utf16.length;
+function buildSfnt(flavor = "00010000", { platform = 3, nameBytes = null } = {}) {
+  const bytes = nameBytes ?? Buffer.from("Test Font", "utf16le").swap16();
+  const nameLength = 18 + bytes.length;
   const maxpOffset = 44;
   const nameOffset = maxpOffset + 6;
   const buffer = Buffer.alloc(nameOffset + nameLength);
@@ -24,13 +23,13 @@ function buildSfnt(flavor = "00010000") {
   buffer.writeUInt16BE(0, nameOffset);
   buffer.writeUInt16BE(1, nameOffset + 2);
   buffer.writeUInt16BE(18, nameOffset + 4);
-  buffer.writeUInt16BE(3, nameOffset + 6);
-  buffer.writeUInt16BE(1, nameOffset + 8);
-  buffer.writeUInt16BE(0x0409, nameOffset + 10);
+  buffer.writeUInt16BE(platform, nameOffset + 6);
+  buffer.writeUInt16BE(platform === 3 ? 1 : 0, nameOffset + 8);
+  buffer.writeUInt16BE(platform === 3 ? 0x0409 : 0, nameOffset + 10);
   buffer.writeUInt16BE(1, nameOffset + 12);
-  buffer.writeUInt16BE(utf16.length, nameOffset + 14);
+  buffer.writeUInt16BE(bytes.length, nameOffset + 14);
   buffer.writeUInt16BE(0, nameOffset + 16);
-  utf16.copy(buffer, nameOffset + 18);
+  bytes.copy(buffer, nameOffset + 18);
   return buffer;
 }
 
@@ -96,6 +95,33 @@ test("refuses damaged fonts and unknown data", () => {
   assert.throws(() => fontParser.inspect(bufferReader(broken), { name: "a.ttf", offset: 0, limit: 5 }), FormatError);
   assert.throws(() => fontParser.inspect(bufferReader(buildWoff().subarray(0, 20)), { name: "a.woff", offset: 0, limit: 5 }), FormatError);
 });
+
+test("font matching needs a real font header, not only the magic word", () => {
+  for (const magic of ["OTTO", "wOFF", "wOF2", "ttcf"]) {
+    assert.equal(fontParser.matches(bufferReader(Buffer.from(`${magic}MAN EMPIRE `.repeat(8), "latin1")), "a.ttf"), false, magic);
+  }
+  assert.equal(fontParser.matches(bufferReader(Buffer.from("OTTO")), "a.otf"), false);
+  assert.equal(fontParser.matches(bufferReader(buildWoff().subarray(0, 20)), "a.woff"), false);
+  const damagedOtf = buildSfnt("OTTO");
+  damagedOtf.writeUInt32BE(100000, 20);
+  assert.equal(fontParser.matches(bufferReader(damagedOtf), "a.otf"), true);
+  const damagedWoff = buildWoff();
+  damagedWoff.writeUInt32BE(5000, 48);
+  assert.equal(fontParser.matches(bufferReader(damagedWoff), "a.woff"), true);
+  assert.equal(fontParser.matches(bufferReader(buildWoff2()), "a.woff2"), true);
+  const damagedCollection = Buffer.alloc(20);
+  damagedCollection.write("ttcf", 0, "latin1");
+  damagedCollection.writeUInt32BE(1, 4);
+  damagedCollection.writeUInt32BE(2, 8);
+  assert.equal(fontParser.matches(bufferReader(damagedCollection), "a.ttc"), true);
+});
+
+test("platform 1 font names are read as MacRoman", () => {
+  const font = buildSfnt("00010000", { platform: 1, nameBytes: Buffer.from([0x43, 0x61, 0x66, 0x8e]) });
+  const facts = new Map(fontParser.inspect(bufferReader(font), { name: "a.ttf", offset: 0, limit: 5 }).facts);
+  assert.equal(facts.get("Family"), "Café");
+});
+
 test("an old Access database, which starts like a TrueType font, is not taken for a font", () => {
   const database = Buffer.concat([Buffer.from([0, 1, 0, 0]), Buffer.from("Standard Jet DB\0"), Buffer.alloc(100)]);
   assert.equal(fontParser.matches(bufferReader(database), "old.mdb"), false);

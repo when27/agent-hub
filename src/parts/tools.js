@@ -224,10 +224,10 @@ export function createPartsActions({ config, stateDir, caller, reader, jobRegist
       await driver.drop(part);
       return describeRun(driver.runDir);
     }
-    await driver.end({ discard });
+    const { kept } = await driver.end({ discard });
     opened.delete(driver);
     drivers.delete(driver.runDir);
-    return { run_id, outcome: "ended" };
+    return { run_id, outcome: "ended", ...(kept.length ? { changed_since_and_left_alone: kept } : {}) };
   }
 
   const actions = { parts_start: start, parts_run: run, parts_land: bringIn, parts_status: status, parts_end: end };

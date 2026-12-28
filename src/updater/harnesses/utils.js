@@ -44,10 +44,6 @@ export function sameUnmanaged(before, after, normalize, path) {
   }
 }
 
-export function hasAgentHubServerArgs(args) {
-  return serverRootFromArgs(args) !== null;
-}
-
 export function normalizeRootPath(value) {
   let normalized = slashPath(value).replace(/\/+$/, "");
   if (normalized === "") normalized = "/";
@@ -132,4 +128,46 @@ export function isManagedMcpEntry(entry, { caller, root, knownRoots = [] }) {
   if (sameRootPath(argsRoot, root)) return true;
   if (knownRoots.some(candidate => sameRootPath(argsRoot, candidate))) return true;
   return looksLikeHubRoot(argsRoot);
+}
+
+export function removeSpan(text, span) {
+  const eol = eolOf(text);
+  let left = text.slice(0, span.start);
+  let right = text.slice(span.end);
+  if (!left && !right) return "";
+  if (!right) return left.replace(/(?:\r?\n)+$/, left ? eol : "");
+  const leftMatch = left.match(/(?:\r?\n)+$/)?.[0] ?? "";
+  const rightMatch = right.match(/^(?:\r?\n)+/)?.[0] ?? "";
+  const leftCount = (leftMatch.match(/\n/g) ?? []).length;
+  const rightCount = (rightMatch.match(/\n/g) ?? []).length;
+  if (leftCount + rightCount > 2) {
+    left = left.slice(0, left.length - leftMatch.length);
+    right = right.slice(rightMatch.length);
+    if (!left) return right;
+    if (!right) return left + eol;
+    return left + eol.repeat(2) + right;
+  }
+  return left + right;
+}
+
+export function applyMods(text, mods, label) {
+  const ordered = [...mods].sort((a, b) => b.start - a.start || b.end - a.end);
+  let next = text;
+  let previousStart = Infinity;
+  for (const mod of ordered) {
+    if (mod.end > previousStart) throw new Error(`Unsupported overlapping ${label} edits`);
+    if (mod.replacement === "") next = removeSpan(next, mod);
+    else next = next.slice(0, mod.start) + mod.replacement + next.slice(mod.end);
+    previousStart = mod.start;
+  }
+  return next;
+}
+
+export function appendBlock(text, block) {
+  const eol = eolOf(text);
+  const converted = block.replaceAll("\n", eol);
+  if (text === "") return converted;
+  if (/(?:\r?\n){2}$/.test(text)) return text + converted;
+  if (/(?:\r?\n)$/.test(text)) return text + eol + converted;
+  return text + eol.repeat(2) + converted;
 }

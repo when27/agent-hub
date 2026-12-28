@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { HUB_ROOT, currentCaller, loadConfig } from "../config.js";
 import { changedFiles, rememberCaller } from "./actions.js";
 import { openQuestions, stateOf, takesInstruction, wordsFor } from "./next-steps.js";
-import { PartsError, describeProject } from "./repository.js";
+import { PartsError, describeProject, someOf } from "./repository.js";
 import { RunDriver, describeRun, readChain } from "./run.js";
 import { listRuns, partsRoot, readRun } from "./store.js";
 import { partsServices } from "./tools.js";
@@ -356,8 +356,9 @@ async function cmdLand(args, ctx) {
 async function cmdEnd(args, ctx) {
   const { id, discard } = parseOneId(args, "--discard", USAGE_END);
   return withDriver(id, ctx, async (driver) => {
-    await driver.end({ discard });
+    const { kept } = await driver.end({ discard });
     writeLine(ctx.stdout, `Ended run ${id}.`);
+    if (kept.length) writeLine(ctx.stdout, `You changed these files after the landing began, so they stay as they are: ${someOf(kept)}.`);
     return 0;
   });
 }

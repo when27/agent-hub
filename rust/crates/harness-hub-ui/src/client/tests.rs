@@ -408,7 +408,7 @@ fn open_handshake_sends_the_right_headers_and_body() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
@@ -472,7 +472,7 @@ fn multi_byte_character_split_across_chunks_arrives_whole() {
                         let _ = stream.write_all(&bytes[split_at..]).await;
                         let _ = stream.flush().await;
                     }
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
             }
@@ -517,7 +517,7 @@ fn dropped_stream_reconnects_with_the_cookie_without_opening_again() {
                     if index == 0 {
                         return;
                     }
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
             }
@@ -573,7 +573,7 @@ fn close_message_ends_the_client_once() {
                 start_stream(&mut stream).await;
                 let _ = stream.write_all(b"{\"type\":\"close\"}\n").await;
                 let _ = stream.flush().await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
@@ -692,7 +692,7 @@ fn status_410_on_a_settings_save_ends_the_client() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/settings") => {
                 send_response(
@@ -723,7 +723,7 @@ fn close_from_a_410_save_wins_when_more_commands_arrive_together() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/settings") => {
                 send_response(
@@ -855,7 +855,7 @@ fn settings_rev_is_parsed_from_settings_answers() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings") => {
                     let body = match server_index.fetch_add(1, Ordering::SeqCst) {
@@ -898,7 +898,7 @@ fn two_settings_saves_arrive_in_order() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings") => {
                     if let Ok(mut list) = saved_bodies.lock() {
@@ -1002,7 +1002,7 @@ fn settings_errors_use_the_server_message_or_a_plain_sentence() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings") => {
                     let index = settings_count.fetch_add(1, Ordering::SeqCst);
@@ -1087,7 +1087,7 @@ fn only_the_start_of_a_huge_error_answer_is_read() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/settings") => {
                 // Valid JSON as a whole, so the message only appears if everything was read.
@@ -1129,7 +1129,7 @@ fn unreachable_server_reports_could_not_reach_harness_hub() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             // Closing the connection without an answer looks like a network failure to the client.
             ("POST", "/settings") => {}
@@ -1164,7 +1164,7 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/clear") | ("POST", "/window") => {
                 send_response(
@@ -1234,6 +1234,47 @@ fn clear_and_report_bounds_send_json_commands_in_order() {
 }
 
 #[test]
+fn a_failed_clear_reports_the_pages_note() {
+    let clear_count = Arc::new(AtomicUsize::new(0));
+    let server = FakeServer::start(move |request, mut stream| {
+        let clear_count = Arc::clone(&clear_count);
+        async move {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/open") => answer_open(&mut stream).await,
+                ("GET", "/stream") => {
+                    start_stream(&mut stream).await;
+                    hold_stream().await;
+                }
+                ("POST", "/clear") => {
+                    if clear_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        send_response(&mut stream, "500 Internal Server Error", &[], b"").await;
+                    }
+                    // The next clear gets no answer, which the client reports as unreachable.
+                }
+                _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
+            }
+        }
+    });
+    let handle = start_test_client(server.port());
+    assert_eq!(wait_event(&handle, EVENT_TIMEOUT), ClientEvent::Connected);
+    handle.send(ClientCommand::ClearFinished(Vec::new()));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::ClearFailed("Could not clear the finished helpers: HTTP 500.".to_string())
+    );
+    handle.send(ClientCommand::ClearHelpers(vec!["c".to_owned()]));
+    assert_eq!(
+        wait_event(&handle, EVENT_TIMEOUT),
+        ClientEvent::ClearFailed(
+            "Could not clear the finished helpers. Harness Hub did not answer.".to_string()
+        )
+    );
+    handle.send(ClientCommand::Shutdown {
+        limit: Duration::from_secs(1),
+    });
+}
+
+#[test]
 fn idle_stream_times_out_and_reconnects() {
     let server_stream_count = Arc::new(AtomicUsize::new(0));
     let server = FakeServer::start(move |request, mut stream| {
@@ -1248,7 +1289,7 @@ fn idle_stream_times_out_and_reconnects() {
                         let _ = stream.write_all(b"{\"type\":\"ping\"}\n").await;
                         let _ = stream.flush().await;
                     }
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
             }
@@ -1279,7 +1320,7 @@ fn shutdown_ends_the_client_without_an_event() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
@@ -1299,7 +1340,7 @@ fn closing_the_command_channel_ends_the_client() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
@@ -1326,7 +1367,7 @@ fn finish_client(first_save_delay: Duration) -> (FakeServer, ClientHandle) {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings" | "/window" | "/clear") => {
                     if request.path == "/settings" && first.swap(false, Ordering::SeqCst) {
@@ -1532,7 +1573,7 @@ fn finish_keeps_a_save_that_the_server_answers_after_two_seconds() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/settings") => {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1576,7 +1617,7 @@ fn finish_never_waits_longer_than_the_deadline_across_open_and_drain() {
             }
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/settings") => {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1610,7 +1651,7 @@ fn finish_returns_at_its_limit_when_the_server_never_answers() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/settings") => {
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1661,7 +1702,7 @@ fn finish_is_fast_after_the_server_closed() {
                 start_stream(&mut stream).await;
                 let _ = stream.write_all(b"{\"type\":\"close\"}\n").await;
                 let _ = stream.flush().await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             _ => send_response(&mut stream, "404 Not Found", &[], b"").await,
         }
@@ -1981,7 +2022,7 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("GET", "/models") => {
                 send_json_response(
@@ -2152,7 +2193,7 @@ fn skill_calls_send_their_key_and_texts_and_answer_with_their_id() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("GET", "/skills/text?key=plugin%3Aa%2Fnotes+%26+more%2FSKILL.md") => {
                 send_json_response(&mut stream, "200 OK", r##"{"text":"# Größe"}"##).await;
@@ -2229,7 +2270,7 @@ fn page_request_errors_use_server_messages_or_plain_sentences() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("GET", "/pipeline") => {
                 send_json_response(
@@ -2372,7 +2413,7 @@ fn client_update_sends_the_app_id_and_does_not_block_other_requests() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/client-update") => {
                     release.notified().await;
@@ -2453,7 +2494,7 @@ fn oversized_page_answer_is_refused_and_the_client_keeps_running() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("GET", "/changelog") => {
                 let body = format!(r#"{{"version":"1","markdown":"{}"}}"#, "x".repeat(200));
@@ -2504,7 +2545,7 @@ fn slow_page_request_times_out_without_ending_the_session() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("GET", "/pipeline") => {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -2579,7 +2620,7 @@ fn slow_long_requests_outlive_the_short_page_timeout() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("GET", "/models") => {
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2671,7 +2712,7 @@ fn long_request_failures_report_server_messages_after_the_short_timeout() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/update") => {
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2795,7 +2836,7 @@ fn page_request_does_not_block_the_stream() {
                     }
                     let _ = stream.write_all(b"{\"type\":\"ping\"}\n").await;
                     let _ = stream.flush().await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("GET", "/pipeline") => {
                     pipeline_started.store(true, Ordering::SeqCst);
@@ -2844,7 +2885,7 @@ fn page_request_does_not_starve_settings_saves() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("GET", "/models") => {
                     models_started.store(true, Ordering::SeqCst);
@@ -2910,7 +2951,7 @@ fn request_410_closes_the_client_without_a_response() {
             ("POST", "/open") => answer_open(&mut stream).await,
             ("GET", "/stream") => {
                 start_stream(&mut stream).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                hold_stream().await;
             }
             ("POST", "/restart") => {
                 send_response(
@@ -2948,7 +2989,7 @@ fn restart_waits_for_earlier_saves_and_bounds_while_gets_stay_concurrent() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings") => {
                     if let Ok(mut list) = order.lock() {
@@ -3065,7 +3106,7 @@ fn update_waits_for_bounds_then_keeps_later_saves_flowing_while_it_runs() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/window") => {
                     if let Ok(mut list) = order.lock() {
@@ -3181,7 +3222,7 @@ fn shutdown_drops_a_restart_waiting_for_earlier_writes() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings") => {
                     if let Ok(mut list) = order.lock() {
@@ -3253,7 +3294,7 @@ fn restart_continues_after_an_earlier_save_fails() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("POST", "/settings") => {
                     if let Ok(mut list) = order.lock() {
@@ -3327,7 +3368,7 @@ fn page_requests_are_bounded_in_flight_and_in_queue() {
                 ("POST", "/open") => answer_open(&mut stream).await,
                 ("GET", "/stream") => {
                     start_stream(&mut stream).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    hold_stream().await;
                 }
                 ("GET", "/pipeline") => {
                     seen.fetch_add(1, Ordering::SeqCst);
@@ -3386,6 +3427,11 @@ fn page_requests_are_bounded_in_flight_and_in_queue() {
     handle.send(ClientCommand::Shutdown {
         limit: Duration::from_secs(1),
     });
+}
+
+/// Keeps a fake stream open until the server drops, which drops its runtime and the tasks with it.
+async fn hold_stream() {
+    std::future::pending::<()>().await;
 }
 
 struct FakeServer {

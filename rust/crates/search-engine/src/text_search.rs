@@ -3,6 +3,7 @@
 //! Parallel text and regex search with linear-time matching and JS-compatible
 //! snippets, offsets and line handling.
 
+use crate::ast::{is_js_whitespace, utf16_len};
 use crate::filters::{is_blocked_dir_name, is_blocked_segment, is_local_search_file_name};
 #[cfg(not(windows))]
 use crate::walker::{is_within_root, normalize_for_compare};
@@ -484,32 +485,6 @@ fn split_lines(text: &str) -> Vec<&str> {
         lines.push(&text[start..]);
     }
     lines
-}
-
-fn is_js_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'
-            | '\u{000A}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{000D}'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
-
-fn utf16_len(text: &str) -> usize {
-    text.chars().map(char::len_utf16).sum()
 }
 
 fn format_snippet(raw_line: &str, first_col: usize, snippet_max_chars: usize) -> String {
@@ -1294,6 +1269,27 @@ mod tests {
         let snippet = &cjk_hits["cjk.js"][0].3;
         assert!(snippet.contains("needle"));
         assert!(!snippet.is_empty());
+    }
+
+    #[test]
+    fn snippet_windows_keep_whole_emoji_characters() {
+        let inside = format!("NEEDLE{}😀{}", "a".repeat(153), "b".repeat(10));
+        let expected = format!("NEEDLE{}…", "a".repeat(152));
+        assert_eq!(format_snippet(&inside, 0, 160), expected);
+
+        let complete = format!("NEEDLE{}😀{}", "a".repeat(152), "b".repeat(10));
+        assert_eq!(format_snippet(&complete, 0, 160), expected);
+
+        let front = format!(
+            "{}😀{}NEEDLE{}",
+            "a".repeat(100),
+            "b".repeat(58),
+            "c".repeat(94)
+        );
+        assert_eq!(
+            format_snippet(&front, 160, 160),
+            format!("…{}NEEDLE{}", "b".repeat(58), "c".repeat(94))
+        );
     }
 
     #[test]

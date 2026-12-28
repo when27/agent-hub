@@ -87,9 +87,17 @@ function dshProfileOptions(catalog, agent, agentConfig) {
   const title = catalogTitle(catalog, agent);
   const pairs = new Map();
   const seen = new Set();
+  const blockingProfiles = new Set();
   for (const profile of catalog.profiles) {
     if (!profile || typeof profile !== "object" || Array.isArray(profile)) continue;
-    if (!DSH_PROFILE_NAMES.includes(profile.profile) || isSkippedProfile(profile)) continue;
+    if (!DSH_PROFILE_NAMES.includes(profile.profile)) continue;
+    // A profile with rejected entries may hold a rejection for the same provider or model, which
+    // makes a call without `profile` fail, so any pair in another profile needs the profile named.
+    if (profile.skipped === true) blockingProfiles.add(profile.profile);
+    if (isSkippedProfile(profile)) {
+      blockingProfiles.add(profile.profile);
+      continue;
+    }
     const providers = Array.isArray(profile.providers) ? profile.providers : [];
     for (const providerEntry of providers) {
       if (isSkippedEntry(providerEntry)) continue;
@@ -119,18 +127,19 @@ function dshProfileOptions(catalog, agent, agentConfig) {
   const options = [];
   for (const entries of pairs.values()) {
     const profileSet = new Set(entries.map((entry) => entry.profile));
-    const ambiguous = profileSet.has("desktop") && profileSet.has("headless");
+    const needsProfile = profileSet.size > 1
+      || [...blockingProfiles].some((profile) => !profileSet.has(profile));
     entries.sort((a, b) => a.profile.localeCompare(b.profile));
     for (const entry of entries) {
       const override = {
         agent,
         provider: entry.provider,
         model: entry.modelId,
-        ...(ambiguous ? { profile: entry.profile } : {}),
+        ...(needsProfile ? { profile: entry.profile } : {}),
       };
       options.push(buildOption(catalog, agentConfig, agent, {
-        key: `${agent}::dsh:${entry.provider}:${entry.modelId}${ambiguous ? `:${entry.profile}` : ""}`,
-        label: `${title} — ${entry.provider} / ${entry.modelId}${ambiguous ? ` (${entry.profile})` : ""}`,
+        key: `${agent}::dsh:${entry.provider}:${entry.modelId}${needsProfile ? `:${entry.profile}` : ""}`,
+        label: `${title} — ${entry.provider} / ${entry.modelId}${needsProfile ? ` (${entry.profile})` : ""}`,
         efforts: entry.efforts,
         override,
       }));

@@ -74,15 +74,15 @@ export function isSymbolLanguage(relPath) {
   return languageForPath(relPath) !== null;
 }
 
-function cleanName(name) {
+export function cleanName(name, maxLength = SYMBOL_LIMITS.MAX_NAME_LENGTH) {
   if (typeof name !== "string") return "";
   const value = name.trim();
-  if (!value || value.length > SYMBOL_LIMITS.MAX_NAME_LENGTH) return "";
+  if (!value || value.length > maxLength) return "";
   if (/[\u0000-\u001f\u007f]/.test(value)) return "";
   return value;
 }
 
-function cleanKind(kind) {
+export function cleanKind(kind) {
   return typeof kind === "string" && kind.length <= 40 && /^[a-z_]+$/.test(kind) ? kind : "symbol";
 }
 
@@ -98,7 +98,7 @@ function makeSymbol(name, kind, line, column, container, endLine) {
   return symbol;
 }
 
-function finalize(symbols) {
+export function finalizeSymbols(symbols, maxSymbols = SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE) {
   const byKey = new Map();
   for (const symbol of symbols) {
     if (!symbol) continue;
@@ -107,7 +107,7 @@ function finalize(symbols) {
   }
   const sorted = [...byKey.values()].sort((a, b) =>
     a.line - b.line || a.column - b.column || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
-  return sorted.slice(0, SYMBOL_LIMITS.MAX_SYMBOLS_PER_FILE);
+  return sorted.slice(0, maxSymbols);
 }
 
 function lineArray(text) {
@@ -252,7 +252,6 @@ function jsClassRanges(masked, starts) {
 function extractJs(text) {
   const symbols = [];
   const masked = maskJsSource(text);
-  const originalLines = lineArray(text);
   const maskedLines = lineArray(masked);
   const starts = lineStartsFor(masked);
   const classRanges = jsClassRanges(masked, starts);
@@ -306,9 +305,7 @@ function extractJs(text) {
     }
   }
 
-  // Assignment of function/arrow to exports/fields outside class declarations is already covered.
-  void originalLines;
-  return finalize(symbols);
+  return finalizeSymbols(symbols);
 }
 
 function extractPython(text) {
@@ -340,7 +337,7 @@ function extractPython(text) {
       if (symbol) symbols.push(symbol);
     }
   }
-  return finalize(symbols);
+  return finalizeSymbols(symbols);
 }
 
 function makeRuleExtractor(rules) {
@@ -358,7 +355,7 @@ function makeRuleExtractor(rules) {
         });
       }
     }
-    return finalize(symbols);
+    return finalizeSymbols(symbols);
   };
 }
 

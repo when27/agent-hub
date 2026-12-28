@@ -87,7 +87,6 @@ export function createNotifier({
         cleanup();
         resolve(true);
       }, Math.max(0, ms));
-      timer.unref?.();
       const cleanup = () => {
         clearTimeout(timer);
         lifetime.signal.removeEventListener("abort", onAbort);
@@ -241,7 +240,6 @@ export function createNotifier({
             lifetime.abort();
             resolve();
           }, CLOSE_WAIT_MS);
-          timer.unref?.();
         });
         await Promise.race([active.then(() => {}, () => {}), deadline]);
         clearTimeout(timer);

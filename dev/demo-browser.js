@@ -36,9 +36,11 @@ function connect(url, onEvent) {
  * runs a script in it and returns its result. The browser is closed afterwards.
  */
 export async function withPage(link, { width, height, scale = 1, onEvent = () => {} }, use) {
+  const program = findBrowser();
+  if (!program) throw new Error("This needs Edge or Chrome, and neither was found.");
   const profile = mkdtempSync(join(tmpdir(), "hub-demo-browser-"));
   // Extensions that belong to every profile on a computer open tabs of their own. The page is hidden then and gets no frames.
-  const browser = spawn(findBrowser(), [
+  const browser = spawn(program, [
     "--headless=new", "--disable-extensions", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", `--force-device-scale-factor=${scale}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   const exited = new Promise((done) => browser.once("exit", done));

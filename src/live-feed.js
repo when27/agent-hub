@@ -7,13 +7,11 @@ import { HUB_ROOT, currentDepth, harnessHubSettings } from "./config.js";
 import { isAlive as defaultIsAlive } from "./locks.js";
 import { clip, describeEvent, maskKeys, redact } from "./progress.js";
 import { LIMITS, applyItem, createLiveTranscript, cut, normalizeEnd, normalizeInfo } from "./live-transcript.js";
-import { WINDOW_VERSION, folderLabel, readWindowRecord } from "./harness-hub/protocol.js";
+import { ITEM_KINDS, ITEM_STATES, WINDOW_VERSION, folderLabel, readWindowRecord } from "./harness-hub/protocol.js";
 import { ensureWindow } from "./harness-hub/launch.js";
 
 const KEEP_CALLS = LIMITS.calls;
 const SNAPSHOT_CHARS = 1200000; // item text in one snapshot request, shared by its calls
-const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
-const ITEM_STATES = new Set(["running", "done", "failed"]);
 
 const DEFAULT_OPTIONS = {
   batchMs: 250,

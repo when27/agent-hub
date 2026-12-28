@@ -13,10 +13,10 @@ use super::page;
 use super::paint_text;
 use super::theme::{Look, MONO, SMALL, STRONG, TEXT, layout};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, Layout, Margin, Rect, Role, ScrollArea, Sense,
-    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Key, Layout, Margin, Rect, Role, ScrollArea,
+    Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
-use markdown::{Block, Inline, ParsedChangelog, leading_version};
+use markdown::{Block, Inline, ParsedChangelog};
 use serde_json::Value;
 
 const WIDE_MIN: f32 = 700.0;
@@ -197,7 +197,16 @@ fn append_inline_text(out: &mut String, inlines: &[Inline]) {
             Inline::Code(code) => out.push_str(code),
             Inline::Strong(inner) => append_inline_text(out, inner),
             Inline::Link { label, url } => {
-                out.push_str(if label.is_empty() { url } else { label });
+                if label.is_empty() {
+                    out.push_str(url);
+                } else {
+                    out.push_str(label);
+                    if article::is_https_url(url) {
+                        out.push_str(" (");
+                        out.push_str(url);
+                        out.push(')');
+                    }
+                }
             }
         }
     }
@@ -205,28 +214,19 @@ fn append_inline_text(out: &mut String, inlines: &[Inline]) {
 
 fn split_version_date(text: &str) -> (String, Option<String>) {
     let text = text.trim();
-    if leading_version(text).is_some() {
-        let end = text.find(char::is_whitespace).unwrap_or(text.len());
-        (text[..end].to_owned(), date_part(&text[end..]))
-    } else if let Some(open) = text.find('(')
-        && open > 0
-        && text[..open].trim_end().len() < open
-        && text.trim_end().ends_with(')')
-    {
-        (text[..open].trim().to_owned(), date_part(&text[open..]))
-    } else {
-        (text.to_owned(), None)
-    }
-}
-
-fn date_part(rest: &str) -> Option<String> {
-    let rest = rest.trim();
-    let inner = rest
-        .strip_prefix('(')
-        .and_then(|text| text.strip_suffix(')'))
-        .map(str::trim)
-        .unwrap_or(rest);
-    (!inner.is_empty()).then(|| inner.to_owned())
+    let parts = text
+        .strip_suffix(')')
+        .and_then(|body| body.rsplit_once('('))
+        .filter(|(_, date)| !date.contains(')'));
+    let Some((label, date)) = parts else {
+        return (text.to_owned(), None);
+    };
+    let (label, date) = (label.trim(), date.trim());
+    let label = if label.is_empty() { text } else { label };
+    (
+        label.to_owned(),
+        (!date.is_empty()).then(|| date.to_owned()),
+    )
 }
 
 fn resolve_chosen(versions: &[VersionView<'_>], chosen: Option<&str>) -> usize {
@@ -390,9 +390,17 @@ fn show_version_rows(
             response.request_focus();
             picked = Some(index);
         }
-        if let Some(step) = arrow_step(ui, &response) {
-            let last = versions.len() - 1;
-            let target = (index as isize + step).clamp(0, last as isize) as usize;
+        let count = versions.len();
+        let target = if let Some(step) = arrow_step(ui, &response) {
+            Some((index as isize + step).rem_euclid(count as isize) as usize)
+        } else if response.has_focus() && ui.input(|input| input.key_pressed(Key::Home)) {
+            Some(0)
+        } else if response.has_focus() && ui.input(|input| input.key_pressed(Key::End)) {
+            Some(count - 1)
+        } else {
+            None
+        };
+        if let Some(target) = target {
             picked = Some(target);
             focus_after = Some(target);
         }

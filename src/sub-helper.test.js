@@ -6,12 +6,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HUB_ROOT, SUB_HELPER_ENV, WORKSPACE_ROOT_ENV } from "./config.js";
-import { clearFileIndexes } from "./file-index.js";
-import { createHubServer } from "./hub-server.js";
 import { isAlive, takeEditLock } from "./locks.js";
+import { connectHub } from "../dev/test-kit.js";
 import {
   DELEGATE_SEARCH_INSTRUCTION,
   delegateTimeoutSec,
@@ -124,20 +122,6 @@ function textOf(result) {
   return (result.content ?? []).map((part) => part.text ?? "").join("\n");
 }
 
-async function connectHub(t, options) {
-  const hub = await createHubServer({ registerAgentTools: () => {}, ...options });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "sub-helper-inmemory", version: "1" });
-  await Promise.all([hub.server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
-    await client.close().catch(() => {});
-    await hub.server.close().catch(() => {});
-    await hub.closeWorkspace().catch(() => {});
-    clearFileIndexes();
-  });
-  return { ...hub, client };
-}
-
 async function connectStdio(t, { config = configFor(), env = {}, cwd } = {}) {
   const base = tempDir("case-");
   const workspace = join(base, "workspace");
@@ -237,6 +221,14 @@ test("delegate_search is registered only for a restricted depth-1 helper with a 
   const positiveNames = (await positive.client.listTools()).tools.map((tool) => tool.name);
   assert.ok(positiveNames.includes("delegate_search"));
   assert.ok(positiveNames.every((name) => !name.startsWith("ask_")));
+
+  const upper = await connectHub(t, {
+    requested: "skills-only", depth: 1, cwd: workspace,
+    env: { ...baseEnv, AGENT_HUB_CALLER: "Fake", [SUB_HELPER_ENV]: "Fake" },
+    config: { ...config, agents: { Fake: fakeAgent({ subHelper: { model: "cheap", effort: "low" } }) } },
+  });
+  assert.ok((await upper.client.listTools()).tools.some((tool) => tool.name === "delegate_search"),
+    "the sub-helper search matches the agent key whatever its letter case");
 
   const cases = [
     { label: "depth 0", requested: "skills-only", depth: 0, env: { ...baseEnv, AGENT_HUB_DEPTH: "0" }, config },

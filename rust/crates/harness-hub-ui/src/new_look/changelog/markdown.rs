@@ -250,24 +250,3 @@ fn list_item(line: &str) -> Option<ListMatch<'_>> {
         text,
     })
 }
-
-pub(super) fn leading_version(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut index = 0usize;
-    for group in 0..3 {
-        let start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        if index == start {
-            return None;
-        }
-        if group < 2 {
-            if bytes.get(index) != Some(&b'.') {
-                return None;
-            }
-            index += 1;
-        }
-    }
-    text.get(..index)
-}

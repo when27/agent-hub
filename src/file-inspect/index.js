@@ -15,6 +15,7 @@ const MAX_ROW_CHARS = 300;
 /** A list can ask for longer rows, but never for one row that fills the whole answer. */
 const MAX_WIDE_ROW_CHARS = 2000;
 const MAX_LISTS = 12;
+const MAX_NOTES = 20;
 const MAX_OUTPUT_CHARS = 16 * 1024;
 const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 const MAX_NESTED = 4;
@@ -140,7 +141,9 @@ function openNested({ reader, name, trail }, entry, plugins) {
 function formatReport({ trail, parser, size, report, offset }) {
   const lines = [`${clean(trail)}: ${clean(parser.title, 80)}, ${formatSize(size)}`];
   for (const [label, value] of (report.facts ?? []).slice(0, MAX_FACTS)) lines.push(`${clean(label, 60)}: ${clean(value)}`);
-  for (const note of report.notes ?? []) lines.push(`Note: ${clean(note)}`);
+  const notes = report.notes ?? [];
+  for (const note of notes.slice(0, MAX_NOTES)) lines.push(`Note: ${clean(note)}`);
+  if (notes.length > MAX_NOTES) lines.push(`${notes.length - MAX_NOTES} more notes are not shown.`);
   const lists = (report.lists ?? []).slice(0, MAX_LISTS);
   let room = MAX_OUTPUT_CHARS - lines.join("\n").length;
   for (const [index, { heading, total, rows, rowChars = MAX_ROW_CHARS }] of lists.entries()) {
@@ -170,8 +173,7 @@ function wholeNumber(value, fallback, { min, max, name }) {
   return value;
 }
 
-/** Describes one file, or one entry of an archive, as text. `root` limits which files may be read. Throws an Error with a clear message. */
-export function inspectFile({ root, path: rawPath, entry, offset: rawOffset, limit: rawLimit, plugins = [] }) {
+function inspectFileResult({ root, path: rawPath, entry, offset: rawOffset, limit: rawLimit, plugins = [] }) {
   const offset = wholeNumber(rawOffset, 0, { min: 0, max: Number.MAX_SAFE_INTEGER, name: "offset" });
   const limit = wholeNumber(rawLimit, DEFAULT_ROWS, { min: 1, max: MAX_ROWS, name: "limit" });
   const { fullPath, name } = resolveInspectPath(root, rawPath);
@@ -191,5 +193,15 @@ export function inspectFile({ root, path: rawPath, entry, offset: rawOffset, lim
     }
   } finally {
     fs.closeSync(descriptor);
+  }
+}
+
+/** Describes one file, or one entry of an archive, as text. `root` limits which files may be read. Throws an Error with a clear message. */
+export function inspectFile(options) {
+  try {
+    return inspectFileResult(options);
+  } catch (error) {
+    if (error instanceof Error) error.message = clean(error.message);
+    throw error;
   }
 }

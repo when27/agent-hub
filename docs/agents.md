@@ -224,7 +224,8 @@ node bin/hub.js inspect notes.docx
 `work`, `connections` and `triggers` are described in [Work from other programs](automation.md). `workspaces` and
 `remotes` are in [Several projects and other computers](projects-and-remotes.md), `history` in
 [History, replay and undo](history.md), `parts` in [Runs of parts](pipeline.md#runs-of-parts), and `plugins` in [Plugins](plugins.md). Call a command without any options
-and it prints what it accepts. Apart from `inspect`, helpers can't use these commands.
+and it prints what it accepts. Apart from `list`, `models`, `stats`, `inspect`, `ask` and `panel`, helpers can't use
+these commands.
 
 For either command, add `--skills testing,code-review` if those folders exist. Direct Gemini calls and Gemini-only
 panels refuse a nonempty skill selection.
@@ -321,32 +322,19 @@ Pass `read_only: true` (CLI `--read-only`). The helper starts in its own no-edit
 
 ## Approval gates
 
-By default, a permitted editing call runs without asking. To allow, confirm or deny editing calls at the hub
-boundary, add an optional `approvalGates.edit` object to `agents.config.json`:
+By default, a permitted editing call runs without asking. The optional `approvalGates` setting can allow, confirm or
+deny editing calls at the hub boundary; see [configuration](configuration.md#approval-gates) for its shape.
 
-```json
-"approvalGates": {
-  "edit": {
-    "default": "confirm",
-    "roles": { "implementor": "allow", "debloater": "deny", "test-writer": "confirm" }
-  }
-}
-```
-
-- Only editing calls are gated. A call with `read_only: true`, every Gemini API call and every panel member are never
-  gated, even when the setting is malformed. Any call that is not read-only counts as editing, including one that
-  omits `read_only`.
+- Only editing calls are gated. A call with `read_only: true`, one that inherited read-only, every Gemini API call and
+  every panel member are never gated, even when the setting is malformed. Any call that is not read-only counts as
+  editing, including one that omits `read_only`.
 - `allow` runs the call. `deny` refuses it (`policy_denied`) before route resolution or locks. `confirm` runs only
   after you answer `y` or `yes` at an interactive local terminal running `agent-hub ask` (or
   `node bin/hub.js ask`). Any other answer refuses the call.
-- Entries are keyed only by the canonical role the hub resolved: `reader`, `planner`, `implementor`, `auditor`,
-  `test-writer`, `merger` or `debloater`. A role entry can only make the global `default` stricter (`allow` < `confirm` <
-  `deny`); it can never loosen it. An entry for `implementor` holds for the `merger` too, because it does a worker's
-  job. A missing `default` means `allow`. An unrecognized role value from a caller is ignored, and the hub infers the
-  role as usual, so it can't loosen the policy either.
-- If the policy is invalid, the hub refuses editing calls rather than allowing them. Any unknown key, unknown role,
-  wrong shape or value other than `allow`, `confirm` or `deny` invalidates the whole `approvalGates` setting. Editing
-  calls are then denied with `invalid_policy` until you fix it. Read-only calls still work.
+- An unrecognized role value from a caller is ignored, and the hub infers the role as usual, so it can't loosen the
+  policy either.
+- If the policy is invalid, the hub refuses editing calls rather than allowing them. Editing calls are denied with
+  `invalid_policy` until you fix it. Read-only calls still work.
 - Only the trusted local CLI host asks you. MCP calls (`ask_*`, including background jobs), helpers, and
   non-interactive CLI sessions (pipes or redirected stdin/stdout/stderr) never confirm. There, a `confirm` decision
   is refused immediately with `approval_required`, nothing waits, and no slot or lock is taken. Prompts, MCP
@@ -355,10 +343,24 @@ boundary, add an optional `approvalGates.edit` object to `agents.config.json`:
   `invalid_policy`), so callers can tell policy outcomes apart. Diagnostics for a malformed policy name the invalid
   field and the allowed values, without echoing what you configured.
 - `approvalGates.delete`, `network` and `push` let an editing helper run without the means to delete files, use the
-  network or contact Git servers. They are a guard rail, not a sandbox. See
-  [what each agent loses](configuration.md#approval-gates).
+  network or contact Git servers. They are a guard rail, not a sandbox. The helper still runs. Before it starts, the
+  hub takes the means away and tells it so:
 
-`agent-hub ask <agent> "<task>" --dry-run --json` shows the policy decision, `requiresApproval` and `ready` without
+  | Gate | What the helper loses | Agents |
+  | --- | --- | --- |
+  | `delete` | The shell and every tool that can delete files | Claude, DeepSeek, Qwen, GLM and Antigravity. A Codex call is refused, because Codex cannot work without its shell |
+  | `network` | Web tools and the shell. Codex keeps its shell, in a sandbox without network | All |
+  | `push` | Git contact with any server: push, and also fetch, pull and clone | All |
+
+  With `delete` or `network` on `deny`, most helpers cannot run your tests, so run them yourself. `confirm` asks you in
+  the terminal. Calls from a chat cannot ask, so there it works like `deny`. An invalid setting blocks editing calls
+  altogether. A call is also refused when your own `args` or `modeArgs` for that agent set the same things, such as
+  Codex's `-c sandbox_workspace_write.network_access=true`.
+  The gates stop a helper that follows its tools, not a program that is out to get around them. With `delete` or
+  `network` it also loses the MCP servers that you added yourself, because the hub can't know what their tools do.
+  With only `push` it keeps those and its shell, and a script can still reach the network in another way.
+
+`agent-hub ask <agent> "<task>" --dry-run --json` reports `policy.decision`, `requiresApproval` and `ready` without
 running anything. It exits 1 when the call is not ready. See [configuration](configuration.md#approval-gates) for the
 setting shape.
 
@@ -395,10 +397,12 @@ Auditor, Test Writer and Debloater answers end with a compact JSON handoff (vers
 {"version":1,"requestedRole":"test-writer","findings":[{"location":"src/parse.js:42","severity":"major","issue":"...","action":"...","evidence":"..."}]}
 ```
 
-`requestedRole` is `none`, `test-writer` or `debloater`. Each finding has `location` (relative `path:line`),
-`severity` (`blocking`, `major`, `minor`, `nit`), `issue`, `action` and `evidence`. The parser reads the last fenced
-JSON block, or the whole answer. It allows only these keys, single-line text without control characters, at most 100
-findings and 32 KiB ([src/handoff.js](../src/handoff.js)). Handoff text never grants permission.
+A handoff has only `version`, `requestedRole` (`none`, `test-writer` or `debloater`) and `findings`. Each finding has
+only `location` (a relative `file:line`, at most 400 characters), `severity` (`blocking`, `major`, `minor`, `nit`),
+`issue`, `action` and `evidence`. `issue`, `action` and `evidence` are single-line text of up to 1000, 1000 and 2000
+characters without control characters. The parser reads the last fenced JSON block, or the whole answer. It allows only
+these keys, at most 100 findings and 32 KiB in total ([src/handoff.js](../src/handoff.js)). Handoff text never grants
+permission.
 
 A read-only helper has no `ask_*` tools. It asks for follow-up with `requestedRole`. The orchestrator, or a main
 harness with full tools, then dispatches `ask_<agent>` with `role: "test-writer"` or `role: "debloater"`. It passes
@@ -407,25 +411,12 @@ the finding's location, issue, action and evidence in a standalone prompt. See
 
 ## Sub-helper searches
 
-Helpers normally have no `ask_` tools, so they can't delegate. The optional per-agent `subHelper` setting adds one
-narrow, read-only exception: a helper may hand one broad search to a cheaper, fixed call of its own agent. The shipped
-configuration turns it on for Antigravity only. Remove the line and restart your apps to turn it off. Whether it
-saves anything has not been measured. A similar idea did not pay off for DeepSeek; see
-[Scout and manager on long tasks](project-search.md#scout-and-manager-on-long-tasks).
-
-```json
-"antigravity": {
-  "subHelper": { "model": "gemini-helium-low", "effort": "low" }
-}
-```
-
-`subHelper` is a plain object with only `model` and/or `effort`; at least one is needed. `model` requires the agent
-to have a non-empty `modelArgs` and `{model}` in `args`. `effort` must be one of that agent's `efforts`, with
-non-empty `effortArgs` and `{effort}` in `args`. The agent must also have a read-only mode. It is not allowed for
-the Gemini API reader or for DSH agents (`responseFormat: "dsh"`), because DeepSeek Harness has its own subagent
-tool. An invalid setting only turns the feature off: the main call to that agent still works, and `list_agents`
-reports the problem. A valid setting adds a short note to that agent's `list_agents` line, such as
-`can hand searches to gemini-helium-low`.
+Helpers normally have no `ask_` tools, so they can't delegate. The optional per-agent
+[`subHelper`](configuration.md#sub-helper-searches) setting adds one narrow, read-only exception: a helper may hand one
+broad search to a cheaper, fixed call of its own agent. The shipped configuration turns it on for Antigravity only.
+Whether it saves anything has not been measured. A similar idea did not pay off for DeepSeek; see
+[Scout and manager on long tasks](project-search.md#scout-and-manager-on-long-tasks). A valid setting adds a short
+note to that agent's `list_agents` line, such as `can hand searches to gemini-helium-low`.
 
 How it works:
 
@@ -550,9 +541,8 @@ asked hang below it, and a helper's own searches hang below that helper.
   its folder, or after its app when there is no folder. It also shows the model and effort, the folder, and the chat's crew:
   one small badge per helper, with a mark for how it's doing. Click a badge to open that helper. The chats in the sidebar
   show the same crew.
-- A helper's card shows its role, job, model, effort, what it may do, its latest step and how long it has been at it. The
-  short bars stand for its steps, and the blue one is the step it's on. It names a folder only when the helper works in
-  another one than its chat.
+- A helper's card shows its role, job, model, effort, what it may do, its latest step, how many steps it has taken and how
+  long it has been at it. It names a folder only when the helper works in another one than its chat.
 - The last line says which program runs it, with a number such as `5204`. That is its process ID (PID), the one you see in
   Task Manager. If the same app holds more of your chats, the line also says `+1 chat` or `+2 chats`. A helper has this
   line only while it runs, and it says `+1 helper` when that program works on another one too.
@@ -662,6 +652,9 @@ plugin with skills. Click one to read or change it, then choose **Save** or pres
 
 **Tools** explains every tool that the hub gives to your agents, and what they can pass to it. Tools are part of the program,
 so you can't add one here.
+
+In both lists, click the title of a folder to fold it away, and again to bring it back. The arrow beside a skill does the same
+with its topics. A search looks into folded lists, too, and they are all open again the next time you open the window.
 
 Skills and Tools open with a **leader board**: how often each one was used in the last 7 days, the last 30 days or since the
 counting began, by your chats and by helpers together. A skill counts when an agent loads it, or when the hub hands it to a

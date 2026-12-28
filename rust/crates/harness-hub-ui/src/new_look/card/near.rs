@@ -1,7 +1,7 @@
 //! The whole card, from 70% up.
 
 use super::super::badge::{
-    self, CREW_BADGE, Corners, joined, picked_badge, state_mark, state_tag, state_word, step_marks,
+    self, CREW_BADGE, Corners, joined, picked_badge, state_mark, state_tag, state_word,
 };
 use super::super::theme::{MONO, SMALL, STRONG, TEXT, TextKind};
 use super::super::{icon, motion};
@@ -21,7 +21,7 @@ const META_Y: f32 = 23.0;
 const PIN_SIZE: f32 = 13.0;
 const SMALL_ICON: f32 = 13.0;
 const ICON_GAP: f32 = 5.0;
-const STEP_MARKS_GAP: f32 = 6.0;
+const STEPS_GAP: f32 = 6.0;
 pub const COLLAPSE_TEXT: TextKind = MONO;
 
 /// Returns the place of the badge and the colour behind it, like the other two sizes of a card.
@@ -192,19 +192,12 @@ fn paint_crew(sheet: &Sheet<'_>, y: f32, card: &Card<'_>, ground: Color32, done_
 }
 
 fn paint_steps(sheet: &Sheet<'_>, y: f32, width: f32, node: &Node, now_ms: f64) {
-    let (look, scale) = (sheet.look, sheet.scale);
-    let steps = node.steps as usize; // which turns negative numbers and NaN into 0
-    let mut label_x = PAD_X;
-    if steps > 0 {
-        let left = sheet.pos(PAD_X, y + SMALL.line / 2.0);
-        let end = step_marks(sheet.painter, left, look, steps, node.running, scale);
-        label_x = (end - sheet.at.x) / scale + STEP_MARKS_GAP - 3.0;
-    }
+    let look = sheet.look;
     let time = format_elapsed(node.started_at, node.ended_at, now_ms);
     let time_left = sheet.text_before(width - PAD_X, y, &time, MONO, look.fg3);
-    let room = time_left - STEP_MARKS_GAP - label_x;
+    let room = time_left - STEPS_GAP - PAD_X;
     let label = &node.steps_label;
-    sheet.text((label_x, y), label, SMALL, look.fg3, room, 1);
+    sheet.text((PAD_X, y), label, SMALL, look.fg3, room, 1);
 }
 
 fn paint_program(sheet: &Sheet<'_>, y: f32, width: f32, node: &Node) {

@@ -108,7 +108,7 @@ const SYMBOL_HIGH = "\u20ac\u03d2\u2032\u2264\u2044\u221e\u0192\u2663\u2666\u266
 const DINGBATS = [
   [0x20, " "], [0x25, "\u260e"], [0x2a, "\u261b\u261e"], [0x48, "\u2605"], [0x6c, "\u25cf"], [0x6e, "\u25a0"], [0x73, "\u25b2\u25bc\u25c6"], [0x77, "\u25d7"],
   [0x80, "\u2768\u2769\u276a\u276b\u276c\u276d\u276e\u276f\u2770\u2771\u2772\u2773\u2774\u2775"], [0xa8, "\u2663\u2666\u2665\u2660\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468\u2469"],
-  [0xd5, "\u2192\u2194\u2195"], [0xf0, ""],
+  [0xd5, "\u2192\u2194\u2195"],
 ];
 /** The signs of Wingdings that people use for lists. */
 const WINGDINGS = [

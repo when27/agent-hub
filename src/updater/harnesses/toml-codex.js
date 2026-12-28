@@ -1,7 +1,7 @@
 import { parse as parseToml } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
 import {
-  deepClone, eolOf, hasAgentHubEnvMarker, isPlainObject,
+  appendBlock, applyMods, deepClone, eolOf, hasAgentHubEnvMarker, isPlainObject, removeSpan,
   looksLikeHubRoot, sameRootPath, serverRootFromArgs, serverPath, sameUnmanaged,
 } from "./utils.js";
 
@@ -436,49 +436,9 @@ function addReplacement(mods, statement, value) {
   });
 }
 
-function applyMods(text, mods) {
-  const ordered = [...mods].sort((a, b) => b.start - a.start || b.end - a.end);
-  let next = text;
-  let previousStart = Infinity;
-  for (const mod of ordered) {
-    if (mod.end > previousStart) throw new Error("Unsupported overlapping TOML edits");
-    next = next.slice(0, mod.start) + mod.replacement + next.slice(mod.end);
-    previousStart = mod.start;
-  }
-  return next;
-}
-
-function addInsertion(insertions, header, line, eol) {
+function addInsertion(insertions, header, line) {
   if (!insertions.has(header)) insertions.set(header, []);
   insertions.get(header).push(line);
-}
-
-function appendTable(text, block, eol) {
-  const converted = block.replaceAll("\n", eol);
-  if (text === "") return converted;
-  if (/(?:\r?\n){2}$/.test(text)) return text + converted;
-  if (/(?:\r?\n)$/.test(text)) return text + eol + converted;
-  return text + eol + eol + converted;
-}
-
-function removeTable(text, span) {
-  const eol = eolOf(text);
-  let left = text.slice(0, span.start);
-  let right = text.slice(span.end);
-  if (!left && !right) return "";
-  if (!right) return left.replace(/(?:\r?\n)+$/, left ? eol : "");
-  const leftMatch = left.match(/(?:\r?\n)+$/)?.[0] ?? "";
-  const rightMatch = right.match(/^(?:\r?\n)+/)?.[0] ?? "";
-  const leftCount = (leftMatch.match(/\n/g) ?? []).length;
-  const rightCount = (rightMatch.match(/\n/g) ?? []).length;
-  if (leftCount + rightCount > 2) {
-    left = left.slice(0, left.length - leftMatch.length);
-    right = right.slice(rightMatch.length);
-    if (!left) return right;
-    if (!right) return left + eol;
-    return left + eol.repeat(2) + right;
-  }
-  return left + right;
 }
 
 function patchBaseTable(text, existing, desired, structure, eol) {
@@ -494,7 +454,7 @@ function patchBaseTable(text, existing, desired, structure, eol) {
     if (statement) {
       if (!unchanged) addReplacement(mods, statement, desired[key]);
     } else {
-      addInsertion(insertions, base, `${tomlKey(key)} = ${tomlValue(desired[key])}`, eol);
+      addInsertion(insertions, base, `${tomlKey(key)} = ${tomlValue(desired[key])}`);
     }
   }
   const envVarsStatement = statementFor(statements, base, ["env_vars"]);
@@ -502,7 +462,7 @@ function patchBaseTable(text, existing, desired, structure, eol) {
   if (envVarsStatement) {
     if (!envVarsUnchanged) addReplacement(mods, envVarsStatement, desired.env_vars);
   } else {
-    addInsertion(insertions, base, `env_vars = ${tomlValue(desired.env_vars)}`, eol);
+    addInsertion(insertions, base, `env_vars = ${tomlValue(desired.env_vars)}`);
   }
   const envSection = headers.find(header => pathEquals(header.path, ENV_PATH));
   const inlineEnv = statementFor(statements, base, ["env"]);
@@ -518,7 +478,7 @@ function patchBaseTable(text, existing, desired, structure, eol) {
       if (statement) {
         addReplacement(mods, statement, value);
       } else {
-        addInsertion(insertions, envSection, `${tomlKey(key)} = ${tomlValue(value)}`, eol);
+        addInsertion(insertions, envSection, `${tomlKey(key)} = ${tomlValue(value)}`);
       }
     }
     if (dottedEnv.length > 0 || inlineEnv) {
@@ -535,11 +495,11 @@ function patchBaseTable(text, existing, desired, structure, eol) {
       if (statement) {
         addReplacement(mods, statement, value);
       } else {
-        addInsertion(insertions, base, `env.${tomlKey(key)} = ${tomlValue(value)}`, eol);
+        addInsertion(insertions, base, `env.${tomlKey(key)} = ${tomlValue(value)}`);
       }
     }
   } else {
-    addInsertion(insertions, base, `env = ${tomlValue(desired.env)}`, eol);
+    addInsertion(insertions, base, `env = ${tomlValue(desired.env)}`);
   }
   const allMods = [...mods];
   for (const [header, lines] of insertions) {
@@ -552,7 +512,7 @@ function patchBaseTable(text, existing, desired, structure, eol) {
       replacement: prefix + lines.join(eol) + eol,
     });
   }
-  return { text: applyMods(text, allMods) };
+  return { text: applyMods(text, allMods, "TOML") };
 }
 
 export function collectManagedCodexRoots(text, { path, root, knownRoots = [] }) {
@@ -599,7 +559,7 @@ export function createTomlCodexTransform({
       }
       let next = text;
       for (const span of spans) {
-        next = removeTable(next, span);
+        next = removeSpan(next, span);
       }
       const after = parseSafe(next, path);
       if (isPlainObject(after.mcp_servers) && Object.hasOwn(after.mcp_servers, "agent-hub")) {
@@ -613,7 +573,7 @@ export function createTomlCodexTransform({
     const eol = eolOf(text);
     let next;
     if (!exists) {
-      next = appendTable(text, buildBlock(desired), eol);
+      next = appendBlock(text, buildBlock(desired));
     } else {
       const structure = scanToml(text);
       next = patchBaseTable(text, existing, desired, structure, eol).text;

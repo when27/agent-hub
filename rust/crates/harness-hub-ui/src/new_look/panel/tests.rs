@@ -192,6 +192,20 @@ fn steps_are_found_by_word_and_kind_and_escape_first_ends_the_search() {
 }
 
 #[test]
+fn a_helper_without_steps_shows_zero_beside_its_steps() {
+    let (mut window, trial) = play_with_trial(egui::vec2(1240.0, 740.0));
+    let change = StreamMessage::from_value(
+        &json!({"type": "change", "change": {"id": "form", "reset": true, "items": []}}),
+        NOW,
+    )
+    .expect("a valid change");
+    trial.borrow_mut().app.state.apply(change, NOW);
+    window.run();
+    assert!(has(&window, "Steps 0"));
+    assert!(has(&window, "Waiting for its first step…"));
+}
+
+#[test]
 fn thinking_opens_at_once_or_step_by_step() {
     const SHOW: &str = "Show thinking";
     const HIDE: &str = "Hide thinking";
@@ -243,6 +257,16 @@ fn a_program_in_the_sidebar_opens_its_details() {
     then(&mut window, "click Settings");
     then(&mut window, "click Cursor");
     assert!(has(&window, CLOSE) && has(&window, "Process ID: 8100"));
+}
+
+#[test]
+fn the_details_come_back_when_the_canvas_shows_again() {
+    let (_, mut window) = play("a 1240x740");
+    assert!(has(&window, CLOSE), "a card is selected at first");
+    then(&mut window, "click Settings");
+    assert!(!has(&window, CLOSE), "no details on another page");
+    then(&mut window, "click Canvas");
+    assert!(has(&window, CLOSE));
 }
 
 #[test]

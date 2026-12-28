@@ -57,7 +57,6 @@ fn info_patch(
         role: Some(Some(Role::Implementor)),
         read_only: Some(false),
         started: Some(started),
-        ..InfoPatch::default()
     }
 }
 

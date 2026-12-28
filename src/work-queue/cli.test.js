@@ -221,6 +221,18 @@ test("take prints the work prompt and records who took the job", async (t) => {
   assert.equal(badId.code, 2);
 });
 
+test("take cleans control characters from the task but the stored job stays as sent", async (t) => {
+  const ctx = await makeCtx(t);
+  const task = "first\r\nsecond\u001b[2J\rlast\tcell";
+  const job = await ctx.queue.submit({ task });
+  const taken = await run(ctx, ["take", job.id]);
+  assert.equal(taken.code, 0);
+  assert.equal(taken.stdout.includes("\u001b"), false);
+  assert.equal(taken.stdout.includes("\r"), false);
+  assert.match(taken.stdout, /first\nsecond\[2J\nlast\tcell/);
+  assert.equal((await ctx.queue.get(job.id)).task, task);
+});
+
 test("finish needs the same by, accepts text or stdin and reports conflicts", async (t) => {
   const ctx = await makeCtx(t);
   const id = idFrom((await run(ctx, ["add", "finish task"])).stdout);

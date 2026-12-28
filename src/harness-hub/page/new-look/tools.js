@@ -32,7 +32,7 @@ export class ToolsPage {
     this.openName = null;
     this.drawn = "";
     this.library = new Library({
-      rootId: "tools-page", name: "Tools", searchText: "Find a tool", icon: "tools",
+      rootId: "tools-page", name: "Tools", searchText: "Find a tool",
       onOpen: (name) => this.open(name),
       onQuery: (query) => {
         this.query = query;

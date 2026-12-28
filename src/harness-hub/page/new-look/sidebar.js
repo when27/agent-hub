@@ -1,6 +1,6 @@
 // The chats in the sidebar of the new look, each with its crew.
 import { listChats, getVisibleTrees, sessionNodeId } from "../model.js";
-import { crewShown, ROLE_ICONS } from "./frame-model.js";
+import { crewLabel, crewShown, ROLE_ICONS } from "./frame-model.js";
 
 const CREW_MOST = 5;
 
@@ -62,7 +62,7 @@ export class ChatList {
         status: chat.status,
         isRunning: chat.running > 0,
         crew: crewShown(crew, CREW_MOST, selectedId)
-          .map(({ id: nodeId, role, title, status, statusText }) => ({ id: nodeId, role, status, name: `${title}, ${statusText}` })),
+          .map((helper) => ({ id: helper.id, role: helper.role, status: helper.status, name: crewLabel(helper) })),
         hidden: Math.max(0, crew.length - CREW_MOST),
       };
     });

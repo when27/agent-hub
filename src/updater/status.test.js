@@ -289,6 +289,36 @@ test("status treats missing or malformed configuration as unavailable with safe 
   assert.ok(bad.warnings.every((warning) => !warning.includes(badRoot)));
 });
 
+test("status reads agents.config.json that starts with a byte order mark", (t) => {
+  const rootDir = appFixture(t, {
+    version: "1.2.3",
+    config: { maxInFlight: 5, harnessHub: { renderer: "browser" }, agents: {} },
+  });
+  fs.writeFileSync(
+    join(rootDir, "agents.config.json"),
+    "\uFEFF" + JSON.stringify({
+      maxInFlight: 5,
+      harnessHub: { renderer: "browser" },
+      agents: { alpha: { enabled: true, command: "alpha-cli" } },
+    }),
+  );
+  const status = collectHubStatus({
+    root: rootDir,
+    home: tempDir(t, "hub-status-bom-home-"),
+    stateBase: tempDir(t, "hub-status-bom-state-"),
+    env: {},
+    now: 1000,
+    isAlive: () => false,
+    commandExists: (command) => command === "alpha-cli",
+  });
+  assert.deepEqual(status.warnings, []);
+  assert.equal(status.runtime.agents.state, "ready");
+  assert.deepEqual(status.runtime.agents.available, ["alpha"]);
+  assert.equal(status.inFlight.max, 5);
+  assert.equal(status.runtime.variant.window.preferred, "browser");
+  assert.equal(status.runtime.variant.window.configRenderer, "browser");
+});
+
 test("status reports active full MCP servers by caller and ignores stale, dead, malformed and non-full records", (t) => {
   const rootDir = appFixture(t, { config: { maxInFlight: 2, agents: {} } });
   const home = tempDir(t, "hub-status-home-");

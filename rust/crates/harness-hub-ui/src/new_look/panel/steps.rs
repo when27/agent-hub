@@ -72,10 +72,7 @@ impl View {
         let is_shown = |step: &&Step<'_>| step.matches(&self.query, kind);
         let shown: Vec<Step<'_>> = all.iter().filter(is_shown).copied().collect();
         ui.add_space(SECTION_GAP);
-        let count = match all.len() {
-            0 => String::new(),
-            count => steps_count(shown.len(), count),
-        };
+        let count = steps_count(shown.len(), all.len());
         let mut buttons = Vec::new();
         let mut asks = Vec::new();
         if !shown.is_empty() {

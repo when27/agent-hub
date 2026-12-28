@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
-import { buildHubPath, commandExists, findExecutableOnPath, loadConfig, harnessHubError, harnessHubSettings } from "./config.js";
+import {
+  callableAgents, commandExists, hubEnv, loadConfig, harnessHubError, harnessHubSettings,
+  presetGuideOptions,
+} from "./config.js";
+import { buildHubPath, envValue, pathKey } from "./hub-path.js";
+import { findCommand } from "./executable-lookup.js";
+import { formatLookupReminder, formatPresetGuide } from "./pipeline/presets.js";
 
 test("hubPath appends POSIX folders when they exist without moving user entries", () => {
   const home = "/home/tester";
@@ -46,6 +52,48 @@ test("hubPath appends POSIX folders when they exist without moving user entries"
   assert.deepEqual(darwin.split(":"), ["/usr/bin", ...extras, execDir]);
 });
 
+test("the caller is left out of callableAgents whatever the letter case of its config key", () => {
+  const config = { agents: { Fake: { enabled: true }, Other: { enabled: true } } };
+  assert.deepEqual(callableAgents(config, "fake").map(([name]) => name), ["Other"]);
+  assert.deepEqual(callableAgents(config, "FAKE").map(([name]) => name), ["Other"]);
+});
+
+test("a preset names a reader that can be called", () => {
+  const settings = (gemini, antigravity) => ({ agents: { gemini: { enabled: gemini }, antigravity: { enabled: antigravity }, claude: { enabled: true } } });
+  const readerIn = (config) => {
+    const options = presetGuideOptions("claude", () => config);
+    const texts = [formatPresetGuide("medium", {}, options), formatLookupReminder("medium", {}, { ...options, count: 6 })];
+    return texts.map((text) => text.match(/ask_(gemini|antigravity)(?= \{"read_only"| \{\}| |\.)/)?.[1]);
+  };
+  assert.deepEqual(readerIn(settings(true, true)), ["gemini", "gemini"]);
+  assert.equal(readerIn(settings(false, true))[1], "antigravity");
+  assert.doesNotMatch(formatPresetGuide("medium", {}, presetGuideOptions("claude", () => settings(false, true))), /ask_gemini/);
+  assert.equal(readerIn(settings(false, false))[1], undefined, "nobody can read, so the reminder names nobody");
+  const unreadable = presetGuideOptions("claude", () => { throw new Error("broken settings"); });
+  assert.deepEqual(unreadable, { caller: "claude", hasChain: false });
+});
+
+test("PATH and path are separate variables off Windows; only Windows ignores the case", () => {
+  assert.equal(pathKey({ path: "/lower", PATH: "/upper" }, "linux"), "PATH");
+  assert.equal(pathKey({ path: "/lower" }, "darwin"), "PATH");
+  assert.equal(pathKey({ Path: "C:\\Windows" }, "win32"), "Path");
+  assert.equal(envValue({ PATH: "/upper", path: "/lower" }, "PATH", "linux"), "/upper");
+  assert.equal(envValue({ path: "/lower" }, "PATH", "linux"), undefined);
+  assert.equal(envValue({ Path: "C:\\Windows" }, "PATH", "win32"), "C:\\Windows");
+});
+
+test("hubEnv keeps a separate lowercase path variable on Linux and macOS", { skip: process.platform === "win32" }, (t) => {
+  const saved = process.env.path;
+  process.env.path = "/lower/bin";
+  t.after(() => {
+    if (saved === undefined) delete process.env.path;
+    else process.env.path = saved;
+  });
+  const env = hubEnv();
+  assert.equal(env.path, "/lower/bin");
+  assert.equal(typeof env.PATH, "string");
+});
+
 test("hubPath adds Windows client folders and saved registry entries after the user PATH", () => {
   const home = "C:\\Users\\Tester";
   const localAppData = "C:\\Users\\Tester\\AppData\\Local";
@@ -86,7 +134,7 @@ test("commandExists scans PATH on POSIX without running which", { skip: process.
   const executable = join(dir, "fake-agent-cli");
   fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n");
   fs.chmodSync(executable, 0o755);
-  assert.equal(findExecutableOnPath("fake-agent-cli", dir, "linux"), join(dir, "fake-agent-cli"));
+  assert.equal(findCommand("fake-agent-cli", { platform: "linux", path: dir }), join(dir, "fake-agent-cli"));
   assert.equal(commandExists("fake-agent-cli", { platform: "linux", path: dir }), true);
 });
 

@@ -47,7 +47,7 @@ function parsePack(reader, notes) {
   const encryptedDirectory = (packFlags & 1) !== 0;
   if (encryptedDirectory) {
     notes.push("The directory is encrypted, so the file names cannot be read.");
-    return { packStart, version, engineVersion, packFlags, fileBase, entries: [], encryptedDirectory, embedded: packStart !== 0 };
+    return { version, engineVersion, packFlags, entries: [], encryptedDirectory };
   }
   if (packStart !== 0) notes.push(`The pack is embedded at offset ${packStart}.`);
   if ((packFlags & 4) !== 0) notes.push("This pack is a sparse bundle.");
@@ -75,7 +75,7 @@ function parsePack(reader, notes) {
     }
     entries.push({ name, offset, size, flags, encrypted, removed, position });
   }
-  return { packStart, version, engineVersion, packFlags, fileBase, entries, encryptedDirectory, embedded: packStart !== 0 };
+  return { version, engineVersion, packFlags, entries, encryptedDirectory };
 }
 
 function describe(entry) {

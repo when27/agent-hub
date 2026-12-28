@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -17,6 +17,7 @@ import { saveSettings } from "./harness-hub/settings.js";
 import { getSkills } from "./skills.js";
 import { indexDatabasePath } from "./project-index.js";
 import { indexQuestionGuide, largeIndexGuide } from "./skill-context.js";
+import { withEnv } from "../dev/test-kit.js";
 
 const index = getSkills();
 // Lifecycle context carries the index only; skill text is loaded on demand.
@@ -33,14 +34,6 @@ function runHook(event, env = {}, cwd = undefined) {
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
-}
-
-function withEnv(env, fn) {
-  const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
-  Object.assign(process.env, env);
-  try { return fn(); } finally {
-    for (const [key, value] of Object.entries(saved)) value === undefined ? delete process.env[key] : (process.env[key] = value);
-  }
 }
 
 test("a helper's own hooks stay quiet at startup and resume but still give the reload notice after compaction", () => {
@@ -204,7 +197,7 @@ test("Antigravity gets the index at startup and a reload notice once per complet
   assert.deepEqual(invoke(), {});
 });
 
-test("checkpoint notes are kept in the configured state folder", t => {
+test("checkpoint notes are kept in the configured state folder, and old claims are removed", t => {
   const base = mkdtempSync(join(tmpdir(), "hub-checkpoint-"));
   const saved = process.env.AGENT_HUB_STATE_DIR;
   process.env.AGENT_HUB_STATE_DIR = join(base, "state");
@@ -213,10 +206,20 @@ test("checkpoint notes are kept in the configured state folder", t => {
     else process.env.AGENT_HUB_STATE_DIR = saved;
     rmSync(base, { recursive: true, force: true });
   });
+  const checkpointDir = join(base, "state", "local", "skill-checkpoints");
+  mkdirSync(checkpointDir, { recursive: true });
+  for (const [letter, days] of [["a", 31], ["b", 29]]) {
+    const claim = join(checkpointDir, letter.repeat(64));
+    writeFileSync(claim, "");
+    const then = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    utimesSync(claim, then, then);
+  }
   const transcriptPath = join(base, "transcript.jsonl");
   writeFileSync(transcriptPath, JSON.stringify({ type: "CHECKPOINT", source: "SYSTEM", status: "DONE", step_index: 1 }) + "\n");
   assert.ok(hookOutput({ hookEventName: "PreInvocation", transcriptPath }).injectSteps);
-  assert.equal(readdirSync(join(base, "state", "local", "skill-checkpoints")).length, 1);
+  const names = readdirSync(checkpointDir);
+  assert.equal(names.length, 2, "the new claim and the one of 29 days ago");
+  assert.ok(!names.includes("a".repeat(64)));
 });
 
 test("every harness asks about indexing at the start of a person's session, only while the project has no index", t => {

@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createHubServer } from "./hub-server.js";
-import { clearFileIndexes } from "./file-index.js";
+import { connectHub } from "../dev/test-kit.js";
 import {
   LARGE_PROJECT_FILE_THRESHOLD,
   PROJECT_INDEX_LIMITS,
@@ -38,29 +35,6 @@ function textOf(result) {
 async function call(client, name, args) {
   const result = await client.callTool({ name, arguments: args });
   return { isError: Boolean(result.isError), text: textOf(result) };
-}
-
-async function connectHub(t, { cwd, state, now, limits }) {
-  const hub = await createHubServer({
-    registerAgentTools: () => {},
-    requested: "full",
-    depth: 0,
-    cwd,
-    env: { AGENT_HUB_STATE_DIR: state },
-    limits,
-    staleMs: 60000,
-    now,
-  });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "large-project-test", version: "1" });
-  await Promise.all([hub.server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
-    await client.close().catch(() => {});
-    await hub.server.close().catch(() => {});
-    await hub.closeWorkspace().catch(() => {});
-    clearFileIndexes();
-  });
-  return { ...hub, client };
 }
 
 async function readDbInfo(dbPath) {
@@ -149,7 +123,9 @@ test("10,000 eligible files index, 10,001 pauses without replacing the index, an
   }
 
   // MCP refresh accepts allow_large:true, writes the 10,001-file index, and saves the approval.
-  const hub = await connectHub(t, { cwd: project, state, now: () => 3000 });
+  const hub = await connectHub(t, {
+    requested: "full", depth: 0, cwd: project, env: { AGENT_HUB_STATE_DIR: state }, staleMs: 60000, now: () => 3000,
+  });
   const approved = await call(hub.client, "project_index", { action: "refresh", allow_large: true });
   assert.equal(approved.isError, false, approved.text);
   assert.match(approved.text, /Files: 10001;/);
@@ -208,7 +184,9 @@ test("a fresh project over the threshold pauses before creating a database and M
     await manager.close();
   }
 
-  const hub = await connectHub(t, { cwd: project, state, limits, now: () => 2000 });
+  const hub = await connectHub(t, {
+    requested: "full", depth: 0, cwd: project, env: { AGENT_HUB_STATE_DIR: state }, limits, staleMs: 60000, now: () => 2000,
+  });
   const activated = await call(hub.client, "project_index", {
     action: "activate", path: ".", embeddings: false, features: fastFeatures, allow_large: true,
   });

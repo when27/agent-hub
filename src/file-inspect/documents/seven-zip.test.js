@@ -729,7 +729,7 @@ test("refuses a solid member without its own checksum when its folder is too lar
 });
 
 test("refuses packed data that goes on after its end, however long it is", () => {
-  for (const compress of ["lzma1", "lzma2"]) {
+  for (const compress of ["lzma1", "lzma2", "deflate"]) {
     for (const length of [0, 1, 100000]) {
       const archive = buildArchive([{ name: "a", data: Buffer.from("text") }], { compress, packedTail: Buffer.alloc(length) });
       const open = () => sevenZipParser.openEntry(bufferReader(archive), "a").reader.text(0, 4);

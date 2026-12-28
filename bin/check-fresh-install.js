@@ -273,22 +273,28 @@ function snapshotFiles(base, skipNames) {
   return result;
 }
 
-function managedHookHandler(hooksFile, rootKey) {
+export function managedHookHandler(hooksFile, rootKey) {
   const config = readJson(hooksFile);
   const groups = Array.isArray(config.hooks?.[rootKey]) ? config.hooks[rootKey] : [];
   for (const group of groups) {
     if (!Array.isArray(group?.hooks)) continue;
     for (const handler of group.hooks) {
-      if (typeof handler?.command === "string" && handler.command.includes("--agent-hub-managed")) {
-        return handler;
-      }
+      const marked =
+        (typeof handler?.command === "string" && handler.command.includes("--agent-hub-managed")) ||
+        (Array.isArray(handler?.args) &&
+          handler.args.some((arg) => typeof arg === "string" && arg.includes("--agent-hub-managed")));
+      if (marked) return handler;
     }
   }
   return null;
 }
 
-function managedHookCommand(hooksFile, rootKey) {
-  return managedHookHandler(hooksFile, rootKey)?.command ?? null;
+export function managedHookCommand(hooksFile, rootKey) {
+  const handler = managedHookHandler(hooksFile, rootKey);
+  if (!handler) return null;
+  if (!Array.isArray(handler.args)) return handler.command;
+  const quote = (value) => (isWindows ? `"${value}"` : shellSingleQuote(value));
+  return [handler.command, ...handler.args].map(quote).join(" ");
 }
 
 const SAMPLE_PROJECT = {
@@ -611,8 +617,18 @@ async function runFresh(options) {
   await check("written hook command runs in every available shell", async () => {
     const codexHook = managedHookCommand(join(home, ".codex", "hooks.json"), "SessionStart");
     assert.ok(codexHook, "missing managed Codex hook");
+    const claudeHandler = managedHookHandler(join(home, ".claude", "settings.json"), "SessionStart");
+    assert.ok(claudeHandler, "missing managed Claude hook");
     const claudeHook = managedHookCommand(join(home, ".claude", "settings.json"), "SessionStart");
-    assert.equal(claudeHook, codexHook);
+    if (Array.isArray(claudeHandler.args)) {
+      assert.equal(claudeHandler.args.at(-1), "--agent-hub-managed");
+      assert.equal(
+        normalizePath(slashPath(claudeHandler.args[0])),
+        normalizePath(slashPath(join(appDir, "bin", "skill-hook.js"))),
+      );
+    } else {
+      assert.equal(claudeHook, codexHook);
+    }
     const event = JSON.stringify({
       hook_event_name: "SessionStart",
       session_id: "fresh-install-test",
@@ -790,38 +806,42 @@ async function runFresh(options) {
   return failed;
 }
 
-let base = null;
-try {
-  const options = parseArguments(process.argv.slice(2));
-  if (options.powershell && !isWindows) {
-    throw new Error("--powershell is only supported on Windows.");
-  }
-  let home;
-  let workDir;
-  let launcher;
-  let existingHome = false;
-  if (options.existingHome) {
-    existingHome = true;
-    home = fs.realpathSync.native(options.existingHome);
-    workDir = options.workDir ?? dirname(home);
-    launcher = prepareLauncher(options, workDir);
-  } else {
-    base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "agent-hub-fresh-")));
-    fs.mkdirSync(join(base, "temp"), { recursive: true });
-    home = join(base, options.homeName);
-    fs.mkdirSync(home, { recursive: true });
-    workDir = base;
-    launcher = prepareLauncher(options, workDir);
-  }
-  const failed = await runFresh({ ...options, home, workDir, launcher, existingHome });
-  if (failed) process.exitCode = 1;
-} catch (error) {
-  console.log("FAIL fresh install test: " + String(error?.message || error).replace(/\s+/g, " "));
-  process.exitCode = 1;
-} finally {
-  if (base) {
-    try {
-      fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 });
-    } catch {}
+async function main() {
+  let base = null;
+  try {
+    const options = parseArguments(process.argv.slice(2));
+    if (options.powershell && !isWindows) {
+      throw new Error("--powershell is only supported on Windows.");
+    }
+    let home;
+    let workDir;
+    let launcher;
+    let existingHome = false;
+    if (options.existingHome) {
+      existingHome = true;
+      home = fs.realpathSync.native(options.existingHome);
+      workDir = options.workDir ?? dirname(home);
+      launcher = prepareLauncher(options, workDir);
+    } else {
+      base = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), "agent-hub-fresh-")));
+      fs.mkdirSync(join(base, "temp"), { recursive: true });
+      home = join(base, options.homeName);
+      fs.mkdirSync(home, { recursive: true });
+      workDir = base;
+      launcher = prepareLauncher(options, workDir);
+    }
+    const failed = await runFresh({ ...options, home, workDir, launcher, existingHome });
+    if (failed) process.exitCode = 1;
+  } catch (error) {
+    console.log("FAIL fresh install test: " + String(error?.message || error).replace(/\s+/g, " "));
+    process.exitCode = 1;
+  } finally {
+    if (base) {
+      try {
+        fs.rmSync(base, { recursive: true, force: true, maxRetries: 10 });
+      } catch {}
+    }
   }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) await main();

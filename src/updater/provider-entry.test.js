@@ -615,6 +615,29 @@ test("doctor --provider --add restores the old file and removes temporary files 
   assert.equal(fs.existsSync(join(managerDir, "last")), false);
 });
 
+test("doctor --provider --add removes the journal when the profile changed before the write", async (t) => {
+  const home = tempDir(t);
+  const dshHome = tempDir(t, "hub-provider-dsh-");
+  const original = "# mine\n- id: other\n  name: x\n";
+  const file = dshProfileFile(dshHome, "headless", original);
+  const originalOpen = fs.openSync;
+  let changed = false;
+  t.mock.method(fs, "openSync", (path, ...rest) => {
+    const fd = originalOpen(path, ...rest);
+    if (!changed && typeof path === "string" && path.startsWith(file + ".") && path.endsWith(".tmp")) {
+      changed = true;
+      fs.writeFileSync(file, "# changed by another program\n");
+    }
+    return fd;
+  });
+  await assert.rejects(() => manage(addOptions(home, dshHome)), /File changed during update/);
+  assert.equal(fs.readFileSync(file, "utf8"), "# changed by another program\n");
+  const managerDir = managerHome(home);
+  assert.equal(fs.existsSync(join(managerDir, "pending")), false, "the journal is gone");
+  const events = await manage(addOptions(home, dshHome));
+  assert.equal(events[0].status, "info", events[0].message);
+});
+
 test("doctor refuses --add and --profile without --provider and unknown profiles", async (t) => {
   const { cli } = await import("../../bin/updater.js");
   await assert.rejects(

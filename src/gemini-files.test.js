@@ -3,7 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { LIMITS, createReader, isAllowedFileName, isLocalSearchFileName, isPrivateDirName, isSecretFileName } from "./gemini-files.js";
+import {
+  LIMITS, createReader, isAllowedFileName, isLocalSearchFileName, isPrivateDirName, isSecretFileName, isSensitiveFileName, isWithinRoot,
+} from "./gemini-files.js";
 
 function writeFixture(root, relPath, content) {
   const full = path.join(root, ...relPath.split("/"));
@@ -31,11 +33,36 @@ describe("file name rules", () => {
 
   it("recognizes files that hold keys, also as a packed or saved copy", () => {
     for (const name of [
-      ".env", ".ENV.local", ".env.gz", "id_rsa", "id_rsa.bak", "server.key", "server.key.gz", "Server.PEM.old", "credentials.json", "credentials.json.gz", ".npmrc", ".netrc",
-    ]) assert.equal(isSecretFileName(name), true, name);
-    for (const name of ["readme.md", "keyboard.js", "level.pak", "monkey.png", "data.gz", "environment.ts"]) assert.equal(isSecretFileName(name), false, name);
+      ".env", ".ENV.local", ".env.gz", "id_rsa", "id_rsa.bak", "server.key", "server.key.gz", "Server.PEM.old",
+      "credentials.json", "credentials.json.gz", ".npmrc", ".netrc", ".pgpass", ".auth.json", "cert.pem",
+    ]) {
+      assert.equal(isSecretFileName(name), true, name);
+      assert.equal(isSensitiveFileName(name), true, name);
+    }
+    for (const name of ["key.js", "tokens.js", "keyboard.ts", "keyboard.js", "level.pak", "monkey.png", "data.gz", "environment.ts", "readme.md"]) {
+      assert.equal(isSecretFileName(name), false, name);
+      assert.equal(isSensitiveFileName(name), false, name);
+    }
     for (const name of [".ssh", ".AWS", ".gnupg"]) assert.equal(isPrivateDirName(name), true, name);
     for (const name of ["src", "aws", "ssh"]) assert.equal(isPrivateDirName(name), false, name);
+  });
+});
+
+describe("isWithinRoot", () => {
+  it("keeps folders whose names begin with two dots inside their root", (t) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-files-within-"));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const root = path.join(base, "a");
+    const dotdot = path.join(root, "..b");
+    const dots = path.join(root, "...");
+    const sibling = path.join(base, "b");
+    for (const dir of [root, dotdot, dots, sibling]) fs.mkdirSync(dir, { recursive: true });
+    assert.equal(isWithinRoot(root, root), true);
+    assert.equal(isWithinRoot(root, dotdot), true);
+    assert.equal(isWithinRoot(root, path.join(dotdot, "file.js")), true);
+    assert.equal(isWithinRoot(root, dots), true);
+    assert.equal(isWithinRoot(root, path.join(root, "..", "b")), false);
+    assert.equal(isWithinRoot(root, sibling), false);
   });
 });
 
@@ -181,6 +208,8 @@ describe("createReader", () => {
     const pastEnd = run("read_file", { path: "README.md", startLine: 50 });
     assert.equal(pastEnd.error, undefined);
     assert.equal(pastEnd.content, "");
+    assert.equal(pastEnd.endLine, pastEnd.totalLines);
+    assert.equal(run("read_file", { path: "README.md", startLine: 3 }).endLine, 2);
 
     assert.equal(typeof run("read_file", { path: "src/app.js", startLine: 0 }).error, "string");
     assert.equal(typeof run("read_file", { path: "src/app.js", startLine: 3, endLine: 2 }).error, "string");
@@ -285,6 +314,10 @@ describe("createReader", () => {
       // 1. Recursion depth bound.
       const deepSegs = Array.from({ length: LIMITS.MAX_DEPTH + 2 }, (_, i) => `d${i}`);
       writeFixture(boundedRoot, `${deepSegs.join("/")}/too-deep.js`, "export const deep = true;\n");
+      const atLimitPath = `${deepSegs.slice(0, LIMITS.MAX_DEPTH).join("/")}/at-limit.js`;
+      writeFixture(boundedRoot, atLimitPath, "export const limit = true;\n");
+      const twelvePath = `${deepSegs.slice(0, LIMITS.MAX_DEPTH + 1).join("/")}/twelve.js`;
+      writeFixture(boundedRoot, twelvePath, "export const over = true;\n");
 
       // 2. File count bound.
       for (let i = 0; i < LIMITS.MAX_LIST_FILES + 5; i++) {
@@ -304,10 +337,19 @@ describe("createReader", () => {
       const boundedRun = createReader(boundedRoot);
 
       // Depth check.
+      // Depth is counted from the project root, also when starting below it.
       const deepList = boundedRun("list_files", { path: "d0" });
       assert.equal(deepList.truncated, true);
-      assert.equal(deepList.files.some((f) => f.endsWith("too-deep.js")), false);
+      assert.equal(deepList.files.includes(atLimitPath), true);
+      assert.equal(deepList.files.some((f) => f.endsWith("too-deep.js") || f.endsWith("twelve.js")), false);
       assert.equal(typeof boundedRun("read_file", { path: `${deepSegs.join("/")}/too-deep.js` }).error, "string");
+      assert.equal(typeof boundedRun("read_file", { path: twelvePath }).error, "string");
+      assert.equal(boundedRun("read_file", { path: atLimitPath }).error, undefined);
+      const deepStart = deepSegs.slice(0, LIMITS.MAX_DEPTH + 1).join("/");
+      const fromDeep = boundedRun("list_files", { path: deepStart });
+      assert.deepEqual([fromDeep.files, fromDeep.truncated], [[], true]);
+      const searchFromDeep = boundedRun("search_code", { query: "over", path: deepStart });
+      assert.deepEqual([searchFromDeep.matches, searchFromDeep.truncated], [[], true]);
 
       // File count check.
       const manyList = boundedRun("list_files", { path: "many" });

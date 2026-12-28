@@ -145,33 +145,13 @@ mod tests {
     fn node(id: &str, role: NodeRole) -> Node {
         Node {
             id: id.to_string(),
-            kind: NodeKind::Call,
             call_id: Some(id.to_string()),
             session_key: "s1".to_string(),
-            parent_id: None,
             role,
             title: format!("Title {id}"),
-            subtitle: String::new(),
-            model: String::new(),
-            effort: String::new(),
-            access: String::new(),
-            folder: String::new(),
-            folder_full: String::new(),
-            own_folder: String::new(),
-            doing: String::new(),
-            prompt: String::new(),
-            steps: 0.0,
             steps_label: "0 steps".to_string(),
-            review_label: None,
-            started_at: 0.0,
-            ended_at: None,
-            status: NodeStatus::Idle,
             status_text: "idle".to_string(),
-            running: false,
-            order: 0.0,
-            runs_in: None,
-            harness: String::new(),
-            app_title: String::new(),
+            ..crate::state::plain_node()
         }
     }
 

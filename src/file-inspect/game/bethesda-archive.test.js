@@ -229,3 +229,13 @@ test("BA2 refuses truncated files", () => {
     assert.throws(() => ba2Parser.inspect(bufferReader(sample.subarray(0, sample.length - 2)), { name: "x.ba2", offset: 0, limit: 10 }), FormatError);
   }
 });
+
+test("BA2 with a zero name table offset numbers its files", () => {
+  const sample = buildBa2({ version: 1, files: ba2Files });
+  sample.writeBigUInt64LE(0n, 16);
+  const reader = bufferReader(sample);
+  const report = ba2Parser.inspect(reader, { name: "x.ba2", offset: 0, limit: 10 });
+  assert.deepEqual(report.lists[0].rows, ["#0  8 B", "#1  13 B"]);
+  assert.match(report.notes.join("\n"), /does not store file names/);
+  assert.equal(ba2Parser.openEntry(reader, "#0").reader.text(0, 8), "dds-data");
+});

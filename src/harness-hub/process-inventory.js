@@ -4,19 +4,17 @@
 // server it started, or being a helper the hub started. The same evidence says which chats and
 // helper calls a process runs, so that the window can join their cards.
 import { isAlive as defaultIsAlive } from "../locks.js";
-import { HARNESSES } from "./protocol.js";
+import { HARNESSES, HARNESS_PATTERN } from "./protocol.js";
 import { baseName, countsAsOpen, harnessOf, hasAiName, withoutExe } from "./harness-watch.js";
 
 export const INVENTORY_LIMIT = 64;
 export const RESTORED_MAX_AGE_MS = 30 * 60 * 1000;
 
 const MAX_ID = 160;
-const MAX_HARNESS = 32;
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 200;
 const MAX_DOING = 120;
 const MAX_LINKS = 30;
-const HARNESS_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const SOURCES = new Set(["mcp", "foreign", "unknown"]);
 const STATUSES = new Set(["working", "idle", "unknown"]);
 const SOURCE_RANK = { mcp: 0, foreign: 1, unknown: 2 };

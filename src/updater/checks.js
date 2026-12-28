@@ -39,7 +39,7 @@ function checkNode(ctx) {
 }
 
 async function checkGit(ctx) {
-  const { commandExists } = await import("../config.js");
+  const { commandExists } = await import("../program-path.js");
   const exists = ctx.commandExists ?? ((command) => commandExists(command));
   if (await exists("git")) return { status: "info", message: "Git was found on PATH." };
   return {
@@ -292,7 +292,8 @@ async function addProviderResult(ctx, id, title, apiKeyEnv, server, profile, sni
   } catch (error) {
     try {
       if (fs.existsSync(tx.path)) {
-        if (read(file) !== before) await tx.rollback();
+        // Somebody else changed the file first: nothing of ours is in it, so there is nothing to roll back.
+        if (read(file) === next) await tx.rollback();
         fs.rmSync(tx.path, { force: true });
       }
     } catch {

@@ -1,6 +1,6 @@
 // Turns one parsed CLI output event into transcript item updates for the live window.
 // Pure: no I/O, no timers, and an odd event only costs its own items.
-import { ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
+import { ITEM_KINDS, ITEM_STATES, ROLES, normalizeOrigin } from "./harness-hub/protocol.js";
 import { createKeyMasker, maskKeys, redact, toolPhrase } from "./progress.js";
 
 export const LIMITS = Object.freeze({
@@ -17,8 +17,6 @@ export const LIMITS = Object.freeze({
 });
 
 const END_STATUSES = new Set(["done", "failed", "timeout", "cancelled", "stopped"]);
-const ITEM_KINDS = new Set(["text", "thinking", "tool", "error"]);
-const ITEM_STATES = new Set(["running", "done", "failed"]);
 
 /** Cut text to a limit, ending with an ellipsis when anything was dropped. */
 export function cut(value, max) {

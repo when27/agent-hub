@@ -147,8 +147,11 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some((terminal, mut killer)) = self.terminal.take() {
-            // Fails when the shell already ended, and on Windows also reports a success as an error.
-            let _ = killer.kill();
+            // The number of a shell that ended may belong to another program by now.
+            if self.exit.is_none() && self.exits.try_recv().is_err() {
+                // On Windows this also reports a success as an error.
+                let _ = killer.kill();
+            }
             // Before Windows 11 24H2, closing a terminal waits until its last output is read.
             let output = std::mem::replace(&mut self.output, mpsc::channel().1);
             thread::spawn(move || output.into_iter().for_each(drop));

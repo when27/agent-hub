@@ -125,7 +125,7 @@ export function buildHookHandler({
     platform,
     shortPath: shortPath ?? windowsShortPath,
   });
-  if (executable !== null && !CURLY_QUOTES.test(script)) {
+  if (executable !== null && (platform !== "win32" || !CURLY_QUOTES.test(script))) {
     return {
       type: "command",
       command: `${executable} ${shellQuote(script, platform)} ${HOOK_MARKER}`,

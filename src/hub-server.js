@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { HUB_ROOT, SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings } from "./config.js";
+import { HUB_ROOT, SUB_HELPER_ENV, currentDepth, loadConfig, readHelperSettings, sameAgentName } from "./config.js";
 import { findFilesRoot } from "./file-index.js";
 import { createUseCounter } from "./metrics/use-counter.js";
 import { delegationGuide, discoveryGuide, helperGuides, purposeGuide, workspaceBrief } from "./skill-context.js";
@@ -89,7 +89,7 @@ export async function createHubServer({
   if (workspace) registerWorkspaceTools(server, workspace);
   if (restricted && depth === 1 && findRoot) {
     const subHelperAgent = env[SUB_HELPER_ENV];
-    if (typeof subHelperAgent === "string" && subHelperAgent && subHelperAgent === caller) {
+    if (typeof subHelperAgent === "string" && subHelperAgent && sameAgentName(subHelperAgent, caller)) {
       try {
         // Loaded only for a helper the runner tagged; ordinary helper connections stay lightweight.
         const subHelper = await import("./sub-helper.js");

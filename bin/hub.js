@@ -141,6 +141,39 @@ const OWN_COMMANDS = {
       stopGently = undefined;
     }
   },
+  presets: async (args) => {
+    const { presetsCommand } = await import("../src/pipeline/cli.js");
+    const { estimateNotes } = await import("../src/delegation/prepare.js");
+    return presetsCommand(args, {
+      config, caller: currentCaller(), stateDir,
+      estimateRole: (role) => estimateNotes(config, {
+        agentName: role.agent, readOnly: role.access === "read-only", role: role.role === "worker" ? "implementor" : role.role,
+      }),
+    });
+  },
+  serve: async (args) => {
+    const { serveCommand, serveAutostartCommand } = await import("../src/openai-api/cli.js");
+    if (args[0] === "autostart") {
+      return serveAutostartCommand(args.slice(1), { stateDir, cwd: process.cwd(), root: HUB_ROOT });
+    }
+    const controller = new AbortController();
+    stopGently = () => controller.abort();
+    const options = { config, stateDir, cwd: process.cwd(), signal: controller.signal };
+    try {
+      if (process.env.AGENT_HUB_SERVE_AUTOSTART === "1") {
+        const { rotateServeLog, serveLogStreams } = await import("../src/updater/autostart.js");
+        try {
+          rotateServeLog(HUB_ROOT);
+        } catch {
+          // A log that cannot be rotated must not keep the endpoint from starting.
+        }
+        Object.assign(options, { ...serveLogStreams(HUB_ROOT), autostart: true, root: HUB_ROOT });
+      }
+      return await serveCommand(args, options);
+    } finally {
+      stopGently = undefined;
+    }
+  },
 };
 
 // On a terminal, say what the helpers are doing every 15 s (stderr, so stdout stays the answer).
@@ -207,40 +240,6 @@ if (Object.hasOwn(OWN_COMMANDS, command)) {
   } catch (err) {
     console.error(err?.message || String(err));
     process.exitCode = 1;
-  }
-} else if (command === "presets") {
-  const { presetsCommand } = await import("../src/pipeline/cli.js");
-  const { estimateNotes } = await import("../src/delegation/prepare.js");
-  process.exitCode = await presetsCommand(rest, {
-    config, caller: currentCaller(), stateDir,
-    estimateRole: (role) => estimateNotes(config, {
-      agentName: role.agent, readOnly: role.access === "read-only", role: role.role === "worker" ? "implementor" : role.role,
-    }),
-  });
-} else if (command === "serve") {
-  const { serveCommand, serveAutostartCommand } = await import("../src/openai-api/cli.js");
-  if (rest[0] === "autostart") {
-    process.exitCode = await serveAutostartCommand(rest.slice(1), {
-      stateDir, cwd: process.cwd(), root: HUB_ROOT,
-    });
-  } else {
-    const controller = new AbortController();
-    stopGently = () => controller.abort();
-    const options = { config, stateDir, cwd: process.cwd(), signal: controller.signal };
-    try {
-      if (process.env.AGENT_HUB_SERVE_AUTOSTART === "1") {
-        const { rotateServeLog, serveLogStreams } = await import("../src/updater/autostart.js");
-        try {
-          rotateServeLog(HUB_ROOT);
-        } catch {
-          // A log that cannot be rotated must not keep the endpoint from starting.
-        }
-        Object.assign(options, { ...serveLogStreams(HUB_ROOT), autostart: true, root: HUB_ROOT });
-      }
-      process.exitCode = await serveCommand(rest, options);
-    } finally {
-      stopGently = undefined;
-    }
   }
 } else if (command === "ask") {
   const as = flag("--as");

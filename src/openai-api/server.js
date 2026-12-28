@@ -3,11 +3,12 @@ import http from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { callableAgents, commandExists, effortOptionsFor, supportsReadOnly } from "../config.js";
+import { HUB_ROOT, callableAgents, commandExists, effortOptionsFor, supportsReadOnly } from "../config.js";
 import { HubRefusal } from "../runner.js";
 import { askWithFallback } from "../fallback.js";
 import { readRequestBody, readRequestBytes } from "../limited-body.js";
 import { markedSections } from "../marked-sections.js";
+import { resolveWorkspace } from "../workspaces/overlay.js";
 
 const MAX_ERROR_CHARS = 500;
 const MAX_MODEL_CHARS = 256;
@@ -171,6 +172,15 @@ function abortError() {
   return err;
 }
 
+/** Whether a Host header names this server: its port, or without a port only when that port is 80. */
+export function isAllowedHost(host, port) {
+  if (typeof host !== "string") return false;
+  const lower = host.toLowerCase();
+  return lower === `127.0.0.1:${port}`
+    || lower === `localhost:${port}`
+    || (port === 80 && (lower === "127.0.0.1" || lower === "localhost"));
+}
+
 /** Rejects as soon as the signal aborts, so a closing server never waits on an unresponsive helper. */
 function awaitWithAbort(promise, signal) {
   if (signal.aborted) {
@@ -199,6 +209,7 @@ export function createOpenAiServer({
   limits: limitOverrides,
   workRoutes,
   webhook,
+  stateDir = process.env.AGENT_HUB_STATE_DIR || HUB_ROOT,
 } = {}) {
   if (!isPlainObject(config) || !isPlainObject(config.agents)) {
     throw new TypeError("config with an agents object is required.");
@@ -234,11 +245,27 @@ export function createOpenAiServer({
     return { ...agent, ...agent.alibaba };
   }
 
-  function availabilityProblem(name, { alibaba = false } = {}) {
-    const agent = config.agents[name];
+  /** The hub's settings with those of the workspace that covers `folder` applied, as a call sees them. */
+  function settingsForFolder() {
+    let resolved;
+    try {
+      resolved = resolveWorkspace(stateDir, config, folder, { isEditing: false });
+    } catch (error) {
+      throw new RequestError(400, error?.message ?? "The workspace settings could not be read.", {
+        code: "invalid_request_error",
+      });
+    }
+    if (resolved.problem) {
+      throw new RequestError(400, resolved.problem, { code: "invalid_request_error" });
+    }
+    return resolved.config;
+  }
+
+  function availabilityProblem(settings, name, { alibaba = false } = {}) {
+    const agent = settings.agents[name];
     if (!agent) return "unknown agent";
     if (!agent.enabled) return "the agent is disabled";
-    if (!callableAgents(config).some(([candidate]) => candidate === name)) {
+    if (!callableAgents(settings).some(([candidate]) => candidate === name)) {
       return "the agent cannot call itself in this process";
     }
     if (alibaba && !isPlainObject(agent.alibaba)) return "the agent has no alibaba route";
@@ -248,13 +275,14 @@ export function createOpenAiServer({
     return undefined;
   }
 
-  function routeAgentFor(route) {
-    return route.alibaba ? alibabaRoute(config.agents[route.agent]) : config.agents[route.agent];
+  function routeAgentFor(settings, route) {
+    return route.alibaba ? alibabaRoute(settings.agents[route.agent]) : settings.agents[route.agent];
   }
 
   function listModelIds(created) {
+    const settings = settingsForFolder();
     const data = [];
-    for (const [name, agent] of callableAgents(config)) {
+    for (const [name, agent] of callableAgents(settings)) {
       if (supportsReadOnly(agent) && commandPresent(agent)) {
         data.push({ id: name, object: "model", created, owned_by: "agent-hub" });
       }
@@ -276,12 +304,13 @@ export function createOpenAiServer({
     const unavailable = (problem) => new RequestError(404, `The model "${raw}" is not available: ${problem}.`, {
       param: "model", code: "model_not_found",
     });
+    const settings = settingsForFolder();
     const available = (agent, { model, alibaba = false } = {}) => {
-      const problem = availabilityProblem(agent, { alibaba });
+      const problem = availabilityProblem(settings, agent, { alibaba });
       if (problem) throw unavailable(problem);
       return { agent, model, alibaba };
     };
-    const isAgent = (name) => Object.hasOwn(config.agents, name);
+    const isAgent = (name) => Object.hasOwn(settings.agents, name);
     if (isAgent(raw)) return available(raw);
     const name = raw.replace(/:alibaba$/, "");
     if (name !== raw && isAgent(name)) return available(name, { alibaba: true });
@@ -300,7 +329,7 @@ export function createOpenAiServer({
     if (typeof rawEffort !== "string") {
       throw new RequestError(400, '"reasoning_effort" must be a string.', { param: "reasoning_effort", code: "invalid_value" });
     }
-    const efforts = effortOptionsFor(routeAgentFor(route));
+    const efforts = effortOptionsFor(routeAgentFor(settingsForFolder(), route));
     if (!Array.isArray(efforts) || efforts.length === 0) {
       throw new RequestError(400, `Model "${routeLabel}" does not accept "reasoning_effort".`, { param: "reasoning_effort", code: "invalid_value" });
     }
@@ -603,10 +632,7 @@ export function createOpenAiServer({
 
   async function handle(req, res) {
     const port = server.address()?.port;
-    const host = req.headers.host;
-    const hostOk = typeof host === "string"
-      && (host === `127.0.0.1:${port}` || host.toLowerCase() === `localhost:${port}`);
-    if (!hostOk) {
+    if (!isAllowedHost(req.headers.host, port)) {
       throw new RequestError(403, "Invalid Host header. Use 127.0.0.1 or localhost on this server's port.", { code: "forbidden" });
     }
     if (req.headers.origin !== undefined) {

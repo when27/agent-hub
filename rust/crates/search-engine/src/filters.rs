@@ -75,18 +75,7 @@ const ALLOWED_EXTENSIONLESS_FILES: &[&str] = &[
     "justfile",
 ];
 
-const BLOCKED_EXACT_FILES: &[&str] = &[
-    "package-lock.json",
-    "npm-shrinkwrap.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "composer.lock",
-    "cargo.lock",
-    "poetry.lock",
-    "gemfile.lock",
-    "pipfile.lock",
-    "go.sum",
-    "gemini-budget.json",
+const SECRET_EXACT_FILES: &[&str] = &[
     "auth.json",
     "token.json",
     "tokens.json",
@@ -101,11 +90,25 @@ const BLOCKED_EXACT_FILES: &[&str] = &[
     "wp-config.php",
 ];
 
-const SENSITIVE_NAME_PATTERNS: &[&str] = &[
+const BLOCKED_EXACT_FILES: &[&str] = &[
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "composer.lock",
+    "cargo.lock",
+    "poetry.lock",
+    "gemfile.lock",
+    "pipfile.lock",
+    "go.sum",
+    "gemini-budget.json",
+];
+
+const SECRET_NAME_PATTERNS: &[&str] = &[
     r"(?i)(^|[._-])(dot)?env([._-]|$)",
     r"(?i)secret",
     r"(?i)credential",
-    r"(?i)password|passwd|htpasswd|shadow",
+    r"(?i)password|passwd|htpasswd",
     r"(?i)private[_-]?key|privkey",
     r"(?i)^id_(rsa|ed25519|ecdsa|dsa)(\.|$)",
     r"(?i)api[_-]?key",
@@ -113,6 +116,11 @@ const SENSITIVE_NAME_PATTERNS: &[&str] = &[
     r"(?i)service[_-]?account",
     r"(?i)keystore|truststore",
     r"(?i)master\.key$",
+    r"^g?shadow-?$|\.(pem|key|pfx|p12|p8|jks|kdbx?|ppk|gpg|pgp|asc|ovpn|keytab)$",
+];
+
+const SENSITIVE_NAME_PATTERNS: &[&str] = &[
+    r"(?i)shadow",
     r"(?i)\.min\.(js|css)$",
     r"(?i)\.bundle\.js$",
     r"(?i)\.map$",
@@ -143,19 +151,31 @@ fn blocked_exact_files() -> &'static HashSet<&'static str> {
     SET.get_or_init(|| BLOCKED_EXACT_FILES.iter().copied().collect())
 }
 
+fn secret_exact_files() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| SECRET_EXACT_FILES.iter().copied().collect())
+}
+
 fn code_extensions() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| CODE_EXTENSIONS.iter().copied().collect())
 }
 
+fn name_regexes(patterns: &[&str]) -> Vec<Regex> {
+    patterns
+        .iter()
+        .map(|pattern| Regex::new(pattern).expect("filename pattern must compile"))
+        .collect()
+}
+
+fn secret_name_regexes() -> &'static [Regex] {
+    static REGEXES: OnceLock<Vec<Regex>> = OnceLock::new();
+    REGEXES.get_or_init(|| name_regexes(SECRET_NAME_PATTERNS))
+}
+
 fn sensitive_name_regexes() -> &'static [Regex] {
     static REGEXES: OnceLock<Vec<Regex>> = OnceLock::new();
-    REGEXES.get_or_init(|| {
-        SENSITIVE_NAME_PATTERNS
-            .iter()
-            .map(|pattern| Regex::new(pattern).expect("sensitive filename pattern must compile"))
-            .collect()
-    })
+    REGEXES.get_or_init(|| name_regexes(SENSITIVE_NAME_PATTERNS))
 }
 
 fn windows_reserved_name_regex() -> &'static Regex {
@@ -217,14 +237,31 @@ pub fn is_blocked_dir_name(name: &str) -> bool {
     blocked_dirs().contains(lower.as_str())
 }
 
+pub fn is_secret_file_name(name: &str) -> bool {
+    let lower_owned = name.to_lowercase();
+    let lower = strip_secret_backup_suffix(&lower_owned);
+    let bare = lower.strip_prefix('.').unwrap_or(lower);
+    secret_exact_files().contains(bare)
+        || secret_name_regexes()
+            .iter()
+            .any(|regex| regex.is_match(lower))
+}
+
+fn strip_secret_backup_suffix(lower: &str) -> &str {
+    [".gz", ".bz2", ".xz", ".zst", ".bak", ".old", ".orig"]
+        .iter()
+        .copied()
+        .find_map(|suffix| lower.strip_suffix(suffix))
+        .unwrap_or(lower)
+}
+
 pub fn is_sensitive_file_name(name: &str) -> bool {
     let lower = name.to_lowercase();
-    if blocked_exact_files().contains(lower.as_str()) {
-        return true;
-    }
-    sensitive_name_regexes()
-        .iter()
-        .any(|regex| regex.is_match(&lower))
+    blocked_exact_files().contains(lower.as_str())
+        || is_secret_file_name(name)
+        || sensitive_name_regexes()
+            .iter()
+            .any(|regex| regex.is_match(&lower))
 }
 
 pub fn is_allowed_file_name(name: &str) -> bool {
@@ -375,6 +412,47 @@ mod tests {
     }
 
     #[test]
+    fn secret_file_names_match_the_javascript_rule() {
+        for name in [
+            ".env",
+            ".ENV.local",
+            ".env.gz",
+            "id_rsa",
+            "id_rsa.bak",
+            "server.key",
+            "server.key.gz",
+            "Server.PEM.old",
+            "credentials.json",
+            "credentials.json.gz",
+            ".npmrc",
+            ".netrc",
+            ".pgpass",
+            ".auth.json",
+            "cert.pem",
+        ] {
+            assert!(is_secret_file_name(name), "expected secret: {name}");
+            assert!(is_sensitive_file_name(name), "expected sensitive: {name}");
+        }
+        for name in [
+            "readme.md",
+            "keyboard.js",
+            "level.pak",
+            "monkey.png",
+            "data.gz",
+            "environment.ts",
+            "key.js",
+            "tokens.js",
+            "keyboard.ts",
+        ] {
+            assert!(!is_secret_file_name(name), "expected non-secret: {name}");
+            assert!(
+                !is_sensitive_file_name(name),
+                "expected non-sensitive: {name}"
+            );
+        }
+    }
+
+    #[test]
     fn extname_matches_node_path_extname() {
         assert_eq!(extname_js("foo.js"), ".js");
         assert_eq!(extname_js("foo."), ".");
@@ -393,6 +471,10 @@ mod tests {
         assert_eq!(extname_js("..a"), ".a");
         assert_eq!(extname_js("dir.name/file"), "");
         assert_eq!(extname_js("dir.name/file.tar.gz"), ".gz");
+        #[cfg(windows)]
+        assert_eq!(extname_js("a.js\\b"), "");
+        #[cfg(not(windows))]
+        assert_eq!(extname_js("a.js\\b"), ".js\\b");
     }
 
     #[test]

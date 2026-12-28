@@ -117,12 +117,25 @@ function runOn(args, { stateDir, stdout, stderr }) {
   return 0;
 }
 
-function runOff(args, { stateDir, stdout, stderr }) {
+/** Deletes the copies of files that no stored run needs, and says so when some have to stay for now. */
+async function removeUnusedCopies(history, { stdout, stderr }) {
+  try {
+    const { keptCopies } = await history.prune({ copiesOnly: true });
+    if (keptCopies > 0) {
+      writeLine(stdout, "Copies of files from the last two hours stay for now, because a call is running that may need them. Run history off after it ends to delete them; with history on, the hub does it later by itself.");
+    }
+  } catch (error) {
+    writeLine(stderr, `Could not remove unused copies: ${shortLine(errorMessage(error), 200)}`);
+  }
+}
+
+async function runOff(args, { stateDir, stdout, stderr }) {
   if (args.length > 0) {
     return usageFail(stderr, undefined, USAGE_OFF);
   }
   saveHistorySettings(stateDir, { enabled: false });
-  writeLine(stdout, `History is off. Stored runs and copies stay under ${clean(historyPaths(stateDir).root)} until you remove them.`);
+  writeLine(stdout, `History is off. Stored runs and the copies they use stay under ${clean(historyPaths(stateDir).root)} until you remove them.`);
+  await removeUnusedCopies(createHistory({ stateDir }), { stdout, stderr });
   return 0;
 }
 
@@ -353,12 +366,8 @@ async function runRemove(args, { stateDir, stdout, stderr, askYesNo }) {
       writeLine(stderr, `Could not remove all runs: ${shortLine(errorMessage(error), 200)}`);
       return 1;
     }
-    try {
-      await history.prune();
-    } catch {
-      // The runs are already gone; old copies stay until a later prune succeeds.
-    }
     writeLine(stdout, `Removed ${removed} run(s).`);
+    await removeUnusedCopies(history, { stdout, stderr });
     return 0;
   }
   if (parsed.positionals.length !== 1 || yes) {
@@ -377,6 +386,7 @@ async function runRemove(args, { stateDir, stdout, stderr, askYesNo }) {
     return 1;
   }
   writeLine(stdout, `Removed run ${clean(parsed.positionals[0])}.`);
+  await removeUnusedCopies(history, { stdout, stderr });
   return 0;
 }
 
@@ -395,7 +405,7 @@ export async function historyCommand(args, context = {}) {
     }
     switch (command) {
       case "on": return await runOn(rest, { stateDir, stdout, stderr });
-      case "off": return runOff(rest, { stateDir, stdout, stderr });
+      case "off": return await runOff(rest, { stateDir, stdout, stderr });
       case "status": return await runStatus(rest, { stateDir, stdout, stderr });
       case "list": return runList(rest, { stateDir, cwd, stdout, stderr });
       case "show": return runShow(rest, { stateDir, stdout, stderr });

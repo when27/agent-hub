@@ -28,7 +28,7 @@ beforeEach(() => {
 
 function fixtureState() {
   const state = createState();
-  for (const message of FIXTURE_MESSAGES) applyMessage(state, message, FIXTURE_NOW);
+  for (const message of FIXTURE_MESSAGES) applyMessage(state, message);
   return state;
 }
 
@@ -54,16 +54,15 @@ const sectionByHeading = (where, name) =>
 const visibleRows = () => allByClass(root, "panel-step").filter((el) => !el.classList.contains("hidden"));
 
 function stateWithSteps(items, { ended = false } = {}) {
-  const now = 10_000;
   const state = createState();
-  applyMessage(state, { type: "hello", v: 2, settings: {} }, now);
+  applyMessage(state, { type: "hello", v: 2, settings: {} });
   applyMessage(state, {
     type: "session",
     session: {
       key: "claude:s1", harness: "claude", title: "Claude Code", status: "working",
       startedAt: 1000, updatedAt: 1000, turn: 1, turnAt: 1000, folder: "/repo",
     },
-  }, now);
+  });
   applyMessage(state, {
     type: "change",
     change: {
@@ -76,7 +75,7 @@ function stateWithSteps(items, { ended = false } = {}) {
       items,
       ...(ended ? { end: { status: "done", at: 2000 } } : {}),
     },
-  }, now);
+  });
   return state;
 }
 
@@ -349,7 +348,7 @@ test("one button opens every thought and also those that come later", () => {
   dispatch(button, "click");
   assert.deepEqual([button.textContent, open()], ["Hide thinking", [true, true]]);
 
-  applyMessage(state, { type: "change", change: { id: "c1", items: [thought("3")] } }, 11_000);
+  applyMessage(state, { type: "change", change: { id: "c1", items: [thought("3")] } });
   panel.render(state);
   assert.deepEqual([button.textContent, open()], ["Hide thinking", [true, true, true]]);
 
@@ -362,16 +361,15 @@ test("one button opens every thought and also those that come later", () => {
 });
 
 test("opening another card resets the filter, search, thinking folds and scroll", () => {
-  const now = 10_000;
   const state = createState();
-  applyMessage(state, { type: "hello", v: 2, settings: {} }, now);
+  applyMessage(state, { type: "hello", v: 2, settings: {} });
   applyMessage(state, {
     type: "session",
     session: {
       key: "claude:s1", harness: "claude", title: "Claude Code", status: "working",
       startedAt: 1000, updatedAt: 1000, turn: 1, turnAt: 1000, folder: "/repo",
     },
-  }, now);
+  });
   const items = [
     { key: "1", kind: "thinking", text: "First thought" },
     { key: "2", kind: "tool", text: "run tests", state: "done", detail: "ok" },
@@ -382,14 +380,14 @@ test("opening another card resets the filter, search, thinking folds and scroll"
   ];
   const info = { caller: "claude", session: "claude:s1", agent: "deepseek", role: "implementor", readOnly: false, started: 1000 };
   const first = { id: "c1", reset: true, info: { ...info, title: "First", prompt: "One" }, items };
-  applyMessage(state, { type: "change", change: first }, now);
+  applyMessage(state, { type: "change", change: first });
   applyMessage(state, {
     type: "change",
     change: {
       id: "c2", reset: true, info: { ...info, title: "Second", prompt: "Two" },
       items: [{ key: "1", kind: "thinking", text: "Other" }], end: { status: "done", at: 2000 },
     },
-  }, now);
+  });
   const panel = makePanel();
   panel.scrollEl.scrollHeight = 1000;
   panel.scrollEl.clientHeight = 200;
@@ -487,7 +485,7 @@ test("an unchanged render keeps DOM nodes and changing a step keeps the prompt n
   applyMessage(state, {
     type: "change",
     change: { id: "reader", items: [{ key: "1", text: "search payments", detail: "5 files" }] },
-  }, FIXTURE_NOW);
+  });
   panel.render(state);
   assert.equal(sectionByHeading(root, "Prompt"), prompt);
   assert.equal(byClass(prompt, "panel-box"), promptBox);
@@ -518,7 +516,7 @@ test("closes when the card is gone and the close button only calls onClose", () 
 
   panel.open("call:reader", state);
   const changedBeforeDrop = calls.changed;
-  applyMessage(state, { type: "drop", ids: ["reader"] }, FIXTURE_NOW);
+  applyMessage(state, { type: "drop", ids: ["reader"] });
   panel.render(state);
   assert.equal(panel.nodeId, null);
   assert.equal(root.classList.contains("hidden"), true);
@@ -634,7 +632,7 @@ test("the list of kinds stays while it leaves something out, and nothing can be 
   assert.equal(copy.classList.contains("hidden"), true);
 
   // Its last text becomes the answer, so only one kind is left.
-  applyMessage(state, { type: "change", change: { id: "c1", end: { status: "done", at: 9000, answer: "All green" } } }, 10_000);
+  applyMessage(state, { type: "change", change: { id: "c1", end: { status: "done", at: 9000, answer: "All green" } } });
   panel.render(state);
   assert.equal(byClass(root, "panel-step-kind").classList.contains("hidden"), false);
   select.value = "all";
@@ -700,7 +698,7 @@ test("a step that becomes another kind keeps its place", () => {
   ]);
   const panel = makePanel();
   panel.open("call:c1", state);
-  applyMessage(state, { type: "change", change: { id: "c1", items: [{ key: "1", kind: "text", text: "Said aloud" }] } }, 10_000);
+  applyMessage(state, { type: "change", change: { id: "c1", items: [{ key: "1", kind: "text", text: "Said aloud" }] } });
   panel.render(state);
   const rows = allByClass(root, "panel-step");
   assert.deepEqual(rows.map((row) => row.classList.contains("panel-step-text")), [true, false]);
@@ -712,14 +710,14 @@ test("tick changes only the running time value", () => {
   Date.now = () => now;
   try {
     const state = createState();
-    applyMessage(state, { type: "hello", v: 2, settings: {} }, now);
+    applyMessage(state, { type: "hello", v: 2, settings: {} });
     applyMessage(state, {
       type: "session",
       session: {
         key: "claude:t", harness: "claude", title: "Claude Code", status: "working",
         startedAt: 1000, updatedAt: 1000, turn: 1, turnAt: 1000, folder: "/repo",
       },
-    }, now);
+    });
     applyMessage(state, {
       type: "change",
       change: {
@@ -730,7 +728,7 @@ test("tick changes only the running time value", () => {
           readOnly: false, started: 1000, title: "Work", prompt: "Hi",
         },
       },
-    }, now);
+    });
     const panel = makePanel();
     panel.open("call:run", state);
     const timeFact = allByClass(root, "panel-fact").find((el) => byClass(el, "panel-fact-label")?.textContent === "Running for");
@@ -765,7 +763,7 @@ test("a focused link keeps the keyboard when helpers reorder and when the time f
   applyMessage(state, {
     type: "change",
     change: { id: "form", end: { status: "done", at: FIXTURE_NOW } },
-  }, FIXTURE_NOW);
+  });
   panel.render(state);
   const doneFormLink = link("Build the form");
   assert.notEqual(doneFormLink, formLink, "the link was moved");
@@ -782,7 +780,7 @@ test("a focused link keeps the keyboard when helpers reorder and when the time f
       reset: true,
       items: [{ key: "1", kind: "tool", text: "work", state: "running" }],
     },
-  }, FIXTURE_NOW);
+  });
   panel.render(state);
   const startedLink = link("First opinion");
   assert.equal(order()[0], "First opinion", "the started helper is not first");
@@ -797,7 +795,7 @@ test("a focused link keeps the keyboard when helpers reorder and when the time f
   applyMessage(programState, {
     type: "change",
     change: { id: "form", end: { status: "done", at: FIXTURE_NOW } },
-  }, FIXTURE_NOW);
+  });
   panel.render(programState);
   assert.equal(
     allByClass(root, "panel-fact-label").some((el) => el.textContent === "Took"),

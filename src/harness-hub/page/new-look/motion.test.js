@@ -42,8 +42,9 @@ const badgesOf = ({ badge, middleBadge, farBadge }) => [badge, middleBadge, farB
 const sparksOf = ({ spark, middleSpark, farSpark }) => [spark, middleSpark, farSpark];
 const isShown = (element) => !element.classList.contains("hidden");
 
-test("a helper that joins gets its line, then its badge", () => {
-  const now = Date.now();
+test("a helper that joins gets its line, then its badge", (t) => {
+  const now = 100_000;
+  t.mock.method(Date, "now", () => now);
   const canvas = canvasOf(chat("working", 0), helper("call:old", "working", now - 60_000), helper("call:new", "working", now));
   canvas.showJoined(new Set([CHAT]));
 
@@ -59,8 +60,10 @@ test("a helper that joins gets its line, then its badge", () => {
   assert.deepEqual(badgesOf(canvas.nodeEls.get("call:old")).flatMap((badge) => badge.moves), []);
 });
 
-test("a helper that was there before does not move, and nothing does with less motion", () => {
-  const canvas = canvasOf(chat("working", 0), helper("call:new", "working", Date.now()));
+test("a helper that was there before does not move, and nothing does with less motion", (t) => {
+  const now = 100_000;
+  t.mock.method(Date, "now", () => now);
+  const canvas = canvasOf(chat("working", 0), helper("call:new", "working", now));
   const { path } = canvas.edgeEls.get(`${CHAT}->call:new`);
   canvas.showJoined(new Set([CHAT, "call:new"]));
   assert.equal(path.moves.length, 0);

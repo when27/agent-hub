@@ -16,11 +16,11 @@ export function managerPresenceDir(home) {
   return join(managerHome(home), "gui");
 }
 
-function isPlainObject(value) {
+export function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isTimestamp(value) {
+export function isTimestamp(value) {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 8.64e15;
 }
 

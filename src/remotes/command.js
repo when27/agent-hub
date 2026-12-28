@@ -17,15 +17,6 @@ export function remoteKind(remote) {
   return undefined;
 }
 
-/** The host, distribution or container name of a remote. */
-export function remoteTarget(remote) {
-  const kind = remoteKind(remote);
-  if (kind === "ssh") return remote.ssh;
-  if (kind === "wsl") return remote.wsl;
-  if (kind === "docker") return remote.docker;
-  return "";
-}
-
 /**
  * Arguments for `agent-hub ask` on the other side. "-" right after the agent makes bin/hub.js read
  * the prompt from stdin, so the prompt itself never becomes an argument.

@@ -3,8 +3,6 @@ import { SKILL_START, SKILL_END, pointerBlock, applyManagedBlock, markerSpans, n
 export function createInstructionTransform({ path, pointer, uninstall }) {
   const block = uninstall ? "" : pointerBlock(pointer);
   return text => {
-    if (uninstall) markerSpans(text, SKILL_START, SKILL_END);
-    else markerSpans(text, SKILL_START, SKILL_END);
     const beforeOutside = normalizeOutside(text, SKILL_START, SKILL_END);
     const result = applyManagedBlock(text, {
       start: SKILL_START,

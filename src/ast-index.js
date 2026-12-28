@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
-import { SYMBOL_LIMITS, extractSymbols } from "./symbols.js";
+import { SYMBOL_LIMITS, cleanKind, cleanName, extractSymbols, finalizeSymbols } from "./symbols.js";
 import { extractPowerShell, isImportTarget } from "./powershell.js";
 import { shellFunctionsByLines } from "./shell-lines.js";
 import { loadNativeSearch } from "./native-search.js";
@@ -279,18 +279,6 @@ function normalizeLineSymbol(symbol) {
   return normalized;
 }
 
-function cleanName(value, maxLength = AST_LIMITS.MAX_NAME_LENGTH) {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > maxLength) return "";
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "";
-  return trimmed;
-}
-
-function cleanKind(value) {
-  return typeof value === "string" && value.length <= 40 && /^[a-z_]+$/.test(value) ? value : "symbol";
-}
-
 function cleanRelationTarget(value, maxLength) {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
@@ -529,24 +517,8 @@ function extractSymbolsAndBlocks(root, family, limits) {
   };
 
   walkTree(root, visit, () => stopped);
-  const symbols = finalizeSymbols(rawSymbols, limits);
+  const symbols = finalizeSymbols(rawSymbols, limits.MAX_SYMBOLS_PER_FILE);
   return { symbols, rootBlocks };
-}
-
-function finalizeSymbols(rawSymbols, limits) {
-  const byKey = new Map();
-  for (const symbol of rawSymbols) {
-    if (!symbol) continue;
-    const key = `${symbol.line}:${symbol.column}:${symbol.container ?? ""}:${symbol.name}`;
-    if (!byKey.has(key)) byKey.set(key, symbol);
-  }
-  return [...byKey.values()]
-    .sort((a, b) =>
-      a.line - b.line ||
-      a.column - b.column ||
-      a.kind.localeCompare(b.kind) ||
-      a.name.localeCompare(b.name))
-    .slice(0, limits.MAX_SYMBOLS_PER_FILE);
 }
 
 function splitTextLines(text) {

@@ -65,7 +65,7 @@ export class OtherProgramsList {
       part.className = className;
       part.textContent = text;
     };
-    add(`program-dot is-${program.source}`, "");
+    add("program-dot", "");
     add("program-name", program.name);
     if (program.pid) add("program-pid", String(program.pid));
     if (program.note) add("program-note", program.note);

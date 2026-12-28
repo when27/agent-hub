@@ -35,6 +35,39 @@ test("default panel: other subscription agents with a read-only mode, never the 
   ]);
 });
 
+test("the caller is recognised whatever the letter case of the agent name", async (t) => {
+  const cased = { ...config, agents: { ...config.agents, Claude: cli() } };
+  assert.deepEqual(panelMembers(cased, "claude", ["Claude"]), [{ name: "Claude", problem: "that is you" }]);
+  await assert.rejects(
+    askPanel(cased, { prompt: "q", caller: "claude", agents: ["Claude"], ask: async () => "ok" }),
+    /No panel member can answer: Claude \(that is you\)/,
+  );
+  const base = mkdtempSync(join(tmpdir(), "hub-billboard-case-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const projectDir = join(base, "project"), stateDir = join(base, "state");
+  const boardConfig = {
+    maxInFlight: 4, defaultTimeoutSec: 60,
+    agents: { glm: cli(), qwen: cli(), claude: cli(), antigravity: cli(), codex: cli() },
+  };
+  initRun(projectDir, {
+    runId: "run_01", preset: "high", taskSpec: "Add feature Z",
+    assignments: [{ workerId: "worker_01", paths: ["src/z"], task: "Implement Z" }],
+  });
+  await compileRun(projectDir, "run_01", {
+    compiledBrief: "Compiled brief for Z",
+    diffText: "diff --git a/src/z/index.js b/src/z/index.js\n+export const z = 1;\n",
+  });
+  const called = [];
+  const report = await askBlindBillboard(boardConfig, {
+    projectRoot: projectDir, runId: "run_01", caller: "Claude", stateDir,
+    ask: async (cfg, name) => { called.push(name); return JSON.stringify({ summary: "clean", findings: [] }); },
+  });
+  assert.equal(called.includes("claude"), false);
+  const opus = report.slots.find((slot) => slot.slot === "opus");
+  assert.match(opus.error, /caller is Claude; submit your own blind note/);
+  assert.equal(report.attemptedCount, 3, "the caller's own slot is not counted as attempted");
+});
+
 test("a panel refuses a time limit that is no usable number before any member starts", async () => {
   let calls = 0;
   const ask = async () => { calls += 1; return "ok"; };

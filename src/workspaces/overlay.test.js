@@ -162,6 +162,26 @@ test("a link into a workspace resolves to the real folder", () => {
   assert.equal(findWorkspace(workspaces, join(link, "sub")).name, "real");
 });
 
+test("a folder whose name starts with two dots still gets its workspace gates", async () => {
+  const parent = tempDir("dots");
+  const child = join(parent, "..b");
+  const dots = join(parent, "...");
+  mkdirSync(child, { recursive: true });
+  mkdirSync(dots, { recursive: true });
+  const config = makeConfig();
+  const state = stateDir();
+  await saveWorkspace(state, "parent", workspaceAt(parent, {
+    approvalGates: { edit: { default: "deny" } },
+  }), { config });
+  const workspaces = readWorkspaces(state).workspaces;
+  assert.equal(findWorkspace(workspaces, child).name, "parent");
+  assert.equal(findWorkspace(workspaces, dots).name, "parent");
+  const resolved = resolveWorkspace(state, config, child);
+  assert.equal(resolved.problem, undefined);
+  assert.equal(resolved.name, "parent");
+  assert.equal(resolved.config.approvalGates.edit.default, "deny");
+});
+
 test("a removed folder still matches without throwing", async () => {
   const dir = tempDir("removed");
   const settings = { helperTools: ["find_files"] };
