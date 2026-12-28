@@ -193,10 +193,19 @@ for (const env of [
   { AGENT_HUB_DEPTH: "2", AGENT_HUB_READ_ONLY: "1" },
 ]) test("MCP serves only skills without loading agent config " + JSON.stringify(env), async t => {
   const client = new Client({ name: "skills-test", version: "1" });
-  t.after(() => client.close());
+  const stateDir = mkdtempSync(join(tmpdir(), "hub-skills-state-"));
+  const oldStateDir = process.env.AGENT_HUB_STATE_DIR;
+  process.env.AGENT_HUB_STATE_DIR = stateDir; // for the expected texts below, which name the skills of plugins as well
+  t.after(async () => {
+    if (oldStateDir === undefined) delete process.env.AGENT_HUB_STATE_DIR;
+    else process.env.AGENT_HUB_STATE_DIR = oldStateDir;
+    await client.close();
+    rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [join(HUB_ROOT, "src/server.js")],
-    env: { ...env, AGENT_HUB_CONFIG: join(HUB_ROOT, "absent-config.json") },
+    // Without a folder of its own, it would count its skills on the real leader board.
+    env: { ...env, AGENT_HUB_CONFIG: join(HUB_ROOT, "absent-config.json"), AGENT_HUB_STATE_DIR: stateDir },
   }));
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["get_skills"]);
   for (const name of ["ask_panel", "list_agents", "list_models", "ask_codex"]) {
