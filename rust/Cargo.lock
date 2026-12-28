@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "harness-hub-ui"
-version = "0.11.0"
+version = "1.0.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -1669,7 +1669,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hub-protocol"
-version = "0.11.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "hub-terminal"
-version = "0.11.0"
+version = "1.0.0"
 dependencies = [
  "egui",
  "portable-pty",
@@ -3291,7 +3291,7 @@ dependencies = [
 
 [[package]]
 name = "search-engine"
-version = "0.11.0"
+version = "1.0.0"
 dependencies = [
  "ignore",
  "libc",

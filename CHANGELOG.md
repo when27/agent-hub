@@ -2,12 +2,12 @@
 
 What's new in each version of Agent Hub, newest first.
 
-## Unreleased
+## 1.0.0 (2026-12-27)
 
-Harness Hub has a new look. It shows your agents as a team: every helper has a badge with its own colour and picture, so you see
-who is working on what without reading. The window opens this way by itself, on your computer and in the browser, and the
-manager matches it. It also has pages for your plugins, skills and tools now, and shows which skills and tools your agents
-really use.
+This is version 1.0, and Harness Hub has a new look for it. It shows your agents as a team: every helper has a badge with its own
+colour and picture, so you see who is working on what without reading. The window opens this way by itself, on your computer and
+in the browser, and the manager matches it. It also has pages for your plugins, skills and tools now, and shows which skills and
+tools your agents really use.
 
 ### New
 
