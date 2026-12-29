@@ -30,7 +30,9 @@
   touch-action: none;
 }
 .index-map-canvas:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -3px; }
-.index-map-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; }
+/* The arrows lie around the button for the whole map, and the zoom beside the upper one. */
+.index-map-tools { position: absolute; top: 8px; right: 8px; display: grid; grid-template-columns: repeat(3, auto); gap: 4px; touch-action: none; }
+.index-map-tools .button:last-child { grid-column: 2; }
 .index-map-tools .button { border: 1px solid var(--line); background: var(--card); }
 .index-map-tools .button:hover:enabled { background: var(--raised); }
 

@@ -23,7 +23,7 @@ const ICONS = {
   bold: {
     idle: "circle",
     tree: "tree-structure", users: "users-three", puzzle: "puzzle-piece", skills: "graduation-cap", tools: "toolbox", indexes: "database", rea: "microscope", trophy: "", file: "file-text", trash: "", offline: "plugs", terminal: "terminal-window", scroll: "", gear: "gear-six", wrench: "", window: "app-window",
-    close: "x", copy: "", check: "", search: "magnifying-glass", "caret-down": "", "caret-left": "", "caret-right": "",
+    close: "x", copy: "", check: "", search: "magnifying-glass", "caret-down": "", "caret-left": "", "caret-right": "", "caret-up": "",
     parent: "arrow-up", locate: "crosshair", update: "arrow-circle-up", sidebar: "sidebar-simple", clear: "eraser", arrange: "squares-four",
     fit: "corners-out", plus: "", minus: "", keyboard: "", eye: "", refresh: "arrow-clockwise", reset: "arrow-counter-clockwise",
     pin: "push-pin", highlight: "highlighter", folder: "", latest: "arrow-down",

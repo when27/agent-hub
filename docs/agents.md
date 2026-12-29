@@ -672,8 +672,24 @@ Click an index to see it as a map in 3D. The hub cuts every file into pieces and
 say what it is about. The search for meaning compares those numbers. The map gives each piece a point, so that pieces about
 similar things lie close together, even when they are in different folders.
 
-- Drag to turn the map, and scroll to zoom. The arrow keys, `+` and `-` do the same. The buttons in the corner zoom too, and
-  the last one shows the whole map again.
+The white or black dot is the middle of the project, and a line leads from there to every piece. Lines that go the same way run
+together like the strands of a cable, so thousands of them don't cover the map. A long bundle to a group of points far out
+usually means that this part of the project is about something else than the rest.
+
+You can move the map with whatever you have at hand:
+
+| With | Turn | Zoom | Move |
+|---|---|---|---|
+| A trackpad | Two fingers | Pinch, or two fingers with `Ctrl` (`Cmd` on a Mac) | Two fingers with `Shift` |
+| A mouse | Drag | The wheel | Drag with `Shift` |
+| A touchscreen | One finger | Two fingers apart or together | Two fingers |
+| The keyboard | The arrow keys | `+` and `-` | The arrow keys with `Shift` |
+| The buttons in the corner | The arrows | Plus and minus | |
+
+Zooming goes to where your pointer or your fingers are. Hold a button down and it goes on. The button in the middle, or `0`,
+shows the whole map again. A trackpad and the wheel of a mouse look nearly the same to a program, so the map goes by how you
+begin: a whole notch straight up or down is a mouse.
+
 - Click a point to see its file, its lines and the five pieces that are closest in meaning. Click one of those to go there.
   With the keyboard, Enter takes the point in the middle, and Tab leads on to the list.
 - The colours are the largest folders of the project. Click a folder below the map to see where it lies, and again to see all.

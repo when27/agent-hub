@@ -339,6 +339,9 @@ test("MCP instructions carry a short pointer while hooks carry the guide", t => 
   const fullContext = skillContext("startup", { findFiles: true });
   assert.ok(fullContext.includes(fullGuide));
   assert.ok(fullContext.includes("allow_large"));
+  const firstSearch = /make hybrid_search your first search/;
+  assert.match(fullContext, firstSearch);
+  assert.match(skillContext("compact", { findFiles: true }), firstSearch);
 
   process.env.AGENT_HUB_DEPTH = "1";
   process.env.AGENT_HUB_MODE = "skills-only";
@@ -357,9 +360,12 @@ test("MCP instructions carry a short pointer while hooks carry the guide", t => 
   assert.ok(!helperBrief.includes("project_index") && !helperGuide.includes("project_index"));
   const helperContext = skillContext("startup", { findFiles: true });
   assert.ok(helperContext.includes(helperGuide));
+  assert.match(helperGuide, firstSearch);
+  assert.doesNotMatch(workspaceLookupGuide({ tools: ["text_search"] }), /hybrid_search/);
   assert.ok(!helperContext.includes("allow_large"));
 
   const allGuide = workspaceLookupGuide({ management: false, tools: "all" });
   assert.ok(allGuide.includes("lsp_lookup") && allGuide.includes("find_symbol"));
+  assert.match(allGuide, firstSearch);
   assert.equal(workspaceLookupGuide({ management: false }), allGuide);
 });

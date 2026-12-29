@@ -23,6 +23,23 @@ fn assert_close(actual: f64, expected: f64, what: &str) {
     assert!(close(actual, expected), "{what}: {actual} != {expected}");
 }
 
+/// For numbers that may be about zero.
+fn assert_near(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() < 0.001,
+        "{what}: {actual} != {expected}"
+    );
+}
+
+fn assert_same_view(view: View, wanted: &Value) {
+    let wanted: View = serde_json::from_value(wanted.clone()).unwrap();
+    assert_eq!((view.turn, view.tilt), (wanted.turn, wanted.tilt));
+    assert_near(view.zoom, wanted.zoom, "zoom");
+    for (axis, wanted) in view.middle.into_iter().zip(wanted.middle) {
+        assert_near(axis, wanted, "middle");
+    }
+}
+
 #[test]
 fn the_indexes_rules_are_the_same_as_in_the_browser() {
     let fixture = fixture();
@@ -126,6 +143,16 @@ fn the_indexes_rules_are_the_same_as_in_the_browser() {
                 &format!("point {index}"),
             );
         }
+        let [start, vias, ends] = [&vec![0.0; 3], &map.strands.via, &map.strands.end]
+            .map(|places| project_points(places, &view, width, height));
+        for (strand, wanted) in case["curves"].as_array().unwrap().iter().enumerate() {
+            let curve = strand_curve(&start, &vias, &ends, strand);
+            let wanted = wanted.as_array().unwrap();
+            assert_eq!(curve.len() * 2, wanted.len(), "strand {strand}");
+            for (value, wanted) in curve.as_flattened().iter().zip(wanted) {
+                assert_near(f64::from(*value), wanted.as_f64().unwrap(), "curve");
+            }
+        }
         let x = case["x"].as_f64().unwrap();
         let y = case["y"].as_f64().unwrap();
         let nearest = case["nearest"].as_array().unwrap();
@@ -135,6 +162,25 @@ fn the_indexes_rules_are_the_same_as_in_the_browser() {
                 expected.as_i64().unwrap()
             );
         }
+    }
+    let from: View = serde_json::from_value(fixture["from"].clone()).unwrap();
+    let size = [640.0, 480.0];
+    let number = |case: &Value, key: &str| case[key].as_f64().unwrap();
+    for case in fixture["moves"].as_array().unwrap() {
+        let view = move_view(from, number(case, "right"), number(case, "down"), size);
+        assert_same_view(view, &case["view"]);
+    }
+    for case in fixture["zooms"].as_array().unwrap() {
+        let at = [number(case, "x"), number(case, "y")];
+        assert_same_view(
+            zoom_at(from, number(case, "factor"), at, number(case, "size"), size),
+            &case["view"],
+        );
+    }
+    for case in fixture["radii"].as_array().unwrap() {
+        let count = case["count"].as_u64().unwrap() as usize;
+        let radius = dot_radius(count, number(case, "zoom"));
+        assert_near(radius, number(case, "radius"), "radius");
     }
     let stack: Vec<f32> = serde_json::from_value(fixture["stack"].clone()).unwrap();
     assert_eq!(
@@ -155,6 +201,12 @@ fn an_answer_with_a_broken_map_is_refused() {
         ] }),
         json!({ "near": [99, 2, 2, 0, 1, 0, 0, 1] }),
         json!({ "places": [0, 0, 0, 1, 2] }),
+        json!({ "strand": [0, 0, 1] }),
+        json!({ "strand": [0, 0, 1, 1] }),
+        json!({ "strand": [0, 0, 1, 1] , "strands": { "group": [0], "via": [0, 0, 0], "end": [0, 0, 0] } }),
+        json!({ "strands": { "group": [0, 0, 99], "via": vec![0; 9], "end": vec![0; 9] } }),
+        json!({ "strands": { "group": [0, 0, 1], "via": vec![0; 8], "end": vec![0; 9] } }),
+        json!({ "strands": { "group": [0, 0, 1], "via": vec![0; 9], "end": vec![0; 6] } }),
     ];
     for change in wrong_cases {
         let mut value = base.clone();
@@ -196,6 +248,8 @@ struct Trial {
     data: IndexMap,
     revision: u64,
     time: f64,
+    /// The keys that are held down.
+    modifiers: Modifiers,
     /// What screen readers hear, and where it is.
     spoken: Vec<(String, Rect)>,
 }
@@ -216,14 +270,16 @@ impl Trial {
             data,
             revision: 1,
             time,
+            modifiers: Modifiers::NONE,
             spoken: Vec::new(),
         };
         trial.frame(Vec::new());
         trial
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
+    fn frame(&mut self, mut events: Vec<Event>) {
         self.time += 0.1;
+        events.insert(0, Event::ModifiersChanged(self.modifiers));
         let below = Rect::from_min_size(pos2(0.0, MAP_SIZE.y), vec2(MAP_SIZE.x, 300.0));
         let input = RawInput {
             screen_rect: Some(Rect::from_min_max(Pos2::ZERO, below.max)),
@@ -267,15 +323,7 @@ impl Trial {
     }
 
     fn button(&mut self, pos: Pos2, pressed: bool) {
-        self.frame(vec![
-            Event::PointerMoved(pos),
-            Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
+        self.frame(vec![Event::PointerMoved(pos), primary(pos, pressed)]);
     }
 
     fn click(&mut self, pos: Pos2) {
@@ -283,10 +331,14 @@ impl Trial {
         self.button(pos, false);
     }
 
-    fn click_spoken(&mut self, label: &str) {
+    fn spoken_place(&self, label: &str) -> Pos2 {
         let found = self.spoken.iter().find(|(spoken, _)| spoken == label);
         let (_, place) = found.unwrap_or_else(|| panic!("no {label:?} in {:?}", self.spoken));
-        self.click(place.center());
+        place.center()
+    }
+
+    fn click_spoken(&mut self, label: &str) {
+        self.click(self.spoken_place(label));
         self.frame(Vec::new());
     }
 
@@ -323,27 +375,213 @@ fn a_drag_turns_the_map_and_chooses_nothing() {
     assert_eq!(trial.map.chosen, None);
 }
 
+fn primary(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
+    Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
+fn wheel(delta: Vec2, modifiers: Modifiers) -> Event {
+    Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        source: egui::MouseWheelSource::Unknown, // as on Windows
+        delta,
+        phase: TouchPhase::Move,
+        modifiers,
+    }
+}
+
 #[test]
-fn the_wheel_zooms_in_when_it_turns_away_from_you() {
+fn two_fingers_on_a_trackpad_turn_the_map_until_they_rest() {
     let mut trial = Trial::new(true);
     trial.frame(vec![Event::PointerMoved(pos2(300.0, 200.0))]);
-    let wheel = |y| Event::MouseWheel {
-        unit: MouseWheelUnit::Line,
-        source: egui::MouseWheelSource::Wheel,
-        delta: vec2(0.0, y),
+    trial.frame(vec![wheel(vec2(0.05, -0.2), Modifiers::NONE)]);
+    // A whole notch in the middle of the way is still the trackpad.
+    trial.frame(vec![wheel(vec2(0.0, 1.0), Modifiers::NONE)]);
+    let wanted = turn_view(turn_view(start_view(), 5.0, -20.0), 0.0, 100.0);
+    assert_near(trial.map.view.turn, wanted.turn, "turn");
+    assert_near(trial.map.view.tilt, wanted.tilt, "tilt");
+    assert_eq!(trial.map.view.zoom, 1.0);
+    for _ in 0..10 {
+        trial.frame(Vec::new()); // egui spreads a step over some frames, but the map has it already
+    }
+    assert_near(trial.map.view.tilt, wanted.tilt, "tilt after a pause");
+    assert_eq!(trial.map.view.zoom, 1.0);
+    trial.frame(vec![wheel(vec2(0.0, 1.0), Modifiers::NONE)]);
+    assert!(trial.map.view.zoom > 1.0, "now it is the wheel of a mouse");
+    assert_near(trial.map.view.tilt, wanted.tilt, "tilt under the wheel");
+}
+
+/// macOS says what is scrolling, so nothing has to be guessed there.
+#[test]
+fn a_named_wheel_or_trackpad_is_believed() {
+    let named = |unit, source, delta| Event::MouseWheel {
+        unit,
+        source,
+        delta,
         phase: TouchPhase::Move,
         modifiers: Modifiers::NONE,
     };
-    let zoom_after = |trial: &mut Trial, y| {
-        trial.frame(vec![wheel(y)]);
+    use egui::MouseWheelSource::{Trackpad, Wheel};
+    for (event, is_zoom) in [
+        (named(MouseWheelUnit::Line, Wheel, vec2(0.0, 0.3)), true),
+        (
+            named(MouseWheelUnit::Point, Trackpad, vec2(0.0, 40.0)),
+            false,
+        ),
+    ] {
+        let mut trial = Trial::new(true);
+        trial.frame(vec![Event::PointerMoved(pos2(300.0, 200.0))]);
+        trial.frame(vec![event]);
+        assert_eq!(trial.map.view.zoom > 1.0, is_zoom);
+        assert_eq!(trial.map.view.tilt != start_view().tilt, !is_zoom);
+    }
+}
+
+#[test]
+fn the_wheel_zooms_to_the_pointer() {
+    for (notches, modifiers, zoom) in [
+        (1.0, Modifiers::NONE, 0.15_f64.exp()),
+        (-1.0, Modifiers::NONE, (-0.15_f64).exp()),
+        (1.0, Modifiers::CTRL, 1.25),
+    ] {
+        let mut trial = Trial::new(true);
+        let at = trial.place_of(1);
+        trial.frame(vec![Event::PointerMoved(at)]);
+        trial.modifiers = modifiers;
+        trial.frame(vec![wheel(vec2(0.0, notches), modifiers)]);
         for _ in 0..10 {
-            trial.frame(Vec::new()); // egui spreads a step over some frames
+            trial.frame(Vec::new());
         }
-        trial.map.view.zoom
+        assert_near(trial.map.view.zoom, zoom, "a notch");
+        assert_eq!(trial.map.view.turn, start_view().turn);
+        let moved = trial.place_of(1) - at;
+        assert!(moved.length() < 0.5, "{modifiers:?}: {moved}");
+    }
+}
+
+#[test]
+fn with_shift_a_drag_a_trackpad_and_the_arrows_move_the_map() {
+    let by = |right: f64, down: f64| {
+        let size = [f64::from(MAP_SIZE.x), f64::from(MAP_SIZE.y)];
+        move_view(start_view(), right, down, size).middle
     };
-    let near = zoom_after(&mut trial, 1.0);
-    assert!(near > 1.0, "{near}");
-    assert!(zoom_after(&mut trial, -1.0) < near);
+    let check = |trial: &Trial, wanted: [f64; 3]| {
+        let view = trial.map.view;
+        assert_eq!((view.turn, view.zoom), (start_view().turn, 1.0));
+        for (axis, wanted) in view.middle.into_iter().zip(wanted) {
+            assert_near(axis, wanted, "middle");
+        }
+    };
+    let shifted = || {
+        let mut trial = Trial::new(true);
+        trial.modifiers = Modifiers::SHIFT;
+        trial
+    };
+    let mut trial = shifted();
+    let from = pos2(300.0, 200.0);
+    trial.button(from, true);
+    trial.frame(vec![Event::PointerMoved(from + vec2(40.0, 25.0))]);
+    trial.button(from + vec2(40.0, 25.0), false);
+    check(&trial, by(40.0, 25.0));
+
+    let mut trial = shifted();
+    trial.frame(vec![Event::PointerMoved(from)]);
+    trial.frame(vec![wheel(vec2(0.1, -0.3), Modifiers::SHIFT)]);
+    check(&trial, by(10.0, -30.0));
+
+    let mut trial = shifted();
+    trial.click(from);
+    trial.key(Key::ArrowRight);
+    check(&trial, by(24.0, 0.0));
+}
+
+#[test]
+fn two_fingers_on_the_screen_move_and_zoom_and_choose_nothing() {
+    let mut trial = Trial::new(true);
+    let left = trial.place_of(1);
+    let right = left + vec2(100.0, 75.0);
+    // The first finger is the pointer too, as egui's window makes it.
+    trial.frame(vec![
+        touch(1, TouchPhase::Start, left),
+        Event::PointerMoved(left),
+        primary(left, true),
+    ]);
+    trial.frame(vec![touch(2, TouchPhase::Start, right)]);
+    trial.frame(vec![touch(2, TouchPhase::Move, right + vec2(80.0, 60.0))]);
+    let view = trial.map.view;
+    assert!(view.zoom > 1.1, "{}", view.zoom);
+    assert_ne!(view.middle, [0.0; 3]);
+    assert_eq!(view.turn, start_view().turn);
+    trial.frame(vec![touch(2, TouchPhase::End, right)]);
+    trial.frame(vec![touch(1, TouchPhase::End, left), primary(left, false)]);
+    assert_eq!(trial.map.chosen, None);
+    // A press and its release can come in one frame.
+    let at = trial.place_of(1);
+    trial.frame(vec![Event::PointerMoved(at)]);
+    trial.frame(vec![primary(at, true), primary(at, false)]);
+    assert_eq!(trial.map.chosen, Some(1), "the next press is a click again");
+}
+
+#[test]
+fn two_fingers_in_one_place_do_no_harm() {
+    let mut trial = Trial::new(true);
+    let at = pos2(300.0, 200.0);
+    trial.frame(vec![
+        touch(1, TouchPhase::Start, at),
+        Event::PointerMoved(at),
+        primary(at, true),
+    ]);
+    trial.frame(vec![touch(2, TouchPhase::Start, at)]);
+    trial.frame(vec![touch(2, TouchPhase::Move, at + vec2(50.0, 0.0))]);
+    trial.frame(vec![touch(2, TouchPhase::Move, at + vec2(90.0, 0.0))]);
+    let View { zoom, middle, .. } = trial.map.view;
+    assert!(zoom.is_finite() && middle.iter().all(|axis| axis.is_finite()));
+}
+
+#[test]
+fn each_button_goes_one_step_and_goes_on_while_it_is_held() {
+    let step = 24.0;
+    let steps = [
+        ("Turn left", turn_view(start_view(), -step, 0.0)),
+        ("Turn right", turn_view(start_view(), step, 0.0)),
+        ("Turn up", turn_view(start_view(), 0.0, -step)),
+        ("Turn down", turn_view(start_view(), 0.0, step)),
+        ("Zoom in", zoom_view(start_view(), 1.25)),
+        ("Zoom out", zoom_view(start_view(), 0.8)),
+    ];
+    let mut trial = Trial::new(true);
+    for (name, wanted) in steps {
+        trial.click_spoken(name);
+        assert_eq!(trial.map.view, wanted, "{name}");
+        trial.click_spoken("Show the whole map");
+        assert_eq!(trial.map.view, start_view());
+    }
+    let place = trial.spoken_place("Turn right");
+    trial.button(place, true);
+    for _ in 0..20 {
+        trial.frame(Vec::new());
+    }
+    let turned = trial.map.view.turn - start_view().turn;
+    // Two seconds without the wait, in steps of 0.13 seconds.
+    assert_near(turned, 1.7 / 0.13 * step * 0.0065, "as long as it is held");
+    trial.button(place, false);
+    trial.frame(Vec::new());
+    let after = trial.map.view.turn - start_view().turn;
+    assert_near(after, turned, "the click after it adds nothing");
 }
 
 #[test]
@@ -436,6 +674,7 @@ fn a_click_that_ends_on_a_smaller_map_chooses_nothing_that_is_gone() {
         ("name", 1),
         ("places", 3),
         ("near", 0),
+        ("strand", 1),
     ] {
         smaller[list].as_array_mut().unwrap().truncate(length);
     }

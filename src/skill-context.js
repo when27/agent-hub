@@ -25,11 +25,15 @@ export const delegationGuide = "When you call a hub helper or panel, pass the na
   "ask_panel gives them to every member except the Gemini API reader. If a long ask_* or ask_panel call returns an " +
   "[agent-hub background job] handle, continue waiting with wait_jobs until it completes instead of restarting it.";
 
+/** Whoever is new to a project saves most with the index, and that is every new session and every helper. */
+const firstSearchGuide = "You don't know the project yet, so make hybrid_search your first search: say in plain words what you look for.";
+
 /** Why the tools and helpers are worth it, and when they are not. Names alone did not get them used. */
 export const purposeGuide = [
   "[agent-hub] What the hub is for: everything you read yourself stays in your context and crowds out the task. The hub keeps it small and adds other models' eyes.",
   "- Search tools return the few lines that matter, with callers and tests. Use them first to learn where something is, how it works or who uses it. " +
     "Plain grep and reads are right for a place you already know or a file you are about to edit.",
+  `- Each new session, and each one after a compaction, pays to find its way around. ${firstSearchGuide}`,
   "- A reader goes through many files and returns a short answer with locations. Use it when a question spans several files.",
   "- Workers do parts with their own files at the same time, while you keep the plan and check the results.",
   "- An auditor is another model and finds mistakes that the author overlooks.",
@@ -74,6 +78,7 @@ function shortHelperGuide(tools) {
       "greps and whole-file reads. Any printed location (path:line or path:start-end) can be passed as symbol. " +
       "Indexed results note changed files; indexed tools need an existing index, otherwise normal reads are fine.",
   ];
+  if (available.has("hybrid_search")) lines.push(firstSearchGuide);
   for (const name of TOOL_ORDER) {
     if (available.has(name)) lines.push(`- ${LOOKUP_TOOL_LINES[name]}`);
   }
@@ -114,7 +119,7 @@ export function workspaceLookupGuide({ management = false, tools } = {}) {
       ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (status|list|refresh|deactivate; opt embeddings:true, features). Activate an indexed project without asking; ask before indexing a new one. Use "." only if the startup folder itself is the project. After compaction, run status if unsure which project is active.'
       : "Helper scope: all 16 lookup tools above are read-only and scoped to your assigned folder (indexed tools need an existing index; otherwise use find_files, find_symbol and normal reads).",
   ];
-  if (management) lines.push(largeIndexGuide);
+  lines.push(management ? largeIndexGuide : firstSearchGuide);
   return lines.join("\n");
 }
 

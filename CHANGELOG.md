@@ -19,7 +19,9 @@ your indexes in 3D.
   agent chips, effort selection for custom models and a **Copy preset** button).
 - **Indexes** is a new page in Harness Hub. It lists every project that your agents have indexed on this computer, with how much
   is in each index and how old it is. Open one and you see it as a map in 3D: each point is a piece of a file, and pieces about
-  similar things lie close together. Turn it, zoom in, and click a point to see what it is and what comes closest.
+  similar things lie close together. A line leads from the middle of the project to every one of them, and lines that go the same
+  way run together like a cable. Click a point to see what it is and what comes closest. You can turn, zoom and move the map with
+  a mouse, two fingers on a trackpad, a touchscreen, the keyboard or the buttons on it.
 - **Provider icons** now appear next to models in Presets, on Canvas cards and in the Details panel, so you see at a glance where
   each model comes from. They are the real logos of DeepSeek, Claude, Gemini, OpenAI, Qwen, Z.ai (GLM), Antigravity, Ollama and
   LM Studio.
@@ -29,6 +31,8 @@ your indexes in 3D.
 
 - The lists of **Skills** and **Tools** in Harness Hub are easier to read. Titles stand out from what is below them, and a click
   on a title folds its list away. A skill with topics has an arrow that does the same.
+- Your chats and helpers now hear that they should begin with the index. A new session knows nothing about your project yet, so
+  that's when one search by meaning saves the most reading.
 - A helper's card no longer has a row of short bars beside its steps. They looked like progress but were full after six steps, and
   nobody knows beforehand how many steps a job takes. The number of steps and the time are still there.
 

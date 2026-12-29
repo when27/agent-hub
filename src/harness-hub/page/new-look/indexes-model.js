@@ -85,13 +85,14 @@ export function noMapText(index) {
 }
 
 /** How to use the map, below `mapLead`. */
-export const MAP_HINT = "Drag to turn, scroll to zoom, and click a point to see what is closest to it. "
+export const MAP_HINT = "Turn the map by dragging or with two fingers on a trackpad. Zoom with the mouse wheel or by pinching. "
+  + "Hold Shift to move the map instead of turning it. Click a point to see what is closest to it. "
   + "With the keyboard: the arrow keys, + and -, and Enter for the point in the middle.";
 
 /** What the map shows, below it while no point is chosen. */
 export function mapLead({ total, file }) {
   const shown = file.length < total ? `${numberText(file.length)} of ${numberText(total)} pieces, evenly chosen` : `${counted(total, "piece", "pieces")} of files`;
-  return `${shown}. The closer two points are, the more alike is what the pieces are about.`;
+  return `${shown}, each with a line to the middle of the project. The closer two points are, the more alike is what the pieces are about.`;
 }
 
 /** The piece with number `piece`: its place in the project, what is declared there, and its folder's number. */
@@ -118,6 +119,8 @@ const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 24;
 const TILT_MAX = 1.5;
 const TURN_PER_PIXEL = 0.0065;
+/** How far from the middle of the project the middle of a view can be. */
+const AWAY_MAX = 1.2;
 
 export function startView() {
   return { turn: 0.6, tilt: 0.35, zoom: 1, middle: [0, 0, 0] };
@@ -135,6 +138,27 @@ export function zoomView(view, factor) {
   return { ...view, zoom: Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, view.zoom * factor)) };
 }
 
+const scaleOf = (zoom, width, height) => Math.min(width, height) * FILL * zoom;
+
+/** Moves the picture by so many pixels, on a map of this size. */
+export function moveView(view, right, down, width, height) {
+  const scale = scaleOf(view.zoom, width, height);
+  const [across, up] = [-right / scale, down / scale];
+  const step = [
+    across * Math.cos(view.turn) + up * Math.sin(view.tilt) * Math.sin(view.turn),
+    up * Math.cos(view.tilt),
+    across * Math.sin(view.turn) - up * Math.sin(view.tilt) * Math.cos(view.turn),
+  ];
+  return { ...view, middle: view.middle.map((value, axis) => Math.max(-AWAY_MAX, Math.min(AWAY_MAX, value + step[axis]))) };
+}
+
+/** Zooms so that what is at x and y stays there. The nearer it is to the eye, the larger is its size and the less it has to move. */
+export function zoomAt(view, factor, [x, y, size], width, height) {
+  const zoomed = zoomView(view, factor);
+  const share = (1 - zoomed.zoom / view.zoom) / size;
+  return moveView(zoomed, (x - width / 2) * share, (y - height / 2) * share, width, height);
+}
+
 /** Where the piece is, as the middle of a view. */
 export function middleOf(map, piece) {
   return [0, 1, 2].map((axis) => map.places[piece * 3 + axis] / RADIUS);
@@ -146,7 +170,7 @@ export function middleOf(map, piece) {
  */
 export function projectPoints(places, { turn, tilt, zoom, middle }, width, height) {
   const points = new Float32Array((places.length / 3) * 4);
-  const scale = Math.min(width, height) * FILL * zoom;
+  const scale = scaleOf(zoom, width, height);
   const [turnCos, turnSin, tiltCos, tiltSin] = [Math.cos(turn), Math.sin(turn), Math.cos(tilt), Math.sin(tilt)];
   for (let i = 0; i < places.length / 3; i++) {
     const x = places[i * 3] / RADIUS - middle[0];
@@ -160,6 +184,29 @@ export function projectPoints(places, { turn, tilt, zoom, middle }, width, heigh
     points.set([width / 2 + across * size * scale, height / 2 - up * size * scale, size, Math.max(0, Math.min(1, (front + 1) / 2))], i * 4);
   }
   return points;
+}
+
+/** The size of a piece's dot. Where there are many they are smaller, or they would hide each other and the lines. */
+export function dotRadius(count, zoom) {
+  return 1.7 * Math.max(0.6, Math.min(1, Math.sqrt(3500 / count))) * Math.min(2.2, Math.sqrt(zoom));
+}
+
+const CURVE_STEPS = 10;
+
+/**
+ * A strand as x and y of the points on its curve. `start` is the middle of the project in the picture, `vias` and `ends` are
+ * those of all strands. It is empty when a part is too close to the eye.
+ */
+export function strandCurve(start, vias, ends, strand) {
+  const at = strand * 4;
+  if (start[2] === 0 || vias[at + 2] === 0 || ends[at + 2] === 0) return [];
+  const curve = [];
+  for (let step = 0; step <= CURVE_STEPS; step++) {
+    const share = step / CURVE_STEPS;
+    const [first, second, third] = [(1 - share) ** 2, 2 * share * (1 - share), share ** 2];
+    curve.push(first * start[0] + second * vias[at] + third * ends[at], first * start[1] + second * vias[at + 1] + third * ends[at + 1]);
+  }
+  return curve;
 }
 
 /** The number of the drawn point nearest to a place on the map, at most `reach` pixels away, or -1. In a tie the front one. */

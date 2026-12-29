@@ -39,7 +39,7 @@ const nothing = () => {};
 /** Enough of a 2D context for the map of an index. */
 const makeContext = () => ({
   createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
-  ...Object.fromEntries(["setTransform", "putImageData", "beginPath", "arc", "stroke", "moveTo", "lineTo"].map((name) => [name, nothing])),
+  ...Object.fromEntries(["setTransform", "putImageData", "beginPath", "arc", "fill", "stroke", "moveTo", "lineTo"].map((name) => [name, nothing])),
 });
 
 class FakeObserver {

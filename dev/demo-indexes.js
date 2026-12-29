@@ -3,7 +3,7 @@
 //   node dev/demo-indexes.js     writes the ones of the native window again, after a change to index-map.js
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildMap, groupFiles } from "../src/harness-hub/index-map.js";
+import { buildMap, bundleLines, groupFiles } from "../src/harness-hub/index-map.js";
 import { createRandom } from "./generated-input.js";
 
 const NATIVE_DEMO = new URL("../rust/crates/harness-hub-ui/src/new_look/demo-indexes.json", import.meta.url);
@@ -42,6 +42,7 @@ export function makeDemoIndexes(nowMs = Date.now()) {
       files.push({ path, count });
     }
   }
+  const map = buildMap(Float32Array.from(rows.flatMap(({ vector }) => vector)), rows.length, DIM);
   const { groups, groupOfFile } = groupFiles(files.map(({ path }) => path), files.map(({ count }) => count));
   const index = (letter, name, more) => ({
     id: letter.repeat(32), name, root: `C:\\Code\\${name}`, state: "ready", files: files.length, symbols: 412, vectors: rows.length + files.length,
@@ -66,7 +67,8 @@ export function makeDemoIndexes(nowMs = Date.now()) {
       first: rows.map(({ first }) => first),
       last: rows.map(({ last }) => last),
       name: rows.map(({ name }) => name),
-      ...buildMap(Float32Array.from(rows.flatMap(({ vector }) => vector)), rows.length, DIM),
+      ...map,
+      ...bundleLines(map.places, rows.map(({ file }) => groupOfFile[file])),
     },
   };
 }

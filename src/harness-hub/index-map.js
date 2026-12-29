@@ -235,6 +235,65 @@ export function buildMap(vectors, count, dim) {
   return { places: fitToBall(places, count), near, nearCount };
 }
 
+/** About so many pieces share a strand, and about so many bundles of strands leave the middle. */
+const STRAND_PIECES = 16;
+const BUNDLES = 30;
+const CLUSTER_ROUNDS = 10;
+/** How far out strands of one bundle run together, as a share of the way. */
+const BUNDLED = 0.6;
+
+/** Splits `pieces` into at most `count` clusters (k-means), each with its `pieces` and its `middle`. */
+function cluster(places, pieces, count, random) {
+  const placeOf = (piece) => places.slice(piece * 3, piece * 3 + 3);
+  const farFrom = (piece, [x, y, z]) => (places[piece * 3] - x) ** 2 + (places[piece * 3 + 1] - y) ** 2 + (places[piece * 3 + 2] - z) ** 2;
+  let middles = [placeOf(pieces[0])];
+  const far = pieces.map(() => Infinity);
+  while (middles.length < count) { // each next one starts at a piece that is likely far from those before
+    pieces.forEach((piece, i) => { far[i] = Math.min(far[i], farFrom(piece, middles.at(-1))); });
+    let left = random() * far.reduce((sum, value) => sum + value, 0);
+    const next = far.findIndex((value) => (left -= value) < 0);
+    middles.push(placeOf(pieces[Math.max(0, next)]));
+  }
+  let parts;
+  for (let round = 0; round < CLUSTER_ROUNDS; round++) {
+    parts = middles.map(() => []);
+    for (const piece of pieces) {
+      let nearest = 0;
+      let best = Infinity;
+      for (let i = 0; i < middles.length; i++) {
+        const distance = farFrom(piece, middles[i]);
+        if (distance < best) [nearest, best] = [i, distance];
+      }
+      parts[nearest].push(piece);
+    }
+    parts = parts.filter((part) => part.length > 0);
+    middles = parts.map((part) => [0, 1, 2].map((axis) => part.reduce((sum, piece) => sum + places[piece * 3 + axis], 0) / part.length));
+  }
+  return parts.map((part, i) => ({ pieces: part, middle: middles[i] }));
+}
+
+/**
+ * The lines from the middle of the map to every piece. Thousands of straight ones would be a fog. So pieces of one folder that
+ * lie together share a strand, and strands that go the same way first run together, like those of a cable. Returns the number of
+ * each piece's strand in `strand`, and for the `strands` their folder's number, where they bend (`via`) and where they end.
+ */
+export function bundleLines(places, groupOfPiece) {
+  const random = makeRandom(1);
+  const strand = groupOfPiece.map(() => 0);
+  const strands = { group: [], via: [], end: [] };
+  for (const [group, pieces] of Map.groupBy(groupOfPiece.keys(), (piece) => groupOfPiece[piece])) {
+    for (const bundle of cluster(places, pieces, Math.ceil((pieces.length / strand.length) * BUNDLES), random)) {
+      for (const twig of cluster(places, bundle.pieces, Math.ceil(bundle.pieces.length / STRAND_PIECES), random)) {
+        for (const piece of twig.pieces) strand[piece] = strands.group.length;
+        strands.group.push(group);
+        strands.via.push(...bundle.middle.map((value) => Math.round(value * BUNDLED)));
+        strands.end.push(...twig.middle.map(Math.round));
+      }
+    }
+  }
+  return { strand, strands };
+}
+
 /** How many folders of a map have a colour of their own. */
 export const GROUP_COUNT = 6;
 const TOP_NAME = "Files at the top";

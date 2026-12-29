@@ -942,6 +942,7 @@ function indexesFixture() {
     files: [{ path: "src/cart.js", group: 0 }, { path: "docs/a b.md", group: 1 }],
     file: [0, 0, 0, 1], first: [1, 24, 80, 7], last: [23, 24, 120, 9], name: ["", "Cart", "Cart.add", ""],
     nearCount: 2, near: [1, 2, 2, 0, 1, 0, 0, 1], places: [0, 0, 0, 500, -250, 1000, -900, 700, 300, 20, 1100, -40],
+    strand: [0, 0, 1, 2], strands: { group: [0, 0, 1], via: [150, -70, 300, -540, 420, 180, 12, 660, -24], end: [250, -125, 500, -900, 700, 300, 20, 1100, -40] },
   };
   const views = [];
   let view = indexesPage.startView();
@@ -949,7 +950,9 @@ function indexesFixture() {
     view = next;
     const points = indexesPage.projectPoints(map.places, view, width, height);
     const [x, y] = [points[4] + 3, points[5] - 2];
-    views.push({ view, width, height, points: [...points], x, y, nearest: [2, 6, 5000].map((reach) => indexesPage.nearestPoint(points, x, y, reach)) });
+    const [start, vias, ends] = [[0, 0, 0], map.strands.via, map.strands.end].map((places) => indexesPage.projectPoints(places, view, width, height));
+    const curves = map.strands.group.map((_, strand) => indexesPage.strandCurve(start, vias, ends, strand));
+    views.push({ view, width, height, points: [...points], x, y, nearest: [2, 6, 5000].map((reach) => indexesPage.nearestPoint(points, x, y, reach)), curves });
   };
   note(view, 640, 480);
   note(indexesPage.turnView(view, 120, -30), 640, 480);
@@ -958,10 +961,16 @@ function indexesFixture() {
   note(indexesPage.zoomView(view, 1000), 640, 480);
   note(indexesPage.glideView(view, [0, 0, 0], indexesPage.middleOf(map, 1), 0.4), 640, 480);
   note(indexesPage.zoomView({ ...view, middle: indexesPage.middleOf(map, 2) }, 0.0001), 640, 480);
+  // Moved and zoomed from the same view. The last one runs into the edge.
+  const from = { turn: 0.9, tilt: -0.4, zoom: 2, middle: [0.1, -0.2, 0.3] };
+  const moves = [[40, 0], [0, -25], [-13, 70], [9000, -9000]].map(([right, down]) => ({ right, down, view: indexesPage.moveView(from, right, down, 640, 480) }));
+  const zooms = [[1.5, 320, 240, 1], [1.5, 100, 400, 1.4], [0.5, 600, 20, 0.8], [1000, 300, 200, 1]]
+    .map(([factor, x, y, size]) => ({ factor, x, y, size, view: indexesPage.zoomAt(from, factor, [x, y, size], 640, 480) }));
+  const radii = [[0, 1], [1, 1], [3500, 1], [7000, 4], [15000, 24]].map(([count, zoom]) => ({ count, zoom, radius: indexesPage.dotRadius(count, zoom) }));
   // Three points in one place: the front one is found.
   const stack = [10, 10, 1, 0.2, 10, 10, 1, 0.8, 10, 10, 0, 1, 10, 10, 1, 0.5];
   return {
-    now: NOW, indexes, map, views, stack, stackNearest: indexesPage.nearestPoint(stack, 10, 11, 4),
+    now: NOW, indexes, map, views, from, moves, zooms, radii, stack, stackNearest: indexesPage.nearestPoint(stack, 10, 11, 4),
     lists: ["", "code", "old", "zzz"].map((query) => ({ query, folders: indexesPage.indexFolders({ indexes }, query) })),
     overviews: [[], indexes.slice(0, 1), indexes].map((some) => ({ indexes: some, overview: indexesPage.indexOverview({ indexes: some }, NOW) })),
     facts: indexes.map((one) => ({ facts: indexesPage.indexFacts(one, NOW), notice: indexesPage.indexNotice(one), noMap: indexesPage.noMapText(one) })),

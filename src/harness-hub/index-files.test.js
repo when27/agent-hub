@@ -220,6 +220,7 @@ test("readIndexMap leaves out other models, kinds and invalid dimensions", async
   assert.equal(map.places.length, 6);
   assert.equal(map.nearCount, 1);
   assert.equal(map.near.length, 2);
+  assert.deepEqual(map.strand.map((strand) => map.strands.group[strand]), map.file.map((file) => map.files[file].group));
 });
 
 test("listIndexes counts the same usable pieces as readIndexMap", async (t) => {

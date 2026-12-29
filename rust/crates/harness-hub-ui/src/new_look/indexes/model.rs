@@ -21,9 +21,11 @@ const ZOOM_MIN: f64 = 0.5;
 const ZOOM_MAX: f64 = 24.0;
 const TILT_MAX: f64 = 1.5;
 const TURN_PER_PIXEL: f64 = 0.0065;
+/// How far from the middle of the project the middle of a view can be.
+const AWAY_MAX: f64 = 1.2;
 
 /// How to use the map, below [`IndexMap::lead`].
-pub const HINT: &str = "Drag to turn, scroll to zoom, and click a point to see what is closest to it. With the keyboard: the arrow keys, + and -, and Enter for the point in the middle.";
+pub const HINT: &str = "Turn the map by dragging or with two fingers on a trackpad. Zoom with the mouse wheel or by pinching. Hold Shift to move the map instead of turning it. Click a point to see what is closest to it. With the keyboard: the arrow keys, + and -, and Enter for the point in the middle.";
 
 /// The folders with a colour of their own, and the rest.
 const GROUPS: usize = 7;
@@ -256,6 +258,15 @@ pub struct MapFile {
     pub group: usize,
 }
 
+/// The lines from the middle of the map, before they part to the pieces: their folder's number, where
+/// they bend and where they end.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Strands {
+    pub group: Vec<usize>,
+    pub via: Vec<f64>,
+    pub end: Vec<f64>,
+}
+
 /// The answer of `GET /indexes/map?id=`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -271,6 +282,9 @@ pub struct IndexMap {
     pub near_count: usize,
     pub near: Vec<usize>,
     pub places: Vec<f64>,
+    /// The number of each piece's strand.
+    pub strand: Vec<usize>,
+    pub strands: Strands,
 }
 
 impl IndexMap {
@@ -285,14 +299,25 @@ impl IndexMap {
     /// Whether every number in it points at something, so that nothing below needs to look.
     fn is_valid(&self) -> bool {
         let pieces = self.file.len();
-        let mut groups =
-            (self.groups.iter().map(|it| it.group)).chain(self.files.iter().map(|it| it.group));
+        let strands = self.strands.group.len();
+        let mut groups = (self.groups.iter().map(|it| it.group))
+            .chain(self.files.iter().map(|it| it.group))
+            .chain(self.strands.group.iter().copied());
         self.places.len() == pieces * 3
-            && [self.first.len(), self.last.len(), self.name.len()] == [pieces; 3]
+            && [
+                self.first.len(),
+                self.last.len(),
+                self.name.len(),
+                self.strand.len(),
+            ] == [pieces; 4]
+            && [self.strands.via.len(), self.strands.end.len()] == [strands * 3; 2]
+            && self.strand.iter().all(|&strand| strand < strands)
             && Some(self.near.len()) == pieces.checked_mul(self.near_count)
             && self.file.iter().all(|&file| file < self.files.len())
             && self.near.iter().all(|&piece| piece < pieces)
             && groups.all(|group| group < GROUPS)
+            && (0..pieces)
+                .all(|piece| self.strands.group[self.strand[piece]] == self.group_of(piece))
     }
 
     pub fn group_of(&self, piece: usize) -> usize {
@@ -310,7 +335,9 @@ impl IndexMap {
         } else {
             format!("{} of files", counted(self.total, "piece", "pieces"))
         };
-        format!("{shown}. The closer two points are, the more alike is what the pieces are about.")
+        format!(
+            "{shown}, each with a line to the middle of the project. The closer two points are, the more alike is what the pieces are about."
+        )
     }
 
     /// The piece with number `piece`: its place in the project, what is declared there, and its
@@ -389,12 +416,38 @@ pub fn zoom_view(view: View, factor: f64) -> View {
     }
 }
 
+fn scale_of(zoom: f64, size: [f64; 2]) -> f64 {
+    size[0].min(size[1]) * FILL * zoom
+}
+
+/// Moves the picture by so many pixels, on a map of this width and height.
+pub fn move_view(view: View, right: f64, down: f64, size: [f64; 2]) -> View {
+    let scale = scale_of(view.zoom, size);
+    let (across, up) = (-right / scale, down / scale);
+    let step = [
+        across * view.turn.cos() + up * view.tilt.sin() * view.turn.sin(),
+        up * view.tilt.cos(),
+        across * view.turn.sin() - up * view.tilt.sin() * view.turn.cos(),
+    ];
+    let middle = [0, 1, 2].map(|axis| (view.middle[axis] + step[axis]).clamp(-AWAY_MAX, AWAY_MAX));
+    View { middle, ..view }
+}
+
+/// Zooms so that what is at `at` stays there. The nearer it is to the eye, the larger is its `depth_size` and
+/// the less it has to move.
+pub fn zoom_at(view: View, factor: f64, at: [f64; 2], depth_size: f64, size: [f64; 2]) -> View {
+    let zoomed = zoom_view(view, factor);
+    let part = (1.0 - zoomed.zoom / view.zoom) / depth_size;
+    let [right, down] = [0, 1].map(|axis| (at[axis] - size[axis] / 2.0) * part);
+    move_view(zoomed, right, down, size)
+}
+
 /// Where every point is on a map of this size, as x, y, size and depth one after the other. Size
 /// 1 is a point in the middle of the map, 0 is one that isn't drawn. Depth goes from 0 at the back
 /// to 1 at the front.
 pub fn project_points(places: &[f64], view: &View, width: f32, height: f32) -> Vec<f32> {
     let mut points = Vec::with_capacity(places.len() / 3 * 4);
-    let scale = f64::from(width.min(height)) * FILL * view.zoom;
+    let scale = scale_of(view.zoom, [width.into(), height.into()]);
     let (turn_cos, turn_sin) = (view.turn.cos(), view.turn.sin());
     let (tilt_cos, tilt_sin) = (view.tilt.cos(), view.tilt.sin());
     let (half_width, half_height) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
@@ -417,6 +470,30 @@ pub fn project_points(places: &[f64], view: &View, width: f32, height: f32) -> V
         points.push(((front + 1.0) / 2.0).clamp(0.0, 1.0) as f32);
     }
     points
+}
+
+/// The size of a piece's dot. Where there are many they are smaller, or they would hide each other and
+/// the lines.
+pub fn dot_radius(count: usize, zoom: f64) -> f64 {
+    1.7 * (3500.0 / count as f64).sqrt().clamp(0.6, 1.0) * zoom.sqrt().min(2.2)
+}
+
+const CURVE_STEPS: usize = 10;
+
+/// A strand as the points on its curve. `start` is the middle of the project in the picture, `vias`
+/// and `ends` are those of all strands. It is empty when a part is too close to the eye.
+pub fn strand_curve(start: &[f32], vias: &[f32], ends: &[f32], strand: usize) -> Vec<[f32; 2]> {
+    let parts = [start, &vias[strand * 4..], &ends[strand * 4..]];
+    if parts.iter().any(|part| part[2] == 0.0) {
+        return Vec::new();
+    }
+    let curve = (0..=CURVE_STEPS).map(|step| {
+        let share = step as f32 / CURVE_STEPS as f32;
+        let left = 1.0 - share;
+        let weights = [left * left, 2.0 * share * left, share * share];
+        [0, 1].map(|axis| (0..3).map(|part| weights[part] * parts[part][axis]).sum())
+    });
+    curve.collect()
 }
 
 /// The number of the drawn point nearest to a place on the map, at most `reach` pixels away, or

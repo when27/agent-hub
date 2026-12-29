@@ -58,6 +58,7 @@ pub const SEARCH: Icon = Icon::bold("\u{e30c}");
 pub const CARET_DOWN: Icon = Icon::bold("\u{e136}");
 pub const CARET_LEFT: Icon = Icon::bold("\u{e138}");
 pub const CARET_RIGHT: Icon = Icon::bold("\u{e13a}");
+pub const CARET_UP: Icon = Icon::bold("\u{e13c}");
 pub const PARENT: Icon = Icon::bold("\u{e08e}");
 pub const LOCATE: Icon = Icon::bold("\u{e1d6}");
 pub const UPDATE: Icon = Icon::bold("\u{e030}");
@@ -77,7 +78,7 @@ pub const FOLDER: Icon = Icon::bold("\u{e24a}");
 pub const LATEST: Icon = Icon::bold("\u{e03e}");
 
 /// Every icon with its name.
-pub const ALL: [(&str, Icon); 73] = [
+pub const ALL: [(&str, Icon); 74] = [
     ("crown", CROWN),
     ("book", BOOK),
     ("route", ROUTE),
@@ -134,6 +135,7 @@ pub const ALL: [(&str, Icon); 73] = [
     ("caret-down", CARET_DOWN),
     ("caret-left", CARET_LEFT),
     ("caret-right", CARET_RIGHT),
+    ("caret-up", CARET_UP),
     ("parent", PARENT),
     ("locate", LOCATE),
     ("update", UPDATE),

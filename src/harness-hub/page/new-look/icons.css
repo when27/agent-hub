@@ -90,6 +90,7 @@
 .icon-caret-down::before { content: "\e136"; }
 .icon-caret-left::before { content: "\e138"; }
 .icon-caret-right::before { content: "\e13a"; }
+.icon-caret-up::before { content: "\e13c"; }
 .icon-parent::before { content: "\e08e"; }
 .icon-locate::before { content: "\e1d6"; }
 .icon-update::before { content: "\e030"; }

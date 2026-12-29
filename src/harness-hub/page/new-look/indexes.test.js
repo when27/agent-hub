@@ -10,6 +10,7 @@ import {
   withClass,
 } from "../../../../dev/new-look/fake-page.js";
 import { IndexesPage } from "./indexes.js";
+import { moveView, projectPoints, turnView, zoomView } from "./indexes-model.js";
 
 const elements = useFakePage();
 const NOW = 1_700_000_000_000;
@@ -53,6 +54,8 @@ const makeMap = (id = idA, parts = {}) => ({
   places: [0, 0, 0, 0, 0, 0, 0, 0, 0],
   near: [1, 2, 0, 2, 0, 1],
   nearCount: 2,
+  strand: [0, 0, 1],
+  strands: { group: [0, 1], via: [0, 0, 0, 0, 0, 0], end: [0, 0, 0, 0, 0, 0] },
   ...parts,
 });
 
@@ -164,7 +167,7 @@ test("opening an index asks for the map once and shows the waiting text until it
   assert.equal(canvasOf(root).getAttribute("aria-label"), "Map of small");
   assert.equal(canvasOf(root).getAttribute("aria-describedby"), "index-map-lead index-map-hint");
   assert.equal(withClass(root, "index-info-idle").classList.contains("hidden"), false);
-  assert.match(withClass(root, "index-map-lead").textContent, /^3 pieces of files\./);
+  assert.match(withClass(root, "index-map-lead").textContent, /^3 pieces of files, each with a line to the middle/);
 });
 
 test("a late answer for an index that is no longer open is ignored", async () => {
@@ -395,9 +398,9 @@ test("the label follows what is under the pointer while the map turns, and a dra
   assert.equal(label.classList.contains("hidden"), true);
   dispatch(canvas, "pointerdown", { ...pointer, pointerId: 2, isPrimary: false });
   dispatch(canvas, "pointerup", { ...pointer, pointerId: 2, isPrimary: false });
-  assert.notEqual(page.mapView.dragging, null, "a second finger doesn't end the drag");
+  assert.equal(page.mapView.held.size, 1, "a second finger doesn't end the drag");
   dispatch(canvas, "lostpointercapture", { pointerId: 1 });
-  assert.equal(page.mapView.dragging, null);
+  assert.equal(page.mapView.held.size, 0);
 });
 
 test("the map takes the keyboard when the button that was used goes away", async () => {
@@ -418,12 +421,245 @@ test("keys with Ctrl stay with the browser", async () => {
   assert.equal(page.mapView.view.zoom, zoom);
 });
 
-test("the wheel on the map calls preventDefault and zooms", async () => {
-  const { page, root, canvas } = await openedPage();
-  const before = page.mapView.view.zoom;
-  const event = dispatch(canvas, "wheel", { deltaY: -100 });
-  assert.equal(event.defaultPrevented, true);
-  assert.ok(page.mapView.view.zoom > before);
+const SIZE = { width: 800, height: 500 };
+
+/** An opened map with pieces apart from each other, on a canvas of a real size. Nothing moves by itself. */
+async function wideMap() {
+  globalThis.window.matchMedia = () => ({ matches: true, addEventListener() {} }); // wants less motion
+  const setup = await openedPage({ loadMap: (id) => makeMap(id, { places: [0, 0, 0, 700, 300, 500, -600, -200, 100] }) });
+  setup.canvas.rect = { left: 30, top: 40, ...SIZE };
+  setup.page.render(NOW);
+  const { mapView } = setup.page;
+  let time = 1000;
+  const send = (type, x, y, more = {}) => dispatch(setup.canvas, type, { clientX: 30 + x, clientY: 40 + y, shiftKey: false, ...more });
+  return {
+    ...setup,
+    mapView,
+    send,
+    /** `wait` is the time since the wheel event before. */
+    wheel: (deltaX, deltaY, { wait = 16, at: [x, y] = [400, 250], ...more } = {}) => send("wheel", x, y, {
+      deltaX, deltaY, deltaMode: 0, wheelDeltaY: -3 * deltaY, timeStamp: time += wait, ...more,
+    }),
+    placeOf: (piece) => [...projectPoints(mapView.map.places, mapView.view, SIZE.width, SIZE.height).slice(piece * 4, piece * 4 + 2)],
+  };
+}
+
+const NOTCH = { wheelDeltaY: 120, wait: 1000 };
+
+function assertNear(actual, wanted, far, message) {
+  assert.equal(actual.length, wanted.length);
+  actual.forEach((value, i) => assert.ok(Math.abs(value - wanted[i]) <= far, `${message ?? "near"}: ${actual} and ${wanted}`));
+}
+
+test("the wheel of a mouse zooms, and the piece under the pointer stays there", async () => {
+  for (const [deltaY, more, zoom] of [[-100, NOTCH, Math.exp(0.15)], [-3, { ...NOTCH, deltaMode: 1 }, Math.exp(0.1485)], [100, { ...NOTCH, wheelDeltaY: -120 }, Math.exp(-0.15)]]) {
+    const { mapView, wheel, placeOf } = await wideMap();
+    const before = mapView.view;
+    const at = placeOf(1);
+    const event = wheel(0, deltaY, { ...more, at });
+    assert.equal(event.defaultPrevented, true);
+    assertNear([mapView.view.zoom], [zoom], 1e-9);
+    assert.deepEqual([mapView.view.turn, mapView.view.tilt], [before.turn, before.tilt]);
+    assertNear(placeOf(1), at, 0.5);
+  }
+});
+
+test("two fingers on a trackpad turn the map until they rest", async () => {
+  const { mapView, wheel } = await wideMap();
+  let wanted = turnView(mapView.view, -3, 7);
+  assert.equal(wheel(3, -7).defaultPrevented, true);
+  assert.deepEqual(mapView.view, wanted);
+  wanted = turnView(wanted, 0, 100);
+  wheel(0, -100, { wheelDeltaY: 120, wait: 190 });
+  assert.deepEqual(mapView.view, wanted, "what looks like a notch on the way is still the trackpad");
+  wheel(0, -100, { wheelDeltaY: 120, wait: 210 });
+  assert.ok(mapView.view.zoom > 1, "after a pause it is the wheel of a mouse");
+  assert.equal(mapView.view.tilt, wanted.tilt);
+});
+
+test("a pinch on a trackpad and Ctrl with the wheel zoom by a limited step", async () => {
+  for (const key of ["ctrlKey", "metaKey"]) {
+    const { mapView, wheel } = await wideMap();
+    const { turn, tilt } = mapView.view;
+    wheel(0, -4, { [key]: true });
+    assertNear([mapView.view.zoom], [Math.exp(0.04)], 1e-9, key);
+    wheel(0, -500, { [key]: true });
+    assertNear([mapView.view.zoom], [Math.exp(0.04) * 1.25], 1e-9, key);
+    wheel(0, 500, { [key]: true });
+    assertNear([mapView.view.zoom], [Math.exp(0.04)], 1e-9, key);
+    assert.deepEqual([mapView.view.turn, mapView.view.tilt], [turn, tilt]);
+  }
+});
+
+test("with Shift, a trackpad, a drag and the arrow keys move the map instead of turning it", async () => {
+  const shiftKey = true;
+  const moves = [
+    [({ wheel }) => wheel(5, -12, { shiftKey }), -5, 12],
+    [({ wheel }) => wheel(100, 0, { ...NOTCH, shiftKey }), -100, 0], // what a browser makes of the wheel of a mouse
+    [({ send }) => {
+      send("pointerdown", 100, 100, { shiftKey });
+      send("pointermove", 130, 80, { shiftKey });
+      send("pointerup", 130, 80, { shiftKey });
+    }, 30, -20],
+    [({ canvas }) => dispatch(canvas, "keydown", { key: "ArrowLeft", shiftKey }), -24, 0],
+    [({ canvas }) => dispatch(canvas, "keydown", { key: "ArrowDown", shiftKey }), 0, 24],
+  ];
+  for (const [move, right, down] of moves) {
+    const setup = await wideMap();
+    const wanted = moveView(setup.mapView.view, right, down, SIZE.width, SIZE.height);
+    move(setup);
+    assert.deepEqual(setup.mapView.view, wanted);
+    assert.equal(setup.mapView.chosen, -1);
+  }
+});
+
+test("moving the map moves the picture by as many pixels", async () => {
+  const { mapView } = await wideMap();
+  const middleOfProject = () => [...projectPoints([0, 0, 0], mapView.view, SIZE.width, SIZE.height).slice(0, 2)];
+  mapView.lookFrom(turnView(mapView.view, 200, -90));
+  mapView.lookFrom(moveView(mapView.view, 6, -4, SIZE.width, SIZE.height));
+  assertNear(middleOfProject(), [406, 246], 0.01);
+  mapView.lookFrom(moveView(mapView.view, 1e6, 1e6, SIZE.width, SIZE.height));
+  assert.ok(mapView.view.middle.every((value) => Math.abs(value) <= 1.2), "the project can't get lost");
+});
+
+test("two fingers on a touchscreen move and zoom the map, and choose nothing", async () => {
+  const { mapView, send, placeOf } = await wideMap();
+  const { turn, tilt } = mapView.view;
+  const [x, y] = placeOf(1);
+  const finger = (pointerId) => ({ pointerId, isPrimary: pointerId === 1 });
+  send("pointerdown", x - 100, y, finger(1));
+  send("pointerdown", x + 100, y, finger(2));
+  send("pointerdown", 10, 10, finger(3));
+  assert.deepEqual([...mapView.held.keys()], [1, 2], "a third finger does nothing");
+  send("pointermove", 20, 20, finger(3));
+  assert.equal(mapView.view.zoom, 1);
+  send("pointermove", x - 150, y, finger(1));
+  send("pointermove", x + 150, y, finger(2));
+  assertNear([mapView.view.zoom], [1.5], 1e-9, "from 200 pixels apart to 300");
+  assertNear(placeOf(1), [x, y], 4, "the piece between the fingers");
+  assert.deepEqual([mapView.view.turn, mapView.view.tilt], [turn, tilt]);
+  const [fromX, fromY] = placeOf(1);
+  send("pointermove", x - 150, y + 40, finger(1));
+  send("pointermove", x + 150, y + 40, finger(2));
+  assertNear([mapView.view.zoom], [1.5], 1e-9);
+  assertNear(placeOf(1), [fromX, fromY + 40], 4, "the piece goes with the fingers");
+  send("pointerup", x - 150, y + 40, finger(1));
+  assert.equal(mapView.view.turn, turn);
+  send("pointermove", x + 160, y + 40, finger(2));
+  assert.ok(mapView.view.turn > turn, "the finger that is left turns the map");
+  send("pointerup", x + 160, y + 40, finger(2));
+  assert.equal(mapView.chosen, -1);
+  assert.equal(mapView.held.size, 0);
+});
+
+test("a finger that trembles still chooses, and one that goes away and comes back doesn't", async () => {
+  for (const [way, chosen] of [[[[1, 1]], 1], [[[0, 9], [0, 0]], -1], [[[-9, 0], [0, 0]], -1]]) {
+    const { mapView, send, placeOf } = await wideMap();
+    const [x, y] = placeOf(1);
+    send("pointerdown", x, y);
+    for (const [right, down] of way) send("pointermove", x + right, y + down);
+    send("pointerup", x, y);
+    assert.equal(mapView.chosen, chosen, JSON.stringify(way));
+  }
+});
+
+const buttonNamed = (root, name) => withClass(root, "index-map-tools").querySelectorAll("button").find((el) => el.getAttribute("aria-label") === name);
+
+test("each button on the map goes one step, the arrows as far as the keys", async () => {
+  const steps = {
+    "Turn left": "ArrowLeft", "Turn right": "ArrowRight", "Turn up": "ArrowUp", "Turn down": "ArrowDown", "Zoom in": "+", "Zoom out": "-",
+  };
+  const { root, canvas, mapView } = await wideMap();
+  const start = mapView.view;
+  for (const [name, key] of Object.entries(steps)) {
+    for (const detail of [0, 1]) { // of the keyboard and of the mouse
+      const button = buttonNamed(root, name);
+      if (detail) dispatch(button, "pointerdown");
+      if (detail) dispatch(button, "pointerup");
+      dispatch(button, "click", { detail });
+      const { view } = mapView;
+      dispatch(buttonNamed(root, "Show the whole map"), "click");
+      assert.deepEqual(mapView.view, start);
+      dispatch(canvas, "keydown", { key });
+      assert.deepEqual(view, mapView.view, name);
+      assert.notDeepEqual(view, start, name);
+      dispatch(canvas, "keydown", { key: "0" });
+    }
+  }
+});
+
+test("a button that is held down goes on until it is let go", async () => {
+  const frames = [];
+  globalThis.requestAnimationFrame = (draw) => frames.push(draw);
+  const { root, mapView } = await wideMap();
+  const start = mapView.view;
+  const button = buttonNamed(root, "Zoom in");
+  dispatch(button, "pointerdown", { button: 2 });
+  assert.equal(mapView.hold, null, "a right-click holds nothing");
+  dispatch(button, "pointerdown");
+  frames.at(-1)();
+  assert.equal(mapView.view.zoom, start.zoom, "not yet");
+  mapView.hold.since -= 1000;
+  frames.at(-1)();
+  const { view } = mapView;
+  assert.ok(view.zoom > zoomView(start, 1.25 ** 5).zoom, `${view.zoom}`);
+  const drawn = frames.length;
+  dispatch(button, "pointerup");
+  dispatch(button, "click");
+  frames.at(-1)();
+  assert.equal(mapView.view, view, "the click after it is no step more");
+  assert.equal(frames.length, drawn, "and nothing moves any more");
+  dispatch(button, "pointerdown");
+  dispatch(button, "pointerup");
+  dispatch(button, "click");
+  assert.ok(mapView.view.zoom > view.zoom, "the next click is a step again");
+  dispatch(button, "pointerdown");
+  dispatch(globalThis.window, "blur");
+  assert.equal(mapView.hold, null, "it may come up in another program");
+});
+
+test("a pinch or a move ends the glide to a piece, but turning doesn't", async () => {
+  const press = ({ root }) => ["pointerdown", "pointerup", "click"].forEach((type) => dispatch(buttonNamed(root, "Turn left"), type));
+  for (const [move, isGliding] of [[(it) => it.wheel(3, -7), true], [press, true], [(it) => it.wheel(0, -4, { ctrlKey: true }), false], [(it) => it.wheel(3, -7, { shiftKey: true }), false]]) {
+    const setup = await wideMap();
+    globalThis.window.matchMedia = () => ({ matches: false, addEventListener() {} });
+    setup.mapView.choose(1);
+    assert.ok(setup.mapView.motion.goal);
+    move(setup);
+    assert.equal(Boolean(setup.mapView.motion?.goal), isGliding);
+  }
+});
+
+test("a line leads from the middle to a piece, and is weaker while another folder is pressed", async () => {
+  let colour = 0;
+  globalThis.getComputedStyle = () => ({ color: `rgb(${(colour += 20)}, 200, 100)`, backgroundColor: "rgb(0, 0, 0)" });
+  const { page, canvas } = await openedPage({
+    loadMap: (id) => makeMap(id, {
+      places: [0, 0, 0, 0, 0, 0, 900, 0, 0],
+      strands: { group: [0, 1], via: [0, 0, 0, 300, 0, 0], end: [0, 0, 0, 600, 0, 0] },
+    }),
+  });
+  const { mapView } = page;
+  mapView.motion = null;
+  mapView.view = { turn: 0, tilt: 0, zoom: 1, middle: [0, 0, 0] };
+  canvas.rect = { left: 0, top: 0, width: 200, height: 100 };
+  page.render(NOW);
+  const { width, pixels } = mapView.picture;
+  /** How much green there is across the line. */
+  const strength = (x) => {
+    let sum = 0;
+    for (let row = 40; row < 60; row += 1) sum += (pixels[row * width + x] >> 8) & 0xff;
+    return sum;
+  };
+  const [end, piece] = [600, 900].map((x) => projectPoints([x, 0, 0], mapView.view, 200, 100)[0]);
+  const [onStrand, onTwig] = [(100 + end) / 2, (end + piece) / 2].map(Math.round);
+  const strong = [strength(onStrand), strength(onTwig)];
+  assert.ok(strong[0] > strong[1] && strong[1] > 40, `${strong}`);
+  assert.equal(strength(Math.round(piece) + 10), 0, "beyond the piece there is nothing");
+  mapView.pressed = 0;
+  page.render(NOW);
+  assert.ok(strength(onStrand) < strong[0] / 4 && strength(onTwig) < strong[1] / 4);
 });
 
 test("Enter chooses the piece nearest to the middle", async () => {

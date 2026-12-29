@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
 import { createRandom } from "../../dev/generated-input.js";
-import { GROUP_COUNT, MAP_RADIUS, NEAR_COUNT, buildMap, groupFiles } from "./index-map.js";
+import { GROUP_COUNT, MAP_RADIUS, NEAR_COUNT, buildMap, bundleLines, groupFiles } from "./index-map.js";
 
 /** Numbers from 0 to 1, the same ones for the same seed. */
 function fractions(seed) {
@@ -246,4 +246,36 @@ test("groupFiles finishes on a path with an empty folder", async () => {
     groups: [{ name: "src", count: 1, group: 0 }],
     groupOfFile: [0],
   });
+});
+
+test("bundleLines gives every piece a strand of its folder that ends in the middle of its pieces", () => {
+  for (const [count, spread] of [[0, 0], [1, 900], [7, 0], [40, 1000], [2000, 1000]]) {
+    const random = fractions(count + 1);
+    const places = Array.from({ length: count * 3 }, () => Math.round((random() * 2 - 1) * spread));
+    const groups = Array.from({ length: count }, () => Math.floor(random() ** 2 * GROUP_COUNT));
+    const lines = bundleLines(places, groups);
+    const { strand, strands } = lines;
+    const label = `${count} pieces`;
+    assert.equal(strand.length, count, label);
+    assert.equal(strands.via.length, strands.group.length * 3, label);
+    assert.ok([...strands.via, ...strands.end].every((value) => Number.isInteger(value) && Math.abs(value) <= spread), label);
+    strand.forEach((number, piece) => assert.equal(strands.group[number], groups[piece], label));
+    const middles = strands.group.flatMap((_, number) => {
+      const own = groups.keys().filter((piece) => strand[piece] === number).toArray();
+      return [0, 1, 2].map((axis) => Math.round(own.reduce((sum, piece) => sum + places[piece * 3 + axis], 0) / own.length));
+    });
+    assert.deepEqual(strands.end.map((value) => value + 0), middles.map((value) => value + 0), label);
+    assert.deepEqual(bundleLines(places, groups), lines, `${label}, a second time`);
+    if (count === 2000) assert.ok(strands.group.length > count / 32 && strands.group.length < count / 8, `${strands.group.length} strands`);
+  }
+});
+
+test("pieces that lie far apart never share a strand", () => {
+  const random = fractions(5);
+  const corners = [-900, 900].flatMap((x) => [-900, 900].flatMap((y) => [-900, 900].map((z) => [x, y, z])));
+  const cornerOf = Array.from({ length: 160 }, () => Math.floor(random() * corners.length));
+  const places = cornerOf.flatMap((corner) => corners[corner].map((value) => value + Math.round(random() * 60)));
+  const { strand } = bundleLines(places, cornerOf.map(() => 0));
+  const cornersOf = Map.groupBy(cornerOf.keys(), (piece) => strand[piece]).values().map((pieces) => new Set(pieces.map((piece) => cornerOf[piece])).size);
+  assert.ok(cornersOf.every((count) => count === 1));
 });

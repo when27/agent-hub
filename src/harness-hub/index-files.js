@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { basename, join } from "node:path";
 import { PROJECT_INDEX_LIMITS, canonicalRootHash, openDatabase, readMeta, stateIndexBase } from "../project-index.js";
-import { buildMap, groupFiles } from "./index-map.js";
+import { buildMap, bundleLines, groupFiles } from "./index-map.js";
 
 const ID = /^[a-f0-9]{32}$/;
 /** A larger index is shown by an even selection, because the time for a map grows with the square of its pieces. */
@@ -138,6 +138,7 @@ export async function readIndexMap(stateDir, id, { limit = MAP_PIECE_LIMIT } = {
   const counts = paths.map(() => 0);
   for (const number of file) counts[number]++;
   const { groups, groupOfFile } = groupFiles(paths, counts);
+  const map = buildMap(vectors, pieces.length, dim);
   return {
     id,
     total,
@@ -147,6 +148,7 @@ export async function readIndexMap(stateDir, id, { limit = MAP_PIECE_LIMIT } = {
     first: pieces.map(({ start_line }) => start_line),
     last: pieces.map(({ end_line }) => end_line),
     name: pieces.map(({ symbol_name }) => (symbol_name ?? "").slice(0, NAME_MAX)),
-    ...buildMap(vectors, pieces.length, dim),
+    ...map,
+    ...bundleLines(map.places, file.map((number) => groupOfFile[number])),
   };
 }

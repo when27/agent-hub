@@ -54,6 +54,7 @@
 
 ## Search code
 
+- An index helps most while you don't know the project yet: at the start of a session, after a compaction and in every helper. Begin there with `hybrid_search`, not with grep.
 - Search in this order: `hybrid_search` for an idea, `text_search` for an exact string or regex, `find_files` for a path. Then read with `symbol_context`, `file_outline` or `get_symbol_source` instead of opening whole files. Helpers may have only some of these tools.
 - Any printed location, such as `src/a.js:10-24`, works as `symbol` in the next tool; a comment above a declaration resolves to it. `file_outline` and `find_dependencies` also take a location in `path`. Narrow with `path`, `kind` and `skip_tests`.
 - Before editing, check `find_callers` and `impact_analysis`. After editing, run `changed_symbols` to see what changed and who still uses something you removed.
