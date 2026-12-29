@@ -26,6 +26,7 @@ import { INVENTORY_LIMIT, appsOfChats, buildProcessInventory, mergeProcessInvent
 import { SNAPSHOT_TTL_MS, buildSnapshot, readSnapshot, removeSnapshot, writeSnapshot } from "./snapshot.js";
 import { createSkillRoutes } from "./skill-routes.js";
 import { createReaRoutes } from "./rea-routes.js";
+import { createIndexRoutes } from "./index-routes.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -74,9 +75,9 @@ function readPackageVersion(hubRoot) {
   }
 }
 
-const PAGE_TYPES = new Map([[".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"], [".ttf", "font/ttf"]]);
+const PAGE_TYPES = new Map([[".js", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"], [".ttf", "font/ttf"], [".png", "image/png"]]);
 /** The page folder itself and the folders in it that are served, by their path in it. */
-const PAGE_FOLDERS = ["", "fonts/", "new-look/"];
+const PAGE_FOLDERS = ["", "fonts/", "new-look/", "providers/"];
 
 /** The page folder is read once so an update that replaces files cannot mix versions. */
 export function loadPageFiles(pageDir) {
@@ -167,6 +168,7 @@ export function createWindowServer({
   modelsCacheTtlMs = 5 * 60 * 1000,
   listTools = async () => (await import("./tool-list.js")).listHubTools({ config: loadConfig(), stateDir }),
   toolsCacheTtlMs = 5 * 60 * 1000,
+  indexSources, // tests and the demo have made-up indexes
   readAppPlugins,
   pluginsCacheTtlMs = 5 * 60 * 1000,
   rea,
@@ -1502,6 +1504,7 @@ export function createWindowServer({
     isExiting: () => exiting,
     now,
   });
+  const indexRoutes = createIndexRoutes({ stateDir, json, reply, cookieOk, now, ...indexSources });
   const reaRoutes = createReaRoutes({
     places: { stateDir, hubRoot },
     json,
@@ -1547,6 +1550,8 @@ export function createWindowServer({
       else if (pathname === "/skills/text") pending = skillRoutes.skillTextRoute(res, req, url);
       else if (pathname === "/skills/save") pending = skillRoutes.skillsSaveRoute(res, req);
       else if (pathname === "/skills/remove") pending = skillRoutes.skillsRemoveRoute(res, req);
+      else if (pathname === "/indexes") pending = indexRoutes.indexesRoute(res, req);
+      else if (pathname === "/indexes/map") pending = indexRoutes.indexMapRoute(res, req, url);
       else if (pathname === "/rea") pending = reaRoutes.reaRoute(res, req, url);
       else if (pathname === "/rea/action") pending = reaRoutes.reaActionRoute(res, req);
       else if (pathname === "/rea/identify") pending = reaRoutes.reaIdentifyRoute(res, req);

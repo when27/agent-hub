@@ -87,6 +87,7 @@ impl Page {
             note: &note,
             is_error: desk.list.error.is_some(),
             add: Some("New skill"),
+            first: ("Leader board", icon::TROPHY),
         };
         let span = &mut self.span;
         let mut from_board = None;

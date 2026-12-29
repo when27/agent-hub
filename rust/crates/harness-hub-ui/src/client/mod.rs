@@ -34,10 +34,13 @@ const ACTION_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(16 * 60);
 /// `POST /rea/action` may install REA with npm, whose install deadline is 15 minutes.
 const REA_ACTION_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+/// The server gives up on a map after 90 seconds and makes two at once. This window asks for at
+/// most [`MAX_IN_FLIGHT_REQUESTS`], so one may wait for another first.
+const INDEX_MAP_REQUEST_TIMEOUT: Duration = Duration::from_secs(185);
 /// Used when the command channel closes without an explicit [`ClientCommand::Shutdown`].
 const CLOSED_CHANNEL_LIMIT: Duration = Duration::from_millis(800);
 /// Successful page answers are JSON; this cap keeps one answer from filling memory.
-const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024; // the map of a very large project takes some megabytes
 /// At most this many page requests run at the same time.
 const MAX_IN_FLIGHT_REQUESTS: usize = 4;
 /// Page requests waiting for a free slot. When full, the next request fails at once.
@@ -166,6 +169,10 @@ pub enum Request {
     Skills,
     /// `GET /tools`: the hub's own tools, and how often each was used.
     Tools,
+    /// `GET /indexes`: every project index on this computer.
+    Indexes,
+    /// `GET /indexes/map?id=`: the pieces of one index.
+    IndexMap(String),
     /// `GET /update?refresh=1`, the page's "Check for updates" action.
     CheckUpdate,
     /// `POST /update`.
@@ -1272,6 +1279,8 @@ fn request_route(request: Request) -> (&'static str, &'static str) {
         Request::Plugins(true) => ("GET", "/plugins?refresh=1"),
         Request::Skills => ("GET", "/skills"),
         Request::Tools => ("GET", "/tools"),
+        Request::Indexes => ("GET", "/indexes"),
+        Request::IndexMap(_) => ("GET", "/indexes/map"),
         Request::Rea { refresh: false } => ("GET", "/rea"),
         Request::Rea { refresh: true } => ("GET", "/rea?refresh=1"),
         Request::ReaAction { .. } => ("POST", "/rea/action"),
@@ -1309,6 +1318,7 @@ impl RequestTimeouts {
             Request::Update => self.update,
             Request::ClientUpdate(_) => self.update,
             Request::ReaAction { .. } => REA_ACTION_TIMEOUT,
+            Request::IndexMap(_) => INDEX_MAP_REQUEST_TIMEOUT,
             Request::Models(_)
             | Request::Plugins(_)
             | Request::CheckUpdate
@@ -1316,9 +1326,11 @@ impl RequestTimeouts {
             | Request::Manager
             | Request::Rea { .. }
             | Request::ReaIdentify { .. } => self.action,
-            Request::Pipeline | Request::Changelog | Request::Skills | Request::Tools => {
-                self.default
-            }
+            Request::Pipeline
+            | Request::Changelog
+            | Request::Skills
+            | Request::Tools
+            | Request::Indexes => self.default,
         }
     }
 }
@@ -1453,6 +1465,11 @@ fn http_call(base_url: &str, work: &Work) -> Option<(&'static str, reqwest::Url,
     match work {
         Work::Page(request) => {
             let (method, path) = request_route(request.clone());
+            if let Request::IndexMap(id) = request {
+                let mut url = page(path)?;
+                url.query_pairs_mut().append_pair("id", id.as_str());
+                return Some((method, url, b"{}".to_vec()));
+            }
             let body = match request {
                 Request::ClientUpdate(app) => serde_json::json!({ "id": app }).to_string(),
                 Request::ReaAction { body } => body.to_string(),

@@ -8,6 +8,7 @@ use crate::canvas::menu_popup::MenuStyle;
 use crate::canvas::{Canvas, CanvasAction, CanvasInput, ZOOM_STEP};
 use crate::client::Request;
 use crate::client::{ClientCommand, ClientEvent, ClientHandle, WindowBounds};
+use crate::new_look::indexes::model::{IndexMap, Indexes};
 use crate::new_look::plugins::Plugins;
 use crate::new_look::skills::desk::{Call, Desk};
 use crate::new_look::skills::model::Skills;
@@ -53,6 +54,7 @@ pub(crate) struct Loaded<T> {
     pub(crate) data: Option<T>,
     pub(crate) is_loading: bool,
     pub(crate) error: Option<String>,
+    revision: u64,
 }
 
 impl<T> Default for Loaded<T> {
@@ -61,6 +63,7 @@ impl<T> Default for Loaded<T> {
             data: None,
             is_loading: false,
             error: None,
+            revision: 0,
         }
     }
 }
@@ -79,9 +82,17 @@ impl<T> Loaded<T> {
     pub(crate) fn finish(&mut self, answer: Result<T, String>) {
         self.is_loading = false;
         match answer {
-            Ok(data) => self.data = Some(data),
+            Ok(data) => {
+                self.data = Some(data);
+                self.error = None;
+                self.revision = self.revision.wrapping_add(1);
+            }
             Err(message) => self.error = Some(message),
         }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -100,6 +111,9 @@ struct PageData {
     changelog_error: Option<String>,
     plugins: Loaded<Plugins>,
     tools: Loaded<Tools>,
+    indexes: Loaded<Indexes>,
+    index_map: Loaded<IndexMap>,
+    index_map_id: Option<String>,
     busy: Option<&'static str>,
     manager_pending: bool,
 }
@@ -431,6 +445,7 @@ impl ShellApp {
             View::Plugins => self.request(Request::Plugins(false)),
             View::Skills => self.request(Request::Skills),
             View::Tools => self.request(Request::Tools),
+            View::Indexes => self.request(Request::Indexes),
             View::Rea if self.rea.loaded.data.is_none() && !self.rea.loaded.is_loading => {
                 self.request(Request::Rea { refresh: false });
             }
@@ -454,6 +469,7 @@ impl ShellApp {
             View::Plugins => self.request(Request::Plugins(true)),
             View::Skills => self.request(Request::Skills),
             View::Tools => self.request(Request::Tools),
+            View::Indexes => self.request(Request::Indexes),
             View::Rea => self.request(Request::Rea { refresh: true }),
             View::Changelog => self.request(Request::Changelog),
             View::Settings => self.request(Request::CheckUpdate),
@@ -615,6 +631,20 @@ impl ShellApp {
                     return;
                 }
             }
+            Request::Indexes => {
+                if !data.indexes.start() {
+                    return;
+                }
+            }
+            Request::IndexMap(ref id) => {
+                if data.index_map_id.as_deref() != Some(id.as_str()) {
+                    data.index_map = Loaded::default();
+                    data.index_map_id = Some(id.as_str().to_owned());
+                }
+                if !data.index_map.start() {
+                    return;
+                }
+            }
             Request::Manager => {
                 if data.manager_pending {
                     return;
@@ -679,12 +709,21 @@ impl ShellApp {
             self.show_note(text, false, now_ms);
             return;
         }
-        match request {
+        match &request {
             Request::Plugins(_) => {
                 return self.data.plugins.finish(result.and_then(Plugins::parse));
             }
             Request::Skills => return self.skills.hear_list(result.and_then(Skills::parse)),
             Request::Tools => return self.data.tools.finish(result.and_then(Tools::parse)),
+            Request::Indexes => {
+                return self.data.indexes.finish(result.and_then(Indexes::parse));
+            }
+            Request::IndexMap(id) => {
+                if self.data.index_map_id.as_deref() != Some(id.as_str()) {
+                    return;
+                }
+                return self.data.index_map.finish(result.and_then(IndexMap::parse));
+            }
             _ => {}
         }
         let busy_kind = busy_kind(&request);
@@ -748,6 +787,8 @@ impl ShellApp {
                 | Request::Plugins(_)
                 | Request::Skills
                 | Request::Tools
+                | Request::Indexes
+                | Request::IndexMap(_)
                 | Request::Rea { .. }
                 | Request::ReaAction { .. }
                 | Request::ReaIdentify { .. } => {}
@@ -1088,6 +1129,16 @@ impl ShellApp {
         &self.data.tools
     }
 
+    /// What the Indexes page shows.
+    pub(crate) fn indexes(&self) -> &Loaded<Indexes> {
+        &self.data.indexes
+    }
+
+    /// The map of `id`, while it is the one that this window asked for.
+    pub(crate) fn index_map(&self, id: &str) -> Option<&Loaded<IndexMap>> {
+        (self.data.index_map_id.as_deref() == Some(id)).then_some(&self.data.index_map)
+    }
+
     /// Does what the Skills page wants after a frame.
     pub(crate) fn apply_skills(&mut self, asked: crate::new_look::skills::Asked, now_ms: f64) {
         if asked.refresh {
@@ -1233,7 +1284,11 @@ impl ShellApp {
             }
             return None;
         }
-        let actions = read_keys_for(ctx, terminal_focused);
+        let actions = if self.page == View::Indexes {
+            read_keys_with(ctx, false)
+        } else {
+            read_keys_for(ctx, terminal_focused)
+        };
         if terminal_focused {
             if actions.terminal {
                 self.toggle_terminal();
@@ -1475,8 +1530,14 @@ pub(crate) struct KeyActions {
 
 /// Read the keyboard shortcuts for this frame, consuming the keys that match.
 pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
+    read_keys_with(ctx, true)
+}
+
+/// A page can keep the keys that it uses itself, such as Escape and the zoom keys of a map.
+fn read_keys_with(ctx: &egui::Context, takes_canvas_keys: bool) -> KeyActions {
     let mut actions = KeyActions {
-        clear_selection: !ctx.text_edit_focused()
+        clear_selection: takes_canvas_keys
+            && !ctx.text_edit_focused()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
         toggle_sidebar: ctx.input_mut(|input| {
             input.consume_shortcut(&egui::KeyboardShortcut::new(
@@ -1509,21 +1570,23 @@ pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
         }
         actions.presets = consume_plain_key(input, egui::Key::P);
         actions.refresh = consume_plain_key(input, egui::Key::R);
-        actions.fit = consume_plain_key(input, egui::Key::F);
-        actions.arrange = consume_plain_key(input, egui::Key::A);
-        actions.zoom_in = consume_plain_key(input, egui::Key::Plus)
-            || consume_plain_key(input, egui::Key::Equals);
-        actions.zoom_out = consume_plain_key(input, egui::Key::Minus);
-        actions.reset_zoom = consume_plain_key(input, egui::Key::Num0);
-        actions.show = if consume_plain_key(input, egui::Key::Num1) {
-            Some(ShowMode::Task)
-        } else if consume_plain_key(input, egui::Key::Num2) {
-            Some(ShowMode::Active)
-        } else if consume_plain_key(input, egui::Key::Num3) {
-            Some(ShowMode::All)
-        } else {
-            None
-        };
+        if takes_canvas_keys {
+            actions.fit = consume_plain_key(input, egui::Key::F);
+            actions.arrange = consume_plain_key(input, egui::Key::A);
+            actions.zoom_in = consume_plain_key(input, egui::Key::Plus)
+                || consume_plain_key(input, egui::Key::Equals);
+            actions.zoom_out = consume_plain_key(input, egui::Key::Minus);
+            actions.reset_zoom = consume_plain_key(input, egui::Key::Num0);
+            actions.show = if consume_plain_key(input, egui::Key::Num1) {
+                Some(ShowMode::Task)
+            } else if consume_plain_key(input, egui::Key::Num2) {
+                Some(ShowMode::Active)
+            } else if consume_plain_key(input, egui::Key::Num3) {
+                Some(ShowMode::All)
+            } else {
+                None
+            };
+        }
     });
     actions
 }

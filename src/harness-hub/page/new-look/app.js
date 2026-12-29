@@ -21,6 +21,7 @@ import { tickLockCountdowns } from "../views.js";
 import { FilterBar, StatusBar, TopBar } from "./bars.js";
 import { ChangelogPage } from "./changelog.js";
 import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
+import { IndexesPage } from "./indexes.js";
 import { DetailsPanel } from "./panel.js";
 import { PluginsPage } from "./plugins.js";
 import { PresetsPage } from "./presets.js";
@@ -38,6 +39,7 @@ const PAGE_TITLES = {
   plugins: "Plugins",
   skills: "Skills",
   tools: "Tools",
+  indexes: "Indexes",
   rea: "REA",
   changelog: "Changelog",
   settings: "Settings",
@@ -160,6 +162,11 @@ const skillsPage = new SkillsPage({
   onNote: showNote,
 });
 const toolsPage = new ToolsPage({ load: () => getJson("/tools"), onChange: scheduleRender });
+const indexesPage = new IndexesPage({
+  load: () => getJson("/indexes"),
+  loadMap: (id) => getJson(`/indexes/map?id=${id}`),
+  onChange: scheduleRender,
+});
 const reaPage = new ReaPage({
   onRefresh: () => void loadRea(true),
   onAction: (payload) => void runReaAction(payload),
@@ -660,6 +667,7 @@ function flushRender() {
   if (activePage === "plugins") pluginsPage.render({ ...plugins, openHarnesses: state.openHarnesses });
   if (activePage === "skills") skillsPage.render();
   if (activePage === "tools") toolsPage.render();
+  if (activePage === "indexes") indexesPage.render();
   if (activePage === "rea") reaPage.render({ ...rea });
   if (activePage === "changelog") changelogPage.render(changelog);
   if (activePage === "settings") {
@@ -704,6 +712,7 @@ function setPage(page) {
   if (page === "plugins") void loadPlugins(false);
   if (page === "skills") void skillsPage.refresh();
   if (page === "tools") void toolsPage.refresh();
+  if (page === "indexes") void indexesPage.refresh();
   if (page === "rea") void loadRea(false);
   if (page === "changelog" && !changelog.markdown) void loadChangelog();
 }
@@ -834,6 +843,8 @@ async function refreshCurrentPage() {
       await skillsPage.reload();
     } else if (activePage === "tools") {
       await toolsPage.refresh();
+    } else if (activePage === "indexes") {
+      await indexesPage.refresh();
     } else if (activePage === "rea") {
       await loadRea(true);
     } else if (activePage === "changelog") {

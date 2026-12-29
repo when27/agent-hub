@@ -9,8 +9,8 @@ use super::badge::joined;
 use super::library::model::{Span, Uses, used_text};
 use super::library::{Asked, BoardAsked, BoardFacts, Library, List, show_board};
 use super::page::{show_head, show_lead, show_text, show_text_as, speak};
-use super::paint_text;
 use super::theme::{HEADING, Look, MONO, READING, SMALL, TEXT, layout};
+use super::{icon, paint_text};
 use crate::shell::Loaded;
 use eframe::egui::{Rect, Role, Ui, pos2, vec2};
 pub use model::Tools;
@@ -50,6 +50,7 @@ impl Page {
             note: &note,
             is_error: tools.error.is_some(),
             add: None,
+            first: ("Leader board", icon::TROPHY),
         };
         let open = self.open.as_deref().unwrap_or_default();
         let span = &mut self.span;

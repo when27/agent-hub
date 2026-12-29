@@ -25,6 +25,7 @@
 .icon-puzzle-open,
 .icon-skills-open,
 .icon-tools-open,
+.icon-indexes-open,
 .icon-rea-open,
 .icon-terminal-open,
 .icon-scroll-open,
@@ -59,6 +60,7 @@
 .icon-puzzle-open::before { content: "\e596"; }
 .icon-skills-open::before { content: "\e62c"; }
 .icon-tools-open::before { content: "\eca0"; }
+.icon-indexes-open::before { content: "\e1de"; }
 .icon-rea-open::before { content: "\ec7a"; }
 .icon-terminal-open::before { content: "\eae8"; }
 .icon-scroll-open::before { content: "\eb7a"; }
@@ -70,6 +72,7 @@
 .icon-puzzle::before { content: "\e596"; }
 .icon-skills::before { content: "\e62c"; }
 .icon-tools::before { content: "\eca0"; }
+.icon-indexes::before { content: "\e1de"; }
 .icon-rea::before { content: "\ec7a"; }
 .icon-trophy::before { content: "\e67e"; }
 .icon-file::before { content: "\e23a"; }

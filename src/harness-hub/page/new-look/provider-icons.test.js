@@ -6,40 +6,23 @@ import {
   makeProviderIcon,
   PROVIDER_IDS,
   PROVIDER_META,
-  providerColor,
   providerForModel,
-  providerLabel,
 } from "./provider-icons.js";
 
 useFakePage();
 
-test("every provider has metadata and a brand colour", () => {
+test("every provider has a name and a picture of its own logo", () => {
   assert.deepEqual(PROVIDER_IDS, [
     "deepseek", "claude", "gemini", "openai", "qwen", "glm", "antigravity", "ollama", "lmstudio", "generic",
   ]);
-  for (const id of PROVIDER_IDS) {
-    const meta = PROVIDER_META[id];
-    assert.equal(meta.id, id);
-    assert.equal(typeof meta.label, "string");
-    assert.ok(meta.label.length > 0);
-    assert.ok(meta.color.length > 0);
-    assert.ok(meta.shapes.length > 0, id);
-    assert.ok(meta.shapes.every((shape) => shape.tag === "path" || shape.tag === "circle"));
-  }
-  assert.equal(PROVIDER_META.deepseek.color, "#4D6BFE", "DeepSeek blue whale");
-  assert.equal(PROVIDER_META.deepseek.shapes.some((shape) => shape.tag === "circle"), true, "whale eye");
-  assert.equal(PROVIDER_META.claude.color, "#D97757");
-  assert.equal(PROVIDER_META.claude.shapes.filter((shape) => shape.tag === "path").length, 2, "Greek Lambda mark");
-  assert.equal(PROVIDER_META.gemini.color, "#4285F4");
-  assert.match(PROVIDER_META.gemini.shapes[0].d, /c1\.1 5\.4/, "4-point Gemini star");
-  assert.equal(PROVIDER_META.openai.color, "#10A37F");
-  assert.equal(PROVIDER_META.qwen.color, "#615CED");
-  assert.equal(PROVIDER_META.glm.color, "#0EA5E9");
-  assert.equal(PROVIDER_META.antigravity.color, "#38BDF8");
-  assert.equal(providerLabel("claude"), "Claude (Anthropic)");
-  assert.equal(providerLabel("missing"), "Model");
-  assert.equal(providerColor("gemini"), "#4285F4");
-  assert.equal(providerColor("missing"), "currentColor");
+  const pictures = PROVIDER_IDS.map((id) => {
+    const picture = readFileSync(new URL(`../providers/${id}.png`, import.meta.url));
+    assert.equal(picture.subarray(1, 4).toString("latin1"), "PNG", id);
+    assert.deepEqual([picture.readUInt32BE(16), picture.readUInt32BE(20)], [128, 128], id);
+    assert.ok(PROVIDER_META[id].label.length > 0);
+    return picture.toString("base64");
+  });
+  assert.equal(new Set(pictures).size, PROVIDER_IDS.length, "no two providers share a picture");
 });
 
 test("model names win over providers and agents", () => {
@@ -69,44 +52,21 @@ test("model names win over providers and agents", () => {
   }
 });
 
-test("makeProviderIcon builds a CSP-safe inline SVG with createElementNS only", () => {
-  let namespaces = 0;
-  const original = document.createElementNS;
-  document.createElementNS = (namespace, tag) => {
-    namespaces += 1;
-    return original(namespace, tag);
-  };
+test("makeProviderIcon shows the picture of the provider", () => {
   const icon = makeProviderIcon("deepseek", { size: 18 });
-  assert.equal(icon.tag, "svg");
-  assert.equal(icon.getAttribute("viewBox"), "0 0 24 24");
-  assert.equal(icon.getAttribute("width"), "18");
-  assert.equal(icon.getAttribute("height"), "18");
-  assert.equal(icon.getAttribute("aria-hidden"), "true");
-  assert.equal(icon.getAttribute("focusable"), "false");
   assert.equal(icon.dataset.provider, "deepseek");
   assert.ok(icon.classList.contains("provider-icon"));
-  assert.ok(icon.classList.contains("is-deepseek"));
-  assert.equal(icon.children.length, 2);
-  assert.equal(icon.children[0].tag, "path");
-  assert.equal(icon.children[0].getAttribute("fill"), "#4D6BFE");
-  assert.equal(icon.children[1].tag, "circle");
-  assert.ok(namespaces >= 3, "the svg and its shapes came from createElementNS");
+  assert.ok(!icon.classList.contains("is-plain"));
+  assert.deepEqual([icon.style.width, icon.style.height], ["18px", "18px"]);
+  assert.equal(icon.style.getPropertyValue("--logo"), 'url("/page/providers/deepseek.png")');
+  assert.equal(icon.getAttribute("aria-hidden"), "true");
 
-  const labelled = makeProviderIcon({ model: "claude-opus-4-6" }, { size: 24, decorative: false });
-  assert.equal(labelled.dataset.provider, "claude");
+  const labelled = makeProviderIcon({ model: "gpt-5.4" }, { decorative: false });
+  assert.equal(labelled.dataset.provider, "openai");
+  assert.ok(labelled.classList.contains("is-plain"), "a logo without colours takes the colour of the text");
   assert.equal(labelled.getAttribute("role"), "img");
-  assert.equal(labelled.getAttribute("aria-label"), "Claude (Anthropic)");
+  assert.equal(labelled.getAttribute("aria-label"), "OpenAI / Codex");
   assert.equal(labelled.getAttribute("aria-hidden"), null);
-  assert.equal(labelled.getAttribute("width"), "24");
-  assert.equal(labelled.children[0].getAttribute("fill"), "#D97757");
 
-  const generic = makeProviderIcon({ agent: "acme", model: "mystery" });
-  assert.equal(generic.dataset.provider, "generic");
-  assert.equal(generic.children[0].getAttribute("fill"), "currentColor");
-});
-
-test("the provider icon module stays pure DOM and never writes markup strings", () => {
-  const source = readFileSync(new URL("./provider-icons.js", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML/);
-  assert.doesNotMatch(source, /<svg/);
+  assert.equal(makeProviderIcon({ agent: "acme", model: "mystery" }).dataset.provider, "generic");
 });

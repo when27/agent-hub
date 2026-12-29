@@ -80,7 +80,7 @@
 - Chats and helpers are arranged for the size of the window. **Manage Agent Hub** in the sidebar opens the manager.
 - The native window has a **Terminal** page with the user's own shell in up to eight tabs. Agents cannot reach it, the browser page does not have it, and it ends with the window.
 - The Presets & Pipeline page also offers the ready-made templates, searchable/typeable model pickers with provider brand icons, and a **Copy preset** button. The top bar has a **Refresh** button (`R`) for the active page.
-- **Plugins** lists the hub's plugins and those of the agent apps; it only shows them. **Skills** lets the user read, change and add skills (own ones are `my-<name>`). **Tools** explains every hub tool. **REA** manages the optional Reverse Engineer Anything integration (by morluto and contributors, MIT) and runs read-only file identification. Skills and Tools show how often each one was used, counted in `local/use-counts.json`.
+- **Plugins** lists the hub's plugins and those of the agent apps; it only shows them. **Skills** lets the user read, change and add skills (own ones are `my-<name>`). **Tools** explains every hub tool. **Indexes** lists the project indexes on this computer and draws one as a 3D map of its vectors; it only reads. **REA** manages the optional Reverse Engineer Anything integration (by morluto and contributors, MIT) and runs read-only file identification. Skills and Tools show how often each one was used, counted in `local/use-counts.json`.
 - After a restart it restores a short, cleaned snapshot (30 minutes; no prompts, transcripts, command lines or full paths).
 
 ## Commands for the user

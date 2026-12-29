@@ -30,8 +30,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  /* Lower in a low window, so that the chats and the update button below the eight rows stay free. */
-  height: clamp(22px, round(down, (100cqh - 252px) / 8, 1px), 34px);
+  /* Lower in a low window, so that the chats and the update button below the ten rows stay free. */
+  height: clamp(18px, round(down, (100cqh - 252px) / 10, 1px), 34px);
   padding: 0 10px;
   border: 0;
   border-radius: 6px;

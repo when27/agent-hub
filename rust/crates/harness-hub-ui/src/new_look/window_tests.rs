@@ -971,6 +971,7 @@ fn a_list_that_could_not_be_read_can_be_asked_for_again() {
         ("Plugins", Request::Plugins(false)),
         ("Skills", Request::Skills),
         ("Tools", Request::Tools),
+        ("Indexes", Request::Indexes),
     ] {
         let (mut window, _state, mut commands) = window_with_terminal(false, false);
         let ctx = context(egui::Theme::Light);
@@ -997,6 +998,94 @@ fn a_list_that_could_not_be_read_can_be_asked_for_again() {
                 .iter()
                 .any(|asked| { std::mem::discriminant(asked) == std::mem::discriminant(&request) })
         );
+    }
+}
+
+#[test]
+fn opening_the_first_index_asks_for_its_map_once_and_speaks_the_legend() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut window = Window::new(ShellApp::new(handle, None, None, false));
+    let ctx = context(egui::Theme::Light);
+    ctx.enable_accesskit();
+    let mut time = 0.0;
+    next_frame(&mut window, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    click_app_exact(&mut window, &ctx, &mut time, "Indexes");
+    let asked = take_requested_commands(&mut commands);
+    assert!(asked.contains(&Request::Indexes), "{asked:?}");
+    let answers = super::demo::indexes(0.0);
+    let first_id = answers["list"]["indexes"][0]["id"]
+        .as_str()
+        .expect("the made-up index has an id")
+        .to_owned();
+    window.app.handle_event(
+        ClientEvent::Response {
+            request: Request::Indexes,
+            result: Ok(answers["list"].clone()),
+        },
+        0.0,
+    );
+    for _ in 0..2 {
+        next_frame(&mut window, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    click_text(&mut window, &ctx, &mut time, "online-shop");
+    let labels = |output: &egui::FullOutput| -> Vec<String> {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut spoken = std::collections::BTreeSet::new();
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        let output = next_frame(&mut window, &ctx, &mut time, Vec::new());
+        spoken.extend(labels(&output));
+        output.drop_without_applying_deltas();
+        requests.extend(take_requested_commands(&mut commands));
+    }
+    let maps: Vec<String> = requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::IndexMap(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(maps, vec![first_id.clone()], "{requests:?}");
+    window.app.handle_event(
+        ClientEvent::Response {
+            request: Request::IndexMap(first_id),
+            result: Ok(answers["map"].clone()),
+        },
+        0.0,
+    );
+    for _ in 0..3 {
+        let output = next_frame(&mut window, &ctx, &mut time, Vec::new());
+        spoken.extend(labels(&output));
+        output.drop_without_applying_deltas();
+        requests.extend(take_requested_commands(&mut commands));
+    }
+    let maps = requests.iter().filter_map(|request| match request {
+        Request::IndexMap(_) => Some(()),
+        _ => None,
+    });
+    assert_eq!(maps.count(), 1, "{requests:?}");
+    for name in [
+        "src/cart",
+        "src/payment",
+        "src/account",
+        "tests",
+        "docs",
+        "src/search",
+        "Everything else",
+    ] {
+        assert!(spoken.contains(name), "missing {name}: {spoken:?}");
     }
 }
 

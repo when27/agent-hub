@@ -63,6 +63,7 @@ pub(super) fn play(line: &str) -> (&str, Harness<'static>) {
         .with_theme(theme)
         .with_context_setup(|ctx| {
             init(ctx);
+            super::motion::set_reduced(ctx, true); // the map of an index turns for 14 seconds
             // For other scripts, as in the real window.
             ctx.add_font_provider(Arc::new(
                 egui_system_font_provider::SystemFontProvider::new(),

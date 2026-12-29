@@ -4,7 +4,7 @@ import { SPANS, boardLead, leaderBoard, placesAbove, shownRows } from "./library
 import { byId, make, makeIcon } from "./sidebar.js";
 
 /** Replaces what `el` holds, and gives the keyboard back to the button with the same `data-key` or `data-fold`. */
-function redraw(el, children) {
+export function redraw(el, children) {
   const { key, fold } = el.contains(document.activeElement) ? document.activeElement.dataset : {};
   el.replaceChildren(...children);
   if (key === undefined && fold === undefined) return;
@@ -57,9 +57,10 @@ export class ListNote {
   }
 }
 
-/** The two halves of the page. `onOpen(key)` gets "" for the leader board and null to go back to the list in a narrow window. */
+/** The two halves of the page. `onOpen(key)` gets "" for the first row and null to go back to the list in a narrow window. */
 export class Library {
-  constructor({ rootId, name, searchText, top = [], onOpen, onQuery, onRetry }) {
+  constructor({ rootId, name, searchText, top = [], allRow = { title: "Leader board", icon: "trophy" }, onOpen, onQuery, onRetry }) {
+    this.allRow = allRow;
     this.folders = [];
     this.openKey = null;
     this.folded = new Set(); // ids of folders and keys of skills, until the window closes
@@ -130,8 +131,8 @@ export class Library {
     const drawn = JSON.stringify([folders, openKey, [...this.folded], isSearching]);
     if (drawn === this.drawn) return;
     this.drawn = drawn;
-    const board = makeRow({ key: "", title: "Leader board", isTopic: false, count: 0, isUnsaved: false }, !openKey);
-    board.prepend(makeIcon("trophy"));
+    const board = makeRow({ key: "", title: this.allRow.title, isTopic: false, count: 0, isUnsaved: false }, !openKey);
+    board.prepend(makeIcon(this.allRow.icon));
     redraw(this.rows, [board, ...folders.map((folder) => this.makeFolder(folder, isSearching))]);
   }
 
@@ -164,6 +165,26 @@ export class Library {
     el.append(list);
     return el;
   }
+}
+
+/** One row of a leader board or of the index overview. `key` is the button's `data-key`, `name` when missing. */
+export function makeBoardRow({ key, rank, name, count, share, details, isGone = false }) {
+  const button = make("button", "board-row");
+  button.type = "button";
+  button.dataset.key = key ?? name;
+  button.disabled = isGone;
+  const track = make("span", "board-track");
+  const bar = make("span", "board-bar");
+  bar.style.width = `${Math.max(1, share * 100)}%`;
+  track.append(bar);
+  button.append(
+    make("span", "board-rank", String(rank)),
+    make("span", "board-name", name),
+    track,
+    make("span", "board-count", String(count)),
+    make("span", "board-details", isGone ? `removed · ${details}` : details),
+  );
+  return button;
 }
 
 /** Who was used how often. A click on a row opens it. */
@@ -216,23 +237,8 @@ export class LeaderBoard {
   }
 
   makeRow({ rank, name, count, share, details, isGone }) {
-    const button = make("button", "board-row");
-    button.type = "button";
-    button.dataset.key = name;
-    button.disabled = isGone;
-    const track = make("span", "board-track");
-    const bar = make("span", "board-bar");
-    bar.style.width = `${Math.max(1, share * 100)}%`;
-    track.append(bar);
-    button.append(
-      make("span", "board-rank", String(rank)),
-      make("span", "board-name", name),
-      track,
-      make("span", "board-count", String(count)),
-      make("span", "board-details", isGone ? `removed · ${details}` : details),
-    );
     const item = make("li");
-    item.append(button);
+    item.append(makeBoardRow({ rank, name, count, share, details, isGone }));
     return item;
   }
 }

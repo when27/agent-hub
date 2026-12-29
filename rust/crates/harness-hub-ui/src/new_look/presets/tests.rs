@@ -703,7 +703,7 @@ fn preset_of(name: &str) -> Option<PresetId> {
 
 #[test]
 fn provider_detection_and_custom_models_match_the_page_fixture() {
-    use crate::new_look::provider_icons::provider_for_model;
+    use crate::new_look::provider_icons::{Provider, provider_for_model};
 
     let fixture: Value = serde_json::from_str(PROVIDER_FIXTURE).expect("the fixture is readable");
 
@@ -713,6 +713,12 @@ fn provider_detection_and_custom_models_match_the_page_fixture() {
         .collect();
     assert_eq!(fixture["agents"], json!(agents));
     assert_eq!(fixture["efforts"], json!(CUSTOM_EFFORTS));
+
+    let plain = Provider::ALL
+        .into_iter()
+        .filter(|provider| provider.is_plain());
+    let plain: Vec<&str> = plain.map(Provider::id).collect();
+    assert_eq!(fixture["plain"], json!(plain));
 
     let detect = fixture["detect"].as_array().expect("detect cases");
     assert!(!detect.is_empty());

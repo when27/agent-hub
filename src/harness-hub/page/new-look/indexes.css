@@ -1,0 +1,147 @@
+/* The Indexes page: the overview and the map of one index. */
+
+.index-overview { max-width: 860px; }
+.index-overview .board-row { grid-template-columns: 20px minmax(120px, 210px) minmax(60px, 1fr) 56px 132px; }
+
+.index-view { display: flex; flex-direction: column; min-height: 100%; max-width: 980px; }
+.index-facts { flex: none; }
+.index-fact { overflow-wrap: anywhere; }
+.index-view > .notice { flex: none; }
+.index-no-map { flex: none; margin-top: 10px; }
+
+.index-map-area { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; margin-top: 14px; }
+.index-map-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 300px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  overflow: hidden;
+}
+/* Out of the flow: a canvas has a height of its own, so the box would grow with every picture. */
+.index-map-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+}
+.index-map-canvas:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -3px; }
+.index-map-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; }
+.index-map-tools .button { border: 1px solid var(--line); background: var(--card); }
+.index-map-tools .button:hover:enabled { background: var(--raised); }
+
+.index-map-waiting {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 16px;
+  color: var(--fg2);
+  font: var(--type-text);
+  text-align: center;
+  pointer-events: none;
+}
+.index-map-box > .list-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--canvas);
+  text-align: center;
+}
+.index-map-box > .list-note.is-empty { display: none; }
+
+.index-map-label {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: min(400px, calc(100% - 16px));
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font: var(--type-small);
+  pointer-events: none;
+  overflow: hidden;
+}
+.index-map-label-place { overflow: hidden; color: var(--fg); font: var(--type-mono); text-overflow: ellipsis; white-space: nowrap; }
+.index-map-label-name { overflow: hidden; color: var(--fg2); text-overflow: ellipsis; white-space: nowrap; }
+
+/* Group colours sit on a dot's `color`, so the canvas can read them from a computed style. */
+
+.index-group-colour[data-group="0"] { color: var(--map-1); }
+.index-group-colour[data-group="1"] { color: var(--map-2); }
+.index-group-colour[data-group="2"] { color: var(--map-3); }
+.index-group-colour[data-group="3"] { color: var(--map-4); }
+.index-group-colour[data-group="4"] { color: var(--map-5); }
+.index-group-colour[data-group="5"] { color: var(--map-6); }
+.index-group-colour[data-group="6"] { color: var(--map-rest); }
+.index-colour-accent-line { color: var(--accent-line); }
+.index-colour-fg { color: var(--fg); }
+.index-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.index-swatches { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+
+.index-legend { display: flex; flex: none; flex-wrap: wrap; gap: 4px 8px; margin-top: 10px; }
+.index-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg2);
+  font: var(--type-small);
+  cursor: pointer;
+}
+.index-legend-item:hover { background: var(--raised); color: var(--fg); }
+.index-legend-item[aria-pressed="true"] { border-color: var(--accent-line); color: var(--fg); }
+.index-legend-item:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.index-legend-name { flex: 0 1 auto; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.index-legend-count { flex: none; color: var(--fg3); font: var(--type-small); }
+
+.index-info { flex: none; height: 170px; margin-top: 10px; overflow-y: auto; }
+.index-info .index-map-lead { margin-top: 0; overflow-wrap: anywhere; }
+.index-hint { margin: 6px 0 0; color: var(--fg3); font: var(--type-small); }
+.index-chosen-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.index-chosen-place { color: var(--fg); font: var(--type-mono); overflow-wrap: anywhere; }
+.index-chosen-name { color: var(--fg2); font: var(--type-medium); overflow-wrap: anywhere; }
+.index-chosen-head > .button { margin-left: auto; }
+.index-info-chosen > h3 { margin: 8px 0 4px; font: var(--type-heading); }
+.index-near-list { display: flex; flex-direction: column; gap: 2px; }
+.index-near {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg2);
+  font: var(--type-small);
+  text-align: left;
+  cursor: pointer;
+}
+.index-near:hover { background: var(--raised); color: var(--fg); }
+.index-near:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.index-near-place { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.index-near-name { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--fg3); text-overflow: ellipsis; white-space: nowrap; }
+
+@container page (max-width: 899.98px) {
+  .index-overview .board-row { grid-template-columns: 20px minmax(90px, 1.4fr) minmax(40px, 1fr) 56px; }
+}

@@ -581,6 +581,7 @@ asked hang below it, and a helper's own searches hang below that helper.
 | See every plugin you have, of Agent Hub and of your agent apps | **Plugins** in the sidebar. See [Plugins, skills and tools](#plugins-skills-and-tools). |
 | Read, change or add skills, and see which ones are used | **Skills** in the sidebar |
 | Look up what the hub's tools do, and see which ones are used | **Tools** in the sidebar |
+| See which projects are indexed, and explore one as a map in 3D | **Indexes** in the sidebar. See [Indexes](#indexes). |
 | Manage Reverse Engineer Anything (REA) and run read-only file identification | **REA** in the sidebar. See [Reverse Engineer Anything](rea.md). |
 
 Zooming by hand stops at 25%, but **Fit** may go further out when you have very many chats.
@@ -661,6 +662,29 @@ Skills and Tools open with a **leader board**: how often each one was used in th
 counting began, by your chats and by helpers together. A skill counts when an agent loads it, or when the hub hands it to a
 helper. At the end of the list you see which ones nobody used. The numbers are in `local/use-counts.json`. That file holds
 names, counts and dates, and nothing about what was asked or answered. Delete it to start at zero again.
+
+### Indexes
+
+**Indexes** lists every project on this computer that has a [search index](project-search.md) of Agent Hub, with its files,
+symbols and vectors, its size on disk and when it was last read. When the folder of a project is gone, the page says so.
+
+Click an index to see it as a map in 3D. The hub cuts every file into pieces and turns each one into a vector: 384 numbers that
+say what it is about. The search for meaning compares those numbers. The map gives each piece a point, so that pieces about
+similar things lie close together, even when they are in different folders.
+
+- Drag to turn the map, and scroll to zoom. The arrow keys, `+` and `-` do the same. The buttons in the corner zoom too, and
+  the last one shows the whole map again.
+- Click a point to see its file, its lines and the five pieces that are closest in meaning. Click one of those to go there.
+  With the keyboard, Enter takes the point in the middle, and Tab leads on to the list.
+- The colours are the largest folders of the project. Click a folder below the map to see where it lies, and again to see all.
+
+384 numbers don't fit into three, so the map can only be a good sketch: some neighbours end up further apart than they are. The
+list of the closest pieces is more exact. It takes the likeliest 48 and compares their whole vectors, so it rarely misses one.
+
+The first map of a large project takes a few seconds, and after that it's there at once until the index changes. A project with
+more than 15,000 pieces shows an even choice of them. The page only reads: nothing here changes, refreshes or deletes an index,
+and nothing leaves your computer. An index without vectors has no map. Your agents add them when they index a project with
+meaning search on.
 
 ### The terminal
 

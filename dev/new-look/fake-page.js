@@ -34,6 +34,26 @@ function withListeners(target) {
   return target;
 }
 
+const nothing = () => {};
+
+/** Enough of a 2D context for the map of an index. */
+const makeContext = () => ({
+  createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+  ...Object.fromEntries(["setTransform", "putImageData", "beginPath", "arc", "stroke", "moveTo", "lineTo"].map((name) => [name, nothing])),
+});
+
+class FakeObserver {
+  observe() {}
+}
+
+/** What a browser has and Node.js doesn't. Nothing is drawn by itself: a test that wants the next picture sets its own. */
+const PAGE_GLOBALS = {
+  getComputedStyle: () => ({ color: "rgb(0, 0, 0)", backgroundColor: "rgb(0, 0, 0)" }),
+  requestAnimationFrame: () => 1,
+  MutationObserver: FakeObserver,
+  ResizeObserver: FakeObserver,
+};
+
 export class FakeElement {
   constructor(tag) {
     this.tag = tag;
@@ -55,6 +75,8 @@ export class FakeElement {
     this.scrollTop = this.scrollHeight = this.clientHeight = 0;
     this.offsetWidth = 200;
     this.offsetHeight = 120;
+    this.width = 0;
+    this.height = 0;
     this.rect = { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 };
     const { classes } = this;
     this.classList = {
@@ -138,6 +160,10 @@ export class FakeElement {
   animate(frames, options) { this.moves.push({ frames, options }); }
   getTotalLength() { return 120; }
   setPointerCapture() {}
+  getContext() {
+    this.context ??= makeContext();
+    return this.context;
+  }
   getBoundingClientRect() { return this.rect; }
   focus() { document.activeElement = this; }
 
@@ -216,6 +242,7 @@ export function useFakePage() {
       globalThis.document = withListeners({
         activeElement: null,
         body: new FakeElement("body"),
+        documentElement: new FakeElement("html"),
         createElement: (tag) => new FakeElement(tag),
         createElementNS: (_namespace, tag) => new FakeElement(tag),
         createTextNode: (text) => text,
@@ -223,14 +250,16 @@ export function useFakePage() {
       });
       globalThis.document.body.parent = globalThis.document;
       globalThis.window = withListeners({
-        innerWidth: 1000, innerHeight: 800, matchMedia: () => ({ matches: false }),
+        innerWidth: 1000, innerHeight: 800, matchMedia: () => withListeners({ matches: false }),
       });
+      Object.assign(globalThis, PAGE_GLOBALS);
     });
     afterEach(() => {
       if (realDocument === undefined) delete globalThis.document;
       else globalThis.document = realDocument;
       if (realWindow === undefined) delete globalThis.window;
       else globalThis.window = realWindow;
+      for (const name of Object.keys(PAGE_GLOBALS)) delete globalThis[name];
       captured = false;
     });
   }

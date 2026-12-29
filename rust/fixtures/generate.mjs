@@ -13,6 +13,7 @@ import * as panel from "../../src/harness-hub/page/new-look/panel-model.js";
 import * as pluginsPage from "../../src/harness-hub/page/new-look/plugins-model.js";
 import * as library from "../../src/harness-hub/page/new-look/library-model.js";
 import * as skillsPage from "../../src/harness-hub/page/new-look/skills-model.js";
+import * as indexesPage from "../../src/harness-hub/page/new-look/indexes-model.js";
 import * as toolsPage from "../../src/harness-hub/page/new-look/tools-model.js";
 import * as teams from "../../src/harness-hub/page/new-look/presets-model.js";
 import * as settingsPage from "../../src/harness-hub/page/new-look/settings-model.js";
@@ -924,6 +925,55 @@ function toolsFixture() {
   return { data, names: toolsPage.toolNames(data), lists: ["", "find", "codex ask", "zzz"].map((query) => ({ query, folders: toolsPage.toolFolders(data, query) })) };
 }
 
+function indexesFixture() {
+  const index = (id, name, more) => ({
+    id: id.repeat(32), name, root: `C:\\Code\\${name}`, state: "ready", files: 918, symbols: 12287, vectors: 14587, pieces: 13671,
+    sizeBytes: 56442880, refreshedAt: NOW - 2 * 3600_000, ...more,
+  });
+  const indexes = [
+    index("a", "shop", {}),
+    index("b", "Notes", { files: 1, symbols: 1, vectors: 1, pieces: 1, sizeBytes: 700, refreshedAt: null }),
+    index("c", "old site", { state: "gone", files: 0, symbols: 999, vectors: 0, pieces: 0, sizeBytes: 1024 ** 2 / 2 }),
+    index("d", "dddddddd", { state: "unreadable", root: "", files: 0, symbols: 0, vectors: 0, pieces: 0, sizeBytes: 1234567890, refreshedAt: null }),
+    index("e", "twin", { vectors: 14587 }),
+  ];
+  const map = {
+    id: "a".repeat(32), total: 4, groups: [{ name: "src", count: 3, group: 0 }, { name: "Everything else", count: 1, group: 6 }],
+    files: [{ path: "src/cart.js", group: 0 }, { path: "docs/a b.md", group: 1 }],
+    file: [0, 0, 0, 1], first: [1, 24, 80, 7], last: [23, 24, 120, 9], name: ["", "Cart", "Cart.add", ""],
+    nearCount: 2, near: [1, 2, 2, 0, 1, 0, 0, 1], places: [0, 0, 0, 500, -250, 1000, -900, 700, 300, 20, 1100, -40],
+  };
+  const views = [];
+  let view = indexesPage.startView();
+  const note = (next, width, height) => {
+    view = next;
+    const points = indexesPage.projectPoints(map.places, view, width, height);
+    const [x, y] = [points[4] + 3, points[5] - 2];
+    views.push({ view, width, height, points: [...points], x, y, nearest: [2, 6, 5000].map((reach) => indexesPage.nearestPoint(points, x, y, reach)) });
+  };
+  note(view, 640, 480);
+  note(indexesPage.turnView(view, 120, -30), 640, 480);
+  note(indexesPage.zoomView(view, 3), 300, 700);
+  note(indexesPage.turnView(view, -40, 9000), 300, 700);
+  note(indexesPage.zoomView(view, 1000), 640, 480);
+  note(indexesPage.glideView(view, [0, 0, 0], indexesPage.middleOf(map, 1), 0.4), 640, 480);
+  note(indexesPage.zoomView({ ...view, middle: indexesPage.middleOf(map, 2) }, 0.0001), 640, 480);
+  // Three points in one place: the front one is found.
+  const stack = [10, 10, 1, 0.2, 10, 10, 1, 0.8, 10, 10, 0, 1, 10, 10, 1, 0.5];
+  return {
+    now: NOW, indexes, map, views, stack, stackNearest: indexesPage.nearestPoint(stack, 10, 11, 4),
+    lists: ["", "code", "old", "zzz"].map((query) => ({ query, folders: indexesPage.indexFolders({ indexes }, query) })),
+    overviews: [[], indexes.slice(0, 1), indexes].map((some) => ({ indexes: some, overview: indexesPage.indexOverview({ indexes: some }, NOW) })),
+    facts: indexes.map((one) => ({ facts: indexesPage.indexFacts(one, NOW), notice: indexesPage.indexNotice(one), noMap: indexesPage.noMapText(one) })),
+    hint: indexesPage.MAP_HINT,
+    leads: [4, 1, 5000].map((total) => ({ total, lead: indexesPage.mapLead({ ...map, total }) })),
+    pieces: map.file.map((_, piece) => ({ facts: indexesPage.pieceFacts(map, piece), closest: indexesPage.closestPieces(map, piece), middle: indexesPage.middleOf(map, piece) })),
+    numbers: [0, 7, 999, 1000, 14587, 1234567].map((number) => ({ number, text: indexesPage.numberText(number) })),
+    sizes: [0, 700, 1536, 1024 ** 2 - 1, 1024 ** 2 * 1.5, 1024 ** 3 * 2].map((bytes) => ({ bytes, text: indexesPage.diskText(bytes) })),
+    opening: [-5, 0, 3000, 7000, 14000, 20000].map((ms) => ({ ms, turn: indexesPage.openingTurn(ms) })),
+  };
+}
+
 function providerFixture() {
   const detectInputs = [
     "deepseek-v3", { model: "deepseek-r1" }, "claude-opus-4-6", { agent: "claude", model: "opus" },
@@ -1021,6 +1071,7 @@ function providerFixture() {
   return {
     agents: teams.CUSTOM_AGENTS.map((agent) => ({ ...agent })),
     efforts: [...teams.CUSTOM_EFFORTS],
+    plain: providerIcons.PROVIDER_IDS.filter((id) => providerIcons.PROVIDER_META[id].isPlain),
     detect,
     infer,
     custom,
@@ -1046,6 +1097,7 @@ export const FIXTURES = {
   "library.json": libraryFixture,
   "skills.json": skillsFixture,
   "tools.json": toolsFixture,
+  "indexes.json": indexesFixture,
 };
 export const toText = (value) => JSON.stringify(value) + "\n";
 

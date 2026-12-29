@@ -34,6 +34,14 @@
   --idle: light-dark(#5E5157, #C9BDBB);
   --mark-yellow: light-dark(#C79A00, #F2D64B);
   --mark-pink: light-dark(#B8326F, #FF8FC0);
+  /* The folders on the map of an index. Every two can be told apart by colour-blind readers too, on --canvas. The last is the rest. */
+  --map-1: light-dark(#165B9C, #53A0F4);
+  --map-2: light-dark(#A96739, #BD5B1D);
+  --map-3: light-dark(#0D8A71, #228B6B);
+  --map-4: light-dark(#932D5F, #DD74AD);
+  --map-5: light-dark(#8D6CAF, #8560BF);
+  --map-6: light-dark(#445C0D, #A6A316);
+  --map-rest: light-dark(#9A8A91, #84737A);
   --shadow: light-dark(#462D3424, #0F090C59);
 
   /* A role's colour is only ever on its badge. */
@@ -95,12 +103,10 @@ body {
   user-select: none;
 }
 
-.provider-icon {
-  display: inline-block;
-  flex: none;
-  vertical-align: middle;
-  overflow: visible;
-}
+/* The logo of a model's provider. makeProviderIcon() sets its size and --logo. */
+.provider-icon { display: inline-block; flex: none; background: var(--logo) center / contain no-repeat; vertical-align: middle; }
+/* One without colours of its own is a stencil for the colour of the text. */
+.provider-icon.is-plain { background: var(--fg); mask: var(--logo) center / contain no-repeat; }
 
 /* Badges */
 

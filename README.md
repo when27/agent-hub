@@ -54,9 +54,11 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
   the sidebar lists the other AI programs on your computer.
 - Its pages for [plugins, skills and tools](docs/agents.md#plugins-skills-and-tools) show what your agents can use and how often
   they do. Drop a Markdown file on the Skills page and it becomes a skill of your own.
+- Its [Indexes](docs/agents.md#indexes) page draws every project your agents have indexed as a map in 3D that you can turn and
+  zoom. Code and notes about similar things lie close together.
 - Its **REA** page integrates [Reverse Engineer Anything (REA)](docs/rea.md) by **morluto and contributors** as an optional
   tool for inspecting binaries and files, with versioned installs, daily updates, rollback and read-only file identification.
-- Presets let you search or type any specific model ID directly, every model shows its provider's icon (DeepSeek, Claude,
+- Presets let you search or type any specific model ID directly, every model shows its provider's logo (DeepSeek, Claude,
   Gemini, OpenAI, Qwen, GLM and local providers), and the top bar has a **Refresh** button (`R`) for the active page.
 - Its native window also has a **Terminal** page with tabs, so you can keep your shell next to your agents.
 - `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing
@@ -225,6 +227,9 @@ Setup notes for each app: [Claude Code](examples/claude-code.md), [Codex](exampl
   Copyright (c) 2026 morluto. [MIT License](https://github.com/morluto/rea/blob/main/LICENSE).
   Published on npm as [`rea-agents`](https://www.npmjs.com/package/rea-agents). Agent Hub integrates REA as an optional,
   separately installed tool and keeps its attribution in Harness Hub and Manage Agent Hub.
+- **[Lobe Icons](https://github.com/lobehub/lobe-icons)** by **LobeHub**, for the logos of the model providers. Copyright (c) 2023
+  LobeHub. [MIT License](https://github.com/lobehub/lobe-icons/blob/master/LICENSE). The logos are trademarks of their owners and
+  only show which provider a model comes from.
 
 ## License
 

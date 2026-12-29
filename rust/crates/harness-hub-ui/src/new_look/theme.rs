@@ -44,6 +44,9 @@ pub struct Look {
     /// Two of the four colours that a card can be highlighted with. The other two are `done` and `working`.
     pub mark_yellow: Color32,
     pub mark_pink: Color32,
+    /// The folders on the map of an index, and the rest last. Every two can be told apart by colour-blind readers too, on
+    /// `canvas`.
+    pub map: [Color32; 7],
     pub shadow: Color32,
     architect: Color32,
     architect_symbol: Color32,
@@ -79,6 +82,15 @@ pub const DARK: Look = Look {
     idle: rgb(0xC9BDBB),
     mark_yellow: rgb(0xF2D64B),
     mark_pink: rgb(0xFF8FC0),
+    map: [
+        rgb(0x53A0F4),
+        rgb(0xBD5B1D),
+        rgb(0x228B6B),
+        rgb(0xDD74AD),
+        rgb(0x8560BF),
+        rgb(0xA6A316),
+        rgb(0x84737A),
+    ],
     shadow: Color32::from_rgba_premultiplied(5, 3, 4, 89),
     architect: rgb(0xF7E7CF),
     architect_symbol: BADGE_SYMBOL,
@@ -107,6 +119,15 @@ pub const LIGHT: Look = Look {
     idle: rgb(0x5E5157),
     mark_yellow: rgb(0xC79A00),
     mark_pink: rgb(0xB8326F),
+    map: [
+        rgb(0x165B9C),
+        rgb(0xA96739),
+        rgb(0x0D8A71),
+        rgb(0x932D5F),
+        rgb(0x8D6CAF),
+        rgb(0x445C0D),
+        rgb(0x9A8A91),
+    ],
     shadow: Color32::from_rgba_premultiplied(10, 6, 7, 36),
     architect: rgb(0x43363C),
     architect_symbol: rgb(0xFFF3E2),
@@ -121,7 +142,7 @@ impl Look {
     }
 
     /// Every colour with the name it has in the page, except those of the badges.
-    pub fn tokens(&self) -> [(&'static str, Color32); 23] {
+    pub fn tokens(&self) -> [(&'static str, Color32); 30] {
         [
             ("frame", self.frame),
             ("canvas", self.canvas),
@@ -145,6 +166,13 @@ impl Look {
             ("idle", self.idle),
             ("mark-yellow", self.mark_yellow),
             ("mark-pink", self.mark_pink),
+            ("map-1", self.map[0]),
+            ("map-2", self.map[1]),
+            ("map-3", self.map[2]),
+            ("map-4", self.map[3]),
+            ("map-5", self.map[4]),
+            ("map-6", self.map[5]),
+            ("map-rest", self.map[6]),
             ("shadow", self.shadow),
         ]
     }

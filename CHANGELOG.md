@@ -6,7 +6,8 @@ What's new in each version of Agent Hub, newest first.
 
 This version is a big clean-up. We read every part of Agent Hub again, fixed what turned up, and removed code that nothing used.
 Long lists in Harness Hub can be folded away now, too. Harness Hub also integrates Reverse Engineer Anything (REA) and adds
-model search, custom model typing, provider icons and a page refresh button.
+model search, custom model typing, provider icons and a page refresh button. And there's a new page where you can fly through
+your indexes in 3D.
 
 ### New
 
@@ -16,8 +17,12 @@ model search, custom model typing, provider icons and a page refresh button.
   registrations, or run read-only file identification with hash-keyed caching. Nothing contacts npm while REA is off.
 - **Presets & Pipeline** now lets you search models or type any specific model ID directly (with automatic agent detection,
   agent chips, effort selection for custom models and a **Copy preset** button).
-- **Provider icons** now appear next to models in Presets, on Canvas cards and in the Details panel, showing where each model
-  comes from (DeepSeek's blue whale, Claude's mark, Gemini's star, OpenAI, Qwen, GLM, Antigravity, Ollama and LM Studio).
+- **Indexes** is a new page in Harness Hub. It lists every project that your agents have indexed on this computer, with how much
+  is in each index and how old it is. Open one and you see it as a map in 3D: each point is a piece of a file, and pieces about
+  similar things lie close together. Turn it, zoom in, and click a point to see what it is and what comes closest.
+- **Provider icons** now appear next to models in Presets, on Canvas cards and in the Details panel, so you see at a glance where
+  each model comes from. They are the real logos of DeepSeek, Claude, Gemini, OpenAI, Qwen, Z.ai (GLM), Antigravity, Ollama and
+  LM Studio.
 - A **Refresh** button (`R`) in Harness Hub's top bar refreshes the active page on demand.
 
 ### Changed

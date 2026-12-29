@@ -14,8 +14,7 @@ use eframe::egui::{
     Vec2, WidgetInfo, pos2, vec2,
 };
 use model::{
-    Board, BoardRow, ByName, FileRow, Folder, Span, board_lead, leader_board, places_above,
-    shown_rows,
+    Board, ByName, FileRow, Folder, Span, board_lead, leader_board, places_above, shown_rows,
 };
 use std::collections::BTreeSet;
 
@@ -67,9 +66,9 @@ const SIDE_GAP: f32 = 8.0;
 const NOTE_MARGIN: Vec2 = vec2(18.0, 16.0);
 const NOTE_GAP: f32 = 10.0;
 
-const BOARD_WIDTH: f32 = 860.0;
+pub const BOARD_WIDTH: f32 = 860.0;
 /// A page with less room leaves out when each one was used last.
-const BOARD_DETAILS_FROM: f32 = 900.0;
+pub const BOARD_DETAILS_FROM: f32 = 900.0;
 const BOARD_ROW_HEIGHT: f32 = 38.0;
 const BOARD_SIDE: f32 = 10.0;
 const BOARD_GAP: f32 = 12.0;
@@ -92,6 +91,8 @@ pub struct List<'a> {
     pub is_error: bool,
     /// The text of the button beside the search.
     pub add: Option<&'a str>,
+    /// The row above the folders: its title and icon.
+    pub first: (&'a str, Icon),
 }
 
 /// What was clicked in the list or above the details.
@@ -305,7 +306,7 @@ fn show_rows(
 ) -> Option<Clicked> {
     let board = FileRow {
         key: String::new(),
-        title: "Leader board".to_owned(),
+        title: list.first.0.to_owned(),
         is_topic: false,
         count: 0,
         is_unsaved: false,
@@ -316,7 +317,7 @@ fn show_rows(
         ui,
         look,
         &board,
-        Some(icon::TROPHY),
+        Some(list.first.1),
         ROW_SIDE,
         open.is_empty(),
     )
@@ -408,7 +409,7 @@ fn show_folder_head(ui: &mut Ui, look: &Look, folder: &Folder, is_folded: Option
 }
 
 /// A place to click that lights up under the pointer.
-fn clickable(ui: &Ui, look: &Look, place: Rect, id: Id, radius: u8) -> Response {
+pub fn clickable(ui: &Ui, look: &Look, place: Rect, id: Id, radius: u8) -> Response {
     let response = ui
         .interact(place, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -443,7 +444,8 @@ fn show_topics_fold(ui: &mut Ui, look: &Look, row: &FileRow, place: Rect, is_fol
 }
 
 /// One line of text in the middle of the height of `row`.
-fn paint_beside(
+/// Returns where the text ends.
+pub fn paint_beside(
     ui: &Ui,
     left: f32,
     row: Rect,
@@ -451,10 +453,12 @@ fn paint_beside(
     kind: TextKind,
     color: Color32,
     room: f32,
-) {
+) -> f32 {
     let words = layout(ui.painter(), text, kind, color, room, 1);
     let top = row.center().y - words.size().y / 2.0;
+    let right = left + words.size().x;
     paint_text(ui.painter(), pos2(left, top).round(), words);
+    right
 }
 
 /// Returns where the text begins.
@@ -586,7 +590,18 @@ pub fn show_board(
     }
     for (index, row) in rows.iter().enumerate() {
         let has_details = side.page_width >= BOARD_DETAILS_FROM;
-        if show_board_row(ui, look, index + 1, row, has_details) {
+        let count = row.count.to_string();
+        let count_spoken = times(row.count);
+        let ranked = RankedRow {
+            key: &row.name,
+            name: &row.name,
+            count: &count,
+            count_spoken: &count_spoken,
+            share: row.share,
+            details: &row.details,
+            is_gone: row.is_gone,
+        };
+        if show_ranked_row(ui, look, index + 1, &ranked, has_details, COUNT_WIDTH) {
             asked = Some(BoardAsked::Open(row.name.clone()));
         }
     }
@@ -598,26 +613,42 @@ pub fn show_board(
     asked
 }
 
+/// One row of a leader board or of the index overview.
+pub struct RankedRow<'a> {
+    /// Tells the rows apart in the window.
+    pub key: &'a str,
+    pub name: &'a str,
+    /// What is written in the count column.
+    pub count: &'a str,
+    /// What screen readers say for the count, such as "12 times".
+    pub count_spoken: &'a str,
+    pub share: f32,
+    pub details: &'a str,
+    pub is_gone: bool,
+}
+
 /// Returns whether it was clicked. One that was removed can't be opened any more.
-fn show_board_row(
+pub fn show_ranked_row(
     ui: &mut Ui,
     look: &Look,
     rank: usize,
-    row: &BoardRow,
+    row: &RankedRow<'_>,
     has_details: bool,
+    count_width: f32,
 ) -> bool {
     let (_, room) = ui.allocate_space(vec2(ui.available_width(), BOARD_ROW_HEIGHT));
     let place = room.expand2(vec2(BOARD_SIDE, 0.0));
-    let details = match row.is_gone {
-        true => format!("removed · {}", row.details),
-        false => row.details.clone(),
+    let details = if row.is_gone {
+        format!("removed · {}", row.details)
+    } else {
+        row.details.to_owned()
     };
-    let spoken = format!("{rank}. {}, {}, {details}", row.name, times(row.count));
+    let spoken = format!("{rank}. {}, {}, {details}", row.name, row.count_spoken);
     let mut is_clicked = false;
     if row.is_gone {
         speak(ui, place, &spoken);
     } else {
-        let id = ui.make_persistent_id(("board", &row.name));
+        let id = ui.make_persistent_id(("board", row.key));
         let response = clickable(ui, look, place, id, ROW_RADIUS);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
         is_clicked = response.clicked();
@@ -640,9 +671,8 @@ fn show_board_row(
         paint_beside(ui, left, room, &details, SMALL, look.fg3, DETAILS_WIDTH);
         right = left - BOARD_GAP;
     }
-    let count = row.count.to_string();
-    paint_at_right(ui, right, room, &count, HEADING, look.fg);
-    right -= COUNT_WIDTH + BOARD_GAP;
+    paint_at_right(ui, right, room, row.count, HEADING, look.fg);
+    right -= count_width + BOARD_GAP;
 
     let name_left = room.left() + RANK_WIDTH + BOARD_GAP;
     let both = right - name_left - BOARD_GAP;
@@ -651,7 +681,7 @@ fn show_board_row(
     } else {
         (both * 1.4 / 2.4).max(90.0)
     };
-    paint_beside(ui, name_left, room, &row.name, STRONG, look.fg, name_width);
+    paint_beside(ui, name_left, room, row.name, STRONG, look.fg, name_width);
     let bar_left = name_left + name_width + BOARD_GAP;
     let track = Align2::LEFT_CENTER.align_size_within_rect(
         vec2(right - bar_left, BAR_HEIGHT),

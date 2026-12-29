@@ -728,7 +728,7 @@ function checkDatabasePath(dbPath, readOnly) {
   }
 }
 
-async function openDatabase(dbPath, { readOnly = false } = {}) {
+export async function openDatabase(dbPath, { readOnly = false } = {}) {
   const { DatabaseSync } = await loadSqlite();
   checkDatabasePath(dbPath, readOnly);
   if (readOnly) {
@@ -853,7 +853,7 @@ function closeDb(db) {
   }
 }
 
-function readMeta(db) {
+export function readMeta(db) {
   const rows = db.prepare("SELECT key, value FROM meta LIMIT 1000").all();
   const meta = new Map();
   for (const row of rows) meta.set(String(row.key), String(row.value));

@@ -230,13 +230,7 @@ impl Panel {
                 pos2(line_x, line_y + (SMALL.line - icon_size) / 2.0),
                 Vec2::splat(icon_size),
             );
-            super::provider_icons::paint_provider_icon(
-                &painter,
-                icon_rect,
-                provider,
-                look.raised,
-                look.fg,
-            );
+            super::provider_icons::paint_provider_icon(&painter, icon_rect, provider, look.fg);
             line_x += icon_size + 5.0;
             line_width -= icon_size + 5.0;
         }

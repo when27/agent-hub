@@ -142,6 +142,8 @@ async function openPart(name) {
     "a new skill": { page: "skills", press: "#skills-page .library-top button", wanted: ".skill-editor input" },
     tools: { wanted: "#tools-page .board-row" },
     "a tool": { page: "tools", press: '#tools-page .library-row[data-key="hybrid_search"]', wanted: ".tool-params" },
+    indexes: { wanted: "#indexes-page .board-row" },
+    "an index": { page: "indexes", press: "#indexes-page .board-row", wanted: "#indexes-page .index-legend-item" },
     changelog: { wanted: ".changelog-article h2" },
     settings: { wanted: ".setting" },
     rea: { wanted: ".rea-credit" },
@@ -162,8 +164,8 @@ function findOverlaps(root) {
   const nameOf = (el) => el.getAttribute("aria-label") || el.textContent.trim().slice(0, 30) || el.className;
   if (page.scrollWidth > page.clientWidth) problems.push(`it is too narrow by ${page.scrollWidth - page.clientWidth}`);
   // A crew badge has its state on its corner, a step and the leader board reach into the margin, one button floats, a field
-  // has its icon and a switch its radio buttons inside, and running text wraps.
-  const mayStickOut = "option, optgroup, svg *, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, .field > .icon, .switch *, .board-list, pre *, li *, p *";
+  // has its icon and a switch its radio buttons inside, the map of an index has its buttons on it, and running text wraps.
+  const mayStickOut = "option, optgroup, svg *, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, .field > .icon, .switch *, .board-list, .index-map-tools, pre *, li *, p *";
   const parts = [...page.querySelectorAll("*")].filter((el) => isSeen(el) && !el.matches(mayStickOut));
   for (const part of parts) {
     const a = part.getBoundingClientRect();
@@ -219,7 +221,7 @@ export async function checkFrame({ send, run }) {
   });
   const parts = { details: "#inspector", settings: "#settings-page", changelog: "#changelog-page", plugins: "#plugins-page", presets: "#presets-page",
     skills: "#skills-page", "a skill": "#skills-page", "a locked skill": "#skills-page", "a new skill": "#skills-page",
-    tools: "#tools-page", "a tool": "#tools-page", rea: "#rea-page" };
+    tools: "#tools-page", "a tool": "#tools-page", indexes: "#indexes-page", "an index": "#indexes-page", rea: "#rea-page" };
   for (const [part, root] of Object.entries(parts)) {
     await run(part === "presets" ? `(${openPresets})()` : `(${openPart})("${part}")`);
     await atEachSize(async (sidebar, _width, state) => {

@@ -67,6 +67,16 @@ impl Hub {
                         }
                         Request::Skills => Ok(library(now_ms)["skills"].take()),
                         Request::Tools => Ok(library(now_ms)["tools"].take()),
+                        Request::Indexes => Ok(indexes(now_ms)["list"].take()),
+                        Request::IndexMap(id) => {
+                            let answers = indexes(now_ms);
+                            let map = answers["map"].clone();
+                            if map["id"] == id.as_str() {
+                                Ok(map)
+                            } else {
+                                Err("This index has no map in the trial.".to_owned())
+                            }
+                        }
                         Request::Rea { .. } => Ok(demo_rea_status(now_ms)),
                         Request::ReaAction { .. } => Ok(json!({
                             "ok": true,
@@ -149,6 +159,27 @@ fn skill_text(key: &str) -> Value {
     })
 }
 
+/// What the Indexes page asks for. Its times count from the moment it was written.
+pub(super) fn indexes(now_ms: f64) -> Value {
+    let mut answers: Value = serde_json::from_str(include_str!("demo-indexes.json"))
+        .expect("the made-up answers are JSON");
+    let moved = now_ms - answers["now"].as_f64().unwrap_or_default();
+    let shift = |time: &mut Value| {
+        if !time.is_null() {
+            *time = json!(time.as_f64().unwrap_or_default() + moved);
+        }
+    };
+    shift(&mut answers["list"]["readAt"]);
+    for index in answers["list"]["indexes"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        shift(&mut index["refreshedAt"]);
+    }
+    answers
+}
+
 fn new_version(now_ms: f64) -> Value {
     json!({ "currentVersion": VERSION, "latestVersion": "0.11.0", "latestTag": "v0.11.0", "available": true, "checkedAt": now_ms })
 }
@@ -164,6 +195,8 @@ fn refusal(request: &Request) -> Option<&'static str> {
         | Request::Plugins(_)
         | Request::Skills
         | Request::Tools
+        | Request::Indexes
+        | Request::IndexMap(_)
         | Request::Rea { .. }
         | Request::ReaAction { .. }
         | Request::ReaIdentify { .. }

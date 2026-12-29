@@ -621,7 +621,7 @@ fn paint_trigger(
         pos2(place.left() + PICKER_SIDE + PICKER_ICON / 2.0, middle),
         Vec2::splat(PICKER_ICON),
     );
-    paint_provider_icon(painter, icon_rect, provider, look.inset, look.fg);
+    paint_provider_icon(painter, icon_rect, provider, look.fg);
     let text_left = place.left() + PICKER_SIDE + PICKER_ICON + PICKER_GAP;
     let caret_center = pos2(place.right() - PICKER_SIDE - PICKER_CARET / 2.0, middle);
     icon::CARET_DOWN.paint(painter, caret_center, PICKER_CARET, look.fg2);
@@ -960,7 +960,7 @@ fn show_picker_body(
                     pos2(rect.left() + 6.0 + CHIP_ICON / 2.0, rect.center().y),
                     Vec2::splat(CHIP_ICON),
                 );
-                paint_provider_icon(ui.painter(), icon_rect, provider, look.raised, look.fg);
+                paint_provider_icon(ui.painter(), icon_rect, provider, look.fg);
                 paint_text(
                     ui.painter(),
                     pos2(
@@ -999,7 +999,7 @@ fn show_picker_body(
             pos2(rect.left() + 10.0 + OPTION_ICON / 2.0, rect.center().y),
             Vec2::splat(OPTION_ICON),
         );
-        paint_provider_icon(ui.painter(), icon_rect, apply_provider, ground, look.fg);
+        paint_provider_icon(ui.painter(), icon_rect, apply_provider, look.fg);
         let color = if is_ok { look.on_accent } else { look.fg3 };
         let word = layout(
             ui.painter(),
@@ -1069,13 +1069,7 @@ fn show_option_row(
         pos2(place.left() + 8.0 + OPTION_ICON / 2.0, place.center().y),
         Vec2::splat(OPTION_ICON),
     );
-    paint_provider_icon(
-        ui.painter(),
-        icon_rect,
-        option.provider,
-        look.raised,
-        look.fg,
-    );
+    paint_provider_icon(ui.painter(), icon_rect, option.provider, look.fg);
     let text_left = place.left() + 8.0 + OPTION_ICON + 7.0;
     let mut text_right = place.right() - 8.0;
     let color = if option.is_selected || is_highlighted || response.hovered() {

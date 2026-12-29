@@ -1,6 +1,7 @@
 //! The page in the window: that everything can be set, also with the keyboard only, and that it fits everywhere.
 
 use super::super::pictures::{focused, play, spoken, take_all, value_of};
+use super::super::provider_icons::{Provider, logo_copies};
 use super::super::theme::Look;
 use super::model::{PRESET_TEXTS, team_table};
 use super::{Facts, Page};
@@ -246,31 +247,29 @@ fn two_reviewers_with_the_same_model_are_both_read_out() {
     assert_eq!(same.count(), 2, "{all:#?}");
 }
 
-fn has_shape_color(harness: &Harness<'_>, color: egui::Color32) -> bool {
-    fn shape_has(shape: &egui::Shape, color: egui::Color32) -> bool {
+/// How often the page shows the logo of `provider`.
+fn logos(harness: &Harness<'_>, provider: Provider) -> usize {
+    fn count(shape: &egui::Shape, copies: &[egui::TextureHandle]) -> usize {
         match shape {
-            egui::Shape::Path(path) => path.fill == color,
-            egui::Shape::Circle(circle) => circle.fill == color,
-            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == color),
-            egui::Shape::Rect(rect) => rect.fill == color,
-            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| shape_has(shape, color)),
-            _ => false,
+            egui::Shape::Mesh(mesh) => {
+                usize::from(copies.iter().any(|copy| copy.id() == mesh.texture_id))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, copies)).sum(),
+            _ => 0,
         }
     }
-    harness
-        .output()
-        .shapes
-        .iter()
-        .any(|clipped| shape_has(&clipped.shape, color))
+    let copies = logo_copies(&harness.ctx, provider);
+    let shapes = harness.output().shapes.iter();
+    shapes.map(|clipped| count(&clipped.shape, &copies)).sum()
 }
 
 #[test]
 fn the_model_picker_searches_and_shows_provider_icons() {
     let (_, mut harness) = play("a 1300x1300, click Presets & Pipeline, click Medium. ");
-    let deepseek = egui::Color32::from_rgb(0x4D, 0x6B, 0xFE);
+    let before = [Provider::DeepSeek, Provider::OpenAi].map(|it| logos(&harness, it));
     assert!(
-        has_shape_color(&harness, deepseek),
-        "the default Implementor shows the DeepSeek brand icon"
+        before[0] > 0,
+        "the default Implementor shows DeepSeek's logo"
     );
     take_all(&mut harness, "click Implementor: model");
     assert_eq!(
@@ -296,10 +295,11 @@ fn the_model_picker_searches_and_shows_provider_icons() {
         value_of(&harness, "Implementor: model").as_deref(),
         Some("GPT-6.3 Astra")
     );
-    let openai = egui::Color32::from_rgb(0x10, 0xA3, 0x7F);
-    assert!(
-        has_shape_color(&harness, openai),
-        "the chosen model shows the OpenAI brand icon"
+    let after = [Provider::DeepSeek, Provider::OpenAi].map(|it| logos(&harness, it));
+    assert_eq!(
+        after,
+        [before[0] - 1, before[1] + 1],
+        "the chosen model shows OpenAI's logo instead"
     );
 }
 

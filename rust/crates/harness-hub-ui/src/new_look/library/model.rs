@@ -59,7 +59,7 @@ pub fn count_of(count: u64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-fn ago_text(at_ms: f64, now_ms: f64) -> String {
+pub fn ago_text(at_ms: f64, now_ms: f64) -> String {
     let passed = (now_ms - at_ms).max(0.0);
     let ago = |unit_ms: f64, one, many| {
         let count = (passed / unit_ms).floor() as u64;

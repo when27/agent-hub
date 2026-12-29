@@ -23,7 +23,7 @@ pub const FOLDED_WIDTH: f32 = 52.0;
 const MARK_HEIGHT: f32 = 52.0;
 const MARK_SIZE: f32 = 30.0;
 const PAGE_ROW_HEIGHT: f32 = 34.0;
-const LEAST_PAGE_ROW_HEIGHT: f32 = 20.0;
+const LEAST_PAGE_ROW_HEIGHT: f32 = 18.0;
 /// What a low window keeps free below the pages for the chats, the update button and the version.
 const BELOW_PAGES: f32 = 340.0;
 const ICON_SIZE: f32 = 18.0;
@@ -47,12 +47,13 @@ const LIST_MIN_HEIGHT: f32 = 200.0;
 const LIST_CLIP_INSET: f32 = 4.0;
 
 /// Each page with its icon, and the filled one it has while it is open.
-const PAGES: [(View, Icon, Icon); 9] = [
+const PAGES: [(View, Icon, Icon); 10] = [
     (View::Canvas, icon::TREE, icon::MARK),
     (View::Presets, icon::USERS, icon::USERS_OPEN),
     (View::Plugins, icon::PUZZLE, icon::PUZZLE_OPEN),
     (View::Skills, icon::SKILLS, icon::SKILLS_OPEN),
     (View::Tools, icon::TOOLS, icon::TOOLS_OPEN),
+    (View::Indexes, icon::INDEXES, icon::INDEXES_OPEN),
     (View::Rea, icon::REA, icon::REA_OPEN),
     (View::Terminal, icon::TERMINAL, icon::TERMINAL_OPEN),
     (View::Changelog, icon::SCROLL, icon::SCROLL_OPEN),

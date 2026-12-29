@@ -11,6 +11,7 @@ pub(crate) mod changelog;
 pub(crate) mod controls;
 mod demo;
 pub(crate) mod icon;
+pub(crate) mod indexes;
 pub(crate) mod library;
 pub(crate) mod motion;
 #[cfg(test)]
@@ -135,6 +136,7 @@ pub struct Window {
     plugins: plugins::Page,
     skills: skills::Page,
     tools: tools::Page,
+    indexes: indexes::Page,
     rea: rea::Page,
     settings: settings::Page,
     changelog: changelog::Page,
@@ -161,6 +163,7 @@ impl Window {
             plugins: plugins::Page::default(),
             skills: skills::Page::default(),
             tools: tools::Page::default(),
+            indexes: indexes::Page::default(),
             rea: rea::Page::default(),
             settings: settings::Page::default(),
             changelog: changelog::Page::default(),
@@ -329,6 +332,18 @@ impl Window {
                     .inner;
                 if wants_again {
                     self.app.request(Request::Tools);
+                }
+            }
+            Page::Indexes => {
+                let indexes = self.app.indexes();
+                let map = self.app.index_map(self.indexes.open_id());
+                let asked = page
+                    .show(ui, |ui| self.indexes.show(ui, look, indexes, map, now_ms))
+                    .inner;
+                match asked {
+                    Some(indexes::Asked::List) => self.app.request(Request::Indexes),
+                    Some(indexes::Asked::Map(id)) => self.app.request(Request::IndexMap(id)),
+                    None => {}
                 }
             }
             Page::Rea => {

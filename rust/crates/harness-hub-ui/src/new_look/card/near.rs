@@ -42,7 +42,7 @@ pub fn paint(
     let badge = sheet.rect(0.0, 0.0, BADGE_SIZE, BADGE_SIZE);
     let corners = Corners::TopLeft(super::BADGE_RADIUS * sheet.scale);
     sheet.badge(badge, corners, node.role, moves);
-    paint_head(sheet, size.x, node, flags.pinned, ground);
+    paint_head(sheet, size.x, node, flags.pinned);
 
     let width = size.x - 2.0 * PAD_X;
     let (kind, rows) = title_kind(node);
@@ -122,7 +122,7 @@ pub fn paint_shell(
     ground
 }
 
-fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool, ground: Color32) {
+fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool) {
     let (look, scale) = (sheet.look, sheet.scale);
     let right = sheet.pos(width - STATE_RIGHT, ROLE_Y);
     let state_left = state_tag(
@@ -153,7 +153,7 @@ fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool, groun
             META_ICON,
             META_ICON,
         );
-        paint_provider_icon(sheet.painter, icon_rect, provider, ground, look.fg);
+        paint_provider_icon(sheet.painter, icon_rect, provider, look.fg);
         text_left += META_ICON + META_GAP;
         room -= META_ICON + META_GAP;
     }

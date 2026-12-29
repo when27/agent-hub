@@ -4,7 +4,7 @@
 //   node dev/demo-page.js --shot docs/images/harness-hub.png     saves a picture with an invisible Edge or Chrome
 //   node dev/demo-page.js --check                                 measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
-// --page presets (or plugins, skills, tools, rea, changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
+// --page presets (or plugins, skills, tools, indexes, rea, changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
 // --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --shot a.png --helpers 30
 // --empty shows it as it is before the first chat
 // --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
@@ -20,6 +20,7 @@ import { createWindowServer, loadPageFiles } from "../src/harness-hub/server.js"
 import { saveSettings } from "../src/harness-hub/settings.js";
 import { REA_CREDIT } from "../src/rea/constants.js";
 import { withPage } from "./demo-browser.js";
+import { makeDemoIndexes } from "./demo-indexes.js";
 import { makeDemoLibrary } from "./demo-library.js";
 import { DEMO_APP_PLUGINS, makeDemoPlugins } from "./demo-plugins.js";
 import { DEMO_MODELS, makeDemoRuns } from "./demo-teams.js";
@@ -113,11 +114,13 @@ const reaDemo = {
   identify: async ({ filePath }) => ({ ...DEMO_REA_SAMPLE, filePath, cached: filePath === DEMO_REA_SAMPLE.filePath }),
 };
 
+const demoIndexes = makeDemoIndexes();
 const hubWindow = createWindowServer({
   pageDir,
   pages: values.samples ? sampleSheet() : undefined,
   ...places,
   listTools,
+  indexSources: { listIndexes: async () => demoIndexes.list.indexes, readIndexMap: async () => demoIndexes.map, stampOf: () => "demo" },
   version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
   isAlive: () => true,
   projectRoots: [await makeDemoRuns(stateDir)],
